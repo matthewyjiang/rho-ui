@@ -79,6 +79,26 @@ fn listed(ui: &Harness, workspace: Option<&str>, scope: PluginScope, name: &str)
         .find(|plugin| plugin.scope == scope && plugin.name == name)
 }
 
+/// Waits for the Add dialog to close: its source field unmounts once
+/// Kit's exit transition, which runs on the test clock, has played.
+fn wait_closed(ui: &mut Harness) {
+    ui.poll(
+        WAIT,
+        "the dialog closed",
+        |ui| {
+            ui.frame();
+            ui.cx.advance_clock(Duration::from_secs(1));
+            ui.frame();
+            ui.cx
+                .update_window(ui.window, |_, window, _| {
+                    window.try_find("plugin-source").is_none()
+                })
+                .expect("window is open")
+        },
+        Harness::labels_seen,
+    );
+}
+
 /// The commit a git install was copied from.
 fn commit(plugin: &Plugin) -> Option<&str> {
     match &plugin.source {
@@ -246,9 +266,7 @@ fn add_plugin_installs_a_folder_and_asks_before_replacing() {
     add(&mut ui, "/srv/plugins/tidy");
     shot_dialog(&mut ui, "Add", "add");
     ui.click("plugin-add-submit");
-    ui.wait_until("the dialog closed", |window, _, _| {
-        window.try_find("plugin-add").is_none()
-    });
+    wait_closed(&mut ui);
     let tidy = listed(&ui, None, user, "tidy").expect("the daemon installed it");
     assert_eq!(tidy.source, PluginSource::Install, "a copy of the folder");
     ui.wait_until("tidy's row", |window, _, _| {
@@ -273,9 +291,7 @@ fn add_plugin_installs_a_folder_and_asks_before_replacing() {
         "the git install stays until the user replaces it"
     );
     ui.click("plugin-add-submit");
-    ui.wait_until("the dialog closed", |window, _, _| {
-        window.try_find("plugin-add").is_none()
-    });
+    wait_closed(&mut ui);
     assert_eq!(
         listed(&ui, None, user, "review").map(|review| review.source),
         Some(PluginSource::Install),
@@ -303,9 +319,7 @@ fn a_closed_add_dialog_still_reports_a_failed_install() {
         Harness::labels_seen,
     );
     ui.click("plugin-add-cancel");
-    ui.wait_until("the dialog closed", |window, _, _| {
-        window.try_find("plugin-add").is_none()
-    });
+    wait_closed(&mut ui);
 
     let notifications = |ui: &mut Harness| {
         ui.frame();
