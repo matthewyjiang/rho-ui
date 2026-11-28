@@ -1864,7 +1864,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.2",
- "windows-sys 0.59.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -7274,9 +7274,8 @@ dependencies = [
 
 [[package]]
 name = "rho-protocol"
-version = "1.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab838143d422dc103237ed7ee576ec18502cd21fe0ed2c6fd4b303b5f01f2a4f"
+version = "1.7.0"
+source = "git+https://github.com/matthewyjiang/rho?rev=9650b2aec4d2491c0540754692be26f499a10add#9650b2aec4d2491c0540754692be26f499a10add"
 dependencies = [
  "schemars",
  "serde",
