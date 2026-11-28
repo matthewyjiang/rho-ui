@@ -28,7 +28,7 @@ rust-version = "1.98"
 # user's hooks file (`rho/hooks/file/*`), for settings sync.
 # Waiting on rho's sync PRs (#2061-#2067): pinned to an integration of
 # them until they land on main, then to a main commit.
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "be97a99d06ac8123d47c6f52d68ede0796adc9c5" }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "9650b2aec4d2491c0540754692be26f499a10add" }
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.9.1", features = ["syntect"] }
 
