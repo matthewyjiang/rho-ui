@@ -43,6 +43,11 @@
 //! - The prompt "pictures" reads an image, whose call carries it, and
 //!   answers with two images by path, `plot.png` and `missing.png`, from
 //!   the session's folder.
+//! - The prompt "move" moves `src/old.rs` to `src/new.rs` with
+//!   `apply_patch`, reported as rho reports a move: the source deleted,
+//!   the new file, and the move naming both.
+//! - A cancel closes the `ls` an approval waits on as cancelled, with its
+//!   status alone, as rho's daemon does.
 //! - The prompt "plan" asks to carry out a plan, and answers "you chose"
 //!   and the answer, with its feedback after a colon.
 //! - The prompt "cards" says it looks, then sends [`CARDS`], then answers:
@@ -2194,6 +2199,64 @@ impl FakeSession {
                 },
             ],
             read,
+        );
+    }
+
+    /// Closes call `id` as a cancel of its turn does: with its status
+    /// alone, so it keeps its last card, as rho's daemon sends it.
+    fn cancelled(&mut self, id: &ToolCallId) {
+        self.publish(SessionEvent::tool_call(ToolCallUpdate {
+            id: id.clone(),
+            title: None,
+            kind: None,
+            status: Some(ToolStatus::Cancelled),
+            raw_input: None,
+            content: None,
+            locations: None,
+            display: None,
+        }));
+    }
+
+    /// The prompt "move"'s `apply_patch` call `id`: it moves `src/old.rs`
+    /// to `src/new.rs` and edits a line, reported as rho's daemon does, as
+    /// the source's deletion, the new file, and the move naming both.
+    fn move_file(&mut self, id: &str) {
+        let (from, to) = (self.cwd.join("src/old.rs"), self.cwd.join("src/new.rs"));
+        let (old, new) = (
+            "pub fn greet() {\n    println!(\"hello\");\n}\n",
+            "pub fn greet() {\n    println!(\"hello, moved\");\n}\n",
+        );
+        let moved = card(
+            ToolStatus::Completed,
+            ToolFamily::FileDiff,
+            ToolHeader::call("apply_patch", Some("2 files".to_owned())),
+        )
+        .with_facts(vec![ToolFact::DiffStat {
+            added: 1,
+            removed: 1,
+            path: None,
+        }]);
+        self.tool(
+            &ToolCallId::new(id),
+            ("apply_patch(src/old.rs → src/new.rs)", ToolKind::Edit),
+            ToolStatus::Completed,
+            vec![
+                text("Success. Updated the following files:\nM src/new.rs"),
+                ToolContent::Diff {
+                    path: from.clone(),
+                    old_text: Some(old.to_owned()),
+                    new_text: String::new(),
+                    deleted: true,
+                },
+                ToolContent::Diff {
+                    path: to.clone(),
+                    old_text: None,
+                    new_text: new.to_owned(),
+                    deleted: false,
+                },
+                ToolContent::Moved { from, path: to },
+            ],
+            moved,
         );
     }
 

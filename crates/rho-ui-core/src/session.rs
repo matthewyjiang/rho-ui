@@ -43,6 +43,7 @@ use crate::{
     prompt::{Attachment, Image, Prompt},
     surface::{PlacedSurface, SurfaceRef},
     tool_card::ToolCard,
+    tool_diff,
 };
 
 /// An opaque event for one session. Only [`Session::apply`] reads it.
@@ -251,8 +252,10 @@ pub enum ToolStatus {
     Running,
     /// Finished.
     Done,
-    /// Finished with an error, or was cut off.
+    /// Finished with an error, or its run ended under it.
     Failed,
+    /// A cancel of its turn stopped it before it finished.
+    Cancelled,
 }
 
 /// What a tool call does, as rho classes it.
@@ -282,9 +285,10 @@ pub enum ToolContent {
     Text(String),
     /// An image the tool produced, such as `read_file`'s preview of one.
     Image(Image),
-    /// One changed file, with the change as a patch in git format.
+    /// One changed file, with the change as a patch in git format. A
+    /// moved file's patch renames it.
     Diff {
-        /// The file the change touches.
+        /// The file the change touches; a moved file's new path.
         path: PathBuf,
         /// The change, from the texts the daemon sent.
         patch: String,
@@ -1951,6 +1955,7 @@ impl Session {
                 Status::InProgress => ToolStatus::Running,
                 Status::Completed => ToolStatus::Done,
                 Status::Failed => ToolStatus::Failed,
+                Status::Cancelled => ToolStatus::Cancelled,
                 _ => tool.status,
             };
         }
@@ -1963,10 +1968,10 @@ impl Session {
                         surface: id,
                         messages,
                     } => surface = Some((id, messages)),
-                    content => kept.extend(tool_content(content, workspace.as_deref())),
+                    content => kept.push(content),
                 }
             }
-            tool.content = kept;
+            tool.content = tool_diff::tool_contents(kept, workspace.as_deref());
         }
         if let Some(display) = update.display {
             tool.card = Some(ToolCard::from_wire(display));
@@ -2087,62 +2092,6 @@ fn usd(micros: u64) -> f64 {
     )]
     let micros = micros as f64;
     micros / 1e6
-}
-
-fn tool_content(
-    content: rho_protocol::ToolContent,
-    workspace: Option<&Path>,
-) -> Option<ToolContent> {
-    match content {
-        rho_protocol::ToolContent::Text { text } => Some(ToolContent::Text(text)),
-        rho_protocol::ToolContent::Image { mime_type, data } => {
-            Some(Image::from_wire(&mime_type, &data).map_or_else(
-                || ToolContent::Text(format!("[{mime_type} image this app can't show]")),
-                ToolContent::Image,
-            ))
-        }
-        rho_protocol::ToolContent::Diff {
-            path,
-            old_text,
-            new_text,
-            deleted,
-        } => {
-            let new_text = (!deleted).then_some(new_text.as_str());
-            let name = workspace
-                .and_then(|workspace| path.strip_prefix(workspace).ok())
-                .unwrap_or(&path);
-            let patch = git_patch(name, old_text.as_deref(), new_text);
-            Some(ToolContent::Diff { path, patch })
-        }
-        _ => None,
-    }
-}
-
-/// How long one tool-card diff may take. It runs on the UI thread, in
-/// [`Session::apply`] and again for each diff an attach replays, and Myers'
-/// diff can spin on two large texts that differ throughout. Past this,
-/// similar stops matching lines and shows what it has not matched as
-/// removed and added: a coarser patch, but still a correct one.
-/// Measured with similar 2.7.0 in a release build: an ordinary edit (20
-/// lines changed in 2,000) takes 0.45 ms and never comes near it, while a
-/// 5,000-line rewrite took 228 ms and a 20,000-line one 3.6 s without it,
-/// and about 52 ms with it.
-const DIFF_DEADLINE: Duration = Duration::from_millis(50);
-
-/// The change from `old` to `new` as a one-file patch in git format, which
-/// is what diff viewers read, naming the file `path`. No `old` is a new
-/// file; no `new`, a deleted one.
-fn git_patch(path: &Path, old: Option<&str>, new: Option<&str>) -> String {
-    let name = path.to_string_lossy();
-    let name = name.trim_start_matches('/');
-    let (before, after) = (format!("a/{name}"), format!("b/{name}"));
-    let from = old.map_or("/dev/null", |_| before.as_str());
-    let to = new.map_or("/dev/null", |_| after.as_str());
-    let diff = similar::TextDiff::configure()
-        .timeout(DIFF_DEADLINE)
-        .diff_lines(old.unwrap_or_default(), new.unwrap_or_default());
-    let hunks = diff.unified_diff().header(from, to).to_string();
-    format!("diff --git {before} {after}\n{hunks}")
 }
 
 #[cfg(test)]

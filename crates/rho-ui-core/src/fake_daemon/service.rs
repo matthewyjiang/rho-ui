@@ -261,17 +261,30 @@ fn start_prompt(
         session.show_surface(turn, echo(&turn_id, params), shown);
         return Ok(SessionPromptResponse { turn: turn_id });
     }
-    if prompt == "pictures" {
+    if let Some((call, reply)) = one_call(&prompt) {
         session.turn = Some(turn);
         session.state(JobState::Running);
         session.publish(echo(&turn_id, params));
-        session.read_image(&format!("img-{turn_id}"));
-        session.answer(&format!("m-{turn_id}"), PICTURES);
+        call(session, &format!("call-{turn_id}"));
+        session.answer(&format!("m-{turn_id}"), reply);
         return Ok(SessionPromptResponse { turn: turn_id });
     }
     let (ask, timeout) = other_ask(&prompt).unwrap_or_else(|| (ls_approval(&session.cwd), None));
     session.ask(params, turn, ask, timeout);
     Ok(SessionPromptResponse { turn: turn_id })
+}
+
+/// A tool call that publishes call `id` of a session's turn.
+type Call = fn(&mut FakeSession, &str);
+
+/// The call and the reply of a prompt whose turn is just those: "pictures"
+/// reads an image, and "move" moves a file.
+fn one_call(prompt: &str) -> Option<(Call, &'static str)> {
+    match prompt {
+        "pictures" => Some((FakeSession::read_image, PICTURES)),
+        "move" => Some((FakeSession::move_file, "Moved.")),
+        _ => None,
+    }
 }
 
 /// Runs `turn`, one of the daemon's own begun just before a prompt came,
@@ -762,13 +775,7 @@ impl Service for Fake {
                 });
             }
             if request_was_ls {
-                session.tool(
-                    &tool,
-                    ("ls", ToolKind::Execute),
-                    ToolStatus::Failed,
-                    Vec::new(),
-                    shell_card("ls", ToolStatus::Failed, None),
-                );
+                session.cancelled(&tool);
             }
             session.end_turn(TurnOutcome::Cancelled, JobState::Cancelled);
         }
