@@ -32,6 +32,7 @@ pub mod surface;
 pub mod sync;
 mod timeline;
 mod tool_card;
+mod tool_diff;
 
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
@@ -137,5 +138,5 @@ pub use session::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub use ssh::{SshLink, SshTarget, MAX_SHELLS};
-pub use timeline::{any_failed, summary, thought_line, Row, Step, Summary, Synced, Timeline};
+pub use timeline::{summary, thought_line, worst_ending, Row, Step, Summary, Synced, Timeline};
 pub use tool_card::{SearchLine, ToolBody, ToolCard, ToolFact};

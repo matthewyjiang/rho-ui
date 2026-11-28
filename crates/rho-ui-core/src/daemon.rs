@@ -32,9 +32,9 @@ use std::{
 use rho_protocol::{
     methods, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo, ConfigGetParams,
     ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams, ConfigSetParams,
-    ConfigWriter, DaemonNotification, DetachReason, ErrorCode, FrameError, HelloResponse,
-    IdempotencyKey, IdleWake, JobListParams, LoginId, LoginOutcome, LoginPrompt, ModelListParams,
-    Notifications, RestartParams, SessionAnswerParams, SessionAttachParams,
+    ConfigWriter, DaemonNotification, DeleteWork, DetachReason, ErrorCode, FrameError,
+    HelloResponse, IdempotencyKey, IdleWake, JobListParams, LoginId, LoginOutcome, LoginPrompt,
+    ModelListParams, Notifications, RestartParams, SessionAnswerParams, SessionAttachParams,
     SessionBackgroundStopParams, SessionCancelParams, SessionChange, SessionConfigureParams,
     SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionHoldParams,
     SessionListParams, SessionNewParams, SessionObserveParams, SessionPromptParams,
@@ -1561,6 +1561,7 @@ impl Daemon {
         let params = SessionDeleteParams {
             session: id.to_wire(),
             unless_attached: true,
+            work: DeleteWork::Refuse,
         };
         self.client
             .request::<methods::SessionDelete>(&params)

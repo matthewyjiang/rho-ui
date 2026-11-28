@@ -13,7 +13,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     collapsible::Collapsible,
-    diff::{Diff, DiffFile, DiffState},
+    diff::{Diff, DiffFile, DiffFileStatus, DiffState},
     h_flex,
     scroll::ScrollableElement as _,
     separator::Separator,
@@ -107,8 +107,9 @@ pub(crate) struct DiffView {
     /// Rows the patches take, counting a file header as two and a half:
     /// Kit's viewer scrolls its own rows, so it needs a height.
     rows: f32,
-    /// Whether it heads each file with its name: only for several files,
-    /// as the step's line names a lone one.
+    /// Whether it heads each file with its name: for several files, or a
+    /// moved one, whose header says from where. The step's line names a
+    /// lone file.
     headers: bool,
 }
 
@@ -200,7 +201,10 @@ fn parse_patches(tool: &ToolCall) -> Patches {
             .count();
     }
     let count = |n: usize| f32::from(u16::try_from(n).unwrap_or(u16::MAX));
-    let headers = files.len() > 1;
+    let headers = files.len() > 1
+        || files
+            .iter()
+            .any(|file| file.status() == DiffFileStatus::Renamed);
     // With no header, one row more for the borders and the taller `@@` rows.
     let chrome = if headers {
         2.5 * count(files.len())
@@ -449,10 +453,10 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
             summary.text.into_any_element(),
         ),
         _ => {
-            let icon = if rho_ui_core::any_failed(entries) {
-                failed_icon(cx)
-            } else {
-                kind_icon(summary.lead.unwrap_or(ToolKind::Think), cx)
+            let ended = rho_ui_core::worst_ending(entries).and_then(|ended| ended_icon(ended, cx));
+            let icon = match ended {
+                Some(icon) => icon.into_any_element(),
+                None => kind_icon(summary.lead.unwrap_or(ToolKind::Think), cx),
             };
             (icon, summary.text.into_any_element())
         }
@@ -851,20 +855,35 @@ fn kind_icon(kind: ToolKind, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn failed_icon(cx: &App) -> AnyElement {
-    Icon::new(IconName::CircleX)
-        .small()
-        .text_color(cx.theme().danger)
-        .into_any_element()
+/// The icon of a tool that ended `status`, if not well: with an error,
+/// or stopped by a cancel, in the warning color rho's terminal UI marks
+/// that with.
+fn ended_icon(status: ToolStatus, cx: &App) -> Option<Icon> {
+    let theme = cx.theme();
+    let (icon, color) = match status {
+        ToolStatus::Failed => (Icon::new(IconName::CircleX), theme.danger),
+        ToolStatus::Cancelled => (Icon::new(Lucide::CircleSlash), theme.warning),
+        ToolStatus::Pending | ToolStatus::Running | ToolStatus::Done => return None,
+    };
+    Some(icon.small().text_color(color))
 }
 
 /// A tool's kind, or how it ended if not well.
 fn status_icon(tool: &ToolCall, cx: &App) -> AnyElement {
-    match tool.status() {
-        ToolStatus::Pending | ToolStatus::Running => Spinner::new().xsmall().into_any_element(),
-        ToolStatus::Done => kind_icon(tool.kind(), cx),
-        ToolStatus::Failed => failed_icon(cx),
-    }
+    let (id, label) = match tool.status() {
+        ToolStatus::Pending | ToolStatus::Running => {
+            return Spinner::new().xsmall().into_any_element()
+        }
+        ToolStatus::Done => return kind_icon(tool.kind(), cx),
+        ToolStatus::Failed => ("step-failed", "Failed"),
+        ToolStatus::Cancelled => ("step-cancelled", "Cancelled"),
+    };
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(label)
+        .children(ended_icon(tool.status(), cx))
+        .into_any_element()
 }
 
 /// Whether an open step would show anything.

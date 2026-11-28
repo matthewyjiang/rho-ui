@@ -270,11 +270,18 @@ fn plural(count: usize, noun: &str) -> String {
     }
 }
 
-/// Whether any tool call in `entries` failed.
-pub fn any_failed(entries: &[Entry]) -> bool {
-    entries
-        .iter()
-        .any(|entry| matches!(entry, Entry::Tool(tool) if tool.status() == ToolStatus::Failed))
+/// How the worst-ended tool call in `entries` ended, if any ended badly:
+/// [`ToolStatus::Failed`] when one failed, else [`ToolStatus::Cancelled`]
+/// when a cancel stopped one.
+pub fn worst_ending(entries: &[Entry]) -> Option<ToolStatus> {
+    let any = |status: ToolStatus| {
+        entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Tool(tool) if tool.status() == status))
+    };
+    [ToolStatus::Failed, ToolStatus::Cancelled]
+        .into_iter()
+        .find(|&status| any(status))
 }
 
 /// A thought in one line: its bold heading if it opens with one, else its

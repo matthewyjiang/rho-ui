@@ -309,7 +309,9 @@ fn a_compaction_is_a_row_and_only_a_command_drops_its_reply() {
 }
 
 /// The daemon sends an edit as the old and new text; viewers read a patch,
-/// which names the file from the session's workspace.
+/// which names the file from the session's workspace. A move comes as the
+/// source's deletion, the new file and the move, and reads as one patch
+/// that renames the file; a deletion no paired move names stays one.
 #[test]
 fn tool_diffs_become_git_patches() {
     let mut session = Session::new(SessionId::from("s1"));
@@ -319,6 +321,11 @@ fn tool_diffs_become_git_patches() {
         "content": [
             {"type": "diff", "path": "/w/a.rs", "old_text": "one\ntwo\n", "new_text": "one\n2\n"},
             {"type": "diff", "path": "/elsewhere/new.rs", "new_text": "fresh\n"},
+            {"type": "diff", "path": "/w/old.rs", "old_text": "keep\nold\n", "new_text": "", "deleted": true},
+            {"type": "diff", "path": "/w/new.rs", "new_text": "keep\nnew\n"},
+            {"type": "moved", "from": "/w/old.rs", "path": "/w/new.rs"},
+            {"type": "diff", "path": "/w/gone.rs", "old_text": "bye\n", "new_text": "", "deleted": true},
+            {"type": "moved", "from": "/w/gone.rs", "path": "/w/nowhere.rs"},
         ]}),
     ));
     let Entry::Tool(tool) = &session.entries()[0] else {
@@ -337,6 +344,18 @@ fn tool_diffs_become_git_patches() {
                 path: PathBuf::from("/elsewhere/new.rs"),
                 patch: "diff --git a/elsewhere/new.rs b/elsewhere/new.rs\n--- /dev/null\n\
                         +++ b/elsewhere/new.rs\n@@ -0,0 +1 @@\n+fresh\n"
+                    .to_owned(),
+            },
+            ToolContent::Diff {
+                path: PathBuf::from("/w/new.rs"),
+                patch: "diff --git a/old.rs b/new.rs\nrename from old.rs\nrename to new.rs\n\
+                        --- a/old.rs\n+++ b/new.rs\n@@ -1,2 +1,2 @@\n keep\n-old\n+new\n"
+                    .to_owned(),
+            },
+            ToolContent::Diff {
+                path: PathBuf::from("/w/gone.rs"),
+                patch: "diff --git a/gone.rs b/gone.rs\n--- a/gone.rs\n+++ /dev/null\n\
+                        @@ -1 +0,0 @@\n-bye\n"
                     .to_owned(),
             },
         ]

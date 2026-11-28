@@ -75,6 +75,7 @@ mod mcp;
 mod plugins;
 mod surfaces;
 mod sync;
+mod tool_steps;
 
 /// Points the Vulkan loader at lavapipe before `main`, while the process has
 /// one thread and setting a variable races no one; a variable already set
