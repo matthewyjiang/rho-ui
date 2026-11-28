@@ -98,7 +98,8 @@ use crate::{
     machines::{Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
-    pictures::{PictureRead, Pictures},
+    path_links::{LinksEvent, PathLinks, Target},
+    pictures::PictureRead,
     plan::PlanList,
     pr_mark::pr_pill,
     projects::Projects,
@@ -149,6 +150,9 @@ pub(crate) enum SessionEvent {
     /// Show this session's context in the right panel, from the context
     /// ring in its composer.
     ShowContext,
+    /// Show a file of this session's folder in the right panel's Files
+    /// surface, from a link in its transcript.
+    ShowFile(Target),
     /// Start a side chat of this session, sending the prompt first if
     /// there is one; see [`SessionView::start_side_chat`].
     SideChat(Option<Prompt>),
@@ -370,8 +374,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let cwd = workspace.read(cx).place().clone();
-        let pictures = cx.new(|_| Pictures::files(cwd.clone(), workspace.table().clone()));
-        let transcript = Transcript::new(pictures, cx);
+        let transcript = Transcript::new(&cwd, workspace.table(), cx);
         // A session about to attach may have run background work in an
         // earlier run of the app, which the daemon may no longer list.
         let recorded = if matches!(loading, Loading::Attaching) {
@@ -414,6 +417,7 @@ impl SessionView {
                     this.transcript.picture_read(read, cx);
                     cx.notify();
                 }),
+                cx.subscribe(transcript.links(), Self::on_links_event),
                 // The title bar shows the project, which can change.
                 cx.observe(workspace.table(), |_, _, cx| cx.notify()),
                 cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
@@ -925,7 +929,8 @@ impl SessionView {
         // says: it may have ended meanwhile, or another begun.
         self.busy_since = None;
         self.turn_began = None;
-        self.transcript.forget_turn(cx);
+        let drawn = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript.forget_turn(drawn, cx);
         self.settings
             .update(cx, |settings, _| settings.set_daemon(daemon.clone()));
         self.added_dirs
@@ -1741,6 +1746,26 @@ impl SessionView {
         });
     }
 
+    /// Paths the transcript names turned out to be files, or a link to one
+    /// was clicked.
+    fn on_links_event(
+        &mut self,
+        _: Entity<PathLinks>,
+        event: &LinksEvent,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match event {
+            LinksEvent::Found(found) => {
+                // The entries the rows were built from, whose paths it
+                // checked: not a replay's, which may hold part of a text.
+                let drawn = self.loading.drawn(&self.session).unwrap_or_default();
+                self.transcript.links_found(found, drawn, cx);
+                cx.notify();
+            }
+            LinksEvent::Open(target) => cx.emit(SessionEvent::ShowFile(target.clone())),
+        }
+    }
+
     fn on_settings_event(
         &mut self,
         _: &Entity<SessionSettings>,
@@ -2396,7 +2421,8 @@ impl SessionView {
     /// open.
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.find.take().is_some() {
-            self.transcript.close_find(cx);
+            let drawn = self.loading.drawn(&self.session).unwrap_or_default();
+            self.transcript.close_find(drawn, cx);
             window.focus(&self.focus_target(cx), cx);
             cx.notify();
         }

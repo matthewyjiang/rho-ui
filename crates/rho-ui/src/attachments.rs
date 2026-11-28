@@ -267,7 +267,7 @@ impl ImagePreview {
 /// The icon for a file named `name`, by its extension. Only the icon
 /// rests on this guess: what the file holds decides how it is sent. Each
 /// icon but `File` and `FileText` ships in `ExtraIcons`.
-fn file_icon(name: &str) -> Lucide {
+pub(crate) fn file_icon(name: &str) -> Lucide {
     let extension = Path::new(name)
         .extension()
         .and_then(OsStr::to_str)

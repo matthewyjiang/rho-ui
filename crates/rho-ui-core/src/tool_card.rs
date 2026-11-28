@@ -15,6 +15,8 @@ use rho_protocol::display::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolCard {
     header: String,
+    /// Where in `header` the call's main argument lies.
+    primary: Option<Range<usize>>,
     facts: Vec<ToolFact>,
     body: ToolBody,
 }
@@ -90,6 +92,13 @@ impl ToolCard {
         &self.header
     }
 
+    /// Where in [`Self::header`] the call's main argument lies, such as
+    /// `src/main.rs:1-40` in `read_file(src/main.rs:1-40)`; `None` for a
+    /// header of another form.
+    pub fn primary(&self) -> Option<Range<usize>> {
+        self.primary.clone()
+    }
+
     /// The call's facts, in the daemon's order.
     pub fn facts(&self) -> &[ToolFact] {
         &self.facts
@@ -112,6 +121,7 @@ impl ToolCard {
                         ToolBody::Markdown(body)
                     },
                     header: note.title,
+                    primary: None,
                     facts: note.details.into_iter().map(ToolFact::Note).collect(),
                 }
             }
@@ -119,9 +129,14 @@ impl ToolCard {
     }
 
     fn from_card(card: WireCard) -> Self {
+        let mut primary_at = None;
         let header = match card.header {
             ToolHeader::Call { verb, primary } => match primary {
-                Some(primary) if !primary.is_empty() => format!("{verb}({primary})"),
+                Some(primary) if !primary.is_empty() => {
+                    let start = verb.len() + 1;
+                    primary_at = Some(start..start + primary.len());
+                    format!("{verb}({primary})")
+                }
                 _ => verb,
             },
             // The command alone: the call's icon says it is one.
@@ -162,6 +177,7 @@ impl ToolCard {
         };
         Self {
             header,
+            primary: primary_at,
             facts,
             body,
         }

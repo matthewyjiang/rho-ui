@@ -5,7 +5,8 @@
 //! outside one, every file under the folder. It reads them on the
 //! session's machine when it opens, when its session comes back on screen
 //! or its turn ends ([`super::RightPanel`] says when), and on Refresh, and
-//! the open file with them.
+//! the open file with them. A path link in the transcript shows its file
+//! here ([`FilesSurface::reveal`]), at its line.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -17,7 +18,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Editor, EditorState},
+    input::{Editor, EditorState, Position},
     list::ListItem,
     spinner::Spinner,
     tree::{tree, TreeEntry, TreeEvent, TreeItem, TreeState},
@@ -25,7 +26,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, rems, AnyElement, AppContext as _, BackgroundExecutor, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 
@@ -36,6 +37,7 @@ use crate::{
     folders::{find, Deadline, FileRead, Reader},
     local,
     machines::Place,
+    path_links::Target,
     workspaces::Workspaces,
 };
 
@@ -134,6 +136,8 @@ struct OpenFile {
     unshown: bool,
     /// The read under way; a newer one replaces it.
     load: Task<()>,
+    /// Where to put the caret once the editor shows the text.
+    jump: Option<Position>,
 }
 
 /// The Files surface of [`super::RightPanel`], for one session.
@@ -152,6 +156,8 @@ pub(super) struct FilesSurface {
     load: Task<()>,
     /// The file showing in place of the tree, if any.
     open: Option<OpenFile>,
+    /// A file to select in the tree once its list comes.
+    revealing: Option<SharedString>,
     /// Shows the open file; made at the first render that needs it, as
     /// making one takes a window.
     editor: Option<Entity<EditorState>>,
@@ -180,6 +186,7 @@ impl FilesSurface {
             listing: Listing::default(),
             load: Task::ready(()),
             open: None,
+            revealing: None,
             editor: None,
             _expansions: expansions,
         };
@@ -214,7 +221,48 @@ impl FilesSurface {
             }
             Err(why) => Status::Failed(why.into()),
         };
+        if let Some(path) = self.revealing.take() {
+            self.select(&path, cx);
+        }
         cx.notify();
+    }
+
+    /// Shows the file `target` names in place of the tree, its caret at
+    /// its line, and selects its row in the tree, opening the folders down
+    /// to it. A file the tree doesn't list, as one git ignores, shows all
+    /// the same.
+    pub(super) fn reveal(&mut self, target: Target, cx: &mut Context<'_, Self>) {
+        let path = SharedString::from(target.path);
+        match self.status {
+            Status::Ready => self.select(&path, cx),
+            Status::Loading | Status::Failed(_) => self.revealing = Some(path.clone()),
+        }
+        if self.open.as_ref().is_none_or(|open| open.path != path) {
+            self.open_file(path, cx);
+        }
+        if let Some(open) = &mut self.open {
+            let zero_based =
+                |number: Option<std::num::NonZeroU32>| number.map_or(0, |n| n.get() - 1);
+            open.jump = target
+                .line
+                .map(|line| Position::new(line.get() - 1, zero_based(target.column)));
+        }
+        cx.notify();
+    }
+
+    /// Selects `path`'s row in the tree, if it lists it, opening the
+    /// folders down to it, which stay open.
+    fn select(&mut self, path: &SharedString, cx: &mut Context<'_, Self>) {
+        let listed = self.tree.update(cx, |tree, cx| {
+            tree.reveal_item(path, ScrollStrategy::Center, cx);
+            let ix = tree.index_of(path);
+            tree.set_selected_index(ix, cx);
+            ix.is_some()
+        });
+        if listed {
+            let folders = path.match_indices('/').map(|(at, _)| path[..at].to_owned());
+            self.expanded.extend(folders.map(SharedString::from));
+        }
     }
 
     /// Shows the file at `path`, from the session's folder, in place of
@@ -225,6 +273,7 @@ impl FilesSurface {
             read: None,
             unshown: false,
             load: Task::ready(()),
+            jump: None,
         });
         self.read_file(path, cx);
     }
@@ -284,6 +333,19 @@ impl FilesSurface {
             _ => return None,
         };
         Some((open.path.to_string(), text))
+    }
+
+    /// Where the open file's caret is, from 0, and the file the tree
+    /// selects, for UI tests.
+    #[cfg(test)]
+    pub(super) fn caret(&self, cx: &gpui_kit::App) -> Option<(u32, u32, Option<String>)> {
+        let at = self.editor.as_ref()?.read(cx).cursor_position();
+        let selected = self
+            .tree
+            .read(cx)
+            .selected_item()
+            .map(|item| item.id.to_string());
+        Some((at.line, at.character, selected))
     }
 
     /// The folder's name and how many files it holds, and Refresh.
@@ -368,6 +430,9 @@ impl FilesSurface {
                         editor.set_highlighter(language, cx);
                         editor.set_value(text, window, cx);
                     });
+                }
+                if let Some(at) = open.jump.take() {
+                    editor.update(cx, |editor, cx| editor.set_cursor_position(at, window, cx));
                 }
                 Editor::new(editor)
                     .readonly(true)

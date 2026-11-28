@@ -73,6 +73,7 @@ pub(crate) use self::terminal::{TerminalView, PROGRAM_POLL};
 use crate::{
     leads::Kind,
     machines::{Place, SessionKey},
+    path_links::Target,
     pull_requests::PullRequests,
     session_view::{SessionEvent, SessionView},
     sidebar::SidebarView,
@@ -741,6 +742,26 @@ impl RightPanel {
         self.show(key, cx);
     }
 
+    /// Shows `target`, a file of the session on screen, in its Files
+    /// surface, opening its tab if it wasn't: the file, at its line, and
+    /// its row in the tree behind it.
+    pub(crate) fn show_file(
+        &mut self,
+        target: &Target,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(key) = self.tab_for(Surface::Files, window, cx) else {
+            return;
+        };
+        if let Some(Tab::Files(files)) = self.tab(key) {
+            files
+                .clone()
+                .update(cx, |files, cx| files.reveal(target.clone(), cx));
+        }
+        self.show(key, cx);
+    }
+
     /// A new tab `key` of `session`, which works in `place`.
     fn new_tab(
         &self,
@@ -998,6 +1019,16 @@ impl RightPanel {
     pub(crate) fn diff_paths(&self, cx: &App) -> Option<Vec<String>> {
         self.set()?.tabs.iter().find_map(|tab| match tab {
             Tab::Diff(diff) => Some(diff.read(cx).paths(cx)),
+            _ => None,
+        })
+    }
+
+    /// Where the Files surface's caret is, from 0, and the file its tree
+    /// selects, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn file_caret(&self, cx: &App) -> Option<(u32, u32, Option<String>)> {
+        self.set()?.tabs.iter().find_map(|tab| match tab {
+            Tab::Files(files) => files.read(cx).caret(cx),
             _ => None,
         })
     }
