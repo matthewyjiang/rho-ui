@@ -568,7 +568,7 @@ fn shortcut(keys: &str, action: impl Action, context: Option<&str>, cx: &App) ->
 /// one (`window_chrome`).
 fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::centered(size(px(1200.), px(800.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(1200.), px(800.)), cx)),
         window_min_size: Some(size(px(720.), px(480.))),
         titlebar: Some(window_chrome::titlebar_options(cx)),
         app_owns_titlebar_drag: window_chrome::app_owns_titlebar_drag(cx),

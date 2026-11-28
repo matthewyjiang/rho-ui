@@ -31,7 +31,7 @@ rust-version = "1.98"
 # until a rho release carries all of 1.7.
 rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "60c951f5f395069ab6af7620ac68dacd6bb5dcad" }
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
-gpui-kit = { version = "=0.9.1", features = ["syntect"] }
+gpui-kit = { version = "=0.11.0", features = ["syntect"] }
 
 # From BeautifulRust lints/lints.toml (https://github.com/morganlinton/BeautifulRust),
 # matching the rust-best-practices skill in .agents/skills. CI-strict form:

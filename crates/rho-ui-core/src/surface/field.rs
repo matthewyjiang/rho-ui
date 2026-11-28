@@ -1,7 +1,7 @@
 //! What a surface's text and date fields take, and how a date field's
 //! value is written to the data model.
 
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike as _};
+use jiff::civil::{Date, DateTime, Time};
 
 /// What a field takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,11 +33,11 @@ pub enum Problem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Moment {
     /// A day.
-    Date(NaiveDate),
+    Date(Date),
     /// A time of day.
-    Time(NaiveTime),
+    Time(Time),
     /// A day and a time of day.
-    DateTime(NaiveDateTime),
+    DateTime(DateTime),
 }
 
 impl FieldKind {
@@ -67,24 +67,24 @@ impl FieldKind {
     pub fn moment(self, text: &str) -> Option<Moment> {
         let day = |text: &str| {
             (text.len() == 10)
-                .then(|| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok())
+                .then(|| Date::strptime("%Y-%m-%d", text).ok())
                 .flatten()
         };
         let time = |text: &str| {
-            // chrono takes `9:30`; ISO 8601 pads.
+            // strptime takes `9:30`; ISO 8601 pads.
             let format = match text.len() {
                 5 => "%H:%M",
                 8 => "%H:%M:%S",
                 _ => return None,
             };
-            NaiveTime::parse_from_str(text, format).ok()
+            Time::strptime(format, text).ok()
         };
         match self {
             Self::Date => day(text).map(Moment::Date),
             Self::Time => time(text).map(Moment::Time),
             Self::DateTime => {
                 let (date, clock) = text.split_once('T')?;
-                Some(Moment::DateTime(day(date)?.and_time(time(clock)?)))
+                Some(Moment::DateTime(day(date)?.to_datetime(time(clock)?)))
             }
             Self::Short | Self::Long | Self::Number | Self::Obscured => None,
         }
@@ -95,20 +95,20 @@ impl Moment {
     /// The moment as the data model holds it: ISO 8601, to the minute
     /// unless it has seconds.
     pub fn to_iso(self) -> String {
-        let clock = |time: NaiveTime| {
+        let clock = |time: Time| {
             if time.second() == 0 {
-                time.format("%H:%M")
+                time.strftime("%H:%M")
             } else {
-                time.format("%H:%M:%S")
+                time.strftime("%H:%M:%S")
             }
         };
         match self {
-            Self::Date(date) => date.format("%Y-%m-%d").to_string(),
+            Self::Date(date) => date.strftime("%Y-%m-%d").to_string(),
             Self::Time(time) => clock(time).to_string(),
             Self::DateTime(moment) => {
                 format!(
                     "{}T{}",
-                    moment.date().format("%Y-%m-%d"),
+                    moment.date().strftime("%Y-%m-%d"),
                     clock(moment.time())
                 )
             }
