@@ -7275,7 +7275,7 @@ dependencies = [
 [[package]]
 name = "rho-protocol"
 version = "1.7.0"
-source = "git+https://github.com/matthewyjiang/rho?rev=9650b2aec4d2491c0540754692be26f499a10add#9650b2aec4d2491c0540754692be26f499a10add"
+source = "git+https://github.com/matthewyjiang/rho?rev=60c951f5f395069ab6af7620ac68dacd6bb5dcad#60c951f5f395069ab6af7620ac68dacd6bb5dcad"
 dependencies = [
  "schemars",
  "serde",

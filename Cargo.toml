@@ -26,9 +26,10 @@ rust-version = "1.98"
 # setting as one machine's or read-only (`per_machine`, `read_only`), and
 # reads and writes `config.toml`'s tables (`rho/config/table/*`) and the
 # user's hooks file (`rho/hooks/file/*`), for settings sync.
-# Waiting on rho's sync PRs (#2061-#2067): pinned to an integration of
-# them until they land on main, then to a main commit.
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "9650b2aec4d2491c0540754692be26f499a10add" }
+# Later in 1.7: a call a cancel stopped (`cancelled`), a moved file
+# (`moved`), and a session delete's `work`. Pinned to a rho main commit
+# until a rho release carries all of 1.7.
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "60c951f5f395069ab6af7620ac68dacd6bb5dcad" }
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.9.1", features = ["syntect"] }
 
