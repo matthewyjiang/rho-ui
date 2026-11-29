@@ -249,7 +249,8 @@ fn a_theme_file_is_imported_by_drop_or_paste() {
     drop_file(&mut ui, &downloads.path().join("broken.json"), None);
     picked(&mut ui);
     ui.shot("broken");
-    ui.click("add-theme");
+    // Pressed while disabled, which `click` would wait out.
+    ui.act(|window, cx| window.click("add-theme", cx));
     let files = |dir: &Path| {
         let entries = std::fs::read_dir(dir).expect("the folder");
         let mut names: Vec<String> = entries
