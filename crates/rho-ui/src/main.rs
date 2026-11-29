@@ -38,6 +38,7 @@ mod kinetic;
 mod leads;
 mod lightbox;
 mod local;
+mod machine_icon;
 mod machines;
 mod mcp_status;
 mod no_project;
@@ -219,6 +220,26 @@ gpui_kit::assets::icon_assets!(
         Gauge,
         // Settings → Plugins.
         Puzzle,
+        // Machine icons (`machine_icon.rs`) the lines above and Kit's
+        // default bundle leave out.
+        Laptop,
+        Monitor,
+        PcCase,
+        Database,
+        Cloud,
+        Container,
+        Box,
+        Gpu,
+        CircuitBoard,
+        Microchip,
+        Briefcase,
+        GraduationCap,
+        FlaskConical,
+        Gamepad2,
+        Smartphone,
+        Triangle,
+        Hexagon,
+        Diamond,
         // The A2UI basic catalog's icons, for surfaces (`surface_view.rs`).
         BellOff,
         CalendarDays,

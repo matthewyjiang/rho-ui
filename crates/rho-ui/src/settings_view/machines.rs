@@ -1,5 +1,5 @@
-//! The Machines page: this machine's name and clone folder, then each
-//! remote machine rho-ui reaches over SSH, with its name, the `rho` it runs
+//! The Machines page: this machine's name, icon and clone folder, then each
+//! remote machine rho-ui reaches over SSH, with its name and icon, the `rho` it runs
 //! there, its clone folder, and Remove, then a field to add one, and last
 //! settings sync between two machines ([`super::sync`]). Adding a machine
 //! connects to it at once; removing one drops its sessions from the
@@ -11,16 +11,19 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
+    popover::{Popover, PopoverState},
     setting::{SettingField, SettingGroup, SettingItem, SettingPage},
-    v_flex, ActiveTheme as _, Sizable as _,
+    v_flex, ActiveTheme as _, Selectable as _, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Entity, InteractiveElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, prelude::FluentBuilder as _, rems, Anchor, App, AppContext as _, Context, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 
 use super::{update, SettingsView, CONTROL_REMS};
 use crate::{
+    machine_icon::{MachineIcon, GROUPS},
     machines::{self, host_problem, MachineId, Machines, RemoteMachine, DEFAULT_REMOTE_RHO},
     settings::Settings,
 };
@@ -248,7 +251,7 @@ impl SettingsView {
                     Field::Name.title(),
                     field_input(Field::Name, &local, machines, &self.machines.local_name),
                 )
-                .description("Shown in the sidebar."),
+                .description(NAME_NOTE),
             )
             .item(
                 SettingItem::new(
@@ -337,7 +340,7 @@ fn machine_group(fields: &RemoteFields, machines: &Machines) -> SettingGroup {
                 Field::Name.title(),
                 field_input(Field::Name, &id, machines, &fields.name),
             )
-            .description("Shown in the sidebar."),
+            .description(NAME_NOTE),
         )
         .item(
             SettingItem::new(
@@ -406,6 +409,7 @@ impl Field {
 /// `field` of `machine`, a text field the page keeps the state of, so it
 /// can show a default as its placeholder. Its element ID is
 /// `{field id}-{machine}`, and `machines` name it for assistive technology.
+/// The Name field starts with the machine's icon, which chooses another.
 fn field_input(
     field: Field,
     machine: &MachineId,
@@ -415,14 +419,97 @@ fn field_input(
     let state = state.clone();
     let id = SharedString::from(format!("{}-{machine}", field.id()));
     let name = machines.control_name(field.title(), machine);
+    let icon = matches!(field, Field::Name).then(|| IconPicker {
+        machine: machine.clone(),
+        icon: machines.icon(machine),
+        name: machines.control_name("Icon", machine),
+    });
     SettingField::render(move |options, _, _| {
         Input::new(&state)
             .id(id.clone())
             .aria_label(name.clone())
             .with_size(options.size())
             .w(rems(CONTROL_REMS))
+            .when_some(icon.clone(), |input, icon| input.prefix(icon.render()))
     })
 }
+
+/// The button a machine's Name field starts with: its icon, which opens a
+/// grid of every [`MachineIcon`] to choose another.
+#[derive(Clone)]
+struct IconPicker {
+    machine: MachineId,
+    icon: MachineIcon,
+    /// Its accessible name, "Icon on {machine}".
+    name: SharedString,
+}
+
+impl IconPicker {
+    fn render(self) -> impl IntoElement {
+        let Self {
+            machine,
+            icon,
+            name,
+        } = self;
+        let button = Button::new(SharedString::from(format!("machine-icon-{machine}")))
+            .ghost()
+            .small()
+            .icon(icon.lucide())
+            .dropdown_caret(true)
+            .accessibility_label(name)
+            .tooltip(icon.title());
+        Popover::new(SharedString::from(format!("machine-icons-{machine}")))
+            // Over the row's description, inside the dialog.
+            .anchor(Anchor::TopRight)
+            .trigger(button)
+            .content(move |_, _, cx| icon_grid(&machine, icon, cx))
+    }
+}
+
+/// Every icon `machine` can show, in [`GROUPS`], `chosen` selected.
+/// Choosing one sets it and closes the popover.
+fn icon_grid(
+    machine: &MachineId,
+    chosen: MachineIcon,
+    cx: &mut Context<'_, PopoverState>,
+) -> impl IntoElement {
+    let popover = cx.entity();
+    let muted = cx.theme().muted_foreground;
+    v_flex()
+        .gap_1()
+        .children(GROUPS.iter().map(|(title, icons)| {
+            v_flex()
+                .gap_0p5()
+                .child(div().text_xs().text_color(muted).child(*title))
+                .child(h_flex().gap_0p5().children(icons.iter().map(|&icon| {
+                    let (machine, popover) = (machine.clone(), popover.clone());
+                    // `=`, which no host has, keeps it apart from the
+                    // trigger of another machine.
+                    Button::new(SharedString::from(format!(
+                        "machine-icon-{machine}={}",
+                        icon.name()
+                    )))
+                    .ghost()
+                    .icon(icon.lucide())
+                    .selected(icon == chosen)
+                    .toggled(icon == chosen)
+                    .accessibility_label(icon.title())
+                    .tooltip(icon.title())
+                    .on_click(move |_, window, cx| {
+                        set_icon(&machine, icon, cx);
+                        popover.update(cx, |state, cx| state.dismiss(window, cx));
+                    })
+                })))
+        }))
+}
+
+/// Sets the icon `machine` shows.
+fn set_icon(machine: &MachineId, icon: MachineIcon, cx: &mut App) {
+    update(cx, |settings| settings.set_icon(machine, icon));
+}
+
+/// What a Name field says under it.
+const NAME_NOTE: &str = "Shown in the sidebar.";
 
 /// What a clone folder field says under it; the field shows the default.
 const CLONE_FOLDER_NOTE: &str = "Where the project list clones repositories.";

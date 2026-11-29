@@ -14,7 +14,7 @@ use rho_ui_core::ServerTarget;
 use rho_ui_core::SshTarget;
 use rho_ui_core::{DaemonTarget, RestartCost, RhoInstall, SessionId};
 
-use crate::forge::CliPaths;
+use crate::{forge::CliPaths, machine_icon::MachineIcon};
 
 /// Names a machine in the settings and the state database: [`LOCAL`] for
 /// this one, else the SSH host a remote machine is reached at.
@@ -65,6 +65,8 @@ pub(crate) struct Machine {
     pub(crate) id: MachineId,
     /// What the sidebar calls it, as set in the settings.
     pub(crate) label: SharedString,
+    /// What shows beside its label: the one chosen, else its default.
+    pub(crate) icon: MachineIcon,
     pub(crate) target: DaemonTarget,
     /// Its `rho` program, to check for updates, install or update; `None`
     /// for a daemon reached at a socket alone, whose rho isn't rho-ui's.
@@ -89,6 +91,9 @@ pub(crate) struct RemoteMachine {
     pub(crate) rho: String,
     /// See [`Machine::clone_folder`].
     pub(crate) clone_folder: String,
+    /// The icon chosen for it; `None` shows [`MachineIcon::default_for`]
+    /// it.
+    pub(crate) icon: Option<MachineIcon>,
     /// Its forge CLIs' programs, as Settings → Source control sets them.
     pub(crate) cli: CliPaths,
 }
@@ -103,6 +108,7 @@ impl RemoteMachine {
             label: String::new(),
             rho: DEFAULT_REMOTE_RHO.to_owned(),
             clone_folder: String::new(),
+            icon: None,
             cli: CliPaths::default(),
         }
     }
@@ -352,6 +358,13 @@ impl Machines {
             .map_or_else(|| id.0.clone(), |machine| machine.label.clone())
     }
 
+    /// What shows beside `id`'s label; its default once it is gone from
+    /// the settings.
+    pub(crate) fn icon(&self, id: &MachineId) -> MachineIcon {
+        self.get(id)
+            .map_or_else(|| MachineIcon::default_for(id), |machine| machine.icon)
+    }
+
     /// What assistive technology calls `id`: its label, with its ID after
     /// it where another machine shows the same label, so names built on it
     /// stay unique.
@@ -535,6 +548,7 @@ mod tests {
         machines.set(vec![Machine {
             id: id.clone(),
             label: "workstation".into(),
+            icon: MachineIcon::Server,
             target: reach.daemon,
             rho: reach.rho,
             clone_folder: SharedString::default(),

@@ -16,15 +16,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    rems, App, Axis, Context, Entity, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, Subscription,
+    App, Axis, Context, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _,
+    Subscription,
 };
 use rho_ui_core::sync::{
     Action, Group, Offer, RevertRow, RevertState, Row, RowKey, RowState, Snapshot,
 };
 use rho_ui_core::{AuthStatus, AuthSummary};
 
-use super::{described, status_mark, value, Mark, SettingsView, Tone, CONTROL_REMS};
+use super::{described, machine_dropdown, status_mark, value, Mark, SettingsView, Tone};
 use crate::{
     auths::Auths,
     machines::{self, DaemonAction, MachineId, Machines},
@@ -134,23 +134,12 @@ fn machine_item(
     pick: fn(&mut SettingsSync, MachineId, &mut Context<'_, SettingsSync>),
     busy: Option<&Busy>,
 ) -> SettingItem {
-    let options: Vec<(SharedString, SharedString)> = machines
-        .iter()
-        .map(|machine| (machine.id.as_str().to_owned().into(), machine.label.clone()))
-        .collect();
-    let shown = SharedString::from(shown.as_str().to_owned());
     let sync = sync.clone();
     SettingItem::new(
         title,
-        SettingField::dropdown(
-            options,
-            move |_: &App| shown.clone(),
-            move |id: SharedString, cx: &mut App| {
-                sync.update(cx, |sync, cx| pick(sync, MachineId::from(&*id), cx));
-            },
-        )
-        .w(rems(CONTROL_REMS))
-        .justify_between(),
+        machine_dropdown(title, machines, shown, move |machine, cx| {
+            sync.update(cx, |sync, cx| pick(sync, machine, cx));
+        }),
     )
     .disabled(busy.is_some())
 }

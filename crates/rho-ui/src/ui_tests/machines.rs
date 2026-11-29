@@ -2,6 +2,8 @@
 //! assistive technology names them (`settings_view/machines.rs`,
 //! `settings_view/about.rs`).
 
+use crate::machine_icon::MachineIcon;
+
 use super::*;
 
 /// Each machine's fields on the Machines page carry a name, and an element
@@ -42,6 +44,7 @@ fn each_machines_fields_are_named_after_it() {
         ("Name on local", "machine-name-local"),
         ("Clone folder on local", "machine-clone-folder-local"),
         ("Name on box", "machine-name-box"),
+        ("Icon on box", "machine-icon-box"),
         ("Rho path on box", "machine-rho-box"),
         ("Clone folder on box", "machine-clone-folder-box"),
         ("Remove box", "remove-machine-box"),
@@ -108,6 +111,7 @@ fn each_machines_fields_are_named_after_it() {
             is_visible(window, "about-stop-local") && is_visible(window, "about-stop-box")
         },
     );
+    ui.shot("about");
     ui.act(|window, _| {
         assert_named(
             window,
@@ -117,6 +121,75 @@ fn each_machines_fields_are_named_after_it() {
             ],
         );
     });
+}
+
+/// A machine's icon, chosen from the button its Name field starts with,
+/// goes to the settings and shows as chosen when the grid opens again;
+/// this machine's stays unset, showing its default. A page that differs by
+/// machine lists them, with their icons, in a dropdown of rho-ui's own,
+/// which shows the one picked.
+#[test]
+fn a_machines_icon_is_chosen_from_its_name_field() {
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
+    let DaemonTarget::Socket(remote_socket) = remote.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("box")];
+    let mut ui = Harness::open_with(
+        "machine-icon",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_sockets: vec![("box".to_owned(), remote_socket)],
+            ..Machines::default()
+        },
+    );
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    // Opens the grid and says which icons show as chosen: server, gpu.
+    let open = |ui: &mut Harness| {
+        ui.click("machine-icon-box");
+        ui.wait_until("the icons", |window, _, _| {
+            is_visible(window, "machine-icon-box=gpu")
+        });
+        ui.cx
+            .update_window(ui.window, |_, window, _| {
+                [
+                    checked(window, "machine-icon-box=server"),
+                    checked(window, "machine-icon-box=gpu"),
+                ]
+            })
+            .expect("window is open")
+    };
+    assert_eq!(open(&mut ui), [Some(true), Some(false)], "the default");
+    ui.shot("open");
+
+    ui.click("machine-icon-box=gpu");
+    ui.wait_until("the grid closed", |window, _, _| {
+        !is_visible(window, "machine-icon-box=gpu")
+    });
+    ui.cx.update(|cx| {
+        let settings = cx.global::<Settings>();
+        let icon = settings.machine("box").and_then(|box_| box_.icon);
+        assert_eq!(icon, Some(MachineIcon::Gpu));
+        assert_eq!(settings.local_icon, None, "this machine's is untouched");
+    });
+    assert_eq!(open(&mut ui), [Some(false), Some(true)]);
+    ui.shot("chosen");
+    ui.act(|window, cx| window.press("escape", cx));
+
+    open_settings_page(&mut ui, "Rho");
+    ui.click("machine-picker-machine");
+    click_menu_item(&mut ui, "box");
+    ui.wait_until("the page on box", |window, _, _| {
+        window
+            .try_find("machine-picker-machine")
+            .is_some_and(|picker| picker.label() == Some("Machine: box"))
+    });
+    ui.shot("rho-page");
 }
 
 /// Asserts that each name names one control, inside element `id`:

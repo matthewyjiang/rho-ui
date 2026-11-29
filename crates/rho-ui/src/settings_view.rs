@@ -27,19 +27,23 @@ mod sync;
 mod theme_picker;
 mod worktrees;
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
+    button::Button,
     dialog::DialogEntrance,
     group_box::GroupBoxVariant,
     h_flex,
+    menu::{DropdownMenu as _, PopupMenuItem},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings as SettingsPanel},
-    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, size, App, AppContext as _, Context, Entity, FontWeight, Hsla,
+    div, rems, size, Anchor, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
     Window,
@@ -404,27 +408,75 @@ fn machine_picker(
     view: WeakEntity<SettingsView>,
     pick: fn(&mut SettingsView, MachineId, &mut Context<'_, SettingsView>),
 ) -> SettingItem {
-    let options: Vec<(SharedString, SharedString)> = machines
-        .iter()
-        .map(|machine| {
-            let id = SharedString::from(machine.id.as_str().to_owned());
-            (id, machine.label.clone())
-        })
-        .collect();
-    let shown = SharedString::from(shown.as_str().to_owned());
     SettingItem::new(
         "Machine",
-        SettingField::dropdown(
-            options,
-            move |_: &App| shown.clone(),
-            move |id: SharedString, cx: &mut App| {
-                let _ = view.update(cx, |this, cx| pick(this, MachineId::from(&*id), cx));
-            },
-        )
-        .w(rems(CONTROL_REMS))
-        .justify_between(),
+        machine_dropdown("Machine", machines, shown, move |machine, cx| {
+            let _ = view.update(cx, |this, cx| pick(this, machine, cx));
+        }),
     )
     .description(description)
+}
+
+/// A dropdown of `machines`, each with its icon, set to `shown`; `pick`
+/// takes the one chosen. Kit's `SettingField::dropdown`, with icons: its
+/// options are text alone. `title` names it, with the machine shown, for
+/// assistive technology, and ends its element ID, `machine-picker-{title}`.
+fn machine_dropdown(
+    title: &'static str,
+    machines: &Machines,
+    shown: &MachineId,
+    pick: impl Fn(MachineId, &mut App) + 'static,
+) -> SettingField<SharedString> {
+    let choices: Vec<(MachineId, SharedString, Icon)> = machines
+        .iter()
+        .map(|machine| {
+            let icon = Icon::new(machine.icon.lucide());
+            (machine.id.clone(), machine.label.clone(), icon)
+        })
+        .collect();
+    let (shown, label, icon) = (shown.clone(), machines.label(shown), machines.icon(shown));
+    let id = SharedString::from(format!("machine-picker-{}", title.to_lowercase()));
+    let pick = Rc::new(pick);
+    SettingField::render(move |options, _, _| {
+        let (choices, shown, pick) = (choices.clone(), shown.clone(), Rc::clone(&pick));
+        Button::new(id.clone())
+            .outline()
+            .with_size(options.size())
+            .disabled(options.is_disabled())
+            .w(rems(CONTROL_REMS))
+            .justify_between()
+            // One child, so the caret alone goes to the end; a long label
+            // ends in "…", as Kit's does.
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_2()
+                    .child(Icon::new(icon.lucide()).small().flex_shrink_0())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(label.clone()),
+                    ),
+            )
+            .accessibility_label(format!("{title}: {label}"))
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                choices.iter().fold(
+                    menu.check_side(Side::Right),
+                    |menu, (machine, label, icon)| {
+                        let (machine, pick) = (machine.clone(), Rc::clone(&pick));
+                        menu.item(
+                            PopupMenuItem::new(label.clone())
+                                .icon(icon.clone())
+                                .checked(machine == shown)
+                                .on_click(move |_, _, cx| pick(machine.clone(), cx)),
+                        )
+                    },
+                )
+            })
+    })
 }
 
 /// How a value reads: muted when it stands in for one not known yet.
@@ -441,17 +493,20 @@ impl Tone {
             Tone::Muted => cx.theme().muted_foreground,
         }
     }
+
+    /// `text` as a value reads.
+    fn text(self, text: impl Into<SharedString>, cx: &App) -> Div {
+        div()
+            .text_sm()
+            .text_color(self.color(cx))
+            .child(text.into())
+    }
 }
 
 /// A value to read, not change.
 fn value(text: impl Into<SharedString>, tone: Tone) -> SettingField<SharedString> {
     let text = text.into();
-    SettingField::render(move |_, _, cx| {
-        div()
-            .text_sm()
-            .text_color(tone.color(cx))
-            .child(text.clone())
-    })
+    SettingField::render(move |_, _, cx| tone.text(text.clone(), cx))
 }
 
 /// How a row's status reads.

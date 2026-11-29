@@ -9,14 +9,19 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    setting::{SettingField, SettingGroup, SettingItem, SettingPage},
-    IconName, Sizable as _,
+    label::Label,
+    setting::{RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage},
+    v_flex, AxisExt as _, Icon, IconName, Sizable as _,
 };
-use gpui_kit::{div, App, Entity, ParentElement as _, SharedString, Styled as _};
+use gpui_kit::{
+    div, prelude::FluentBuilder as _, AnyElement, App, Entity, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _,
+};
 
 use super::{page_header, value, Tone};
 use crate::{
     app_update::{render_offer as render_app_offer, AppUpdate},
+    machine_icon::MachineIcon,
     machines::{self, DaemonAction, MachineId, MachineStatus, Machines},
     rho_install::{render_offer, Installs},
     settings::{self, Settings},
@@ -67,6 +72,7 @@ pub(super) fn about_page(
         .items(machines_read.iter().flat_map(|machine| {
             let label = machine.label.clone();
             let id = &machine.id;
+            let row = |field, description| machine_row(machine.icon, &label, description, field);
             let restart = || DaemonButton {
                 name: "restart",
                 label: "Restart…",
@@ -92,7 +98,7 @@ pub(super) fn about_page(
                     } else {
                         format!("Process {pid}")
                     };
-                    SettingItem::new(label.clone(), field).description(pid)
+                    row(field, Some(pid.into()))
                 }
                 Some(MachineStatus::Stopped) => {
                     let start = DaemonButton {
@@ -102,7 +108,7 @@ pub(super) fn about_page(
                         action: DaemonAction::Connect(id.clone()),
                     };
                     let field = controls(machines, id, "Stopped".into(), vec![start]);
-                    SettingItem::new(label.clone(), field)
+                    row(field, None)
                 }
                 Some(MachineStatus::OlderDaemon { .. }) => {
                     let buttons = if machines_read.restarts_older(id) {
@@ -111,19 +117,14 @@ pub(super) fn about_page(
                         Vec::new()
                     };
                     let field = controls(machines, id, "Older than rho-ui".into(), buttons);
-                    SettingItem::new(label.clone(), field).description(machines::OLDER_DAEMON)
+                    row(field, Some(machines::OLDER_DAEMON.into()))
                 }
                 Some(MachineStatus::OlderRho) => {
                     let field = controls(machines, id, "Older than rho-ui".into(), Vec::new());
-                    SettingItem::new(label.clone(), field).description(machines::OLDER_RHO)
+                    row(field, Some(machines::OLDER_RHO.into()))
                 }
-                None | Some(MachineStatus::Connecting) => {
-                    SettingItem::new(label.clone(), value("Connecting…", Tone::Muted))
-                }
-                Some(MachineStatus::Failed(why)) => {
-                    SettingItem::new(label.clone(), value("Can't reach", Tone::Muted))
-                        .description(why.clone())
-                }
+                None | Some(MachineStatus::Connecting) => row(muted("Connecting…"), None),
+                Some(MachineStatus::Failed(why)) => row(muted("Can't reach"), Some(why.clone())),
             };
             // What its rho needs, on a row of its own under it.
             let offer = installs.read(cx).offer(id, cx).map(|offer| {
@@ -159,6 +160,53 @@ fn warn_item() -> SettingItem {
     )
 }
 
+/// What a machine's row shows at its end.
+type RowEnd = Box<dyn Fn(&RenderOptions, &mut App) -> AnyElement>;
+
+/// A machine's row, laid out as Kit's setting row is, with `icon` before
+/// `label`: Kit's row titles are text alone. `end` draws the rest. Like
+/// Kit's, it stacks in a narrow dialog, and search finds its label and
+/// description.
+fn machine_row(
+    icon: MachineIcon,
+    label: &SharedString,
+    description: Option<SharedString>,
+    end: RowEnd,
+) -> SettingItem {
+    let keywords: Vec<SharedString> = std::iter::once(label.clone())
+        .chain(description.clone())
+        .collect();
+    let label = label.clone();
+    SettingItem::render(move |options, _, cx| {
+        let title = h_flex()
+            .gap_2()
+            .items_start()
+            .child(Icon::new(icon.lucide()).small().mt_0p5())
+            .child(
+                // Shrinks, so a long description wraps.
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Label::new(label.clone()).text_sm())
+                    .when_some(description.clone(), |this, description| {
+                        this.child(Tone::Muted.text(description, cx))
+                    }),
+            );
+        let row = if options.layout().is_vertical() {
+            v_flex().child(title.w_full())
+        } else {
+            h_flex().justify_between().child(title.flex_1().max_w_3_5())
+        };
+        row.w_full().gap_3().child(end(options, cx))
+    })
+    .keywords(keywords)
+}
+
+/// Muted `text` at a row's end, for a daemon there is none to show of yet.
+fn muted(text: &'static str) -> RowEnd {
+    Box::new(move |_, cx| Tone::Muted.text(text, cx).into_any_element())
+}
+
 /// `text` about `machine`'s daemon, with a button for each of `buttons`,
 /// which asks `machines` for its action. Each button is named for
 /// assistive technology by [`Machines::control_name`].
@@ -167,9 +215,9 @@ fn controls(
     machine: &MachineId,
     text: SharedString,
     buttons: Vec<DaemonButton>,
-) -> SettingField<SharedString> {
+) -> RowEnd {
     let (machines, machine) = (machines.clone(), machine.clone());
-    SettingField::render(move |options, _, cx| {
+    Box::new(move |options, cx| {
         let buttons = buttons.iter().map(|control| {
             let name = machines.read(cx).control_name(control.label, &machine);
             let (machines, action) = (machines.clone(), control.action.clone());
@@ -188,5 +236,6 @@ fn controls(
             .gap_2()
             .child(div().text_sm().child(text.clone()))
             .children(buttons)
+            .into_any_element()
     })
 }
