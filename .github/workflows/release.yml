@@ -98,7 +98,7 @@ jobs:
           cp target/release/rho-ui assets/rho-ui.desktop assets/icon.svg LICENSE "$NAME/"
           tar -czf "dist/$NAME.tar.gz" "$NAME"
 
-      # Rho.app, signed ad hoc only: docs/guide/getting-started.md says how
+      # Rho.app, signed ad hoc only: docs/guide/install.md says how
       # to open one downloaded from a browser.
       - name: Package for macOS
         if: runner.os == 'macOS'
