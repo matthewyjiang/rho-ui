@@ -43,7 +43,7 @@ RHO_UI_LIVE_RHO=/path/to/rho cargo test -p rho-ui live_background -- --ignored -
 RHO_HOME=/path/to/home RHO_UI_LIVE_RHO=/path/to/rho RHO_UI_LIVE_REPO=/path/to/repo cargo test -p rho-ui live_lead -- --ignored --nocapture
 ```
 
-`live_sessions` checks a lead's `sessions` calls without a model: rho's fixture model (`RHO_TUI_TEST_MODE=matrix`) has a session started from the sidebar start a worker, wait on it, prompt it and wait again through rho's real `sessions` tool. Every step must name the worker, and the prompt step's link must open it. The test gives the daemon a rho home and a workspace of its own and stops the daemon at the end, so it needs only a rho 3.7 or later, such as one built from main. Hold a build lock with `flock -o`: the daemon it starts would otherwise keep the lock after the test ends.
+`live_sessions` checks a lead's `sessions` calls without a model: rho's fixture model (`RHO_TUI_TEST_MODE=matrix`) has a session started from the sidebar start a worker, wait on it, prompt it and wait again through rho's real `sessions` tool. Every step must name the worker, and the prompt step's link must open it. The test gives the daemon a rho home and a workspace of its own and stops the daemon at the end, so it needs only a debug build of rho 3.7 or later: rho builds its fixture model only into debug builds. Hold a build lock with `flock -o`: the daemon it starts would otherwise keep the lock after the test ends.
 
 ```bash
 RHO_UI_LIVE_RHO=/path/to/rho cargo test -p rho-ui live_sessions -- --ignored --nocapture

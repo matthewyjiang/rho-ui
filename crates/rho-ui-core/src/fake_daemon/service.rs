@@ -437,12 +437,14 @@ fn other_ask(prompt: &str) -> Option<(Ask, Option<InputTimeout>)> {
                 .duration_since(UNIX_EPOCH)
                 .expect("the clock is past 1970")
                 .as_millis();
+            let assumption = "The repo is Rust, so you want Rust".to_owned();
             let timeout = InputTimeout {
                 deadline_ms: u64::try_from(deadline_ms).expect("a deadline before 2554"),
                 answer: InputAnswer::Answers {
                     answers: [("lang".to_owned(), vec!["rust".to_owned()])].into(),
                 },
-                reason: "The repo is Rust, so you want Rust".to_owned(),
+                reason: assumption.clone(),
+                assumption: Some(assumption),
             };
             Some((questions(None), Some(timeout)))
         }
