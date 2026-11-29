@@ -348,8 +348,8 @@ fn offer(
 }
 
 /// What `offer` says, and the button that acts on it, for `machine`,
-/// named `tag` where machines need telling apart: the sidebar's footer and
-/// the About page draw it.
+/// named `tag` where machines need telling apart, as are its buttons'
+/// accessible names: the sidebar's footer and the About page draw it.
 pub(crate) fn render_offer(
     installs: &Entity<Installs>,
     machine: &MachineId,
@@ -361,11 +361,13 @@ pub(crate) fn render_offer(
     // " on box", or nothing with no tag.
     let on = |preposition: &str| tag.map_or_default(|tag| format!(" {preposition} {tag}"));
     let line = |text: String| div().text_xs().text_color(muted).child(text);
+    let named = |label: &str| control_name(installs, machine, tag, label, cx);
     let button = |action: &str, label: &'static str| {
         Button::new(SharedString::from(format!("{action}-rho-{machine}")))
             .outline()
             .xsmall()
             .label(label)
+            .accessibility_label(named(label))
     };
     let act = |run: fn(&mut Installs, &MachineId, &mut Context<'_, Installs>)| {
         let (installs, machine) = (installs.clone(), machine.clone());
@@ -432,7 +434,7 @@ pub(crate) fn render_offer(
                 "Rho v{latest} available{}. Update it in a terminal:",
                 on("for")
             )))
-            .child(render_command(machine, command, cx))
+            .child(render_command(machine, command, named("Copy"), cx))
             .into_any_element(),
         Offer::Restart {
             version,
@@ -458,6 +460,26 @@ pub(crate) fn render_offer(
     }
 }
 
+/// The accessible name of `label`, a control of `machine`'s offer: by
+/// [`Machines::control_name`] where `tag` tells machines apart, else the
+/// label alone.
+fn control_name(
+    installs: &Entity<Installs>,
+    machine: &MachineId,
+    tag: Option<&str>,
+    label: &str,
+    cx: &App,
+) -> SharedString {
+    match tag {
+        Some(_) => installs
+            .read(cx)
+            .machines
+            .read(cx)
+            .control_name(label, machine),
+        None => label.to_owned().into(),
+    }
+}
+
 /// Why `change` failed on `machine`, named by `on`, in an alert.
 fn render_failure(machine: &MachineId, change: Change, on: &str, why: &str) -> Div {
     let title = match change {
@@ -474,8 +496,14 @@ fn render_failure(machine: &MachineId, change: Change, on: &str, why: &str) -> D
     )
 }
 
-/// `command`, which updates rho in a terminal, with a button to copy it.
-fn render_command(machine: &MachineId, command: &SharedString, cx: &App) -> impl IntoElement {
+/// `command`, which updates rho in a terminal, with a button to copy it,
+/// named `copy` for assistive technology.
+fn render_command(
+    machine: &MachineId,
+    command: &SharedString,
+    copy: SharedString,
+    cx: &App,
+) -> impl IntoElement {
     h_flex()
         .gap_1()
         .child(
@@ -489,7 +517,8 @@ fn render_command(machine: &MachineId, command: &SharedString, cx: &App) -> impl
         .child(
             Clipboard::new(SharedString::from(format!("copy-rho-update-{machine}")))
                 .value(command.clone())
-                .tooltip("Copy"),
+                .tooltip("Copy")
+                .accessibility_label(copy),
         )
 }
 

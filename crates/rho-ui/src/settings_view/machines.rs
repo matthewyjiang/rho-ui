@@ -21,21 +21,22 @@ use gpui_kit::{
 
 use super::{update, SettingsView, CONTROL_REMS};
 use crate::{
-    machines::{host_problem, RemoteMachine, DEFAULT_REMOTE_RHO},
+    machines::{self, host_problem, MachineId, Machines, RemoteMachine, DEFAULT_REMOTE_RHO},
     settings::Settings,
 };
 
-/// The page's own state: this machine's clone folder, the host being
-/// typed, and each remote machine's fields.
+/// The page's own state: this machine's name and clone folder, the host
+/// being typed, and each remote machine's fields. This machine's name and
+/// clone folder apply as typed, and follow the settings when another
+/// window changes them.
 pub(super) struct MachineFields {
-    /// Applies as typed, and follows the settings when another window
-    /// changes them.
+    local_name: Entity<InputState>,
     local_clone_folder: Entity<InputState>,
     new_host: Entity<InputState>,
     /// Why the typed host can't be added, once Add was pressed.
     problem: Option<SharedString>,
     remote: Vec<RemoteFields>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 /// One remote machine's fields. Its name shows the host while empty and
@@ -55,6 +56,21 @@ const DEFAULT_CLONE_FOLDER: &str = "$RHO_HOME/projects";
 
 impl MachineFields {
     pub(super) fn new(window: &mut Window, cx: &mut Context<'_, SettingsView>) -> Self {
+        let label = cx.global::<Settings>().local_label.clone();
+        let local_name = cx.new(|cx| InputState::new(window, cx).default_value(label));
+        let local_name_typed = cx.subscribe_in(
+            &local_name,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let label = input.read(cx).value();
+                    set_local_label(&label, cx);
+                    // Emptied while already "local", the settings don't
+                    // change, so nothing else puts "local" back.
+                    this.sync_local_name(window, cx);
+                }
+            },
+        );
         let folder = cx.global::<Settings>().local_clone_folder.clone();
         let local_clone_folder = cx.new(|cx| {
             InputState::new(window, cx)
@@ -88,15 +104,17 @@ impl MachineFields {
         );
         // Machines come and go from this page, or from another window's.
         let machines = cx.observe_global_in::<Settings>(window, |this, window, cx| {
+            this.sync_local_name(window, cx);
             this.sync_local_clone_folder(window, cx);
             this.sync_machine_fields(window, cx);
         });
         Self {
+            local_name,
             local_clone_folder,
             new_host,
             problem: None,
             remote: Vec::new(),
-            _subscriptions: [local_folder_typed, subscription, machines],
+            _subscriptions: [local_name_typed, local_folder_typed, subscription, machines],
         }
     }
 }
@@ -120,6 +138,17 @@ impl SettingsView {
             .new_host
             .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
+    }
+
+    /// Shows this machine's name as the settings hold it: [`machines::LOCAL`]
+    /// once the field is emptied.
+    fn sync_local_name(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let label = cx.global::<Settings>().local_label.clone();
+        self.machines.local_name.update(cx, |input, cx| {
+            if input.value() != label {
+                input.set_value(label, window, cx);
+            }
+        });
     }
 
     /// Shows this machine's clone folder as the settings hold it, unless the
@@ -201,41 +230,38 @@ impl SettingsView {
         }
     }
 
-    /// The Machines page.
+    /// The Machines page. Each machine's controls are named for a screen
+    /// reader by [`Machines::control_name`].
     pub(super) fn machines_page(&self, cx: &mut Context<'_, Self>) -> SettingPage {
+        let machines = self.machine_list.read(cx);
+        let local = MachineId::local();
+        let remote: Vec<SettingGroup> = self
+            .machines
+            .remote
+            .iter()
+            .map(|fields| machine_group(fields, machines))
+            .collect();
         let this_machine = SettingGroup::new()
             .title("This machine")
             .item(
                 SettingItem::new(
-                    "Name",
-                    SettingField::input(
-                        |cx: &App| cx.global::<Settings>().local_label.clone(),
-                        |label: SharedString, cx: &mut App| {
-                            let label = if label.trim().is_empty() {
-                                crate::machines::LOCAL.into()
-                            } else {
-                                label
-                            };
-                            update(cx, |settings| settings.local_label = label);
-                        },
-                    )
-                    .w(rems(CONTROL_REMS)),
+                    Field::Name.title(),
+                    field_input(Field::Name, &local, machines, &self.machines.local_name),
                 )
                 .description("Shown in the sidebar."),
             )
             .item(
                 SettingItem::new(
-                    "Clone folder",
-                    field_input("Clone folder", &self.machines.local_clone_folder),
+                    Field::CloneFolder.title(),
+                    field_input(
+                        Field::CloneFolder,
+                        &local,
+                        machines,
+                        &self.machines.local_clone_folder,
+                    ),
                 )
                 .description(CLONE_FOLDER_NOTE),
             );
-        let remote = self
-            .machines
-            .remote
-            .iter()
-            .map(machine_group)
-            .collect::<Vec<_>>();
         SettingPage::new("Machines")
             .icon(Lucide::Server)
             .header_style(&super::page_header())
@@ -298,24 +324,32 @@ impl SettingsView {
 }
 
 /// One remote machine, titled by its host: its name, its `rho` program,
-/// its clone folder, and Remove.
-fn machine_group(fields: &RemoteFields) -> SettingGroup {
+/// its clone folder, and Remove, each named after it as `machines` call it.
+fn machine_group(fields: &RemoteFields, machines: &Machines) -> SettingGroup {
     let host = fields.host.clone();
+    let id = MachineId::remote(&host);
     let remove_host = host.clone();
+    let remove_name = SharedString::from(format!("Remove {}", machines.spoken_label(&id)));
     SettingGroup::new()
         .title(host.clone())
         .item(
-            SettingItem::new("Name", field_input("Name", &fields.name))
-                .description("Shown in the sidebar."),
-        )
-        .item(
-            SettingItem::new("Rho path", field_input("Rho path", &fields.rho))
-                .description("Use an absolute path if ssh can't find it."),
+            SettingItem::new(
+                Field::Name.title(),
+                field_input(Field::Name, &id, machines, &fields.name),
+            )
+            .description("Shown in the sidebar."),
         )
         .item(
             SettingItem::new(
-                "Clone folder",
-                field_input("Clone folder", &fields.clone_folder),
+                Field::Rho.title(),
+                field_input(Field::Rho, &id, machines, &fields.rho),
+            )
+            .description("Use an absolute path if ssh can't find it."),
+        )
+        .item(
+            SettingItem::new(
+                Field::CloneFolder.title(),
+                field_input(Field::CloneFolder, &id, machines, &fields.clone_folder),
             )
             .description(CLONE_FOLDER_NOTE),
         )
@@ -328,6 +362,7 @@ fn machine_group(fields: &RemoteFields) -> SettingGroup {
                         .outline()
                         .with_size(options.size())
                         .label("Remove")
+                        .accessibility_label(remove_name.clone())
                         .on_click(move |_, _, cx| {
                             let host = host.clone();
                             update(cx, |settings| {
@@ -340,13 +375,50 @@ fn machine_group(fields: &RemoteFields) -> SettingGroup {
         )
 }
 
-/// A text field the page keeps the state of, so it can show a default as
-/// its placeholder; `label` names it for assistive technology.
-fn field_input(label: &'static str, state: &Entity<InputState>) -> SettingField<SharedString> {
+/// A text field a machine has on the page.
+#[derive(Clone, Copy)]
+enum Field {
+    Name,
+    Rho,
+    CloneFolder,
+}
+
+impl Field {
+    /// What its row says, which begins its accessible name.
+    fn title(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Rho => "Rho path",
+            Self::CloneFolder => "Clone folder",
+        }
+    }
+
+    /// What its element ID begins with; the machine's ID ends it.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Name => "machine-name",
+            Self::Rho => "machine-rho",
+            Self::CloneFolder => "machine-clone-folder",
+        }
+    }
+}
+
+/// `field` of `machine`, a text field the page keeps the state of, so it
+/// can show a default as its placeholder. Its element ID is
+/// `{field id}-{machine}`, and `machines` name it for assistive technology.
+fn field_input(
+    field: Field,
+    machine: &MachineId,
+    machines: &Machines,
+    state: &Entity<InputState>,
+) -> SettingField<SharedString> {
     let state = state.clone();
+    let id = SharedString::from(format!("{}-{machine}", field.id()));
+    let name = machines.control_name(field.title(), machine);
     SettingField::render(move |options, _, _| {
         Input::new(&state)
-            .aria_label(label)
+            .id(id.clone())
+            .aria_label(name.clone())
             .with_size(options.size())
             .w(rems(CONTROL_REMS))
     })
@@ -354,6 +426,18 @@ fn field_input(label: &'static str, state: &Entity<InputState>) -> SettingField<
 
 /// What a clone folder field says under it; the field shows the default.
 const CLONE_FOLDER_NOTE: &str = "Where the project list clones repositories.";
+
+/// Sets this machine's name, [`machines::LOCAL`] when emptied.
+fn set_local_label(label: &str, cx: &mut App) {
+    let label: SharedString = if label.trim().is_empty() {
+        machines::LOCAL.into()
+    } else {
+        label.to_owned().into()
+    };
+    if cx.global::<Settings>().local_label != label {
+        update(cx, |settings| settings.local_label = label);
+    }
+}
 
 /// Sets this machine's clone folder.
 fn set_local_clone_folder(folder: String, cx: &mut App) {
