@@ -120,6 +120,8 @@ pub(crate) enum Key {
     /// `local` or `new-worktree`; see
     /// [`crate::project_picker::LastCheckout`].
     Checkout,
+    /// Theme names, newest first; see [`crate::themes::RecentThemes`].
+    RecentThemes,
 }
 
 impl Key {
@@ -130,6 +132,7 @@ impl Key {
             Key::RightPanel => "right-panel",
             Key::RightPanelWidth => "right-panel-width",
             Key::Checkout => "checkout",
+            Key::RecentThemes => "recent-themes",
         }
     }
 }

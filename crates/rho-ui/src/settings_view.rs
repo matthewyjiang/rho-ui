@@ -2,7 +2,8 @@
 //! dialog over the window. Built from GPUI Kit's `Settings` component: pages
 //! on the left with a search, groups of items on the right. Each change
 //! applies at once and is saved. rho-ui's own settings come first, kept in
-//! its settings file: Appearance, Notifications, the Machines page in
+//! its settings file: Appearance, whose themes are in [`appearance`] and
+//! [`theme_picker`], Notifications, the Machines page in
 //! [`machines`], which ends with settings sync between machines, in
 //! [`sync`], and the forge CLIs on each machine in [`source_control`].
 //! Then come rho's own: each machine's sign-ins to providers, in
@@ -14,6 +15,7 @@
 //! shows the versions of rho-ui and of Rho on each machine.
 
 mod about;
+mod appearance;
 mod configured;
 mod machines;
 mod plugins;
@@ -21,6 +23,7 @@ mod providers;
 mod rho;
 mod source_control;
 mod sync;
+mod theme_picker;
 mod worktrees;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -51,8 +54,7 @@ use crate::{
     rho_install::Installs,
     rho_settings::RhoSettings,
     settings::{
-        update, Appearance, Notifications, Settings, SmoothScroll, UiScale, DEFAULT_CODE_FONT,
-        DEFAULT_UI_FONT,
+        update, Notifications, Settings, SmoothScroll, UiScale, DEFAULT_CODE_FONT, DEFAULT_UI_FONT,
     },
     sidebar::SidebarView,
     workspaces::Workspaces,
@@ -554,7 +556,7 @@ fn set_font(role: FontRole, family: SharedString, cx: &mut App) {
 }
 
 impl SettingsView {
-    /// The Appearance page: the theme, the scale, the fonts, and whether
+    /// The Appearance page: the mode and themes, the scale, the fonts, and whether
     /// scrolling glides.
     fn appearance_page(&self) -> SettingPage {
         let control =
@@ -565,10 +567,6 @@ impl SettingsView {
                 let percent = SharedString::from(scale.percent().to_string());
                 (percent, format!("{}%", scale.percent()).into())
             })
-            .collect();
-        let themes: Vec<(SharedString, SharedString)> = Appearance::CHOICES
-            .into_iter()
-            .map(|choice| (choice.name().into(), choice.label().into()))
             .collect();
         let scrolls: Vec<(SharedString, SharedString)> = SmoothScroll::CHOICES
             .into_iter()
@@ -582,22 +580,7 @@ impl SettingsView {
             .group(
                 // One group: a title would only repeat the page's.
                 SettingGroup::new().items([
-                    SettingItem::new(
-                        "Theme",
-                        control(
-                            SettingField::dropdown(
-                                themes,
-                                |cx: &App| cx.global::<Settings>().appearance.name().into(),
-                                |name: SharedString, cx: &mut App| {
-                                    if let Some(appearance) = Appearance::from_name(&name) {
-                                        update(cx, |settings| settings.appearance = appearance);
-                                    }
-                                },
-                            )
-                            .default_value(Appearance::default().name()),
-                        ),
-                    )
-                    .description("Dark, light, or whichever your desktop uses."),
+                    appearance::theme_item(),
                     SettingItem::new(
                         "UI scale",
                         control(

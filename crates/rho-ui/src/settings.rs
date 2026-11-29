@@ -1,4 +1,4 @@
-//! rho-ui's own settings: light or dark, UI scale, fonts, whether scrolling
+//! rho-ui's own settings: light or dark and the theme for each, UI scale, fonts, whether scrolling
 //! glides, which sessions send desktop notifications, whether the sidebar
 //! warns of a daemon of another build, the machines it connects to, and the
 //! forge CLIs' programs on each. They live in `settings` in rho-ui's config
@@ -24,7 +24,7 @@ use crate::{
     attention::Call,
     forge::{CliPaths, ForgeCli},
     machines::{MachineId, RemoteMachine, LOCAL},
-    store,
+    store, themes,
 };
 
 /// The UI font when none is set.
@@ -117,12 +117,37 @@ impl Appearance {
             .find(|choice| choice.name() == name)
     }
 
+    /// The appearance after choosing a theme for `mode`: a fixed one
+    /// switches to that mode, so the choice shows; System stays, and shows
+    /// it when the desktop asks for that mode.
+    pub(crate) fn after_choosing(self, mode: ThemeMode) -> Self {
+        match self {
+            Appearance::System => Appearance::System,
+            Appearance::Light | Appearance::Dark => mode.into(),
+        }
+    }
+
     /// The theme mode to show while the desktop asks for `system`.
     pub(crate) fn mode(self, system: WindowAppearance) -> ThemeMode {
+        self.fixed().unwrap_or_else(|| system.into())
+    }
+
+    /// The mode it holds to, unless it follows the desktop.
+    pub(crate) fn fixed(self) -> Option<ThemeMode> {
         match self {
-            Appearance::System => system.into(),
-            Appearance::Light => ThemeMode::Light,
-            Appearance::Dark => ThemeMode::Dark,
+            Appearance::System => None,
+            Appearance::Light => Some(ThemeMode::Light),
+            Appearance::Dark => Some(ThemeMode::Dark),
+        }
+    }
+}
+
+impl From<ThemeMode> for Appearance {
+    fn from(mode: ThemeMode) -> Self {
+        if mode.is_dark() {
+            Appearance::Dark
+        } else {
+            Appearance::Light
         }
     }
 }
@@ -237,6 +262,10 @@ impl Notifications {
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
     pub(crate) appearance: Appearance,
+    /// The names of the themes for light and for dark; see
+    /// [`crate::themes::Themes::pick`].
+    pub(crate) light_theme: SharedString,
+    pub(crate) dark_theme: SharedString,
     pub(crate) ui_scale: UiScale,
     pub(crate) smooth_scroll: SmoothScroll,
     pub(crate) notifications: Notifications,
@@ -283,6 +312,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: Appearance::default(),
+            light_theme: themes::DEFAULT_LIGHT.into(),
+            dark_theme: themes::DEFAULT_DARK.into(),
             ui_scale: UiScale::default(),
             smooth_scroll: SmoothScroll::default(),
             notifications: Notifications::default(),
@@ -412,8 +443,10 @@ impl Settings {
     /// `.<program>`.
     fn to_text(&self) -> String {
         let mut text = format!(
-            "appearance = {}\nui_scale = {}\nsmooth_scroll = {}\nnotifications = {}\nui_font = {}\ncode_font = {}\nwarn_other_builds = {}\nlocal.label = {}\nlocal.clone_folder = {}\n",
+            "appearance = {}\nlight_theme = {}\ndark_theme = {}\nui_scale = {}\nsmooth_scroll = {}\nnotifications = {}\nui_font = {}\ncode_font = {}\nwarn_other_builds = {}\nlocal.label = {}\nlocal.clone_folder = {}\n",
             self.appearance.name(),
+            self.light_theme,
+            self.dark_theme,
             self.ui_scale.percent(),
             self.smooth_scroll.name(),
             self.notifications.name(),
@@ -442,12 +475,31 @@ impl Settings {
         text
     }
 
+    /// The name of the theme chosen for `mode`.
+    pub(crate) fn theme(&self, mode: ThemeMode) -> &SharedString {
+        if mode.is_dark() {
+            &self.dark_theme
+        } else {
+            &self.light_theme
+        }
+    }
+
+    /// Chooses theme `name` for `mode`; see [`Appearance::after_choosing`].
+    pub(crate) fn set_theme(&mut self, name: SharedString, mode: ThemeMode) {
+        if mode.is_dark() {
+            self.dark_theme = name;
+        } else {
+            self.light_theme = name;
+        }
+        self.appearance = self.appearance.after_choosing(mode);
+    }
+
     /// Makes `self` the current settings and applies them to the theme and
     /// every window.
     pub(crate) fn apply(self, cx: &mut App) {
         // First: loading a mode's theme resets what the theme file sets.
         let mode = self.appearance.mode(cx.window_appearance());
-        Theme::change(mode, None, cx);
+        themes::show(&self, mode, cx);
         let installed = cx.text_system().all_font_names();
         // A font that isn't installed falls back to the default, and if that
         // is missing too, to GPUI Kit's own choice: a missing family can
@@ -529,6 +581,8 @@ fn parse(text: &str) -> Settings {
                     settings.notifications = notifications;
                 }
             }
+            "light_theme" if !value.is_empty() => settings.light_theme = value.to_owned().into(),
+            "dark_theme" if !value.is_empty() => settings.dark_theme = value.to_owned().into(),
             "ui_font" if !value.is_empty() => settings.ui_font = value.to_owned().into(),
             "code_font" if !value.is_empty() => settings.code_font = value.to_owned().into(),
             "warn_other_builds" => {
@@ -590,6 +644,7 @@ mod tests {
         assert_eq!(settings.ui_scale, UiScale(125));
         assert_eq!(settings.code_font, "Fira Code");
         assert_eq!(settings.ui_font, DEFAULT_UI_FONT);
+        assert_eq!(settings.dark_theme, themes::DEFAULT_DARK);
         assert_eq!(parse("ui_scale = 133").ui_scale, UiScale::default());
         assert_eq!(parse("appearance = sepia").appearance, Appearance::Dark);
     }
@@ -597,6 +652,7 @@ mod tests {
     #[test]
     fn machines_survive_a_save_in_the_order_added() {
         let mut settings = Settings {
+            light_theme: "Ayu Light".into(),
             smooth_scroll: SmoothScroll::On,
             notifications: Notifications::NeedsYou,
             warn_other_builds: false,
@@ -617,6 +673,7 @@ mod tests {
         settings.machines = vec![workstation, RemoteMachine::new("me@node0.example.edu")];
         let read = parse(&settings.to_text());
         assert_eq!(read.machines, settings.machines);
+        assert_eq!(read.light_theme, "Ayu Light");
         assert_eq!(read.smooth_scroll, SmoothScroll::On);
         assert_eq!(read.notifications, Notifications::NeedsYou);
         assert!(!read.warn_other_builds);

@@ -1,0 +1,139 @@
+//! The Appearance page's mode tiles and the theme palette behind their
+//! "Change…" buttons.
+
+use std::time::Duration;
+
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use rho_ui_core::fake_daemon::Script;
+
+use super::{is_visible, open_settings, Harness};
+use crate::{
+    settings::{Appearance, Settings},
+    themes::RecentThemes,
+};
+
+/// The theme the window shows, and its mode.
+fn showing(ui: &mut Harness) -> (String, ThemeMode) {
+    ui.cx.update(|cx| {
+        let theme = Theme::global(cx);
+        (theme.theme_name().to_string(), theme.mode)
+    })
+}
+
+fn saved(ui: &mut Harness) -> Settings {
+    ui.cx.update(|cx| cx.global::<Settings>().clone())
+}
+
+/// Clicks `button` and waits for the palette, past its entrance.
+fn open_palette(ui: &mut Harness, button: &'static str) {
+    ui.click(button);
+    ui.wait_until("the theme palette", |window, _, _| {
+        is_visible(window, "command")
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.frame();
+}
+
+fn press(ui: &mut Harness, key: &str) {
+    ui.act(|window, cx| window.press(key, cx));
+}
+
+/// Moving through the dark themes shows each on the whole window and saves
+/// nothing; Escape puts the saved one back and leaves settings open; Enter
+/// keeps the one shown, which the palette then lists as recent.
+#[test]
+fn the_palette_previews_reverts_and_keeps() {
+    let mut ui = Harness::start("themes", Script::default());
+    open_settings(&mut ui);
+    ui.wait_until("the theme tiles", |window, _, _| {
+        is_visible(window, "appearance-dark")
+    });
+    ui.shot("tiles");
+
+    open_palette(&mut ui, "change-dark-theme");
+    assert_eq!(showing(&mut ui), ("rho Dark".to_owned(), ThemeMode::Dark));
+    press(&mut ui, "down");
+    ui.wait_until("the next theme shown", |_, cx, _| {
+        Theme::global(cx).theme_name() == "Ayu Dark"
+    });
+    assert_eq!(
+        saved(&mut ui).dark_theme,
+        "rho Dark",
+        "a preview saves nothing"
+    );
+    ui.shot("preview");
+
+    press(&mut ui, "escape");
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("the palette closed", |window, _, _| {
+        !is_visible(window, "command")
+    });
+    assert_eq!(showing(&mut ui), ("rho Dark".to_owned(), ThemeMode::Dark));
+    ui.act(|window, _| {
+        assert!(is_visible(window, "appearance-dark"), "settings stay open");
+    });
+    ui.shot("reverted");
+
+    open_palette(&mut ui, "change-dark-theme");
+    ui.act(|window, cx| window.input("tokyo", cx));
+    press(&mut ui, "down");
+    let (shown, _) = showing(&mut ui);
+    assert!(shown.starts_with("Tokyo"), "a match is shown: {shown}");
+    press(&mut ui, "enter");
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("the palette closed", |window, _, _| {
+        !is_visible(window, "command")
+    });
+    assert_eq!(
+        saved(&mut ui).dark_theme,
+        shown,
+        "Enter keeps the theme shown"
+    );
+    assert_eq!(showing(&mut ui).0, shown);
+    let recent = ui.cx.update(|cx| RecentThemes::of(ThemeMode::Dark, cx));
+    assert_eq!(
+        recent.first().map(|theme| theme.name().to_string()),
+        Some(shown.clone())
+    );
+
+    open_palette(&mut ui, "change-dark-theme");
+    ui.act(|window, _| {
+        let rows = window.find_all_by_label(&shown).len();
+        assert_eq!(
+            rows, 2,
+            "{shown} is listed under Recent and among the dark themes"
+        );
+    });
+    ui.shot("palette");
+}
+
+/// With Dark fixed, the Light palette shows the light themes on the window
+/// while it's open, and keeping one switches to light mode; a tile picks
+/// the mode.
+#[test]
+fn keeping_a_light_theme_in_dark_mode_switches_to_light() {
+    let mut ui = Harness::start("themes-light", Script::default());
+    open_settings(&mut ui);
+    open_palette(&mut ui, "change-light-theme");
+    ui.wait_until("the saved light theme shown", |_, cx, _| {
+        Theme::global(cx).mode == ThemeMode::Light
+    });
+    assert_eq!(saved(&mut ui).appearance, Appearance::Dark, "only shown");
+    press(&mut ui, "down");
+    let (shown, _) = showing(&mut ui);
+    press(&mut ui, "enter");
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("the palette closed", |window, _, _| {
+        !is_visible(window, "command")
+    });
+    let settings = saved(&mut ui);
+    assert_eq!(settings.appearance, Appearance::Light);
+    assert_eq!(settings.light_theme, shown);
+    assert_eq!(showing(&mut ui), (shown, ThemeMode::Light));
+    ui.shot("light");
+
+    ui.click("appearance-dark");
+    assert_eq!(saved(&mut ui).appearance, Appearance::Dark);
+    assert_eq!(showing(&mut ui), ("rho Dark".to_owned(), ThemeMode::Dark));
+}

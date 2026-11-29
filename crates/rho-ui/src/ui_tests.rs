@@ -77,6 +77,7 @@ mod plugins;
 mod sessions_steps;
 mod surfaces;
 mod sync;
+mod themes;
 mod tool_steps;
 
 /// Points the Vulkan loader at lavapipe before `main`, while the process has
