@@ -271,8 +271,7 @@ impl Timeout {
     }
 
     /// What the agent assumes in offering that answer, in one short line;
-    /// `None` when it gave no assumption. rho then sends the fallback in
-    /// its own words as the reason, which only repeats [`Self::fallback`].
+    /// `None` when it gave no assumption.
     pub fn assumption(&self) -> Option<&str> {
         self.assumption.as_deref()
     }
@@ -448,17 +447,14 @@ fn questions(ask: QuestionAsk, timeout: Option<InputTimeout>) -> (String, Option
         Reply::Fixed(InputAnswer::Decline),
     );
     let timeout = timeout.map(|timeout| {
-        let fallback = fallback(&timeout.answer, &questions);
-        // rho sends no "no assumption": it sends its own summary of the
-        // fallback as the reason, worded as `fallback` words it. A wire
-        // `Option` would let this go; until then, a rewording in rho shows
-        // that summary twice.
-        let reason = timeout.reason.trim();
-        let assumption = (!reason.is_empty() && reason != fallback).then(|| reason.to_owned());
         Timeout {
             deadline: UNIX_EPOCH + Duration::from_millis(timeout.deadline_ms),
-            fallback,
-            assumption,
+            fallback: fallback(&timeout.answer, &questions),
+            // As with the question's `reason` below: no empty line if rho
+            // sent one blank.
+            assumption: timeout
+                .assumption
+                .filter(|assumption| !assumption.trim().is_empty()),
         }
     });
     let form = Form::Questions(Questions {
@@ -562,11 +558,9 @@ fn question(question: rho_protocol::Question) -> Question {
     }
 }
 
-/// `answer` as a person reads it, worded as rho words it (its
-/// `questionnaire_expiry::fallback_summary`), so a reason that only repeats
-/// it reads as no assumption: each value as its choice's label, or as the
-/// text it is, and "none" for no value. With several questions answered,
-/// each answer is named by its question's header, else its ID.
+/// `answer` as a person reads it: each value as its choice's label, or as
+/// the text it is, and "none" for no value. With several questions
+/// answered, each answer is named by its question's header, else its ID.
 fn fallback(answer: &InputAnswer, questions: &[Question]) -> String {
     let answers = match answer {
         InputAnswer::Answers { answers } => answers,
@@ -774,29 +768,37 @@ mod tests {
     }
 
     #[test]
-    fn a_timeout_reads_its_fallback_as_rho_words_it_and_its_assumption() {
+    fn a_timeout_reads_its_fallback_and_the_agents_assumption() {
         let mut second = question_json("q2", "many");
         second["header"] = json!("Second");
         let two = request(&json!({"id": 4,
             "ask": {"kind": "question", "title": "Which?",
                 "questions": [question_json("q1", "one"), second]},
-            "timeout": {"deadline_ms": 10_000, "reason": "Defaults are safe here",
+            "timeout": {"deadline_ms": 10_000, "reason": "q1: One; Second: Two, mine",
                 "answer": {"kind": "answers", "answers": {"q1": ["v1"], "q2": ["v2", "mine"]}}}}));
         let timeout = two.timeout().expect("the request times out");
         assert_eq!(timeout.fallback(), "q1: One; Second: Two, mine");
-        assert_eq!(timeout.assumption(), Some("Defaults are safe here"));
         let now = UNIX_EPOCH + Duration::from_millis(4_000);
         assert_eq!(timeout.remaining(now), Duration::from_secs(6));
         let late = UNIX_EPOCH + Duration::from_secs(60);
         assert_eq!(timeout.remaining(late), Duration::ZERO);
 
-        let one = request(&json!({"id": 5,
-            "ask": {"kind": "question", "title": "Which?", "questions": [question_json("q1", "one")]},
-            "timeout": {"deadline_ms": 1, "reason": "Two",
-                "answer": {"kind": "answers", "answers": {"q1": ["v2"]}}}}));
-        let timeout = one.timeout().expect("the request times out");
-        assert_eq!(timeout.fallback(), "Two");
-        // rho's reason for a model that gave no assumption: the fallback.
-        assert_eq!(timeout.assumption(), None);
+        // rho fills `reason` either way; only `assumption` says the agent
+        // gave one.
+        let safe = "Defaults are safe here";
+        for (reason, assumption, shown) in [
+            (safe, Some(safe), Some(safe)),
+            (safe, None, None),
+            ("Two", None, None),
+            ("Two", Some("  "), None),
+        ] {
+            let one = request(&json!({"id": 5,
+                "ask": {"kind": "question", "title": "Which?", "questions": [question_json("q1", "one")]},
+                "timeout": {"deadline_ms": 1, "reason": reason, "assumption": assumption,
+                    "answer": {"kind": "answers", "answers": {"q1": ["v2"]}}}}));
+            let timeout = one.timeout().expect("the request times out");
+            assert_eq!(timeout.fallback(), "Two");
+            assert_eq!(timeout.assumption(), shown, "{reason:?}, {assumption:?}");
+        }
     }
 }

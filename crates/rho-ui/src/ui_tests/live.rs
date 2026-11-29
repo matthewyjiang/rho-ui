@@ -403,7 +403,7 @@ fn kinds(session: &Session, from: usize) -> Vec<&'static str> {
 /// it, prompts it and waits again, through rho's real `sessions` tool,
 /// with rho's fixture model making the calls. Each step names the worker,
 /// and its link opens the worker. `RHO_UI_LIVE_RHO` names a rho with the
-/// fixture model (`RHO_TUI_TEST_MODE=matrix`), built from main; the test
+/// fixture model (`RHO_TUI_TEST_MODE=matrix`), a debug build; the test
 /// gives its daemon a rho home and a workspace of their own, and stops it
 /// at the end. docs/testing.md has the recipe.
 #[cfg(unix)]
