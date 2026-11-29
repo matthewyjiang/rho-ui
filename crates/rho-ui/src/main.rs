@@ -240,6 +240,9 @@ gpui_kit::assets::icon_assets!(
         Triangle,
         Hexagon,
         Diamond,
+        // The folder chooser's messages: no match, a machine away.
+        SearchX,
+        Unplug,
         // The A2UI basic catalog's icons, for surfaces (`surface_view.rs`).
         BellOff,
         CalendarDays,
