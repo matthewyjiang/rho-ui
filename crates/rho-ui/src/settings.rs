@@ -23,6 +23,7 @@ use rho_ui_core::server::{
 use crate::{
     attention::Call,
     forge::{CliPaths, ForgeCli},
+    machine_icon::MachineIcon,
     machines::{MachineId, RemoteMachine, LOCAL},
     store, themes,
 };
@@ -276,6 +277,9 @@ pub(crate) struct Settings {
     pub(crate) warn_other_builds: bool,
     /// What the sidebar calls this machine.
     pub(crate) local_label: SharedString,
+    /// The icon chosen for this machine; `None` shows
+    /// [`MachineIcon::default_for`] it.
+    pub(crate) local_icon: Option<MachineIcon>,
     /// Where this machine clones projects; see
     /// [`crate::machines::Machine::clone_folder`].
     pub(crate) local_clone_folder: String,
@@ -321,6 +325,7 @@ impl Default for Settings {
             code_font: DEFAULT_CODE_FONT.into(),
             warn_other_builds: true,
             local_label: LOCAL.into(),
+            local_icon: None,
             local_clone_folder: String::new(),
             local_cli: CliPaths::default(),
             machines: Vec::new(),
@@ -437,10 +442,31 @@ impl Settings {
         }
     }
 
+    /// The icon `machine` shows: the one chosen, else its default.
+    pub(crate) fn icon(&self, machine: &MachineId) -> MachineIcon {
+        let chosen = if machine.is_local() {
+            self.local_icon
+        } else {
+            self.machine(machine.as_str())
+                .and_then(|remote| remote.icon)
+        };
+        chosen.unwrap_or_else(|| MachineIcon::default_for(machine))
+    }
+
+    /// Chooses the icon `machine` shows.
+    pub(crate) fn set_icon(&mut self, machine: &MachineId, icon: MachineIcon) {
+        if machine.is_local() {
+            self.local_icon = Some(icon);
+        } else if let Some(remote) = self.machine_mut(machine.as_str()) {
+            remote.icon = Some(icon);
+        }
+    }
+
     /// The settings file's text: `key = value` lines, `local.<program>` for
     /// each of this machine's CLIs with a program set, and for each remote
     /// machine `machine.<host>.label`, `.rho`, `.clone_folder` and
-    /// `.<program>`.
+    /// `.<program>`; `local.icon` and `machine.<host>.icon` once one is
+    /// chosen.
     fn to_text(&self) -> String {
         let mut text = format!(
             "appearance = {}\nlight_theme = {}\ndark_theme = {}\nui_scale = {}\nsmooth_scroll = {}\nnotifications = {}\nui_font = {}\ncode_font = {}\nwarn_other_builds = {}\nlocal.label = {}\nlocal.clone_folder = {}\n",
@@ -457,6 +483,9 @@ impl Settings {
             self.local_clone_folder,
         );
         // Writing to a String can't fail.
+        if let Some(icon) = self.local_icon {
+            let _ = writeln!(text, "local.icon = {}", icon.name());
+        }
         for (cli, path) in self.local_cli.iter() {
             let _ = writeln!(text, "local.{} = {path}", cli.program());
         }
@@ -468,6 +497,9 @@ impl Settings {
                 text,
                 "machine.{host}.label = {label}\nmachine.{host}.rho = {rho}\nmachine.{host}.clone_folder = {folder}\n"
             );
+            if let Some(icon) = machine.icon {
+                let _ = writeln!(text, "machine.{host}.icon = {}", icon.name());
+            }
             for (cli, path) in machine.cli.iter() {
                 let _ = writeln!(text, "machine.{host}.{} = {path}", cli.program());
             }
@@ -591,6 +623,7 @@ fn parse(text: &str) -> Settings {
                 }
             }
             "local.label" if !value.is_empty() => settings.local_label = value.to_owned().into(),
+            "local.icon" => settings.local_icon = MachineIcon::from_name(value),
             "local.clone_folder" => value.clone_into(&mut settings.local_clone_folder),
             key => {
                 if let Some(cli) = key.strip_prefix("local.").and_then(ForgeCli::from_program) {
@@ -621,6 +654,7 @@ fn machine_field(machines: &mut Vec<RemoteMachine>, host: &str, field: &str, val
     let machine = &mut machines[ix];
     match field {
         "label" => value.clone_into(&mut machine.label),
+        "icon" => machine.icon = MachineIcon::from_name(value),
         "rho" if !value.is_empty() => value.clone_into(&mut machine.rho),
         "clone_folder" => value.clone_into(&mut machine.clone_folder),
         program => {
@@ -657,6 +691,7 @@ mod tests {
             notifications: Notifications::NeedsYou,
             warn_other_builds: false,
             local_label: "laptop".into(),
+            local_icon: Some(MachineIcon::Desktop),
             local_clone_folder: "~/code".to_owned(),
             ..Settings::default()
         };
@@ -667,6 +702,7 @@ mod tests {
         workstation.label = "Workstation".to_owned();
         workstation.rho = "~/.cargo/bin/rho".to_owned();
         workstation.clone_folder = "/scratch/me".to_owned();
+        workstation.icon = Some(MachineIcon::Gpu);
         workstation
             .cli
             .set(ForgeCli::Gh, "~/.local/bin/gh".to_owned());
@@ -678,6 +714,7 @@ mod tests {
         assert_eq!(read.notifications, Notifications::NeedsYou);
         assert!(!read.warn_other_builds);
         assert_eq!(read.local_label, "laptop");
+        assert_eq!(read.local_icon, Some(MachineIcon::Desktop));
         assert_eq!(read.local_clone_folder, "~/code");
         assert_eq!(read.local_cli, settings.local_cli);
         assert_eq!(read.machines[1].shown_label(), "me@node0.example.edu");
@@ -686,6 +723,11 @@ mod tests {
                 .machines
                 .is_empty(),
             "hosts that can't name a machine are skipped"
+        );
+        assert_eq!(
+            parse("local.icon = toaster\n").local_icon,
+            None,
+            "an icon rho-ui doesn't know shows the default"
         );
     }
 }

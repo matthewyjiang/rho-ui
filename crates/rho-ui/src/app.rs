@@ -140,6 +140,7 @@ impl LaunchConfig {
         let local = Machine {
             id: MachineId::local(),
             label: settings.local_label.clone(),
+            icon: settings.icon(&MachineId::local()),
             target: self.local.daemon.clone(),
             rho: self.local.rho.clone(),
             clone_folder: settings.local_clone_folder.clone().into(),
@@ -149,6 +150,7 @@ impl LaunchConfig {
             Machine {
                 id: remote.id(),
                 label: remote.shown_label().to_owned().into(),
+                icon: settings.icon(&remote.id()),
                 target: daemon,
                 rho,
                 clone_folder: remote.clone_folder.clone().into(),
