@@ -52,9 +52,9 @@ Every folder in a machine's clone folder (`$RHO_HOME/projects` unless you set on
 
 Add the folders you work in elsewhere yourself, with **Add project…**, which browses the machine the session runs on in rho-ui's own folder chooser, the same on every machine and in a browser. Hidden folders show only once you type a name starting with `.`. Or type a path in the project search to browse there, or paste a git URL to clone it into the machine's clone folder.
 
-A project is a repository rather than one checkout of it. Adding a linked worktree or a subfolder adds the repository it belongs to. With several machines, checkouts of the same repository count as one project, matched by repository name, so a project missing from one machine offers to clone it there.
+The title bar's link to a project's repository page leaves out any credentials in its remote's URL.
 
-For a repository with an origin remote on a web host, the button beside the project's name in the title bar opens the repository's page in your browser. rho-ui leaves out any credentials in the remote's URL, and drops an ssh port.
+A project is a repository rather than one checkout of it. Adding a linked worktree or a subfolder adds the repository it belongs to. With several machines, checkouts of the same repository count as one project, matched by repository name, so a project missing from one machine offers to clone it there.
 
 ### No project
 

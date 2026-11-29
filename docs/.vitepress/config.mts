@@ -1,13 +1,14 @@
 import { withMermaid } from 'vitepress-plugin-mermaid'
 import type { DefaultTheme } from 'vitepress'
 
+// The guide's sidebar, in the order a new user reads it. The developer notes
+// (architecture.md, testing.md) are built but left out: the README links them.
 const guide: DefaultTheme.SidebarItem[] = [
   {
     text: 'Start',
     items: [
-      { text: 'Overview', link: '/' },
+      { text: 'Install', link: '/guide/install' },
       { text: 'Getting started', link: '/guide/getting-started' },
-      { text: 'Keyboard shortcuts', link: '/guide/keys' },
     ],
   },
   {
@@ -19,13 +20,7 @@ const guide: DefaultTheme.SidebarItem[] = [
       { text: 'Remote machines', link: '/guide/machines' },
       { text: 'In a browser', link: '/guide/browser' },
       { text: 'Settings', link: '/guide/settings' },
-    ],
-  },
-  {
-    text: 'Reference',
-    items: [
-      { text: 'Architecture', link: '/architecture' },
-      { text: 'Testing', link: '/testing' },
+      { text: 'Keyboard shortcuts', link: '/guide/keys' },
     ],
   },
 ]
@@ -55,9 +50,8 @@ export default withMermaid({
   themeConfig: {
     logo: '/icon.svg',
     nav: [
-      { text: 'Getting started', link: '/guide/getting-started' },
-      { text: 'Guide', link: '/guide/sessions' },
-      { text: 'Reference', link: '/architecture' },
+      { text: 'Install', link: '/guide/install' },
+      { text: 'Guide', link: '/guide/getting-started' },
       { text: 'rho', link: 'https://matthewyjiang.github.io/rho/' },
     ],
     sidebar: guide,
