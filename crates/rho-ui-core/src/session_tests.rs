@@ -268,34 +268,37 @@ fn a_discarded_response_leaves_only_its_retry() {
 /// streams only what the provider streamed.
 #[test]
 fn a_reply_only_the_turns_end_carries_shows() {
-    /// What a case is, the events before its turn's end, its answer, and
-    /// the agent and tool rows it should show.
+    /// What a case is, the events before its turn's end, its answer and
+    /// why it stopped, and the rows it should show after the prompt.
     type Case = (
         &'static str,
         Vec<serde_json::Value>,
-        &'static str,
+        (&'static str, &'static str),
         Vec<(&'static str, &'static str)>,
     );
     let chunk = |message: &str, text: &str| json!({"type": "agent_message_chunk", "message": message, "text": text});
     let tool = json!({"type": "tool_call", "id": "c1", "title": "ls", "kind": "execute",
         "status": "completed"});
-    let cases: [Case; 5] = [
+    let compacted = json!({"type": "compaction", "id": "c1", "status": {"type": "completed",
+        "counts": {"previous_messages": 9, "current_messages": 2,
+            "previous_tokens": 900, "current_tokens": 200}}});
+    let cases: [Case; 6] = [
         (
             "nothing streamed: the whole answer",
             vec![],
-            "Done.",
+            ("Done.", "end_turn"),
             vec![("agent", "Done.")],
         ),
         (
             "part streamed: the rest, in the same message",
             vec![chunk("m1", "The whole")],
-            "The whole answer",
+            ("The whole answer", "end_turn"),
             vec![("agent", "The whole answer")],
         ),
         (
             "a step after the streamed text: a later step's answer",
             vec![chunk("m1", "Looking."), tool.clone()],
-            "Found it.",
+            ("Found it.", "end_turn"),
             vec![
                 ("agent", "Looking."),
                 ("tool", "ls"),
@@ -304,18 +307,24 @@ fn a_reply_only_the_turns_end_carries_shows() {
         ),
         (
             "all streamed: nothing more",
-            vec![chunk("m1", "Done."), tool, chunk("m2", "Done.")],
-            "Done.",
+            vec![chunk("m1", "Done."), tool.clone(), chunk("m2", "Done.")],
+            ("Done.", "end_turn"),
             vec![("agent", "Done."), ("tool", "ls"), ("agent", "Done.")],
         ),
         (
             "another reply streamed, as after a restart: left as shown",
             vec![chunk("m1", "Half an ans")],
-            "The whole answer",
+            ("The whole answer", "end_turn"),
             vec![("agent", "Half an ans")],
         ),
+        (
+            "a command's answer, which a replay of `/compact` doesn't hold: nothing",
+            vec![chunk("m1", "Looking."), tool, compacted],
+            ("context compacted", "command"),
+            vec![("agent", "Looking."), ("tool", "ls"), ("compaction", "")],
+        ),
     ];
-    for (case, events, answer, want) in cases {
+    for (case, events, (answer, stop), want) in cases {
         let mut session = session();
         session.apply(update(json!({"type": "user_message", "message": "u1",
             "content": [{"type": "text", "text": "go"}]})));
@@ -323,7 +332,7 @@ fn a_reply_only_the_turns_end_carries_shows() {
             session.apply(update(event));
         }
         session.apply(update(json!({"type": "turn_ended", "turn": "t1",
-            "outcome": {"type": "answered", "text": answer, "stop": "end_turn"}})));
+            "outcome": {"type": "answered", "text": answer, "stop": stop}})));
         let mut want: Vec<_> = want
             .into_iter()
             .map(|(kind, text)| (kind, text.to_owned()))
