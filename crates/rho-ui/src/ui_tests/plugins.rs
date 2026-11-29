@@ -215,8 +215,10 @@ fn a_plugin_row_enables_updates_and_removes_it() {
         "nothing is removed before the user confirms"
     );
     click_label(&mut ui, "Remove");
+    // The menu, not the status: while the removal is on its way, a
+    // spinner takes the status's place.
     ui.wait_until("the row gone", |window, _, _| {
-        window.try_find("plugin-user-broken").is_none()
+        window.try_find("plugin-menu-user-broken").is_none()
     });
     assert!(
         listed(&ui, None, user, "broken").is_none(),
