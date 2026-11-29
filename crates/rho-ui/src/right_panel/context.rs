@@ -541,6 +541,7 @@ fn prompt_source(source: PromptSourceKind) -> &'static str {
         PromptSourceKind::ModelReplace => "Model prompt, in place of rho's",
         PromptSourceKind::InstructionFile => "Instruction file",
         PromptSourceKind::Skills => "Skills",
+        PromptSourceKind::Host => "Host instructions",
         PromptSourceKind::Unattributed => "System prompt",
         _ => "Other",
     }

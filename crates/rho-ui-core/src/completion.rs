@@ -371,24 +371,34 @@ fn reads_as_amount(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use rho_protocol::SessionCommand;
+    use rho_protocol::{CommandAudience, SessionCommand};
 
     use super::*;
     use crate::options::commands;
 
-    /// The session's list: two commands and two skills, in menu order.
+    /// The session's list: two commands and two skills, in menu order, and
+    /// a command for orchestration tools.
     fn offered() -> Vec<CommandInfo> {
-        let command = |name: &str, kind| SessionCommand {
+        let command = |name: &str, kind, audience| SessionCommand {
             name: name.to_owned(),
             kind,
             description: String::new(),
+            audience,
             input_hint: None,
         };
+        let (slash, skill) = (
+            rho_protocol::CommandKind::Slash,
+            rho_protocol::CommandKind::Skill,
+        );
+        let everyone = CommandAudience::Everyone;
         commands(vec![
-            command("compact", rho_protocol::CommandKind::Slash),
-            command("Prompt:review", rho_protocol::CommandKind::Slash),
-            command("pstack", rho_protocol::CommandKind::Skill),
-            command("prove-it", rho_protocol::CommandKind::Skill),
+            command("compact", slash, everyone),
+            command("Prompt:review", slash, everyone),
+            // For orchestration tools only, so a person's composer leaves
+            // it out.
+            command("agent:reviewer", slash, CommandAudience::Orchestration),
+            command("pstack", skill, everyone),
+            command("prove-it", skill, everyone),
         ])
     }
 
@@ -423,6 +433,7 @@ mod tests {
         let completion = at("/p|").expect("a command is typed");
         assert_eq!(completion.kind(), CommandKind::Slash);
         assert_eq!(names(&completion), ["Prompt:review"], "case is ignored");
+        // Without `agent:reviewer`, which only orchestration tools list.
         assert_eq!(
             names(&at("/|").expect("a command")),
             ["compact", "Prompt:review"]

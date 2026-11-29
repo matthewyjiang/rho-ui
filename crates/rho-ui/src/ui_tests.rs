@@ -1209,13 +1209,16 @@ fn a_refused_answer_keeps_the_card() {
 fn a_timed_question_holds_on_the_first_key() {
     let mut ui = Harness::start("timeout", Script::default());
     new_session_with(&mut ui, "questions timeout");
-    ui.wait_until("the countdown", |window, _, _| {
-        is_visible(window, "input-timeout")
-    });
+    ui.wait_until(
+        "the countdown and the agent's assumption",
+        |window, _, _| {
+            is_visible(window, "input-timeout") && is_visible(window, "input-assumption")
+        },
+    );
     let countdown = ui.label("input-timeout").unwrap_or_default();
     assert!(
-        countdown.starts_with("Rho answers “Language: Rust” in 4:")
-            || countdown.starts_with("Rho answers “Language: Rust” in 5:00"),
+        countdown.starts_with("Continuing with Rust in 4:")
+            || countdown.starts_with("Continuing with Rust in 5:00"),
         "the countdown names the fallback: {countdown:?}"
     );
     ui.shot("countdown");
@@ -1250,6 +1253,33 @@ fn a_timed_question_holds_on_the_first_key() {
         session.state() == &RunState::Idle
     });
     assert_eq!(last_reply(&mut ui), "you declined");
+}
+
+/// A question nobody started on by its deadline goes away, and the agent
+/// carries on with its fallback, leaving a note of it in the conversation.
+#[test]
+fn an_expired_question_leaves_what_the_agent_continued_with() {
+    let mut ui = Harness::start("expired", Script::default());
+    new_session_with(&mut ui, "questions timeout");
+    ui.wait_until("the countdown", |window, _, _| {
+        is_visible(window, "input-timeout")
+    });
+    let id = ui.session().id().as_str().to_owned();
+    ui.fake().expire_input(&id);
+    ui.wait_for_session("the turn going on with the fallback", |session| {
+        session.state() == &RunState::Idle && session.inputs().is_empty()
+    });
+    let noted = ui
+        .session()
+        .entries()
+        .iter()
+        .position(|entry| matches!(entry, Entry::Notice(_)))
+        .expect("the conversation notes the answer it went on with");
+    let note: &'static str = Box::leak(format!("card-{noted}-line-0").into_boxed_str());
+    ui.wait_until("the note in view, and the card gone", |window, _, _| {
+        is_visible(window, note) && !is_visible(window, "input-timeout")
+    });
+    ui.shot("expired");
 }
 
 /// A denial carries the user's reason, and a plan approval their feedback.

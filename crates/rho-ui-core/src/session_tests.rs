@@ -582,10 +582,10 @@ fn requests_open_once_and_close_when_any_client_answers() {
 }
 
 /// A question with a timeout keeps it until a client holds it; one the
-/// deadline answered says what rho answered, in case the user meant to,
-/// as a question: it never folds on the rail.
+/// deadline answered says what the agent continued with, in case the user
+/// meant to answer, as a question: it never folds on the rail.
 #[test]
-fn a_timed_out_question_leaves_the_answer_rho_gave() {
+fn a_timed_out_question_leaves_the_answer_the_agent_continued_with() {
     let question = |id: u64| {
         update(json!({"type": "input_requested", "request": {"id": id,
             "ask": {"kind": "question", "title": "Which?", "questions": [{"id": "q",
@@ -613,7 +613,7 @@ fn a_timed_out_question_leaves_the_answer_rho_gave() {
         [Entry::Notice(notice)] => {
             assert_eq!(
                 notice.title(),
-                "No answer came in time, so Rho answered “A”"
+                "No answer came in time, so the agent continued with A"
             );
             assert_eq!(notice.tone(), NoticeTone::Accent);
         }

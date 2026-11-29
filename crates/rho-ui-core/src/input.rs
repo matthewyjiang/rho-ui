@@ -254,7 +254,7 @@ pub enum SuggestionStyle {
 pub struct Timeout {
     deadline: SystemTime,
     fallback: String,
-    reason: String,
+    assumption: Option<String>,
 }
 
 impl Timeout {
@@ -263,15 +263,18 @@ impl Timeout {
         self.deadline.duration_since(now).unwrap_or_default()
     }
 
-    /// The answer the daemon gives, as a person reads it: the labels of
-    /// the choices it picks, for a questionnaire.
+    /// The answer the daemon gives, which the agent then continues with,
+    /// as a person reads it: the labels of the choices it picks, for a
+    /// questionnaire.
     pub fn fallback(&self) -> &str {
         &self.fallback
     }
 
-    /// Why the agent offered that answer.
-    pub fn reason(&self) -> &str {
-        &self.reason
+    /// What the agent assumes in offering that answer, in one short line;
+    /// `None` when it gave no assumption. rho then sends the fallback in
+    /// its own words as the reason, which only repeats [`Self::fallback`].
+    pub fn assumption(&self) -> Option<&str> {
+        self.assumption.as_deref()
     }
 }
 
@@ -444,10 +447,19 @@ fn questions(ask: QuestionAsk, timeout: Option<InputTimeout>) -> (String, Option
         ChoiceKind::Reject,
         Reply::Fixed(InputAnswer::Decline),
     );
-    let timeout = timeout.map(|timeout| Timeout {
-        deadline: UNIX_EPOCH + Duration::from_millis(timeout.deadline_ms),
-        fallback: fallback(&timeout.answer, &questions),
-        reason: timeout.reason,
+    let timeout = timeout.map(|timeout| {
+        let fallback = fallback(&timeout.answer, &questions);
+        // rho sends no "no assumption": it sends its own summary of the
+        // fallback as the reason, worded as `fallback` words it. A wire
+        // `Option` would let this go; until then, a rewording in rho shows
+        // that summary twice.
+        let reason = timeout.reason.trim();
+        let assumption = (!reason.is_empty() && reason != fallback).then(|| reason.to_owned());
+        Timeout {
+            deadline: UNIX_EPOCH + Duration::from_millis(timeout.deadline_ms),
+            fallback,
+            assumption,
+        }
     });
     let form = Form::Questions(Questions {
         // rho sends none blank; this keeps an empty box off the card if one did.
@@ -550,9 +562,11 @@ fn question(question: rho_protocol::Question) -> Question {
     }
 }
 
-/// `answer` as a person reads it: each value as its choice's label, or as
-/// the text it is. With several questions, each answer is named by its
-/// question's header, else its prompt.
+/// `answer` as a person reads it, worded as rho words it (its
+/// `questionnaire_expiry::fallback_summary`), so a reason that only repeats
+/// it reads as no assumption: each value as its choice's label, or as the
+/// text it is, and "none" for no value. With several questions answered,
+/// each answer is named by its question's header, else its ID.
 fn fallback(answer: &InputAnswer, questions: &[Question]) -> String {
     let answers = match answer {
         InputAnswer::Answers { answers } => answers,
@@ -561,11 +575,12 @@ fn fallback(answer: &InputAnswer, questions: &[Question]) -> String {
         _ => return "an answer of its own".to_owned(),
     };
     let named = |question: &Question, values: &[String]| {
-        let labels = values.iter().map(|value| {
-            question
-                .label_of(value)
-                .map_or_else(|| format!("“{value}”"), str::to_owned)
-        });
+        if values.is_empty() {
+            return "none".to_owned();
+        }
+        let labels = values
+            .iter()
+            .map(|value| question.label_of(value).unwrap_or(value));
         labels.collect::<Vec<_>>().join(", ")
     };
     let answered: Vec<(&Question, &Vec<String>)> = questions
@@ -573,11 +588,11 @@ fn fallback(answer: &InputAnswer, questions: &[Question]) -> String {
         .filter_map(|question| Some((question, answers.get(&question.id)?)))
         .collect();
     match answered.as_slice() {
-        [(question, values)] if questions.len() == 1 => named(question, values),
+        [(question, values)] => named(question, values),
         _ => answered
             .iter()
             .map(|(question, values)| {
-                let name = question.header.as_deref().unwrap_or(&question.prompt);
+                let name = question.header.as_deref().unwrap_or(&question.id);
                 format!("{name}: {}", named(question, values))
             })
             .collect::<Vec<_>>()
@@ -759,16 +774,17 @@ mod tests {
     }
 
     #[test]
-    fn a_timeout_reads_its_fallback_as_the_choices_it_picks() {
+    fn a_timeout_reads_its_fallback_as_rho_words_it_and_its_assumption() {
         let mut second = question_json("q2", "many");
         second["header"] = json!("Second");
         let two = request(&json!({"id": 4,
             "ask": {"kind": "question", "title": "Which?",
                 "questions": [question_json("q1", "one"), second]},
-            "timeout": {"deadline_ms": 10_000, "reason": "safe defaults",
+            "timeout": {"deadline_ms": 10_000, "reason": "Defaults are safe here",
                 "answer": {"kind": "answers", "answers": {"q1": ["v1"], "q2": ["v2", "mine"]}}}}));
         let timeout = two.timeout().expect("the request times out");
-        assert_eq!(timeout.fallback(), "Pick for q1: One; Second: Two, “mine”");
+        assert_eq!(timeout.fallback(), "q1: One; Second: Two, mine");
+        assert_eq!(timeout.assumption(), Some("Defaults are safe here"));
         let now = UNIX_EPOCH + Duration::from_millis(4_000);
         assert_eq!(timeout.remaining(now), Duration::from_secs(6));
         let late = UNIX_EPOCH + Duration::from_secs(60);
@@ -776,8 +792,11 @@ mod tests {
 
         let one = request(&json!({"id": 5,
             "ask": {"kind": "question", "title": "Which?", "questions": [question_json("q1", "one")]},
-            "timeout": {"deadline_ms": 1, "reason": "r",
+            "timeout": {"deadline_ms": 1, "reason": "Two",
                 "answer": {"kind": "answers", "answers": {"q1": ["v2"]}}}}));
-        assert_eq!(one.timeout().map(Timeout::fallback), Some("Two"));
+        let timeout = one.timeout().expect("the request times out");
+        assert_eq!(timeout.fallback(), "Two");
+        // rho's reason for a model that gave no assumption: the fallback.
+        assert_eq!(timeout.assumption(), None);
     }
 }
