@@ -6,9 +6,10 @@
 //! Questions are GPUI Kit's questionnaire, one question at a time, beside
 //! Decline, under why the agent asks, if it says.
 //!
-//! A request with a timeout shows its countdown and the answer the daemon
-//! gives at the deadline. The user's first key or click in the card holds
-//! it ([`InputCardEvent::Hold`]), so it waits for them.
+//! A request with a timeout shows its countdown to the agent carrying on
+//! with its own fallback answer, and what the agent assumes in it. The
+//! user's first key or click in the card holds it
+//! ([`InputCardEvent::Hold`]), so it waits for them.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -351,7 +352,7 @@ impl InputCard {
                 .as_ref()
                 .map(|timeout| countdown(timeout.remaining(SystemTime::now())));
             let label = match &left {
-                Some(left) => format!("{more}; one answers itself in {left}"),
+                Some(left) => format!("{more}; one continues without you in {left}"),
                 None => more,
             };
             hint("input-queue", label, cx)
@@ -413,38 +414,38 @@ impl InputCard {
             .children(queue)
     }
 
-    /// The countdown to the daemon's own answer, the answer, and why the
-    /// agent offered it.
+    /// The countdown to the agent carrying on with its fallback answer,
+    /// then what it assumes in it, if it said.
     fn render_timeout(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let timeout = self.request.timeout()?;
         let left = timeout.remaining(SystemTime::now());
         let fallback = timeout.fallback();
-        let label = if left.is_zero() {
-            format!("Rho is answering “{fallback}”")
+        let (line, label) = if left.is_zero() {
+            let line = format!("Continuing with {fallback}");
+            (line.clone(), line)
         } else {
-            format!(
-                "Rho answers “{fallback}” in {} unless you start on it",
-                countdown(left)
-            )
+            let line = format!("Continuing with {fallback} in {}", countdown(left));
+            let label = format!("{line} unless you start on it");
+            (line, label)
         };
-        let reason = timeout.reason().to_owned();
-        Some(
-            hint("input-timeout", label, cx)
-                .text_color(cx.theme().warning)
-                .child(Icon::new(Lucide::Timer).xsmall())
-                .child(countdown(left))
-                .child(Icon::new(Lucide::ArrowRight).xsmall())
-                .child(format!("“{fallback}”"))
-                .when(!reason.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(reason),
-                    )
-                })
+        // One short line, as rho asks the model for; a longer one is cut,
+        // whole in its tooltip, so the questions stay in view.
+        let assumption = timeout.assumption().map(|assumption| {
+            hint("input-assumption", assumption.to_owned(), cx)
+                .child(div().min_w_0().truncate().child(assumption.to_owned()))
                 .test_support()
+        });
+        Some(
+            v_flex()
+                .gap_0p5()
+                .child(
+                    hint("input-timeout", label, cx)
+                        .text_color(cx.theme().warning)
+                        .child(Icon::new(Lucide::Timer).xsmall())
+                        .child(div().min_w_0().truncate().child(line))
+                        .test_support(),
+                )
+                .children(assumption)
                 .into_any_element(),
         )
     }

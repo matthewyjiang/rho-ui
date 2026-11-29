@@ -1657,8 +1657,8 @@ impl Session {
 
     /// Follows the session's open requests: one opened, closed, or held,
     /// which drops its timeout. A request nobody answered by its deadline
-    /// leaves a notice of the answer rho gave, the entry this returns: the
-    /// user may have been about to answer it.
+    /// leaves a notice of the answer the agent continued with, the entry
+    /// this returns: the user may have been about to answer it.
     fn track_input(
         &mut self,
         event: SessionEvent,
@@ -1673,19 +1673,23 @@ impl Session {
                 let timeout = closed
                     .timeout()
                     .filter(|_| resolution == Resolution::TimedOut)?;
-                // It asks for the user's look, as the question did. The
-                // answer can run long, so the detail says it whole.
+                // It asks for the user's look, as the question did, so they
+                // can correct what the agent assumed. The answer can run
+                // long, so the detail says it whole.
+                let fallback = timeout.fallback();
+                let assumed = timeout
+                    .assumption()
+                    .map(|assumption| format!("\nIt assumed: {assumption}"))
+                    .unwrap_or_default();
                 return Some(self.push_notice(Notice {
                     tone: NoticeTone::Accent,
                     urgency: Urgency::NeedsYou,
                     title: format!(
-                        "No answer came in time, so Rho answered “{}”",
-                        timeout.fallback()
+                        "No answer came in time, so the agent continued with {fallback}"
                     ),
                     description: Some(format!(
-                        "{}\n\nRho answered: {}",
-                        closed.title(),
-                        timeout.fallback()
+                        "{}\n\nThe agent continued with: {fallback}{assumed}",
+                        closed.title()
                     )),
                     arrived,
                     card: false,

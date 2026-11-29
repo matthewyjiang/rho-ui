@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use rho_protocol::SessionCommand;
+use rho_protocol::{CommandAudience, SessionCommand};
 
 /// Which tool calls a session runs without asking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -528,10 +528,19 @@ impl CommandKind {
 }
 
 /// The commands in `list` this UI knows how to offer, in the daemon's menu
-/// order. A kind a newer daemon added is left out.
+/// order. A kind a newer daemon added is left out, and so is a command for
+/// another audience than a person's composer, such as `/agent:<id>` for
+/// orchestration tools: typed in full, it still runs, as the prompt goes
+/// to the daemon as typed.
 pub(crate) fn commands(list: Vec<SessionCommand>) -> Vec<CommandInfo> {
     list.into_iter()
         .filter_map(|command| {
+            // A match, so an audience a newer rho adds is a decision: one
+            // this UI doesn't know isn't a person's.
+            match command.audience {
+                CommandAudience::Everyone => {}
+                _ => return None,
+            }
             let kind = match command.kind {
                 rho_protocol::CommandKind::Slash => CommandKind::Slash,
                 rho_protocol::CommandKind::Skill => CommandKind::Skill,

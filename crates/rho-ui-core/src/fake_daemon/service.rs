@@ -439,7 +439,7 @@ fn other_ask(prompt: &str) -> Option<(Ask, Option<InputTimeout>)> {
                 answer: InputAnswer::Answers {
                     answers: [("lang".to_owned(), vec!["rust".to_owned()])].into(),
                 },
-                reason: "Rust is what the repo uses".to_owned(),
+                reason: "The repo is Rust, so you want Rust".to_owned(),
             };
             Some((questions(None), Some(timeout)))
         }
@@ -471,6 +471,43 @@ fn ls_approval(cwd: &Path) -> Ask {
 }
 
 impl FakeSession {
+    /// Closes `request` as `resolution` and runs the turn on with `answer`:
+    /// the `ls` call `tool` it asked to run, if it asked, then the reply.
+    pub(super) fn go_on(
+        &mut self,
+        (request, resolution, answer): (&InputRequest, Resolution, &InputAnswer),
+        tool: &rho_protocol::ToolCallId,
+        turn: &rho_protocol::TurnId,
+    ) {
+        self.publish(SessionEvent::InputResolved {
+            id: request.id,
+            resolution,
+        });
+        self.state(JobState::Running);
+        // Only the approval asks for a tool call, `ls`.
+        if request.tool_call.is_some() {
+            if matches!(answer, InputAnswer::Deny { .. }) {
+                self.tool(
+                    tool,
+                    ("ls", ToolKind::Execute),
+                    ToolStatus::Failed,
+                    Vec::new(),
+                    shell_card("ls", ToolStatus::Failed, None),
+                );
+            } else {
+                let output = "a.rs\nb.rs";
+                self.tool(
+                    tool,
+                    ("ls", ToolKind::Execute),
+                    ToolStatus::Completed,
+                    vec![shell_output(output)],
+                    shell_card("ls", ToolStatus::Completed, Some(output)),
+                );
+            }
+        }
+        self.answer(&format!("m-{turn}"), &reply(answer));
+    }
+
     /// Starts `turn` for the prompt `params`, which waits on `ask`. An
     /// approval asks for the turn's tool call, `ls`, which shows pending.
     fn ask(
@@ -488,6 +525,7 @@ impl FakeSession {
             tool_call: runs_ls.then(|| tool.clone()),
             timeout,
             asker: InputAsker::Turn,
+            subagent: None,
         };
         self.turn = Some(Turn {
             input: Some(request.clone()),
@@ -871,33 +909,8 @@ impl Service for Fake {
             ));
         };
         let (tool, turn_id) = (turn.tool.clone(), turn.id.clone());
-        session.publish(SessionEvent::InputResolved {
-            id: request.id,
-            resolution: Resolution::Answered,
-        });
-        session.state(JobState::Running);
-        // Only the approval asks for a tool call, `ls`.
-        if request.tool_call.is_some() {
-            if matches!(params.answer, InputAnswer::Deny { .. }) {
-                session.tool(
-                    &tool,
-                    ("ls", ToolKind::Execute),
-                    ToolStatus::Failed,
-                    Vec::new(),
-                    shell_card("ls", ToolStatus::Failed, None),
-                );
-            } else {
-                let output = "a.rs\nb.rs";
-                session.tool(
-                    &tool,
-                    ("ls", ToolKind::Execute),
-                    ToolStatus::Completed,
-                    vec![shell_output(output)],
-                    shell_card("ls", ToolStatus::Completed, Some(output)),
-                );
-            }
-        }
-        session.answer(&format!("m-{turn_id}"), &reply(&params.answer));
+        let answered = (&request, Resolution::Answered, &params.answer);
+        session.go_on(answered, &tool, &turn_id);
         Ok(SessionAnswerResponse {})
     }
 

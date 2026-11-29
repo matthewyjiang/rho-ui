@@ -6,7 +6,7 @@ Pressing <kbd>Enter</kbd> while a turn runs doesn't queue your message: it steer
 
 ## Questions with a deadline
 
-If rho's `[questionnaire] timeout_seconds` is set, a question the agent asks continues with its fallback answer after a timeout. Your first key, paste or click in the question stops that, and the question waits for you. The timeout runs on this machine's clock, so a remote machine whose clock is off shifts it.
+When the agent gives a question fallback answers, it continues with them after a timeout, 5 minutes by default, and the conversation notes what it went with. Your first key, paste or click in the question stops that, and the question waits for you. Setting rho's `[questionnaire] timeout_seconds` to `0` turns the timeout off. The timeout runs on this machine's clock, so a remote machine whose clock is off shifts it.
 
 ## Background work
 

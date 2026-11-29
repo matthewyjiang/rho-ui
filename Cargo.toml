@@ -27,9 +27,11 @@ rust-version = "1.98"
 # reads and writes `config.toml`'s tables (`rho/config/table/*`) and the
 # user's hooks file (`rho/hooks/file/*`), for settings sync.
 # Later in 1.7: a call a cancel stopped (`cancelled`), a moved file
-# (`moved`), and a session delete's `work`. Pinned to a rho main commit
-# until a rho release carries all of 1.7.
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "60c951f5f395069ab6af7620ac68dacd6bb5dcad" }
+# (`moved`), a session delete's `work`, a command's `audience`, the
+# host's instructions as a prompt source (`host`), and a timed question's
+# reason as the agent's assumption. Pinned to a rho main commit until a
+# rho release carries all of 1.7.
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "ffb5fe960ed013dde89db865d1d467a31c2f0853" }
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.11.0", features = ["syntect"] }
 

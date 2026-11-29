@@ -39,7 +39,10 @@
 //!   asks the same with a reason, [`QUESTION_REASON`], and "questions why
 //!   at length" with a long one, [`QUESTION_REASON_AT_LENGTH`]. "questions
 //!   timeout" asks the same with a five-minute timeout whose fallback picks
-//!   Rust; holding it drops the timeout.
+//!   Rust, with the agent's assumption; holding it drops the timeout, and
+//!   [`FakeDaemon::expire_input`] lets the deadline pass.
+//! - The session's commands include `/agent:worker`, which only
+//!   orchestration tools list.
 //! - The prompt "pictures" reads an image, whose call carries it, and
 //!   answers with two images by path, `plot.png` and `missing.png`, from
 //!   the session's folder.
@@ -243,12 +246,13 @@ use rho_protocol::{
         TurnId,
     },
     serve_connection, subscription_of, AnswerStop, BuildId, CardTone, Choice, ClientEnvironment,
-    CommandKind, CompactionCounts, CompactionId, CompactionStatus, CompactionTrigger, ConfigTable,
-    ContentBlock, Cursor, DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason,
-    ErrorCode, InputRequest, McpSecretKind, McpSecretSlot, ModelList, PermissionMode, PlanEntry,
-    PlanStatus, ProcessStream, ProtocolVersion, Published, Publisher, Question, RestartCost,
-    RetryReason, RpcError, Selection, SessionAttachResponse, SessionEvent, StreamEvent,
-    Subscription, ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionMismatch, WorktreeReport,
+    CommandAudience, CommandKind, CompactionCounts, CompactionId, CompactionStatus,
+    CompactionTrigger, ConfigTable, ContentBlock, Cursor, DaemonEndpoint, DaemonInfo,
+    DefaultAnswer, DefaultStyle, DetachReason, ErrorCode, InputRequest, McpSecretKind,
+    McpSecretSlot, ModelList, PermissionMode, PlanEntry, PlanStatus, ProcessStream,
+    ProtocolVersion, Published, Publisher, Question, Resolution, RestartCost, RetryReason,
+    RpcError, Selection, SessionAttachResponse, SessionEvent, StreamEvent, Subscription,
+    ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionMismatch, WorktreeReport,
     WorktreeVerdict, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
@@ -823,6 +827,24 @@ impl FakeDaemon {
     /// The workspace session `id` runs in.
     pub fn cwd(&self, id: &str) -> Option<PathBuf> {
         Some(self.service.lock().sessions.get(id)?.cwd.clone())
+    }
+
+    /// Lets the deadline pass on session `id`'s open question, as the
+    /// daemon does when nobody answered or held it: it answers with the
+    /// question's fallback, and the turn goes on with it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the session has no open request with a timeout.
+    pub fn expire_input(&self, id: &str) {
+        let mut state = self.service.lock();
+        let session = state.sessions.get_mut(id).expect("the session is open");
+        let turn = session.turn.as_mut().expect("a turn waits on a question");
+        let request = turn.input.take().expect("a request is open");
+        let (tool, turn_id) = (turn.tool.clone(), turn.id.clone());
+        let timeout = request.timeout.clone().expect("the request has a deadline");
+        let timed_out = (&request, Resolution::TimedOut, &timeout.answer);
+        session.go_on(timed_out, &tool, &turn_id);
     }
 
     /// The directories session `id`'s tools reach besides its workspace,
@@ -1568,31 +1590,43 @@ impl Settings {
                     name: "compact".to_owned(),
                     kind: CommandKind::Slash,
                     description: "Compact".to_owned(),
+                    audience: CommandAudience::Everyone,
                     input_hint: Some("[instructions]".to_owned()),
                 },
                 SessionCommand {
                     name: format!("mcp:{MCP_DOCS}:{MCP_SEARCH}"),
                     kind: CommandKind::Slash,
                     description: "Search the docs".to_owned(),
+                    audience: CommandAudience::Everyone,
                     input_hint: Some("<query>".to_owned()),
                 },
                 SessionCommand {
                     name: "prompt:review".to_owned(),
                     kind: CommandKind::Slash,
                     description: "Review the change".to_owned(),
+                    audience: CommandAudience::Everyone,
                     input_hint: None,
                 },
                 SessionCommand {
                     name: "pstack".to_owned(),
                     kind: CommandKind::Skill,
                     description: "Route engineering work".to_owned(),
+                    audience: CommandAudience::Everyone,
                     input_hint: None,
                 },
                 SessionCommand {
                     name: "prove-it-works".to_owned(),
                     kind: CommandKind::Skill,
                     description: "Verify through the real path".to_owned(),
+                    audience: CommandAudience::Everyone,
                     input_hint: None,
+                },
+                SessionCommand {
+                    name: format!("agent:{SUBAGENT_AGENT}"),
+                    kind: CommandKind::Slash,
+                    description: "Run the worker agent as a child session".to_owned(),
+                    audience: CommandAudience::Orchestration,
+                    input_hint: Some("<task>".to_owned()),
                 },
             ],
             added_dirs: self.added_dirs.clone(),

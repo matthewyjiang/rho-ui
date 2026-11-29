@@ -342,7 +342,7 @@ fn a_held_question_waits_for_its_answers() {
         };
         assert_eq!(questions.questions.len(), 2);
         let timeout = request.timeout().expect("the question times out");
-        assert_eq!(timeout.fallback(), "Language: Rust");
+        assert_eq!(timeout.fallback(), "Rust");
 
         daemon.hold(session.id(), request.id()).await.unwrap();
         until(&mut events, &mut session, |s| {
