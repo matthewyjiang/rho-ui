@@ -25,14 +25,17 @@ use crate::{
     settings::Settings,
 };
 
-/// The page's own state: the host being typed, and each remote machine's
-/// fields.
+/// The page's own state: this machine's clone folder, the host being
+/// typed, and each remote machine's fields.
 pub(super) struct MachineFields {
+    /// Applies as typed, and follows the settings when another window
+    /// changes them.
+    local_clone_folder: Entity<InputState>,
     new_host: Entity<InputState>,
     /// Why the typed host can't be added, once Add was pressed.
     problem: Option<SharedString>,
     remote: Vec<RemoteFields>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 /// One remote machine's fields. Its name shows the host while empty and
@@ -52,6 +55,22 @@ const DEFAULT_CLONE_FOLDER: &str = "$RHO_HOME/projects";
 
 impl MachineFields {
     pub(super) fn new(window: &mut Window, cx: &mut Context<'_, SettingsView>) -> Self {
+        let folder = cx.global::<Settings>().local_clone_folder.clone();
+        let local_clone_folder = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(DEFAULT_CLONE_FOLDER)
+                .default_value(folder)
+        });
+        let local_folder_typed = cx.subscribe_in(
+            &local_clone_folder,
+            window,
+            |_, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let folder = input.read(cx).value().trim().to_owned();
+                    set_local_clone_folder(folder, cx);
+                }
+            },
+        );
         let new_host =
             cx.new(|cx| InputState::new(window, cx).placeholder("SSH host, such as workstation"));
         let subscription = cx.subscribe_in(
@@ -69,13 +88,15 @@ impl MachineFields {
         );
         // Machines come and go from this page, or from another window's.
         let machines = cx.observe_global_in::<Settings>(window, |this, window, cx| {
+            this.sync_local_clone_folder(window, cx);
             this.sync_machine_fields(window, cx);
         });
         Self {
+            local_clone_folder,
             new_host,
             problem: None,
             remote: Vec::new(),
-            _subscriptions: [subscription, machines],
+            _subscriptions: [local_folder_typed, subscription, machines],
         }
     }
 }
@@ -99,6 +120,17 @@ impl SettingsView {
             .new_host
             .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
+    }
+
+    /// Shows this machine's clone folder as the settings hold it, unless the
+    /// field already does but for the spaces trimmed off as it applies.
+    fn sync_local_clone_folder(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let folder = cx.global::<Settings>().local_clone_folder.clone();
+        self.machines.local_clone_folder.update(cx, |input, cx| {
+            if input.value().trim() != folder {
+                input.set_value(folder, window, cx);
+            }
+        });
     }
 
     /// Gives each remote machine its fields, and drops the fields of
@@ -194,14 +226,7 @@ impl SettingsView {
             .item(
                 SettingItem::new(
                     "Clone folder",
-                    SettingField::input(
-                        |cx: &App| cx.global::<Settings>().local_clone_folder.clone().into(),
-                        |folder: SharedString, cx: &mut App| {
-                            let folder = folder.trim().to_owned();
-                            update(cx, |settings| settings.local_clone_folder = folder);
-                        },
-                    )
-                    .w(rems(CONTROL_REMS)),
+                    field_input("Clone folder", &self.machines.local_clone_folder),
                 )
                 .description(CLONE_FOLDER_NOTE),
             );
@@ -275,29 +300,24 @@ impl SettingsView {
 /// One remote machine, titled by its host: its name, its `rho` program,
 /// its clone folder, and Remove.
 fn machine_group(fields: &RemoteFields) -> SettingGroup {
-    let input = |state: &Entity<InputState>| {
-        let state = state.clone();
-        SettingField::render(move |options, _, _| {
-            Input::new(&state)
-                .with_size(options.size())
-                .w(rems(CONTROL_REMS))
-        })
-    };
     let host = fields.host.clone();
     let remove_host = host.clone();
     SettingGroup::new()
         .title(host.clone())
         .item(
-            SettingItem::new("Name", input(&fields.name))
-                .description("Shown in the sidebar. Empty uses the host."),
+            SettingItem::new("Name", field_input("Name", &fields.name))
+                .description("Shown in the sidebar."),
         )
         .item(
-            SettingItem::new("Rho path", input(&fields.rho))
+            SettingItem::new("Rho path", field_input("Rho path", &fields.rho))
                 .description("Use an absolute path if ssh can't find it."),
         )
         .item(
-            SettingItem::new("Clone folder", input(&fields.clone_folder))
-                .description(CLONE_FOLDER_NOTE),
+            SettingItem::new(
+                "Clone folder",
+                field_input("Clone folder", &fields.clone_folder),
+            )
+            .description(CLONE_FOLDER_NOTE),
         )
         .item(
             SettingItem::new(
@@ -320,9 +340,27 @@ fn machine_group(fields: &RemoteFields) -> SettingGroup {
         )
 }
 
-/// What a clone folder field says under it.
-const CLONE_FOLDER_NOTE: &str =
-    "Where the project list clones repositories. Empty uses $RHO_HOME/projects.";
+/// A text field the page keeps the state of, so it can show a default as
+/// its placeholder; `label` names it for assistive technology.
+fn field_input(label: &'static str, state: &Entity<InputState>) -> SettingField<SharedString> {
+    let state = state.clone();
+    SettingField::render(move |options, _, _| {
+        Input::new(&state)
+            .aria_label(label)
+            .with_size(options.size())
+            .w(rems(CONTROL_REMS))
+    })
+}
+
+/// What a clone folder field says under it; the field shows the default.
+const CLONE_FOLDER_NOTE: &str = "Where the project list clones repositories.";
+
+/// Sets this machine's clone folder.
+fn set_local_clone_folder(folder: String, cx: &mut App) {
+    if cx.global::<Settings>().local_clone_folder != folder {
+        update(cx, |settings| settings.local_clone_folder = folder);
+    }
+}
 
 /// Sets the clone folder of the machine at `host`.
 fn set_clone_folder(host: &str, folder: String, cx: &mut App) {

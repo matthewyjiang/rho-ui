@@ -8684,6 +8684,24 @@ fn a_machine_added_in_settings_lists_its_sessions() {
     ui.wait_until("the Machines page", |window, _, _| {
         is_visible(window, "new-machine-host")
     });
+    // This machine's clone folder applies as typed, trimmed, and empty
+    // means the default, which the field then shows.
+    click_label(&mut ui, "Clone folder");
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.input("~/my ", cx);
+    });
+    ui.act(|window, cx| window.input("code ", cx));
+    ui.cx.update(|cx| {
+        assert_eq!(cx.global::<Settings>().local_clone_folder, "~/my code");
+    });
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+    });
+    ui.cx
+        .update(|cx| assert_eq!(cx.global::<Settings>().local_clone_folder, ""));
+
     ui.click("add-machine");
     ui.cx.update(|cx| {
         assert!(
@@ -8713,6 +8731,12 @@ fn a_machine_added_in_settings_lists_its_sessions() {
         );
     });
     ui.shot("added");
+    // Back off the user's own clone folder, as the harness keeps it.
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| {
+            "/nonexistent/clones".clone_into(&mut settings.local_clone_folder);
+        });
+    });
 
     ui.click("remove-machine-box");
     ui.wait_until("the box's sessions gone", |window, _, _| {
