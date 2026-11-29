@@ -57,23 +57,33 @@ use crate::{
     fold::Folding,
     lightbox,
     parts::{self, Edit, Items, Place},
+    path_links::{self, PathLinks},
     pictures::{self, PictureRead, Pictures},
     rail::{self, Card},
     surface_view::Surfaces,
     turn_times::TurnTimes,
     usage,
     work::{self, BodyView, DiffView, Disclosure, Fold, FoldHandler, Header, WorkRow},
+    workspaces::Workspaces,
 };
 use find::{CardPart, Field, Find};
 
-/// [`figures::extensions`] and the plugin for images by path, for a
-/// `TextView` showing message `entry` of a session whose images `pictures`
-/// reads.
-fn message_extensions(pictures: &Entity<Pictures>, entry: usize) -> MarkdownExtensions {
-    figures::extensions().plugin(pictures::Plugin {
-        pictures: pictures.clone(),
-        entry,
-    })
+/// [`figures::extensions`] and the plugins for images by path and links
+/// to files, for a `TextView` showing message `entry` of a session whose
+/// images `pictures` reads and whose paths `links` checks.
+fn message_extensions(
+    pictures: &Entity<Pictures>,
+    links: &Entity<PathLinks>,
+    entry: usize,
+) -> MarkdownExtensions {
+    figures::extensions()
+        .plugin(pictures::Plugin {
+            pictures: pictures.clone(),
+            entry,
+        })
+        .plugin(path_links::Plugin {
+            links: links.clone(),
+        })
 }
 
 /// How tall an image attached to a user message or made by a tool is, in
@@ -126,7 +136,7 @@ fn message_style(body: Pixels) -> TextViewStyle {
 
 /// The body size of text in a user's bubble: Kit's `BubbleContent` sets it
 /// `text_sm`, 0.875 rem.
-fn small_text(cx: &App) -> Pixels {
+pub(crate) fn small_text(cx: &App) -> Pixels {
     cx.theme().font_size * 0.875
 }
 
@@ -248,6 +258,9 @@ struct Running {
 /// 15px, then 2,884px, and the transcript jumped as it scrolled up.
 struct Markdown {
     text: Entity<TextViewState>,
+    /// The Markdown the text was last given: the part's, with its
+    /// confirmed paths written as links ([`path_links::mention::mark`]).
+    shown: String,
     /// Remeasures the text's item when it lays out anew: its parse arrived.
     _relayout: Subscription,
 }
@@ -291,15 +304,24 @@ pub(crate) struct Transcript {
     attachments: Vec<Vec<Preview>>,
     /// The images the session's messages show by path.
     pictures: Entity<Pictures>,
+    /// The paths the session mentions, and which are files.
+    links: Entity<PathLinks>,
     /// Per entry: a message's text, or a card's body, with one for each
     /// part of a reply; none for anything else.
     markdown: Vec<Vec<Markdown>>,
 }
 
 impl Transcript {
-    pub(crate) fn new(pictures: Entity<Pictures>, cx: &mut App) -> Self {
+    /// The transcript of a session in folder `cwd`, whose pictures and
+    /// paths are read and checked there.
+    pub(crate) fn new(
+        cwd: &crate::machines::Place,
+        workspaces: &Entity<Workspaces>,
+        cx: &mut App,
+    ) -> Self {
         Self {
-            pictures,
+            pictures: cx.new(|_| Pictures::files(cwd.clone(), workspaces.clone())),
+            links: cx.new(|_| PathLinks::new(cwd.clone(), workspaces.clone())),
             scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
             timeline: Timeline::default(),
             items: Rc::default(),
@@ -327,6 +349,71 @@ impl Transcript {
     /// says when each read ends ([`PictureRead`]).
     pub(crate) fn pictures(&self) -> &Entity<Pictures> {
         &self.pictures
+    }
+
+    /// What checks the paths the session's messages and tool calls
+    /// mention: it says when some turn out to be files, and when a link
+    /// is clicked.
+    pub(crate) fn links(&self) -> &Entity<PathLinks> {
+        &self.links
+    }
+
+    /// Messages `found` mention paths now known to be files: they link
+    /// them.
+    pub(crate) fn links_found(&mut self, found: &[usize], entries: &[Entry], cx: &mut App) {
+        self.set_markdowns(found, entries, cx);
+    }
+
+    /// Shows the messages' paths as links, or as written while find
+    /// searches ([`Self::shown_parts`]), as it starts or stops.
+    fn relink(&mut self, entries: &[Entry], cx: &mut App) {
+        let mentioning = self.links.read(cx).mentioning(|_| true);
+        self.set_markdowns(&mentioning, entries, cx);
+    }
+
+    fn set_markdowns(&mut self, ixs: &[usize], entries: &[Entry], cx: &mut App) {
+        for &ix in ixs {
+            if let Some(entry) = entries.get(ix) {
+                self.set_markdown(ix, entry, cx);
+            }
+        }
+    }
+
+    /// Whether entry `ix`'s text is final: not the newest entry of a turn
+    /// that runs, which may still be written.
+    fn is_settled(&self, ix: usize, entries: &[Entry]) -> bool {
+        self.running.is_none() || ix + 1 < entries.len()
+    }
+
+    /// Finds the paths entry `ix` mentions, if its text is final, and has
+    /// them checked: a message's in its text, a tool call's in its line.
+    fn scan(&self, ix: usize, entries: &[Entry], cx: &mut App) {
+        let settled = self.is_settled(ix, entries);
+        match entries.get(ix) {
+            Some(entry @ (Entry::User(_) | Entry::Agent(_))) if settled => {
+                let parts = markdown_parts(entry);
+                self.links
+                    .update(cx, |links, cx| links.scan(ix, &parts, cx));
+            }
+            Some(Entry::Tool(tool)) => self.links.update(cx, |links, cx| {
+                if let Some((_, target)) = path_links::card_target(tool, links.folder()) {
+                    links.want([target.path.as_str()], cx);
+                }
+            }),
+            _ => {}
+        }
+    }
+
+    /// Entry `ix`'s Markdown parts as its text views are given them: with
+    /// the paths found to be files written as links, but as written while
+    /// find searches, which can't mark text in a link, as Kit draws a link
+    /// whole.
+    fn shown_parts(&self, ix: usize, entry: &Entry, cx: &App) -> Vec<String> {
+        let sources = markdown_parts(entry);
+        if self.find_count() != find::Count::NoQuery {
+            return sources.into_iter().map(str::to_owned).collect();
+        }
+        self.links.read(cx).shown(ix, &sources)
     }
 
     /// Surface `surface` changed: what it shows, or which of its entries
@@ -401,7 +488,16 @@ impl Transcript {
             self.remeasure(row..row + 1, cx);
         }
         let seen_entries = self.markdown.len();
+        // The entry that was newest may be final now that more follow.
+        if let Some(last) = seen_entries
+            .checked_sub(1)
+            .filter(|_| entries.len() > seen_entries)
+        {
+            self.scan(last, entries, cx);
+            self.set_markdown(last, &entries[last], cx);
+        }
         for (ix, entry) in entries.iter().enumerate().skip(seen_entries) {
+            self.scan(ix, entries, cx);
             let markdown = self.markdown(ix, entry, cx);
             self.markdown.push(markdown);
         }
@@ -516,6 +612,7 @@ impl Transcript {
         self.placed.get_mut().clear();
         self.attachments.truncate(from);
         self.markdown.truncate(from);
+        self.links.update(cx, |links, _| links.forget_from(from));
         self.pictures
             .update(cx, |pictures, _| pictures.forget_from(from));
         self.diffs.retain(|diff| diff.entry < from);
@@ -549,6 +646,7 @@ impl Transcript {
             }
         }
         if let Some(entry) = entries.get(ix) {
+            self.scan(ix, entries, cx);
             self.set_markdown(ix, entry, cx);
         }
         if let Some(Entry::Tool(tool)) = entries.get(ix) {
@@ -605,8 +703,8 @@ impl Transcript {
         let Some(row) = self.timeline.row_of(ix) else {
             return Vec::new();
         };
-        let sources = markdown_parts(entry);
-        let parts = sources.iter().enumerate();
+        let sources = self.shown_parts(ix, entry, cx);
+        let parts = sources.into_iter().enumerate();
         parts
             .map(|(part, source)| self.part(row, part, source, cx))
             .collect()
@@ -614,8 +712,8 @@ impl Transcript {
 
     /// Part `part` of the Markdown of `row`'s entry, parsing `source` from
     /// now.
-    fn part(&self, row: usize, part: usize, source: &str, cx: &mut App) -> Markdown {
-        let text = cx.new(|cx| TextViewState::markdown(source, cx));
+    fn part(&self, row: usize, part: usize, source: String, cx: &mut App) -> Markdown {
+        let text = cx.new(|cx| TextViewState::markdown(&source, cx));
         let scroller = self.scroller.clone();
         let items = Rc::clone(&self.items);
         let relayout = cx.observe(&text, move |_, cx| {
@@ -626,6 +724,7 @@ impl Transcript {
         });
         Markdown {
             text,
+            shown: source,
             _relayout: relayout,
         }
     }
@@ -640,17 +739,22 @@ impl Transcript {
         ) else {
             return;
         };
-        let sources = markdown_parts(entry);
-        for (markdown, source) in self.markdown[ix].iter().zip(&sources) {
-            markdown
-                .text
-                .update(cx, |state, cx| state.set_text(source, cx));
+        let sources = self.shown_parts(ix, entry, cx);
+        let count = sources.len();
+        let mut sources = sources.into_iter();
+        for (markdown, source) in self.markdown[ix].iter_mut().zip(sources.by_ref()) {
+            if markdown.shown != source {
+                markdown
+                    .text
+                    .update(cx, |state, cx| state.set_text(&source, cx));
+                markdown.shown = source;
+            }
         }
-        for (part, source) in sources.iter().enumerate().skip(shown) {
+        for (part, source) in (shown..).zip(sources) {
             let markdown = self.part(row, part, source, cx);
             self.markdown[ix].push(markdown);
         }
-        self.markdown[ix].truncate(sources.len());
+        self.markdown[ix].truncate(count);
 
         let count = self.item_count(row);
         let resized = self.items.borrow_mut().resize(row, count);
@@ -714,10 +818,15 @@ impl Transcript {
 
     /// Forgets the running turn without timing it, as when the session is
     /// followed again: the attach says whether a turn runs, and since
-    /// when.
-    pub(crate) fn forget_turn(&mut self, cx: &mut App) {
+    /// when. The newest entry's paths are found now, as no end of the turn
+    /// may come to find them; if it is still written, they show as written
+    /// until it ends ([`PathLinks::shown`]).
+    pub(crate) fn forget_turn(&mut self, entries: &[Entry], cx: &mut App) {
         if let Some(running) = self.running.take() {
             self.remeasure(self.timeline.turn_rows(running.turn), cx);
+        }
+        if let Some(last) = entries.len().checked_sub(1) {
+            self.scan(last, entries, cx);
         }
     }
 
@@ -728,6 +837,14 @@ impl Transcript {
         self.pictures.update(cx, Pictures::retry);
         if let Some(running) = self.running.take() {
             self.time(running, Instant::now(), entries, cx);
+        }
+        // It may have written files its messages and calls named before:
+        // the paths that weren't are checked again, and the newest
+        // entry's, final now, at last.
+        self.links.update(cx, PathLinks::retry);
+        if let Some(last) = entries.len().checked_sub(1) {
+            self.scan(last, entries, cx);
+            self.set_markdown(last, &entries[last], cx);
         }
     }
 
@@ -1010,6 +1127,7 @@ impl Transcript {
                         ends_message: ends_row,
                         attachments,
                         pictures: &self.pictures,
+                        links: &self.links,
                         phase,
                     };
                     render_message(message, *entry, &shown, cx)
@@ -1030,6 +1148,7 @@ impl Transcript {
                         diffs: &self.diffs,
                         bodies: &self.bodies,
                         find: &self.find,
+                        links: &self.links,
                         phase,
                         on_fold,
                     },
@@ -1244,6 +1363,7 @@ struct Shown<'a> {
     /// A user message's attachments.
     attachments: &'a [Preview],
     pictures: &'a Entity<Pictures>,
+    links: &'a Entity<PathLinks>,
     phase: Phase,
 }
 
@@ -1345,6 +1465,7 @@ fn render_message(entry: &Entry, ix: usize, shown: &Shown<'_>, cx: &App) -> AnyE
         ends_message,
         attachments,
         pictures,
+        links,
         phase,
     } = *shown;
     let key = ElementId::named_usize("row", ix);
@@ -1372,7 +1493,7 @@ fn render_message(entry: &Entry, ix: usize, shown: &Shown<'_>, cx: &App) -> AnyE
                             TextView::new(text)
                                 .style(message_style(small_text(cx)))
                                 .code_block_actions(code_actions)
-                                .markdown_extensions(message_extensions(pictures, ix))
+                                .markdown_extensions(message_extensions(pictures, links, ix))
                                 .selectable(true),
                         ),
                 )
@@ -1425,7 +1546,7 @@ fn render_message(entry: &Entry, ix: usize, shown: &Shown<'_>, cx: &App) -> AnyE
                     TextView::new(text)
                         .style(style)
                         .code_block_actions(code_actions)
-                        .markdown_extensions(message_extensions(pictures, ix))
+                        .markdown_extensions(message_extensions(pictures, links, ix))
                         .selectable(true)
                         .stream_fade(phase == Phase::Live)
                 }))

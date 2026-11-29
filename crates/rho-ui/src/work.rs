@@ -35,10 +35,12 @@ use rho_ui_core::{
 
 use crate::{
     attachments::Preview,
-    lightbox, time,
+    lightbox,
+    path_links::{self, PathLinks},
+    time,
     transcript::{
         find::{Field, Find, Marks},
-        Phase, IMAGE_HEIGHT,
+        small_text, Phase, IMAGE_HEIGHT,
     },
 };
 
@@ -399,6 +401,8 @@ pub(crate) struct WorkRow<'a> {
     pub(crate) bodies: &'a [BodyView],
     /// What the find bar found, to mark in the steps.
     pub(crate) find: &'a Find,
+    /// Which paths the steps' lines name are files, to link them.
+    pub(crate) links: &'a Entity<PathLinks>,
     pub(crate) phase: Phase,
     pub(crate) on_fold: FoldHandler,
 }
@@ -413,6 +417,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         diffs,
         bodies,
         find,
+        links,
         phase,
         on_fold,
     } = row;
@@ -432,6 +437,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
                     diff: diffs.iter().find(|diff| diff.entry == ix),
                     body: bodies.iter().find(|body| body.entry == ix),
                     find,
+                    links,
                 };
                 Some(step(entry.as_step()?, state, &on_fold, cx))
             })
@@ -497,6 +503,7 @@ struct StepState<'a> {
     diff: Option<&'a DiffView>,
     body: Option<&'a BodyView>,
     find: &'a Find,
+    links: &'a Entity<PathLinks>,
 }
 
 impl StepState<'_> {
@@ -540,10 +547,13 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
         Step::Thought(_) if details.is_open() => "Thought".into(),
         _ => step_label(step),
     };
+    let marks = state.find.marks(ix, Field::Line);
     let label = if newest && is_running(step) {
         ShimmerText::new(label).into_any_element()
+    } else if let Some(linked) = linked_label(step, &label, &marks, state.links, cx) {
+        linked
     } else {
-        state.find.marks(ix, Field::Line).text(label, cx)
+        marks.text(label, cx)
     };
     let toggle = Rc::clone(on_fold);
     v_flex()
@@ -801,6 +811,47 @@ fn line(
                 .opacity(0.7),
             )
         })
+}
+
+/// `label`, the line of `step`, with the file it names as a link, if it
+/// names one in its card's `verb(path)` and the path is a file. Not while
+/// find marks the line, whose matches lie in the whole path.
+fn linked_label(
+    step: Step<'_>,
+    label: &str,
+    marks: &Marks,
+    links: &Entity<PathLinks>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let Step::Tool(tool) = step else {
+        return None;
+    };
+    let read = links.read(cx);
+    let (range, target) = path_links::card_target(tool, read.folder())?;
+    let whole = label == tool.label() && marks.is_empty() && read.is_file(&target.path);
+    if !whole {
+        return None;
+    }
+    let name = target.path.rsplit('/').next().unwrap_or_default();
+    let style = path_links::Style {
+        written: path_links::Written::Prose,
+        size: small_text(cx),
+    };
+    Some(
+        h_flex()
+            .min_w_0()
+            .child(label[..range.start].to_owned())
+            .child(path_links::link(
+                "path-link".into(),
+                &target,
+                name,
+                style,
+                links,
+                cx,
+            ))
+            .child(label[range.end..].to_owned())
+            .into_any_element(),
+    )
 }
 
 /// A step in one line; a thought shows its first line.

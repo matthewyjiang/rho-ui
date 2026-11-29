@@ -27,6 +27,8 @@ Both read the session's folder on its machine when the turn ends and on **Refres
 
 Both have limits: Files won't open a file over 2 MiB or a binary one, and lists at most 8 MiB of paths. Diff shows at most 8 MiB of changes.
 
+**File paths in the transcript open in Files.** A path in a message or a tool call links to its file only if it's a file inside the session's folder, checked on the session's machine; paths outside it, folders, and anything in a code block stay plain text. A reply's paths are checked once it's finished, so they turn into links a moment after it ends. `path:42` opens at line 42. A file `.gitignore` excludes still opens, but the tree has no row to select.
+
 ## Pull request
 
 Shows the GitHub pull request for the session's branch, with its checks, reviews and threads, and lets you comment, merge, and mark it ready or draft.

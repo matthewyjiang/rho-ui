@@ -42,6 +42,7 @@ mod machines;
 mod mcp_status;
 mod no_project;
 mod parts;
+mod path_links;
 mod pele;
 mod pictures;
 mod plan;

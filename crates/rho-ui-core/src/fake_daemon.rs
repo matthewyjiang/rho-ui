@@ -2202,6 +2202,45 @@ impl FakeSession {
         );
     }
 
+    /// The prompt "paths"'s calls: `read_file` of `src/fold.rs`, as call
+    /// `id`, and an edit of `src/transcript.rs`.
+    fn read_and_edit(&mut self, id: &str) {
+        let read = card(
+            ToolStatus::Completed,
+            ToolFamily::FileCommand,
+            ToolHeader::call("read_file", Some("src/fold.rs".to_owned())),
+        )
+        .with_facts(vec![ToolFact::Count {
+            label: "lines".to_owned(),
+            value: 60,
+            detail: None,
+        }]);
+        self.tool(
+            &ToolCallId::new(id),
+            ("read_file(src/fold.rs)", ToolKind::Read),
+            ToolStatus::Completed,
+            vec![text("fn main() {}")],
+            read,
+        );
+        let edit = card(
+            ToolStatus::Completed,
+            ToolFamily::FileDiff,
+            ToolHeader::call("edit", Some("src/transcript.rs".to_owned())),
+        )
+        .with_facts(vec![ToolFact::DiffStat {
+            added: 12,
+            removed: 3,
+            path: None,
+        }]);
+        self.tool(
+            &ToolCallId::new(format!("{id}-edit")),
+            ("edit(src/transcript.rs)", ToolKind::Edit),
+            ToolStatus::Completed,
+            vec![text("Edited src/transcript.rs")],
+            edit,
+        );
+    }
+
     /// Closes call `id` as a cancel of its turn does: with its status
     /// alone, so it keeps its last card, as rho's daemon sends it.
     fn cancelled(&mut self, id: &ToolCallId) {

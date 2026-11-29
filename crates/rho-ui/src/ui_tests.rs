@@ -72,6 +72,7 @@ mod filter;
 mod folder_chooser;
 mod live;
 mod mcp;
+mod path_links;
 mod plugins;
 mod surfaces;
 mod sync;

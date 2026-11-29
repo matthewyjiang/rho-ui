@@ -2283,6 +2283,11 @@ impl RhoApp {
                     this.panel
                         .update(cx, |panel, cx| panel.show_context(window, cx));
                 }
+                SessionEvent::ShowFile(target) => {
+                    PanelLayout::show(cx);
+                    this.panel
+                        .update(cx, |panel, cx| panel.show_file(target, window, cx));
+                }
                 SessionEvent::SideChat(prompt) => {
                     this.start_side_chat(view, prompt.clone(), window, cx);
                 }
@@ -2417,6 +2422,11 @@ impl RhoApp {
     /// shows, for UI tests.
     pub(crate) fn open_file(&self, cx: &App) -> Option<(String, String)> {
         self.panel.read(cx).open_file(cx)
+    }
+    /// Where the Files surface's caret is in the open file, from 0, and
+    /// which file its tree selects, for UI tests.
+    pub(crate) fn file_caret(&self, cx: &App) -> Option<(u32, u32, Option<String>)> {
+        self.panel.read(cx).file_caret(cx)
     }
     /// The text the right panel's Brief surface shows, if it is open, for
     /// UI tests.

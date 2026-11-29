@@ -36,7 +36,7 @@ use regex::{Regex, RegexBuilder};
 use rho_ui_core::{Entry, Row};
 use web_time::Instant;
 
-use super::{markdown_parts, Transcript};
+use super::Transcript;
 use crate::{
     rail::{self, Card},
     work::{self, Disclosure},
@@ -396,6 +396,11 @@ pub(crate) struct Marks {
 }
 
 impl Marks {
+    /// Whether no match is here.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+
     /// `text`, with the matches marked.
     pub(crate) fn text(self, text: impl Into<SharedString>, cx: &App) -> AnyElement {
         self.text_over(text.into(), Vec::new(), cx)
@@ -523,7 +528,11 @@ impl Transcript {
 
     /// Searches every entry for `query`, forgetting the matches before.
     fn search_all(&mut self, query: &str, entries: &[Entry], cx: &mut App) {
+        let was = self.find.count();
         self.find.reset(Matcher::new(query));
+        if (was == Count::NoQuery) != (self.find.count() == Count::NoQuery) {
+            self.relink(entries, cx);
+        }
         for entry in 0..entries.len() {
             self.search(entry, entries, cx);
         }
@@ -551,9 +560,13 @@ impl Transcript {
     }
 
     /// Clears the matches; what they opened stays open.
-    pub(crate) fn close_find(&mut self, cx: &mut App) {
+    pub(crate) fn close_find(&mut self, entries: &[Entry], cx: &mut App) {
         let was = self.find.hits.current();
+        let searched = self.find.count() != Count::NoQuery;
         self.find.reset(None);
+        if searched {
+            self.relink(entries, cx);
+        }
         self.find.reveal.set(None);
         self.paint_all(cx);
         if let Some(row) = was.and_then(|at| self.timeline.row_of(at.entry)) {
@@ -632,7 +645,7 @@ impl Transcript {
             .pending
             .iter()
             .copied()
-            .filter(|&entry| !self.is_stale(entry, entries, cx))
+            .filter(|&entry| !self.is_stale(entry, cx))
             .collect();
         let any = !parsed.is_empty();
         for entry in parsed {
@@ -658,15 +671,11 @@ impl Transcript {
     /// Whether a text view of entry `entry` hasn't parsed its latest text
     /// yet. Its rendered text, which find searches and marks, trails it
     /// until then.
-    fn is_stale(&self, entry: usize, entries: &[Entry], cx: &App) -> bool {
-        let Some(shown) = entries.get(entry) else {
-            return false;
-        };
+    fn is_stale(&self, entry: usize, cx: &App) -> bool {
         let parts = self.markdown.get(entry).map_or(&[][..], Vec::as_slice);
         let stale_part = parts
             .iter()
-            .zip(markdown_parts(shown))
-            .any(|(markdown, source)| markdown.text.read(cx).rendered_text().source() != source);
+            .any(|markdown| markdown.text.read(cx).rendered_text().source() != markdown.shown);
         let body = self.bodies.iter().find(|body| body.entry == entry);
         stale_part || body.is_some_and(|body| body.rendered(cx).is_none())
     }
@@ -682,7 +691,7 @@ impl Transcript {
         }
         let hits = self.search_entry(entry, entries, cx);
         self.find.hits.set(entry, hits);
-        if self.is_stale(entry, entries, cx) {
+        if self.is_stale(entry, cx) {
             self.find.pending.insert(entry);
         }
     }

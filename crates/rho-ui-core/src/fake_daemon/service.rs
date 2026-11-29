@@ -278,11 +278,13 @@ fn start_prompt(
 type Call = fn(&mut FakeSession, &str);
 
 /// The call and the reply of a prompt whose turn is just those: "pictures"
-/// reads an image, and "move" moves a file.
+/// reads an image, "move" moves a file, and a prompt starting "paths"
+/// reads and edits files its reply names in many ways ([`PATHS`]).
 fn one_call(prompt: &str) -> Option<(Call, &'static str)> {
     match prompt {
         "pictures" => Some((FakeSession::read_image, PICTURES)),
         "move" => Some((FakeSession::move_file, "Moved.")),
+        paths if paths.starts_with("paths") => Some((FakeSession::read_and_edit, PATHS)),
         _ => None,
     }
 }
@@ -369,6 +371,17 @@ $$
 
 It cost $5 and $10 to run.
 ";
+
+/// The reply to a prompt starting "paths": files named bare, with a line,
+/// as inline code, two of the same name, one that isn't there, and one in
+/// a code block.
+const PATHS: &str = "Found it. `Fold::height` in src/fold.rs:42 reads the row before the \
+    list lays it out, so the first resize uses a stale height. I moved the measure into \
+    `src/transcript.rs`, after layout.\n\n\
+    Both src/ui/mod.rs and `src/core/mod.rs` export `Fold`, so the fix covers both. I noted it \
+    in docs/guide.md; no change to `Cargo.toml`. A test would go in `src/fold_tests.rs`, which \
+    doesn't exist yet.\n\n\
+    ```sh\ncargo test fold  # src/fold.rs\n```\n";
 
 /// The reply to the prompt "pictures": an image in the session's folder,
 /// and one that isn't there.
