@@ -32,7 +32,6 @@ use gpui_kit::component::{
     list::{List, ListEvent, ListItem, ListState},
     menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
-    spinner::Spinner,
     tag::Tag,
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size,
@@ -40,15 +39,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    actions, div, px, rems, AnyElement, App, AppContext as _, ClickEvent, Context, Entity,
-    EventEmitter, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
+    actions, div, px, rems, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter,
+    Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
+    ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 
 mod list;
 
-use list::FolderList;
+use list::{message, Contents, FolderList, Mark};
 
 use crate::{
     folders::{self, PathStyle, Subfolder},
@@ -92,11 +91,12 @@ const DIALOG_INSET: Pixels = px(16.);
 /// One row of places or folders, and a column's heading: the mockup's
 /// 28 px, Kit's compact list row.
 const ROW_REMS: f32 = 1.75;
-/// Folder rows the list shows at most before it scrolls: the mockup's
-/// 300 px. The band is a whole number of rows tall, so a list scrolled to
-/// either end stops on a row's edge.
+/// Folder rows the list shows at most before it scrolls: 280 px, about
+/// the mockup's 300 px list. The band is a whole number of rows tall, so a
+/// list scrolled to either end stops on a row's edge.
 const ROWS: u8 = 10;
-/// Fewest folder rows, in the smallest window (720 x 480).
+/// Fewest folder rows, a floor for a large zoom: the smallest window
+/// (720 x 480) shows 7 at a 16 px rem.
 const MIN_ROWS: u8 = 3;
 /// The band's padding above and below its rows (`py_1`).
 const BAND_PAD_REMS: f32 = 0.5;
@@ -104,12 +104,6 @@ const BAND_PAD_REMS: f32 = 0.5;
 const PLACES_REMS: f32 = 11.5;
 /// Room the folder rows keep clear of the list's scrollbar.
 const GUTTER_REMS: f32 = 1.;
-/// The widest a branch name shows before it truncates: the mockup's
-/// 168 px.
-const BRANCH_REMS: f32 = 10.5;
-/// The lane of the Added tag, kept on rows without one so the branch
-/// names line up: the mockup's 52 px.
-const ADDED_REMS: f32 = 3.25;
 /// The widest and the narrowest a segment above the folder shown shows:
 /// short of room, it gives way down to a few letters.
 const CRUMB_REMS: (f32, f32) = (8., 2.5);
@@ -123,9 +117,9 @@ const TYPING_REMS: f32 = 8.;
 /// buttons, 0.125 rem apart, then the 0.5 rem gap to the input.
 const NAV_REMS: f32 = 6.75;
 /// Kit's medium input's padding on each side and the gap after its
-/// prefix (10, 10 and 6 px: `Size::input_px` and `gap_x` in
-/// gpui-component), rounded up to rems.
-const INPUT_PAD_REMS: f32 = 0.75;
+/// prefix, fixed sizes: 10, 10 and 6 px (`Size::input_px` and `gap_x` in
+/// gpui-component).
+const INPUT_PAD: Pixels = px(26.);
 /// The recent projects the places list: as many as the project list shows
 /// before it scrolls (`project_picker::MAX_ROWS`); the rest are a search
 /// away there.
@@ -272,16 +266,7 @@ impl FolderChooser {
             .unwrap_or_else(|| PathBuf::from("/"));
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("Filter or type a path"));
         let places = Places::new(&projects, home.as_deref(), style);
-        let delegate = FolderList {
-            chooser: cx.weak_entity(),
-            style,
-            folder: start,
-            contents: Contents::Reading { keep: None },
-            filter: String::new(),
-            rows: Vec::new(),
-            selected: None,
-            projects,
-        };
+        let delegate = FolderList::new(cx.weak_entity(), style, home.clone(), start, projects);
         let list = cx.new(|cx| ListState::new(delegate, window, cx));
         let list_focus = list.read(cx).focus_handle(cx);
         let subscriptions = [
@@ -306,7 +291,7 @@ impl FolderChooser {
             // folder shown again.
             cx.observe_in(machines, window, |this, _, window, cx| {
                 let away = this.away_note(cx).is_some();
-                let contents = &this.list.read(cx).delegate().contents;
+                let contents = this.list.read(cx).delegate().contents();
                 if away != matches!(contents, Contents::Away { .. }) {
                     let keep = match contents {
                         Contents::Away { keep } | Contents::Reading { keep } => keep.clone(),
@@ -336,7 +321,7 @@ impl FolderChooser {
     }
 
     fn folder<'a>(&self, cx: &'a App) -> &'a Path {
-        &self.list.read(cx).delegate().folder
+        self.list.read(cx).delegate().folder()
     }
 
     /// Goes to `folder`, from which Back returns, with `filter` typed.
@@ -366,11 +351,8 @@ impl FolderChooser {
         // Setting the text doesn't report a change, so this isn't typed.
         self.path
             .update(cx, |path, cx| path.set_value(filter.to_owned(), window, cx));
-        self.list.update(cx, |list, _| {
-            let delegate = list.delegate_mut();
-            delegate.folder = folder;
-            filter.clone_into(&mut delegate.filter);
-        });
+        self.list
+            .update(cx, |list, _| list.delegate_mut().set_folder(folder, filter));
         self.read(None, window, cx);
     }
 
@@ -389,13 +371,11 @@ impl FolderChooser {
         let folder = self.folder(cx).to_path_buf();
         let away = self.away_note(cx).is_some();
         self.list.update(cx, |list, cx| {
-            let delegate = list.delegate_mut();
-            delegate.contents = if away {
+            list.delegate_mut().set_contents(if away {
                 Contents::Away { keep: keep.clone() }
             } else {
                 Contents::Reading { keep: keep.clone() }
-            };
-            delegate.refilter();
+            });
             list.set_selected_index(None, window, cx);
             cx.notify();
         });
@@ -405,18 +385,14 @@ impl FolderChooser {
         }
         let reader = self.workspaces.read(cx).reader(&self.machine);
         let label = self.machines.read(cx).label(&self.machine);
-        let name = self
-            .style
-            .crumbs(&folder, self.home.as_deref())
-            .pop()
-            .map_or_else(String::new, |(name, _)| name);
+        let name = self.list.read(cx).delegate().name(&folder);
         let executor = cx.background_executor().clone();
         let list = self.list.downgrade();
         self.reading = cx.spawn_in(window, async move |_, cx| {
             let listing = folders::list(reader, folder, executor).await;
             let _ = list.update_in(cx, |list, window, cx| {
                 let delegate = list.delegate_mut();
-                delegate.contents = match listing {
+                delegate.set_contents(match listing {
                     Ok(Ok(listing)) => Contents::Listed(listing),
                     Ok(Err(why)) => Contents::Unread {
                         title: format!("Can't read {name}").into(),
@@ -426,8 +402,7 @@ impl FolderChooser {
                         title: format!("Can't read {label}'s folders").into(),
                         why: sentence(&why.to_string()).into(),
                     },
-                };
-                delegate.refilter();
+                });
                 let selected = keep
                     .and_then(|keep| delegate.row_of(&keep))
                     .or_else(|| delegate.first_match());
@@ -464,8 +439,7 @@ impl FolderChooser {
     fn filter(&mut self, filter: String, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.list.update(cx, |list, cx| {
             let delegate = list.delegate_mut();
-            delegate.filter = filter;
-            delegate.refilter();
+            delegate.set_filter(filter);
             let first = delegate.first_match();
             list.set_selected_index(first, window, cx);
             list.scroll_to_selected_item(window, cx);
@@ -485,11 +459,8 @@ impl FolderChooser {
     fn target(&self, cx: &App) -> Option<PathBuf> {
         self.selected(cx).or_else(|| {
             let delegate = self.list.read(cx).delegate();
-            (!matches!(
-                delegate.contents,
-                Contents::Unread { .. } | Contents::Away { .. } | Contents::Reading { .. }
-            ))
-            .then(|| delegate.folder.clone())
+            matches!(delegate.contents(), Contents::Listed(_))
+                .then(|| delegate.folder().to_path_buf())
         })
     }
 
@@ -515,7 +486,7 @@ impl FolderChooser {
         match matches.as_slice() {
             [] => cx.propagate(),
             [only] => {
-                let folder = self.style.join(&delegate.folder, &only.name);
+                let folder = self.style.join(delegate.folder(), &only.name);
                 self.visit(folder, "", window, cx);
             }
             several => {
@@ -524,7 +495,7 @@ impl FolderChooser {
                     .map(|subfolder| subfolder.name.to_string_lossy().into_owned())
                     .collect();
                 let common = common_prefix(&names);
-                if common.chars().count() > delegate.filter.chars().count() {
+                if common.chars().count() > delegate.filter().chars().count() {
                     self.path
                         .update(cx, |path, cx| path.set_value(common.clone(), window, cx));
                     self.filter(common, window, cx);
@@ -629,17 +600,23 @@ impl FolderChooser {
     fn render_crumbs(&self, folder: &Path, cx: &mut Context<'_, Self>) -> gpui_kit::Div {
         let mut crumbs = self.style.crumbs(folder, self.home.as_deref());
         let view = cx.weak_entity();
-        let go = |path: PathBuf| {
+        // Goes to `path`, the keyboard back in the path bar, as a folder
+        // row's click leaves it.
+        let go = move |path: PathBuf| {
             let view = view.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                let _ = view.update(cx, |this, cx| this.visit(path.clone(), "", window, cx));
+                let _ = view.update(cx, |this, cx| {
+                    this.visit(path.clone(), "", window, cx);
+                    this.path.update(cx, |path, cx| path.focus(window, cx));
+                });
             }
         };
         let crumb = |(name, path): (String, PathBuf)| {
             fitted(BreadcrumbItem::new(name.clone()), &name, CRUMB_REMS).on_click(go(path))
         };
         let muted = cx.theme().muted_foreground;
-        // As Kit's Breadcrumb draws between its items.
+        // As Kit's Breadcrumb draws between its items, left to right, as
+        // the app lays out.
         let separator = || {
             Icon::new(IconName::ChevronRight)
                 .text_color(muted)
@@ -676,7 +653,7 @@ impl FolderChooser {
                     .child(Breadcrumb::new().child(crumb(first).text_color(muted)))
                     .child(separator());
             }
-            let view = view.clone();
+            let go = go.clone();
             prefix = prefix
                 .child(
                     Button::new("folder-crumbs-hidden")
@@ -687,14 +664,9 @@ impl FolderChooser {
                         .tooltip("Folders above")
                         .dropdown_menu(move |menu, _, _| {
                             hidden.iter().fold(menu, |menu, (name, path)| {
-                                let (view, path) = (view.clone(), path.clone());
-                                menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                    move |_, window, cx| {
-                                        let _ = view.update(cx, |this, cx| {
-                                            this.visit(path.clone(), "", window, cx);
-                                        });
-                                    },
-                                ))
+                                menu.item(
+                                    PopupMenuItem::new(name.clone()).on_click(go(path.clone())),
+                                )
                             })
                         }),
                 )
@@ -708,7 +680,16 @@ impl FolderChooser {
                 .font_weight(FontWeight::MEDIUM)
         }));
         if !items.is_empty() {
-            prefix = prefix.child(Breadcrumb::new().children(items).min_w_0());
+            // Kit's Breadcrumb ids its items by index: an id of their own
+            // keeps these apart from the top's, or the first takes no
+            // click.
+            prefix = prefix.child(
+                h_flex()
+                    .id("folder-crumbs")
+                    .test_support()
+                    .min_w_0()
+                    .child(Breadcrumb::new().children(items).min_w_0()),
+            );
         }
         prefix.child(separator())
     }
@@ -719,9 +700,8 @@ impl FolderChooser {
         let folder = self.folder(cx).to_path_buf();
         let prefix = self.render_crumbs(&folder, cx);
         // The path takes what the input leaves after the room to type.
-        let input = dialog_width(window)
-            - DIALOG_INSET * 2.
-            - window.rem_size() * (NAV_REMS + INPUT_PAD_REMS * 3.);
+        let input =
+            dialog_width(window) - DIALOG_INSET * 2. - INPUT_PAD - window.rem_size() * NAV_REMS;
         let room = (input - window.rem_size() * TYPING_REMS).max(px(0.));
         let nav = |id: &'static str,
                    icon: IconName,
@@ -802,7 +782,13 @@ impl FolderChooser {
                         item.bg(theme.secondary_active)
                             .font_weight(FontWeight::MEDIUM)
                     })
-                    .accessibility_label(label.clone())
+                    // Read out with its path, which tells two of a name
+                    // apart as the tooltip does.
+                    .accessibility_label(if *label == *whole {
+                        whole.clone()
+                    } else {
+                        format!("{label}, {whole}").into()
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.visit(to.clone(), "", window, cx);
                     }))
@@ -878,7 +864,15 @@ impl FolderChooser {
                 .children(Kbd::binding_for_action(action, Some(CONTEXT), window))
                 .child(what)
         };
-        heading(count.unwrap_or_default(), cx)
+        // Hidden folders show once a "." is typed, which the count says.
+        let count = div()
+            .id("folder-count")
+            .test_support()
+            .child(count.unwrap_or_default())
+            .when(delegate.hides_folders(), |count| {
+                count.tooltip(|window, cx| Tooltip::new("Type . to show them").build(window, cx))
+            });
+        heading(count, cx)
             .mr(rems(GUTTER_REMS))
             .justify_between()
             .children((delegate.folder_rows() > 0).then(|| {
@@ -906,7 +900,7 @@ impl FolderChooser {
             .whitespace_nowrap();
         let Some(path) = target else {
             let reading = matches!(
-                self.list.read(cx).delegate().contents,
+                self.list.read(cx).delegate().contents(),
                 Contents::Reading { .. }
             );
             return shown.text_color(muted).child(if reading {
@@ -915,11 +909,7 @@ impl FolderChooser {
                 "Nothing to add"
             });
         };
-        let name = self
-            .style
-            .crumbs(path, self.home.as_deref())
-            .pop()
-            .map_or_else(String::new, |(name, _)| name);
+        let name = self.list.read(cx).delegate().name(path);
         let parent = self.style.parent(path).map(|parent| self.shown(&parent));
         shown
             .child(div().flex_shrink_0().text_color(muted).child("Adds"))
@@ -1007,7 +997,7 @@ impl FolderChooser {
                 Mark::Error(Lucide::Unplug)
             },
             title,
-            detail,
+            detail.map(IntoElement::into_any_element),
             (!connecting).then(|| {
                 Button::new("folder-retry")
                     .outline()
@@ -1029,7 +1019,8 @@ impl Render for FolderChooser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         // A whole number of rows, as many as fit in half the window.
         let rem = window.rem_size();
-        let band = |rows: u8| rem * (ROW_REMS * (f32::from(rows) + 1.) + BAND_PAD_REMS);
+        // Its height holds its two hairlines too.
+        let band = |rows: u8| rem * (ROW_REMS * (f32::from(rows) + 1.) + BAND_PAD_REMS) + px(2.);
         let half = window.viewport_size().height * 0.5;
         let band = band(
             (MIN_ROWS..=ROWS)
@@ -1037,14 +1028,14 @@ impl Render for FolderChooser {
                 .find(|&rows| band(rows) <= half)
                 .unwrap_or(MIN_ROWS),
         );
-        let folders = match self.list.read(cx).delegate().contents {
-            Contents::Away { .. } => self.render_away(cx).into_any_element(),
-            // No thumb over a message, from a list scrolled before.
-            ref contents => List::new(&self.list)
-                .pr(rems(GUTTER_REMS))
-                .scrollbar_visible(matches!(contents, Contents::Listed(_)))
-                .into_any_element(),
-        };
+        // No thumb over a message, from a list scrolled before.
+        let listed = matches!(
+            self.list.read(cx).delegate().contents(),
+            Contents::Listed(_)
+        );
+        let folders = List::new(&self.list)
+            .pr(rems(GUTTER_REMS))
+            .scrollbar_visible(listed);
         v_flex()
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.open_selected(window, cx)))
@@ -1099,7 +1090,7 @@ fn fitted(item: BreadcrumbItem, name: &str, (widest, narrowest): (f32, f32)) -> 
 }
 
 /// A heading in the places or folders column, a row tall.
-fn heading(text: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
+fn heading(text: impl IntoElement, cx: &App) -> gpui_kit::Div {
     h_flex()
         .h(rems(ROW_REMS))
         .flex_shrink_0()
@@ -1107,7 +1098,7 @@ fn heading(text: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
         .gap_2()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+        .child(text)
 }
 
 /// A row of places or folders: Kit's list item, a row tall, rounded, and
@@ -1121,71 +1112,6 @@ fn row_item(id: impl Into<gpui_kit::ElementId>, cx: &App) -> ListItem {
         .rounded(cx.theme().radius)
         .border_1()
         .border_color(gpui_kit::transparent_black())
-}
-
-/// What leads a [`message`].
-#[derive(Clone, Copy)]
-enum Mark {
-    /// Under way: a spinner.
-    Busy,
-    /// A state, in the muted color.
-    Note(Lucide),
-    /// What went wrong, in the danger color.
-    Error(Lucide),
-}
-
-/// The folder list's message, in place of its rows: a mark, a line, its
-/// detail, and an action, centered on the rows' room. Reading, an empty
-/// folder, no match, an unreadable folder and an unreachable machine all
-/// say themselves here.
-fn message(
-    mark: Mark,
-    title: impl Into<SharedString>,
-    detail: Option<impl IntoElement>,
-    action: Option<AnyElement>,
-    cx: &App,
-) -> gpui_kit::Div {
-    let theme = cx.theme();
-    let mark = match mark {
-        Mark::Busy => Spinner::new().into_any_element(),
-        Mark::Note(icon) => Icon::new(icon)
-            .size_5()
-            .text_color(theme.muted_foreground)
-            .into_any_element(),
-        Mark::Error(icon) => Icon::new(icon)
-            .size_5()
-            .text_color(theme.danger)
-            .into_any_element(),
-    };
-    v_flex()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap_1()
-        // Up by the heading's height, to the middle of the whole column.
-        .pb(rems(ROW_REMS))
-        .px_6()
-        .text_sm()
-        .text_center()
-        .child(div().mb_1p5().child(mark))
-        .child(
-            div()
-                .max_w_full()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.foreground)
-                .child(title.into()),
-        )
-        .children(detail.map(|detail| {
-            h_flex()
-                .gap_1()
-                .flex_wrap()
-                .justify_center()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(detail)
-        }))
-        .children(action.map(|action| div().mt_2().child(action)))
 }
 
 /// What all of `names` start with, ignoring case, cased as the first.
@@ -1208,27 +1134,6 @@ fn common_prefix(names: &[String]) -> String {
         end = end.min(same);
     }
     first[..end].to_owned()
-}
-
-/// What the folder shown holds, as far as it is read.
-enum Contents {
-    /// Its machine isn't connected, exactly while
-    /// [`FolderChooser::away_note`] says why: the machines observer keeps
-    /// it so. It is read once the machine is, selecting `keep` again, the
-    /// subfolder selected when the connection went.
-    Away {
-        keep: Option<PathBuf>,
-    },
-    /// Being read, to select `keep` once listed.
-    Reading {
-        keep: Option<PathBuf>,
-    },
-    Listed(folders::Listing),
-    /// It, or its machine, couldn't be read: what couldn't, and why.
-    Unread {
-        title: SharedString,
-        why: SharedString,
-    },
 }
 
 /// `text` as a sentence: its first letter upper case, as an OS error

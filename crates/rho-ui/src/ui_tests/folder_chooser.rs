@@ -85,6 +85,17 @@ fn open_chooser(ui: &mut Harness) {
     ui.cx.advance_clock(Duration::from_secs(1));
 }
 
+/// Waits for `ready`, moving the app's clock on a remote read's pause
+/// ([`crate::folders::REMOTE_PAUSE`]) at a time.
+fn remote_until(ui: &mut Harness, what: &str, ready: impl Fn(&Window, &App, &RhoApp) -> bool) {
+    super::advance_until(ui, crate::folders::REMOTE_PAUSE, what, |ui| {
+        let app = ui.app.clone();
+        ui.cx
+            .update_window(ui.window, |_, window, cx| ready(window, cx, app.read(cx)))
+            .expect("window is open")
+    });
+}
+
 /// On this machine, the chooser opens in the folder its projects are in,
 /// with hidden folders left out and git checkouts and projects marked. A
 /// name typed and Tab go into the one folder it starts, and Back and
@@ -282,10 +293,11 @@ impl OnBox {
 
 /// On a remote machine, the chooser reads its folders over ssh, git
 /// checkouts and their branches too, adds nothing while a folder is read,
-/// and Add adds the selected folder's project there.
+/// goes to a folder above a deep one by its segment after "…", and Add
+/// adds the selected folder's project there.
 #[test]
 fn the_folder_chooser_adds_a_project_on_a_remote_machine() {
-    let mut on = OnBox::open("folder-chooser-remote", &[]);
+    let mut on = OnBox::open("folder-chooser-remote", &["deep/one/two/three"]);
     let (ui, there, code) = (&mut on.ui, on.there.clone(), &on.code);
     let (api, web) = (code.join("api"), code.join("web"));
     open_chooser(ui);
@@ -313,27 +325,21 @@ fn the_folder_chooser_adds_a_project_on_a_remote_machine() {
         assert_eq!(add.disabled(), Some(true));
     });
     ui.shot("reading");
-    let step = crate::folders::REMOTE_PAUSE;
-    let adds_notes = adds_path(&notes);
-    super::advance_until(ui, step, "notes, read", |ui| {
-        let app = ui.app.clone();
-        ui.cx
-            .update_window(ui.window, |_, window, cx| {
-                adds_notes(window, cx, app.read(cx))
-            })
-            .expect("window is open")
-    });
+    remote_until(ui, "notes, read", adds_path(&notes));
 
-    ui.act(|window, cx| window.input("../w", cx));
-    let adds_web = adds_path(&web);
-    super::advance_until(ui, step, "web, selected", |ui| {
-        let app = ui.app.clone();
-        ui.cx
-            .update_window(ui.window, |_, window, cx| {
-                adds_web(window, cx, app.read(cx))
-            })
-            .expect("window is open")
+    // Deep under home, the path bar shows "~ › … › one › two › three":
+    // the segment after "…" takes a click, as the "~" before it does.
+    let deep = code.join("deep/one");
+    ui.act(|window, cx| window.input("../deep/one/two/three/", cx));
+    remote_until(ui, "three, read", adds_path(&deep.join("two/three")));
+    // Kit's segments have no id of their own: "one" leads the segments.
+    ui.act(|window, cx| {
+        window.click_at("folder-crumbs", gpui_kit::point(px(4.), px(8.)), cx);
     });
+    remote_until(ui, "one, by its segment", adds_path(&deep));
+
+    ui.act(|window, cx| window.input("../../w", cx));
+    remote_until(ui, "web, selected", adds_path(&web));
     ui.click("folder-add");
     let picked = Place::new(there.clone(), &web);
     ui.wait_until("the draft in web on box", move |_, cx, app| {
@@ -390,17 +396,10 @@ fn the_folder_chooser_lists_again_when_its_machine_reconnects() {
     ui.click("folder-retry");
     let (www_row, web_row, notes_row) = (row(&www), row(&web), row(&code.join("notes")));
     let adds_wiki = adds_path(&wiki);
-    // A remote read waits out its pause on the app's clock.
-    let step = crate::folders::REMOTE_PAUSE;
-    super::advance_until(ui, step, "code, read again", |ui| {
-        let app = ui.app.clone();
-        ui.cx
-            .update_window(ui.window, |_, window, cx| {
-                is_visible(window, www_row.clone())
-                    && is_visible(window, web_row.clone())
-                    && adds_wiki(window, cx, app.read(cx))
-            })
-            .expect("window is open")
+    remote_until(ui, "code, read again", move |window, cx, app| {
+        is_visible(window, www_row.clone())
+            && is_visible(window, web_row.clone())
+            && adds_wiki(window, cx, app)
     });
     ui.act(|window, _| {
         assert!(!is_visible(window, notes_row.clone()), "w still typed");

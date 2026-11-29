@@ -10,42 +10,133 @@ use gpui_kit::component::{
     h_flex,
     kbd::Kbd,
     list::{ListDelegate, ListItem, ListState},
+    spinner::Spinner,
     tag::Tag,
-    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    div, rems, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
+    Window,
 };
 
-use super::{
-    message, row_item, Choose, Contents, FolderChooser, Mark, Up, ADDED_REMS, BRANCH_REMS, CONTEXT,
-};
+use super::{row_item, Choose, FolderChooser, Up, CONTEXT, ROW_REMS};
 use crate::{
     folders::{self, PathStyle, Subfolder},
     repo,
 };
 
+/// The widest a branch name shows before it truncates: the mockup's
+/// 168 px.
+const BRANCH_REMS: f32 = 10.5;
+/// The lane of the Added tag, kept on rows without one so the branch
+/// names line up: the mockup's 52 px.
+const ADDED_REMS: f32 = 3.25;
+
+/// What the folder shown holds, as far as it is read.
+pub(super) enum Contents {
+    /// Its machine isn't connected, exactly while
+    /// [`FolderChooser::away_note`] says why: the machines observer keeps
+    /// it so. It is read once the machine is, selecting `keep` again, the
+    /// subfolder selected when the connection went.
+    Away {
+        keep: Option<PathBuf>,
+    },
+    /// Being read, to select `keep` once listed.
+    Reading {
+        keep: Option<PathBuf>,
+    },
+    Listed(folders::Listing),
+    /// It, or its machine, couldn't be read: what couldn't, and why.
+    Unread {
+        title: SharedString,
+        why: SharedString,
+    },
+}
+
 /// The folder shown's subfolders that match what is typed, for Kit's list.
+/// Its rows follow the folder, what it holds and what is typed, which
+/// only its setters change.
 pub(super) struct FolderList {
-    pub(super) chooser: WeakEntity<FolderChooser>,
-    pub(super) style: PathStyle,
-    pub(super) folder: PathBuf,
-    pub(super) contents: Contents,
+    chooser: WeakEntity<FolderChooser>,
+    style: PathStyle,
+    home: Option<PathBuf>,
+    folder: PathBuf,
+    contents: Contents,
     /// The name typed after the folder in the path bar.
-    pub(super) filter: String,
+    filter: String,
     /// The subfolders shown: their indexes in [`Contents::Listed`].
-    pub(super) rows: Vec<usize>,
+    rows: Vec<usize>,
     /// The selected row, which [`ListState`] keeps; mirrored here for its
-    /// outline.
-    pub(super) selected: Option<IndexPath>,
+    /// outline, as a row can't read the list it is drawn in. Every change
+    /// of Kit's selection reaches [`ListDelegate::set_selected_index`].
+    selected: Option<IndexPath>,
     /// The machine's projects' folders, which show as added.
-    pub(super) projects: Vec<PathBuf>,
+    projects: Vec<PathBuf>,
 }
 
 impl FolderList {
-    pub(super) fn refilter(&mut self) {
+    /// The list of `folder` on a machine of `style`, before it is read.
+    pub(super) fn new(
+        chooser: WeakEntity<FolderChooser>,
+        style: PathStyle,
+        home: Option<PathBuf>,
+        folder: PathBuf,
+        projects: Vec<PathBuf>,
+    ) -> Self {
+        Self {
+            chooser,
+            style,
+            home,
+            folder,
+            contents: Contents::Reading { keep: None },
+            filter: String::new(),
+            rows: Vec::new(),
+            selected: None,
+            projects,
+        }
+    }
+
+    pub(super) fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub(super) fn contents(&self) -> &Contents {
+        &self.contents
+    }
+
+    pub(super) fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Shows `folder` with `filter` typed after it; what it holds is set
+    /// next, once it is read.
+    pub(super) fn set_folder(&mut self, folder: PathBuf, filter: &str) {
+        self.folder = folder;
+        filter.clone_into(&mut self.filter);
+        self.refilter();
+    }
+
+    pub(super) fn set_contents(&mut self, contents: Contents) {
+        self.contents = contents;
+        self.refilter();
+    }
+
+    pub(super) fn set_filter(&mut self, filter: String) {
+        self.filter = filter;
+        self.refilter();
+    }
+
+    /// `path`'s name as the path bar shows it: home as "~".
+    pub(super) fn name(&self, path: &Path) -> String {
+        self.style
+            .crumbs(path, self.home.as_deref())
+            .pop()
+            .map_or_else(String::new, |(name, _)| name)
+    }
+
+    fn refilter(&mut self) {
         self.rows = match &self.contents {
             Contents::Away { .. } | Contents::Reading { .. } | Contents::Unread { .. } => {
                 Vec::new()
@@ -72,9 +163,17 @@ impl FolderList {
         }
     }
 
-    /// How many rows are folders, which can be selected.
+    /// How many folders the list shows.
     pub(super) fn folder_rows(&self) -> usize {
         self.rows.len()
+    }
+
+    /// Whether the folder shown holds hidden folders that what is typed
+    /// doesn't show.
+    pub(super) fn hides_folders(&self) -> bool {
+        !self.filter.starts_with('.')
+            && matches!(&self.contents, Contents::Listed(listing)
+                if listing.subfolders.iter().any(|s| folders::is_hidden(&s.name)))
     }
 
     /// How many folders the one shown holds, and how many of them match
@@ -86,7 +185,7 @@ impl FolderList {
         let hidden = listing
             .subfolders
             .iter()
-            .filter(|subfolder| subfolder.name.as_encoded_bytes().starts_with(b"."))
+            .filter(|s| folders::is_hidden(&s.name))
             .count();
         let shown = listing.subfolders.len() - hidden;
         let folders = |n: usize| {
@@ -248,11 +347,14 @@ impl ListDelegate for FolderList {
         window: &mut Window,
         cx: &mut Context<'_, ListState<Self>>,
     ) -> impl IntoElement {
-        let name = repo::folder_name(&self.folder);
-        let none: Option<AnyElement> = None;
+        let name = self.name(&self.folder);
         match &self.contents {
-            Contents::Away { .. } | Contents::Reading { .. } => {
-                message(Mark::Busy, format!("Reading {name}…"), none, None, cx).into_any_element()
+            Contents::Away { .. } => self.chooser.upgrade().map_or_else(
+                || div().into_any_element(),
+                |chooser| chooser.read(cx).render_away(cx).into_any_element(),
+            ),
+            Contents::Reading { .. } => {
+                message(Mark::Busy, format!("Reading {name}…"), None, None, cx).into_any_element()
             }
             Contents::Unread { title, why } => {
                 let chooser = self.chooser.clone();
@@ -260,7 +362,7 @@ impl ListDelegate for FolderList {
                 message(
                     Mark::Error(Lucide::CircleAlert),
                     title.clone(),
-                    Some(why.clone()),
+                    Some(why.clone().into_any_element()),
                     Some(
                         Button::new("folder-go-up")
                             .outline()
@@ -278,7 +380,7 @@ impl ListDelegate for FolderList {
                 )
                 .id("folder-unread")
                 .test_support()
-                .aria_label(why.clone())
+                .aria_label(SharedString::from(format!("{title}: {why}")))
                 .into_any_element()
             }
             Contents::Listed(_) if self.filter.is_empty() => message(
@@ -288,7 +390,8 @@ impl ListDelegate for FolderList {
                     h_flex()
                         .gap_1()
                         .children(Kbd::binding_for_action(&Choose, Some(CONTEXT), window))
-                        .child("adds this folder"),
+                        .child("adds this folder")
+                        .into_any_element(),
                 ),
                 None,
                 cx,
@@ -303,7 +406,8 @@ impl ListDelegate for FolderList {
                         .child(Kbd::new(
                             gpui_kit::Keystroke::parse("backspace").expect("a key"),
                         ))
-                        .child("to show them all"),
+                        .child("to show them all")
+                        .into_any_element(),
                 ),
                 None,
                 cx,
@@ -320,4 +424,69 @@ impl ListDelegate for FolderList {
     ) {
         self.selected = ix;
     }
+}
+
+/// What leads a [`message`].
+#[derive(Clone, Copy)]
+pub(super) enum Mark {
+    /// Under way: a spinner.
+    Busy,
+    /// A state, in the muted color.
+    Note(Lucide),
+    /// What went wrong, in the danger color.
+    Error(Lucide),
+}
+
+/// The folder list's message, in place of its rows: a mark, a line, its
+/// detail, and an action, centered on the rows' room. Reading, an empty
+/// folder, no match, an unreadable folder and an unreachable machine all
+/// say themselves here.
+pub(super) fn message(
+    mark: Mark,
+    title: impl Into<SharedString>,
+    detail: Option<AnyElement>,
+    action: Option<AnyElement>,
+    cx: &App,
+) -> gpui_kit::Div {
+    let theme = cx.theme();
+    let mark = match mark {
+        Mark::Busy => Spinner::new().into_any_element(),
+        Mark::Note(icon) => Icon::new(icon)
+            .size_5()
+            .text_color(theme.muted_foreground)
+            .into_any_element(),
+        Mark::Error(icon) => Icon::new(icon)
+            .size_5()
+            .text_color(theme.danger)
+            .into_any_element(),
+    };
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        // Up by the heading's height, to the middle of the whole column.
+        .pb(rems(ROW_REMS))
+        .px_6()
+        .text_sm()
+        .text_center()
+        .child(div().mb_1p5().child(mark))
+        .child(
+            div()
+                .max_w_full()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.foreground)
+                .child(title.into()),
+        )
+        .children(detail.map(|detail| {
+            h_flex()
+                .gap_1()
+                .flex_wrap()
+                .justify_center()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(detail)
+        }))
+        .children(action.map(|action| div().mt_2().child(action)))
 }

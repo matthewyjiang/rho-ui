@@ -209,8 +209,16 @@ impl PathStyle {
 /// does: its name starts with it, ignoring case. A hidden folder only when
 /// the prefix starts with `.`.
 pub(crate) fn matches_prefix(name: &OsStr, prefix: &str) -> bool {
-    let (name, prefix) = (name.to_string_lossy().to_lowercase(), prefix.to_lowercase());
-    (!name.starts_with('.') || prefix.starts_with('.')) && name.starts_with(&prefix)
+    (!is_hidden(name) || prefix.starts_with('.'))
+        && name
+            .to_string_lossy()
+            .to_lowercase()
+            .starts_with(&prefix.to_lowercase())
+}
+
+/// Whether a folder named `name` is hidden: its name starts with a dot.
+pub(crate) fn is_hidden(name: &OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b".")
 }
 
 /// A typed path, split where the user is typing.
