@@ -796,7 +796,7 @@ impl SessionView {
         let projects = self.title_bar.projects.as_ref();
         let projects = projects.map(|projects| projects.read(cx));
         let dirs = self.added_dirs.read(cx);
-        dirs.projects(Some(self.workspace.index()), projects, cx)
+        dirs.projects(self.workspace.index(), projects, cx)
     }
 
     /// By the agent it runs as, once the session says which: `None` until
