@@ -31,7 +31,7 @@ rust-version = "1.98"
 # host's instructions as a prompt source (`host`), and a timed question's
 # reason as the agent's assumption. Pinned to a rho main commit until a
 # rho release carries all of 1.7.
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "ffb5fe960ed013dde89db865d1d467a31c2f0853" }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "c8dee7533d3276b0d03e5f73bcc23226a74b629e" }
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.11.0", features = ["syntect"] }
 
