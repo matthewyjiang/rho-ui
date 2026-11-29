@@ -64,16 +64,9 @@ fn tiles(cx: &App) -> impl IntoElement {
     let light = themes.chosen(settings, ThemeMode::Light);
     let dark = themes.chosen(settings, ThemeMode::Dark);
     let current = settings.appearance;
-    let muted = cx.theme().muted_foreground;
-    // The theme buttons' height (Kit's small button is `h_6`), so the
-    // System column's line takes as much room.
-    let system = div()
-        .h_6()
-        .flex()
-        .items_center()
-        .text_xs()
-        .text_color(muted)
-        .child("Follows your desktop");
+    // System has no theme button: an empty line of the buttons' height
+    // (Kit's small button is `h_6`) keeps the columns lined up.
+    let system = div().h_6();
     h_flex()
         .w_full()
         .gap_3()
