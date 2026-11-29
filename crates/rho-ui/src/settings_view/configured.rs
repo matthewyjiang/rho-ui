@@ -35,12 +35,12 @@ use rho_ui_core::{
 };
 
 use super::{
-    described, machine_picker, page_header, status_field, unreachable_note, value, Mark,
-    PickedMachine, SettingsView, Tone, CONTROL_REMS,
+    described, machine_picker, page_header, status_field, value, Mark, PickedMachine, SettingsView,
+    Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
-    machines::{MachineId, Machines, Place},
+    machines::{unreachable_note, MachineId, Machines, Place},
     projects::Projects,
     workspaces::{tilde, Workspaces},
 };

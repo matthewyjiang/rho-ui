@@ -30,13 +30,10 @@ use rho_ui_core::{
     AuthKind, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus, StoreSelectedBy,
 };
 
-use super::{
-    machine_picker, page_header, unreachable_note, value, PickedMachine, SettingsView, Tone,
-    CONTROL_REMS,
-};
+use super::{machine_picker, page_header, value, PickedMachine, SettingsView, Tone, CONTROL_REMS};
 use crate::{
     auths::{Auths, Profiles},
-    machines::{MachineId, Machines},
+    machines::{unreachable_note, MachineId, Machines},
     sign_in,
 };
 

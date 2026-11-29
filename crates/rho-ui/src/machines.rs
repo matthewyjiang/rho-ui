@@ -288,6 +288,24 @@ pub(crate) fn ask(machines: &Entity<Machines>, action: DaemonAction, cx: &mut Ap
     machines.update(cx, |_, cx| cx.emit(action));
 }
 
+/// Why `machine`'s daemon can't be asked yet, as a page or the folder
+/// chooser says it; `None` once it is connected.
+pub(crate) fn unreachable_note(machines: &Machines, machine: &MachineId) -> Option<String> {
+    let label = machines.label(machine);
+    match machines.status(machine) {
+        None | Some(MachineStatus::Connecting) => Some(format!("Connecting to {label}…")),
+        Some(MachineStatus::Failed(why)) => Some(format!("Can't reach {label}: {why}")),
+        Some(MachineStatus::OlderDaemon { .. }) => Some(format!(
+            "Rho on {label} is older than rho-ui: restart its daemon to connect"
+        )),
+        Some(MachineStatus::OlderRho) => Some(format!(
+            "Rho on {label} is older than rho-ui: update it there to connect"
+        )),
+        Some(MachineStatus::Stopped) => Some(format!("Rho on {label} is stopped")),
+        Some(MachineStatus::Ready { .. }) => None,
+    }
+}
+
 impl Machines {
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Machine> {
         self.list.iter().map(|entry| &entry.machine)
