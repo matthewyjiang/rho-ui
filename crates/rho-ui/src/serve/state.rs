@@ -15,12 +15,13 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures::{SinkExt as _, StreamExt as _};
-use rho_ui_core::server::wire::{SettingsFile, StateSnapshot, StateWrite};
+use rho_ui_core::server::wire::{SettingsFile, StateSnapshot, StateWrite, ThemeFile};
 use rusqlite::Connection;
 
 use crate::{
     settings::{self, Settings},
     store::{self, StateDb},
+    themes,
 };
 
 /// How long a write waits for the desktop app's to the same database to
@@ -87,8 +88,21 @@ async fn share(shared: Arc<Shared>, mut socket: WebSocket) {
         .settings
         .as_ref()
         .filter(|_| !matches!(settings, SettingsFile::Unreadable { .. }));
-    let snapshot =
-        serde_json::to_string(&StateSnapshot { settings }).expect("a StateSnapshot is plain JSON");
+    // A file that can't be read is left out: the page has no last version
+    // of it to keep.
+    let themes = themes::folder::path()
+        .map(|folder| themes::folder::read(&folder))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|file| {
+            Some(ThemeFile {
+                name: file.name,
+                text: file.text.ok()?,
+            })
+        })
+        .collect();
+    let snapshot = serde_json::to_string(&StateSnapshot { settings, themes })
+        .expect("a StateSnapshot is plain JSON");
     let image = store::image(&mut shared.db.lock().expect("the state's lock"));
     let image = match image {
         Ok(image) => image,

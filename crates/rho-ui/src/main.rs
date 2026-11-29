@@ -390,17 +390,30 @@ fn main() -> std::process::ExitCode {
     #[cfg(windows)]
     let app = app.with_restart_arguments(std::env::args_os().skip(1).collect());
     app.run(move |cx| {
-        open_app(launch, &StateDb::open(), Settings::load(), cx);
+        open_app(
+            launch,
+            &StateDb::open(),
+            Settings::load(),
+            themes::CustomThemes::here(),
+            cx,
+        );
         cx.activate(true);
     });
     std::process::ExitCode::SUCCESS
 }
 
-/// Sets the app up with `settings` and opens its window, remembering
-/// things in `db`: the desktop's start, and the browser's once its fonts
-/// and state are in.
-fn open_app(launch: LaunchConfig, db: &StateDb, settings: Settings, cx: &mut App) {
+/// Sets the app up with `settings` and `custom` themes and opens its
+/// window, remembering things in `db`: the desktop's start, and the
+/// browser's once its fonts and state are in.
+fn open_app(
+    launch: LaunchConfig,
+    db: &StateDb,
+    settings: Settings,
+    custom: themes::CustomThemes,
+    cx: &mut App,
+) {
     init(cx, db);
+    custom.load(cx);
     // pele takes about 100 ms to load: started now, it's ready for the
     // first diagram. Tests load it when they draw one, so the load doesn't
     // slow the tests that time animations.

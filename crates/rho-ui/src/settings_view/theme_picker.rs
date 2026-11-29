@@ -8,15 +8,20 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::component::{
+    button::Button,
     command::{Command, CommandGroup, CommandItem, CommandState},
     dialog::DialogEntrance,
-    h_flex, v_flex, ActiveTheme as _, IndexPath, ThemeMode, WindowExt as _,
+    h_flex,
+    kbd::Kbd,
+    tag::Tag,
+    v_flex, ActiveTheme as _, IndexPath, Sizable as _, ThemeMode, WindowExt as _,
 };
 use gpui_kit::{
-    div, px, rems, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window,
+    div, rems, App, AppContext as _, Context, Div, Entity, IntoElement, Keystroke,
+    ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window,
 };
 
+use super::appearance::swatches;
 use crate::{
     settings::{update, Appearance, Settings},
     themes::{self, Offered, RecentThemes, Themes},
@@ -43,6 +48,8 @@ pub(super) struct ThemePicker {
     saved: Offered,
     /// Whether the highlight has been put on the saved theme yet.
     placed: bool,
+    /// The theme showing: the saved one until the highlight moves.
+    shown: Offered,
 }
 
 /// Opens the palette for `mode`'s themes over the settings dialog, its
@@ -86,6 +93,7 @@ impl ThemePicker {
             state: cx.new(|cx| CommandState::new(window, cx)),
             mode,
             sections,
+            shown: saved.clone(),
             saved,
             placed: false,
         }
@@ -96,21 +104,57 @@ impl ThemePicker {
     }
 
     /// Shows the highlighted theme on the whole window.
-    fn preview(&self, index: IndexPath, cx: &mut App) {
-        if let Some(theme) = self.theme(index) {
+    fn preview(&mut self, index: IndexPath, cx: &mut App) {
+        if let Some(theme) = self.theme(index).cloned() {
             themes::preview(Rc::clone(&theme.config), cx);
+            self.shown = theme;
         }
+    }
+
+    /// Customize: writes a new theme file that extends the one showing,
+    /// uses the new theme, and opens the file to edit. Says so if it can't.
+    #[cfg(not(target_family = "wasm"))]
+    fn customize(&self, window: &mut Window, cx: &mut App) {
+        use gpui_kit::component::notification::Notification;
+
+        let base = &self.shown;
+        let themes = cx.global::<Themes>();
+        let mut name = format!("{} Custom", base.name());
+        for n in 2.. {
+            if themes.get(&name).is_none() {
+                break;
+            }
+            name = format!("{} Custom {n}", base.name());
+        }
+        let text = themes::custom::stub(&name, &base.config);
+        let path = match themes::folder::add(&name, &text, cx) {
+            Ok(path) => path,
+            Err(error) => {
+                let note = Notification::error(error.to_string()).title("Couldn't write the theme");
+                window.push_notification(note, cx);
+                return;
+            }
+        };
+        if let Some(theme) = cx.global::<Themes>().get(&name).cloned() {
+            use_theme(&theme, window, cx);
+        } else {
+            let file = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            let note = Notification::error(format!(
+                "{} doesn't read: the Appearance page says why",
+                file.unwrap_or_default()
+            ));
+            window.push_notification(note, cx);
+        }
+        cx.open_with_system(&path);
     }
 
     /// Keeps the highlighted theme, and closes.
     fn keep(&self, index: IndexPath, window: &mut Window, cx: &mut App) {
-        let Some(theme) = self.theme(index) else {
-            return;
-        };
-        RecentThemes::push(theme, cx);
-        let (name, mode) = (theme.name().clone(), theme.mode());
-        update(cx, |settings| settings.set_theme(name, mode));
-        window.close_dialog(cx);
+        if let Some(theme) = self.theme(index) {
+            use_theme(theme, window, cx);
+        }
     }
 
     /// What Enter does besides, when [`Self::mode`] isn't the one showing.
@@ -130,28 +174,26 @@ impl ThemePicker {
         }
     }
 
-    /// `theme`'s row, marked as in use when it's the saved one.
-    fn item(&self, theme: &Offered) -> CommandItem {
+    /// `theme`'s row: its file's name where it's a custom theme, and
+    /// marked as in use when it's the saved one.
+    fn item(&self, theme: &Offered, cx: &App) -> CommandItem {
         let in_use = theme.name() == self.saved.name();
         let (name, look) = (theme.name().clone(), theme.look);
+        let file: Option<SharedString> = cx
+            .global::<Themes>()
+            .file_of(name.as_ref())
+            .map(|file| file.to_owned().into());
         CommandItem::new().label(name.clone()).child(move |_, cx| {
             let muted = cx.theme().muted_foreground;
-            // Raw GPUI: Kit has no color swatch for a row.
-            let swatch = |color| {
-                div()
-                    .size(px(10.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(look.border)
-                    .bg(color)
-            };
             h_flex()
                 .w_full()
                 .gap_2()
-                .child(h_flex().gap_0p5().children(
-                    [look.background, look.primary, look.keyword, look.string].map(swatch),
-                ))
+                .child(swatches(look))
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .children(
+                    file.clone()
+                        .map(|file| Tag::secondary().outline().xsmall().child(file)),
+                )
                 .children(in_use.then(|| div().text_xs().text_color(muted).child("In use")))
         })
     }
@@ -186,20 +228,18 @@ impl Render for ThemePicker {
             .sections
             .iter()
             .map(|section| {
-                let items = section.themes.iter().map(|theme| self.item(theme));
+                let items = section.themes.iter().map(|theme| self.item(theme, cx));
                 CommandGroup::new()
                     .label(section.label.clone())
                     .items(items)
             })
             .collect();
-        let hint = format!(
-            "↑↓ to try · Enter to use · Esc to keep {}",
-            self.saved.name()
-        );
+        let saved = self.saved.name().clone();
         let note = self.note(cx);
         let mode = Appearance::from(self.mode).label().to_lowercase();
         // Weak: Kit's state keeps these callbacks, and this view keeps it.
         let (on_select, on_confirm) = (cx.weak_entity(), cx.weak_entity());
+        let customize = cx.weak_entity();
         let mut command = Command::new(&self.state)
             .bordered(false)
             .placeholder(format!("Search {mode} themes"))
@@ -211,13 +251,28 @@ impl Render for ThemePicker {
                 let _ = on_confirm.update(cx, |this, cx| this.keep(index, window, cx));
             })
             .footer(move |_, _, cx| {
+                let muted = cx.theme().muted_foreground;
                 v_flex()
                     .px_3()
-                    .py_2()
-                    .gap_0p5()
+                    .py_1p5()
+                    .gap_1()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(hint.clone())
+                    .text_color(muted)
+                    .child(
+                        // As tall as Kit's small button, with or without it.
+                        h_flex()
+                            .h_6()
+                            .gap_3()
+                            // Only the last gives way to a long name.
+                            .child(hint(&["up", "down"], "try").flex_none())
+                            .child(hint(&["enter"], "use").flex_none())
+                            .child(hint(&["escape"], &format!("keep {saved}")))
+                            .child(div().flex_1())
+                            .children(
+                                customize_button(&customize, cx)
+                                    .map(|button| div().flex_none().child(button)),
+                            ),
+                    )
                     .children(note.clone())
             });
         for group in groups {
@@ -225,4 +280,50 @@ impl Render for ThemePicker {
         }
         command
     }
+}
+
+/// A key hint: `keys` as Kit's key chips, then what they do.
+fn hint(keys: &[&'static str], does: &str) -> Div {
+    let chips: Vec<Kbd> = keys
+        .iter()
+        .map(|key| Keystroke::parse(key).expect("a key rho-ui names"))
+        .map(|key| Kbd::new(key).outline())
+        .collect();
+    h_flex()
+        .min_w_0()
+        .gap_1()
+        .children(chips)
+        .child(div().min_w_0().truncate().child(does.to_owned()))
+}
+
+/// Uses `theme` for its mode, lists it as recent, and closes the palette.
+fn use_theme(theme: &Offered, window: &mut Window, cx: &mut App) {
+    RecentThemes::push(theme, cx);
+    let (name, mode) = (theme.name().clone(), theme.mode());
+    update(cx, |settings| settings.set_theme(name, mode));
+    window.close_dialog(cx);
+}
+
+/// The footer's Customize button, where there's a folder to write to.
+#[cfg(not(target_family = "wasm"))]
+fn customize_button(view: &WeakEntity<ThemePicker>, cx: &App) -> Option<Button> {
+    use gpui_kit::{assets::IconName as Lucide, component::button::ButtonVariants as _};
+
+    let view = view.clone();
+    themes::watched(cx).is_some().then(|| {
+        Button::new("customize-theme")
+            .ghost()
+            .small()
+            .icon(Lucide::SquarePen)
+            .label("Customize")
+            .tooltip("Write a theme file that extends this one, and open it")
+            .on_click(move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| this.customize(window, cx));
+            })
+    })
+}
+
+#[cfg(target_family = "wasm")]
+fn customize_button(_: &WeakEntity<ThemePicker>, _: &App) -> Option<Button> {
+    None
 }

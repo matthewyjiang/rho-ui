@@ -9,7 +9,7 @@ use futures::{
 };
 
 use super::{
-    wire::{self, SettingsFile, StateSnapshot, StateWrite},
+    wire::{self, SettingsFile, StateSnapshot, StateWrite, ThemeFile},
     ws::{self, Frame},
     ServerTarget,
 };
@@ -24,6 +24,8 @@ use crate::{
 pub struct SharedState {
     /// The settings file.
     pub settings: SettingsFile,
+    /// The custom theme files.
+    pub themes: Vec<ThemeFile>,
     /// The state database's image, for SQLite to deserialize, in rollback
     /// journal mode, as an image in memory can't use a WAL.
     pub database: Vec<u8>,
@@ -109,6 +111,7 @@ impl ServerTarget {
             });
             Ok(SharedState {
                 settings: snapshot.settings,
+                themes: snapshot.themes,
                 database,
                 writer: StateWriter(writer),
                 done: StateDone(done),

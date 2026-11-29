@@ -25,7 +25,7 @@ use crate::{
 /// the 12 of the page list and the padding). A narrower page shrinks them
 /// all alike.
 const THUMB_WIDTH_REMS: f32 = 10.;
-const THUMB_ASPECT: f32 = 1.6;
+pub(super) const THUMB_ASPECT: f32 = 1.6;
 /// The thumbnail's corner radius; panes along its edge round their outer
 /// corners to this less its 1 px border, since GPUI clips children to a
 /// rectangle, not the curve.
@@ -175,7 +175,7 @@ fn split(light: Look, dark: Look) -> Div {
 /// rho-ui drawn small in `look`'s colors: the sidebar with a session
 /// picked, a turn with a code block in the syntax colors, the composer,
 /// and a diff.
-fn thumbnail(look: Look) -> Div {
+pub(super) fn thumbnail(look: Look) -> Div {
     h_flex()
         .size_full()
         .overflow_hidden()
@@ -310,4 +310,28 @@ fn diff(look: Look) -> Div {
         .border_color(look.border)
         .child(line(muted(look), 0.6))
         .children([context, added, added, removed, context, added].map(diff_line))
+}
+
+/// A swatch's size.
+const SWATCH_PX: f32 = 10.;
+/// The swatches' gap.
+const SWATCH_GAP_PX: f32 = 2.;
+/// The width of [`swatches`]: four, with three gaps.
+pub(super) const SWATCHES_PX: f32 = 4. * SWATCH_PX + 3. * SWATCH_GAP_PX;
+
+/// Swatches of `look`'s background, accent and two syntax colors.
+pub(super) fn swatches(look: Look) -> Div {
+    // Raw GPUI: Kit has no color swatch for a row.
+    let swatch = |color| {
+        div()
+            .size(px(SWATCH_PX))
+            .rounded_full()
+            .border_1()
+            .border_color(look.border)
+            .bg(color)
+    };
+    h_flex()
+        .gap(px(SWATCH_GAP_PX))
+        .flex_none()
+        .children([look.background, look.primary, look.keyword, look.string].map(swatch))
 }

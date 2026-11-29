@@ -17,6 +17,7 @@
 mod about;
 mod appearance;
 mod configured;
+mod custom_themes;
 mod machines;
 mod plugins;
 mod providers;
@@ -578,7 +579,7 @@ impl SettingsView {
             .resettable(true)
             .header_style(&page_header())
             .group(
-                // One group: a title would only repeat the page's.
+                // Untitled: a title would only repeat the page's.
                 SettingGroup::new().items([
                     appearance::theme_item(),
                     SettingItem::new(
@@ -633,6 +634,12 @@ impl SettingsView {
                          follows your desktop's animations setting.",
                     ),
                 ]),
+            )
+            .group(
+                // Unboxed: the item draws its own box, titled with buttons.
+                SettingGroup::new()
+                    .variant(GroupBoxVariant::Normal)
+                    .item(custom_themes::item()),
             )
     }
 }
