@@ -2109,15 +2109,14 @@ impl RhoApp {
     ) -> Entity<SessionView> {
         let id = SessionKey::new(cwd.machine.clone(), session.id().clone());
         let workspace = WorkspaceRef::new(&self.workspaces, cwd, cx);
-        let remote = self.machines.read(cx).remote_label(&cwd.machine);
         let (auths, prs, projects) = (self.auths.clone(), self.prs.clone(), self.projects.clone());
-        let sidebar = self.sidebar.clone();
+        let (sidebar, machines) = (self.sidebar.clone(), self.machines.clone());
         let view = cx.new(|cx| {
             SessionView::new(
                 daemon,
                 session,
                 workspace,
-                remote,
+                &machines,
                 Loading::Ready,
                 window,
                 cx,
@@ -2167,16 +2166,15 @@ impl RhoApp {
             session.set_agent(Some(LEAD_AGENT.to_owned()));
         }
         let cwd = Place::new(id.machine.clone(), cwd);
-        let remote = self.machines.read(cx).remote_label(&cwd.machine);
         let workspace = WorkspaceRef::new(&self.workspaces, &cwd, cx);
         let (auths, prs, projects) = (self.auths.clone(), self.prs.clone(), self.projects.clone());
-        let sidebar = self.sidebar.clone();
+        let (sidebar, machines) = (self.sidebar.clone(), self.machines.clone());
         let view = cx.new(|cx| {
             SessionView::new(
                 daemon.clone(),
                 session,
                 workspace,
-                remote,
+                &machines,
                 Loading::Attaching,
                 window,
                 cx,

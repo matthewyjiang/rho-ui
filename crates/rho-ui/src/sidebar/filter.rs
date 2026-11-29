@@ -11,19 +11,20 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     input::InputState,
     popover::Popover,
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Anchor, App, ClickEvent, Context, Focusable as _, IntoElement, ParentElement as _,
-    ScrollStrategy, SharedString, Styled as _, WeakEntity, Window,
+    div, Anchor, AnyElement, App, ClickEvent, Context, Focusable as _, Hsla, IntoElement,
+    ParentElement as _, ScrollStrategy, SharedString, Styled as _, WeakEntity, Window,
 };
 
 use rho_ui_core::platform;
 
 use super::SidebarView;
 use crate::{
-    machines::{MachineId, MachineStatus, Machines, Place},
+    machine_icon::MachineIcon,
+    machines::{MachineId, MachineStatus, MachineTag, Machines, Place},
     repo,
     session_list::Filter,
     store::StateDb,
@@ -164,8 +165,8 @@ struct ProjectChoice {
     place: Place,
     name: SharedString,
     initials: SharedString,
-    /// Its machine's label, when that isn't this machine.
-    machine: Option<SharedString>,
+    /// Its machine, when that isn't this machine.
+    machine: Option<MachineTag>,
 }
 
 impl ProjectChoice {
@@ -183,7 +184,7 @@ impl ProjectChoice {
             },
         );
         Self {
-            machine: machines.remote_label(&place.machine),
+            machine: machines.remote_tag(&place.machine),
             name,
             initials,
             place,
@@ -200,6 +201,7 @@ impl ProjectChoice {
 struct MachineChoice {
     id: MachineId,
     label: SharedString,
+    icon: MachineIcon,
     connection: Connection,
 }
 
@@ -208,12 +210,20 @@ impl MachineChoice {
         Self {
             id: id.clone(),
             label: machines.label(id),
+            icon: machines.icon(id),
             connection: Connection::of(machines.status(id)),
         }
     }
 
     fn element_id(&self, part: Part) -> SharedString {
         format!("{}-machine-{}", part.prefix(), self.id).into()
+    }
+
+    /// Its icon, with a dot for how its connection is doing.
+    fn mark(&self, cx: &App) -> AnyElement {
+        self.icon
+            .with_status(Size::Small, self.connection.color(cx))
+            .into_any_element()
     }
 }
 
@@ -255,16 +265,15 @@ impl Connection {
         }
     }
 
-    /// Its status dot.
-    fn dot(self, cx: &App) -> impl IntoElement {
+    /// The colour of its status dot.
+    fn color(self, cx: &App) -> Hsla {
         let theme = cx.theme();
-        let color = match self {
+        match self {
             Self::Connected => theme.success,
             Self::Connecting | Self::Stopped => theme.muted_foreground,
             Self::Outdated => theme.warning,
             Self::Unreachable => theme.danger,
-        };
-        div().flex_shrink_0().size_2().rounded_full().bg(color)
+        }
     }
 }
 

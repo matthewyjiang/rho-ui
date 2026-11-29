@@ -181,7 +181,7 @@ fn machine_row(
         let title = h_flex()
             .gap_2()
             .items_start()
-            .child(Icon::new(icon.lucide()).small().mt_0p5())
+            .child(Icon::new(icon).small().mt_0p5())
             .child(
                 // Shrinks, so a long description wraps.
                 v_flex()

@@ -54,7 +54,7 @@ use gpui_kit::component::{
     separator::Separator,
     spinner::Spinner,
     tag::Tag,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Side, Sizable as _,
     WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -73,6 +73,7 @@ use crate::{
     folder_chooser::{self, Chosen},
     folders::{self, PathStyle, Reader, Typed},
     leads::Kind,
+    machine_icon::MachineIcon,
     machines::{MachineId, MachineStatus, Machines, Place},
     projects::Projects,
     repo,
@@ -402,6 +403,7 @@ impl ProjectPicker {
                 MachineChoice {
                     id: machine.id.clone(),
                     label: machine.label.clone(),
+                    icon: machine.icon,
                     ready,
                     item,
                 }
@@ -413,15 +415,14 @@ impl ProjectPicker {
                 .ghost()
                 .small()
                 .flex_shrink_0()
-                .icon(
-                    Icon::new(gpui_kit::assets::IconName::Server)
-                        .text_color(cx.theme().muted_foreground),
-                )
+                .icon(Icon::new(machines.icon(&current)).text_color(cx.theme().muted_foreground))
                 .label(machines.label(&current))
                 .accessibility_label("Machine")
                 .tooltip("The machine the session runs on")
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
+                    // An item's icon takes the check's place on the left.
+                    let menu = menu.check_side(Side::Right);
                     choices.iter().fold(menu, |menu, choice| {
                         let (view, machine) = (view.clone(), choice.id.clone());
                         let item = match &choice.item {
@@ -431,7 +432,8 @@ impl ProjectPicker {
                             }
                         };
                         menu.item(
-                            item.checked(choice.id == current)
+                            item.icon(Icon::new(choice.icon))
+                                .checked(choice.id == current)
                                 .disabled(!choice.ready && choice.id != current)
                                 .on_click(move |_, _, cx| {
                                     let _ = view.update(cx, |picker, cx| {
@@ -810,6 +812,7 @@ impl ProjectPicker {
 struct MachineChoice {
     id: MachineId,
     label: SharedString,
+    icon: MachineIcon,
     ready: bool,
     item: MachineItem,
 }
@@ -1452,7 +1455,7 @@ impl ProjectList {
             .gap_1()
             .min_w_0()
             .child(
-                Icon::new(gpui_kit::assets::IconName::Server)
+                Icon::new(machines.icon(workspace.machine()))
                     .xsmall()
                     .flex_shrink_0(),
             )

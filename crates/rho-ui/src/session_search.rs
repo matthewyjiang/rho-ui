@@ -16,14 +16,15 @@ use gpui_kit::component::{
     h_flex, v_flex, ActiveTheme as _, Icon, IndexPath, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
-    div, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, HighlightStyle,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, StyledText, Task, Window,
+    div, prelude::FluentBuilder as _, App, AppContext as _, Context, Div, Entity, EventEmitter,
+    FontWeight, HighlightStyle, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    StyledText, Task, Window,
 };
 use rho_ui_core::{Daemon, ExcerptRole, Location, SearchHit, SearchPage};
 
 use crate::{
     leads::Kind,
-    machines::{MachineId, Machines, SessionKey},
+    machines::{MachineId, MachineTag, Machines, SessionKey},
     session_list::UNTITLED,
     time,
 };
@@ -313,13 +314,7 @@ impl SessionSearch {
             .cwd()
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
-        let meta: SharedString = project
-            .into_iter()
-            .chain(self.labels.read(cx).tag(id).map(String::from))
-            .chain([age])
-            .collect::<Vec<_>>()
-            .join(" · ")
-            .into();
+        let tag = self.labels.read(cx).tag(id);
         // The messages that match besides the one shown.
         let more = hit.matching_messages.saturating_sub(1);
         let more = (more > 0).then(|| SharedString::from(format!("+{more}")));
@@ -361,11 +356,10 @@ impl SessionSearch {
                                 .gap_2()
                                 .child(div().flex_1().min_w_0().truncate().child(title.clone()))
                                 .child(
-                                    div()
+                                    meta_line(project.clone(), tag.clone(), age.clone())
                                         .flex_none()
                                         .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(meta.clone()),
+                                        .text_color(theme.muted_foreground),
                                 ),
                         )
                         .child(
@@ -383,6 +377,21 @@ impl SessionSearch {
                 )
         })
     }
+}
+
+/// A hit's "project · machine · age", each part only where known, the
+/// machine (only with several) after its icon.
+fn meta_line(project: Option<String>, tag: Option<MachineTag>, age: String) -> Div {
+    let dot = || div().child("·");
+    h_flex()
+        .gap_1()
+        .when_some(project, |line, project| line.child(project).child(dot()))
+        .when_some(tag, |line, MachineTag { label, icon }| {
+            line.child(Icon::new(icon).xsmall())
+                .child(label)
+                .child(dot())
+        })
+        .child(age)
 }
 
 /// `text` on one line, its whitespace runs as one space, cut so its first

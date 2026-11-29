@@ -67,7 +67,9 @@ use crate::{
     app_update::{self, AppUpdate},
     badge::Badge,
     leads::Kind,
-    machines::{self, DaemonAction, MachineId, MachineStatus, Machines, Place, SessionKey},
+    machines::{
+        self, DaemonAction, MachineId, MachineStatus, MachineTag, Machines, Place, SessionKey,
+    },
     pr_mark::{mark_label, pr_mark},
     project_stack::{self, session_projects, session_workspaces, Naming, ProjectStack},
     projects::Projects,
@@ -1013,8 +1015,8 @@ impl SidebarView {
         let cx: &Context<'_, Self> = cx;
         let workspaces = self.workspaces.read(cx);
         let machines = self.machines.read(cx);
-        // With one machine, a label says nothing.
-        let label = |row: &Row| machines.tag(&row.id.machine);
+        // With one machine, a tag says nothing.
+        let tag = |row: &Row| machines.tag(&row.id.machine);
         let age_width = age_width(window);
         self.list.items()[range]
             .iter()
@@ -1023,16 +1025,16 @@ impl SidebarView {
                     let draft = self.list.draft_at(ix);
                     let workspace = draft.workspace.map(|ix| workspaces.get(ix));
                     let projects = self.projects_of(draft.kind, draft.workspace, &draft.added, cx);
-                    let label = machines.tag(&draft.cwd.machine);
-                    self.render_draft(draft, workspace, &projects, label, cx)
+                    let tag = machines.tag(&draft.cwd.machine);
+                    self.render_draft(draft, workspace, &projects, tag, cx)
                 }
                 Item::Session(row) => {
                     let row = self.list.row_at(row);
-                    self.render_row(row, label(row), clock, &view, cx)
+                    self.render_row(row, tag(row), clock, &view, cx)
                 }
                 Item::Shelved(row) => {
                     let row = self.list.row_at(row);
-                    self.render_shelved(row, label(row), age_width, clock, cx)
+                    self.render_shelved(row, tag(row), age_width, clock, cx)
                 }
                 Item::Header(which) => self.render_shelf_header(which, cx),
                 Item::Leads => Self::render_kind_header("leads-header", "Leads"),
@@ -1062,7 +1064,7 @@ impl SidebarView {
     fn render_row(
         &self,
         row: &Row,
-        machine: Option<SharedString>,
+        machine: Option<MachineTag>,
         clock: Clock,
         view: &WeakEntity<Self>,
         cx: &Context<'_, Self>,
@@ -1105,7 +1107,7 @@ impl SidebarView {
                         .flex_shrink_0()
                         .into_any_element()
                 }),
-                machine.map(|label| (format!("{}-machine", row.element_id).into(), label)),
+                machine.map(|tag| (format!("{}-machine", row.element_id).into(), tag)),
                 theme,
             ));
         Self::row_frame(rems(ROW_REMS), row, state, inner, view, cx).into_any_element()
@@ -1119,7 +1121,7 @@ impl SidebarView {
         draft: &DraftRow,
         workspace: Option<&Workspace>,
         projects: &[&Workspace],
-        machine: Option<SharedString>,
+        machine: Option<MachineTag>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -1167,7 +1169,7 @@ impl SidebarView {
             .child(branch_line(
                 workspace.and_then(|workspace| workspace.branch.clone()),
                 None,
-                machine.map(|label| (format!("{}-machine", draft.element_id).into(), label)),
+                machine.map(|tag| (format!("{}-machine", draft.element_id).into(), tag)),
                 theme,
             ))
             .size_full()
@@ -1272,7 +1274,7 @@ impl SidebarView {
     fn render_shelved(
         &self,
         row: &Row,
-        machine: Option<SharedString>,
+        machine: Option<MachineTag>,
         age_width: Pixels,
         clock: Clock,
         cx: &Context<'_, Self>,
@@ -1644,8 +1646,8 @@ impl SidebarView {
                 {
                     return None;
                 }
-                let tag = machines.tag(&machine.id);
-                let offer = render_offer(&self.installs, &machine.id, tag.as_deref(), &offer, cx);
+                let label = machines.tag(&machine.id).map(|tag| tag.label);
+                let offer = render_offer(&self.installs, &machine.id, label.as_deref(), &offer, cx);
                 Some(div().px_3().child(offer).into_any_element())
             }))
             .collect()
@@ -1830,7 +1832,7 @@ impl SidebarView {
             };
             let on = machines
                 .tag(&machine.id)
-                .map_or_default(|label| format!(" on {label}"));
+                .map_or_default(|tag| format!(" on {}", tag.label));
             troubles.push(footer_alert(
                 format!("repos-error-{}", machine.id),
                 format!("Couldn't read repositories{on}"),
@@ -2130,7 +2132,7 @@ struct Card {
     /// Each project's initials and name.
     projects: Vec<(SharedString, SharedString)>,
     branch: Option<SharedString>,
-    machine: Option<SharedString>,
+    machine: Option<MachineTag>,
     wakes: Option<String>,
 }
 
@@ -2156,7 +2158,7 @@ impl Card {
             details = details.item(muted(Lucide::GitBranch), branch.clone(), 1);
         }
         if let Some(machine) = &self.machine {
-            details = details.item(muted(Lucide::Server), machine.clone(), 1);
+            details = details.item(muted(machine.icon.lucide()), machine.label.clone(), 1);
         }
         if let Some(wakes) = &self.wakes {
             details = details.item(muted(Lucide::AlarmClock), wakes.clone(), 1);
@@ -2173,12 +2175,12 @@ impl Card {
 }
 
 /// The branch, when the workspace is a git repository, then the session's
-/// `pr` mark, and at the right the machine's label, when there is more than
-/// one machine, as its element ID and the label.
+/// `pr` mark, and at the right the machine's icon and label, when there is
+/// more than one machine, as its element ID and its tag.
 fn branch_line(
     branch: Option<SharedString>,
     pr: Option<AnyElement>,
-    machine: Option<(SharedString, SharedString)>,
+    machine: Option<(SharedString, MachineTag)>,
     theme: &Theme,
 ) -> gpui_kit::Div {
     h_flex()
@@ -2193,18 +2195,17 @@ fn branch_line(
         })
         .children(pr)
         .child(div().flex_1())
-        .when_some(machine, |this, (id, label)| {
-            this.child(Icon::new(Lucide::Server).xsmall().flex_shrink_0())
-                .child(
-                    div()
-                        .id(id)
-                        .test_support()
-                        .aria_label(label.clone())
-                        .flex_shrink_0()
-                        .max_w(rems(MACHINE_LABEL_REMS))
-                        .truncate()
-                        .child(label),
-                )
+        .when_some(machine, |this, (id, MachineTag { label, icon })| {
+            this.child(Icon::new(icon).xsmall().flex_shrink_0()).child(
+                div()
+                    .id(id)
+                    .test_support()
+                    .aria_label(label.clone())
+                    .flex_shrink_0()
+                    .max_w(rems(MACHINE_LABEL_REMS))
+                    .truncate()
+                    .child(label),
+            )
         })
 }
 
