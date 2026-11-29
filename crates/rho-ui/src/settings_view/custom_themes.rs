@@ -13,7 +13,7 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, px, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _,
+    div, px, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _,
 };
 
@@ -141,8 +141,12 @@ fn rows(cx: &App) -> AnyElement {
 fn theme_row(file: &CustomFile, theme: &Offered, warnings: &[String], cx: &App) -> ListItem {
     let muted = cx.theme().muted_foreground;
     let in_use = cx.global::<Settings>().theme(theme.mode()) == theme.name().as_ref();
-    let skipped =
-        (!warnings.is_empty()).then(|| detail(format!("Skipped: {}.", warnings.join("; ")), cx));
+    let skipped = (!warnings.is_empty()).then(|| {
+        beside_swatches(
+            div(),
+            detail(format!("Skipped: {}.", warnings.join("; ")), cx),
+        )
+    });
     let line = h_flex()
         .gap_2()
         .child(swatches(theme.look))
@@ -179,26 +183,22 @@ fn problem_row(file: &CustomFile, problem: &Problem, cx: &App) -> ListItem {
     } else {
         format!("{problem} Showing the last version that read.")
     };
-    let body = h_flex()
+    let icon = Icon::new(Lucide::TriangleAlert)
+        .small()
+        .mt_0p5()
+        .text_color(cx.theme().warning);
+    let body = beside_swatches(icon, v_flex().gap_0p5().child(title).child(detail(why, cx)));
+    row(format!("theme-problem-{}", file.name), body, file, cx)
+}
+
+/// `body` after `slot`, which takes the swatches' place, so `body` lines up
+/// with the theme names.
+fn beside_swatches(slot: impl IntoElement, body: impl IntoElement) -> Div {
+    h_flex()
         .items_start()
         .gap_2()
-        .child(
-            // In the swatches' place, so the names line up.
-            div().w(px(SWATCHES_PX)).flex_none().child(
-                Icon::new(Lucide::TriangleAlert)
-                    .small()
-                    .mt_0p5()
-                    .text_color(cx.theme().warning),
-            ),
-        )
-        .child(
-            v_flex()
-                .min_w_0()
-                .gap_0p5()
-                .child(title)
-                .child(detail(why, cx)),
-        );
-    row(format!("theme-problem-{}", file.name), body, file, cx)
+        .child(div().w(px(SWATCHES_PX)).flex_none().child(slot))
+        .child(div().min_w_0().child(body))
 }
 
 /// A row with `body`; clicking it, or the button at its end, opens `file`.

@@ -9,8 +9,8 @@ use std::{
 };
 
 use futures::{channel::mpsc, StreamExt as _};
-use gpui_kit::{App, AsyncApp, BorrowAppContext as _, Global};
-use notify::{EventKind, RecursiveMode, Watcher as _};
+use gpui_kit::{App, AsyncApp, BorrowAppContext as _, Global, Task};
+use notify::{event::ModifyKind, EventKind, RecursiveMode, Watcher as _};
 use rho_ui_core::platform::{self, AppDir};
 
 use super::{CustomText, Themes};
@@ -55,8 +55,9 @@ pub(crate) fn read(folder: &Path) -> Vec<CustomText> {
 /// and adds themes to. The browser has none.
 pub(crate) struct Folder {
     pub(crate) path: PathBuf,
-    /// Stops watching when dropped; `None` if the folder can't be watched.
-    _watcher: Option<notify::RecommendedWatcher>,
+    /// Watches the folder until dropped; `None` where its parent can't be
+    /// watched. [`Watch::rearm`] remakes the folder's own watch.
+    _watching: Option<Task<()>>,
 }
 
 impl Global for Folder {}
@@ -72,57 +73,144 @@ pub(crate) fn watch(folder: PathBuf, cx: &mut App) {
     if let Err(error) = std::fs::create_dir_all(&folder) {
         eprintln!("rho-ui: couldn't make {}: {error}", folder.display());
     }
-    let watcher = on_change(&folder, cx, reload);
+    let watching = Watch::start(&folder, cx);
     cx.set_global(Folder {
         path: folder,
-        _watcher: watcher,
+        _watching: watching,
     });
     load(cx);
 }
 
-/// Calls `changed` once each burst of changes in the folder `dir` settles
-/// ([`SETTLE`]), as long as the watcher it returns is kept. `None`, and
-/// stderr says why, where `dir` can't be watched.
-#[expect(
-    clippy::print_stderr,
-    reason = "rho-ui has no log; stderr reaches the terminal or the journal"
-)]
-pub(crate) fn on_change(
-    dir: &Path,
-    cx: &mut App,
-    changed: fn(&mut App),
-) -> Option<notify::RecommendedWatcher> {
-    let (sender, mut events) = mpsc::unbounded::<()>();
-    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        // Not reads, the folder's own reads among them, which would read
-        // it again without end.
-        let changed = event.is_ok_and(|event| {
-            event.need_rescan()
-                || matches!(
-                    event.kind,
-                    EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-                )
+/// What a burst of events changed, the folder itself outranking its files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Change {
+    /// Files in the folder.
+    Files,
+    /// The folder itself: made, removed or moved, or events were lost.
+    Folder,
+}
+
+/// A watch on the folder's files, and on its parent for the folder itself.
+/// A watch ends with the folder it's on (inotify, `ReadDirectoryChangesW`),
+/// or follows it when it's moved away, so when the parent says the folder
+/// itself changed, [`Watch::rearm`] watches whatever folder is there now.
+/// Where the folder is a symlink, its target removed and made again is
+/// watched again only on macOS: elsewhere that happens outside the parent.
+struct Watch {
+    watcher: notify::RecommendedWatcher,
+    /// The folder, under its parent's canonical path: the path `FSEvents`
+    /// names the parent's entries by.
+    dir: PathBuf,
+}
+
+impl Watch {
+    /// Watches `folder` and its parent, and reads the folder again once
+    /// each burst of changes settles ([`SETTLE`]), until the task it
+    /// returns is dropped. `None`, and stderr says why, where the parent
+    /// can't be watched.
+    #[expect(
+        clippy::print_stderr,
+        reason = "rho-ui has no log; stderr reaches the terminal or the journal"
+    )]
+    fn start(folder: &Path, cx: &mut App) -> Option<Task<()>> {
+        let (sender, events) = mpsc::unbounded::<Change>();
+        let (Some(parent), Some(name)) = (folder.parent(), folder.file_name()) else {
+            eprintln!("rho-ui: {} has no parent to watch", folder.display());
+            return None;
+        };
+        let parent = platform::canonicalize(parent).unwrap_or_else(|_| parent.to_owned());
+        let dir = parent.join(name);
+        let ours = dir.clone();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if let Some(change) = event.ok().and_then(|event| change(&event, &ours)) {
+                let _ = sender.unbounded_send(change);
+            }
+        })
+        .and_then(|mut watcher| {
+            watcher.watch(&parent, RecursiveMode::NonRecursive)?;
+            Ok(watcher)
         });
-        if changed {
-            let _ = sender.unbounded_send(());
-        }
-    })
-    .and_then(|mut watcher| {
-        watcher.watch(dir, RecursiveMode::NonRecursive)?;
-        Ok(watcher)
-    });
-    let watcher = watcher
-        .inspect_err(|error| eprintln!("rho-ui: couldn't watch {}: {error}", dir.display()))
-        .ok()?;
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        while events.next().await.is_some() {
+        let watcher = watcher
+            .inspect_err(|error| eprintln!("rho-ui: couldn't watch {}: {error}", parent.display()))
+            .ok()?;
+        let mut watch = Self { watcher, dir };
+        watch.rearm();
+        Some(cx.spawn(async move |cx: &mut AsyncApp| watch.follow(events, cx).await))
+    }
+
+    async fn follow(mut self, mut events: mpsc::UnboundedReceiver<Change>, cx: &mut AsyncApp) {
+        while let Some(mut change) = events.next().await {
             cx.background_executor().timer(SETTLE).await;
-            while events.try_recv().is_ok() {}
-            cx.update(changed);
+            while let Ok(more) = events.try_recv() {
+                change = change.max(more);
+            }
+            // Watch the new folder before reading it, so a file put in it
+            // between the two is read, or seen.
+            if change == Change::Folder {
+                self.rearm();
+            }
+            cx.update(reload);
         }
-    })
-    .detach();
-    Some(watcher)
+    }
+
+    /// Drops the watch on the folder, gone or moved away, and watches the
+    /// one there now, if there is one. The first watch, too: nothing to
+    /// drop then.
+    #[expect(
+        clippy::print_stderr,
+        reason = "rho-ui has no log; stderr reaches the terminal or the journal"
+    )]
+    fn rearm(&mut self) {
+        // Mostly not watched any more: the watch went with the folder. Where
+        // it's still there, watching again would add a second watch
+        // (`FSEvents`, `ReadDirectoryChangesW`), or keep one on the folder
+        // moved away (inotify).
+        let _ = self.watcher.unwatch(&self.dir);
+        if !self.dir.is_dir() {
+            return;
+        }
+        if let Err(error) = self.watcher.watch(&self.dir, RecursiveMode::NonRecursive) {
+            eprintln!("rho-ui: couldn't watch {}: {error}", self.dir.display());
+        }
+    }
+}
+
+/// What `event` changed for the folder `dir`, if anything: not reads, the
+/// folder's own reads among them, which would read it again without end,
+/// nor its parent's other entries, such as the settings.
+///
+/// Each watch reports one folder's entries only, so a path that is neither
+/// the parent nor an entry of it is in the folder: under `dir`, or under
+/// where it leads when it's a symlink, as `FSEvents` names it. The folder's
+/// own name matches in any case, as the file system does on macOS and
+/// Windows; on Linux, a `Themes` beside it costs only a rearm and a reread. Windows
+/// says the folder itself is modified when a file in it is: that counts as
+/// its files.
+fn change(event: &notify::Event, dir: &Path) -> Option<Change> {
+    if event.need_rescan() {
+        return Some(Change::Folder);
+    }
+    let itself = match event.kind {
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => {
+            Change::Folder
+        }
+        EventKind::Modify(_) => Change::Files,
+        _ => return None,
+    };
+    let (parent, name) = (dir.parent()?, dir.file_name()?);
+    let of = |path: &PathBuf| {
+        if path == parent {
+            None
+        } else if path.parent() != Some(parent) {
+            Some(Change::Files)
+        } else {
+            let named = path
+                .file_name()
+                .is_some_and(|it| it.eq_ignore_ascii_case(name));
+            named.then_some(itself)
+        }
+    };
+    event.paths.iter().filter_map(of).max()
 }
 
 /// Reads the watched folder again, and shows the chosen themes anew.
@@ -186,5 +274,93 @@ fn slug(name: &str) -> String {
         "theme".to_owned()
     } else {
         words.join("-")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use notify::event::{
+        AccessKind, CreateKind, DataChange, Flag, ModifyKind, RemoveKind, RenameMode,
+    };
+    use notify::{Event, EventKind};
+
+    use super::{change, Change, Path};
+
+    /// Each backend's events, as they reach the watch on `/config/themes`.
+    #[test]
+    fn events_are_sorted_into_the_folder_its_files_or_neither() {
+        let event = |kind, paths: &[&str]| {
+            paths
+                .iter()
+                .fold(Event::new(kind), |event, path| event.add_path(path.into()))
+        };
+        let data = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+        let rename = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+        let cases = [
+            (
+                "the settings saved",
+                event(data, &["/config/settings"]),
+                None,
+            ),
+            ("the parent itself", event(data, &["/config"]), None),
+            (
+                "a theme read",
+                event(
+                    EventKind::Access(AccessKind::Read),
+                    &["/config/themes/a.json"],
+                ),
+                None,
+            ),
+            (
+                "a theme saved",
+                event(
+                    EventKind::Create(CreateKind::File),
+                    &["/config/themes/a.json"],
+                ),
+                Some(Change::Files),
+            ),
+            (
+                "a theme saved in a symlinked folder, by FSEvents",
+                event(data, &["/dotfiles/themes/a.json"]),
+                Some(Change::Files),
+            ),
+            (
+                "the folder's time, by Windows",
+                event(data, &["/config/themes"]),
+                Some(Change::Files),
+            ),
+            (
+                "the folder made",
+                event(EventKind::Create(CreateKind::Folder), &["/config/themes"]),
+                Some(Change::Folder),
+            ),
+            (
+                "the folder made in other case",
+                event(EventKind::Create(CreateKind::Folder), &["/config/Themes"]),
+                Some(Change::Folder),
+            ),
+            (
+                "the folder removed",
+                event(EventKind::Remove(RemoveKind::Folder), &["/config/themes"]),
+                Some(Change::Folder),
+            ),
+            (
+                "another folder renamed over it",
+                event(rename, &["/config/new", "/config/themes"]),
+                Some(Change::Folder),
+            ),
+            (
+                "events lost",
+                Event::new(EventKind::Other).set_flag(Flag::Rescan),
+                Some(Change::Folder),
+            ),
+        ];
+        for (what, event, expected) in cases {
+            assert_eq!(
+                change(&event, Path::new("/config/themes")),
+                expected,
+                "{what}"
+            );
+        }
     }
 }
