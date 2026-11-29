@@ -14,7 +14,10 @@ use std::{borrow::Cow, rc::Rc};
 
 use gpui_kit::AsyncApp;
 use js_sys::Uint8Array;
-use rho_ui_core::{server::wire::StateWrite, DaemonTarget, RhoInstall, ServerTarget};
+use rho_ui_core::{
+    server::wire::{StateWrite, ThemeFile},
+    DaemonTarget, RhoInstall, ServerTarget,
+};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen_futures::JsFuture;
 
@@ -26,6 +29,7 @@ use crate::{
     right_panel::TerminalShell,
     settings::Settings,
     store::StateDb,
+    themes::CustomThemes,
     Assets,
 };
 
@@ -96,27 +100,27 @@ pub(crate) fn main() {
         .run(move |cx| {
             cx.spawn(async move |cx: &mut AsyncApp| {
                 let fonts = load_fonts().await;
-                let (db, settings) = shared_state(&server).await;
+                let (db, settings, custom) = shared_state(&server).await;
                 cx.update(|cx| {
                     if let Err(error) = cx.text_system().add_fonts(fonts) {
                         log::error!("rho-ui: the fonts didn't load: {error}");
                     }
-                    open_app(launch, &db, settings, cx);
+                    open_app(launch, &db, settings, CustomThemes::Files(custom), cx);
                 });
             })
             .detach();
         });
 }
 
-/// The desktop app's state database and settings on the server's machine,
-/// which the page then writes back to. If they can't be had, ones in
-/// memory, which the page forgets, and the console says why.
-async fn shared_state(server: &ServerTarget) -> (StateDb, Settings) {
+/// The desktop app's state database, settings and custom themes on the
+/// server's machine; the page writes the first two back. If they can't be
+/// had, ones in memory, which the page forgets, and the console says why.
+async fn shared_state(server: &ServerTarget) -> (StateDb, Settings, Vec<ThemeFile>) {
     let shared = match server.open_state().await {
         Ok(shared) => shared,
         Err(error) => {
             log::error!("rho-ui: {error}; nothing will be remembered");
-            return (StateDb::in_memory(), Settings::default());
+            return (StateDb::in_memory(), Settings::default(), Vec::new());
         }
     };
     let writer = shared.writer.clone();
@@ -135,7 +139,7 @@ async fn shared_state(server: &ServerTarget) -> (StateDb, Settings) {
             "rho-ui: the connection to rho-ui serve went; changes from now on aren't saved"
         );
     });
-    (db, settings)
+    (db, settings, shared.themes)
 }
 
 /// The key the tab keeps the server's token under.

@@ -8,6 +8,32 @@ rho-ui's own settings live in `~/.config/rho-ui/settings`, apart from rho's: the
 - **Dark by default**, not System: on Linux rho-ui starts before the desktop says light or dark, and a desktop without a settings portal, such as bare sway or i3, never says.
 - **The bundled themes** are rho-ui's own two and a selection of [GPUI Kit's](https://github.com/longbridge/gpui-kit/tree/main/themes): those with syntax colors of their own.
 
+### Custom themes
+
+Your own themes are files in the `themes` folder beside the settings file: `~/.config/rho-ui/themes` (`$XDG_CONFIG_HOME/rho-ui/themes`) on Linux and macOS, `%APPDATA%\rho-ui\config\themes` on Windows. rho-ui reads them at start and again whenever the folder changes, so a saved edit shows at once, on the theme in use too.
+
+- **The format** is [GPUI Kit's theme file](https://github.com/longbridge/gpui-kit/tree/main/themes): a `themes` list, each with a `name`, a `mode` (`light` or `dark`), `colors`, and optionally `highlight` for syntax colors. Each name must differ from every other theme's, bundled ones included, so a Kit file that holds a bundled theme, such as its `gruvbox.json`, reads only once you take that theme out.
+- **`extends`** names a theme to start from, bundled or custom, in any file. The theme's own keys go over that theme's, key by key inside `colors` and `highlight`, and it keeps that theme's `mode` unless it sets one. **Customize** in the theme palette writes such a file for the theme showing and opens it:
+
+  ```json
+  {
+    "themes": [
+      {
+        "name": "Tokyo Night Custom",
+        "extends": "Tokyo Night",
+        "colors": { "background": "#1a1b26" }
+      }
+    ]
+  }
+  ```
+
+- **A theme without `highlight`** and without `extends` gets rho-ui's own syntax colors for its mode.
+- **Fonts, sizes, radii and shadows** in a theme file are left out: rho-ui's settings choose those.
+- **A file that doesn't read**, such as one saved mid-edit, says why and where on the Appearance page, and its themes stay as they were when it last read. A file that hasn't read since rho-ui started offers no themes; a setting that names one of them shows rho-ui's own theme until it does. Keys Kit wouldn't use, such as a misspelt color, are listed under the file and otherwise skipped.
+- **A folder made anew**, as some dotfile tools do, isn't watched any more: restart rho-ui to see its changes.
+- **Other tools can write themes there too.** With [Dux Shell](https://github.com/duxlabs-dev/dux-shell), the [rho-ui-dux](https://github.com/matthewyjiang/rho-ui-dux) plugin keeps **Dux Dark** and **Dux Light** in step with your wallpaper's palette; choose them like any theme.
+- **In the browser** (`rho-ui serve`), the themes come from the folder on the server's machine, read when the page opens; reload the page to see edits.
+
 ## Smooth scrolling
 
 **System**, the default, follows your desktop's animation setting. On Windows that's **Settings → Accessibility → Visual effects → Animation effects**: with it off, scrolling jumps until you set Smooth scrolling to **On**.

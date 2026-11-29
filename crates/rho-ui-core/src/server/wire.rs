@@ -101,7 +101,7 @@ pub enum ShellControl {
 }
 
 /// The desktop app's own state on the server's machine, for the page to
-/// share: its settings file and its state database. On open the server
+/// share: its settings file, its custom themes and its state database. On open the server
 /// sends a [`StateSnapshot`] as JSON text, then the database's image, as
 /// SQLite serializes it, as one binary message. Text messages from the
 /// client are [`StateWrite`]s, which the server applies in order; it
@@ -113,6 +113,18 @@ pub const STATE: &str = "/state";
 pub struct StateSnapshot {
     /// The settings file.
     pub settings: SettingsFile,
+    /// The custom theme files, as read when the page opened.
+    pub themes: Vec<ThemeFile>,
+}
+
+/// A custom theme file: a `.json` file in the `themes` folder beside the
+/// settings file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeFile {
+    /// Its name in the folder.
+    pub name: String,
+    /// Its text.
+    pub text: String,
 }
 
 /// The settings file, as read.

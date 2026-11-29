@@ -60,6 +60,9 @@ sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
 # Off the browser: the terminal's pseudo-terminal, and QuickJS for Mermaid
 # diagrams, which a browser runs as JavaScript itself.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Watches the custom themes folder (src/themes/folder.rs). GPUI Kit's
+# version, so no new crates.
+notify = "8"
 # The terminal surface's pseudo-terminal.
 portable-pty = "0.9"
 # Runs pele, vendored in vendor/pele, for Mermaid diagrams; see src/pele.rs.

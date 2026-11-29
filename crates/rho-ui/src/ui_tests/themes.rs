@@ -193,3 +193,5 @@ fn a_theme_button_takes_the_keyboard() {
     });
     ui.shot("narrow");
 }
+
+mod custom;
