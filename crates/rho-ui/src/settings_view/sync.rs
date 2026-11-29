@@ -414,6 +414,7 @@ fn diff_group(
         .filter(|key| checked.contains(**key))
         .count();
     let all = !copyable.is_empty() && selected == copyable.len();
+    let mixed = selected > 0 && !all;
     let kind = group.kind;
     let header_field = if copyable.is_empty() {
         value("", Tone::Muted)
@@ -425,6 +426,7 @@ fn diff_group(
             Checkbox::new(SharedString::from(format!("sync-group-{}", kind.id())))
                 .accessibility_label(format!("Sync all {title}"))
                 .checked(all)
+                .indeterminate(mixed)
                 .on_click(move |_, _, cx| entity.update(cx, |sync, cx| sync.toggle_group(kind, cx)))
         })
     };
