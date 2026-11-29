@@ -10,7 +10,7 @@ use std::{borrow::Cow, ops::Range, rc::Rc, time::Duration};
 use web_time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{TestSupportExt as _, TextSelection};
 use gpui_kit::component::{
     collapsible::Collapsible,
     diff::{Diff, DiffFile, DiffFileStatus, DiffState},
@@ -24,9 +24,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, AppContext as _, Entity, HighlightStyle, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Subscription, Window,
+    div, rems, AnyElement, App, AppContext as _, ClickEvent, Entity, HighlightStyle,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
     Delay, Entry, RetryReason, SearchLine, Step, ToolBody, ToolCall, ToolContent, ToolFact,
@@ -547,7 +547,7 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
         Step::Thought(_) if details.is_open() => "Thought".into(),
         _ => step_label(step),
     };
-    let marks = state.find.marks(ix, Field::Line);
+    let marks = state.find.marks(ix, Field::Line, cx);
     let label = if newest && is_running(step) {
         ShimmerText::new(label).into_any_element()
     } else if let Some(linked) = linked_label(step, &label, &marks, state.links, cx) {
@@ -565,7 +565,9 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
                 .id("step-line")
                 .test_support()
                 .when(has_details, |this| {
-                    this.on_click(move |_, window, cx| toggle(Fold::Details(ix), window, cx))
+                    this.on_click(unless_selecting(move |window, cx| {
+                        toggle(Fold::Details(ix), window, cx);
+                    }))
                 }),
         )
         .when(has_details, |this| {
@@ -600,6 +602,32 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
         .into_any_element()
 }
 
+/// How far, in pixels, a press may move and still be a click on a row of
+/// selectable text: GPUI's own threshold for a drag (`DRAG_THRESHOLD` in
+/// its `div.rs`, which it doesn't export).
+const CLICK_SLOP: f64 = 2.;
+
+/// A click handler for a row of selectable text: it runs `f`, unless the
+/// press dragged across the row's text and selected some, which it keeps
+/// instead. A press that moved no further than [`CLICK_SLOP`] is a click,
+/// though Kit, which has no threshold, may have selected a letter it
+/// crossed.
+pub(crate) fn unless_selecting(
+    f: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |event, window, cx| {
+        let dragged = match event {
+            ClickEvent::Mouse(click) => {
+                (click.up.position - click.down.position).magnitude() > CLICK_SLOP
+            }
+            ClickEvent::Keyboard(_) | ClickEvent::Touch(_) => false,
+        };
+        if !dragged || TextSelection::selected_text(window, cx).is_empty() {
+            f(window, cx);
+        }
+    }
+}
+
 /// What an open step shows: a thought's text, or a tool's command, notes,
 /// output, images and diff. A Markdown or code body draws in the text view
 /// the transcript makes as the details open ([`BodyView`]).
@@ -625,7 +653,7 @@ fn details_body(step: Step<'_>, state: StepState<'_>, cx: &App) -> AnyElement {
             .when_some(full_title(tool), |this, title| {
                 let command = div().text_color(cx.theme().foreground).child(monospace(
                     title,
-                    find.marks(ix, Field::Command),
+                    find.marks(ix, Field::Command, cx),
                     cx,
                 ));
                 let height = state.height(|field| field == Field::Command);
@@ -1009,7 +1037,7 @@ fn notes(tool: &ToolCall, ix: usize, find: &Find, cx: &App) -> Option<AnyElement
                 .when(matches!(fact, ToolFact::Error(_)), |this| {
                     this.text_color(cx.theme().danger)
                 })
-                .child(find.marks(ix, Field::Note(n)).text(text.to_owned(), cx))
+                .child(find.marks(ix, Field::Note(n), cx).text(text.to_owned(), cx))
                 .into_any_element()
         })
         .collect();
@@ -1097,7 +1125,7 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
     let mut parts: Vec<AnyElement> = match tool.card().map(rho_ui_core::ToolCard::body) {
         Some(ToolBody::None) => Vec::new(),
         Some(ToolBody::Text(text)) => {
-            let marks = find.marks(ix, Field::Output(0));
+            let marks = find.marks(ix, Field::Output(0), cx);
             vec![monospace(text, marks, cx).into_any_element()]
         }
         Some(ToolBody::Markdown(_) | ToolBody::Code { .. }) => {
@@ -1107,7 +1135,7 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
         None => content_texts(tool)
             .enumerate()
             .map(|(n, text)| {
-                let marks = find.marks(ix, Field::Output(n));
+                let marks = find.marks(ix, Field::Output(n), cx);
                 monospace(text, marks, cx).into_any_element()
             })
             .collect(),
@@ -1117,7 +1145,7 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
             .iter()
             .enumerate()
             .filter(|(ix, _)| diff.is_none_or(|diff| !diff.shown.contains(ix)))
-            .filter_map(|(_, content)| match content {
+            .filter_map(|(n, content)| match content {
                 ToolContent::Diff { path, patch } => Some(
                     v_flex()
                         .gap_1()
@@ -1128,7 +1156,11 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .child(path.display().to_string()),
                         )
-                        .child(monospace(patch, Marks::default(), cx))
+                        .child(monospace(
+                            patch,
+                            Marks::unmarked(SharedString::from(format!("patch-{n}"))),
+                            cx,
+                        ))
                         .into_any_element(),
                 ),
                 ToolContent::Text(_) | ToolContent::Image(_) => None,
@@ -1213,7 +1245,7 @@ fn search_results(lines: &[SearchLine], ix: usize, find: &Find, cx: &App) -> Any
             .when(n > 0, gpui_kit::Styled::mt_1)
             .text_color(theme.foreground)
             .truncate()
-            .child(find.marks(ix, Field::Output(n)).text(path.clone(), cx))
+            .child(find.marks(ix, Field::Output(n), cx).text(path.clone(), cx))
             .into_any_element(),
         SearchLine::Hit {
             line,
@@ -1230,7 +1262,7 @@ fn search_results(lines: &[SearchLine], ix: usize, find: &Find, cx: &App) -> Any
                     .child(line.to_string()),
             )
             .child(div().min_w_0().flex_1().truncate().child(
-                find.marks(ix, Field::Output(n)).text_over(
+                find.marks(ix, Field::Output(n), cx).text_over(
                     text.clone().into(),
                     matches.iter().map(|range| (range.clone(), mark)).collect(),
                     cx,
@@ -1240,7 +1272,7 @@ fn search_results(lines: &[SearchLine], ix: usize, find: &Find, cx: &App) -> Any
         SearchLine::Note(note) => div()
             .when(n > 0, gpui_kit::Styled::mt_1)
             .font_family(theme.font_family.clone())
-            .child(find.marks(ix, Field::Output(n)).text(note.clone(), cx))
+            .child(find.marks(ix, Field::Output(n), cx).text(note.clone(), cx))
             .into_any_element(),
     });
     v_flex()

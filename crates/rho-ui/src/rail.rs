@@ -52,7 +52,11 @@ use rho_ui_core::{
     SessionId, Urgency,
 };
 
-use crate::{time, transcript::find::Marks, work::Disclosure};
+use crate::{
+    time,
+    transcript::find::Marks,
+    work::{unless_selecting, Disclosure},
+};
 
 /// How many rows of a run always show before the rest may fold. A card
 /// folds whole, so the budget rounds up: a card that starts inside it
@@ -322,7 +326,6 @@ fn card_key(ix: usize, notice: &Notice) -> SharedString {
 }
 
 /// What find marks in a card's row: in its chip, and in its line.
-#[derive(Default)]
 pub(crate) struct LineMarks {
     pub(crate) chip: Marks,
     pub(crate) text: Marks,
@@ -332,8 +335,8 @@ pub(crate) struct LineMarks {
 /// while its body is open, the body.
 pub(crate) struct CardRows<'a> {
     pub(crate) card: &'a Card<'a>,
-    /// One per line of the card.
-    pub(crate) marks: Vec<LineMarks>,
+    /// What find marks in line `n` of the card.
+    pub(crate) marks: &'a dyn Fn(usize) -> LineMarks,
     pub(crate) ends: Ends,
     pub(crate) body: Body,
     pub(crate) on_open: OpenHandler,
@@ -380,20 +383,11 @@ impl CardRows<'_> {
             Body::Open(on_toggle, detail) => (Toggle::Open(on_toggle), Some(detail)),
         };
         let count = card.lines.len();
-        let mut marks = marks.into_iter();
         let mut rows = Vec::with_capacity(count);
         for (n, line) in card.lines.iter().enumerate() {
             let first = n == 0;
             let last = n + 1 == count;
-            let row = line_row(
-                card,
-                n,
-                line,
-                marks.next().unwrap_or_default(),
-                &toggle,
-                &on_open,
-                cx,
-            );
+            let row = line_row(card, n, line, marks(n), &toggle, &on_open, cx);
             let line_ends = Ends {
                 first: ends.first && first,
                 last: ends.last && last,
@@ -480,10 +474,11 @@ fn line_row(
         match line.link.clone() {
             Some(target) => {
                 let on_open = Rc::clone(on_open);
-                chip.cursor_pointer().on_click(move |_, window, cx| {
+                let open = unless_selecting(move |window, cx| on_open(&target, window, cx));
+                chip.cursor_pointer().on_click(move |event, window, cx| {
                     // The row's own click would open the body.
                     cx.stop_propagation();
-                    on_open(&target, window, cx);
+                    open(event, window, cx);
                 })
             }
             None => chip,
@@ -529,7 +524,7 @@ fn line_row(
         .when_some(toggle.on_toggle(), |row, on_toggle| {
             row.cursor_pointer()
                 .hover(|style| style.bg(hovered(cx)))
-                .on_click(move |_, window, cx| on_toggle(window, cx))
+                .on_click(unless_selecting(move |window, cx| on_toggle(window, cx)))
         })
 }
 

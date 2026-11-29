@@ -164,7 +164,13 @@ fn replayed_cards_keep_their_times_and_fold_by_urgency() {
         let prs = app.pull_requests().read(cx);
         prs.of(&old_key).is_some_and(|set| set.link(&pr).is_some())
     });
-    ui.click("card-n-pr-99-chip-0");
+    // A drag across the chip selects its text instead.
+    let chip = ui.bounds_of("card-n-pr-99-chip-0");
+    ui.select_and_copy(chip);
+    ui.act(|window, cx| {
+        assert!(!is_visible(window, "panel-tab-pull-request"), "no PR");
+        window.click("card-n-pr-99-chip-0", cx);
+    });
     ui.wait_until("the PR in the panel", |window, cx, _| {
         PanelLayout::get(cx) && is_visible(window, "panel-tab-pull-request")
     });
@@ -186,7 +192,8 @@ fn replayed_cards_keep_their_times_and_fold_by_urgency() {
 /// about still sit on the rail, one row each, titled, at the time they
 /// came: past the first few, those toned as routine news fold behind one
 /// row, which unfolds them on a click, and an error or an accent never
-/// does. A card's row opens its body under it.
+/// does. A card's row opens its body under it on a click, and a drag
+/// across it selects its text instead.
 #[test]
 fn an_older_rhos_cards_sit_on_the_rail_by_their_tone() {
     let mut ui = Harness::start("rail", Script::default());
@@ -247,12 +254,23 @@ fn an_older_rhos_cards_sit_on_the_rail_by_their_tone() {
             && !is_visible(window, fold.clone())
     });
     let failed = cards[0].0;
-    ui.click(line(&key(failed), 0).to_string().leak());
+    let row = line(&key(failed), 0);
+    let detail = SharedString::from(format!("{}-detail", key(failed)));
+    // A drag across a row selects its text, which copies, rather than
+    // opening its body.
+    let bounds = ui.bounds_of(row.clone());
+    let copied = ui.select_and_copy(bounds);
+    let text = rail::Card::of(failed, &cards[0].1).lines[0].text.to_owned();
+    assert!(
+        copied.as_ref().is_some_and(|copied| copied.contains(&text)),
+        "copied {copied:?}"
+    );
+    ui.act(|window, _| {
+        assert!(!is_visible(window, detail.clone()), "the drag left it shut");
+    });
+    ui.click(row.to_string().leak());
     ui.wait_until("the failure's body", |window, _, _| {
-        is_visible(
-            window,
-            SharedString::from(format!("{}-detail", key(failed))),
-        )
+        is_visible(window, detail.clone())
     });
     ui.shot("unfolded");
 }
