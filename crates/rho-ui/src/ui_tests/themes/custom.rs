@@ -88,11 +88,12 @@ fn steady(ui: &mut Harness) -> Hsla {
 /// a new file over the one in use, with no other theme or problem between.
 #[test]
 fn custom_themes_read_and_reload() {
-    let dir = tempfile::tempdir().expect("a themes folder");
+    let dir = tempfile::tempdir().expect("a config folder");
+    let folder = dir.path().join("themes");
     let mut ui = Harness::start("custom-themes", Script::default());
     tall(&mut ui);
-    let folder = dir.path().to_owned();
-    ui.cx.update(|cx| themes::folder::watch(folder, cx));
+    let watched = folder.clone();
+    ui.cx.update(|cx| themes::folder::watch(watched, cx));
     open_settings(&mut ui);
     ui.wait_until("the empty state", |window, _, _| {
         is_visible(window, "no-custom-themes")
@@ -100,8 +101,8 @@ fn custom_themes_read_and_reload() {
     scroll_page(&mut ui, End::Bottom);
     ui.shot("empty");
 
-    theme_file(dir.path(), "midnight.json", &midnight("#102030"));
-    theme_file(dir.path(), "moss.json", MOSS);
+    theme_file(&folder, "midnight.json", &midnight("#102030"));
+    theme_file(&folder, "moss.json", MOSS);
     ui.poll(
         WAIT,
         "both themes",
@@ -122,7 +123,7 @@ fn custom_themes_read_and_reload() {
     ui.shot("two-themes");
 
     let broken = "{\n  \"themes\": [\n    {\"name\": \"Oops\",}\n  ]\n}";
-    theme_file(dir.path(), "broken.json", broken);
+    theme_file(&folder, "broken.json", broken);
     ui.poll(
         WAIT,
         "the broken file",
@@ -147,8 +148,8 @@ fn custom_themes_read_and_reload() {
     assert_eq!(background(&mut ui), color("#102030"), "its own background");
     ui.shot("extends");
 
-    theme_file(dir.path(), "midnight.json", &midnight("#1b2a3a"));
-    theme_file(dir.path(), "broken.json", &broken.replace(",}", "}"));
+    theme_file(&folder, "midnight.json", &midnight("#1b2a3a"));
+    theme_file(&folder, "broken.json", &broken.replace(",}", "}"));
     ui.poll(
         WAIT,
         "the edits to show",
@@ -164,7 +165,7 @@ fn custom_themes_read_and_reload() {
     // A tool rewrites the theme in use as Qt's QSaveFile does: a temporary
     // file beside it, read as nothing, then renamed over it, which alone
     // shows the new colors. No other theme or problem shows in between.
-    let temporary = dir.path().join("midnight.json.Xq3fTz");
+    let temporary = folder.join("midnight.json.Xq3fTz");
     std::fs::write(&temporary, midnight("#0d2a24")).expect("write the temporary file");
     for _ in 0..10 {
         assert_eq!(
@@ -173,13 +174,60 @@ fn custom_themes_read_and_reload() {
             "the temporary file isn't read"
         );
     }
-    std::fs::rename(&temporary, dir.path().join("midnight.json")).expect("rename it over");
+    std::fs::rename(&temporary, folder.join("midnight.json")).expect("rename it over");
     ui.poll(
         WAIT,
         "the rename to show",
         |ui| steady(ui) == color("#0d2a24"),
         Harness::labels_seen,
     );
+}
+
+/// Whether the folder offers a theme named `name`, once settled.
+fn offers(ui: &mut Harness, name: &str) -> bool {
+    settle(ui);
+    ui.cx.update(|cx| cx.global::<Themes>().get(name).is_some())
+}
+
+/// The folder removed takes its themes; made again, it is read, and
+/// watched: a theme saved in it later shows without a restart.
+#[test]
+fn a_themes_folder_made_again_is_watched() {
+    let dir = tempfile::tempdir().expect("a config folder");
+    let folder = dir.path().join("themes");
+    let mut ui = Harness::start("themes-folder-again", Script::default());
+    tall(&mut ui);
+    let watched = folder.clone();
+    ui.cx.update(|cx| themes::folder::watch(watched, cx));
+    open_settings(&mut ui);
+    theme_file(&folder, "moss.json", MOSS);
+    ui.poll(WAIT, "Moss", |ui| offers(ui, "Moss"), Harness::labels_seen);
+
+    std::fs::remove_dir_all(&folder).expect("remove the folder");
+    ui.poll(
+        WAIT,
+        "Moss gone",
+        |ui| !offers(ui, "Moss"),
+        Harness::labels_seen,
+    );
+
+    std::fs::create_dir(&folder).expect("make the folder again");
+    theme_file(&folder, "moss.json", MOSS);
+    ui.poll(
+        WAIT,
+        "Moss from the new folder",
+        |ui| offers(ui, "Moss"),
+        Harness::labels_seen,
+    );
+    theme_file(&folder, "midnight.json", &midnight("#102030"));
+    ui.poll(
+        WAIT,
+        "Midnight saved in the new folder",
+        |ui| offers(ui, "Midnight"),
+        Harness::labels_seen,
+    );
+    scroll_page(&mut ui, End::Bottom);
+    ui.act(|window, _| assert!(is_visible(window, "custom-theme-Midnight")));
 }
 
 /// Drags `path` over the import dialog's drop target, shooting `shot`
@@ -204,7 +252,8 @@ fn drop_file(ui: &mut Harness, path: &Path, shot: Option<&str>) {
 /// checked as it's typed, and added too.
 #[test]
 fn a_theme_file_is_imported_by_drop_or_paste() {
-    let dir = tempfile::tempdir().expect("a themes folder");
+    let dir = tempfile::tempdir().expect("a config folder");
+    let folder = dir.path().join("themes");
     let downloads = tempfile::tempdir().expect("a downloads folder");
     let paper = r##"{"themes": [{"name": "Paper", "extends": "rho Light", "colors": {"background": "#fbf7ee", "primary.background": "#9a6f00"}}]}"##;
     theme_file(downloads.path(), "paper.json", paper);
@@ -212,8 +261,8 @@ fn a_theme_file_is_imported_by_drop_or_paste() {
     theme_file(downloads.path(), "broken.json", broken);
     let mut ui = Harness::start("import-theme", Script::default());
     tall(&mut ui);
-    let folder = dir.path().to_owned();
-    ui.cx.update(|cx| themes::folder::watch(folder, cx));
+    let watched = folder.clone();
+    ui.cx.update(|cx| themes::folder::watch(watched, cx));
     open_settings(&mut ui);
     scroll_page(&mut ui, End::Bottom);
     let open = |ui: &mut Harness| {
@@ -238,7 +287,7 @@ fn a_theme_file_is_imported_by_drop_or_paste() {
     ui.wait_until("Paper on offer", |_, cx, _| {
         cx.global::<Themes>().get("Paper").is_some()
     });
-    let added = std::fs::read_to_string(dir.path().join("paper.json"));
+    let added = std::fs::read_to_string(folder.join("paper.json"));
     assert_eq!(added.ok().as_deref(), Some(paper), "added as a file");
     assert_eq!(saved(&mut ui).light_theme, "rho Light", "added, not used");
     // Past the dialog's exit.
@@ -265,7 +314,7 @@ fn a_theme_file_is_imported_by_drop_or_paste() {
         names.sort();
         names
     };
-    assert_eq!(files(dir.path()), ["paper.json"], "nothing added");
+    assert_eq!(files(&folder), ["paper.json"], "nothing added");
 
     ui.click("clear-theme-file");
     ui.click("paste-theme");
