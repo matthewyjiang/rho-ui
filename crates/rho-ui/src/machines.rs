@@ -288,8 +288,8 @@ pub(crate) fn ask(machines: &Entity<Machines>, action: DaemonAction, cx: &mut Ap
     machines.update(cx, |_, cx| cx.emit(action));
 }
 
-/// Why `machine`'s daemon can't be asked yet, as a page or the folder
-/// chooser says it; `None` once it is connected.
+/// Why `machine`'s daemon can't be asked yet, in a line for the user;
+/// `None` once it is connected.
 pub(crate) fn unreachable_note(machines: &Machines, machine: &MachineId) -> Option<String> {
     let label = machines.label(machine);
     match machines.status(machine) {

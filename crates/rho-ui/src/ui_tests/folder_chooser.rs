@@ -307,7 +307,7 @@ fn the_folder_chooser_adds_a_project_on_a_remote_machine() {
 }
 
 /// While box's connection is gone, the chooser says why in place of its
-/// folders, with Retry, and adds nothing. Retry connects box again, and
+/// folders, with Retry, and adds or opens nothing. Retry connects box again, and
 /// the chooser reads the folder it shows again, what was typed and the
 /// selected folder kept.
 #[test]
@@ -342,12 +342,15 @@ fn the_folder_chooser_lists_again_when_its_machine_reconnects() {
         assert_eq!(add.disabled(), Some(true));
     });
     ui.shot("away");
+    // Enter goes into no folder it doesn't show.
+    ui.act(|window, cx| window.press("enter", cx));
 
     ui.click("folder-retry");
     let (www_row, web_row, notes_row) = (row(&www), row(&web), row(&code.join("notes")));
     let adds_wiki = adds_path(&wiki);
     // A remote read waits out its pause on the app's clock.
-    super::advance_until(ui, Duration::from_millis(200), "code, read again", |ui| {
+    let step = crate::folders::REMOTE_PAUSE;
+    super::advance_until(ui, step, "code, read again", |ui| {
         let app = ui.app.clone();
         ui.cx
             .update_window(ui.window, |_, window, cx| {
