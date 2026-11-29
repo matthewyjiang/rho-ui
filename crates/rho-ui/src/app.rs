@@ -2071,6 +2071,7 @@ impl RhoApp {
         let workspace = WorkspaceRef::new(&self.workspaces, cwd, cx);
         let remote = self.machines.read(cx).remote_label(&cwd.machine);
         let (auths, prs, projects) = (self.auths.clone(), self.prs.clone(), self.projects.clone());
+        let sidebar = self.sidebar.clone();
         let view = cx.new(|cx| {
             SessionView::new(
                 daemon,
@@ -2084,6 +2085,7 @@ impl RhoApp {
             .with_projects(&projects, window, cx)
             .with_sign_in(auths, window, cx)
             .with_pull_requests(prs, cx)
+            .with_session_list(sidebar, cx)
         });
         self.insert_session(id, view.clone(), window, cx);
         view.update(cx, |view, cx| view.submit(prompt, window, cx));
@@ -2128,6 +2130,7 @@ impl RhoApp {
         let remote = self.machines.read(cx).remote_label(&cwd.machine);
         let workspace = WorkspaceRef::new(&self.workspaces, &cwd, cx);
         let (auths, prs, projects) = (self.auths.clone(), self.prs.clone(), self.projects.clone());
+        let sidebar = self.sidebar.clone();
         let view = cx.new(|cx| {
             SessionView::new(
                 daemon.clone(),
@@ -2141,6 +2144,7 @@ impl RhoApp {
             .with_projects(&projects, window, cx)
             .with_sign_in(auths, window, cx)
             .with_pull_requests(prs, cx)
+            .with_session_list(sidebar, cx)
         });
         self.insert_session(id.clone(), view.clone(), window, cx);
         self.show(Pane::Session(view), window, cx);
@@ -2191,7 +2195,11 @@ impl RhoApp {
         // As for an attach, the session must exist before the observe.
         let mut session = Session::new(id.id.clone());
         session.set_title(Some(title.into()));
-        let view = cx.new(|cx| SessionView::subagent(daemon.clone(), session, parent, window, cx));
+        let sidebar = self.sidebar.clone();
+        let view = cx.new(|cx| {
+            SessionView::subagent(daemon.clone(), session, parent, window, cx)
+                .with_session_list(sidebar, cx)
+        });
         self.insert_session(id.clone(), view.clone(), window, cx);
         self.show(Pane::Session(view), window, cx);
 

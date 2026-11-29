@@ -47,8 +47,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, Compaction, Delay, Entry, Notice, Row, Step, Timeline, ToolContent,
-    UserMessage,
+    surface::SurfaceRef, Compaction, Delay, Entry, Notice, Row, SessionId, Step, Timeline,
+    ToolContent, UserMessage,
 };
 
 use crate::{
@@ -60,6 +60,7 @@ use crate::{
     path_links::{self, PathLinks},
     pictures::{self, PictureRead, Pictures},
     rail::{self, Card},
+    session_list::Status,
     surface_view::Surfaces,
     turn_times::TurnTimes,
     usage,
@@ -306,6 +307,9 @@ pub(crate) struct Transcript {
     pictures: Entity<Pictures>,
     /// The paths the session mentions, and which are files.
     links: Entity<PathLinks>,
+    /// What the sessions its steps acted on are doing, as the sidebar says
+    /// ([`Self::set_sessions`]).
+    sessions: HashMap<SessionId, Status>,
     /// Per entry: a message's text, or a card's body, with one for each
     /// part of a reply; none for anything else.
     markdown: Vec<Vec<Markdown>>,
@@ -322,6 +326,7 @@ impl Transcript {
         Self {
             pictures: cx.new(|_| Pictures::files(cwd.clone(), workspaces.clone())),
             links: cx.new(|_| PathLinks::new(cwd.clone(), workspaces.clone())),
+            sessions: HashMap::new(),
             scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
             timeline: Timeline::default(),
             items: Rc::default(),
@@ -356,6 +361,14 @@ impl Transcript {
     /// is clicked.
     pub(crate) fn links(&self) -> &Entity<PathLinks> {
         &self.links
+    }
+
+    /// The sessions the steps acted on are doing what `sessions` says, those
+    /// at rest left out; whether that changed what the steps show.
+    pub(crate) fn set_sessions(&mut self, sessions: HashMap<SessionId, Status>) -> bool {
+        let changed = self.sessions != sessions;
+        self.sessions = sessions;
+        changed
     }
 
     /// Messages `found` mention paths now known to be files: they link
@@ -1149,6 +1162,8 @@ impl Transcript {
                         bodies: &self.bodies,
                         find: &self.find,
                         links: &self.links,
+                        sessions: &self.sessions,
+                        open: &handlers.open,
                         phase,
                         on_fold,
                     },

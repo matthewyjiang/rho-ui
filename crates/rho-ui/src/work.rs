@@ -3,9 +3,10 @@
 //! of which opens into its details: what rho's card for a tool shows (its
 //! command, notes, output or diff), or the whole thought. A row with one step
 //! is just that step's line. While the turn runs, the folded summary line
-//! shows the newest step instead.
+//! shows the newest step instead. A step that acted on another session, as
+//! a lead's `sessions` calls do, links to it, with what it is doing now.
 
-use std::{borrow::Cow, ops::Range, rc::Rc, time::Duration};
+use std::{borrow::Cow, collections::HashMap, ops::Range, rc::Rc, time::Duration};
 
 use web_time::Instant;
 
@@ -15,11 +16,13 @@ use gpui_kit::component::{
     collapsible::Collapsible,
     diff::{Diff, DiffFile, DiffFileStatus, DiffState},
     h_flex,
+    link::Link,
     scroll::ScrollableElement as _,
     separator::Separator,
     shimmer::ShimmerText,
     spinner::Spinner,
     text::{RenderedText, TextView, TextViewState, TextViewStyle},
+    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -29,15 +32,17 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
-    Delay, Entry, RetryReason, SearchLine, Step, ToolBody, ToolCall, ToolContent, ToolFact,
-    ToolKind, ToolStatus,
+    Delay, Entry, Lead, RetryReason, SearchLine, SessionId, Step, ToolBody, ToolCall, ToolContent,
+    ToolFact, ToolKind, ToolStatus,
 };
 
 use crate::{
     attachments::Preview,
     lightbox,
     path_links::{self, PathLinks},
-    time,
+    rail::{self, OpenHandler},
+    session_list::Status,
+    sidebar, time,
     transcript::{
         find::{Field, Find, Marks},
         small_text, Phase, IMAGE_HEIGHT,
@@ -403,6 +408,11 @@ pub(crate) struct WorkRow<'a> {
     pub(crate) find: &'a Find,
     /// Which paths the steps' lines name are files, to link them.
     pub(crate) links: &'a Entity<PathLinks>,
+    /// What the sessions the steps acted on are doing, as the sidebar says;
+    /// one at rest isn't in it.
+    pub(crate) sessions: &'a HashMap<SessionId, Status>,
+    /// Opens a session a step links to.
+    pub(crate) open: &'a OpenHandler,
     pub(crate) phase: Phase,
     pub(crate) on_fold: FoldHandler,
 }
@@ -418,6 +428,8 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         bodies,
         find,
         links,
+        sessions,
+        open,
         phase,
         on_fold,
     } = row;
@@ -438,6 +450,8 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
                     body: bodies.iter().find(|body| body.entry == ix),
                     find,
                     links,
+                    sessions,
+                    open,
                 };
                 Some(step(entry.as_step()?, state, &on_fold, cx))
             })
@@ -462,7 +476,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
             let ended = rho_ui_core::worst_ending(entries).and_then(|ended| ended_icon(ended, cx));
             let icon = match ended {
                 Some(icon) => icon.into_any_element(),
-                None => kind_icon(summary.lead.unwrap_or(ToolKind::Think), cx),
+                None => lead_icon(summary.lead.unwrap_or(Lead::Tool(ToolKind::Think)), cx),
             };
             (icon, summary.text.into_any_element())
         }
@@ -493,7 +507,8 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
 
 /// Where a step is: its entry index, whether its details are open, whether
 /// it is the newest step of a running turn, the images it made, its diff
-/// viewer and Markdown view if any, and what find marks in it.
+/// viewer and Markdown view if any, what find marks in it, and what it
+/// links to.
 #[derive(Clone, Copy)]
 struct StepState<'a> {
     ix: usize,
@@ -504,6 +519,8 @@ struct StepState<'a> {
     body: Option<&'a BodyView>,
     find: &'a Find,
     links: &'a Entity<PathLinks>,
+    sessions: &'a HashMap<SessionId, Status>,
+    open: &'a OpenHandler,
 }
 
 impl StepState<'_> {
@@ -530,7 +547,7 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
     } = state;
     let (icon, has_details) = match step {
         Step::Thought(thought) => (
-            kind_icon(ToolKind::Think, cx),
+            lead_icon(Lead::Tool(ToolKind::Think), cx),
             !thought.text().trim().is_empty(),
         ),
         Step::Tool(tool) => (
@@ -550,6 +567,8 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
     let marks = state.find.marks(ix, Field::Line, cx);
     let label = if newest && is_running(step) {
         ShimmerText::new(label).into_any_element()
+    } else if let Some(linked) = session_label(step, &label, &marks, state, cx) {
+        linked
     } else if let Some(linked) = linked_label(step, &label, &marks, state.links, cx) {
         linked
     } else {
@@ -882,6 +901,84 @@ fn linked_label(
     )
 }
 
+/// `label`, the line of a call that acted on a session
+/// ([`ToolCall::session`]), with its card header's detail, which names that
+/// session, perhaps with how it stood ([`rho_ui_core::ToolCard::detail`]),
+/// as a link that opens it, and after that what the session is doing now,
+/// as its row in the sidebar says. Not while find marks the line, nor for a
+/// line cut short.
+fn session_label(
+    step: Step<'_>,
+    label: &str,
+    marks: &Marks,
+    state: StepState<'_>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let Step::Tool(tool) = step else {
+        return None;
+    };
+    let session = tool.session()?;
+    let range = tool.card()?.detail()?;
+    if label != tool.label() || !marks.is_empty() {
+        return None;
+    }
+    let name = &label[range.clone()];
+    let (open, target) = (Rc::clone(state.open), rail::Link::Session(session.clone()));
+    let link = div()
+        .id("session-link")
+        .test_support()
+        .aria_label(SharedString::from(format!("Open {name}")))
+        .tooltip(|window, cx| Tooltip::new("Open session").build(window, cx))
+        .min_w_0()
+        .truncate()
+        .child(
+            Link::new("link")
+                // Underlined only under the pointer, as a file's link.
+                .text_decoration_none()
+                .text_size(small_text(cx))
+                .on_click(move |_, window, cx| {
+                    // The line's own click would open its details.
+                    cx.stop_propagation();
+                    open(&target, window, cx);
+                })
+                .child(name.to_owned()),
+        );
+    Some(
+        h_flex()
+            .min_w_0()
+            .gap_1()
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .child(div().flex_shrink_0().child(label[..range.start].to_owned()))
+                    .child(link)
+                    .child(label[range.end..].to_owned()),
+            )
+            .children(
+                state
+                    .sessions
+                    .get(session)
+                    .map(|&status| session_status(status, cx)),
+            )
+            .into_any_element(),
+    )
+}
+
+/// What a linked session is doing, as the icon its row in the sidebar
+/// shows it with; the word is in its tooltip.
+fn session_status(status: Status, cx: &App) -> AnyElement {
+    let (icon, color) = sidebar::status_icon(status, cx.theme());
+    let word = status.word();
+    div()
+        .id("session-status")
+        .test_support()
+        .aria_label(word)
+        .tooltip(move |window, cx| Tooltip::new(word).build(window, cx))
+        .flex_shrink_0()
+        .child(icon.xsmall().text_color(color))
+        .into_any_element()
+}
+
 /// A step in one line; a thought shows its first line.
 fn step_label(step: Step<'_>) -> SharedString {
     match step {
@@ -919,15 +1016,16 @@ fn is_running(step: Step<'_>) -> bool {
     }
 }
 
-fn kind_icon(kind: ToolKind, cx: &App) -> AnyElement {
-    let icon = match kind {
-        ToolKind::Read => Icon::new(Lucide::Eye),
-        ToolKind::Edit => Icon::new(Lucide::SquarePen),
-        ToolKind::Search => Icon::new(IconName::Search),
-        ToolKind::Execute => Icon::new(Lucide::Terminal),
-        ToolKind::Think => Icon::new(Lucide::Brain),
-        ToolKind::Fetch => Icon::new(Lucide::Globe),
-        ToolKind::Other => Icon::new(Lucide::Wrench),
+fn lead_icon(lead: Lead, cx: &App) -> AnyElement {
+    let icon = match lead {
+        Lead::Sessions => Icon::new(Lucide::MessagesSquare),
+        Lead::Tool(ToolKind::Read) => Icon::new(Lucide::Eye),
+        Lead::Tool(ToolKind::Edit) => Icon::new(Lucide::SquarePen),
+        Lead::Tool(ToolKind::Search) => Icon::new(IconName::Search),
+        Lead::Tool(ToolKind::Execute) => Icon::new(Lucide::Terminal),
+        Lead::Tool(ToolKind::Think) => Icon::new(Lucide::Brain),
+        Lead::Tool(ToolKind::Fetch) => Icon::new(Lucide::Globe),
+        Lead::Tool(ToolKind::Other) => Icon::new(Lucide::Wrench),
     };
     icon.small()
         .text_color(cx.theme().muted_foreground)
@@ -953,7 +1051,7 @@ fn status_icon(tool: &ToolCall, cx: &App) -> AnyElement {
         ToolStatus::Pending | ToolStatus::Running => {
             return Spinner::new().xsmall().into_any_element()
         }
-        ToolStatus::Done => return kind_icon(tool.kind(), cx),
+        ToolStatus::Done => return lead_icon(Lead::of(tool), cx),
         ToolStatus::Failed => ("step-failed", "Failed"),
         ToolStatus::Cancelled => ("step-cancelled", "Cancelled"),
     };

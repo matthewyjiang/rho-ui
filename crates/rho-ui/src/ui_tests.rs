@@ -74,6 +74,7 @@ mod live;
 mod mcp;
 mod path_links;
 mod plugins;
+mod sessions_steps;
 mod surfaces;
 mod sync;
 mod tool_steps;

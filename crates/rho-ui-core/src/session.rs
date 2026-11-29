@@ -304,6 +304,7 @@ pub struct ToolCall {
     status: ToolStatus,
     content: Vec<ToolContent>,
     card: Option<ToolCard>,
+    session: Option<SessionId>,
 }
 
 impl ToolCall {
@@ -337,6 +338,13 @@ impl ToolCall {
     /// before it finished keeps its last one.
     pub fn card(&self) -> Option<&ToolCard> {
         self.card.as_ref()
+    }
+
+    /// The session the call acted on, followed or started, such as the one
+    /// a `sessions` call prompted or waited on, once it finished well: rho
+    /// names it for a client to link to.
+    pub fn session(&self) -> Option<&SessionId> {
+        self.session.as_ref()
     }
 
     /// The call in one line: its card's header, or else its title.
@@ -1925,6 +1933,7 @@ impl Session {
                 status: ToolStatus::Pending,
                 content: Vec::new(),
                 card: None,
+                session: None,
             }));
             self.entries.len() - 1
         });
@@ -1966,16 +1975,22 @@ impl Session {
         let mut surface = None;
         if let Some(content) = update.content {
             let mut kept = Vec::new();
+            let mut session = None;
             for content in content {
                 match content {
                     rho_protocol::ToolContent::Surface {
                         surface: id,
                         messages,
                     } => surface = Some((id, messages)),
+                    rho_protocol::ToolContent::Session(named) => {
+                        session = Some(SessionId::from(named.session));
+                    }
                     content => kept.push(content),
                 }
             }
             tool.content = tool_diff::tool_contents(kept, workspace.as_deref());
+            // Content replaces the call's whole content, its link included.
+            tool.session = session;
         }
         if let Some(display) = update.display {
             tool.card = Some(ToolCard::from_wire(display));

@@ -20,6 +20,10 @@ A process's output opens in the panel's Background tab.
 - **rho keeps only so much of it.** Past its output budget, the oldest output goes first, so a long-running process's output may start partway through.
 - **A side chat's processes** show their time, but their output doesn't open: the side chat is already in the panel.
 
+## Other sessions
+
+When the agent starts, prompts, waits on or otherwise acts on another session, as a lead does with its workers, the step names that session as a link: click it to open the session. Beside the link is what the session is doing now, as its row in the sidebar shows. The turn's summary counts these steps by session: "Worked with 2 sessions". A rho older than 3.7 doesn't say which session a step acted on, so the step is plain text.
+
 ## Signing in
 
 A session whose model isn't signed in still opens, with a card above the composer to sign in. A message sent before you do fails, saying why. rho doesn't report a sign-out made elsewhere until a turn fails because of it.

@@ -138,5 +138,7 @@ pub use session::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub use ssh::{SshLink, SshTarget, MAX_SHELLS};
-pub use timeline::{summary, thought_line, worst_ending, Row, Step, Summary, Synced, Timeline};
+pub use timeline::{
+    summary, thought_line, worst_ending, Lead, Row, Step, Summary, Synced, Timeline,
+};
 pub use tool_card::{SearchLine, ToolBody, ToolCard, ToolFact};

@@ -189,21 +189,50 @@ pub struct Summary {
     /// As T3 Code words it: "Ran 3 commands and read 2 files".
     pub text: String,
     /// The first kind of action named, for an icon; `None` for thoughts.
-    pub lead: Option<ToolKind>,
+    pub lead: Option<Lead>,
+}
+
+/// A kind of action a [`Summary`] names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lead {
+    /// Working with other sessions: calls that name the session they acted
+    /// on ([`ToolCall::session`]), counted by session.
+    Sessions,
+    /// Tool calls of a kind, counted by call.
+    Tool(ToolKind),
+}
+
+impl Lead {
+    /// The kind of action `tool` is.
+    pub fn of(tool: &ToolCall) -> Self {
+        match tool.session() {
+            Some(_) => Self::Sessions,
+            None => Self::Tool(tool.kind()),
+        }
+    }
 }
 
 /// Sums up a work row. Names the first two kinds of action in a fixed order
-/// (edits, commands, reads, searches, fetches, others) and counts the rest;
-/// a row of thoughts alone is "Thought (×2)".
+/// (sessions, edits, commands, reads, searches, fetches, others) and counts
+/// the rest; a row of thoughts alone is "Thought (×2)". The calls that
+/// name a session count once per session they name, as "worked with 2
+/// sessions": a lead prompts and waits on the same worker.
 pub fn summary(entries: &[Entry]) -> Summary {
     let mut counts = [0usize; ORDER.len()];
+    let mut sessions = Vec::new();
     let mut thoughts = 0;
     for step in entries.iter().filter_map(Entry::as_step) {
         match step {
-            Step::Tool(tool) if !is_thinking(tool) => counts[slot(tool.kind())] += 1,
-            Step::Tool(_) | Step::Thought(_) => thoughts += 1,
+            Step::Tool(tool) if is_thinking(tool) => thoughts += 1,
+            Step::Tool(tool) => match tool.session() {
+                Some(session) if !sessions.contains(&session) => sessions.push(session),
+                Some(_) => {}
+                None => counts[slot(Lead::Tool(tool.kind()))] += 1,
+            },
+            Step::Thought(_) => thoughts += 1,
         }
     }
+    counts[slot(Lead::Sessions)] = sessions.len();
     let Some(lead) = counts.iter().position(|&count| count > 0) else {
         let text = match thoughts {
             0 | 1 => "Thought".to_owned(),
@@ -240,20 +269,22 @@ pub fn summary(entries: &[Entry]) -> Summary {
 
 /// The kinds of action in the order [`summary`] names them, each with its
 /// verb and what it counts.
-const ORDER: [(ToolKind, &str, &str); 6] = [
-    (ToolKind::Edit, "changed", "file"),
-    (ToolKind::Execute, "ran", "command"),
-    (ToolKind::Read, "read", "file"),
-    (ToolKind::Search, "searched code", "time"),
-    (ToolKind::Fetch, "fetched", "page"),
-    (ToolKind::Other, "used", "tool"),
+const ORDER: [(Lead, &str, &str); 7] = [
+    (Lead::Sessions, "worked with", "session"),
+    (Lead::Tool(ToolKind::Edit), "changed", "file"),
+    (Lead::Tool(ToolKind::Execute), "ran", "command"),
+    (Lead::Tool(ToolKind::Read), "read", "file"),
+    (Lead::Tool(ToolKind::Search), "searched code", "time"),
+    (Lead::Tool(ToolKind::Fetch), "fetched", "page"),
+    (Lead::Tool(ToolKind::Other), "used", "tool"),
 ];
 
-/// A kind's place in [`ORDER`].
-fn slot(kind: ToolKind) -> usize {
+/// A kind's place in [`ORDER`]; a tool kind it doesn't name counts as
+/// another tool.
+fn slot(lead: Lead) -> usize {
     ORDER
         .iter()
-        .position(|(known, ..)| *known == kind)
+        .position(|(known, ..)| *known == lead)
         .unwrap_or(ORDER.len() - 1)
 }
 
@@ -311,6 +342,7 @@ mod tests {
     use crate::{Session, SessionId, SessionUpdate};
 
     /// A session built from daemon events: `("tool", kind)`,
+    /// `("session", id)` for a finished call that names session `id`,
     /// `("thought", text)`, `("agent", text)`, `("notice", text)` or
     /// `("user", text)`.
     fn entries(script: &[(&str, &str)]) -> Vec<Entry> {
@@ -319,6 +351,9 @@ mod tests {
             let event = match *what {
                 "tool" => serde_json::json!({"type": "tool_call",
                     "id": format!("t{n}"), "title": "x", "kind": text}),
+                "session" => serde_json::json!({"type": "tool_call",
+                    "id": format!("t{n}"), "title": "x", "kind": "other", "status": "completed",
+                    "content": [{"type": "session", "session": text}]}),
                 "thought" => serde_json::json!({"type": "thought_chunk",
                     "message": format!("m{n}"), "text": text}),
                 "notice" => serde_json::json!({"type": "notice", "text": text}),
@@ -449,9 +484,22 @@ mod tests {
         assert_eq!(summary_text(&entries(&[("thought", "a")])), "Thought");
         assert_eq!(
             summary(&tools(&["read", "edit"])).lead,
-            Some(ToolKind::Edit)
+            Some(Lead::Tool(ToolKind::Edit))
         );
         assert_eq!(summary(&entries(&[("thought", "a")])).lead, None);
+        let lead = entries(&[
+            ("session", "w1"),
+            ("tool", "other"),
+            ("session", "w1"),
+            ("session", "w2"),
+            ("tool", "read"),
+        ]);
+        assert_eq!(
+            summary_text(&lead),
+            "Worked with 2 sessions, read 1 file, and performed 1 other action",
+            "sessions count once each, ahead of every other kind"
+        );
+        assert_eq!(summary(&lead).lead, Some(Lead::Sessions));
         assert_eq!(
             summary_text(&entries(&[("thought", "a"), ("tool", "think")])),
             "Thought (×2)"

@@ -53,6 +53,10 @@
 //!   status alone, as rho's daemon does.
 //! - The prompt "plan" asks to carry out a plan, and answers "you chose"
 //!   and the answer, with its feedback after a colon.
+//! - The prompt "sessions" makes a `sessions` call of each kind a lead
+//!   makes, as rho draws them, then answers. Those that acted on one
+//!   session name [`WORKER`], titled [`WORKER_TITLE`], which a test starts
+//!   first with [`FakeDaemon::start_session`].
 //! - The prompt "cards" says it looks, then sends [`CARDS`], then answers:
 //!   a run of cards between two replies. "older cards" sends them as a
 //!   rho from before typed notifications does: untimed, with nothing
@@ -279,6 +283,7 @@ mod reports;
 mod search;
 mod secrets;
 mod service;
+mod sessions;
 mod started;
 pub mod surface;
 
@@ -308,6 +313,7 @@ use reports::FakeReports;
 pub use reports::ReportMethod;
 use secrets::FakeSecrets;
 use service::Fake;
+pub use sessions::{WORKER, WORKER_TITLE};
 use started::{HeldChange, StartedChoice};
 
 /// The session [`Script::tui_job`] runs.

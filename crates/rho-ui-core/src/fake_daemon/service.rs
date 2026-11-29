@@ -274,16 +274,19 @@ fn start_prompt(
     Ok(SessionPromptResponse { turn: turn_id })
 }
 
-/// A tool call that publishes call `id` of a session's turn.
+/// Tool calls that publish call `id` of a session's turn, or calls `id-0`,
+/// `id-1`, and so on.
 type Call = fn(&mut FakeSession, &str);
 
-/// The call and the reply of a prompt whose turn is just those: "pictures"
-/// reads an image, "move" moves a file, and a prompt starting "paths"
+/// The calls and the reply of a prompt whose turn is just those:
+/// "pictures" reads an image, "move" moves a file, "sessions" works with
+/// another session ([`super::sessions`]), and a prompt starting "paths"
 /// reads and edits files its reply names in many ways ([`PATHS`]).
 fn one_call(prompt: &str) -> Option<(Call, &'static str)> {
     match prompt {
         "pictures" => Some((FakeSession::read_image, PICTURES)),
         "move" => Some((FakeSession::move_file, "Moved.")),
+        "sessions" => Some((FakeSession::sessions_calls, "Fix fold jump is done.")),
         paths if paths.starts_with("paths") => Some((FakeSession::read_and_edit, PATHS)),
         _ => None,
     }
