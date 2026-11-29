@@ -650,7 +650,15 @@ impl Harness {
         });
     }
 
+    /// Clicks control `id` once it is shown and enabled. A disabled one
+    /// takes no click, as while a change the app sent waits for the
+    /// daemon's answer: the session hears of the change from the daemon's
+    /// event, which can come first, so a test that waited for the session
+    /// can get here before the controls take input again.
     fn click(&mut self, id: &'static str) {
+        self.wait_until(&format!("{id} to take a click"), |window, _, _| {
+            is_usable(window, id)
+        });
         self.act(|window, cx| window.click(id, cx));
     }
 
@@ -873,6 +881,14 @@ fn labels(window: &Window) -> Vec<String> {
 
 fn is_visible(window: &Window, id: impl Into<ElementId>) -> bool {
     window.try_find(id).is_some_and(|element| element.visible())
+}
+
+/// Whether control `id` is shown and enabled. One that never says it is
+/// disabled, such as a list row, always counts as enabled.
+fn is_usable(window: &Window, id: impl Into<ElementId>) -> bool {
+    window
+        .try_find(id)
+        .is_some_and(|control| control.visible() && control.disabled() != Some(true))
 }
 
 /// Where a visible element is drawn.
@@ -1491,11 +1507,6 @@ fn composer_settings_change_the_session() {
             .map(Choices::current)
             == Some(ReasoningLevel::High)
     });
-    ui.wait_until("fast mode, enabled again", |window, _, _| {
-        window
-            .try_find("config-fast_mode")
-            .is_some_and(|switch| switch.visible() && switch.disabled() != Some(true))
-    });
     ui.click("config-fast_mode");
     ui.wait_for_session("fast mode", |session| {
         session.options().and_then(SessionOptions::fast_mode) == Some(true)
@@ -1529,11 +1540,6 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     });
     ui.click("session-local-old");
     let started = |session: &Session| session.started_session_defaults().cloned();
-    let enabled = |window: &Window, id: &'static str| {
-        window
-            .try_find(id)
-            .is_some_and(|control| control.visible() && control.disabled() != Some(true))
-    };
     let label = |window: &Window, id: &'static str| {
         window
             .try_find(id)
@@ -1544,11 +1550,11 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
         started(session).as_ref() == Some(&unknown)
     });
     ui.wait_until("the session settings, open to change", |window, _, _| {
-        enabled(window, "config-panel")
+        is_usable(window, "config-panel")
     });
     ui.click("config-panel");
     ui.wait_until("the warning, the model open to change", |window, _, _| {
-        is_visible(window, "config-started-unreadable") && enabled(window, "config-started-model")
+        is_visible(window, "config-started-unreadable") && is_usable(window, "config-started-model")
     });
     ui.shot("unknown");
 
@@ -1557,7 +1563,7 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     click_menu_item(&mut ui, "Large");
     ui.wait_until("the refusal, the model as it was", |window, _, _| {
         is_visible(window, "session-error")
-            && enabled(window, "config-started-model")
+            && is_usable(window, "config-started-model")
             && label(window, "config-started-model").as_deref() == Some("Default")
     });
     assert_eq!(started(&ui.session()), Some(unknown));
@@ -1571,7 +1577,7 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     ui.wait_until("the warning and the refusal gone", |window, _, _| {
         !is_visible(window, "config-started-unreadable")
             && !is_visible(window, "session-error")
-            && enabled(window, "config-started-model")
+            && is_usable(window, "config-started-model")
     });
     ui.click("config-started-model");
     click_menu_item(&mut ui, "Large");
@@ -1594,7 +1600,7 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     ui.wait_for_session("the turn under way", |session| session.state().is_busy());
     ui.click("config-panel");
     ui.wait_until("the sessions it starts", |window, _, _| {
-        enabled(window, "config-started-mode")
+        is_usable(window, "config-started-mode")
     });
     ui.click("config-started-mode");
     click_menu_item(&mut ui, "Supervised");
@@ -4636,8 +4642,12 @@ fn a_session_adds_a_directory_from_its_title_bar() {
     ui.wait_for_session("the directory added", |session| {
         session.added_dirs() == [dir.path()]
     });
-    ui.wait_until("it is listed", |window, _, _| {
-        is_visible(window, "added-dir-0") && !is_visible(window, "added-dirs-error")
+    // The projects take no click until the daemon answers the add, as the
+    // Add button says: a list row tells a test nothing of it.
+    ui.wait_until("it is listed, the add answered", |window, _, _| {
+        is_visible(window, "added-dir-0")
+            && !is_visible(window, "added-dirs-error")
+            && is_usable(window, "added-dirs-add")
     });
     ui.shot("added");
 
