@@ -610,6 +610,11 @@ impl SidebarView {
         self.list.row(id)?.title.clone()
     }
 
+    /// What session `id`'s row says of it, if it is listed and not at rest.
+    pub(crate) fn session_status(&self, id: &SessionKey) -> Option<Status> {
+        self.list.row(id)?.status()
+    }
+
     /// The rows of the sessions `starter` started itself, in the list's
     /// order, whatever the search and the filter show.
     pub(crate) fn started_by<'a>(
@@ -2225,6 +2230,19 @@ fn status(row: &Row, clock: Clock, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// The icon a session's row shows `status` with, and its color; a step
+/// that links the session shows it the same way.
+pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
+    let (icon, color) = match status {
+        Status::Working(_) => (Lucide::CircleDashed, theme.blue),
+        Status::NeedsYou(_) => (Lucide::CircleAlert, theme.warning),
+        Status::Background => (Lucide::Hourglass, theme.muted_foreground),
+        Status::Watching => (Lucide::Eye, theme.muted_foreground),
+        Status::Done => (Lucide::CircleCheck, theme.success),
+    };
+    (Icon::new(icon), color)
+}
+
 /// What [`status`] says of the session's activity.
 fn activity(row: &Row, clock: Clock, theme: &Theme) -> AnyElement {
     let label = |word: &str, since: Instant| match time::elapsed(
@@ -2255,25 +2273,17 @@ fn activity(row: &Row, clock: Clock, theme: &Theme) -> AnyElement {
             .into_any_element();
     };
     let word = status.word();
+    let (icon, color) = status_icon(status, theme);
     match status {
-        Status::Working(since) => busy(
-            theme.blue,
-            Icon::new(Lucide::CircleDashed),
-            label(word, since),
-        ),
-        Status::NeedsYou(since) => busy(
-            theme.warning,
-            Icon::new(Lucide::CircleAlert),
-            label(word, since),
-        ),
+        Status::Working(since) | Status::NeedsYou(since) => busy(color, icon, label(word, since)),
         Status::Background => h_flex()
             .id(SharedString::from(format!("{}-background", row.element_id)))
             .test_support()
             .aria_label("Waiting on background work")
             .flex_shrink_0()
             .gap_1()
-            .text_color(theme.muted_foreground)
-            .child(Icon::new(Lucide::Hourglass).xsmall())
+            .text_color(color)
+            .child(icon.xsmall())
             .child(word)
             .into_any_element(),
         // Its agent wakes when the PR changes: no turn runs, but it isn't
@@ -2284,8 +2294,8 @@ fn activity(row: &Row, clock: Clock, theme: &Theme) -> AnyElement {
             .aria_label("Watching a pull request")
             .flex_shrink_0()
             .gap_1()
-            .text_color(theme.muted_foreground)
-            .child(Icon::new(Lucide::Eye).xsmall())
+            .text_color(color)
+            .child(icon.xsmall())
             .child(word)
             .into_any_element(),
         Status::Done => h_flex()
@@ -2294,8 +2304,8 @@ fn activity(row: &Row, clock: Clock, theme: &Theme) -> AnyElement {
             .aria_label(word)
             .flex_shrink_0()
             .gap_1()
-            .text_color(theme.success)
-            .child(Icon::new(Lucide::CircleCheck).xsmall())
+            .text_color(color)
+            .child(icon.xsmall())
             .child(word)
             .into_any_element(),
     }

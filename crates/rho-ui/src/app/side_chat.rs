@@ -97,10 +97,11 @@ impl RhoApp {
     ) -> SessionKey {
         let parent_key = parent.read(cx).key();
         let id = SessionKey::new(parent_key.machine.clone(), session.id().clone());
-        let auths = self.auths.clone();
+        let (auths, sidebar) = (self.auths.clone(), self.sidebar.clone());
         let view = cx.new(|cx| {
             SessionView::side(daemon, session, parent, prompt, window, cx)
                 .with_sign_in(auths, window, cx)
+                .with_session_list(sidebar, cx)
         });
         self.insert_session(id.clone(), view.clone(), window, cx);
         PanelLayout::show(cx);

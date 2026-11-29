@@ -119,6 +119,39 @@ fn recorded_bash_turn_becomes_user_tool_and_agent_rows() {
     assert!(usage.used() > 0 && usage.size().is_some(), "{usage:?}");
 }
 
+/// A `sessions` call names the session it acted on once it finished, as
+/// rho sends it, and its card's header says where that session's name
+/// lies; content without the link, as a later update may send, drops it.
+#[test]
+fn a_sessions_call_names_its_session_and_where_its_header_says_it() {
+    let mut session = Session::following(SessionId::from("lead"));
+    let card = json!({"card": {"status": "ok", "family": "default",
+        "header": {"kind": "status_first", "identity": "prompted", "detail": "Fix fold jump"},
+        "facts": [{"kind": "meta", "text": "\"Now add a test.\""}]}});
+    session.apply(update(
+        json!({"type": "tool_call", "id": "c1", "title": "prompt 1a2b3c4d",
+        "kind": "other", "status": "completed", "display": card,
+        "content": [{"type": "text", "text": "{}"}, {"type": "session", "session": "w1"}]}),
+    ));
+    let tool = |session: &Session| match session.entries() {
+        [Entry::Tool(tool)] => tool.clone(),
+        other => panic!("one call: {other:?}"),
+    };
+    let prompted = tool(&session);
+    assert_eq!(prompted.session(), Some(&SessionId::from("w1")));
+    assert_eq!(prompted.content(), [ToolContent::Text("{}".to_owned())]);
+    let card = prompted.card().expect("the daemon sent a card");
+    assert_eq!(card.header(), "prompted · Fix fold jump");
+    assert_eq!(
+        card.detail().map(|at| &card.header()[at]),
+        Some("Fix fold jump")
+    );
+
+    session.apply(update(json!({"type": "tool_call", "id": "c1",
+        "content": [{"type": "text", "text": "{}"}]})));
+    assert_eq!(tool(&session).session(), None);
+}
+
 /// The replay can reach the UI before the attach response does. Nothing of
 /// it may be lost, and the response's own state must not undo the replay's.
 #[test]

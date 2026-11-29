@@ -28,9 +28,10 @@ rust-version = "1.98"
 # user's hooks file (`rho/hooks/file/*`), for settings sync.
 # Later in 1.7: a call a cancel stopped (`cancelled`), a moved file
 # (`moved`), a session delete's `work`, a command's `audience`, the
-# host's instructions as a prompt source (`host`), and a timed question's
-# reason as the agent's assumption. Pinned to a rho main commit until a
-# rho release carries all of 1.7.
+# host's instructions as a prompt source (`host`), a timed question's
+# reason as the agent's assumption, and the session a `sessions` call
+# names (`ToolContent::Session`). Pinned to a rho main commit until a rho
+# release carries all of 1.7.
 rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "c8dee7533d3276b0d03e5f73bcc23226a74b629e" }
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.11.0", features = ["syntect"] }

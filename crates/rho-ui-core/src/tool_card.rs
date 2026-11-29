@@ -17,6 +17,8 @@ pub struct ToolCard {
     header: String,
     /// Where in `header` the call's main argument lies.
     primary: Option<Range<usize>>,
+    /// Where in `header` a status-first header's detail lies.
+    detail: Option<Range<usize>>,
     facts: Vec<ToolFact>,
     body: ToolBody,
 }
@@ -99,6 +101,15 @@ impl ToolCard {
         self.primary.clone()
     }
 
+    /// Where in [`Self::header`] the detail of a header of the form
+    /// `identity · detail` lies, to its end: what the call acted on, such
+    /// as `Fix fold jump` in a `sessions` call's `prompted · Fix fold jump`,
+    /// perhaps with how it stood, as in `waited · Fix fold jump ·
+    /// completed`. `None` for a header of another form.
+    pub fn detail(&self) -> Option<Range<usize>> {
+        self.detail.clone()
+    }
+
     /// The call's facts, in the daemon's order.
     pub fn facts(&self) -> &[ToolFact] {
         &self.facts
@@ -122,6 +133,7 @@ impl ToolCard {
                     },
                     header: note.title,
                     primary: None,
+                    detail: None,
                     facts: note.details.into_iter().map(ToolFact::Note).collect(),
                 }
             }
@@ -130,6 +142,7 @@ impl ToolCard {
 
     fn from_card(card: WireCard) -> Self {
         let mut primary_at = None;
+        let mut detail_at = None;
         let header = match card.header {
             ToolHeader::Call { verb, primary } => match primary {
                 Some(primary) if !primary.is_empty() => {
@@ -142,7 +155,11 @@ impl ToolCard {
             // The command alone: the call's icon says it is one.
             ToolHeader::Shell { command, .. } => command.unwrap_or_default(),
             ToolHeader::StatusFirst { identity, detail } if detail.is_empty() => identity,
-            ToolHeader::StatusFirst { identity, detail } => format!("{identity} · {detail}"),
+            ToolHeader::StatusFirst { identity, detail } => {
+                let start = identity.len() + " · ".len();
+                detail_at = Some(start..start + detail.len());
+                format!("{identity} · {detail}")
+            }
             // A header this build does not know: the call's title stands in.
             _ => String::new(),
         };
@@ -178,6 +195,7 @@ impl ToolCard {
         Self {
             header,
             primary: primary_at,
+            detail: detail_at,
             facts,
             body,
         }

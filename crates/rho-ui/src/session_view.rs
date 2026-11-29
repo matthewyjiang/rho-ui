@@ -50,7 +50,7 @@
 mod find_bar;
 mod side_chat;
 
-use std::{rc::Rc, time::Duration};
+use std::{collections::HashSet, rc::Rc, time::Duration};
 
 use web_time::Instant;
 
@@ -108,6 +108,7 @@ use crate::{
     right_panel::Visibility,
     session_list::{Activity, LiveSession, NEW_SESSION, UNTITLED},
     session_settings::{model_summary, Availability, SessionSettings, SettingsEvent, Turn},
+    sidebar::SidebarView,
     sign_in::SignInSlot,
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::TitleBar,
@@ -277,6 +278,9 @@ pub(crate) struct SessionView {
     /// Where the title bar reads the session's pull request, redrawn as
     /// it changes; see [`Self::with_pull_requests`].
     prs: Option<(Entity<PullRequests>, Subscription)>,
+    /// Where the transcript reads what the sessions its steps acted on are
+    /// doing, kept up to date as it changes; see [`Self::with_session_list`].
+    session_list: Option<(Entity<SidebarView>, Subscription)>,
     /// The oldest open request, while there is one, and its events.
     card: Option<(Entity<InputCard>, Subscription)>,
     /// A prompt on its way to the daemon.
@@ -447,6 +451,7 @@ impl SessionView {
             sign_in: None,
             added_dirs,
             prs: None,
+            session_list: None,
             card: None,
             outgoing: None,
             opening: None,
@@ -640,6 +645,49 @@ impl SessionView {
         let redraw = cx.observe(&prs, |_, _, cx| cx.notify());
         self.prs = Some((prs, redraw));
         self
+    }
+
+    /// Shows what the sessions the transcript's steps acted on are doing, as
+    /// their rows in `sidebar` say, such as a worker a lead prompted.
+    pub(crate) fn with_session_list(
+        mut self,
+        sidebar: Entity<SidebarView>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let sync = cx.observe(&sidebar, |this, _, cx| this.sync_sessions(cx));
+        self.session_list = Some((sidebar, sync));
+        self.sync_sessions(cx);
+        self
+    }
+
+    /// Tells the transcript what the sessions its steps acted on are doing,
+    /// redrawing only when that changed: the sidebar changes far more often
+    /// than any one session.
+    fn sync_sessions(&mut self, cx: &mut Context<'_, Self>) {
+        let Some((sidebar, _)) = &self.session_list else {
+            return;
+        };
+        let sidebar = sidebar.read(cx);
+        // Each once: a lead prompts and waits on the same worker many times.
+        let named: HashSet<&SessionId> = self
+            .session
+            .entries()
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Tool(tool) => tool.session(),
+                _ => None,
+            })
+            .collect();
+        let sessions = named
+            .into_iter()
+            .filter_map(|id| {
+                let key = SessionKey::new(self.cwd.machine.clone(), id.clone());
+                Some((id.clone(), sidebar.session_status(&key)?))
+            })
+            .collect();
+        if self.transcript.set_sessions(sessions) {
+            cx.notify();
+        }
     }
 
     /// The auth profile the session's model runs on, once known.
@@ -1092,6 +1140,7 @@ impl SessionView {
                 self.transcript.truncate(from, self.session.entries(), cx);
             }
             self.transcript.sync(self.session.entries(), cx);
+            self.sync_sessions(cx);
             self.find_pending(cx);
             self.surfaces.sync(&mut self.session, window, cx);
             self.transcript.set_delay(self.session.delay());

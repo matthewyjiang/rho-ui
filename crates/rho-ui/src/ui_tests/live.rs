@@ -397,3 +397,172 @@ fn kinds(session: &Session, from: usize) -> Vec<&'static str> {
         })
         .collect()
 }
+
+/// A lead's `sessions` calls against a real rho daemon, not a pass/fail
+/// unit test: a session started from the sidebar starts a worker, waits on
+/// it, prompts it and waits again, through rho's real `sessions` tool,
+/// with rho's fixture model making the calls. Each step names the worker,
+/// and its link opens the worker. `RHO_UI_LIVE_RHO` names a rho with the
+/// fixture model (`RHO_TUI_TEST_MODE=matrix`), built from main; the test
+/// gives its daemon a rho home and a workspace of their own, and stops it
+/// at the end. docs/testing.md has the recipe.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a rho with its fixture model; see docs/testing.md"]
+fn live_sessions() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let (target, rho) = fixture_daemon(root.path());
+    let _stops = StopsDaemon(rho);
+    let mut ui = Harness::open("live-sessions", target, None, Projects::default());
+    let (prompted, worker) = run_sessions_batch(&mut ui);
+    open_from_step(&mut ui, prompted, &worker);
+}
+
+/// Stops the daemon the program it holds runs, when dropped: the test's
+/// rho home goes with it, pass or fail.
+#[cfg(unix)]
+struct StopsDaemon(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for StopsDaemon {
+    fn drop(&mut self) {
+        let stopped = std::process::Command::new(&self.0)
+            .args(["daemon", "stop"])
+            .status();
+        if !stopped
+            .as_ref()
+            .is_ok_and(std::process::ExitStatus::success)
+        {
+            eprintln!("could not stop the test's rho daemon: {stopped:?}");
+        }
+    }
+}
+
+/// The fixture's calls take well under a second each; the worker's turns,
+/// which the fixture answers too, as long.
+#[cfg(unix)]
+const SESSIONS_TURN: Duration = Duration::from_secs(120);
+
+/// The daemon of a rho home under `root` whose model is rho's fixture, and
+/// the program that runs rho there: `RHO_UI_LIVE_RHO` with the fixture's
+/// variables, which the daemon `rho daemon start` leaves running keeps.
+#[cfg(unix)]
+fn fixture_daemon(root: &std::path::Path) -> (DaemonTarget, std::path::PathBuf) {
+    let rho = std::env::var("RHO_UI_LIVE_RHO").expect("RHO_UI_LIVE_RHO names a rho 3 program");
+    let (home, workspace) = (root.join("home"), root.join("workspace"));
+    std::fs::create_dir_all(&home).expect("the rho home");
+    std::fs::create_dir_all(&workspace).expect("the workspace");
+    std::fs::write(
+        home.join("config.toml"),
+        "web_search.mode = \"off\"\n\n[model]\nprovider = \"openai\"\nmodel = \"gpt-5.5\"\n\
+         auth = \"api-key\"\n\n[behavior]\ncredential_store = \"file\"\n",
+    )
+    .expect("the rho home's config");
+    let wrapper = root.join("rho");
+    rho_ui_core::fake_daemon::write_program(
+        &wrapper,
+        &format!(
+            "#!/bin/sh\nexport RHO_HOME='{}' RHO_TUI_TEST_MODE=matrix \
+             RHO_TUI_FIXTURE_WORKSPACE='{}'\nexec '{rho}' \"$@\"\n",
+            home.display(),
+            workspace.display(),
+        ),
+    );
+    let target = DaemonTarget::Home {
+        home,
+        rho: wrapper.clone(),
+    };
+    (target, wrapper)
+}
+
+/// Has a new session start a worker, wait on it, prompt it and wait again,
+/// approving whatever it asks. Returns the prompt's entry and the worker,
+/// which every call names.
+#[cfg(unix)]
+fn run_sessions_batch(ui: &mut Harness) -> (usize, rho_ui_core::SessionId) {
+    ui.wait_within(SESSIONS_TURN, "the daemon", |window, _, _| {
+        is_visible(window, "new-session")
+    });
+    ui.click("new-session");
+    ui.wait_within(SESSIONS_TURN, "the draft", |window, _, _| {
+        is_visible(window, "draft-view")
+    });
+    ui.send(
+        r#"fixture sessions call [{"action":"new","workspace":"$WORKSPACE","prompt":"Find why the fold jumps when the window resizes."},{"action":"wait","session":"$NEW","timeout_secs":30},{"action":"prompt","session":"$NEW","prompt":"Now add a test for it."},{"action":"wait","session":"$NEW","timeout_secs":30}]"#,
+    );
+    let named = |session: &Session| -> Vec<(usize, rho_ui_core::SessionId)> {
+        let entries = session.entries().iter().enumerate();
+        entries
+            .filter_map(|(ix, entry)| match entry {
+                Entry::Tool(tool) => Some((ix, tool.session()?.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    loop {
+        ui.wait_within(
+            SESSIONS_TURN,
+            "an approval or the batch's end",
+            |window, cx, app| {
+                is_visible(window, "approval-allow-once")
+                    || app.active_session().is_some_and(|view| {
+                        let session = view.read(cx).session();
+                        idle(session) && named(session).len() == 4
+                    })
+            },
+        );
+        if ui.label("approval-allow-once").is_none() {
+            break;
+        }
+        ui.click("approval-allow-once");
+    }
+    let lead = ui.session();
+    eprintln!("the lead's turn: {:?}", kinds(&lead, 0));
+    let named = named(&lead);
+    let worker = named[0].1.clone();
+    assert!(named.iter().all(|(_, id)| *id == worker), "one worker");
+    (named[2].0, worker)
+}
+
+/// Opens the lead's run of work holding step `step`, and clicks the
+/// session that step names, which opens `worker`.
+#[cfg(unix)]
+fn open_from_step(ui: &mut Harness, step: usize, worker: &rho_ui_core::SessionId) {
+    // The run's summary line is its first entry's, at or before the step.
+    let run = |ui: &mut Harness| {
+        let mut run = None;
+        ui.act(|window, _| {
+            run = (0..=step)
+                .rev()
+                .find(|start| is_visible(window, format!("work-{start}")));
+        });
+        run
+    };
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.frame();
+    let run = run(ui).or_else(|| {
+        ui.toggle_turn("worked-0");
+        ui.frame();
+        run(ui)
+    });
+    let run = format!("work-{}", run.expect("the step's run of work shows"));
+    let run: &'static str = Box::leak(run.into_boxed_str());
+    ui.act(|window, cx| window.within(run).click("work-summary", cx));
+    ui.frame();
+    ui.cx.advance_clock(Duration::from_secs(1));
+    let step: &'static str = Box::leak(format!("step-{step}").into_boxed_str());
+    ui.wait_within(SESSIONS_TURN, "the prompt's step", |window, _, _| {
+        is_visible(window, step)
+    });
+    ui.shot("steps");
+    ui.act(|window, cx| window.within(step).click("session-link", cx));
+    ui.wait_within(SESSIONS_TURN, "the worker open", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| view.read(cx).session().id() == worker)
+    });
+    ui.wait_within(SESSIONS_TURN, "the worker's conversation", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| prompts(view.read(cx).session()) == 2)
+    });
+    ui.shot("worker");
+}
