@@ -14,7 +14,7 @@ set -eu
 REPO="matthewyjiang/rho-ui"
 VERSION="${RHO_UI_VERSION:-latest}"
 INSTALL_DIR="${RHO_UI_INSTALL_DIR:-$HOME/.local/bin}"
-FROM_SOURCE="https://matthewyjiang.github.io/rho-ui/guide/getting-started#from-source"
+FROM_SOURCE="https://matthewyjiang.github.io/rho-ui/guide/install#from-source"
 
 fail() {
   echo "error: $*" >&2

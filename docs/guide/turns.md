@@ -6,7 +6,7 @@ Pressing <kbd>Enter</kbd> while a turn runs doesn't queue your message: it steer
 
 ## Questions with a deadline
 
-If rho's `[questionnaire] timeout_seconds` is set, the agent's questions count down to a fallback answer the agent chose. Your first key, paste or click in the question stops the countdown, and the question waits for you. The countdown uses this machine's clock, so a remote machine whose clock is off shifts it.
+If rho's `[questionnaire] timeout_seconds` is set, a question the agent asks continues with its fallback answer after a timeout. Your first key, paste or click in the question stops that, and the question waits for you. The timeout runs on this machine's clock, so a remote machine whose clock is off shifts it.
 
 ## Background work
 
@@ -29,13 +29,12 @@ A session whose model isn't signed in still opens, with a card above the compose
 - **Images by path**, as in `![The loss curve](out/loss.png)`, are drawn in place, read from the session's machine relative to its folder. rho-ui draws PNG, JPEG, GIF and WebP images up to 32 MiB and 4096 px a side. It doesn't fetch web links.
 - **Diagrams and formulas**: ` ```mermaid ` blocks draw as diagrams and `$$ … $$` or `$ … $` as formulas. A diagram that takes over 1 s or 64 MiB to draw stays as code.
 - **Long replies** are drawn in parts of about 2,000 characters, so <kbd>Ctrl</kbd>+<kbd>A</kbd> selects the part you clicked in, not the whole reply.
-- **Add to prompt** appears when you select text in the transcript. It quotes the selection in your next message.
 - **Find** (<kbd>Ctrl</kbd>+<kbd>F</kbd>) searches the open session's messages, notices, tool lines and the folded working of finished turns, ignoring case. A match inside a fold opens it, and the fold stays open after you close the bar. Diffs, forms and images aren't searched, nor are other sessions.
 - **Search sessions** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>) finds the saved sessions on every connected machine whose messages or tool output hold all the words you type, newest first, and opens the one you pick with Find on its match. Each machine's rho searches its own sessions, matching whole words and their endings ("walk" finds "walks" and "walking"). The last word also matches the start of a word, up to where its ending begins: "deplo" finds "deployment", but "deploym" doesn't. So a session can be listed that Find, which matches the exact text, then finds nothing in; it opens at the message that matched. The sidebar's search, which matches titles and names, offers it for the same words. A machine whose rho predates search says so under the list.
 
 ## Times
 
-Hovering a message shows when it arrived, and each card rho sends between replies shows its time; hovering that time shows the full date. rho records when everything happened, so a conversation opened again later, or what came while rho-ui was disconnected, shows the times they happened, to the second. An older rho records none: there, only what rho-ui saw arrive while it followed the session has a time.
+rho records when everything happened, so a conversation opened again later, or what came while rho-ui was disconnected, shows the times they happened, to the second. An older rho records none: there, only what rho-ui saw arrive while it followed the session has a time.
 
 ## Cards between replies
 

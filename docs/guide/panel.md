@@ -31,7 +31,7 @@ Both have limits: Files won't open a file over 2 MiB or a binary one, and lists 
 
 ## Pull request
 
-Shows the GitHub pull request for the session's branch, with its checks, reviews and threads, and lets you comment, merge, and mark it ready or draft.
+The GitHub pull request for the session's branch, and any you link to the session.
 
 - **The session machine's rho reads it.** Each machine's rho daemon reads GitHub for its own sessions, with a `gh` it finds on its own, signed in on that machine. It needs a rho newer than 3.3; an older one says to update rho. Comments and merges run rho-ui's `gh` on the session's machine. See [Source control](./settings#source-control).
 - **Only github.com origins get a branch PR.** A session whose `origin` is on another host, GitHub Enterprise included, shows none for its branch; link one by its URL instead.
@@ -41,12 +41,12 @@ Shows the GitHub pull request for the session's branch, with its checks, reviews
 - **Reading is lazy.** rho reads the PR every 30 seconds, and only while its tab shows and the window has focus. When the account's API limit has 50 points or fewer left, rho waits for the reset and the panel says so.
 - **Link** follows other PRs too. Paste a URL, `owner/name#N`, or a number in the session's repository. Links are kept by the session's rho, so they follow the session to any rho-ui. The PRs the session's agent links or watches are linked too, marked **watched** while the agent waits on them.
 - **One tab holds all of a session's PRs.** It opens on the branch's PR, or the one linked last when the branch has none, and stays on the PR you're reading until you switch or unlink it, even as the agent links more. The menu on the PR's name switches between them. Closing the tab only closes it. **Unlink** is the only thing that unlinks a PR, and it ends the agent's watch on it.
-- **The sidebar and the title bar mark each session's PR**, with how its checks stand while it is open, so it shows with the panel hidden; `+1` counts the other PRs linked to the session. Away from its tab, rho reads a PR every 5 minutes, so a mark can trail GitHub by that long.
+- **Marks elsewhere can lag.** Away from its tab, rho reads a PR every 5 minutes, so the PR mark on a session's sidebar row and title bar can trail GitHub by that long.
 - **A watched PR keeps its session going.** While the agent watches a PR, rho wakes the session when the PR changes: its row says **Watching** where it would say Done, and the title bar's mark says **watched**. See [Sessions](./sessions#pinned-snoozed-and-settled).
 
 ## Context
 
-Shows how full the session's context window is, where automatic compaction starts, and what fills the window: the system prompt, tool schemas, messages and tool results.
+What fills the session's context window, and where automatic compaction starts.
 
 - **It needs rho 3.6 or newer** on the session's machine; an older one says to update rho.
 - **It reads between turns.** rho reports on a session only while no turn runs, so the tab reads when it opens, when a turn ends, and when you click the context ring. During a turn it keeps the numbers it read before.

@@ -18,7 +18,7 @@
     $Repo = "matthewyjiang/rho-ui"
     $Version = if ($env:RHO_UI_VERSION) { $env:RHO_UI_VERSION } else { "latest" }
     $InstallDir = if ($env:RHO_UI_INSTALL_DIR) { $env:RHO_UI_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\rho-ui" }
-    $FromSource = "https://matthewyjiang.github.io/rho-ui/guide/getting-started#from-source"
+    $FromSource = "https://matthewyjiang.github.io/rho-ui/guide/install#from-source"
     $Target = "x86_64-windows"
     $Asset = "rho-ui-$Target.zip"
 

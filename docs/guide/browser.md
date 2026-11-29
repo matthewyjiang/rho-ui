@@ -4,22 +4,13 @@ rho-ui also runs in a browser tab. `rho-ui serve` runs on the machine you want t
 
 ## Start it
 
-A [release](./getting-started#from-a-release) for Linux or macOS has the web app inside it:
+A rho-ui [release](./install) for Linux or macOS has the web app inside it:
 
 ```bash
 rho-ui serve [--port PORT] [--bind ADDRESS]
 ```
 
-On macOS, that `rho-ui` is in the app: `/Applications/Rho.app/Contents/MacOS/rho-ui serve`.
-
-From a checkout, build the web app first:
-
-```bash
-cargo xtask web
-cargo run -p rho-ui -- serve [--port PORT] [--bind ADDRESS]
-```
-
-`cargo xtask dist` builds one `rho-ui` with the web app inside it, as a release is, so `rho-ui serve` needs nothing beside it.
+On macOS, the install script links `rho-ui` into `~/.local/bin`; for an app you installed by hand, run the one inside it: `/Applications/Rho.app/Contents/MacOS/rho-ui serve`. A build from source needs `cargo xtask dist` for this (see [Other platforms](./install#from-source)).
 
 The server listens on `127.0.0.1:8765` unless told otherwise. Open the URL it prints. The URL holds a token, and the server only talks to a page that has it.
 

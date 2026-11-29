@@ -26,7 +26,7 @@ Sign-ins belong to each machine's rho, and reach its sessions at once.
 
 ## Worktrees
 
-Lists the worktrees rho added for sessions, and **Remove** prunes them as `rho worktrees prune` does. A worktree can be removed once it is clean, merged into its checkout's current `HEAD`, and its session is idle. Branches are kept.
+**Remove** prunes the worktrees rho added for sessions, as `rho worktrees prune` does. A worktree can be removed once it is clean, merged into its checkout's current `HEAD`, and its session is idle. Branches are kept.
 
 ## Rho
 
