@@ -334,6 +334,27 @@ impl Machines {
             .map_or_else(|| id.0.clone(), |machine| machine.label.clone())
     }
 
+    /// What assistive technology calls `id`: its label, with its ID after
+    /// it where another machine shows the same label, so names built on it
+    /// stay unique.
+    pub(crate) fn spoken_label(&self, id: &MachineId) -> String {
+        let label = self.label(id);
+        let showing = self.iter().filter(|machine| machine.label == label).count();
+        if showing > 1 {
+            format!("{label} ({id})")
+        } else {
+            label.to_string()
+        }
+    }
+
+    /// The accessible name of `action`, a control's visible label without
+    /// its ellipsis, on machine `id`: "{action} on {spoken label}", so the
+    /// same control on two machines tells apart.
+    pub(crate) fn control_name(&self, action: &str, id: &MachineId) -> SharedString {
+        let action = action.trim_end_matches('…');
+        format!("{action} on {}", self.spoken_label(id)).into()
+    }
+
     /// Whether there is more than this machine, so labels tell machines
     /// apart.
     pub(crate) fn several(&self) -> bool {

@@ -71,6 +71,7 @@ mod configured;
 mod filter;
 mod folder_chooser;
 mod live;
+mod machines;
 mod mcp;
 mod path_links;
 mod plugins;
@@ -8686,7 +8687,7 @@ fn a_machine_added_in_settings_lists_its_sessions() {
     });
     // This machine's clone folder applies as typed, trimmed, and empty
     // means the default, which the field then shows.
-    click_label(&mut ui, "Clone folder");
+    click_label(&mut ui, "Clone folder on local");
     ui.act(|window, cx| {
         window.press("secondary-a", cx);
         window.input("~/my ", cx);

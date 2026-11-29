@@ -160,7 +160,8 @@ fn warn_item() -> SettingItem {
 }
 
 /// `text` about `machine`'s daemon, with a button for each of `buttons`,
-/// which asks `machines` for its action.
+/// which asks `machines` for its action. Each button is named for
+/// assistive technology by [`Machines::control_name`].
 fn controls(
     machines: &Entity<Machines>,
     machine: &MachineId,
@@ -168,8 +169,9 @@ fn controls(
     buttons: Vec<DaemonButton>,
 ) -> SettingField<SharedString> {
     let (machines, machine) = (machines.clone(), machine.clone());
-    SettingField::render(move |options, _, _| {
+    SettingField::render(move |options, _, cx| {
         let buttons = buttons.iter().map(|control| {
+            let name = machines.read(cx).control_name(control.label, &machine);
             let (machines, action) = (machines.clone(), control.action.clone());
             Button::new(SharedString::from(format!(
                 "about-{}-{machine}",
@@ -179,6 +181,7 @@ fn controls(
             .with_size(options.size())
             .icon(control.icon)
             .label(control.label)
+            .accessibility_label(name)
             .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx))
         });
         h_flex()
