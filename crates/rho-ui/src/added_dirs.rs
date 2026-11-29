@@ -3,19 +3,14 @@
 //! with the user's projects not reached yet (see [`Projects`]) and a box
 //! for any other: an absolute or `~/` path, by the rules of the machine.
 //!
-//! It works in one of two modes ([`Target`]):
-//!
-//! - A session's: each add goes to the daemon, which saves it with the
-//!   session and sends every client that follows it the session's options,
-//!   which hold the list ([`rho_ui_core::Session::added_dirs`]), so this
-//!   shows what the daemon says. An add sent while a turn runs waits for
-//!   the turn to end, as a settings change does. rho has no call that
-//!   takes one out. A view not given the user's projects, as a subagent's
-//!   or a side chat's, only lists them.
-//! - A lead's draft's: the draft's own session is not the lead's, so the
-//!   list stays here, where a pick can be taken out again, until the first
-//!   message starts the lead with it ([`AddedDirs::dirs`]). It is kept
-//!   folded as rho keeps a session's ([`with_added`]).
+//! Each add goes to the daemon, which saves it with the session and sends
+//! every client that follows it the session's options, which hold the
+//! list ([`rho_ui_core::Session::added_dirs`]), so this shows what the
+//! daemon says. An add sent while a turn runs waits for the turn to end,
+//! as a settings change does. rho has no call that takes one out. A view
+//! not given the user's projects, as a subagent's or a side chat's, only
+//! lists them. A lead's draft picks its lead's first ones in its project
+//! picker instead (see [`crate::draft`]).
 //!
 //! A lead works in other folders than its own, the repositories it starts
 //! sessions in, so a lead's are worded as projects ([`Kind`]).
@@ -64,18 +59,12 @@ pub(crate) enum DirsAccess {
     ListOnly,
 }
 
-/// Where an add goes.
-enum Target {
-    /// To the daemon, which sends back the session's list. The session
-    /// works in `workspace`.
-    Session {
-        daemon: Daemon,
-        session: SessionId,
-        workspace: WorkspaceRef,
-    },
-    /// Nowhere yet: a lead's draft keeps them here until the lead starts,
-    /// because the draft's own session is not the lead's.
-    Pending,
+/// Where an add goes: to the daemon, which sends back the session's list.
+/// The session works in `workspace`.
+struct Target {
+    daemon: Daemon,
+    session: SessionId,
+    workspace: WorkspaceRef,
 }
 
 /// Where an add came from: the box, which empties once the add is taken,
@@ -86,8 +75,7 @@ enum Source {
     Project,
 }
 
-/// One session's added directories, or a lead's draft's, and the box that
-/// adds one.
+/// One session's added directories, and the box that adds one.
 pub(crate) struct AddedDirs {
     target: Target,
     /// The machine the directories are on.
@@ -95,7 +83,7 @@ pub(crate) struct AddedDirs {
     /// Where the machine's home is, which `~` stands for, and what each
     /// project is called.
     workspaces: Entity<Workspaces>,
-    /// As the session last listed them, or as picked in a lead's draft.
+    /// As the session last listed them.
     dirs: Vec<PathBuf>,
     /// Each of `dirs`' index into `workspaces`, which names its project.
     indices: Vec<usize>,
@@ -178,7 +166,7 @@ impl AddedDirs {
     ) -> Entity<Self> {
         let machine = workspace.read(cx).machine().clone();
         let workspaces = workspace.table().clone();
-        let target = Target::Session {
+        let target = Target {
             daemon: daemon.clone(),
             session: session.id().clone(),
             workspace: workspace.clone(),
@@ -190,32 +178,6 @@ impl AddedDirs {
                 DirsAccess::ListOnly => None,
             };
             Self::with_form(target, machine, workspaces, dirs, kind, form, cx)
-        })
-    }
-
-    /// The directories a lead's draft on `machine` picks for its lead, from
-    /// the user's `projects` or typed, none at first. The lead's folder is
-    /// made only as it starts, so no workspace holds any of them yet.
-    pub(crate) fn pending(
-        machine: MachineId,
-        workspaces: &Entity<Workspaces>,
-        projects: Entity<Projects>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Entity<Self> {
-        let workspaces = workspaces.clone();
-        cx.new(|cx| {
-            let form = Some(AddForm::new(projects, &workspaces, window, cx));
-            let dirs = Vec::new();
-            Self::with_form(
-                Target::Pending,
-                machine,
-                workspaces,
-                dirs,
-                Kind::Lead,
-                form,
-                cx,
-            )
         })
     }
 
@@ -244,28 +206,21 @@ impl AddedDirs {
     }
 
     /// The projects the session works in, by [`session_projects`], with
-    /// `own`, the session's workspace, by its index into the workspaces,
-    /// `None` for a lead's draft, which has none yet; `projects` are the
-    /// user's.
+    /// `own`, the session's workspace, by its index into the workspaces;
+    /// `projects` are the user's.
     pub(crate) fn projects<'a>(
         &self,
-        own: Option<usize>,
+        own: usize,
         projects: Option<&Projects>,
         cx: &'a App,
     ) -> Vec<&'a Workspace> {
         let workspaces = self.workspaces.read(cx);
         session_projects(
             self.kind,
-            own.map(|ix| workspaces.get(ix)),
+            Some(workspaces.get(own)),
             self.indices.iter().map(|&ix| workspaces.get(ix)),
             projects,
         )
-    }
-
-    /// The directories' indices into the workspaces, for whoever names
-    /// their projects elsewhere, as the sidebar's row of a lead's draft.
-    pub(crate) fn indices(&self) -> &[usize] {
-        &self.indices
     }
 
     /// Finds each directory's workspace, adding those not in the table, so
@@ -285,18 +240,10 @@ impl AddedDirs {
         cx.notify();
     }
 
-    /// The directories listed: the session's, or those a lead's draft
-    /// picked for its lead.
-    pub(crate) fn dirs(&self) -> &[PathBuf] {
-        &self.dirs
-    }
-
     /// Sends a session's adds to `new` from now on, as once its machine
     /// connected again.
-    pub(crate) fn set_daemon(&mut self, new: Daemon) {
-        if let Target::Session { daemon, .. } = &mut self.target {
-            *daemon = new;
-        }
+    pub(crate) fn set_daemon(&mut self, daemon: Daemon) {
+        self.target.daemon = daemon;
     }
 
     /// Shows `dirs`, the session's list as the daemon last sent it.
@@ -321,12 +268,10 @@ impl AddedDirs {
             return;
         };
         let mut reached = self.dirs.clone();
-        if let Target::Session { workspace, .. } = &self.target {
-            // Its directory, and the project it is in, as a worktree is.
-            let workspace = workspace.read(cx);
-            reached.push(workspace.cwd().to_path_buf());
-            reached.push(workspace.root_path().to_path_buf());
-        }
+        // Its directory, and the project it is in, as a worktree is.
+        let workspace = self.target.workspace.read(cx);
+        reached.push(workspace.cwd().to_path_buf());
+        reached.push(workspace.root_path().to_path_buf());
         let roots = to_offer(form.projects.read(cx).roots(), &self.machine, &reached);
         let offered = self.workspaces.update(cx, |workspaces, cx| {
             let mut offered: Vec<usize> = roots
@@ -361,7 +306,7 @@ impl AddedDirs {
     }
 
     /// Adds `path`: sends it to the daemon, unless an add is on its way
-    /// already, or for a lead's draft, lists it.
+    /// already.
     fn add(
         &mut self,
         path: PathBuf,
@@ -372,25 +317,7 @@ impl AddedDirs {
         let Some(form) = &mut self.form else {
             return;
         };
-        let (daemon, session) = match &self.target {
-            Target::Session {
-                daemon, session, ..
-            } => (daemon.clone(), session.clone()),
-            Target::Pending => {
-                let Some(dirs) = with_added(&self.dirs, path) else {
-                    form.error = Some("It's listed already, or in one listed.".into());
-                    cx.notify();
-                    return;
-                };
-                form.error = None;
-                if source == Source::Typed {
-                    form.input
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                }
-                self.set_dirs(dirs, cx);
-                return;
-            }
-        };
+        let (daemon, session) = (self.target.daemon.clone(), self.target.session.clone());
         if form.adding {
             return;
         }
@@ -418,13 +345,6 @@ impl AddedDirs {
         .detach();
     }
 
-    /// Takes `dir` out of a lead's draft's list, which offers it again if
-    /// it is a project.
-    fn remove(&mut self, dir: &Path, cx: &mut Context<'_, Self>) {
-        let dirs = self.dirs.iter().filter(|listed| *listed != dir).cloned();
-        self.set_dirs(dirs.collect(), cx);
-    }
-
     /// The popover's list, projects and box, read from `this` as it is now.
     fn render_content(this: &WeakEntity<Self>, cx: &App) -> AnyElement {
         let Some(this_entity) = this.upgrade() else {
@@ -435,7 +355,7 @@ impl AddedDirs {
             .w(rems(26.))
             .gap_2()
             .child(section_heading(heading(dirs.kind), cx))
-            .child(dirs.render_listed(this, cx))
+            .child(dirs.render_listed(cx))
             .when_some(dirs.form.as_ref(), |content, form| {
                 content
                     .children(dirs.render_offer(this, form, cx))
@@ -454,12 +374,10 @@ impl AddedDirs {
             .into_any_element()
     }
 
-    /// The directories listed, each with a button that takes it out in a
-    /// lead's draft: rho can't take one out of a session.
-    fn render_listed(&self, this: &WeakEntity<Self>, cx: &App) -> impl IntoElement {
+    /// The directories listed. rho can't take one out of a session.
+    fn render_listed(&self, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let home = self.workspaces.read(cx).home(&self.machine);
-        let removable = matches!(self.target, Target::Pending);
         v_flex()
             .id("added-dirs-list")
             .max_h(rems(16.))
@@ -474,31 +392,12 @@ impl AddedDirs {
                 )
             })
             .children(self.dirs.iter().enumerate().map(|(ix, dir)| {
-                let (this, dir_path) = (this.clone(), dir.clone());
-                h_flex()
+                div()
                     .id(SharedString::from(format!("added-dir-{ix}")))
                     .test_support()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .truncate()
-                            .child(tilde(dir, home.as_deref())),
-                    )
-                    .when(removable, |row| {
-                        row.child(
-                            Button::new(SharedString::from(format!("added-dir-remove-{ix}")))
-                                .ghost()
-                                .xsmall()
-                                .icon(Lucide::X)
-                                .tooltip("Remove")
-                                .on_click(move |_, _, cx| {
-                                    let _ = this.update(cx, |this, cx| this.remove(&dir_path, cx));
-                                }),
-                        )
-                    })
+                    .text_sm()
+                    .truncate()
+                    .child(tilde(dir, home.as_deref()))
             }))
     }
 
@@ -630,22 +529,6 @@ fn to_offer<'a>(
         .collect()
 }
 
-/// `dirs` with `path` added, kept folded as rho keeps a session's: `None`
-/// when one of them holds `path` already; else without those `path` holds,
-/// and with it last.
-fn with_added(dirs: &[PathBuf], path: PathBuf) -> Option<Vec<PathBuf>> {
-    if dirs.iter().any(|dir| holds(dir, &path)) {
-        return None;
-    }
-    let mut folded: Vec<PathBuf> = dirs
-        .iter()
-        .filter(|dir| !holds(&path, dir))
-        .cloned()
-        .collect();
-    folded.push(path);
-    Some(folded)
-}
-
 impl Render for AddedDirs {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         // A view that only lists them, with none, has nothing to show.
@@ -713,39 +596,6 @@ mod tests {
                 to_offer(known.iter(), &MachineId::local(), &reached),
                 expected,
                 "{session}"
-            );
-        }
-    }
-
-    /// A lead's draft lists a pick unless a listed one holds it, and a
-    /// pick that holds listed ones takes their place.
-    #[test]
-    fn a_pick_is_listed_folded() {
-        /// What is listed, the pick, and the list after it, if it is taken.
-        type Case = (
-            &'static [&'static str],
-            &'static str,
-            Option<&'static [&'static str]>,
-        );
-        let paths = |list: &[&str]| -> Vec<PathBuf> { list.iter().map(PathBuf::from).collect() };
-        let table: [Case; 6] = [
-            (&[], "/w/app", Some(&["/w/app"])),
-            (&["/w/app"], "/w/lib", Some(&["/w/app", "/w/lib"])),
-            // Named like a listed one, but beside it.
-            (
-                &["/w/app"],
-                "/w/application",
-                Some(&["/w/app", "/w/application"]),
-            ),
-            (&["/w/app"], "/w/app", None),
-            (&["/w/app"], "/w/app/src", None),
-            (&["/w/app", "/x", "/w/lib"], "/w", Some(&["/x", "/w"])),
-        ];
-        for (listed, pick, expected) in table {
-            assert_eq!(
-                with_added(&paths(listed), PathBuf::from(pick)),
-                expected.map(paths),
-                "{pick} onto {listed:?}"
             );
         }
     }

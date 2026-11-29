@@ -29,6 +29,16 @@
 //! A project's age and the check read [`Workspaces`]: the saved sessions
 //! date each folder, and its repository says which project it is in, so a
 //! session in a worktree counts for its project.
+//!
+//! A lead's draft has a picker of its own ([`ProjectPicker::for_lead`]),
+//! which checks any number of projects for the lead to work in, on the
+//! machine the lead will run on (see [`lead`]): no No project, as a lead
+//! always works in its own folder, and no checkout choice. Switching
+//! machines moves each pick to its project's checkout on the new one; a
+//! pick it lacks stays checked in amber, which the lead doesn't get, with
+//! its project's clone offered.
+
+mod lead;
 
 use std::{collections::HashSet, path::Path};
 
@@ -52,7 +62,7 @@ use gpui_kit::{
     accesskit::Toggled, div, px, rems, Anchor, App, AppContext as _, BorrowAppContext as _,
     Context, Div, Entity, EventEmitter, Focusable as _, Global, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 
 use rho_ui_core::Checkout;
@@ -62,6 +72,7 @@ use crate::{
     cloning::{self, Source},
     folder_chooser::{self, Chosen},
     folders::{self, PathStyle, Reader, Typed},
+    leads::Kind,
     machines::{MachineId, MachineStatus, Machines, Place},
     projects::Projects,
     repo,
@@ -70,6 +81,8 @@ use crate::{
     time,
     workspaces::{self, Workspace, Workspaces},
 };
+
+use lead::{Landing, LeadPicks};
 
 /// The search field's height: Kit's medium input is `h_8`, 2 rem, over a
 /// 1 px border.
@@ -110,10 +123,20 @@ impl Pick {
     }
 }
 
+/// What the picker picks.
+enum Mode {
+    /// Where a session's draft starts.
+    Start(Pick),
+    /// The projects a lead's draft picks for its lead.
+    Lead(LeadPicks),
+}
+
 /// What the picker tells its draft.
 pub(crate) enum PickerEvent {
     /// The user chose where the new session starts.
     Picked(Pick),
+    /// The user chose the machine a lead's draft's lead runs on.
+    Machine(MachineId),
     /// The user left the search with Escape: back to the composer.
     Dismissed,
 }
@@ -172,7 +195,8 @@ pub(crate) struct ProjectPicker {
 impl EventEmitter<PickerEvent> for ProjectPicker {}
 
 impl ProjectPicker {
-    /// A picker over `projects` on `machines` with `current` checked.
+    /// A session's draft's picker over `projects` on `machines`, with
+    /// `current` checked.
     pub(crate) fn new(
         workspaces: &Entity<Workspaces>,
         projects: &Entity<Projects>,
@@ -181,11 +205,38 @@ impl ProjectPicker {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let mode = Mode::Start(current);
+        Self::with_mode(workspaces, projects, machines, mode, window, cx)
+    }
+
+    /// A lead's draft's picker over `projects`, for a lead on `machine`,
+    /// with none picked.
+    pub(crate) fn for_lead(
+        workspaces: &Entity<Workspaces>,
+        projects: &Entity<Projects>,
+        machines: &Entity<Machines>,
+        machine: MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let mode = Mode::Lead(LeadPicks::new(machine));
+        Self::with_mode(workspaces, projects, machines, mode, window, cx)
+    }
+
+    fn with_mode(
+        workspaces: &Entity<Workspaces>,
+        projects: &Entity<Projects>,
+        machines: &Entity<Machines>,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         let delegate = ProjectList::new(
+            cx.weak_entity(),
             workspaces.clone(),
             projects.clone(),
             machines.clone(),
-            current,
+            mode,
             cx,
         );
         let list = cx.new(|cx| ListState::new(delegate, window, cx).searchable(true));
@@ -257,15 +308,27 @@ impl ProjectPicker {
     fn in_repository(&self, cx: &App) -> bool {
         let list = self.list.read(cx).delegate();
         let workspaces = list.workspaces.read(cx);
-        list.current
-            .folder()
+        list.start()
+            .and_then(Pick::folder)
             .and_then(|folder| workspaces.find(&[folder]))
             .is_some_and(|ix| workspaces.get(ix).branch.is_some())
     }
 
-    /// Where the draft's session starts, as checked.
-    pub(crate) fn current<'a>(&self, cx: &'a App) -> &'a Pick {
-        &self.list.read(cx).delegate().current
+    /// Where a session's draft's session starts, as checked; `None` in a
+    /// lead's draft.
+    pub(crate) fn current<'a>(&self, cx: &'a App) -> Option<&'a Pick> {
+        self.list.read(cx).delegate().start()
+    }
+
+    /// A lead's draft's picks, where they land on its machine: what the
+    /// lead reaches, by index into the workspaces, in the order picked.
+    pub(crate) fn lead_projects(&self, cx: &App) -> Vec<usize> {
+        self.list
+            .read(cx)
+            .delegate()
+            .landing(cx)
+            .map(|landing| landing.here())
+            .unwrap_or_default()
     }
 
     /// The button naming where the session works, with a menu to choose:
@@ -311,23 +374,37 @@ impl ProjectPicker {
     }
 
     /// With more than one machine, the button naming the machine the
-    /// session runs on, with a menu to choose another.
+    /// session runs on, with a menu to choose another. In a lead's draft,
+    /// each machine says how many of the picks it holds.
     fn render_machine(&self, cx: &mut Context<'_, Self>) -> Option<impl IntoElement> {
         let list = self.list.read(cx).delegate();
         let machines = list.machines.read(cx);
         if !machines.several() {
             return None;
         }
-        let current = list.current.machine().clone();
+        let current = list.machine().clone();
+        let workspaces = list.workspaces.read(cx);
         // A machine not connected can't open the draft's session.
-        let choices: Vec<(MachineId, SharedString, bool)> = machines
+        let choices: Vec<MachineChoice> = machines
             .iter()
             .map(|machine| {
                 let ready = matches!(
                     machines.status(&machine.id),
                     Some(MachineStatus::Ready { .. })
                 );
-                (machine.id.clone(), machine.label.clone(), ready)
+                let item = match list.lead() {
+                    None => MachineItem::Session,
+                    Some(picks) => {
+                        let there = picks.land_on(&machine.id, workspaces, &list.known);
+                        MachineItem::Lead(lead::picks_note(there.here().len(), there.total()))
+                    }
+                };
+                MachineChoice {
+                    id: machine.id.clone(),
+                    label: machine.label.clone(),
+                    ready,
+                    item,
+                }
             })
             .collect();
         let view = cx.entity().downgrade();
@@ -345,12 +422,17 @@ impl ProjectPicker {
                 .tooltip("The machine the session runs on")
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
-                    choices.iter().fold(menu, |menu, (machine, label, ready)| {
-                        let (view, machine) = (view.clone(), machine.clone());
+                    choices.iter().fold(menu, |menu, choice| {
+                        let (view, machine) = (view.clone(), choice.id.clone());
+                        let item = match &choice.item {
+                            MachineItem::Session => PopupMenuItem::new(choice.label.clone()),
+                            MachineItem::Lead(note) => {
+                                lead::machine_item(&choice.id, choice.label.clone(), note.clone())
+                            }
+                        };
                         menu.item(
-                            PopupMenuItem::new(label.clone())
-                                .checked(machine == current)
-                                .disabled(!ready && machine != current)
+                            item.checked(choice.id == current)
+                                .disabled(!choice.ready && choice.id != current)
                                 .on_click(move |_, _, cx| {
                                     let _ = view.update(cx, |picker, cx| {
                                         picker.choose_machine(machine.clone(), cx);
@@ -365,15 +447,23 @@ impl ProjectPicker {
     /// Runs the session on `machine`: moves the draft to its project's
     /// checkout there, or with none, to the machine's home folder; in no
     /// project, it stays in none.
+    /// In a lead's draft, moves the lead to `machine`.
     fn choose_machine(&mut self, machine: MachineId, cx: &mut Context<'_, Self>) {
         let list = self.list.read(cx).delegate();
         // Already there, maybe in a worktree or subfolder: stay.
-        if machine == *list.current.machine() {
+        if machine == *list.machine() {
             return;
         }
-        if let Pick::NoProject(_) = list.current {
-            cx.emit(PickerEvent::Picked(Pick::NoProject(machine)));
-            return;
+        match list.start() {
+            None => {
+                cx.emit(PickerEvent::Machine(machine));
+                return;
+            }
+            Some(Pick::NoProject(_)) => {
+                cx.emit(PickerEvent::Picked(Pick::NoProject(machine)));
+                return;
+            }
+            Some(Pick::Folder(_)) => {}
         }
         let target = list.checkout_on(&machine, cx).unwrap_or_else(|| {
             // A daemon that didn't say its home: the root is a folder too.
@@ -412,6 +502,8 @@ impl ProjectPicker {
             }
             cx.notify();
         });
+        // A lead's draft names where its picks land, which this can change.
+        cx.notify();
     }
 
     /// Checks `pick`, as the draft moved there, and clears the search. The
@@ -423,22 +515,67 @@ impl ProjectPicker {
         cx: &mut Context<'_, Self>,
     ) {
         self.list.update(cx, |list, cx| {
-            list.delegate_mut().current = pick;
+            if let Mode::Start(current) = &mut list.delegate_mut().mode {
+                *current = pick;
+            }
             list.set_query("", window, cx);
             cx.notify();
         });
     }
 
+    /// Moves a lead's draft's picks to `machine`, as the draft moved
+    /// there, and clears the search: each lands on its project's checkout
+    /// there, if the machine has one.
+    pub(crate) fn set_machine(
+        &mut self,
+        machine: MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.change_picks(window, cx, |picks, _, _| picks.set_machine(machine));
+        self.list
+            .update(cx, |list, cx| list.set_query("", window, cx));
+    }
+
+    /// Changes a lead's draft's picks with `change`, given where they land
+    /// now, and lists them again.
+    fn change_picks(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        change: impl FnOnce(&mut LeadPicks, &Landing, &Workspaces),
+    ) {
+        self.relist(window, cx, |list, cx| {
+            let Some(landing) = list.landing(cx) else {
+                return;
+            };
+            let workspaces = list.workspaces.clone();
+            if let Mode::Lead(picks) = &mut list.mode {
+                change(picks, &landing, workspaces.read(cx));
+            }
+            list.refilter(cx);
+        });
+    }
+
+    /// Whether this is a session's draft's picker or a lead's.
+    pub(crate) fn kind(&self, cx: &App) -> Kind {
+        match self.list.read(cx).delegate().mode {
+            Mode::Start(_) => Kind::Session,
+            Mode::Lead(_) => Kind::Lead,
+        }
+    }
+
     /// Puts the keyboard in the search field, the current project
     /// selected, else the first project: Enter never takes No project
-    /// unless the draft is in no project already.
+    /// unless the draft is in no project already. A lead's draft selects
+    /// its first project.
     pub(crate) fn focus(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.list.update(cx, |list, cx| {
             let delegate = list.delegate();
             let first = delegate
                 .rows
                 .iter()
-                .position(|row| *row != Row::NoProject)
+                .position(|row| !matches!(row, Row::NoProject | Row::NoneHere))
                 .map(|row| IndexPath::default().row(row));
             let row = delegate
                 .current_row()
@@ -452,13 +589,22 @@ impl ProjectPicker {
     /// Acts on the row at `ix`: starts the session in a project, adding a
     /// typed folder's project to the list first, or in no project; goes
     /// into a subfolder; or looks for a project elsewhere on the chosen
-    /// machine, at its path there.
+    /// machine, at its path there. In a lead's draft, a project's row
+    /// checks or unchecks it instead, and the search stays.
     fn pick(&mut self, ix: IndexPath, window: &mut Window, cx: &mut Context<'_, Self>) {
         let list = self.list.read(cx).delegate();
         let root = match list.rows.get(ix.row).cloned() {
             Some(Row::NoProject) => {
-                let machine = list.current.machine().clone();
+                let machine = list.machine().clone();
                 cx.emit(PickerEvent::Picked(Pick::NoProject(machine)));
+                return;
+            }
+            Some(Row::Project(ix)) if list.lead().is_some() => {
+                self.change_picks(window, cx, |picks, landing, _| picks.toggle(ix, landing));
+                return;
+            }
+            Some(Row::Missing(pick)) => {
+                self.change_picks(window, cx, |picks, _, _| picks.unpick(pick));
                 return;
             }
             Some(Row::Project(ix)) => list.workspaces.read(cx).get(ix).place().clone(),
@@ -484,9 +630,26 @@ impl ProjectPicker {
                 self.clone_repo(source, window, cx);
                 return;
             }
-            Some(Row::Unread(_)) | None => return,
+            Some(Row::Unread(_) | Row::NoneHere) | None => return,
         };
-        cx.emit(PickerEvent::Picked(Pick::Folder(root)));
+        self.chose(root, window, cx);
+    }
+
+    /// Takes `root`, a project the user just chose, added or cloned: the
+    /// session starts there, or a lead's draft picks it.
+    fn chose(&mut self, root: Place, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let list = self.list.read(cx).delegate();
+        if list.lead().is_none() {
+            cx.emit(PickerEvent::Picked(Pick::Folder(root)));
+            return;
+        }
+        let workspaces = list.workspaces.clone();
+        let ix = workspaces.update(cx, |workspaces, cx| workspaces.index(&root, cx));
+        self.change_picks(window, cx, |picks, _, workspaces| {
+            picks.pick(ix, workspaces);
+        });
+        self.list
+            .update(cx, |list, cx| list.set_query("", window, cx));
     }
 
     /// Clones `source` into the draft's machine's clone folder, then adds
@@ -500,7 +663,7 @@ impl ProjectPicker {
         if list.cloning.is_some() {
             return;
         }
-        let machine = list.current.machine().clone();
+        let machine = list.machine().clone();
         let reader = list.reader(cx);
         let folder = list.machines.read(cx).clone_folder(&machine).to_string();
         let executor = cx.background_executor().clone();
@@ -513,7 +676,7 @@ impl ProjectPicker {
                     Ok(path) => {
                         let root = Place::new(machine, path);
                         add(&this.projects, root.clone(), cx);
-                        cx.emit(PickerEvent::Picked(Pick::Folder(root)));
+                        this.chose(root, window, cx);
                     }
                     Err(why) => window.push_notification(
                         Notification::error(why).title(format!("Couldn't clone {}", source.name)),
@@ -583,7 +746,7 @@ impl ProjectPicker {
     /// project the picker adds and picks.
     fn add_project(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let list = self.list.read(cx).delegate();
-        let machine = list.current.machine().clone();
+        let machine = list.machine().clone();
         let workspaces = list.workspaces.read(cx);
         let mut order: Vec<usize> = list
             .known
@@ -624,7 +787,7 @@ impl ProjectPicker {
                 Ok(Some(found)) => {
                     let root = Place::new(folder.machine, found.root);
                     add(&this.projects, root.clone(), cx);
-                    cx.emit(PickerEvent::Picked(Pick::Folder(root)));
+                    this.chose(root, window, cx);
                 }
                 Ok(None) => window.push_notification(
                     Notification::error(format!("Couldn't open {}", folder.path.display()))
@@ -640,6 +803,24 @@ impl ProjectPicker {
         })
         .detach();
     }
+}
+
+/// A machine in the machine menu: its label, whether it is connected,
+/// and how its item draws.
+struct MachineChoice {
+    id: MachineId,
+    label: SharedString,
+    ready: bool,
+    item: MachineItem,
+}
+
+/// How a machine's menu item draws.
+enum MachineItem {
+    /// A session's draft's: the machine's label.
+    Session,
+    /// A lead's draft's: with what it says of the picks the machine holds,
+    /// if there are any.
+    Lead(Option<SharedString>),
 }
 
 #[cfg(test)]
@@ -659,6 +840,10 @@ impl ProjectPicker {
             }
             Row::Add(_) => "project-typed".to_owned(),
             Row::Next(folder) => next_id(&folder.root).to_string(),
+            Row::Missing(pick) => {
+                lead::missing_id(delegate.workspaces.read(cx).get(*pick).place()).to_string()
+            }
+            Row::NoneHere => lead::NONE_HERE_ID.to_owned(),
             Row::Unread(_) => "project-unread".to_owned(),
             Row::Clone(_) => "project-clone-url".to_owned(),
         })
@@ -734,26 +919,37 @@ impl Render for ProjectPicker {
                 .unwrap_or(u8::MAX)
                 .clamp(MIN_ROWS, MAX_ROWS),
         );
+        let lead = list.lead().is_some();
+        // A lead's draft has no shortcut of its own: New Session in…
+        // starts a session's draft.
+        let title = if lead {
+            h_flex().text_sm().child("Projects this lead works in")
+        } else {
+            h_flex()
+                .justify_between()
+                .text_sm()
+                .child("Start a session in")
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .text_xs()
+                        .children(Kbd::binding_for_action(
+                            &crate::NewSessionIn,
+                            Some("RhoApp"),
+                            window,
+                        ))
+                        .child("to search"),
+                )
+        };
+        let trailing = if lead {
+            self.render_count(cx).into_any_element()
+        } else {
+            self.render_checkout(cx).into_any_element()
+        };
         GroupBox::new()
             .id("project-picker")
             .outline()
-            .title(
-                h_flex()
-                    .justify_between()
-                    .text_sm()
-                    .child("Start a session in")
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .text_xs()
-                            .children(Kbd::binding_for_action(
-                                &crate::NewSessionIn,
-                                Some("RhoApp"),
-                                window,
-                            ))
-                            .child("to search"),
-                    ),
-            )
+            .title(title)
             .content_style(gpui_kit::StyleRefinement::default().p_1().gap_1())
             .child(
                 // Kit's list scrolls in a fixed height, which holds whole
@@ -779,9 +975,48 @@ impl Render for ProjectPicker {
                             .children(self.render_machine(cx))
                             .child(self.render_add(cx)),
                     )
-                    .child(self.render_checkout(cx)),
+                    .child(trailing),
             )
     }
+}
+
+/// A project's checkout as the picker weighs it: its index into the
+/// workspaces, its machine, its project ([`Workspace::project_key`]), and
+/// when it was last used.
+#[derive(Clone, Copy)]
+struct Candidate<'a> {
+    ix: usize,
+    machine: &'a MachineId,
+    key: &'a str,
+    used: i64,
+}
+
+impl<'a> Candidate<'a> {
+    fn of(ix: usize, workspaces: &'a Workspaces) -> Self {
+        let workspace = workspaces.get(ix);
+        Self {
+            ix,
+            machine: workspace.machine(),
+            key: workspace.project_key(),
+            used: workspaces.last_used_in(workspace.place()),
+        }
+    }
+
+    /// The checkouts at `ixs`.
+    fn all(ixs: &[usize], workspaces: &'a Workspaces) -> Vec<Self> {
+        ixs.iter().map(|&ix| Self::of(ix, workspaces)).collect()
+    }
+}
+
+/// The most recently used of `candidates` that is a checkout of project
+/// `key` on `machine`: where a session's draft moves on a machine switch,
+/// and where a lead's pick from another machine lands.
+fn newest_checkout(key: &str, machine: &MachineId, candidates: &[Candidate<'_>]) -> Option<usize> {
+    candidates
+        .iter()
+        .filter(|candidate| candidate.machine == machine && candidate.key == key)
+        .max_by_key(|candidate| candidate.used)
+        .map(|candidate| candidate.ix)
 }
 
 /// A folder the search names on the chosen machine.
@@ -809,6 +1044,12 @@ enum Row {
     Add(Folder),
     /// A subfolder the typed path can go on to.
     Next(Folder),
+    /// A lead's pick that the draft's machine lacks: the index of the
+    /// checkout it was picked as, on another machine.
+    Missing(usize),
+    /// What a lead's draft lists first when its machine has none of the
+    /// projects.
+    NoneHere,
     /// Why the draft's machine's folders couldn't be read.
     Unread(SharedString),
     /// A repository a git URL in the search names, to clone.
@@ -819,17 +1060,20 @@ enum Row {
 /// anything, then the projects that match the search, then those on other
 /// machines only.
 struct ProjectList {
+    /// The picker it lists for, which acts on a missing pick's Clone.
+    picker: WeakEntity<ProjectPicker>,
     workspaces: Entity<Workspaces>,
     projects: Entity<Projects>,
     machines: Entity<Machines>,
     /// Each project's index in the workspaces, in the order added.
     known: Vec<usize>,
-    /// Where the draft's session starts, which is checked: its directory's
-    /// project, or No project. Its machine is the one the session runs on,
-    /// whose checkouts the list shows and whose folders a typed path
-    /// names.
-    current: Pick,
-    /// The draft's project, if it is on the list.
+    /// What the draft picks: where its session starts, which is checked,
+    /// its directory's project or No project; or a lead's projects. Its
+    /// machine is the one the session runs on, whose checkouts the list
+    /// shows and whose folders a typed path names.
+    mode: Mode,
+    /// A session's draft's project, if it is on the list, which is
+    /// checked; a lead's draft checks where its picks land.
     checked: Option<usize>,
     /// The project under the mouse, which shows Remove instead of its age.
     hovered: Option<usize>,
@@ -851,18 +1095,20 @@ struct ProjectList {
 
 impl ProjectList {
     fn new(
+        picker: WeakEntity<ProjectPicker>,
         workspaces: Entity<Workspaces>,
         projects: Entity<Projects>,
         machines: Entity<Machines>,
-        current: Pick,
+        mode: Mode,
         cx: &mut App,
     ) -> Self {
         let mut list = Self {
+            picker,
             workspaces,
             projects,
             machines,
             known: Vec::new(),
-            current,
+            mode,
             checked: None,
             hovered: None,
             query: String::new(),
@@ -877,6 +1123,37 @@ impl ProjectList {
         list
     }
 
+    /// Where a session's draft starts; `None` in a lead's draft.
+    fn start(&self) -> Option<&Pick> {
+        match &self.mode {
+            Mode::Start(pick) => Some(pick),
+            Mode::Lead(_) => None,
+        }
+    }
+
+    /// Where a lead's draft's picks land on its machine; `None` in a
+    /// session's draft.
+    fn landing(&self, cx: &App) -> Option<Landing> {
+        let picks = self.lead()?;
+        Some(picks.land(self.workspaces.read(cx), &self.known))
+    }
+
+    /// A lead's draft's picks; `None` in a session's draft.
+    fn lead(&self) -> Option<&LeadPicks> {
+        match &self.mode {
+            Mode::Start(_) => None,
+            Mode::Lead(picks) => Some(picks),
+        }
+    }
+
+    /// The machine the draft's session runs on.
+    fn machine(&self) -> &MachineId {
+        match &self.mode {
+            Mode::Start(pick) => pick.machine(),
+            Mode::Lead(picks) => picks.machine(),
+        }
+    }
+
     /// Follows the project list: gives each project a workspace, so its
     /// repository is read, then lists them again.
     fn sync(&mut self, cx: &mut App) {
@@ -887,10 +1164,14 @@ impl ProjectList {
                 .map(|root| workspaces.index(root, cx))
                 .collect()
         });
-        // A searched project that was just removed is no longer one.
+        // A searched project that was just removed is no longer one, nor
+        // is a lead's pick of it.
         let known = &self.known;
         self.found
             .retain(|row| !matches!(row, Row::Project(ix) if !known.contains(ix)));
+        if let Mode::Lead(picks) = &mut self.mode {
+            picks.keep_known(known);
+        }
         self.refilter(cx);
     }
 
@@ -904,7 +1185,7 @@ impl ProjectList {
                 .child(Spinner::new().xsmall())
                 .child("Cloning…")
         } else {
-            let machine = self.machines.read(cx).label(self.current.machine());
+            let machine = self.machines.read(cx).label(self.machine());
             h_flex()
                 .gap_1()
                 .child(Icon::new(gpui_kit::assets::IconName::Download).xsmall())
@@ -915,7 +1196,7 @@ impl ProjectList {
 
     /// How the draft's machine's folders are read.
     fn reader(&self, cx: &App) -> Reader {
-        self.workspaces.read(cx).reader(self.current.machine())
+        self.workspaces.read(cx).reader(self.machine())
     }
 
     /// Unix seconds of the newest session in the project at `ix`; 0 with
@@ -931,29 +1212,33 @@ impl ProjectList {
     /// used if it has several.
     fn checkout_on(&self, machine: &MachineId, cx: &App) -> Option<Place> {
         let workspaces = self.workspaces.read(cx);
-        let draft = workspaces.get(workspaces.find(&[self.current.folder()?])?);
-        self.known
-            .iter()
-            .map(|&ix| workspaces.get(ix))
-            .filter(|workspace| {
-                workspace.machine() == machine && workspace.project_key() == draft.project_key()
-            })
-            .max_by_key(|workspace| workspaces.last_used_in(workspace.place()))
-            .map(|workspace| workspace.place().clone())
+        let draft = workspaces.get(workspaces.find(&[self.start()?.folder()?])?);
+        let candidates = Candidate::all(&self.known, workspaces);
+        let newest = newest_checkout(draft.project_key(), machine, &candidates)?;
+        Some(workspaces.get(newest).place().clone())
     }
 
     /// Lists what the search names as a path, then the projects on the
     /// draft's machine whose name or path matches it, most recently used
     /// first, with No project if its name matches, then the projects only
-    /// other machines hold.
+    /// other machines hold. A lead's draft lists no No project, but its
+    /// picks the machine lacks, before the projects only other machines
+    /// hold, and first, with no search, that the machine has none.
     fn refilter(&mut self, cx: &App) {
         let workspaces = self.workspaces.read(cx);
-        let machine = self.current.machine();
-        let current = self.current.folder().map(|folder| {
+        let landing = self.landing(cx);
+        let lead = landing.is_some();
+        let machine = self.machine().clone();
+        let current = self.start().and_then(Pick::folder).map(|folder| {
             workspaces
                 .find(&[folder])
                 .map_or_else(|| folder.clone(), |ix| workspaces.get(ix).root())
         });
+        let missing = landing.as_ref().map(Landing::missing).unwrap_or_default();
+        let missing_keys: HashSet<&str> = missing
+            .iter()
+            .map(|&ix| workspaces.get(ix).project_key())
+            .collect();
         self.last_used = self
             .known
             .iter()
@@ -963,13 +1248,14 @@ impl ProjectList {
         workspaces.sort_by_use(&mut order);
         // Every checkout here, then for each project with none here its
         // most recently used one elsewhere.
-        let on_machine = |ix: usize| workspaces.get(ix).machine() == machine;
+        let on_machine = |ix: usize| *workspaces.get(ix).machine() == machine;
         let projects_here: HashSet<&str> = order
             .iter()
             .filter(|&&ix| on_machine(ix))
             .map(|&ix| workspaces.get(ix).project_key())
             .collect();
-        let mut elsewhere_seen = HashSet::new();
+        // A missing pick's row stands for its project.
+        let mut elsewhere_seen = missing_keys;
         let (here, elsewhere): (Vec<usize>, Vec<usize>) = order
             .into_iter()
             .filter(|&ix| {
@@ -977,12 +1263,18 @@ impl ProjectList {
                 on_machine(ix) || (!projects_here.contains(key) && elsewhere_seen.insert(key))
             })
             .partition(|&ix| on_machine(ix));
+        let none_here = lead && here.is_empty() && self.query.is_empty() && self.found.is_empty();
         self.checked = here
             .iter()
             .copied()
             .find(|&ix| current.as_ref() == Some(workspaces.get(ix).place()));
-        // No project's row, then the projects'.
-        self.listed = 1 + here.len() + elsewhere.len();
+        // No project's row, or a lead's, then the projects'.
+        let first = if lead {
+            missing.len() + usize::from(none_here)
+        } else {
+            1
+        };
+        self.listed = first + here.len() + elsewhere.len();
         let query = self.query.as_str();
         let name_matches = |ix: &usize| contains_ignore_case(&workspaces.get(*ix).name, query);
         let matches =
@@ -990,7 +1282,8 @@ impl ProjectList {
         // First with no search; after the projects a search finds, so the
         // row Kit selects as a search starts, which Enter takes, is one of
         // theirs.
-        let no_project = contains_ignore_case(NO_PROJECT, query).then_some(Row::NoProject);
+        let no_project =
+            (!lead && contains_ignore_case(NO_PROJECT, query)).then_some(Row::NoProject);
         let (before, after) = if query.is_empty() {
             (no_project, None)
         } else {
@@ -1000,6 +1293,7 @@ impl ProjectList {
         self.rows = found
             .iter()
             .cloned()
+            .chain(none_here.then_some(Row::NoneHere))
             .chain(before)
             .chain(
                 here.into_iter()
@@ -1009,6 +1303,7 @@ impl ProjectList {
             .chain(after)
             // By name only: their paths are on another machine, which a
             // typed path doesn't name.
+            .chain(missing.into_iter().filter(name_matches).map(Row::Missing))
             .chain(
                 elsewhere
                     .into_iter()
@@ -1022,7 +1317,7 @@ impl ProjectList {
     /// The row of the draft's project, or No project, if it matches the
     /// search.
     fn current_row(&self) -> Option<IndexPath> {
-        let row = match self.current {
+        let row = match self.start()? {
             Pick::NoProject(_) => self.rows.iter().position(|row| *row == Row::NoProject)?,
             Pick::Folder(_) => {
                 let checked = self.checked?;
@@ -1038,7 +1333,7 @@ impl ProjectList {
     /// once found; what No project's row says it works in.
     fn scratch_path(&self, cx: &App) -> Option<SharedString> {
         let workspaces = self.workspaces.read(cx);
-        let machine = self.current.machine();
+        let machine = self.machine();
         let root = workspaces.scratch_root(machine)?;
         Some(workspaces::tilde(root, workspaces.home(machine).as_deref()).into())
     }
@@ -1046,7 +1341,7 @@ impl ProjectList {
     /// No project's row: a tile without a badge, its scratch root, and the
     /// check while the draft is in no project.
     fn no_project_item(&self, cx: &App) -> ListItem {
-        let toggled = if matches!(self.current, Pick::NoProject(_)) {
+        let toggled = if matches!(self.start(), Some(Pick::NoProject(_))) {
             Toggled::True
         } else {
             Toggled::False
@@ -1071,7 +1366,11 @@ impl ProjectList {
 
     fn project_item(&self, ix: usize, cx: &mut Context<'_, ListState<Self>>) -> ListItem {
         let workspace = self.workspaces.read(cx).get(ix);
-        let toggled = if self.checked == Some(ix) {
+        let checked = match &self.mode {
+            Mode::Start(_) => self.checked == Some(ix),
+            Mode::Lead(_) => self.landing(cx).is_some_and(|landing| landing.reaches(ix)),
+        };
+        let toggled = if checked {
             Toggled::True
         } else {
             Toggled::False
@@ -1101,6 +1400,10 @@ impl ProjectList {
                 .into_any_element()
         };
         let projects = self.projects.clone();
+        let mark = match self.mode {
+            Mode::Start(_) => check(toggled, cx).into_any_element(),
+            Mode::Lead(_) => lead::checkbox(toggled, lead::Tone::Plain, cx).into_any_element(),
+        };
         ListItem::new(element_id(&root))
             .accessibility_label(workspace.name.clone())
             .aria_toggled(toggled)
@@ -1122,7 +1425,7 @@ impl ProjectList {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(trailing)
-                            .child(check(toggled, cx)),
+                            .child(mark),
                     )
                     .context_menu(move |menu, _, cx| with_remove(menu, &projects, &root, cx)),
             )
@@ -1134,7 +1437,7 @@ impl ProjectList {
     fn elsewhere_item(&self, ix: usize, cx: &App) -> ListItem {
         let workspace = self.workspaces.read(cx).get(ix);
         let machines = self.machines.read(cx);
-        let here = machines.label(self.current.machine());
+        let here = machines.label(self.machine());
         let trailing = match workspace.origin() {
             Some(origin) => self.clone_tag(origin, cx).into_any_element(),
             None => div()
@@ -1201,7 +1504,7 @@ impl ListDelegate for ProjectList {
         cx: &mut Context<'_, ListState<Self>>,
     ) -> Task<()> {
         query.clone_into(&mut self.query);
-        let machine = self.current.machine().clone();
+        let machine = self.machine().clone();
         let workspaces = self.workspaces.read(cx);
         let home = workspaces.home(&machine);
         let typed = Typed::parse(query, home.as_deref(), PathStyle::of(&machine));
@@ -1297,6 +1600,8 @@ impl ListDelegate for ProjectList {
                 )),
             Row::Project(project) => self.project_item(*project, cx),
             Row::Elsewhere(project) => self.elsewhere_item(*project, cx),
+            Row::Missing(pick) => self.missing_item(*pick, cx),
+            Row::NoneHere => self.none_here_item(cx),
             Row::Clone(source) => {
                 let tag = self.clone_tag(&source.url, cx);
                 ListItem::new("project-clone-url")

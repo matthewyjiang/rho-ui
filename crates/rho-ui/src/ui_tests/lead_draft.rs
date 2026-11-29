@@ -1,0 +1,422 @@
+//! A lead's draft checks the projects its lead works in, in its project
+//! picker (`project_picker.rs`), on the machine the lead will run on.
+
+use super::*;
+
+/// A project row's element ID, as the picker names it.
+fn project_row(machine: &MachineId, path: &Path) -> &'static str {
+    format!("project-{machine}:{}", path.display()).leak()
+}
+
+/// The row of a lead's pick the draft's machine lacks.
+#[cfg(unix)]
+fn missing_row(machine: &MachineId, path: &Path) -> &'static str {
+    format!("project-missing-{machine}:{}", path.display()).leak()
+}
+
+/// Folders named `names` in `dir`, made.
+fn folders<const N: usize>(dir: &Path, names: [&str; N]) -> [PathBuf; N] {
+    names.map(|name| {
+        let folder = dir.join(name);
+        std::fs::create_dir_all(&folder).expect("a project folder");
+        folder
+    })
+}
+
+/// Whether the lead's draft's session is open on `machine`.
+#[cfg(unix)]
+fn draft_on(machine: MachineId) -> impl Fn(&Window, &App, &RhoApp) -> bool {
+    move |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft
+                .session_key()
+                .is_some_and(|key| key.machine == machine)
+        })
+    }
+}
+
+/// Puts the keyboard in the lead's draft's composer.
+fn focus_composer(ui: &mut Harness) {
+    let app = ui.app.clone();
+    ui.act(|window, cx| {
+        let draft = app.read(cx).draft().expect("the lead's draft");
+        let composer = draft.read(cx).composer_focus_handle(cx);
+        window.focus(&composer, cx);
+    });
+}
+
+/// A lead's draft checks projects in its list by click and by keyboard,
+/// and unchecks one; its title bar names the checks as they change. The
+/// picks stay off the draft's own session, which is not the lead's. The
+/// lead the first message starts reaches them from its first turn, and
+/// its title bar and sidebar row name them, badges stacked.
+#[test]
+fn a_leads_draft_checks_its_projects_in_its_list() {
+    let rho_home = tempfile::tempdir().expect("a rho home");
+    let code = tempfile::tempdir().expect("a projects folder");
+    let [rho_ui, rho, petal, lunar] = folders(code.path(), ["rho-ui", "rho", "petal", "lunar-sim"]);
+    let daemon = FakeDaemon::start(Script::default());
+    let machines = Machines {
+        projects: Projects::of([&rho_ui, &rho, &petal, &lunar]),
+        rho_home: Some(rho_home.path().to_path_buf()),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("lead-projects", daemon.target(), Some(daemon), machines);
+    let here = MachineId::local();
+    let [rho_ui_row, rho_row, petal_row, lunar_row] =
+        [&rho_ui, &rho, &petal, &lunar].map(|path| project_row(&here, path));
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new-lead"));
+
+    ui.click("new-lead");
+    let rows = [rho_ui_row, rho_row, petal_row, lunar_row];
+    ui.wait_until(
+        "the lead's draft, its projects unchecked",
+        move |window, cx, app| {
+            app.draft()
+                .is_some_and(|draft| draft.read(cx).session_key().is_some())
+                && rows.iter().all(|&row| checked(window, row) == Some(false))
+        },
+    );
+    ui.act(|window, _| {
+        assert!(
+            !is_visible(window, "project-none"),
+            "a lead has no No project"
+        );
+        assert_eq!(window.try_find("title-project-names").map(|_| ()), None);
+    });
+    ui.shot("none");
+
+    ui.click(rho_ui_row);
+    let one = rho_ui_row;
+    ui.wait_until("rho-ui checked, and named", move |window, _, _| {
+        checked(window, one) == Some(true)
+            && window
+                .try_find("title-project-names")
+                .is_some_and(|names| names.label() == Some("rho-ui"))
+    });
+    ui.shot("one");
+
+    ui.click(rho_row);
+    ui.click(petal_row);
+    let three = [rho_ui_row, rho_row, petal_row];
+    ui.wait_until("three checked", move |window, _, _| {
+        three.iter().all(|&row| checked(window, row) == Some(true))
+    });
+    focus_composer(&mut ui);
+    ui.type_in("Fix the parser!");
+    ui.shot("several");
+
+    check_by_search(&mut ui, lunar_row, rho_row);
+    ui.click(petal_row);
+    ui.click(lunar_row);
+    ui.wait_until("petal and lunar-sim unchecked", move |window, _, _| {
+        checked(window, petal_row) == Some(false) && checked(window, lunar_row) == Some(false)
+    });
+    clear_and_check(&mut ui, [rho_ui_row, rho_row]);
+    assert_eq!(ui.fake().added_dirs("new-1"), Some(Vec::new()));
+
+    focus_composer(&mut ui);
+    ui.act(|window, cx| window.press("enter", cx));
+    let picked = vec![rho, rho_ui];
+    ui.wait_for_session("the lead, reaching the projects", |session| {
+        session.id().as_str() == "new-2" && session.added_dirs() == picked
+    });
+    assert_eq!(ui.fake().added_dirs("new-2"), Some(picked));
+
+    let named = "rho + rho-ui";
+    ui.wait_until("the lead's row names its projects", |window, _, _| {
+        window
+            .try_find("session-local-new-2-project-names")
+            .is_some_and(|names| names.label() == Some(named))
+    });
+    assert_eq!(ui.label("title-project-names").as_deref(), Some(named));
+    ui.wait_until("the lead's turn shows", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    ui.click("toggle-settled");
+    ui.shot("projects");
+    badges_fan_apart(&mut ui);
+}
+
+/// With the keyboard in the search, as a click there puts it, Enter
+/// checks `lunar_row`, the row it is on, and the search stays, hiding
+/// `rho_row`; then the search is cleared.
+fn check_by_search(ui: &mut Harness, lunar_row: &'static str, rho_row: &'static str) {
+    let app = ui.app.clone();
+    ui.act(|window, cx| {
+        let draft = app.read(cx).draft().expect("the lead's draft");
+        draft.update(cx, |draft, cx| draft.choose_project(window, cx));
+        window.input("lu", cx);
+    });
+    ui.wait_until("lunar-sim selected", move |_, cx, app| {
+        selected_project(cx, app).as_deref() == Some(lunar_row)
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until(
+        "lunar-sim checked, the search still on",
+        move |window, _, _| {
+            checked(window, lunar_row) == Some(true) && !is_visible(window, rho_row)
+        },
+    );
+    ui.shot("search");
+    ui.act(|window, cx| {
+        window.press("backspace", cx);
+        window.press("backspace", cx);
+    });
+    ui.wait_until("the whole list again", move |window, _, _| {
+        is_visible(window, rho_row)
+    });
+}
+
+/// Clear unchecks `rows`, the projects checked, and the title bar names
+/// none; then they are checked again, in order.
+fn clear_and_check(ui: &mut Harness, rows: [&'static str; 2]) {
+    ui.click("lead-picks-clear");
+    ui.wait_until("none checked", move |window, _, _| {
+        rows.iter().all(|&row| checked(window, row) == Some(false))
+            && window.try_find("title-project-names").is_none()
+            && !is_visible(window, "lead-picks-clear")
+    });
+    for row in rows {
+        ui.click(row);
+    }
+    ui.wait_until("both checked again", move |window, _, _| {
+        rows.iter().all(|&row| checked(window, row) == Some(true))
+    });
+}
+
+/// Hovered, the title bar's stacked project badges fan apart.
+fn badges_fan_apart(ui: &mut Harness) {
+    let width = |ui: &mut Harness| {
+        let stack = ui.cx.update_window(ui.window, |_, window, _| {
+            window.find("title-projects").bounds()
+        });
+        stack.expect("window is open")
+    };
+    let stacked = width(ui);
+    ui.act(|window, cx| window.pointer_move(stacked.center(), None, cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("projects-fanned");
+    let fanned = width(ui);
+    assert!(
+        fanned.size.width > stacked.size.width,
+        "hovered, the badges fan apart"
+    );
+}
+
+/// A remote machine reached over a fake sshd, whose home is `home`, with
+/// its own fake daemon.
+#[cfg(unix)]
+struct Remote {
+    home: tempfile::TempDir,
+    /// Kept running for as long as the machine is.
+    _daemon: FakeDaemon,
+    sshd: rho_ui_core::fake_sshd::FakeSshd,
+}
+
+#[cfg(unix)]
+impl Remote {
+    fn start() -> Self {
+        let home = tempfile::tempdir().expect("a remote home");
+        let daemon = FakeDaemon::start(Script::default());
+        std::fs::create_dir_all(home.path().join(".local/bin")).expect("~/.local/bin");
+        write_program(
+            &home.path().join(".local/bin/rho"),
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n  'daemon status --json') printf '{{\"pid\": 7, \"socket\": \"%s\"}}\\n' '{}' ;;\nesac\n",
+                daemon.socket().display()
+            ),
+        );
+        let sshd = rho_ui_core::fake_sshd::FakeSshd::start(home.path());
+        Self {
+            home,
+            _daemon: daemon,
+            sshd,
+        }
+    }
+}
+
+/// Opens the app on this machine, Workstation and gpu-box, with
+/// `projects`, and waits for both remote machines to connect.
+#[cfg(unix)]
+fn open_on_three_machines(
+    projects: Projects,
+    rho_home: &Path,
+    workstation: &Remote,
+    gpu: &Remote,
+) -> Harness {
+    let mut settings = Settings::default();
+    let mut ws = RemoteMachine::new("workstation");
+    ws.label = "Workstation".to_owned();
+    settings.machines = vec![ws, RemoteMachine::new("gpu-box")];
+    let local = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open_with(
+        "lead-machines",
+        local.target(),
+        Some(local),
+        Machines {
+            projects,
+            settings,
+            remote_ssh: vec![
+                ("workstation".to_owned(), workstation.sshd.target()),
+                ("gpu-box".to_owned(), gpu.sshd.target()),
+            ],
+            rho_home: Some(rho_home.to_path_buf()),
+            ..Machines::default()
+        },
+    );
+    ui.wait_until("both machines connected", |_, cx, app| {
+        ["workstation", "gpu-box"].iter().all(|host| {
+            matches!(
+                app.machine_status(&MachineId::remote(host), cx),
+                Some(MachineStatus::Ready { .. })
+            )
+        })
+    });
+    ui
+}
+
+/// Chooses the machine menu's `item`.
+#[cfg(unix)]
+fn choose_machine(ui: &mut Harness, item: &'static str) {
+    ui.click("project-machine");
+    ui.wait_until("the machine menu", move |window, _, _| {
+        is_visible(window, item)
+    });
+    ui.click(item);
+}
+
+/// Switching a lead's draft to another machine moves its session there
+/// and each pick to its project's checkout on it; a pick it lacks stays
+/// checked in amber and the lead doesn't get it. The machine menu says
+/// how many picks each machine holds. Back on the first machine, the
+/// pick is whole again. A machine with none of the projects says so.
+/// Unix only: the fake sshd runs this machine's `sh`.
+#[cfg(unix)]
+#[test]
+fn a_leads_picks_follow_its_machine() {
+    let rho_home = tempfile::tempdir().expect("a rho home");
+    let code = tempfile::tempdir().expect("this machine's projects");
+    let [rho_ui, rho, petal, lunar] = folders(code.path(), ["rho-ui", "rho", "petal", "lunar-sim"]);
+    for (dir, name) in [(&petal, "petal"), (&lunar, "lunar-sim")] {
+        crate::local::test::git(dir, &["init", "-q", "-b", "main"]);
+        let origin = format!("https://github.com/rho/{name}.git");
+        crate::local::test::git(dir, &["remote", "add", "origin", &origin]);
+    }
+    let (workstation, gpu) = (Remote::start(), Remote::start());
+    let [ws_rho_ui, ws_rho] = folders(&workstation.home.path().join("srv"), ["rho-ui", "rho"]);
+    let (here, there, gpu_id) = (
+        MachineId::local(),
+        MachineId::remote("workstation"),
+        MachineId::remote("gpu-box"),
+    );
+    let mut projects = Projects::of([&rho_ui, &rho, &petal, &lunar]);
+    projects.add(Place::new(there.clone(), &ws_rho_ui));
+    projects.add(Place::new(there.clone(), &ws_rho));
+    let mut ui = open_on_three_machines(projects, rho_home.path(), &workstation, &gpu);
+
+    ui.click("new-lead");
+    ui.wait_until("the lead's draft here", draft_on(here.clone()));
+    let (petal_here, rho_ui_here) = (project_row(&here, &petal), project_row(&here, &rho_ui));
+    ui.click(petal_here);
+    ui.click(rho_ui_here);
+    let both = [petal_here, rho_ui_here];
+    ui.wait_until("petal and rho-ui checked", move |window, _, _| {
+        both.iter().all(|&row| checked(window, row) == Some(true))
+    });
+    ui.click("project-machine");
+    ui.wait_until("the machine menu", |window, _, _| {
+        is_visible(window, "machine-workstation") && is_visible(window, "machine-gpu-box")
+    });
+    ui.shot("menu");
+
+    // On the workstation, rho-ui moves to its checkout there; petal, which
+    // it lacks, stays checked in amber.
+    ui.click("machine-workstation");
+    let (moved_rho_ui, petal_missing) =
+        (project_row(&there, &ws_rho_ui), missing_row(&here, &petal));
+    let (moved, flagged, on_ws) = (moved_rho_ui, petal_missing, draft_on(there.clone()));
+    ui.wait_until("rho-ui there, and petal flagged", move |window, cx, app| {
+        on_ws(window, cx, app)
+            && checked(window, moved) == Some(true)
+            && checked(window, flagged) == Some(true)
+            && is_visible(window, "lead-missing")
+    });
+    assert_eq!(ui.label("title-project-names").as_deref(), Some("rho-ui"));
+    ui.shot("switched");
+
+    // Back here, both are as picked.
+    choose_machine(&mut ui, "machine-local");
+    let (whole, on_here) = (petal_here, draft_on(here.clone()));
+    ui.wait_until("petal whole again", move |window, cx, app| {
+        on_here(window, cx, app)
+            && checked(window, whole) == Some(true)
+            && !is_visible(window, "lead-missing")
+    });
+
+    // gpu-box has none of the projects: both picks are missing there, and
+    // a missing pick's row unchecks it.
+    choose_machine(&mut ui, "machine-gpu-box");
+    let rho_ui_missing = missing_row(&here, &rho_ui);
+    let (on_gpu, gone) = (draft_on(gpu_id), rho_ui_missing);
+    ui.wait_until(
+        "gpu-box, with none of the projects",
+        move |window, cx, app| {
+            on_gpu(window, cx, app)
+                && is_visible(window, "project-none-here")
+                && checked(window, gone) == Some(true)
+        },
+    );
+    ui.click(rho_ui_missing);
+    let (gone, flagged) = (rho_ui_missing, petal_missing);
+    ui.wait_until("rho-ui unchecked", move |window, _, _| {
+        !is_visible(window, gone) && checked(window, flagged) == Some(true)
+    });
+    ui.shot("empty");
+
+    send_on_workstation(
+        &mut ui,
+        &there,
+        [moved_rho_ui, project_row(&there, &ws_rho)],
+    );
+    let picked = vec![ws_rho, ws_rho_ui];
+    ui.wait_for_session("the lead on the workstation", |session| {
+        session.added_dirs() == picked
+    });
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        let lead = app.read(cx).active_session().expect("the lead's view");
+        assert_eq!(lead.read(cx).key().machine, there);
+    });
+    ui.wait_until("the lead's turn shows", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    assert_eq!(
+        ui.label("title-project-names").as_deref(),
+        Some("rho + rho-ui")
+    );
+    ui.shot("started");
+}
+
+/// Back on the workstation, `rows`, its checkouts of rho-ui and rho, are
+/// unchecked; checked, the draft is sent with petal still missing.
+#[cfg(unix)]
+fn send_on_workstation(ui: &mut Harness, there: &MachineId, rows: [&'static str; 2]) {
+    choose_machine(ui, "machine-workstation");
+    let on_ws = draft_on(there.clone());
+    ui.wait_until(
+        "the workstation's projects, unchecked",
+        move |window, cx, app| {
+            on_ws(window, cx, app) && rows.iter().all(|&row| checked(window, row) == Some(false))
+        },
+    );
+    for row in rows {
+        ui.click(row);
+    }
+    ui.wait_until("both checked", move |window, _, _| {
+        rows.iter().all(|&row| checked(window, row) == Some(true))
+    });
+    focus_composer(ui);
+    ui.send("Fix the parser!");
+}

@@ -26,14 +26,16 @@
 //! session in a scratch folder of its own, named from the message, in its
 //! checkout (see [`crate::no_project`]).
 //!
-//! A lead's draft ([`Kind::Lead`]) has no project picker: its session is a
-//! lead in the leads root (see [`crate::no_project`]), with the lead
-//! agent's settings, and the draft shows no folder until that session is
-//! open.
-//! Its title bar picks the projects the lead will work in ([`AddedDirs`]),
-//! kept in the draft, not on that session, which is not the lead's. The
-//! first message starts the lead in a folder of its own, named from the
-//! message, the same way, reaching the projects picked.
+//! A lead's draft ([`Kind::Lead`]) starts in no project: its session is a
+//! lead in the leads root (see [`crate::no_project`]) of the machine its
+//! picker chose, with the lead agent's settings, and the draft shows no
+//! folder until that session is open. Its picker checks the projects the
+//! lead will work in instead ([`ProjectPicker::for_lead`]), kept in the
+//! picker, not on that session, which is not the lead's; another machine
+//! moves the draft's session there, as a session's draft's does. The title
+//! bar names the picks the lead will reach. The first message starts the
+//! lead in a folder of its own, named from the message, the same way,
+//! reaching those projects; a pick its machine lacks stays out.
 
 use std::path::PathBuf;
 
@@ -51,7 +53,6 @@ use rho_ui_core::{
 };
 
 use crate::{
-    added_dirs::AddedDirs,
     auths::Auths,
     composer::{Composer, ComposerMode, ComposerState},
     leads::Kind,
@@ -90,16 +91,6 @@ pub(crate) enum DraftEvent {
     OpenSession,
 }
 
-/// A session's draft, or a lead's.
-enum DraftKind {
-    /// A session's, which `picker` moves between projects and checkouts,
-    /// or to no project.
-    Session { picker: Entity<ProjectPicker> },
-    /// A lead's, which picks no project to start in but, in `added_dirs`,
-    /// the projects the lead works in, for the whole of the draft's life.
-    Lead { added_dirs: Entity<AddedDirs> },
-}
-
 /// What a draft was set to, for the session that takes over from it: its
 /// session's own settings, its choice for the sessions it starts, and for
 /// a lead's draft, the projects picked, which the lead's tools reach.
@@ -130,7 +121,10 @@ enum SessionState {
 }
 
 pub(crate) struct DraftView {
-    kind: DraftKind,
+    kind: Kind,
+    /// A session's draft's moves it between projects and checkouts, or to
+    /// no project; a lead's picks the projects the lead works in.
+    picker: Entity<ProjectPicker>,
     /// Where the session will work: in no project, the root its session
     /// opened in, with no path before that.
     cwd: Place,
@@ -173,8 +167,7 @@ impl DraftView {
         let current = Pick::Folder(cwd.clone());
         let picker =
             cx.new(|cx| ProjectPicker::new(workspaces, projects, machines, current, window, cx));
-        let kind = DraftKind::Session { picker };
-        Self::of_kind(kind, cwd, workspaces, machines, auths, window, cx)
+        Self::with_picker(picker, cwd, workspaces, machines, auths, window, cx)
     }
 
     /// A lead's draft on `machine`, whose session opens in the leads root
@@ -189,16 +182,17 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let added_dirs =
-            AddedDirs::pending(machine.clone(), workspaces, projects.clone(), window, cx);
-        let kind = DraftKind::Lead { added_dirs };
+        let picker = cx.new(|cx| {
+            ProjectPicker::for_lead(workspaces, projects, machines, machine.clone(), window, cx)
+        });
         let cwd = Place::new(machine, PathBuf::new());
-        Self::of_kind(kind, cwd, workspaces, machines, auths, window, cx)
+        Self::with_picker(picker, cwd, workspaces, machines, auths, window, cx)
     }
 
-    /// A draft of `kind` in `cwd`: [`Self::new`] and [`Self::new_lead`].
-    fn of_kind(
-        kind: DraftKind,
+    /// A draft in `cwd` with `picker`, which says whether it is a
+    /// session's or a lead's: [`Self::new`] and [`Self::new_lead`].
+    fn with_picker(
+        picker: Entity<ProjectPicker>,
         cwd: Place,
         workspaces: &Entity<Workspaces>,
         machines: &Entity<Machines>,
@@ -206,6 +200,7 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let kind = picker.read(cx).kind(cx);
         let remote = machines.read(cx).remote_label(&cwd.machine);
         let composer = cx.new(|cx| ComposerState::new(remote, window, cx));
         let input = composer.read(cx).input().clone();
@@ -229,15 +224,13 @@ impl DraftView {
                 let_go(state, cx);
             }),
         ];
-        let workspace = match &kind {
-            DraftKind::Session { picker } => {
-                subscriptions.push(cx.subscribe_in(picker, window, Self::on_picker_event));
-                Some(WorkspaceRef::new(workspaces, &cwd, cx))
-            }
-            DraftKind::Lead { added_dirs } => {
+        subscriptions.push(cx.subscribe_in(&picker, window, Self::on_picker_event));
+        let workspace = match kind {
+            Kind::Session => Some(WorkspaceRef::new(workspaces, &cwd, cx)),
+            Kind::Lead => {
                 // Its picks name its projects, in its title bar and its
                 // sidebar row.
-                subscriptions.push(cx.observe(added_dirs, |_, _, cx| cx.notify()));
+                subscriptions.push(cx.observe(&picker, |_, _, cx| cx.notify()));
                 input.update(cx, |input, cx| {
                     input.set_placeholder(Kind::Lead.placeholder(), window, cx);
                 });
@@ -246,6 +239,7 @@ impl DraftView {
         };
         Self {
             kind,
+            picker,
             cwd,
             machines: machines.clone(),
             auths,
@@ -263,21 +257,18 @@ impl DraftView {
     }
 
     pub(crate) fn kind(&self) -> Kind {
-        match self.kind {
-            DraftKind::Session { .. } => Kind::Session,
-            DraftKind::Lead { .. } => Kind::Lead,
-        }
+        self.kind
     }
 
     /// The root of the folders for sessions in no project that the draft's
     /// session opens in, if it is in no project: a lead's draft's, or a
     /// session's draft moved to No project.
     pub(crate) fn no_project_root(&self, cx: &App) -> Option<Root> {
-        match &self.kind {
-            DraftKind::Lead { .. } => Some(Root::Leads),
-            DraftKind::Session { picker } => match picker.read(cx).current(cx) {
-                Pick::NoProject(_) => Some(Root::Scratch),
-                Pick::Folder(_) => None,
+        match self.kind {
+            Kind::Lead => Some(Root::Leads),
+            Kind::Session => match self.picker.read(cx).current(cx) {
+                Some(Pick::NoProject(_)) => Some(Root::Scratch),
+                Some(Pick::Folder(_)) | None => None,
             },
         }
     }
@@ -286,23 +277,6 @@ impl DraftView {
     /// session doesn't start in its directory.
     pub(crate) fn in_no_project(&self, cx: &App) -> bool {
         self.no_project_root(cx).is_some()
-    }
-
-    /// The project picker, which a lead's draft hasn't.
-    fn picker(&self) -> Option<&Entity<ProjectPicker>> {
-        match &self.kind {
-            DraftKind::Session { picker } => Some(picker),
-            DraftKind::Lead { .. } => None,
-        }
-    }
-
-    /// The projects a lead's draft picks for its lead; a session's draft
-    /// picks its project instead.
-    fn added_dirs(&self) -> Option<&Entity<AddedDirs>> {
-        match &self.kind {
-            DraftKind::Session { .. } => None,
-            DraftKind::Lead { added_dirs } => Some(added_dirs),
-        }
     }
 
     fn on_picker_event(
@@ -314,6 +288,7 @@ impl DraftView {
     ) {
         match event {
             PickerEvent::Picked(pick) => self.move_to(pick.clone(), window, cx),
+            PickerEvent::Machine(machine) => self.move_lead_to(machine.clone(), window, cx),
             PickerEvent::Dismissed => window.focus(&self.composer.focus_handle(cx), cx),
         }
     }
@@ -326,13 +301,12 @@ impl DraftView {
     /// directory, none in no project, or the first a lead's draft picked
     /// for its lead, if any.
     pub(crate) fn project(&self, cx: &App) -> Option<Place> {
-        match self.added_dirs() {
-            None => (!self.in_no_project(cx)).then(|| self.cwd.clone()),
-            Some(dirs) => dirs
-                .read(cx)
-                .dirs()
-                .first()
-                .map(|dir| Place::new(self.cwd.machine.clone(), dir.clone())),
+        match self.kind {
+            Kind::Session => (!self.in_no_project(cx)).then(|| self.cwd.clone()),
+            Kind::Lead => {
+                let first = *self.added_indices(cx).first()?;
+                Some(self.workspaces.read(cx).get(first).place().clone())
+            }
         }
     }
 
@@ -342,12 +316,10 @@ impl DraftView {
         self.workspace.as_ref().map(WorkspaceRef::index)
     }
 
-    /// The directories a lead's draft picked for its lead, by index into
-    /// the workspaces; none for a session's draft.
+    /// The projects a lead's draft picked that the lead will reach, by
+    /// index into the workspaces; none for a session's draft.
     pub(crate) fn added_indices(&self, cx: &App) -> Vec<usize> {
-        self.added_dirs()
-            .map(|dirs| dirs.read(cx).indices().to_vec())
-            .unwrap_or_default()
+        self.picker.read(cx).lead_projects(cx)
     }
 
     /// Whether the composer holds a message worth coming back to: more than
@@ -394,21 +366,19 @@ impl DraftView {
     /// Where the session will work, for UI tests.
     #[cfg(test)]
     pub(crate) fn checkout(&self, cx: &App) -> Checkout {
-        self.picker()
-            .map_or(Checkout::Local, |picker| picker.read(cx).checkout(cx))
+        self.picker.read(cx).checkout(cx)
     }
 
     /// The project row the keyboard is on, for UI tests.
     #[cfg(test)]
     pub(crate) fn selected_project(&self, cx: &App) -> Option<String> {
-        self.picker()?.read(cx).selected_row(cx)
+        self.picker.read(cx).selected_row(cx)
     }
 
     /// Puts the keyboard in the project search, as Ctrl+Shift+N does.
     pub(crate) fn choose_project(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Some(picker) = self.picker() {
-            picker.update(cx, |picker, cx| picker.focus(window, cx));
-        }
+        self.picker
+            .update(cx, |picker, cx| picker.focus(window, cx));
     }
 
     /// Moves the draft to `pick`: a directory, or no project, whose root
@@ -417,13 +387,8 @@ impl DraftView {
     /// in the composer stays. A draft already sent stays where it is,
     /// including one whose worktree is still being made.
     fn move_to(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(picker) = self.picker().cloned() else {
-            return;
-        };
-        if *picker.read(cx).current(cx) == pick
-            || self.launching
-            || matches!(self.state, SessionState::Started)
-        {
+        let picker = self.picker.clone();
+        if picker.read(cx).current(cx) == Some(&pick) || self.sent() {
             window.focus(&self.composer.focus_handle(cx), cx);
             return;
         }
@@ -434,12 +399,49 @@ impl DraftView {
             ),
             Pick::NoProject(machine) => (Place::new(machine.clone(), PathBuf::new()), None),
         };
-        self.workspace = workspace;
+        picker.update(cx, |picker, cx| picker.set_current(pick, window, cx));
+        self.relocate(cwd, workspace, window, cx);
+    }
+
+    /// Moves a lead's draft to `machine`: its session opens in the leads
+    /// root there, and its picks land on that machine's checkouts. The
+    /// session opened on the old machine goes, unfollowed and unsaved; the
+    /// text in the composer stays. A draft already sent stays where it is.
+    fn move_lead_to(
+        &mut self,
+        machine: MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.sent() {
+            window.focus(&self.composer.focus_handle(cx), cx);
+            return;
+        }
+        self.picker.update(cx, |picker, cx| {
+            picker.set_machine(machine.clone(), window, cx);
+        });
+        self.relocate(Place::new(machine, PathBuf::new()), None, window, cx);
+    }
+
+    /// Whether the draft was sent: it starts, or started, where it is.
+    fn sent(&self) -> bool {
+        self.launching || matches!(self.state, SessionState::Started)
+    }
+
+    /// Opens the draft's session in `cwd`, in `workspace`, in place of the
+    /// one it had, and puts the keyboard back in the composer.
+    fn relocate(
+        &mut self,
+        cwd: Place,
+        workspace: Option<WorkspaceRef>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let remote = self.machines.read(cx).remote_label(&cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
-        picker.update(cx, |picker, cx| picker.set_current(pick, window, cx));
         self.cwd = cwd;
+        self.workspace = workspace;
         self.replace_session(cx);
         window.focus(&self.composer.focus_handle(cx), cx);
     }
@@ -647,10 +649,7 @@ impl DraftView {
         }
         // In the project's checkout, the draft's own session takes it; in a
         // new worktree, or in no project, a session of its own.
-        let own = !self.in_no_project(cx)
-            && self
-                .picker()
-                .is_some_and(|picker| picker.read(cx).checkout(cx) == Checkout::Local);
+        let own = !self.in_no_project(cx) && self.picker.read(cx).checkout(cx) == Checkout::Local;
         match (
             std::mem::replace(&mut self.state, SessionState::Started),
             own,
@@ -662,11 +661,16 @@ impl DraftView {
             // new session takes over.
             (state @ SessionState::Open { .. }, false) => {
                 if let SessionState::Open { session, .. } = &state {
-                    let added_dirs = self.added_dirs().map(|dirs| dirs.read(cx).dirs().to_vec());
+                    let workspaces = self.workspaces.read(cx);
+                    let added_dirs = self
+                        .added_indices(cx)
+                        .into_iter()
+                        .map(|ix| workspaces.get(ix).cwd().to_path_buf())
+                        .collect();
                     let settings = Box::new(DraftSettings {
                         options: session.options().cloned(),
                         started: session.started_session_defaults().cloned(),
-                        added_dirs: added_dirs.unwrap_or_default(),
+                        added_dirs,
                     });
                     self.launching = true;
                     self.error = None;
@@ -747,17 +751,20 @@ impl Render for DraftView {
             Kind::Lead => NEW_LEAD,
         };
         // A session's draft names its project, if it is in one; a lead's,
-        // those it picked, whether they are the user's projects or not.
-        let projects = self.added_dirs().map_or_else(
-            || {
+        // the picks the lead will reach.
+        let lead_projects = self.added_indices(cx);
+        let workspaces = self.workspaces.read(cx);
+        let projects = match self.kind {
+            Kind::Session => {
                 let own = self.workspace.as_ref().map(|workspace| workspace.read(cx));
                 session_projects(Kind::Session, own, [], None)
-            },
-            |dirs| dirs.read(cx).projects(None, None, cx),
-        );
-        // A lead's projects, at the right, where a session's title bar has
-        // its added directories.
-        let title_bar = TitleBar::new(&projects, title).trailing(self.added_dirs().cloned());
+            }
+            Kind::Lead => {
+                let picked = lead_projects.iter().map(|&ix| workspaces.get(ix));
+                session_projects(Kind::Lead, None, picked, None)
+            }
+        };
+        let title_bar = TitleBar::new(&projects, title);
         v_flex()
             .id("draft-view")
             .test_support()
@@ -766,7 +773,7 @@ impl Render for DraftView {
             .child(title_bar)
             .child(
                 // The project list, centered in the space above the
-                // composer, at its width; a lead picks none.
+                // composer, at its width.
                 v_flex()
                     .flex_1()
                     .min_h_0()
@@ -777,7 +784,7 @@ impl Render for DraftView {
                     .px_4()
                     .pt_4()
                     .pb_4()
-                    .children(self.picker().cloned()),
+                    .child(self.picker.clone()),
             )
             .child(
                 v_flex()
@@ -795,6 +802,7 @@ impl Render for DraftView {
                                 .small(),
                         )
                     })
+                    .children(ProjectPicker::missing_warning(&self.picker, cx))
                     .children(sign_in)
                     .child(composer),
             )
