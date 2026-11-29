@@ -188,69 +188,100 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
     assert_eq!(added(&mut ui), [Place::local(&app), Place::local(&lib)]);
 }
 
+/// box, a remote machine reached over the fake sshd, with a new draft
+/// there, and the folders in `code` in its home: `api`, its project, and
+/// `web`, git checkouts on `main` and `dev`, `notes`, and `extra`.
+struct OnBox {
+    ui: Harness,
+    there: MachineId,
+    code: PathBuf,
+    /// box's daemon.
+    daemon: FakeDaemon,
+    _sshd: FakeSshd,
+    _dir: tempfile::TempDir,
+}
+
+impl OnBox {
+    fn open(name: &'static str, extra: &[&str]) -> Self {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let home = platform::canonicalize(dir.path())
+            .expect("it resolves")
+            .join("home");
+        let code = home.join("code");
+        for folder in extra.iter().copied().chain(["notes"]) {
+            std::fs::create_dir_all(code.join(folder)).expect("a folder");
+        }
+        let git = |args: &[&str]| crate::local::test::git(&code, args);
+        git(&["init", "-q", "-b", "main", "api"]);
+        git(&["init", "-q", "-b", "dev", "web"]);
+        let api = code.join("api");
+
+        let daemon = FakeDaemon::start(Script::default());
+        std::fs::create_dir_all(home.join(".local/bin")).expect("~/.local/bin");
+        write_program(
+            &home.join(".local/bin/rho"),
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n  'daemon status --json') printf '{{\"pid\": 7, \"socket\": \"%s\"}}\\n' '{}' ;;\nesac\n",
+                daemon.socket().display()
+            ),
+        );
+        let sshd = FakeSshd::start(&home);
+        let there = MachineId::remote("box");
+        let mut settings = Settings::default();
+        settings.machines = vec![RemoteMachine::new("box")];
+        let mut projects = Projects::default();
+        projects.add(Place::new(there.clone(), &api));
+        let local = FakeDaemon::start(Script::default());
+        let mut ui = Harness::open_with(
+            name,
+            local.target(),
+            Some(local),
+            Machines {
+                projects,
+                settings,
+                remote_ssh: vec![("box".to_owned(), sshd.target())],
+                ..Machines::default()
+            },
+        );
+        let reached = there.clone();
+        ui.wait_until("box connected over ssh", move |_, cx, app| {
+            matches!(
+                app.machine_status(&reached, cx),
+                Some(MachineStatus::Ready { .. })
+            )
+        });
+        ui.act(|window, cx| window.press("secondary-shift-n", cx));
+        ui.click("project-machine");
+        click_menu_item(&mut ui, "box");
+        let api_row: &'static str = format!("project-box:{}", api.display()).leak();
+        ui.wait_until("box's project", move |window, _, _| {
+            is_visible(window, api_row)
+        });
+        Self {
+            ui,
+            there,
+            code,
+            daemon,
+            _sshd: sshd,
+            _dir: dir,
+        }
+    }
+}
+
 /// On a remote machine, the chooser reads its folders over ssh, git
 /// checkouts and their branches too, and Add adds the selected folder's
 /// project there.
 #[test]
 fn the_folder_chooser_adds_a_project_on_a_remote_machine() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let home = platform::canonicalize(dir.path())
-        .expect("it resolves")
-        .join("home");
-    let code = home.join("code");
-    std::fs::create_dir_all(code.join("notes")).expect("notes");
-    let git = |args: &[&str]| crate::local::test::git(&code, args);
-    git(&["init", "-q", "-b", "main", "api"]);
-    git(&["init", "-q", "-b", "dev", "web"]);
+    let mut on = OnBox::open("folder-chooser-remote", &[]);
+    let (ui, there, code) = (&mut on.ui, on.there.clone(), &on.code);
     let (api, web) = (code.join("api"), code.join("web"));
-
-    let remote = FakeDaemon::start(Script::default());
-    std::fs::create_dir_all(home.join(".local/bin")).expect("~/.local/bin");
-    write_program(
-        &home.join(".local/bin/rho"),
-        &format!(
-            "#!/bin/sh\ncase \"$*\" in\n  'daemon status --json') printf '{{\"pid\": 7, \"socket\": \"%s\"}}\\n' '{}' ;;\nesac\n",
-            remote.socket().display()
-        ),
-    );
-    let sshd = FakeSshd::start(&home);
-    let there = MachineId::remote("box");
-    let mut settings = Settings::default();
-    settings.machines = vec![RemoteMachine::new("box")];
-    let mut projects = Projects::default();
-    projects.add(Place::new(there.clone(), &api));
-    let local = FakeDaemon::start(Script::default());
-    let mut ui = Harness::open_with(
-        "folder-chooser-remote",
-        local.target(),
-        Some(local),
-        Machines {
-            projects,
-            settings,
-            remote_ssh: vec![("box".to_owned(), sshd.target())],
-            ..Machines::default()
-        },
-    );
-    let reached = there.clone();
-    ui.wait_until("box connected over ssh", move |_, cx, app| {
-        matches!(
-            app.machine_status(&reached, cx),
-            Some(MachineStatus::Ready { .. })
-        )
-    });
-    ui.act(|window, cx| window.press("secondary-shift-n", cx));
-    ui.click("project-machine");
-    click_menu_item(&mut ui, "box");
-    let api_row: &'static str = format!("project-box:{}", api.display()).leak();
-    ui.wait_until("box's project", move |window, _, _| {
-        is_visible(window, api_row)
-    });
-    open_chooser(&mut ui);
+    open_chooser(ui);
     let listed = [row(&api), row(&web), row(&code.join("notes"))];
     ui.wait_until("box's folders, read over ssh", move |window, _, _| {
         listed.iter().all(|id| is_visible(window, id.clone()))
     });
-    ui.wait_until("Add adds the folder shown", adds_path(&code));
+    ui.wait_until("Add adds the folder shown", adds_path(code));
     ui.act(|window, _| {
         assert_eq!(
             row_label(window, &api).as_deref(),
@@ -268,9 +299,70 @@ fn the_folder_chooser_adds_a_project_on_a_remote_machine() {
         app.draft()
             .is_some_and(|draft| *draft.read(cx).cwd() == picked)
     });
-    assert_closed(&mut ui);
+    assert_closed(ui);
     assert_eq!(
-        added(&mut ui),
+        added(ui),
         [Place::new(there.clone(), &api), Place::new(there, &web)]
     );
+}
+
+/// While box's connection is gone, the chooser says why in place of its
+/// folders, with Retry, and adds or opens nothing. Retry connects box
+/// again, and the chooser reads the folder it shows again, what was typed
+/// and the selected folder kept.
+#[test]
+fn the_folder_chooser_lists_again_when_its_machine_reconnects() {
+    let mut on = OnBox::open("folder-chooser-reconnect", &["wiki"]);
+    let (ui, code) = (&mut on.ui, &on.code);
+    let (web, wiki, www) = (code.join("web"), code.join("wiki"), code.join("www"));
+    open_chooser(ui);
+    ui.act(|window, cx| window.input("w", cx));
+    ui.wait_until("web, selected", adds_path(&web));
+    ui.act(|window, cx| window.press("down", cx));
+    ui.wait_until("wiki, selected", adds_path(&wiki));
+
+    // box's daemon goes, and with it the connection; a folder appears
+    // there meanwhile.
+    std::fs::create_dir(&www).expect("www");
+    on.daemon.restart();
+    let away = |window: &Window| {
+        window
+            .try_find("folder-away")
+            .filter(gpui_kit::test::ElementSnapshot::visible)
+            .and_then(|away| away.label().map(str::to_owned))
+    };
+    ui.wait_until("why box can't be read", move |window, _, _| {
+        away(window).is_some_and(|why| why.starts_with("Can't reach box: "))
+            && is_visible(window, "folder-retry")
+    });
+    ui.act(|window, _| {
+        assert!(!is_visible(window, row(&wiki)), "no stale folders");
+        assert_eq!(adds(window).as_deref(), Some(""), "nothing to add");
+        let add = window.try_find("folder-add").expect("Add");
+        assert_eq!(add.disabled(), Some(true));
+    });
+    ui.shot("away");
+    // Enter goes into no folder it doesn't show: into wiki, www below
+    // would never list.
+    ui.act(|window, cx| window.press("enter", cx));
+
+    ui.click("folder-retry");
+    let (www_row, web_row, notes_row) = (row(&www), row(&web), row(&code.join("notes")));
+    let adds_wiki = adds_path(&wiki);
+    // A remote read waits out its pause on the app's clock.
+    let step = crate::folders::REMOTE_PAUSE;
+    super::advance_until(ui, step, "code, read again", |ui| {
+        let app = ui.app.clone();
+        ui.cx
+            .update_window(ui.window, |_, window, cx| {
+                is_visible(window, www_row.clone())
+                    && is_visible(window, web_row.clone())
+                    && adds_wiki(window, cx, app.read(cx))
+            })
+            .expect("window is open")
+    });
+    ui.act(|window, _| {
+        assert!(!is_visible(window, notes_row.clone()), "w still typed");
+    });
+    ui.shot("back");
 }

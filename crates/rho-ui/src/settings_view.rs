@@ -50,7 +50,7 @@ use crate::{
     auths::Auths,
     configured::Configured,
     forge::Forges,
-    machines::{MachineId, MachineStatus, Machines, Place},
+    machines::{MachineId, Machines, Place},
     projects::Projects,
     rho_install::Installs,
     rho_settings::RhoSettings,
@@ -391,23 +391,6 @@ impl PickedMachine {
         }
         self.0 = machine;
         true
-    }
-}
-
-/// Why `machine`'s daemon can't be asked yet, as a page says it.
-fn unreachable_note(machines: &Machines, machine: &MachineId) -> Option<String> {
-    let label = machines.label(machine);
-    match machines.status(machine) {
-        None | Some(MachineStatus::Connecting) => Some(format!("Connecting to {label}…")),
-        Some(MachineStatus::Failed(why)) => Some(format!("Can't reach {label}: {why}")),
-        Some(MachineStatus::OlderDaemon { .. }) => Some(format!(
-            "Rho on {label} is older than rho-ui: restart its daemon to connect"
-        )),
-        Some(MachineStatus::OlderRho) => Some(format!(
-            "Rho on {label} is older than rho-ui: update it there to connect"
-        )),
-        Some(MachineStatus::Stopped) => Some(format!("Rho on {label} is stopped")),
-        Some(MachineStatus::Ready { .. }) => None,
     }
 }
 

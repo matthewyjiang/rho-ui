@@ -21,11 +21,11 @@ use gpui_kit::{div, App, Context, Entity, ParentElement as _, SharedString, Subs
 use rho_ui_core::{ReportedWorktree, WorktreeVerdict};
 
 use super::{
-    described, machine_picker, page_header, status_field, unreachable_note, value, Mark,
-    PickedMachine, SettingsView, Tone,
+    described, machine_picker, page_header, status_field, value, Mark, PickedMachine, SettingsView,
+    Tone,
 };
 use crate::{
-    machines::{MachineId, Machines, SessionKey},
+    machines::{unreachable_note, MachineId, Machines, SessionKey},
     repo::folder_name,
     sidebar::SidebarView,
     worktrees::{Listing, Pass, Worktrees},

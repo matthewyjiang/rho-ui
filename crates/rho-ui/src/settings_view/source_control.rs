@@ -24,14 +24,13 @@ use gpui_kit::{
 };
 
 use super::{
-    machine_picker, page_header, unreachable_note, update, value, PickedMachine, SettingsView,
-    Tone, CONTROL_REMS,
+    machine_picker, page_header, update, value, PickedMachine, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     forge::{
         Account, AuthState, Check, CliProbe, CliStatus, ForgeCli, Forges, FoundBy, TokenSource,
     },
-    machines::{MachineId, Machines},
+    machines::{unreachable_note, MachineId, Machines},
     settings::Settings,
     workspaces::{tilde, Workspaces},
 };

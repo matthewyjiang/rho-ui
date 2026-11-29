@@ -8,6 +8,11 @@
 //! are read with [`folders::list`], one ssh script a folder on a remote
 //! machine, which also tells its git checkouts and their branches.
 //!
+//! While a remote machine isn't connected, the chooser says why in place
+//! of its folders, with Retry, and adds nothing; once it connects again,
+//! it reads the folder shown again, keeping what was typed and the
+//! selected folder if it is still there.
+//!
 //! Add project… in the project picker opens it ([`open`]); what choosing a
 //! folder does is the caller's.
 
@@ -37,7 +42,7 @@ use gpui_kit::{
 
 use crate::{
     folders::{self, PathStyle, Subfolder},
-    machines::{MachineId, MachineStatus, Machines, Place},
+    machines::{self, DaemonAction, MachineId, MachineStatus, Machines, Place},
     repo,
     workspaces::{self, Workspaces},
 };
@@ -217,7 +222,7 @@ impl FolderChooser {
             chooser: cx.weak_entity(),
             style,
             folder: start,
-            contents: Contents::Reading,
+            contents: Contents::Reading { keep: None },
             filter: String::new(),
             rows: Vec::new(),
             projects,
@@ -241,8 +246,21 @@ impl FolderChooser {
             cx.on_focus(&list_focus, window, |this, window, cx| {
                 this.path.update(cx, |path, cx| path.focus(window, cx));
             }),
-            // The title's dot follows the machine's connection.
-            cx.observe(machines, |_, _, cx| cx.notify()),
+            // The title's dot follows the machine's connection; a drop
+            // shows why in place of the folders, and a reconnect reads the
+            // folder shown again.
+            cx.observe_in(machines, window, |this, _, window, cx| {
+                let away = this.away_note(cx).is_some();
+                let contents = &this.list.read(cx).delegate().contents;
+                if away != matches!(contents, Contents::Away { .. }) {
+                    let keep = match contents {
+                        Contents::Away { keep } | Contents::Reading { keep } => keep.clone(),
+                        Contents::Listed(_) | Contents::Unread(_) => this.selected(cx),
+                    };
+                    this.read(keep, window, cx);
+                }
+                cx.notify();
+            }),
         ];
         let mut chooser = Self {
             machine,
@@ -258,7 +276,7 @@ impl FolderChooser {
             reading: Task::ready(()),
             _subscriptions: subscriptions,
         };
-        chooser.read(window, cx);
+        chooser.read(None, window, cx);
         chooser
     }
 
@@ -298,19 +316,38 @@ impl FolderChooser {
             delegate.folder = folder;
             filter.clone_into(&mut delegate.filter);
         });
-        self.read(window, cx);
+        self.read(None, window, cx);
     }
 
-    /// Reads the folder shown, in place of any read under way.
-    fn read(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// Why the chooser can't read its machine now: never for this one,
+    /// which it reads itself; for another, until it is connected.
+    fn away_note(&self, cx: &App) -> Option<String> {
+        (!workspaces::reads_here(&self.machine))
+            .then(|| machines::unreachable_note(self.machines.read(cx), &self.machine))
+            .flatten()
+    }
+
+    /// Reads the folder shown, in place of any read under way, then selects
+    /// its subfolder `keep` if it is still there. A machine that isn't
+    /// connected is read once it is ([`Contents::Away`]).
+    fn read(&mut self, keep: Option<PathBuf>, window: &mut Window, cx: &mut Context<'_, Self>) {
         let folder = self.folder(cx).to_path_buf();
+        let away = self.away_note(cx).is_some();
         self.list.update(cx, |list, cx| {
             let delegate = list.delegate_mut();
-            delegate.contents = Contents::Reading;
+            delegate.contents = if away {
+                Contents::Away { keep: keep.clone() }
+            } else {
+                Contents::Reading { keep: keep.clone() }
+            };
             delegate.refilter();
             list.set_selected_index(None, window, cx);
             cx.notify();
         });
+        if away {
+            self.reading = Task::ready(());
+            return;
+        }
         let reader = self.workspaces.read(cx).reader(&self.machine);
         let label = self.machines.read(cx).label(&self.machine);
         let name = self
@@ -332,8 +369,11 @@ impl FolderChooser {
                     }
                 };
                 delegate.refilter();
-                let first = delegate.first_match();
-                list.set_selected_index(first, window, cx);
+                let selected = keep
+                    .and_then(|keep| delegate.row_of(&keep))
+                    .or_else(|| delegate.first_match());
+                list.set_selected_index(selected, window, cx);
+                list.scroll_to_selected_item(window, cx);
                 cx.notify();
             });
         });
@@ -376,11 +416,15 @@ impl FolderChooser {
     }
 
     /// What Add adds: the selected folder, else the one shown, unless it
-    /// couldn't be read.
+    /// couldn't be read or its machine isn't connected.
     fn target(&self, cx: &App) -> Option<PathBuf> {
         self.selected(cx).or_else(|| {
             let delegate = self.list.read(cx).delegate();
-            (!matches!(delegate.contents, Contents::Unread(_))).then(|| delegate.folder.clone())
+            (!matches!(
+                delegate.contents,
+                Contents::Unread(_) | Contents::Away { .. }
+            ))
+            .then(|| delegate.folder.clone())
         })
     }
 
@@ -639,6 +683,44 @@ impl FolderChooser {
             .child(column)
     }
 
+    /// Why the machine can't be read, in place of its folders, with what
+    /// would connect it.
+    fn render_away(&self, cx: &App) -> impl IntoElement {
+        let why = self.away_note(cx).unwrap_or_default();
+        let status = self.machines.read(cx).status(&self.machine);
+        let connecting = matches!(status, None | Some(MachineStatus::Connecting));
+        // As the sidebar asks for a connection.
+        let (label, icon) = if matches!(status, Some(MachineStatus::Stopped)) {
+            ("Start", gpui_kit::assets::IconName::Play)
+        } else {
+            ("Retry", gpui_kit::assets::IconName::RotateCw)
+        };
+        let entity = self.machines.clone();
+        let action = DaemonAction::Connect(self.machine.clone());
+        v_flex()
+            .id("folder-away")
+            .test_support()
+            .aria_label(SharedString::from(why.clone()))
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .px_4()
+            .text_sm()
+            .text_center()
+            .text_color(cx.theme().muted_foreground)
+            .children(connecting.then(|| Spinner::new().small()))
+            .child(why)
+            .children((!connecting).then(|| {
+                Button::new("folder-retry")
+                    .outline()
+                    .small()
+                    .icon(icon)
+                    .label(label)
+                    .on_click(move |_, _, cx| machines::ask(&entity, action.clone(), cx))
+            }))
+    }
+
     fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let target = self.target(cx);
         let adds = target.as_ref().map(|path| self.shown(path));
@@ -706,6 +788,10 @@ impl FolderChooser {
 impl Render for FolderChooser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let body = (window.rem_size() * BODY_REMS).min(window.viewport_size().height * 0.5);
+        let folders = match self.list.read(cx).delegate().contents {
+            Contents::Away { .. } => self.render_away(cx).into_any_element(),
+            _ => List::new(&self.list).into_any_element(),
+        };
         v_flex()
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &Open, window, cx| this.open_selected(window, cx)))
@@ -725,13 +811,7 @@ impl Render for FolderChooser {
                     .gap_2()
                     .child(self.render_places(cx))
                     .child(Separator::vertical())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(List::new(&self.list)),
-                    ),
+                    .child(div().flex_1().min_w_0().h_full().child(folders)),
             )
             .child(self.render_footer(window, cx))
     }
@@ -761,7 +841,17 @@ fn common_prefix(names: &[String]) -> String {
 
 /// What the folder shown holds, as far as it is read.
 enum Contents {
-    Reading,
+    /// Its machine isn't connected, exactly while
+    /// [`FolderChooser::away_note`] says why: the machines observer keeps
+    /// it so. It is read once the machine is, selecting `keep` again, the
+    /// subfolder selected when the connection went.
+    Away {
+        keep: Option<PathBuf>,
+    },
+    /// Being read, to select `keep` once listed.
+    Reading {
+        keep: Option<PathBuf>,
+    },
     Listed(folders::Listing),
     /// Why it, or its machine, couldn't be read.
     Unread(SharedString),
@@ -790,7 +880,7 @@ struct FolderList {
 impl FolderList {
     fn refilter(&mut self) {
         self.rows = match &self.contents {
-            Contents::Reading => Vec::new(),
+            Contents::Away { .. } | Contents::Reading { .. } => Vec::new(),
             Contents::Unread(why) => vec![Row::Unread(why.clone())],
             Contents::Listed(listing) => listing
                 .subfolders
@@ -824,6 +914,13 @@ impl FolderList {
         (!self.filter.is_empty() && self.folder_rows() > 0).then(IndexPath::default)
     }
 
+    /// The row of the subfolder at `path`, if it is shown.
+    fn row_of(&self, path: &Path) -> Option<IndexPath> {
+        (0..self.rows.len())
+            .find(|&row| self.path_at(row).as_deref() == Some(path))
+            .map(IndexPath::new)
+    }
+
     fn path_at(&self, row: usize) -> Option<PathBuf> {
         let subfolder = self.subfolder(self.rows.get(row)?)?;
         Some(self.style.join(&self.folder, &subfolder.name))
@@ -837,7 +934,7 @@ impl FolderList {
                 .real
                 .as_ref()
                 .map(|real| self.style.join(real, name)),
-            Contents::Reading | Contents::Unread(_) => None,
+            Contents::Away { .. } | Contents::Reading { .. } | Contents::Unread(_) => None,
         };
         self.projects
             .iter()
@@ -948,7 +1045,7 @@ impl ListDelegate for FolderList {
             .text_sm()
             .text_color(muted);
         match self.contents {
-            Contents::Reading => shown.child(Spinner::new().small()),
+            Contents::Away { .. } | Contents::Reading { .. } => shown.child(Spinner::new().small()),
             _ if self.filter.is_empty() => shown.child("No folders here"),
             _ => shown.child(format!("No folder starts with {}", self.filter)),
         }

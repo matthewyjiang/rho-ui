@@ -34,12 +34,12 @@ use super::{
     configured::{
         project_picker, redacted_url, refresh_button, too_old, trust_hint, unlisted, Shown,
     },
-    described, machine_picker, page_header, status_mark, unreachable_note, value, Mark,
-    SettingsView, Tone, CONTROL_REMS,
+    described, machine_picker, page_header, status_mark, value, Mark, SettingsView, Tone,
+    CONTROL_REMS,
 };
 use crate::{
     configured::{short, Answer, Change, ChangeState, Configured, UpdateAllState},
-    machines::MachineId,
+    machines::{unreachable_note, MachineId},
     workspaces::tilde,
 };
 

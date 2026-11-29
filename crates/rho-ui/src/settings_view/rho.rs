@@ -34,11 +34,9 @@ use rho_ui_core::{
     AgentSettings,
 };
 
-use super::{
-    machine_picker, page_header, unreachable_note, PickedMachine, SettingsView, CONTROL_REMS,
-};
+use super::{machine_picker, page_header, PickedMachine, SettingsView, CONTROL_REMS};
 use crate::{
-    machines::{MachineId, Machines},
+    machines::{unreachable_note, MachineId, Machines},
     rho_settings::{Loaded, RhoSettings},
 };
 use models::ModelPicker;

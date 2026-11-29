@@ -165,7 +165,7 @@ fn compare_item(
     let summary = match sync.compare() {
         Compare::Idle => [sync.from(), to]
             .into_iter()
-            .find_map(|machine| super::unreachable_note(machines, machine))
+            .find_map(|machine| machines::unreachable_note(machines, machine))
             .unwrap_or_else(|| "Connecting…".to_owned()),
         Compare::Reading => "Reading both machines…".to_owned(),
         Compare::Failed(why) => format!("Couldn't read them: {why}"),
