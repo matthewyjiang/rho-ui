@@ -9,6 +9,7 @@ fn project_row(machine: &MachineId, path: &Path) -> &'static str {
 }
 
 /// The row of a lead's pick the draft's machine lacks.
+#[cfg(unix)]
 fn missing_row(machine: &MachineId, path: &Path) -> &'static str {
     format!("project-missing-{machine}:{}", path.display()).leak()
 }
@@ -23,6 +24,7 @@ fn folders<const N: usize>(dir: &Path, names: [&str; N]) -> [PathBuf; N] {
 }
 
 /// Whether the lead's draft's session is open on `machine`.
+#[cfg(unix)]
 fn draft_on(machine: MachineId) -> impl Fn(&Window, &App, &RhoApp) -> bool {
     move |_, cx, app| {
         app.draft().is_some_and(|draft| {
