@@ -1356,14 +1356,15 @@ impl Session {
     /// Adds an open request, replacing one of the same ID: an attach
     /// response and its replay may both carry it.
     fn open_input(&mut self, request: InputRequest) {
-        match self
-            .inputs
-            .iter_mut()
-            .find(|open| open.id() == request.id())
-        {
+        match self.input_mut(request.id()) {
             Some(open) => *open = request,
             None => self.inputs.push(request),
         }
+    }
+
+    /// Open request `id`, if it is open.
+    fn input_mut(&mut self, id: InputId) -> Option<&mut InputRequest> {
+        self.inputs.iter_mut().find(|open| open.id() == id)
     }
 
     /// Records a steer the running turn accepted, as `id`. It shows in
@@ -1674,9 +1675,10 @@ impl Session {
     }
 
     /// Follows the session's open requests: one opened, closed, held, which
-    /// drops its timeout, or whose queued clock started. A request nobody answered by its deadline
-    /// leaves a notice of the answer the agent continued with, the entry
-    /// this returns: the user may have been about to answer it.
+    /// drops its timeout, or whose queued clock started. A request nobody
+    /// answered by its deadline leaves a notice of the answer the agent
+    /// continued with, the entry this returns: the user may have been about
+    /// to answer it.
     fn track_input(
         &mut self,
         event: SessionEvent,
@@ -1715,20 +1717,12 @@ impl Session {
                 }));
             }
             SessionEvent::InputHeld { id } => {
-                let held = self
-                    .inputs
-                    .iter_mut()
-                    .find(|open| open.id() == InputId(id.0));
-                if let Some(request) = held {
+                if let Some(request) = self.input_mut(InputId(id.0)) {
                     request.hold();
                 }
             }
             SessionEvent::InputTimeoutStarted { id, deadline_ms } => {
-                let started = self
-                    .inputs
-                    .iter_mut()
-                    .find(|open| open.id() == InputId(id.0));
-                if let Some(request) = started {
+                if let Some(request) = self.input_mut(InputId(id.0)) {
                     request.start_clock(deadline_ms);
                 }
             }

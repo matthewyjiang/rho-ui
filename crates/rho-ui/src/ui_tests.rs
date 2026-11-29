@@ -1336,6 +1336,25 @@ fn a_queued_question_counts_down_once_its_clock_starts() {
         "the whole timeout, from the event's deadline: {countdown:?}"
     );
     ui.shot("countdown");
+
+    // A queued one holds on the first key too, so its clock never starts.
+    new_session_with(&mut ui, "questions queued");
+    ui.wait_until("the queued card, with the keyboard", |window, cx, app| {
+        app.active_session().is_some_and(|view| {
+            let view = view.read(cx);
+            let queued = view.session().inputs().first().and_then(|o| o.timeout());
+            queued.is_some_and(rho_ui_core::Timeout::is_queued)
+                && !view.composer_focus_handle(cx).is_focused(window)
+        })
+    });
+    ui.act(|window, cx| window.press("down", cx));
+    ui.wait_for_session("the hold", |session| {
+        session
+            .inputs()
+            .first()
+            .is_some_and(|open| open.timeout().is_none())
+    });
+    assert_eq!(ui.fake().session_holds(), 1, "the queued question is held");
 }
 
 /// A denial carries the user's reason, and a plan approval their feedback.

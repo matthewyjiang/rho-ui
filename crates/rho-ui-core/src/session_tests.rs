@@ -746,9 +746,10 @@ fn a_timed_out_question_leaves_the_answer_the_agent_continued_with() {
 }
 
 /// A timed question queued behind an older request counts nothing down
-/// until the daemon starts its clock, whether the attach listed it or it
-/// came after. Only the request the event names starts; a held one stays
-/// held, and an id nobody knows changes nothing.
+/// until the daemon starts its clock. The one the attach listed starts
+/// from the event's deadline; the one that came after stays queued, as
+/// the event names only the first. A held one stays held, and an id nobody
+/// knows changes nothing.
 #[test]
 fn a_queued_question_counts_down_once_its_clock_starts() {
     let question = |id: u64| {

@@ -116,9 +116,8 @@ impl Queue {
         let timeout = behind
             .iter()
             .filter_map(InputRequest::timeout)
-            .filter_map(|timeout| Some((timeout.remaining(now)?, timeout)))
-            .min_by_key(|(left, _)| *left)
-            .map(|(_, timeout)| timeout);
+            .filter(|timeout| !timeout.is_queued())
+            .min_by_key(|timeout| timeout.remaining(now));
         Self {
             behind: behind.len(),
             timeout: timeout.cloned(),
@@ -430,28 +429,24 @@ impl InputCard {
     fn render_timeout(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let timeout = self.request.timeout()?;
         let fallback = timeout.fallback();
-        let (line, label) = match timeout.remaining(SystemTime::now()) {
+        let (line, label, color) = match timeout.remaining(SystemTime::now()) {
             None => (
                 format!("Continuing with {fallback}; the countdown waits for an earlier request"),
                 format!(
                     "Continuing with {fallback} unless you start on it; \
                      the countdown starts once an earlier request closes"
                 ),
+                cx.theme().muted_foreground,
             ),
             Some(left) if left.is_zero() => {
                 let line = format!("Continuing with {fallback}");
-                (line.clone(), line)
+                (line.clone(), line, cx.theme().warning)
             }
             Some(left) => {
                 let line = format!("Continuing with {fallback} in {}", countdown(left));
                 let label = format!("{line} unless you start on it");
-                (line, label)
+                (line, label, cx.theme().warning)
             }
-        };
-        let color = if timeout.is_queued() {
-            cx.theme().muted_foreground
-        } else {
-            cx.theme().warning
         };
         // One short line, as rho asks the model for; a longer one is cut,
         // whole in its tooltip, so the questions stay in view.

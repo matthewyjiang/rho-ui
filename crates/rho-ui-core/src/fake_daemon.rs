@@ -861,7 +861,7 @@ impl FakeDaemon {
     ///
     /// # Panics
     ///
-    /// Panics if the session has no open request with a timeout.
+    /// Panics if the session has no open request with a queued timeout.
     pub fn start_input_clock(&self, id: &str) {
         let mut state = self.service.lock();
         let session = state.sessions.get_mut(id).expect("the session is open");
@@ -871,6 +871,7 @@ impl FakeDaemon {
             .timeout
             .as_mut()
             .expect("the request has a deadline");
+        assert!(timeout.queued, "the clock starts once, from queued");
         let deadline_ms = service::question_deadline_ms();
         timeout.start(deadline_ms);
         let id = request.id;

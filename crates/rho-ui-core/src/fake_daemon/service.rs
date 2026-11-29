@@ -434,7 +434,11 @@ fn other_ask(prompt: &str) -> Option<(Ask, Option<InputTimeout>)> {
         }
         "questions timeout" => Some((questions(None), Some(lang_timeout()))),
         "questions queued" => {
+            // Its earliest deadline, which no client counts down to: a
+            // minute from now, short of the whole timeout it gets on start.
+            let earliest = SystemTime::now() + Duration::from_secs(60);
             let queued = InputTimeout {
+                deadline_ms: unix_ms(earliest),
                 queued: true,
                 ..lang_timeout()
             };
@@ -457,12 +461,16 @@ const QUESTION_TIMEOUT: Duration = Duration::from_secs(300);
 /// When a timed question started now is answered, Unix time in
 /// milliseconds.
 pub(super) fn question_deadline_ms() -> u64 {
-    let deadline = SystemTime::now() + QUESTION_TIMEOUT;
-    let deadline_ms = deadline
+    unix_ms(SystemTime::now() + QUESTION_TIMEOUT)
+}
+
+/// `time` as Unix time in milliseconds.
+fn unix_ms(time: SystemTime) -> u64 {
+    let ms = time
         .duration_since(UNIX_EPOCH)
         .expect("the clock is past 1970")
         .as_millis();
-    u64::try_from(deadline_ms).expect("a deadline before 2554")
+    u64::try_from(ms).expect("a time before 2554")
 }
 
 /// The running timeout of the questions about the language.
