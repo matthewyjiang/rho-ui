@@ -430,7 +430,7 @@ fn machine_dropdown(
     let choices: Vec<(MachineId, SharedString, Icon)> = machines
         .iter()
         .map(|machine| {
-            let icon = Icon::new(machine.icon.lucide());
+            let icon = Icon::new(machine.icon);
             (machine.id.clone(), machine.label.clone(), icon)
         })
         .collect();
@@ -451,7 +451,7 @@ fn machine_dropdown(
                 h_flex()
                     .min_w_0()
                     .gap_2()
-                    .child(Icon::new(icon.lucide()).small().flex_shrink_0())
+                    .child(Icon::new(icon).small().flex_shrink_0())
                     .child(
                         div()
                             .min_w_0()

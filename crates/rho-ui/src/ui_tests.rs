@@ -8372,7 +8372,7 @@ fn a_compaction_shows_as_a_divider() {
 /// once, at the chosen machine's checkout, and choosing the other machine
 /// moves the draft to its checkout there.
 /// A machine that can't be reached says so with Retry while the others
-/// work on.
+/// work on. A session on another machine names it after its title.
 #[test]
 fn machines_list_side_by_side() {
     let local = FakeDaemon::start(Script::default());
@@ -8429,6 +8429,8 @@ fn machines_list_side_by_side() {
     });
     ui.shot("listed");
 
+    open_a_local_session(&mut ui);
+
     // The workstation's running session replays from its own daemon.
     ui.click("session-workstation-tui-1");
     ui.wait_for_session("the workstation's turn under way", |session| {
@@ -8438,6 +8440,12 @@ fn machines_list_side_by_side() {
         let view = ui.app.read(cx).active_session().expect("a session is open");
         assert_eq!(view.read(cx).key().machine, there);
     });
+    assert_eq!(
+        ui.label("title-machine").as_deref(),
+        Some("On Workstation"),
+        "its title bar says where it runs"
+    );
+    ui.shot("remote-session");
 
     // A new session from there starts there, and moves to the
     // workstation's project.
@@ -8478,6 +8486,20 @@ fn machines_list_side_by_side() {
     });
 
     choose_this_machine(&mut ui);
+}
+
+/// Opens this machine's session, whose title bar needs no word on where
+/// it runs.
+fn open_a_local_session(ui: &mut Harness) {
+    ui.click("session-local-s1");
+    ui.wait_until("this machine's session open", |window, _, _| {
+        is_visible(window, "session-title")
+    });
+    assert_eq!(
+        ui.label("title-machine"),
+        None,
+        "a local session has no tag"
+    );
 }
 
 /// Waits for the project list of a draft on the workstation: `app` once,

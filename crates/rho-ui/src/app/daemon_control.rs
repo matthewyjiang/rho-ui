@@ -155,7 +155,7 @@ impl RhoApp {
             .machines
             .read(cx)
             .tag(machine)
-            .map_or_default(|label| format!(" on {label}"));
+            .map_or_default(|tag| format!(" on {}", tag.label));
         let (title, ok, icon) = match control {
             Control::Restart => (format!("Restart Rho{on}?"), "Restart", Lucide::RotateCw),
             Control::Stop => (format!("Stop Rho{on}?"), "Stop", Lucide::Square),

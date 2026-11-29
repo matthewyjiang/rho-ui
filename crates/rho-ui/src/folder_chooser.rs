@@ -30,7 +30,7 @@ use gpui_kit::component::{
     separator::Separator,
     spinner::Spinner,
     tag::Tag,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size,
     WindowExt as _,
 };
 use gpui_kit::{
@@ -528,12 +528,16 @@ impl FolderChooser {
         };
         DialogTitle::new().child(
             h_flex().gap_2().child("Add a project on").child(
-                // Kit's Tag holds a label; its dot is a plain circle,
-                // as Kit's dot Badge only marks another element.
+                // Kit's Tag holds a label: the machine's icon, its dot
+                // saying how its connection is doing, goes beside it.
                 Tag::secondary().small().child(
                     h_flex()
                         .gap_1p5()
-                        .child(div().size_2().rounded_full().bg(color))
+                        .child(
+                            machines
+                                .icon(&self.machine)
+                                .with_status(Size::XSmall, color),
+                        )
                         .child(machines.label(&self.machine)),
                 ),
             ),

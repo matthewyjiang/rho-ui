@@ -2,7 +2,9 @@
 //! 32, chosen on Settings → Machines, else [`MachineIcon::default_for`] the
 //! machine. The settings file keeps a chosen one by its Lucide name.
 
-use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::assets::{IconName as Lucide, IconNamed};
+use gpui_kit::component::{badge::Badge, Icon, Sizable as _, Size};
+use gpui_kit::{Hsla, ParentElement as _, SharedString};
 
 use crate::machines::MachineId;
 
@@ -151,6 +153,23 @@ impl MachineIcon {
             Bolt => ("zap", Lucide::Zap, "Bolt"),
             Heart => ("heart", Lucide::Heart, "Heart"),
         }
+    }
+
+    /// Its glyph at `size`, marked with a dot of `status`, the colour that
+    /// says how the machine's connection is doing.
+    pub(crate) fn with_status(self, size: Size, status: Hsla) -> Badge {
+        Badge::new()
+            .dot()
+            .color(status)
+            .child(Icon::new(self.lucide()).with_size(size))
+    }
+}
+
+/// Lets Kit's `Icon` and icon setters take a [`MachineIcon`] as they take
+/// one of its own.
+impl IconNamed for MachineIcon {
+    fn path(self) -> SharedString {
+        self.lucide().path()
     }
 }
 

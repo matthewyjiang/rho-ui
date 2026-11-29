@@ -95,7 +95,7 @@ use crate::{
     composer::{Composer, ComposerMode, ComposerState, McpLink},
     input_card::{InputCard, InputCardEvent, Queue},
     leads::Kind,
-    machines::{Place, SessionKey},
+    machines::{Machines, Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
     path_links::{LinksEvent, PathLinks, Target},
@@ -278,6 +278,8 @@ pub(crate) struct SessionView {
     /// Where the title bar reads the session's pull request, redrawn as
     /// it changes; see [`Self::with_pull_requests`].
     prs: Option<(Entity<PullRequests>, Subscription)>,
+    /// Where the title bar reads the session's machine.
+    machines: Entity<Machines>,
     /// Where the transcript reads what the sessions its steps acted on are
     /// doing, kept up to date as it changes; see [`Self::with_session_list`].
     session_list: Option<(Entity<SidebarView>, Subscription)>,
@@ -372,7 +374,7 @@ impl SessionView {
         daemon: Daemon,
         mut session: Session,
         workspace: WorkspaceRef,
-        remote: Option<SharedString>,
+        machines: &Entity<Machines>,
         loading: Loading,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -387,6 +389,7 @@ impl SessionView {
         } else {
             Recorded::default()
         };
+        let remote = machines.read(cx).remote_label(&cwd.machine);
         let composer = cx.new(|cx| ComposerState::new(remote, window, cx));
         let input = composer.read(cx).input().clone();
         let settings = cx.new(|cx| {
@@ -409,21 +412,15 @@ impl SessionView {
             cx,
         );
         let processes = cx.new(|_| Processes::new(daemon.clone(), session.id().clone()));
-        let subscriptions =
+        let mut subscriptions =
             vec![
                 cx.subscribe_in(&settings, window, Self::on_settings_event),
                 // The rows say what the daemon read of each process.
                 cx.observe(&processes, |_, _, cx| cx.notify()),
-                // The jump-to-latest button follows the scroll position.
-                cx.observe(transcript.scroller(), Self::scroller_changed),
-                // A picture a message shows was read.
-                cx.subscribe(transcript.pictures(), |this, _, read: &PictureRead, cx| {
-                    this.transcript.picture_read(read, cx);
-                    cx.notify();
-                }),
-                cx.subscribe(transcript.links(), Self::on_links_event),
-                // The title bar shows the project, which can change.
+                // The title bar shows the project and the machine, which
+                // can change.
                 cx.observe(workspace.table(), |_, _, cx| cx.notify()),
+                cx.observe(machines, |_, _, cx| cx.notify()),
                 cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                     match event {
                         InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
@@ -434,6 +431,7 @@ impl SessionView {
                 // Attachments added or removed.
                 cx.observe(&composer, |_, _, cx| cx.notify()),
             ];
+        subscriptions.extend(Self::follow_transcript(&transcript, cx));
         let mut view = Self {
             daemon,
             session,
@@ -451,6 +449,7 @@ impl SessionView {
             sign_in: None,
             added_dirs,
             prs: None,
+            machines: machines.clone(),
             session_list: None,
             card: None,
             outgoing: None,
@@ -513,9 +512,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let (workspace, remote) = {
+        let (workspace, machines) = {
             let parent = parent.read(cx);
-            (parent.workspace.clone(), parent.composer.read(cx).remote())
+            (parent.workspace.clone(), parent.machines.clone())
         };
         // The title bar names every session above this one, and the
         // projects of the one at the top.
@@ -540,7 +539,7 @@ impl SessionView {
             daemon,
             session,
             workspace,
-            remote,
+            &machines,
             Loading::Attaching,
             window,
             cx,
@@ -566,15 +565,15 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let (workspace, remote) = {
+        let (workspace, machines) = {
             let parent = parent.read(cx);
-            (parent.workspace.clone(), parent.composer.read(cx).remote())
+            (parent.workspace.clone(), parent.machines.clone())
         };
         let view = Self::new(
             daemon,
             session,
             workspace,
-            remote,
+            &machines,
             Loading::Attaching,
             window,
             cx,
@@ -645,6 +644,20 @@ impl SessionView {
         let redraw = cx.observe(&prs, |_, _, cx| cx.notify());
         self.prs = Some((prs, redraw));
         self
+    }
+
+    /// What the view follows in `transcript`: its scroll position, for the
+    /// jump-to-latest button, a picture a message shows being read, and its
+    /// links.
+    fn follow_transcript(transcript: &Transcript, cx: &mut Context<'_, Self>) -> [Subscription; 3] {
+        [
+            cx.observe(transcript.scroller(), Self::scroller_changed),
+            cx.subscribe(transcript.pictures(), |this, _, read: &PictureRead, cx| {
+                this.transcript.picture_read(read, cx);
+                cx.notify();
+            }),
+            cx.subscribe(transcript.links(), Self::on_links_event),
+        ]
     }
 
     /// Shows what the sessions the transcript's steps acted on are doing, as
@@ -2335,7 +2348,8 @@ impl SessionView {
             next = view.read(cx).parent();
             above.push(view);
         }
-        let mut bar = TitleBar::new(&self.projects(cx), self.title());
+        let tag = self.machines.read(cx).remote_tag(&self.key().machine);
+        let mut bar = TitleBar::new(&self.projects(cx), self.title()).machine(tag);
         let this = cx.entity().downgrade();
         if !self.in_no_project(cx) {
             bar = bar.on_project({

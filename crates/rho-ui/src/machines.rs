@@ -270,6 +270,13 @@ impl Entry {
     }
 }
 
+/// A machine as named beside something on it: its label, after its icon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MachineTag {
+    pub(crate) label: SharedString,
+    pub(crate) icon: MachineIcon,
+}
+
 /// Every machine rho-ui connects to, this one first, with how each
 /// connection is doing: the one record of them the views read.
 #[derive(Debug, Default)]
@@ -398,10 +405,22 @@ impl Machines {
             .map_or_default(|machine| machine.clone_folder.clone())
     }
 
-    /// The label to show beside something on `id`: none with one machine,
-    /// where it would tell nothing.
-    pub(crate) fn tag(&self, id: &MachineId) -> Option<SharedString> {
-        self.several().then(|| self.label(id))
+    /// What to show beside something on `id`: none with one machine, where
+    /// it would tell nothing.
+    pub(crate) fn tag(&self, id: &MachineId) -> Option<MachineTag> {
+        self.several().then(|| MachineTag {
+            label: self.label(id),
+            icon: self.icon(id),
+        })
+    }
+
+    /// The label and icon of `id` when it is remote: the tag shown where
+    /// this machine goes without saying.
+    pub(crate) fn remote_tag(&self, id: &MachineId) -> Option<MachineTag> {
+        (!id.is_local()).then(|| MachineTag {
+            label: self.label(id),
+            icon: self.icon(id),
+        })
     }
 
     /// The label of `id` when it is remote, whose agent can't read this

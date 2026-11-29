@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 
 use super::{on_click, Filter, MachineChoice, Part, ProjectChoice, SidebarView};
+use crate::machines::MachineTag;
 use crate::sidebar::badge;
 
 /// The chips' height at most before they scroll, so many chips can't push
@@ -95,9 +96,9 @@ pub(in crate::sidebar) fn chips(
     )
 }
 
-/// A chosen project's chip: its badge and name, its machine's label when
-/// that isn't this machine, as two machines' checkouts share a name, and ×
-/// to stop keeping to it.
+/// A chosen project's chip: its badge and name, its machine's icon and
+/// label when that isn't this machine, as two machines' checkouts share a
+/// name, and × to stop keeping to it.
 fn project_chip(project: &ProjectChoice, view: &WeakEntity<SidebarView>, cx: &App) -> AnyElement {
     let place = project.place.clone();
     chip(
@@ -107,10 +108,13 @@ fn project_chip(project: &ProjectChoice, view: &WeakEntity<SidebarView>, cx: &Ap
             .min_w_0()
             .gap_1()
             .child(div().min_w_0().truncate().child(project.name.clone()))
-            .children((project.machine.clone()).map(|machine| {
-                (div().min_w_0().truncate())
+            .children((project.machine.clone()).map(|MachineTag { label, icon }| {
+                h_flex()
+                    .min_w_0()
+                    .gap_1()
                     .text_color(cx.theme().muted_foreground)
-                    .child(machine)
+                    .child(Icon::new(icon).xsmall().flex_shrink_0())
+                    .child(div().min_w_0().truncate().child(label))
             }))
             .into_any_element(),
         Button::new(project.element_id(Part::Chip))
@@ -119,13 +123,13 @@ fn project_chip(project: &ProjectChoice, view: &WeakEntity<SidebarView>, cx: &Ap
     )
 }
 
-/// A hidden machine's chip: its status dot and its label struck through,
-/// and × to show it again.
+/// A hidden machine's chip: its icon with its status dot, its label struck
+/// through, and × to show it again.
 fn machine_chip(machine: &MachineChoice, view: &WeakEntity<SidebarView>, cx: &App) -> AnyElement {
     let id = machine.id.clone();
     chip(
         cx,
-        machine.connection.dot(cx).into_any_element(),
+        machine.mark(cx),
         div()
             .min_w_0()
             .truncate()

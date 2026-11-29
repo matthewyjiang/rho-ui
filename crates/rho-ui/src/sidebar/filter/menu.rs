@@ -25,6 +25,7 @@ use gpui_kit::{
 use std::rc::Rc;
 
 use super::{on_click, Connection, Filter, MachineChoice, Offer, Part, ProjectChoice, SidebarView};
+use crate::machine_icon::MachineIcon;
 use crate::machines::MachineId;
 use crate::session_list::contains_ignore_case;
 use crate::sidebar::badge;
@@ -64,7 +65,7 @@ pub(super) fn render(
         .filter(|(project, _)| {
             contains_ignore_case(&project.name, query)
                 || (project.machine.as_ref())
-                    .is_some_and(|machine| contains_ignore_case(machine, query))
+                    .is_some_and(|machine| contains_ignore_case(&machine.label, query))
         })
         .map(|(project, families)| rows.project(project, *families, window, cx))
         .collect();
@@ -168,7 +169,7 @@ impl Rows<'_> {
                 id: project.element_id(Part::Row),
                 only_id: project.element_id(Part::Only),
                 name: project.name.clone(),
-                sub: project.machine.clone(),
+                sub: (project.machine.as_ref()).map(|tag| (Some(tag.icon), tag.label.clone())),
                 on: chosen,
                 dimmed: !chosen && !self.filter.projects().is_empty(),
                 count: Some(families),
@@ -201,11 +202,11 @@ impl Rows<'_> {
                 id: machine.element_id(Part::Row),
                 only_id: machine.element_id(Part::Only),
                 name: machine.label.clone(),
-                sub: Some(machine.connection.words(&machine.id).into()),
+                sub: Some((None, machine.connection.words(&machine.id).into())),
                 on: shown,
                 dimmed: !shown,
                 count: known.then_some(families),
-                mark: machine.connection.dot(cx).into_any_element(),
+                mark: machine.mark(cx),
             },
             on_click(self.view, move |filter| filter.toggle_machine(&id)),
             on_click(self.view, move |filter| {
@@ -299,11 +300,13 @@ impl Rows<'_> {
                             .when(row.dimmed, |this| this.opacity(0.5))
                             .child(row.mark)
                             .child(div().min_w_0().truncate().child(row.name))
-                            .children(row.sub.map(|sub| {
-                                div()
+                            .children(row.sub.map(|(icon, sub)| {
+                                h_flex()
                                     .flex_shrink_0()
+                                    .gap_1()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
+                                    .children(icon.map(|icon| Icon::new(icon).xsmall()))
                                     .child(sub)
                             })),
                     )
@@ -318,8 +321,9 @@ struct Row {
     id: SharedString,
     only_id: SharedString,
     name: SharedString,
-    /// Muted words after the name.
-    sub: Option<SharedString>,
+    /// Muted words after the name, with an icon before them: the
+    /// project's machine's.
+    sub: Option<(Option<MachineIcon>, SharedString)>,
     /// Checked: a project kept to, a machine shown.
     on: bool,
     /// Faded: a project the filter leaves out, a hidden machine.
@@ -327,7 +331,7 @@ struct Row {
     /// Its families of sessions; `None`, drawn as a dash, when rho-ui
     /// can't tell.
     count: Option<usize>,
-    /// Its badge or status dot.
+    /// Its badge, or its icon with a status dot.
     mark: AnyElement,
 }
 

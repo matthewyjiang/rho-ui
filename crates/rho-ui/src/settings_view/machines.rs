@@ -454,7 +454,7 @@ impl IconPicker {
         let button = Button::new(SharedString::from(format!("machine-icon-{machine}")))
             .ghost()
             .small()
-            .icon(icon.lucide())
+            .icon(icon)
             .dropdown_caret(true)
             .accessibility_label(name)
             .tooltip(icon.title());
@@ -490,7 +490,7 @@ fn icon_grid(
                         icon.name()
                     )))
                     .ghost()
-                    .icon(icon.lucide())
+                    .icon(icon)
                     .selected(icon == chosen)
                     .toggled(icon == chosen)
                     .accessibility_label(icon.title())
@@ -509,7 +509,7 @@ fn set_icon(machine: &MachineId, icon: MachineIcon, cx: &mut App) {
 }
 
 /// What a Name field says under it.
-const NAME_NOTE: &str = "Shown in the sidebar.";
+const NAME_NOTE: &str = "Shown, with its icon, beside what runs on it.";
 
 /// What a clone folder field says under it; the field shows the default.
 const CLONE_FOLDER_NOTE: &str = "Where the project list clones repositories.";

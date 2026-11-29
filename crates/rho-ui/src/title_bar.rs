@@ -15,7 +15,9 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    h_flex, ActiveTheme as _, IconName, Sizable as _, StyledExt as _,
+    h_flex,
+    tag::Tag,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -24,6 +26,7 @@ use gpui_kit::{
 };
 
 use crate::{
+    machines::MachineTag,
     project_stack::{self, Naming, ProjectStack},
     repo,
     right_panel::{self, PanelLayout},
@@ -66,6 +69,9 @@ pub(crate) struct TitleBar {
     /// shows.
     parents: Vec<(SharedString, Go)>,
     title: SharedString,
+    /// The machine the session runs on, after the title, when it isn't
+    /// this one.
+    machine: Option<MachineTag>,
     trailing: Option<AnyElement>,
 }
 
@@ -94,6 +100,7 @@ impl TitleBar {
             on_project: None,
             parents: Vec::new(),
             title: title.into(),
+            machine: None,
             trailing: None,
         }
     }
@@ -113,6 +120,12 @@ impl TitleBar {
         go: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.parents.push((label.into(), Box::new(go)));
+        self
+    }
+
+    /// Names the machine the session runs on after the title.
+    pub(crate) fn machine(mut self, machine: Option<MachineTag>) -> Self {
+        self.machine = machine;
         self
     }
 
@@ -202,9 +215,11 @@ impl RenderOnce for TitleBar {
                             .h_full()
                             .flex()
                             .items_center()
+                            .gap_2()
                             .font_medium()
                             .moves_window(DragArea::SessionTitle, window, cx)
-                            .child(div().min_w_0().truncate().child(self.title)),
+                            .child(div().min_w_0().truncate().child(self.title))
+                            .children(self.machine.map(machine_tag)),
                     ),
             )
             .children(self.trailing)
@@ -254,6 +269,29 @@ fn project_step(project: Project, go: Option<Go>, cx: &App) -> AnyElement {
             .into_any_element(),
         None => step.into_any_element(),
     }
+}
+
+/// The most the machine's label takes after the title, so the title keeps
+/// the bar: about 20 characters, an ssh host such as `me@node0.example.edu`,
+/// at roughly 0.4 rem a character in the tag's extra-small text.
+const MACHINE_LABEL_REMS: f32 = 10.;
+
+/// The tag after the title naming the session's machine, by icon and label.
+fn machine_tag(MachineTag { label, icon }: MachineTag) -> impl IntoElement {
+    Tag::secondary().small().flex_shrink_0().child(
+        h_flex()
+            .id("title-machine")
+            .test_support()
+            .aria_label(format!("On {label}"))
+            .gap_1()
+            .child(Icon::new(icon).xsmall().flex_shrink_0())
+            .child(
+                div()
+                    .max_w(rems(MACHINE_LABEL_REMS))
+                    .truncate()
+                    .child(label),
+            ),
+    )
 }
 
 /// `label` cut to [`PARENT_CHARS`] characters, the last an ellipsis, at a

@@ -388,12 +388,6 @@ impl ComposerState {
         cx.notify();
     }
 
-    /// The label of the remote machine the message goes to; see
-    /// [`Self::set_remote`].
-    pub(crate) fn remote(&self) -> Option<SharedString> {
-        self.remote.clone()
-    }
-
     /// Says the message goes to the remote machine labelled `remote`, or
     /// to this one with `None`. Files that would go by their path are
     /// refused there, and taken off when the message moves there.
