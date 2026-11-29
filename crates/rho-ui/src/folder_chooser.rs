@@ -222,7 +222,7 @@ impl FolderChooser {
             chooser: cx.weak_entity(),
             style,
             folder: start,
-            contents: Contents::Reading,
+            contents: Contents::Reading { keep: None },
             filter: String::new(),
             rows: Vec::new(),
             projects,
@@ -246,15 +246,16 @@ impl FolderChooser {
             cx.on_focus(&list_focus, window, |this, window, cx| {
                 this.path.update(cx, |path, cx| path.focus(window, cx));
             }),
-            // The title's dot follows the machine's connection, and a
-            // reconnect reads the folder shown again.
+            // The title's dot follows the machine's connection; a drop
+            // shows why in place of the folders, and a reconnect reads the
+            // folder shown again.
             cx.observe_in(machines, window, |this, _, window, cx| {
                 let away = this.away_note(cx).is_some();
                 let contents = &this.list.read(cx).delegate().contents;
                 if away != matches!(contents, Contents::Away { .. }) {
                     let keep = match contents {
-                        Contents::Away { keep } => keep.clone(),
-                        _ => this.selected(cx),
+                        Contents::Away { keep } | Contents::Reading { keep } => keep.clone(),
+                        Contents::Listed(_) | Contents::Unread(_) => this.selected(cx),
                     };
                     this.read(keep, window, cx);
                 }
@@ -337,7 +338,7 @@ impl FolderChooser {
             delegate.contents = if away {
                 Contents::Away { keep: keep.clone() }
             } else {
-                Contents::Reading
+                Contents::Reading { keep: keep.clone() }
             };
             delegate.refilter();
             list.set_selected_index(None, window, cx);
@@ -684,7 +685,8 @@ impl FolderChooser {
 
     /// Why the machine can't be read, in place of its folders, with what
     /// would connect it.
-    fn render_away(&self, why: String, cx: &App) -> impl IntoElement {
+    fn render_away(&self, cx: &App) -> impl IntoElement {
+        let why = self.away_note(cx).unwrap_or_default();
         let status = self.machines.read(cx).status(&self.machine);
         let connecting = matches!(status, None | Some(MachineStatus::Connecting));
         // As the sidebar asks for a connection.
@@ -786,13 +788,9 @@ impl FolderChooser {
 impl Render for FolderChooser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let body = (window.rem_size() * BODY_REMS).min(window.viewport_size().height * 0.5);
-        let away = matches!(
-            self.list.read(cx).delegate().contents,
-            Contents::Away { .. }
-        );
-        let folders = match self.away_note(cx).filter(|_| away) {
-            Some(why) => self.render_away(why, cx).into_any_element(),
-            None => List::new(&self.list).into_any_element(),
+        let folders = match self.list.read(cx).delegate().contents {
+            Contents::Away { .. } => self.render_away(cx).into_any_element(),
+            _ => List::new(&self.list).into_any_element(),
         };
         v_flex()
             .key_context(CONTEXT)
@@ -843,12 +841,17 @@ fn common_prefix(names: &[String]) -> String {
 
 /// What the folder shown holds, as far as it is read.
 enum Contents {
-    /// Its machine isn't connected, so it is read once it is, selecting
-    /// `keep` again, the subfolder selected when the connection went.
+    /// Its machine isn't connected, exactly while
+    /// [`FolderChooser::away_note`] says why: the machines observer keeps
+    /// it so. It is read once the machine is, selecting `keep` again, the
+    /// subfolder selected when the connection went.
     Away {
         keep: Option<PathBuf>,
     },
-    Reading,
+    /// Being read, to select `keep` once listed.
+    Reading {
+        keep: Option<PathBuf>,
+    },
     Listed(folders::Listing),
     /// Why it, or its machine, couldn't be read.
     Unread(SharedString),
@@ -877,7 +880,7 @@ struct FolderList {
 impl FolderList {
     fn refilter(&mut self) {
         self.rows = match &self.contents {
-            Contents::Away { .. } | Contents::Reading => Vec::new(),
+            Contents::Away { .. } | Contents::Reading { .. } => Vec::new(),
             Contents::Unread(why) => vec![Row::Unread(why.clone())],
             Contents::Listed(listing) => listing
                 .subfolders
@@ -931,7 +934,7 @@ impl FolderList {
                 .real
                 .as_ref()
                 .map(|real| self.style.join(real, name)),
-            Contents::Away { .. } | Contents::Reading | Contents::Unread(_) => None,
+            Contents::Away { .. } | Contents::Reading { .. } | Contents::Unread(_) => None,
         };
         self.projects
             .iter()
@@ -1042,8 +1045,7 @@ impl ListDelegate for FolderList {
             .text_sm()
             .text_color(muted);
         match self.contents {
-            // Away shows in its place, unless it just connected.
-            Contents::Away { .. } | Contents::Reading => shown.child(Spinner::new().small()),
+            Contents::Away { .. } | Contents::Reading { .. } => shown.child(Spinner::new().small()),
             _ if self.filter.is_empty() => shown.child("No folders here"),
             _ => shown.child(format!("No folder starts with {}", self.filter)),
         }

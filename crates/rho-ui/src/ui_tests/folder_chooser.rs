@@ -307,9 +307,9 @@ fn the_folder_chooser_adds_a_project_on_a_remote_machine() {
 }
 
 /// While box's connection is gone, the chooser says why in place of its
-/// folders, with Retry, and adds or opens nothing. Retry connects box again, and
-/// the chooser reads the folder it shows again, what was typed and the
-/// selected folder kept.
+/// folders, with Retry, and adds or opens nothing. Retry connects box
+/// again, and the chooser reads the folder it shows again, what was typed
+/// and the selected folder kept.
 #[test]
 fn the_folder_chooser_lists_again_when_its_machine_reconnects() {
     let mut on = OnBox::open("folder-chooser-reconnect", &["wiki"]);
@@ -342,7 +342,8 @@ fn the_folder_chooser_lists_again_when_its_machine_reconnects() {
         assert_eq!(add.disabled(), Some(true));
     });
     ui.shot("away");
-    // Enter goes into no folder it doesn't show.
+    // Enter goes into no folder it doesn't show: into wiki, www below
+    // would never list.
     ui.act(|window, cx| window.press("enter", cx));
 
     ui.click("folder-retry");
