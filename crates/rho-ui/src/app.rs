@@ -190,6 +190,11 @@ struct Connection {
     jobs: Option<Vec<Job>>,
     /// The latest `list_sessions`; a newer refresh replaces it.
     sessions_task: Task<()>,
+    /// The sessions a draft's first message starts in a new worktree or
+    /// folder, held from their attach until a view takes them or they are
+    /// let go, so the replay that may come first reaches them (see
+    /// [`RhoApp::start_in`]).
+    starting: Vec<Session>,
 }
 
 impl Connection {
@@ -205,7 +210,19 @@ impl Connection {
             jobs_task: Task::ready(()),
             jobs: None,
             sessions_task: Task::ready(()),
+            starting: Vec::new(),
         }
+    }
+
+    /// Session `id` in [`Self::starting`], if held there.
+    fn starting_mut(&mut self, id: &SessionId) -> Option<&mut Session> {
+        self.starting.iter_mut().find(|held| held.id() == id)
+    }
+
+    /// Takes session `id` from [`Self::starting`], if held there.
+    fn take_starting(&mut self, id: &SessionId) -> Option<Session> {
+        let at = self.starting.iter().position(|held| held.id() == id)?;
+        Some(self.starting.swap_remove(at))
     }
 }
 
@@ -957,6 +974,11 @@ impl RhoApp {
                     }
                 } else if let Some(draft) = self.draft_with(&session, cx) {
                     draft.update(cx, |draft, cx| draft.apply(update, window, cx));
+                } else if let Some(held) = self
+                    .connection_mut(machine)
+                    .and_then(|connection| connection.starting_mut(&session.id))
+                {
+                    held.apply(update);
                 }
             }
             DaemonEvent::Detached { session, reason } => {
@@ -1671,6 +1693,7 @@ impl RhoApp {
             let opened = async {
                 let (setup, dir) = opening.open(&daemon, &cwd.path).await?;
                 let mut session = Session::from_setup(setup);
+                let id = session.id().clone();
                 // Nothing follows the session yet, so its events about these
                 // changes go nowhere; the answers carry the settings.
                 let matched = match (options, session.options().cloned()) {
@@ -1692,29 +1715,44 @@ impl RhoApp {
                         if let Some(options) = options {
                             session.set_options(options);
                         }
-                        daemon.attach(session.id(), None).await
+                        // Held first: the replay may beat the attach's answer.
+                        // With no connection to hold it, there is none to use.
+                        let held = this.update(cx, |this, _| {
+                            let connection = this.connection_mut(&machine)?;
+                            connection.starting.push(session);
+                            Some(())
+                        });
+                        match held {
+                            Ok(Some(())) => daemon.attach(&id, None).await,
+                            Ok(None) | Err(_) => Err(DaemonError::Closed),
+                        }
                     }
                     Err(error) => Err(error),
                 };
-                Ok::<_, String>((session, dir, attached))
+                Ok::<_, String>((id, dir, attached))
             }
             .await;
             let abandoned = this.update_in(cx, |this, window, cx| {
                 let draft = draft
                     .upgrade()
                     .filter(|draft| this.is_current(&machine, epoch) && draft.read(cx).launching());
+                let opened = opened.map(|(id, dir, attached)| {
+                    let held = this
+                        .connection_mut(&machine)
+                        .and_then(|connection| connection.take_starting(&id));
+                    (held, id, dir, attached)
+                });
                 match (opened, draft) {
-                    (Ok((mut session, dir, Ok(attached))), Some(draft)) => {
+                    (Ok((Some(mut session), _, dir, Ok(attached))), Some(draft)) => {
                         this.opened_in(&opening, &machine, &dir, cx);
                         let cwd = Place::new(machine.clone(), attached.workspace());
                         session.attached(attached);
                         this.start_session(&draft, session, &cwd, prompt, window, cx);
                         None
                     }
-                    (Ok((session, dir, attached)), draft) => {
+                    (Ok((_, id, dir, attached)), draft) => {
                         // Not wanted, or not set up: unfollowed and unsaved,
                         // the daemon discards it, and its clean worktree.
-                        let id = session.id().clone();
                         let daemon = daemon.clone();
                         cx.spawn(async move |_, _| {
                             let _ = daemon.detach(&id).await;
