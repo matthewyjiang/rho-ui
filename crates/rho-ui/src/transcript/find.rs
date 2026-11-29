@@ -26,11 +26,11 @@ mod shown;
 
 use std::{cell::Cell, collections::BTreeSet, ops::Range, rc::Rc, time::Duration};
 
-use gpui_kit::base::text::RangeHighlight;
+use gpui_kit::base::{text::RangeHighlight, SelectableText};
 use gpui_kit::component::{text::TextViewState, ActiveTheme as _};
 use gpui_kit::{
-    canvas, combine_highlights, div, px, size, AnyElement, App, Bounds, Entity, HighlightStyle,
-    Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, StyledText,
+    combine_highlights, AnyElement, App, ElementId, Entity, HighlightStyle, Hsla, IntoElement,
+    SharedString,
 };
 use regex::{Regex, RegexBuilder};
 use rho_ui_core::{Entry, Row};
@@ -275,13 +275,11 @@ impl Hits {
     }
 }
 
-/// How long the transcript keeps trying to scroll a match into view: as
-/// long as Kit's text view tries for its own reveals.
+/// How long after moving to a match the transcript still scrolls it into
+/// view once its text is drawn: as long as Kit's text view tries for its
+/// own reveals. Past it, a text scrolled back into view stays where the
+/// user scrolled.
 const REVEAL_FOR: Duration = Duration::from_secs(1);
-
-/// Since when the current match is to be scrolled into view, until it is.
-/// Shared with the [`Marks`] anchor that scrolls it, in text rho-ui draws.
-type Reveal = Rc<Cell<Option<Instant>>>;
 
 /// The find bar's state in the transcript.
 #[derive(Default)]
@@ -301,7 +299,10 @@ pub(crate) struct Find {
     /// after, while entries from it on are still parsing: their matches
     /// may come before the one it picked, so it picks again as they parse.
     from: Option<usize>,
-    reveal: Reveal,
+    /// Since when the current match is to be scrolled into view, until a
+    /// Kit text view holding it has done so ([`Transcript::reveal_text`]).
+    /// Text rho-ui draws asks Kit to while it is due ([`Find::marks`]).
+    reveal: Cell<Option<Instant>>,
 }
 
 impl Find {
@@ -332,17 +333,26 @@ impl Find {
         Some(self.hits.hit(at)?.field)
     }
 
+    /// Whether the current match is to be scrolled into view: within
+    /// [`REVEAL_FOR`] of moving to it, until it has been.
+    fn reveal_due(&self, cx: &App) -> bool {
+        self.reveal.get().is_some_and(|since| {
+            let now = cx.background_executor().now();
+            now.saturating_duration_since(since) <= REVEAL_FOR
+        })
+    }
+
     /// What to mark in `field` of entry `entry`.
-    pub(crate) fn marks(&self, entry: usize, field: Field) -> Marks {
+    pub(crate) fn marks(&self, entry: usize, field: Field, cx: &App) -> Marks {
         let current = self.hits.current().filter(|at| at.entry == entry);
-        let mut marks = Marks::default();
+        let mut marks = Marks::unmarked(SharedString::from(format!("find-{entry}-{field:?}")));
         for (ix, hit) in self.hits.of(entry).iter().enumerate() {
             if hit.field != field {
                 continue;
             }
             let is_current = current.is_some_and(|at| at.ix == ix);
-            if is_current {
-                marks.reveal = Some((hit.range.start, Rc::clone(&self.reveal)));
+            if is_current && self.reveal_due(cx) {
+                marks.reveal = Some(hit.range.clone());
             }
             marks.ranges.push((hit.range.clone(), is_current));
         }
@@ -385,17 +395,29 @@ fn backgrounds(cx: &App) -> (Hsla, Hsla) {
 }
 
 /// What find marks in one text rho-ui draws: its matches, and whether one
-/// is current.
-#[derive(Default)]
+/// is current. The text draws as Kit's `SelectableText`, so it can be
+/// selected and copied whether or not find runs.
 pub(crate) struct Marks {
+    /// The text's element id, stable across frames, which its selection
+    /// and its reveal are kept under.
+    id: ElementId,
     /// Each match's range, and whether it is the current one.
     ranges: Vec<(Range<usize>, bool)>,
-    /// Where the current match starts, if it is here, and the reveal it
-    /// carries out.
-    reveal: Option<(usize, Reveal)>,
+    /// The current match's range, if it is here and to be scrolled into
+    /// view.
+    reveal: Option<Range<usize>>,
 }
 
 impl Marks {
+    /// No matches, for a text find doesn't search, drawn under `id`.
+    pub(crate) fn unmarked(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            ranges: Vec::new(),
+            reveal: None,
+        }
+    }
+
     /// Whether no match is here.
     pub(crate) fn is_empty(&self) -> bool {
         self.ranges.is_empty()
@@ -423,47 +445,13 @@ impl Marks {
             };
             (range, style)
         });
-        let highlights: Vec<_> = combine_highlights(base, marks).collect();
-        // Raw GPUI: Kit's `Label` marks a substring, not ranges.
-        let text = StyledText::new(text).with_highlights(highlights);
-        let Some((start, reveal)) = self.reveal else {
-            return text.into_any_element();
-        };
-        let layout = text.layout().clone();
-        // An empty box after the text, laid out after it, that scrolls the
-        // transcript to the current match while a reveal is due.
-        let anchor = canvas(
-            move |_, window, cx| {
-                let Some(since) = reveal.get() else {
-                    return;
-                };
-                let now = cx.background_executor().now();
-                if now.saturating_duration_since(since) > REVEAL_FOR {
-                    reveal.set(None);
-                    return;
-                }
-                let Some(origin) = layout.position_for_index(start) else {
-                    return;
-                };
-                // A sliver as tall as the match's line: what must show.
-                let target = Bounds::new(origin, size(px(1.), layout.line_height()));
-                let visible = window.content_mask().bounds;
-                if visible.top() <= target.top() && target.bottom() <= visible.bottom() {
-                    reveal.set(None);
-                } else {
-                    window.request_autoscroll(target);
-                    window.request_animation_frame();
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .size_0();
-        div()
-            .relative()
-            .child(text)
-            .child(anchor)
-            .into_any_element()
+        let text = SelectableText::new(self.id, text).highlights(combine_highlights(base, marks));
+        // Kit scrolls to the range once, when it first draws it.
+        match self.reveal {
+            Some(range) => text.reveal_range(range),
+            None => text,
+        }
+        .into_any_element()
     }
 }
 
@@ -900,19 +888,15 @@ impl Transcript {
     /// Asks the Kit text view holding the current match, if one does, to
     /// scroll it into view. Text rho-ui draws does so itself.
     fn reveal_text(&self, cx: &mut App) {
-        let Some(since) = self.find.reveal.get() else {
+        if !self.find.reveal_due(cx) {
             return;
-        };
+        }
         let Some(at) = self.find.hits.current() else {
             return;
         };
         let Some(hit) = self.find.hits.hit(at) else {
             return;
         };
-        let now = cx.background_executor().now();
-        if now.saturating_duration_since(since) > REVEAL_FOR {
-            return;
-        }
         let (state, range) = match hit.field {
             Field::Part(n) => {
                 let Some(markdown) = self.markdown.get(at.entry).and_then(|parts| parts.get(n))

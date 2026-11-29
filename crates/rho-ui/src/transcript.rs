@@ -1245,15 +1245,13 @@ impl Transcript {
                         }
                     }
                 };
-                let marks = (0..card.lines.len())
-                    .map(|n| rail::LineMarks {
-                        chip: self.find.marks(ix, Field::Card(n, CardPart::Chip)),
-                        text: self.find.marks(ix, Field::Card(n, CardPart::Text)),
-                    })
-                    .collect();
+                let marks = |n| rail::LineMarks {
+                    chip: self.find.marks(ix, Field::Card(n, CardPart::Chip), cx),
+                    text: self.find.marks(ix, Field::Card(n, CardPart::Text), cx),
+                };
                 rail::CardRows {
                     card: &card,
-                    marks,
+                    marks: &marks,
                     ends: *ends,
                     body,
                     on_open: Rc::clone(open),

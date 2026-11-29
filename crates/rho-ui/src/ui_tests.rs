@@ -405,6 +405,27 @@ impl Harness {
         self.frame();
     }
 
+    /// Where element `id` is drawn.
+    fn bounds_of(&mut self, id: impl Into<ElementId>) -> Bounds<Pixels> {
+        let id = id.into();
+        self.cx
+            .update_window(self.window, |_, window, _| window.find(id).bounds())
+            .expect("window is open")
+    }
+
+    /// Drags across `bounds` along its middle, as a user selects the text
+    /// there, and copies what that selected.
+    fn select_and_copy(&mut self, bounds: Bounds<Pixels>) -> Option<String> {
+        let y = bounds.center().y;
+        let (from, to) = (bounds.left() + px(1.), bounds.right() - px(1.));
+        self.act(|window, cx| {
+            window.drag(gpui_kit::point(from, y), gpui_kit::point(to, y), cx);
+            window.press("secondary-c", cx);
+        });
+        self.cx
+            .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    }
+
     /// Polls `ready` on fresh frames until it holds; panics after [`WAIT`].
     fn wait_until(&mut self, what: &str, ready: impl Fn(&Window, &App, &RhoApp) -> bool) {
         self.wait_within(WAIT, what, ready);
@@ -1286,20 +1307,9 @@ fn a_sent_message_can_be_selected_copied_and_quoted() {
         is_visible(window, "user-0")
     });
 
-    ui.act(|window, cx| {
-        let text = bounds(window, "user-0").expect("the message is drawn");
-        let y = text.center().y;
-        window.drag(
-            gpui_kit::point(text.left() + px(1.), y),
-            gpui_kit::point(text.right() + px(20.), y),
-            cx,
-        );
-        window.press("secondary-c", cx);
-    });
+    let text = ui.bounds_of("user-0");
+    let copied = ui.select_and_copy(text);
     ui.shot("selected");
-    let copied = ui
-        .cx
-        .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
     assert_eq!(copied.as_deref(), Some("list files"));
 
     ui.wait_until("the add to prompt button", |window, _, _| {
@@ -3051,6 +3061,82 @@ fn a_wake_with_no_card_above_keeps_its_line() {
     ui.shot("notice");
 }
 
+/// What a tool call printed, and its line, can be selected and copied, and
+/// a drag across a step's line selects it rather than opening the step,
+/// while a click that barely moves still opens it.
+#[test]
+fn a_tool_call_can_be_selected_and_copied() {
+    use gpui_kit::{point, ScrollDelta};
+
+    let script = Script {
+        replay_turns: 1,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("tool-select", script);
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-old")
+    });
+    ui.click("session-local-old");
+    ui.wait_until("the turn folded", |window, _, _| {
+        is_visible(window, "worked-0")
+    });
+    ui.toggle_turn("worked-0");
+    ui.wait_until("the steps as one summary line", |window, _, _| {
+        is_visible(window, "work-2")
+    });
+    ui.act(|window, cx| window.within("work-2").click("work-summary", cx));
+    ui.wait_until("a line per step", |window, _, _| {
+        is_visible(window, "step-5")
+    });
+    ui.act(|window, cx| window.within("step-5").click("step-line", cx));
+    ui.wait_until("the command's details", |window, _, _| {
+        is_visible(window, "details-5")
+    });
+    ui.act(|window, cx| {
+        let up = ScrollDelta::Pixels(point(px(0.), px(400.)));
+        window.within("step-6").scroll("step-line", up, cx);
+    });
+    ui.wait_until("its output", |window, _, _| {
+        is_visible(window, "output-text-5")
+    });
+
+    // Across the output's first line.
+    let output = ui.bounds_of("output-text-5");
+    let first = Bounds::new(output.origin, size(output.size.width, px(8.)));
+    let copied = ui.select_and_copy(first);
+    ui.shot("output");
+    assert_eq!(copied.as_deref(), Some("src/0.rs:0: match"));
+    ui.wait_until("the add to prompt button", |window, _, _| {
+        is_visible(window, "add-to-prompt")
+    });
+
+    // Across the search's line, which would open it on a click.
+    let mut line = Bounds::default();
+    ui.act(|window, _| line = window.within("step-4").find("step-line").bounds());
+    let copied = ui.select_and_copy(line).unwrap_or_default();
+    ui.shot("line");
+    assert!(
+        copied.contains("grep(pattern, src/0.rs)"),
+        "copied {copied:?}"
+    );
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "details-4"), "the drag left it shut");
+    });
+
+    // A click that moves a pixel on the way, as a trackpad's can, opens it,
+    // though the pixel crosses into the next letter here, selecting it.
+    let at = point(line.left() + px(40.), line.center().y);
+    let to = at + point(px(1.), px(0.));
+    ui.act(|window, cx| {
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_move(to, Some(MouseButton::Left), cx);
+        window.pointer_up(to, MouseButton::Left, cx);
+    });
+    ui.wait_until("the search's matches", |window, _, _| {
+        is_visible(window, "details-4")
+    });
+}
+
 /// A step shows what rho's terminal UI shows for it, once: an edit's line
 /// names the file and what changed, and it opens into the diff alone, not
 /// the receipt the model read; a read's line says how much it read, and the
@@ -3371,6 +3457,69 @@ fn find_steps_through_matches_into_folded_work() {
             "the keyboard is back in the composer"
         );
     });
+}
+
+/// A match near the end of a long output, in a folded turn: the turn opens
+/// and the transcript scrolls to the match's line, not just to its step.
+#[test]
+fn find_scrolls_to_a_match_deep_in_an_output() {
+    use crate::transcript::find::Field;
+
+    let script = Script {
+        replay_turns: 3,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("find-deep", script);
+    ui.open_old_session();
+    ui.wait_until("every turn folded", |window, _, _| {
+        is_visible(window, "worked-2")
+    });
+    // Each turn's command prints 60 lines, `src/n.rs:0: match` on, and
+    // line 58 matches. The last is current, at the end of the transcript,
+    // where it opened; back to the first, turn 0's, well above it.
+    ui.act(|window, cx| {
+        window.press("secondary-f", cx);
+        window.input("rs:58:", cx);
+    });
+    ui.wait_for_label("find-count", "3 of 3");
+    ui.act(|window, cx| {
+        window.press("shift-enter", cx);
+        window.press("shift-enter", cx);
+    });
+    // Frame by frame, as the folds open and the transcript scrolls: Kit
+    // asks for the scroll once, on the first frame that draws the line.
+    for _ in 0..40 {
+        ui.cx.advance_clock(Duration::from_millis(16));
+        ui.frame();
+    }
+    ui.wait_for_label("find-count", "1 of 3");
+    let app = ui.app.clone();
+    let current = ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.read(cx).transcript().find_current()
+    });
+    let (entry, field) = current.expect("a current match");
+    assert_eq!(field, Field::Output(0));
+    let session = ui.session();
+    assert!(
+        matches!(&session.entries()[entry], Entry::Tool(tool) if tool.label().contains("walk(0)")),
+        "the current match is turn 0's"
+    );
+    let output = SharedString::from(format!("output-text-{entry}"));
+    // Between the find bar and the composer.
+    ui.wait_until("line 58 in view", |window, _, _| {
+        let (Some(output), Some(bar)) =
+            (window.try_find(output.clone()), window.try_find("find-bar"))
+        else {
+            return false;
+        };
+        let output = output.bounds();
+        let line = output.top() + output.size.height * (58.5 / 60.);
+        let prompt = window.find_by_label("Prompt").bounds();
+        bar.bounds().bottom() < line && line < prompt.top()
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("found");
 }
 
 /// The sidebar's search, which matches titles, hands its query on to the
