@@ -116,10 +116,10 @@ const TYPING_REMS: f32 = 8.;
 /// The nav buttons and their gaps before the path bar: three 2 rem
 /// buttons, 0.125 rem apart, then the 0.5 rem gap to the input.
 const NAV_REMS: f32 = 6.75;
-/// Kit's medium input's padding on each side and the gap after its
-/// prefix, fixed sizes: 10, 10 and 6 px (`Size::input_px` and `gap_x` in
-/// gpui-component).
-const INPUT_PAD: Pixels = px(26.);
+/// Kit's medium input's border and padding on each side and the gap after
+/// its prefix, fixed sizes: 1 + 10, 10 + 1 and 6 px (`border_1`,
+/// `Size::input_px` and `gap_x` in gpui-component).
+const INPUT_PAD: Pixels = px(28.);
 /// The recent projects the places list: as many as the project list shows
 /// before it scrolls (`project_picker::MAX_ROWS`); the rest are a search
 /// away there.
@@ -353,6 +353,9 @@ impl FolderChooser {
             .update(cx, |path, cx| path.set_value(filter.to_owned(), window, cx));
         self.list
             .update(cx, |list, _| list.delegate_mut().set_folder(folder, filter));
+        // The keyboard stays in the path bar, wherever the click was that
+        // came here.
+        self.path.update(cx, |path, cx| path.focus(window, cx));
         self.read(None, window, cx);
     }
 
@@ -600,15 +603,10 @@ impl FolderChooser {
     fn render_crumbs(&self, folder: &Path, cx: &mut Context<'_, Self>) -> gpui_kit::Div {
         let mut crumbs = self.style.crumbs(folder, self.home.as_deref());
         let view = cx.weak_entity();
-        // Goes to `path`, the keyboard back in the path bar, as a folder
-        // row's click leaves it.
         let go = move |path: PathBuf| {
             let view = view.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                let _ = view.update(cx, |this, cx| {
-                    this.visit(path.clone(), "", window, cx);
-                    this.path.update(cx, |path, cx| path.focus(window, cx));
-                });
+                let _ = view.update(cx, |this, cx| this.visit(path.clone(), "", window, cx));
             }
         };
         let crumb = |(name, path): (String, PathBuf)| {
@@ -623,7 +621,15 @@ impl FolderChooser {
                 .size_3p5()
                 .flex_shrink_0()
         };
-        let mut prefix = h_flex().gap_1p5().min_w_0().overflow_hidden();
+        // A press here that no segment takes would focus the input's frame,
+        // not its text, so typing would go nowhere.
+        let mut prefix = h_flex()
+            .gap_1p5()
+            .min_w_0()
+            .overflow_hidden()
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| {
+                window.prevent_default();
+            });
         // The top: an icon for a root ("/", "C:\"), home as its "~".
         let rooted = crumbs.first().is_some_and(|(name, _)| name != "~");
         if rooted {

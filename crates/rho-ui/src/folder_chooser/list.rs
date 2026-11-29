@@ -110,12 +110,11 @@ impl FolderList {
         &self.filter
     }
 
-    /// Shows `folder` with `filter` typed after it; what it holds is set
-    /// next, once it is read.
+    /// Shows `folder` with `filter` typed after it, to be read.
     pub(super) fn set_folder(&mut self, folder: PathBuf, filter: &str) {
         self.folder = folder;
         filter.clone_into(&mut self.filter);
-        self.refilter();
+        self.set_contents(Contents::Reading { keep: None });
     }
 
     pub(super) fn set_contents(&mut self, contents: Contents) {
@@ -168,10 +167,10 @@ impl FolderList {
         self.rows.len()
     }
 
-    /// Whether the folder shown holds hidden folders that what is typed
-    /// doesn't show.
+    /// Whether the folder shown holds hidden folders and nothing is typed,
+    /// as the count then says.
     pub(super) fn hides_folders(&self) -> bool {
-        !self.filter.starts_with('.')
+        self.filter.is_empty()
             && matches!(&self.contents, Contents::Listed(listing)
                 if listing.subfolders.iter().any(|s| folders::is_hidden(&s.name)))
     }

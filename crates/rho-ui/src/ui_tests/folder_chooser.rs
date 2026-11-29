@@ -174,6 +174,11 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
     ui.click("folder-crumbs-hidden");
     click_menu_item(&mut ui, "code");
     ui.wait_until("back up in code", adds_path(&code));
+    // A click on the folder shown's segment, which goes nowhere, leaves
+    // the keyboard in the path bar, for what is typed next.
+    let crumbs = ui.bounds_of("folder-crumbs");
+    let end = gpui_kit::point(crumbs.size.width - px(4.), px(8.));
+    ui.act(|window, cx| window.click_at("folder-crumbs", end, cx));
 
     // Into the unreadable folder, which Go up leaves.
     ui.act(|window, cx| window.input("denied/", cx));
