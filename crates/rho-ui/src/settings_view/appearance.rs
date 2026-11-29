@@ -1,7 +1,7 @@
-//! The Appearance page's theme item: a tile for each mode, System, Light
-//! and Dark, each a thumbnail of rho-ui in the theme it shows. A click on a
-//! tile picks the mode; "Change…" under Light or Dark opens the theme
-//! palette for that mode ([`super::theme_picker`]).
+//! The Appearance page's theme item: a column for each mode, System, Light
+//! and Dark, each a tile with a thumbnail of rho-ui in the theme it shows.
+//! A click on a tile picks the mode; the theme's button under Light or
+//! Dark opens the theme palette for that mode ([`super::theme_picker`]).
 
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -9,10 +9,9 @@ use gpui_kit::component::{
     setting::SettingItem,
     v_flex, ActiveTheme as _, Selectable as _, Sizable as _, ThemeMode,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, relative, rems, AnyElement, App, Div, Hsla, IntoElement, ParentElement as _,
-    SharedString, Styled as _,
+    div, px, relative, rems, App, Div, Hsla, IntoElement, ParentElement as _, SharedString,
+    Styled as _,
 };
 
 use super::theme_picker;
@@ -21,14 +20,19 @@ use crate::{
     themes::{default_name, Look, Themes},
 };
 
-/// A thumbnail's size, 16:10 like a window: three tiles side by side, 33
-/// rems with their frames and gaps, fit the narrowest settings dialog's
-/// page (52 rems, less the 12 of the page list and the padding).
+/// The widest a tile gets, 16:10 like a window: three side by side, 33 rems
+/// with their gaps, fit the narrowest settings dialog's page (52 rems, less
+/// the 12 of the page list and the padding). A narrower page shrinks them
+/// all alike.
 const THUMB_WIDTH_REMS: f32 = 10.;
-const THUMB_HEIGHT_REMS: f32 = 6.25;
+const THUMB_ASPECT: f32 = 1.6;
+/// The thumbnail's corner radius; panes along its edge round their outer
+/// corners to this less its 1 px border, since GPUI clips children to a
+/// rectangle, not the curve.
+const THUMB_RADIUS_PX: f32 = 6.;
 
-/// The theme item: the three tiles. The page's reset puts back the default
-/// mode and rho-ui's own themes.
+/// The theme item: the three columns. The page's reset puts back the
+/// default mode and rho-ui's own themes.
 pub(super) fn theme_item() -> SettingItem {
     SettingItem::render(|_, _, cx| tiles(cx))
         .keywords(["theme", "mode", "dark", "light", "system", "colors"])
@@ -52,132 +56,137 @@ pub(super) fn theme_item() -> SettingItem {
         )
 }
 
+/// Three equal columns across the row, each a tile over its mode's name
+/// and a detail line of one height, so tiles and captions line up.
 fn tiles(cx: &App) -> impl IntoElement {
     let settings = cx.global::<Settings>();
     let themes = cx.global::<Themes>();
     let light = themes.chosen(settings, ThemeMode::Light);
     let dark = themes.chosen(settings, ThemeMode::Dark);
     let current = settings.appearance;
-    let system = split(light.look, dark.look);
+    let muted = cx.theme().muted_foreground;
+    // The theme buttons' height (Kit's small button is `h_6`), so the
+    // System column's line takes as much room.
+    let system = div()
+        .h_6()
+        .flex()
+        .items_center()
+        .text_xs()
+        .text_color(muted)
+        .child("Follows your desktop");
     h_flex()
+        .w_full()
         .gap_3()
-        .items_start()
-        .child(tile(
+        .child(column(
             Appearance::System,
             current,
+            split(light.look, dark.look),
             system,
-            "Your desktop's".into(),
             cx,
         ))
-        .child(tile(
+        .child(column(
             Appearance::Light,
             current,
-            thumbnail(light.look).into_any_element(),
-            light.name().clone(),
+            thumbnail(light.look),
+            theme_button(ThemeMode::Light, light.name().clone()),
             cx,
         ))
-        .child(tile(
+        .child(column(
             Appearance::Dark,
             current,
-            thumbnail(dark.look).into_any_element(),
-            dark.name().clone(),
+            thumbnail(dark.look),
+            theme_button(ThemeMode::Dark, dark.name().clone()),
             cx,
         ))
 }
 
-/// `choice`'s tile: `picture`, framed while `choice` is `current`, and a
-/// caption with the theme's name, `caption`.
-fn tile(
+/// `choice`'s column: its tile, `picture` in a frame drawn while `choice`
+/// is `current`, then its name and `detail`, centered.
+fn column(
     choice: Appearance,
     current: Appearance,
-    picture: AnyElement,
-    caption: SharedString,
+    picture: Div,
+    detail: impl IntoElement,
     cx: &App,
 ) -> impl IntoElement {
+    let picked = choice == current;
     let theme = cx.theme();
-    let frame = if choice == current {
+    let frame = if picked {
         theme.ring
     } else {
         theme.transparent
     };
-    let change = choice.fixed();
-    v_flex()
+    let body = v_flex()
+        .w_full()
+        .max_w(rems(THUMB_WIDTH_REMS))
+        .items_center()
         .gap_1p5()
         .child(
             Button::new(SharedString::from(format!("appearance-{}", choice.name())))
                 .ghost()
-                .selected(choice == current)
-                .toggled(choice == current)
+                .selected(picked)
+                .toggled(picked)
+                .w_full()
                 .h_auto()
                 .p(px(2.))
                 .border_2()
                 .border_color(frame)
                 .rounded(theme.radius_lg)
                 .on_click(move |_, _, cx| update(cx, |settings| settings.appearance = choice))
-                .child(picture),
+                .child(div().w_full().aspect_ratio(THUMB_ASPECT).child(picture)),
         )
-        .child(
-            h_flex()
-                .w(rems(THUMB_WIDTH_REMS))
-                .gap_1p5()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_sm().child(choice.label()))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(caption),
-                        ),
-                )
-                .when_some(change, |row, mode| {
-                    row.child(
-                        Button::new(SharedString::from(format!(
-                            "change-{}-theme",
-                            choice.name()
-                        )))
-                        .outline()
-                        .xsmall()
-                        .label("Change…")
-                        .on_click(move |_, window, cx| theme_picker::open(mode, window, cx)),
-                    )
-                }),
-        )
+        .child(div().text_sm().child(choice.label()))
+        .child(detail);
+    v_flex().flex_1().min_w_0().items_center().child(body)
+}
+
+/// The button naming `mode`'s theme, `name`, which opens the palette: a
+/// compact select, as wide as the column, its name cut short with a
+/// tooltip when it doesn't fit.
+fn theme_button(mode: ThemeMode, name: SharedString) -> Button {
+    let id = Appearance::from(mode).name();
+    Button::new(SharedString::from(format!("change-{id}-theme")))
+        .outline()
+        .small()
+        .w_full()
+        .label(name.clone())
+        .dropdown_caret(true)
+        .tooltip(name)
+        .on_click(move |_, window, cx| theme_picker::open(mode, window, cx))
 }
 
 /// The System tile's picture: the light theme's thumbnail, with the dark
 /// one's right half over it.
-fn split(light: Look, dark: Look) -> AnyElement {
-    let half = rems(THUMB_WIDTH_REMS / 2.);
-    div()
-        .relative()
-        .child(thumbnail(light))
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(half)
-                .w(half)
-                .h_full()
-                .overflow_hidden()
-                .child(div().absolute().top_0().left(-half).child(thumbnail(dark))),
-        )
-        .into_any_element()
+fn split(light: Look, dark: Look) -> Div {
+    // Raw GPUI here and below: a picture of the app, not controls.
+    div().relative().size_full().child(thumbnail(light)).child(
+        div()
+            .absolute()
+            .top_0()
+            .left(relative(0.5))
+            .w(relative(0.5))
+            .h_full()
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(relative(-1.))
+                    .w(relative(2.))
+                    .h_full()
+                    .child(thumbnail(dark)),
+            ),
+    )
 }
 
 /// rho-ui drawn small in `look`'s colors: the sidebar with a session
 /// picked, a turn with a code block in the syntax colors, the composer,
 /// and a diff.
 fn thumbnail(look: Look) -> Div {
-    // Raw GPUI here and below: a picture of the app, not controls.
     h_flex()
-        .w(rems(THUMB_WIDTH_REMS))
-        .h(rems(THUMB_HEIGHT_REMS))
+        .size_full()
         .overflow_hidden()
-        .rounded(px(6.))
+        .rounded(px(THUMB_RADIUS_PX))
         .border_1()
         .border_color(look.border)
         .bg(look.background)
@@ -207,6 +216,8 @@ fn sidebar(look: Look) -> Div {
         .p(px(6.))
         .gap(px(5.))
         .bg(look.sidebar)
+        .rounded_tl(px(THUMB_RADIUS_PX - 1.))
+        .rounded_bl(px(THUMB_RADIUS_PX - 1.))
         .border_r_1()
         .border_color(look.border)
         .child(line(text(look), 0.55))
@@ -242,7 +253,7 @@ fn turn(look: Look) -> Div {
         .rounded_full()
         .bg(look.primary);
     let composer = div()
-        .mt_auto()
+        .flex_none()
         .h(px(13.))
         .relative()
         .rounded(px(5.))
@@ -261,26 +272,34 @@ fn turn(look: Look) -> Div {
         .h_full()
         .p(px(7.))
         .gap(px(5.))
-        .child(h_flex().justify_end().child(prompt))
-        .child(line(text(look), 0.85))
-        .child(line(text(look), 0.6))
+        // A small tile cuts the reply short, keeping the composer.
         .child(
             v_flex()
-                .p(px(5.))
-                .gap(px(4.))
-                .rounded(px(3.))
-                .bg(look.secondary.opacity(0.75))
-                .child(code(&[
-                    (look.keyword, 0.14),
-                    (look.function, 0.28),
-                    (muted, 0.1),
-                ]))
-                .child(code(&[
-                    (muted, 0.08),
-                    (look.keyword, 0.1),
-                    (look.string, 0.38),
-                ]))
-                .child(code(&[(look.comment, 0.46)])),
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .gap(px(5.))
+                .child(h_flex().justify_end().child(prompt))
+                .child(line(text(look), 0.85))
+                .child(line(text(look), 0.6))
+                .child(
+                    v_flex()
+                        .p(px(5.))
+                        .gap(px(4.))
+                        .rounded(px(3.))
+                        .bg(look.secondary.opacity(0.75))
+                        .child(code(&[
+                            (look.keyword, 0.14),
+                            (look.function, 0.28),
+                            (muted, 0.1),
+                        ]))
+                        .child(code(&[
+                            (muted, 0.08),
+                            (look.keyword, 0.1),
+                            (look.string, 0.38),
+                        ]))
+                        .child(code(&[(look.comment, 0.46)])),
+                ),
         )
         .child(composer)
 }

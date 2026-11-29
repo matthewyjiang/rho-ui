@@ -1,4 +1,4 @@
-//! The theme palette, opened by "Change…" on the Appearance page: the
+//! The theme palette, opened by a theme button on the Appearance page: the
 //! themes for one mode, those chosen lately first, in Kit's `Command`.
 //! Opening it shows the saved theme for that mode, and moving through the
 //! list shows each on the whole window; Enter keeps the highlighted one

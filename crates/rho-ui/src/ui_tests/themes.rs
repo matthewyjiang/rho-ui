@@ -1,10 +1,11 @@
-//! The Appearance page's mode tiles and the theme palette behind their
-//! "Change…" buttons.
+//! The Appearance page's mode tiles and the theme palette behind the theme
+//! buttons under them.
 
 use std::time::Duration;
 
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{px, size};
 use rho_ui_core::fake_daemon::Script;
 
 use super::{is_visible, open_settings, Harness};
@@ -99,7 +100,12 @@ fn the_palette_previews_reverts_and_keeps() {
 
     open_palette(&mut ui, "change-dark-theme");
     ui.act(|window, _| {
-        let rows = window.find_all_by_label(&shown).len();
+        let palette = window.find("command").bounds();
+        let rows = window
+            .find_all_by_label(&shown)
+            .iter()
+            .filter(|row| palette.contains(&row.bounds().center()))
+            .count();
         assert_eq!(
             rows, 2,
             "{shown} is listed under Recent and among the dark themes"
@@ -136,4 +142,54 @@ fn keeping_a_light_theme_in_dark_mode_switches_to_light() {
     ui.click("appearance-dark");
     assert_eq!(saved(&mut ui).appearance, Appearance::Dark);
     assert_eq!(showing(&mut ui), ("rho Dark".to_owned(), ThemeMode::Dark));
+}
+
+/// Tab reaches a theme button, and it opens the palette. The shots show
+/// its hover and focus, and the tiles in the smallest window.
+#[test]
+fn a_theme_button_takes_the_keyboard() {
+    let mut ui = Harness::start("theme-tiles", Script::default());
+    open_settings(&mut ui);
+    ui.wait_until("the theme tiles", |window, _, _| {
+        is_visible(window, "appearance-dark")
+    });
+
+    let button = ui.bounds_of("change-dark-theme");
+    ui.act(|window, cx| window.pointer_move(button.center(), None, cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("hover");
+
+    // Ten presses from the settings search reach it; the bound only stops
+    // a loop that never would.
+    let reached = (0..40).any(|_| {
+        let focused = ui.cx.update_window(ui.window, |_, window, _| {
+            window.find("change-light-theme").focused()
+        });
+        let reached = focused.expect("window is open") == Some(true);
+        if !reached {
+            press(&mut ui, "tab");
+        }
+        reached
+    });
+    assert!(reached, "Tab reaches the Light theme button");
+    ui.shot("focus");
+    // Space: Kit's dialog takes Enter as its own Confirm.
+    press(&mut ui, "space");
+    ui.wait_until("the light palette", |window, _, _| {
+        is_visible(window, "command")
+    });
+    assert_eq!(
+        showing(&mut ui).1,
+        ThemeMode::Light,
+        "the palette shows a light theme"
+    );
+    press(&mut ui, "escape");
+    ui.cx.advance_clock(Duration::from_secs(1));
+
+    // The smallest window rho-ui allows (`window_min_size` in main.rs).
+    ui.act(|window, cx| {
+        window.resize(size(px(720.), px(480.)));
+        window.bounds_changed(cx);
+    });
+    ui.shot("narrow");
 }
