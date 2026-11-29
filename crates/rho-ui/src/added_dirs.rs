@@ -30,7 +30,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     list::ListItem,
     popover::Popover,
-    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -601,6 +601,8 @@ fn render_box(this: &WeakEntity<AddedDirs>, form: &AddForm) -> impl IntoElement 
                 .small()
                 .label("Add")
                 .loading(form.adding)
+                // Loading alone doesn't mark it unavailable to assistive technology.
+                .disabled(form.adding)
                 .on_click(move |_, window, cx| {
                     let _ = add.update(cx, |this, cx| this.add_typed(window, cx));
                 }),
