@@ -30,9 +30,10 @@ rust-version = "1.98"
 # (`moved`), a session delete's `work`, a command's `audience`, the
 # host's instructions as a prompt source (`host`), a timed question's
 # reason as the agent's assumption, and the session a `sessions` call
-# names (`ToolContent::Session`). Pinned to a rho main commit until a rho
-# release carries all of 1.7.
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "c8dee7533d3276b0d03e5f73bcc23226a74b629e" }
+# names (`ToolContent::Session`), and a host command's answer
+# (`AnswerStop::Command`). Pinned to a rho main commit until a rho release
+# carries all of 1.7.
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "66c08462538675d2f67692d6ac0f6259054226d8" }
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.11.0", features = ["syntect"] }
 

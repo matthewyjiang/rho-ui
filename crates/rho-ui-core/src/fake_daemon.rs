@@ -2022,7 +2022,8 @@ impl FakeSession {
     }
 
     /// Runs the turn of the prompt "/compact" as rho does: the compaction,
-    /// then a reply that says again what it did.
+    /// then a reply that says again what it did, a command's answer. Unlike
+    /// rho's, the fake's history keeps the prompt and reply for a replay.
     fn compact(&mut self, turn: Turn, echo: SessionEvent) {
         let id = turn.id.clone();
         self.turn = Some(turn);
@@ -2036,13 +2037,12 @@ impl FakeSession {
             current_tokens,
             ..
         } = COMPACTED;
-        self.answer(
-            &format!("m-{id}"),
-            &format!(
-                "context compacted: {previous_messages} → {current_messages} messages, \
-                 {previous_tokens} → {current_tokens} tokens"
-            ),
+        let reply = format!(
+            "context compacted: {previous_messages} → {current_messages} messages, \
+             {previous_tokens} → {current_tokens} tokens"
         );
+        self.say(&format!("m-{id}"), &reply);
+        self.answered(&reply, AnswerStop::Command);
     }
 
     /// Runs the turn of the prompt "long", one whose context fills: a read,
@@ -2362,7 +2362,7 @@ impl FakeSession {
     /// Finishes the turn as answered with `text`.
     fn answer(&mut self, message: &str, text: &str) {
         self.say(message, text);
-        self.answered(text);
+        self.answered(text, AnswerStop::EndTurn);
     }
 
     /// Finishes the turn as answered with `text`, which is ASCII and
@@ -2372,11 +2372,12 @@ impl FakeSession {
             let chunk = std::str::from_utf8(chunk).expect("a streamed reply is ASCII");
             self.say(message, chunk);
         }
-        self.answered(text);
+        self.answered(text, AnswerStop::EndTurn);
     }
 
-    /// Ends the turn, whose reply `text` is already said.
-    fn answered(&mut self, text: &str) {
+    /// Ends the turn, whose reply `text` is already said; `stop` is why it
+    /// stopped.
+    fn answered(&mut self, text: &str, stop: AnswerStop) {
         self.publish(SessionEvent::Usage {
             used_tokens: 2500,
             window_tokens: Some(10_000),
@@ -2385,7 +2386,7 @@ impl FakeSession {
         self.end_turn(
             TurnOutcome::Answered {
                 text: text.to_owned(),
-                stop: AnswerStop::EndTurn,
+                stop,
             },
             JobState::Completed,
         );
