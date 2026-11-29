@@ -15,12 +15,12 @@ use gpui_kit::component::{
     h_flex,
     list::{ListItem, ListState},
     menu::PopupMenuItem,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
+    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     accesskit::Toggled, div, px, rems, App, Context, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled,
 };
 
 use super::{newest_checkout, row, Candidate, ProjectList, ProjectPicker, Row};
@@ -295,7 +295,7 @@ impl ProjectPicker {
         let clone = source.map(|source| {
             let view = picker.downgrade();
             Button::new("lead-missing-clone")
-                .outline()
+                .secondary()
                 .xsmall()
                 .icon(Icon::new(gpui_kit::assets::IconName::Download))
                 .label(format!("Clone {}", names[0]))
@@ -448,27 +448,28 @@ impl ProjectList {
         let here = self.machines.read(cx).label(self.machine());
         let theme = cx.theme();
         let warning = theme.warning;
+        // The tag the other rows that clone show, here clickable on its own:
+        // a Kit button is larger, and the row's own click unchecks it.
         let clone = workspace.origin().and_then(Source::new).map(|source| {
             let cloning = self.cloning.as_deref() == Some(source.url.as_str());
             let picker = self.picker.clone();
+            let tag = self.clone_tag(&source.url, cx);
             div()
-                // The button acts on the row; it must not also uncheck it.
+                .id("project-missing-clone")
+                .test_support()
+                .aria_label(SharedString::from(format!("Clone to {here}")))
+                .when(!cloning, Styled::cursor_pointer)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    Button::new("project-missing-clone")
-                        .outline()
-                        .xsmall()
-                        .icon(Icon::new(gpui_kit::assets::IconName::Download))
-                        .label(format!("Clone to {here}"))
-                        .loading(cloning)
-                        .disabled(cloning)
-                        .on_click(move |_, window, cx| {
-                            let source = source.clone();
-                            let _ = picker.update(cx, |picker, cx| {
-                                picker.clone_repo(source, window, cx);
-                            });
-                        }),
-                )
+                .on_click(move |_, window, cx| {
+                    if cloning {
+                        return;
+                    }
+                    let source = source.clone();
+                    let _ = picker.update(cx, |picker, cx| {
+                        picker.clone_repo(source, window, cx);
+                    });
+                })
+                .child(tag)
         });
         let why = h_flex()
             .gap_1()
