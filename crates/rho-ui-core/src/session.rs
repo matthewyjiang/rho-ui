@@ -1563,7 +1563,8 @@ impl Session {
             }
             event @ (SessionEvent::InputRequested { .. }
             | SessionEvent::InputResolved { .. }
-            | SessionEvent::InputHeld { .. }) => self.track_input(event, arrived),
+            | SessionEvent::InputHeld { .. }
+            | SessionEvent::InputTimeoutStarted { .. }) => self.track_input(event, arrived),
             SessionEvent::Background { work } => {
                 self.set_background(work);
                 None
@@ -1672,8 +1673,8 @@ impl Session {
         self.removed = Some(self.removed.map_or(first, |earlier| earlier.min(first)));
     }
 
-    /// Follows the session's open requests: one opened, closed, or held,
-    /// which drops its timeout. A request nobody answered by its deadline
+    /// Follows the session's open requests: one opened, closed, held, which
+    /// drops its timeout, or whose queued clock started. A request nobody answered by its deadline
     /// leaves a notice of the answer the agent continued with, the entry
     /// this returns: the user may have been about to answer it.
     fn track_input(
@@ -1720,6 +1721,15 @@ impl Session {
                     .find(|open| open.id() == InputId(id.0));
                 if let Some(request) = held {
                     request.hold();
+                }
+            }
+            SessionEvent::InputTimeoutStarted { id, deadline_ms } => {
+                let started = self
+                    .inputs
+                    .iter_mut()
+                    .find(|open| open.id() == InputId(id.0));
+                if let Some(request) = started {
+                    request.start_clock(deadline_ms);
                 }
             }
             _ => {}

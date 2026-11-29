@@ -416,7 +416,8 @@ fn reply(answer: &InputAnswer) -> String {
 /// What the prompt `prompt` asks, if it asks something other than to run
 /// `ls`: [`super::questions`], with [`super::QUESTION_REASON`] for "questions
 /// why", [`super::QUESTION_REASON_AT_LENGTH`] for "questions why at length",
-/// and a timeout for "questions timeout"; or a plan approval.
+/// a timeout for "questions timeout", and one whose clock waits, as if
+/// behind an older request, for "questions queued"; or a plan approval.
 fn other_ask(prompt: &str) -> Option<(Ask, Option<InputTimeout>)> {
     let questions = |reason: Option<&str>| {
         Ask::Question(QuestionAsk {
@@ -431,22 +432,13 @@ fn other_ask(prompt: &str) -> Option<(Ask, Option<InputTimeout>)> {
         "questions why at length" => {
             Some((questions(Some(super::QUESTION_REASON_AT_LENGTH)), None))
         }
-        "questions timeout" => {
-            let deadline = SystemTime::now() + Duration::from_secs(300);
-            let deadline_ms = deadline
-                .duration_since(UNIX_EPOCH)
-                .expect("the clock is past 1970")
-                .as_millis();
-            let assumption = "The repo is Rust, so you want Rust".to_owned();
-            let timeout = InputTimeout {
-                deadline_ms: u64::try_from(deadline_ms).expect("a deadline before 2554"),
-                answer: InputAnswer::Answers {
-                    answers: [("lang".to_owned(), vec!["rust".to_owned()])].into(),
-                },
-                reason: assumption.clone(),
-                assumption: Some(assumption),
+        "questions timeout" => Some((questions(None), Some(lang_timeout()))),
+        "questions queued" => {
+            let queued = InputTimeout {
+                queued: true,
+                ..lang_timeout()
             };
-            Some((questions(None), Some(timeout)))
+            Some((questions(None), Some(queued)))
         }
         "plan" => Some((
             Ask::PlanApproval(PlanApprovalAsk {
@@ -456,6 +448,34 @@ fn other_ask(prompt: &str) -> Option<(Ask, Option<InputTimeout>)> {
             None,
         )),
         _ => None,
+    }
+}
+
+/// How long a timed question's clock runs, once it starts.
+const QUESTION_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// When a timed question started now is answered, Unix time in
+/// milliseconds.
+pub(super) fn question_deadline_ms() -> u64 {
+    let deadline = SystemTime::now() + QUESTION_TIMEOUT;
+    let deadline_ms = deadline
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is past 1970")
+        .as_millis();
+    u64::try_from(deadline_ms).expect("a deadline before 2554")
+}
+
+/// The running timeout of the questions about the language.
+fn lang_timeout() -> InputTimeout {
+    let assumption = "The repo is Rust, so you want Rust".to_owned();
+    InputTimeout {
+        deadline_ms: question_deadline_ms(),
+        queued: false,
+        answer: InputAnswer::Answers {
+            answers: [("lang".to_owned(), vec!["rust".to_owned()])].into(),
+        },
+        reason: assumption.clone(),
+        assumption: Some(assumption),
     }
 }
 
