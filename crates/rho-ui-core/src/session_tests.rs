@@ -263,6 +263,88 @@ fn a_discarded_response_leaves_only_its_retry() {
     );
 }
 
+/// A turn's answer shows what its chunks didn't, as rho's terminal UI
+/// does: a provider may send a reply whole at its end, and the daemon
+/// streams only what the provider streamed.
+#[test]
+fn a_reply_only_the_turns_end_carries_shows() {
+    /// What a case is, the events before its turn's end, its answer, and
+    /// the agent and tool rows it should show.
+    type Case = (
+        &'static str,
+        Vec<serde_json::Value>,
+        &'static str,
+        Vec<(&'static str, &'static str)>,
+    );
+    let chunk = |message: &str, text: &str| json!({"type": "agent_message_chunk", "message": message, "text": text});
+    let tool = json!({"type": "tool_call", "id": "c1", "title": "ls", "kind": "execute",
+        "status": "completed"});
+    let cases: [Case; 5] = [
+        (
+            "nothing streamed: the whole answer",
+            vec![],
+            "Done.",
+            vec![("agent", "Done.")],
+        ),
+        (
+            "part streamed: the rest, in the same message",
+            vec![chunk("m1", "The whole")],
+            "The whole answer",
+            vec![("agent", "The whole answer")],
+        ),
+        (
+            "a step after the streamed text: a later step's answer",
+            vec![chunk("m1", "Looking."), tool.clone()],
+            "Found it.",
+            vec![
+                ("agent", "Looking."),
+                ("tool", "ls"),
+                ("agent", "Found it."),
+            ],
+        ),
+        (
+            "all streamed: nothing more",
+            vec![chunk("m1", "Done."), tool, chunk("m2", "Done.")],
+            "Done.",
+            vec![("agent", "Done."), ("tool", "ls"), ("agent", "Done.")],
+        ),
+        (
+            "another reply streamed, as after a restart: left as shown",
+            vec![chunk("m1", "Half an ans")],
+            "The whole answer",
+            vec![("agent", "Half an ans")],
+        ),
+    ];
+    for (case, events, answer, want) in cases {
+        let mut session = session();
+        session.apply(update(json!({"type": "user_message", "message": "u1",
+            "content": [{"type": "text", "text": "go"}]})));
+        for event in events {
+            session.apply(update(event));
+        }
+        session.apply(update(json!({"type": "turn_ended", "turn": "t1",
+            "outcome": {"type": "answered", "text": answer, "stop": "end_turn"}})));
+        let mut want: Vec<_> = want
+            .into_iter()
+            .map(|(kind, text)| (kind, text.to_owned()))
+            .collect();
+        want.insert(0, ("user", "go".to_owned()));
+        assert_eq!(texts(&session), want, "{case}");
+    }
+
+    // A turn the daemon began itself opens with a wake, as when it streams.
+    let mut session = session();
+    session.apply(update(
+        json!({"type": "state", "state": "running", "turn": "t2"}),
+    ));
+    session.apply(update(json!({"type": "turn_ended", "turn": "t2",
+        "outcome": {"type": "answered", "text": "Done.", "stop": "end_turn"}})));
+    assert_eq!(
+        texts(&session),
+        vec![("wake", String::new()), ("agent", "Done.".to_owned())]
+    );
+}
+
 /// A compaction holds the turn up from its start to its end, whatever
 /// comes between.
 #[test]
@@ -862,7 +944,8 @@ fn a_replay_opens_a_wake_at_a_card_after_the_reply() {
 
 /// A session that falls behind mid-turn, and attaches again with its cursor
 /// after the turn ended, carries on with the rest of that turn: the attach's
-/// idle state starts no turn of the daemon's own.
+/// idle state starts no turn of the daemon's own, and the reply it streamed
+/// before still answers the turn.
 #[test]
 fn a_turn_that_ended_while_detached_runs_on_in_its_tail() {
     let mut session = session();
@@ -876,14 +959,14 @@ fn a_turn_that_ended_while_detached_runs_on_in_its_tail() {
     session.apply(update(
         json!({"type": "tool_call", "id": "c1", "title": "read", "kind": "read"}),
     ));
-
-    session.reattach();
-    let mut tail = attach_response(JobState::Idle, 3);
-    tail.0.replay = Replay::Tail;
-    assert_eq!(session.attached(tail), Continuity::Kept);
     session.apply(update(
         json!({"type": "agent_message_chunk", "message": "m1", "text": "done"}),
     ));
+
+    session.reattach();
+    let mut tail = attach_response(JobState::Idle, 2);
+    tail.0.replay = Replay::Tail;
+    assert_eq!(session.attached(tail), Continuity::Kept);
     session.apply(update(json!({"type": "turn_ended", "turn": "t1",
         "outcome": {"type": "answered", "text": "done", "stop": "end_turn"}})));
     session.apply(update(

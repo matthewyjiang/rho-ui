@@ -28,6 +28,7 @@ mod session;
 mod setup;
 #[cfg(not(target_family = "wasm"))]
 mod ssh;
+mod streamed_reply;
 pub mod surface;
 pub mod sync;
 mod timeline;

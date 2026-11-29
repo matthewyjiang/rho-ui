@@ -41,6 +41,7 @@ use crate::{
     input::{InputId, InputRequest},
     options::{commands, CommandInfo, SessionOptions, StartedSessionDefaults},
     prompt::{Attachment, Image, Prompt},
+    streamed_reply::{MissingReply, StreamedReply},
     surface::{PlacedSurface, SurfaceRef},
     tool_card::ToolCard,
     tool_diff,
@@ -830,6 +831,10 @@ pub struct Session {
     removed: Option<usize>,
     /// What the turn under way has shown so far, cleared when it ends.
     turn: LiveTurn,
+    /// What the stream showed of the turn's reply, which the turn's answer
+    /// completes where its chunks went missing. Not part of `turn`: an
+    /// attach's idle state clears that before its catch-up's turn end.
+    reply: StreamedReply,
     state: RunState,
     usage: Option<Usage>,
     options: Option<SessionOptions>,
@@ -923,6 +928,7 @@ impl Session {
             entries: Vec::new(),
             removed: None,
             turn: LiveTurn::default(),
+            reply: StreamedReply::default(),
             state: RunState::Idle,
             usage: None,
             options: None,
@@ -1058,6 +1064,7 @@ impl Session {
             self.removed = Some(0);
         }
         self.turn = LiveTurn::default();
+        self.reply = StreamedReply::default();
         self.unopened = false;
         self.plan.clear();
         self.inputs.clear();
@@ -1469,6 +1476,7 @@ impl Session {
         notification: Option<Box<NotificationInfo>>,
     ) -> Option<usize> {
         self.open_turn(&event);
+        let missing = self.reply.observe(&event);
         // A retry says what the turn does until its next event.
         if matches!(self.turn.delay, Some(Delay::Retrying { .. })) {
             self.turn.delay = None;
@@ -1529,8 +1537,9 @@ impl Session {
             }
             SessionEvent::TurnEnded { turn, outcome } => {
                 self.ended_turn = Some(TurnId::from_wire(&turn));
+                let shown = missing.map(|missing| self.show_missing(&turn, &missing, arrived));
                 self.end_turn(outcome);
-                None
+                shown
             }
             event @ (SessionEvent::Plan { .. }
             | SessionEvent::OptionsChanged { .. }
@@ -1819,6 +1828,28 @@ impl Session {
         if self.state.is_busy() != was_busy {
             self.unopened = true;
         }
+    }
+
+    /// Shows `missing`, what turn `turn`'s answer said that its chunks
+    /// didn't: the rest of the message it finishes, or a message of its
+    /// own. A turn the daemon began itself opens with it, as with any of
+    /// its model output. Returns the first entry that changed.
+    fn show_missing(
+        &mut self,
+        turn: &rho_protocol::TurnId,
+        missing: &MissingReply,
+        arrived: Option<DateTime<Utc>>,
+    ) -> usize {
+        let woke = std::mem::take(&mut self.unopened).then(|| {
+            self.entries.push(Entry::Wake);
+            self.entries.len() - 1
+        });
+        let id = match &missing.continues {
+            Some(message) => message.as_str().to_owned(),
+            None => format!("{turn}-answer"),
+        };
+        let shown = self.append_message(&id, &missing.text, Entry::Agent, arrived);
+        woke.unwrap_or(shown)
     }
 
     fn end_turn(&mut self, outcome: TurnOutcome) {
