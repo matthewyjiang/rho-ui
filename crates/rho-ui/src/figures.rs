@@ -77,9 +77,12 @@ pub(crate) fn parse_options() -> markdown::ParseOptions {
 
 /// The sources of the closed ` ```mermaid ` fences in Markdown `text`, in
 /// order, read as Kit's parser reads them, so the sources are the ones
-/// [`Diagrams::Ready`] looks up.
+/// [`Diagrams::Ready`] looks up. Text that panics the parser has none:
+/// `markdown` 1.0.0 panics on some text (wooorm/markdown-rs#275), and Kit
+/// shows such text as written.
 pub(crate) fn diagram_sources(text: &str) -> Vec<String> {
-    let Ok(root) = markdown::to_mdast(text, &parse_options()) else {
+    let parsed = std::panic::catch_unwind(|| markdown::to_mdast(text, &parse_options()));
+    let Ok(Ok(root)) = parsed else {
         return Vec::new();
     };
     let mut sources = Vec::new();
@@ -552,6 +555,16 @@ mod tests {
             diagram_sources(text),
             ["flowchart TD\n  A --> B", "pie", "mindmap"]
         );
+    }
+
+    /// Text that panics the Markdown parser, as a PR body may
+    /// hold, has no diagrams, rather than a panic. The text panics
+    /// `markdown` 1.0.0 (wooorm/markdown-rs#275): once a release fixes
+    /// that, this fails, and the guard and this test can go.
+    #[test]
+    fn text_that_panics_the_parser_has_no_diagrams() {
+        let text = "```mermaid\npie\n```\n\na\n===\n---\nb\n===";
+        assert!(diagram_sources(text).is_empty());
     }
 
     #[test]
