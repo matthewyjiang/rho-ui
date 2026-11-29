@@ -77,6 +77,20 @@ fn checked(ui: &mut Harness, id: &str) -> Option<bool> {
         .expect("window is open")
 }
 
+/// Whether the checkbox `id` shows the mixed state, revealed first; `None`
+/// if there is none.
+fn mixed(ui: &mut Harness, id: &str) -> Option<bool> {
+    reveal(ui, id);
+    let id = SharedString::from(id.to_owned());
+    ui.cx
+        .update_window(ui.window, |_, window, _| {
+            window
+                .try_find(id)
+                .and_then(|element| element.indeterminate())
+        })
+        .expect("window is open")
+}
+
 /// Waits until a run is done: Revert is disabled while anything writes.
 fn wait_written(ui: &mut Harness) {
     ui.wait_until("the run done", |window, _, _| {
@@ -143,8 +157,8 @@ fn local_to_copy() -> FakeDaemon {
 }
 
 /// A sync writes the checked rows to the other machine: a setting that
-/// belongs to one machine starts unchecked, a plugin from a folder can't
-/// be copied, a target changed since the read stops it part way with the
+/// belongs to one machine starts unchecked, so its group's header shows as
+/// mixed, a plugin from a folder can't be copied, a target changed since the read stops it part way with the
 /// user's checks kept, and the next sync joins it even after a Re-read, and
 /// a revision moved with no value since doesn't stop it; an
 /// install that fails keeps Retry, and a setting that applies on restart
@@ -187,7 +201,12 @@ fn a_sync_copies_to_another_machine_and_reverts() {
             one
         ]
     );
+    // A group checked in part shows it, and checking the rest checks all.
+    assert_eq!(mixed(&mut ui, "sync-group-settings"), Some(true));
+    ui.shot("review-mixed");
     click_revealed(&mut ui, "sync-row-settings-tools.shell");
+    assert_eq!(mixed(&mut ui, "sync-group-settings"), Some(false));
+    assert_eq!(checked(&mut ui, "sync-group-settings"), Some(true));
     reveal(&mut ui, "sync-submit");
     ui.shot("review");
 
