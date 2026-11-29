@@ -2,6 +2,12 @@
 
 rho-ui's own settings live in `~/.config/rho-ui/settings`, apart from rho's: they have to apply before the first frame, before any daemon answers. rho's settings are saved in each machine's `~/.rho/config.toml`. Pages that depend on the machine have a **Machine** picker, since each machine has its own `gh`, sign-ins, worktrees and rho config.
 
+## Appearance
+
+- **A theme for each mode.** Light and Dark each keep their own theme, and **System** shows the one that matches your desktop, switching when it does. Choosing a light theme while rho-ui is set to Dark switches it to Light.
+- **Dark by default**, not System: on Linux rho-ui starts before the desktop says light or dark, and a desktop without a settings portal, such as bare sway or i3, never says.
+- **The bundled themes** are rho-ui's own two and a selection of [GPUI Kit's](https://github.com/longbridge/gpui-kit/tree/main/themes): those with syntax colors of their own.
+
 ## Smooth scrolling
 
 **System**, the default, follows your desktop's animation setting. On Windows that's **Settings → Accessibility → Visual effects → Animation effects**: with it off, scrolling jumps until you set Smooth scrolling to **On**.
