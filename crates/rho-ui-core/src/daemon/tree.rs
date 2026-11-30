@@ -25,8 +25,9 @@ pub enum TreeError {
     #[error("the daemon has not loaded the session")]
     NotLoaded,
     /// The daemon is from before rho 3.9 (`MethodNotFound`): it lists no
-    /// tree until its rho is updated.
-    #[error("this machine's rho is too old to list a session's tree")]
+    /// tree, previews no rewind, and rewinds nothing as previewed until its
+    /// rho is updated.
+    #[error("this machine's rho is too old for a session's history and rewinds")]
     Unserved,
     /// The conversation moved on since the preview the rewind was held to
     /// (`ConversationMoved`), so nothing changed. Preview it again.
@@ -163,11 +164,13 @@ impl Daemon {
     /// conversation. The files go back where they still hold what the last
     /// turn left, and, when every one did, the conversation returns to
     /// before the first of them ([`RewoundConversation::Moved`]), as
-    /// [`Self::select_node`] does. Otherwise it stays and its clients stay
+    /// [`Self::select_node`] does. Otherwise, or when that move fails
+    /// ([`RewoundConversation::MoveFailed`]), it stays and its clients stay
     /// attached. Either way the session's clients also get a notice saying
     /// what became of each file. Waits for a turn under way to end.
     ///
     /// [`RewoundConversation::Moved`]: rho_protocol::methods::RewoundConversation::Moved
+    /// [`RewoundConversation::MoveFailed`]: rho_protocol::methods::RewoundConversation::MoveFailed
     ///
     /// # Errors
     ///

@@ -25,7 +25,10 @@ use rho_protocol::methods::{
     SessionRewindPreviewResponse, SessionRewindResponse, SessionTreeParams, SessionTreeResponse,
     SessionTreeRow, TreePrompt, TreeRowContent, TreeTurn, TurnCheckpoint,
 };
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use rho_protocol::{ErrorCode, MessageId, RpcError, SessionEvent, TreeNodeId};
 
@@ -86,7 +89,8 @@ struct Plan {
     /// The conversation's current row.
     tip: TreeNodeId,
     /// The row the conversation returns to when every file goes back:
-    /// the one before the row its turn started on.
+    /// the one before the row its turn started on, which a turn's row
+    /// always has (the session's start, at least). `None` when a file stays.
     moves_to: Option<TreeNodeId>,
     /// One file per turn, in `cwd`, with what the rewind does to it.
     files: Vec<(PathBuf, RewindAction)>,
@@ -99,7 +103,7 @@ impl FakeTree {
 
     /// The rewind of `checkpoint` of a session in `cwd`; `None` when it
     /// isn't on the current path.
-    fn plan(&self, checkpoint: &TreeNodeId, cwd: &std::path::Path) -> Option<Plan> {
+    fn plan(&self, checkpoint: &TreeNodeId, cwd: &Path) -> Option<Plan> {
         let tip = self.current.clone()?;
         let mut path = Vec::new();
         let mut at = self.row(&tip);
@@ -150,8 +154,8 @@ fn not_on_branch(checkpoint: &TreeNodeId) -> RpcError {
 impl FakeSession {
     /// Moves the conversation to `node` and detaches every client, as rho
     /// does after a change of node.
-    fn move_to(&mut self, node: Option<TreeNodeId>) {
-        self.tree.current = node;
+    fn move_to(&mut self, node: TreeNodeId) {
+        self.tree.current = Some(node);
         self.fall_behind();
     }
 
@@ -165,7 +169,7 @@ impl FakeSession {
             ));
         }
         self.tree.changes.push(TreeChange::Select(node.clone()));
-        self.move_to(Some(node));
+        self.move_to(node);
         Ok(())
     }
 
@@ -211,7 +215,7 @@ impl FakeSession {
             .collect();
         let conversation = match moves_to {
             Some(to) => {
-                self.move_to(Some(to.clone()));
+                self.move_to(to.clone());
                 RewoundConversation::Moved { to }
             }
             None => RewoundConversation::Stayed,
@@ -273,9 +277,7 @@ impl State {
             conversation,
         ))
     }
-}
 
-impl State {
     /// Answers `rho/session/rewind`.
     pub(super) fn rewind(
         &mut self,
