@@ -354,9 +354,17 @@ fn slashed_root(root: &Path) -> String {
 
 /// What of `file` is under `root`, both as [`slashed_root`] writes them,
 /// if `root` holds it: compared name by name, so `/w/api` holds
-/// `/w/api/a.rs` but not `/w/apis/a.rs`.
+/// `/w/api/a.rs` but not `/w/apis/a.rs`, and for a Windows root, from a
+/// drive or a network share, in either case, as Windows names files.
 fn within<'a>(root: &str, file: &'a str) -> Option<&'a str> {
-    file.strip_prefix(root)?.strip_prefix('/')
+    let head = file.get(..root.len())?;
+    let windows = root.as_bytes().get(1) == Some(&b':') || root.starts_with("//");
+    let same = if windows {
+        head.eq_ignore_ascii_case(root)
+    } else {
+        head == root
+    };
+    file[root.len()..].strip_prefix('/').filter(|_| same)
 }
 
 /// The files a relative `path`, as [`Target::path`] writes it, may name,
@@ -687,7 +695,8 @@ mod tests {
     /// A relative path is tried from the session's folder, then from each
     /// added directory in turn; an absolute one only where one of them
     /// holds it, folder by folder. Windows roots, however written, take
-    /// the paths a text names on Windows, as [`Target::parse`] writes them.
+    /// the paths a text names on Windows, as [`Target::parse`] writes them,
+    /// in either case.
     /// Lexical, so it runs the same on every platform.
     #[test]
     fn a_path_is_tried_from_each_root_in_turn() {
@@ -698,7 +707,7 @@ mod tests {
             "C:/w/web",
             r"\\?\UNC\host\share",
         ];
-        let cases: [(&[&str], &str, &[&str]); 9] = [
+        let cases: [(&[&str], &str, &[&str]); 11] = [
             (
                 &unix,
                 "src/a.rs",
@@ -707,6 +716,7 @@ mod tests {
             (&unix, "/w/web/src/a.rs", &["/w/web/src/a.rs"]),
             (&unix, "/w/apis/a.rs", &[]),
             (&unix, "/etc/hosts", &[]),
+            (&unix, "/W/api/a.rs", &[]),
             (&["/"], "/etc/hosts", &["/etc/hosts"]),
             (
                 &windows,
@@ -723,6 +733,7 @@ mod tests {
                 "C:/w/api/docs/guide.md",
                 &["C:/w/api/docs/guide.md"],
             ),
+            (&windows, "C:/W/API/a.rs", &["C:/W/API/a.rs"]),
             (&windows, "C:/w/apis/a.rs", &[]),
             (&windows, "D:/w/api/a.rs", &[]),
         ];

@@ -230,7 +230,14 @@ fn a_leads_paths_link_to_files_in_its_projects() {
             .all(|label| shows_label(window, label))
     });
     ui.act(|window, _| {
-        assert_eq!(labelled(window, "user-0", guide), 1, "the prompt's");
+        // Every label, the prompt's text and the links' paths among them,
+        // so a failure on another platform says what was linked.
+        let seen = super::labels(window);
+        assert_eq!(
+            labelled(window, "user-0", guide),
+            1,
+            "the prompt's: {seen:#?}"
+        );
         assert_eq!(
             labelled(window, "user-0", &slashed(&outside)),
             0,

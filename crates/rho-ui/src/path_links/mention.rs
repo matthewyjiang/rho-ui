@@ -201,15 +201,15 @@ fn visit(node: &Node, source: &str, mentions: &mut Vec<Mention>) {
         return;
     };
     match node {
-        Node::Text(text) => {
-            // Its words where they are written: one with an escape or a
-            // character reference in it is left alone.
-            if source.get(at.clone()) != Some(text.value.as_str()) {
+        Node::Text(_) => {
+            // Its words as written, escapes and all: a Windows path's `\.`,
+            // as in `C:\Users\me\.rho`, is an escape to Markdown.
+            let Some(text) = source.get(at.clone()) else {
                 return;
-            }
-            for token in TOKEN.find_iter(&text.value) {
+            };
+            for token in TOKEN.find_iter(text) {
                 // As in `https:x/y.rs` or `a:b/c.rs`.
-                let after_colon = text.value[..token.start()].ends_with(':');
+                let after_colon = text[..token.start()].ends_with(':');
                 if after_colon {
                     continue;
                 }
@@ -375,6 +375,10 @@ mod tests {
                 Some(target("C:/w/api/docs/guide.md", 0, 0)),
             ),
             ("c:/w/api/a.rs:4", Some(target("C:/w/api/a.rs", 4, 0))),
+            (
+                r"C:\Users\RUNNER~1\.rho\a.rs",
+                Some(target("C:/Users/RUNNER~1/.rho/a.rs", 0, 0)),
+            ),
             (r"src\.\fold.rs:42:7", Some(target("src/fold.rs", 42, 7))),
             (r"C:\..\a.rs", None),
             (r"\\host\share\a.rs", None),
@@ -403,7 +407,7 @@ mod tests {
     /// code spans of more than a path don't.
     #[test]
     fn mentions_are_prose_and_code_spans() {
-        let source = "See src/a.rs:4, `b/c.toml` and `cargo test b.rs`, C:\\w\\x.rs:2.\n\n\
+        let source = "See src/a.rs:4, `b/c.toml` and `cargo test b.rs`, C:\\w\\.rho\\x.rs:2.\n\n\
             [link](d.rs) ![img](e.png) https://x.io/f.rs a:g/h.rs\n\n\
             ```\ni.rs\n```\n\n- *j/k.md* \\_l.rs\n";
         let mentions = scan(source);
@@ -422,7 +426,7 @@ mod tests {
             [
                 ("src/a.rs:4", "src/a.rs", Written::Prose),
                 ("`b/c.toml`", "b/c.toml", Written::Code),
-                (r"C:\w\x.rs:2", "C:/w/x.rs", Written::Prose),
+                (r"C:\w\.rho\x.rs:2", "C:/w/.rho/x.rs", Written::Prose),
                 ("j/k.md", "j/k.md", Written::Prose),
             ]
         );
@@ -472,23 +476,41 @@ mod tests {
         assert_eq!(mark(source, &mentions, &HashMap::new()), None);
     }
 
-    /// A label, which may hold a root's folder name, comes back from its
-    /// link's title as it was, quotes and backslashes too.
+    /// A marked path parses back as one link, with one text in it, as the
+    /// plugin takes it, to its target, and titled with its label as it
+    /// was: a Windows path whose `\.` is an escape to Markdown, and a
+    /// label, which may hold a root's folder name, with quotes and
+    /// backslashes.
     #[test]
-    fn a_label_survives_its_links_title() {
-        let source = "See src/a.rs.";
-        let label = r#"my "app"\src/a.rs"#;
-        let labels = HashMap::from([("src/a.rs", label.to_owned())]);
-        let marked = mark(source, &scan(source), &labels).unwrap();
-        let root = markdown::to_mdast(&marked, &crate::figures::parse_options()).unwrap();
-        let Some(Node::Paragraph(paragraph)) = root.children().and_then(|nodes| nodes.first())
-        else {
-            panic!("a paragraph: {marked}");
-        };
-        let title = paragraph.children.iter().find_map(|node| match node {
-            Node::Link(link) => link.title.clone(),
-            _ => None,
-        });
-        assert_eq!(title.as_deref(), Some(label), "{marked}");
+    fn a_marked_path_parses_back_as_its_link() {
+        let cases = [
+            ("See src/a.rs.", "src/a.rs", r#"my "app"\src/a.rs"#),
+            (r"See C:\w\.rho\a.rs:3 here.", "C:/w/.rho/a.rs", "a.rs"),
+        ];
+        for (source, path, label) in cases {
+            let labels = HashMap::from([(path, label.to_owned())]);
+            let mentions = scan(source);
+            let marked = mark(source, &mentions, &labels).expect("a path marked");
+            let root = markdown::to_mdast(&marked, &crate::figures::parse_options()).unwrap();
+            let Some(Node::Paragraph(paragraph)) = root.children().and_then(|nodes| nodes.first())
+            else {
+                panic!("a paragraph: {marked}");
+            };
+            let link = paragraph.children.iter().find_map(|node| match node {
+                Node::Link(link) => Some(link),
+                _ => None,
+            });
+            let link = link.unwrap_or_else(|| panic!("a link: {marked}"));
+            assert!(
+                matches!(link.children.as_slice(), [Node::Text(_)]),
+                "{marked}: {:?}",
+                link.children
+            );
+            assert_eq!(
+                Target::from_url(&link.url),
+                Some(mentions[0].target.clone())
+            );
+            assert_eq!(link.title.as_deref(), Some(label), "{marked}");
+        }
     }
 }
