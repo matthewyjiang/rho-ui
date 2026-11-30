@@ -232,6 +232,9 @@
 //!   [`Script::pull_requests`] [`PullRequestMethods::Unserved`], the
 //!   daemon is from before pull requests: every pull request method
 //!   answers `MethodNotFound`.
+//! - [`FakeDaemon::replaying`] serves sessions a real rho daemon sent, as
+//!   [`Recorder`] recorded them, in place of the sessions above, and
+//!   reports that daemon's version (`fake_daemon/recorded.rs`).
 
 use std::{
     collections::BTreeMap,
@@ -283,6 +286,7 @@ mod mcp;
 mod plugins;
 mod processes;
 mod pull_requests;
+mod recorded;
 mod reports;
 mod search;
 mod secrets;
@@ -313,6 +317,7 @@ pub use plugins::TRUSTED_PLUGINS_WORKSPACE;
 use processes::FakeProcesses;
 use pull_requests::FakePullRequests;
 pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY};
+pub use recorded::{RecordedSession, RecordedTurn, Recorder, Recording};
 use reports::FakeReports;
 pub use reports::ReportMethod;
 use secrets::FakeSecrets;
@@ -560,10 +565,10 @@ impl FakeDaemon {
     pub fn start(script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory for the fake daemon");
         let socket = endpoint_of(dir.path());
-        Self::serve(script, socket, dir)
+        Self::serve(State::new(script), socket, dir)
     }
 
-    fn serve(script: Script, socket: PathBuf, dir: tempfile::TempDir) -> Self {
+    fn serve(state: State, socket: PathBuf, dir: tempfile::TempDir) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_io()
@@ -575,7 +580,7 @@ impl FakeDaemon {
             Listener::bind(&socket).expect("the fake daemon binds its socket")
         };
         let service = Arc::new(Fake {
-            state: Mutex::new(State::new(script)),
+            state: Mutex::new(state),
             restarted: tokio::sync::watch::Sender::new(0),
             closed: tokio::sync::watch::Sender::new(()),
         });
@@ -587,7 +592,10 @@ impl FakeDaemon {
                     if service.lock().turned_away() {
                         return;
                     }
-                    let greeting = service.lock().greet();
+                    let (greeting, version) = {
+                        let mut state = service.lock();
+                        (state.greet(), state.version.clone())
+                    };
                     let build = match greeting {
                         Greeting::Refuse(mismatch) => {
                             refuse(stream, mismatch, &service).await;
@@ -596,7 +604,7 @@ impl FakeDaemon {
                         Greeting::Serve(build) => build,
                     };
                     let info = DaemonInfo {
-                        version: "9.9.9".to_owned(),
+                        version,
                         pid: std::process::id(),
                         build,
                     };
@@ -1555,6 +1563,9 @@ enum Stamp {
     Timed(Option<Box<NotificationInfo>>),
     /// Nothing, as from a rho from before event times.
     Untimed,
+    /// The time a real daemon sent it at, and what a card is about, as
+    /// [`FakeDaemon::replaying`] replays a recording.
+    Recorded(Option<u64>, Option<Box<NotificationInfo>>),
 }
 
 const MODELS: [(&str, &str); 3] = [("small", "Small"), ("large", "Large"), ("huge", "Huge")];
@@ -1595,6 +1606,9 @@ struct Settings {
     reasoning: ReasoningLevel,
     fast: bool,
     added_dirs: Vec<PathBuf>,
+    /// A recorded session's options, which [`Self::options`] reports in
+    /// place of its own ([`FakeDaemon::replaying`]).
+    recorded: Option<Box<SessionOptions>>,
 }
 
 impl Settings {
@@ -1605,6 +1619,7 @@ impl Settings {
             reasoning: ReasoningLevel::Medium,
             fast: false,
             added_dirs: Vec::new(),
+            recorded: None,
         }
     }
 
@@ -1641,6 +1656,9 @@ impl Settings {
     }
 
     fn options(&self) -> SessionOptions {
+        if let Some(recorded) = &self.recorded {
+            return SessionOptions::clone(recorded);
+        }
         SessionOptions {
             model: ModelOptions {
                 current: self.model.clone(),
@@ -2027,9 +2045,16 @@ impl FakeSession {
         }
         self.live_seq += 1;
         let mut sent = StreamEvent::new(Seq(self.live_seq), event);
-        if let Stamp::Timed(notification) = stamp {
-            sent.at = Some(event_time(self.live_seq));
-            sent.notification = notification;
+        match stamp {
+            Stamp::Timed(notification) => {
+                sent.at = Some(event_time(self.live_seq));
+                sent.notification = notification;
+            }
+            Stamp::Recorded(at, notification) => {
+                sent.at = at;
+                sent.notification = notification;
+            }
+            Stamp::Untimed => {}
         }
         self.publishers.retain(|publisher| {
             match publisher.try_publish_event(sent.clone()) {
@@ -2792,6 +2817,9 @@ struct State {
     /// Restart as the next prompt arrives; see
     /// [`FakeDaemon::restart_at_next_prompt`].
     restart_at_prompt: bool,
+    /// The version its hello reports: a recording's
+    /// ([`FakeDaemon::replaying`]), else 9.9.9.
+    version: String,
 }
 
 /// A daemon of an older protocol than its clients', until it is replaced.
@@ -2946,6 +2974,7 @@ impl State {
             configured: FakeConfigured::new(&script),
             plugins: FakePlugins::new(&script),
             restart_at_prompt: false,
+            version: "9.9.9".to_owned(),
         };
         if script.tui_job == TuiJob::Running {
             let mut session = FakeSession::new("/w/a", Some("from the tui"), 1_767_398_400);
