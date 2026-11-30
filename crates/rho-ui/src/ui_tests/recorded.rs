@@ -14,6 +14,11 @@ use rho_ui_core::{
 
 use super::*;
 
+/// The README's window, 16:9, in pixels.
+const WIDE: (f32, f32) = (1600., 900.);
+/// The Diff panel's width in the README's window, in pixels.
+const PANEL: f32 = 600.;
+
 /// This machine's daemon, as recorded.
 const LOCAL: &str = include_str!("../../tests/fixtures/recorded/local.jsonl");
 /// The workstation's daemon, as recorded.
@@ -67,8 +72,11 @@ fn followed(recording: &Recording) -> &RecordedSession {
 
 /// Lays each of `recording`'s sessions out under `root` as a git
 /// repository on `main` holding its files, empty, and moves the session
-/// there, so its branch shows and its paths link.
+/// there, so its branch shows and its paths link. The followed session's
+/// changed files hold the text its turn found, committed, then the text it
+/// left, so the Diff panel shows the turn's change.
 fn lay_out(recording: &mut Recording, root: &Path) {
+    let changes = recording.changes();
     for session in &mut recording.sessions {
         let name = session
             .cwd
@@ -82,10 +90,28 @@ fn lay_out(recording: &mut Recording, root: &Path) {
                 .expect("make the file's folder");
             std::fs::write(&path, "").expect("write the file");
         }
+        let touched: Vec<_> = changes
+            .iter()
+            .filter(|_| session.turn.is_some())
+            .filter_map(|change| {
+                let file = change.path.strip_prefix(&session.cwd).ok()?;
+                Some((dir.join(file), change))
+            })
+            .collect();
+        for (path, change) in &touched {
+            if let Some(before) = &change.before {
+                std::fs::write(path, before).expect("write the file as the turn found it");
+            }
+        }
         let git = |args: &[&str]| crate::local::test::git(&dir, args);
         git(&["init", "-q", "-b", "main"]);
         git(&["add", "."]);
         git(&["commit", "-q", "--allow-empty", "-m", "files"]);
+        for (path, change) in &touched {
+            std::fs::create_dir_all(path.parent().expect("a file is in a folder"))
+                .expect("make the file's folder");
+            std::fs::write(path, &change.after).expect("write the file as the turn left it");
+        }
         session.cwd = dir;
     }
 }
@@ -142,14 +168,15 @@ fn open_recorded(
 /// A turn a real rho daemon ran, recorded as it streamed, replays whole
 /// from the fake daemon: its work folds behind "Worked for" and opens to a
 /// line per step, and its edit opens to the diff its live card had, which
-/// rho's saved transcripts don't keep. The sidebar lists both machines'
-/// sessions. Its screenshots are the README's and the Machines guide's.
+/// rho's saved transcripts don't keep. The Diff panel shows the change the
+/// turn left in its folder, and the sidebar lists both machines' sessions.
+/// Its screenshots are the README's and the Machines guide's.
 #[test]
 fn a_recorded_session_replays_with_its_work() {
     let root = tempfile::tempdir().expect("a temporary directory");
     let root = rho_ui_core::platform::canonicalize(root.path()).expect("it resolves");
     let (mut ui, _workstation, local) =
-        open_recorded("recorded", &root, size(px(1200.), px(1150.)));
+        open_recorded("recorded", &root, size(px(WIDE.0), px(WIDE.1)));
     let session = followed(&local);
     let turn = session.turn.as_ref().expect("its turn");
     // rho-ui timed the turn as it ran; the recording kept the time.
@@ -206,8 +233,26 @@ fn a_recorded_session_replays_with_its_work() {
     ui.wait_until("the edit's diff", |window, _, _| {
         is_visible(window, details.clone())
     });
-    // Back to the top: the prompt, the work and the diff, with the pointer
-    // off the transcript.
+    // Folded again: the Diff panel shows the whole change.
+    scroll_to_top(&mut ui, entries.len());
+    ui.act(|window, cx| window.within(step).click("step-line", cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.click("open-surface-diff");
+    ui.wait_until("the turn's change", |window, cx, app| {
+        app.diff_paths(cx) == Some(vec!["src/count.rs".to_owned()])
+            && is_visible(window, "diff-summary")
+    });
+    // Wider than its default, as a user drags its edge, so the diff's
+    // lines fit.
+    ui.act(|window, cx| {
+        let panel = window.find("right-panel").bounds();
+        let edge = gpui_kit::point(panel.left() + px(2.), panel.center().y);
+        let to = gpui_kit::point(panel.right() - px(PANEL), edge.y);
+        window.drag(edge, to, cx);
+    });
+    // Back to the top: the prompt, the work and the reply, with the
+    // pointer off the transcript.
     scroll_to_top(&mut ui, entries.len());
     ui.act(|window, cx| {
         // The sidebar's empty space, under its rows and over its footer.
@@ -219,7 +264,7 @@ fn a_recorded_session_replays_with_its_work() {
     drop(ui);
 
     // The Machines guide: both machines' sessions.
-    let (mut ui, _workstation, _) = open_recorded("recorded", &root, size(px(1200.), px(800.)));
+    let (mut ui, _workstation, _) = open_recorded("recorded", &root, size(px(1200.), px(675.)));
     ui.shot("machines");
 }
 

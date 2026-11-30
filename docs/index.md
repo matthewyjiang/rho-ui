@@ -20,7 +20,7 @@ hero:
       link: https://github.com/matthewyjiang/rho-ui
 ---
 
-![A session in rho-ui fixing a bug: the turn's tool calls and its edit's diff, then the reply](/shots/work-steps.webp)
+![A session in rho-ui fixing a bug: the turn's tool calls and reply, beside its change in the Diff panel](/shots/work-steps.webp)
 
 ## Install
 

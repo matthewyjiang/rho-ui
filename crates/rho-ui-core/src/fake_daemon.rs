@@ -317,7 +317,7 @@ pub use plugins::TRUSTED_PLUGINS_WORKSPACE;
 use processes::FakeProcesses;
 use pull_requests::FakePullRequests;
 pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY};
-pub use recorded::{RecordedSession, RecordedTurn, Recorder, Recording};
+pub use recorded::{RecordedChange, RecordedSession, RecordedTurn, Recorder, Recording};
 use reports::FakeReports;
 pub use reports::ReportMethod;
 use secrets::FakeSecrets;

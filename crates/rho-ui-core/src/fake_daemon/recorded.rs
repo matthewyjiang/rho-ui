@@ -14,6 +14,7 @@
 //! them, which rho's saved transcripts don't keep.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc,
@@ -24,6 +25,7 @@ use std::{
 use rho_protocol::{
     methods::{
         self, SessionEventEnvelope, SessionListParams, SessionObserveParams, SessionOptions,
+        ToolContent,
     },
     ClientHello, ClientInfo, DaemonNotification, JobState, SessionEvent,
 };
@@ -75,6 +77,17 @@ pub struct RecordedTurn {
     pub took_ms: u64,
 }
 
+/// A file the followed turn changed, as its edits' diffs had it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedChange {
+    /// The file, as the daemon named it.
+    pub path: PathBuf,
+    /// Its text before the turn's first edit of it; `None` for a new file.
+    pub before: Option<String>,
+    /// Its text after the turn's last edit of it.
+    pub after: String,
+}
+
 /// A line of a recording's file.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,6 +120,40 @@ impl Recording {
             sessions,
             events,
         })
+    }
+
+    /// Each file the followed turn changed, by path, as the diffs of its
+    /// edits' cards had it: the text before the first and after the last.
+    pub fn changes(&self) -> Vec<RecordedChange> {
+        let mut changes = BTreeMap::<PathBuf, RecordedChange>::new();
+        let diffs = self
+            .events
+            .iter()
+            .filter_map(|event| match &event.params.event {
+                SessionEvent::ToolCall(call) => call.content.as_ref(),
+                _ => None,
+            });
+        for content in diffs.flatten() {
+            let ToolContent::Diff {
+                path,
+                old_text,
+                new_text,
+                ..
+            } = content
+            else {
+                continue;
+            };
+            changes
+                .entry(path.clone())
+                .or_insert_with(|| RecordedChange {
+                    path: path.clone(),
+                    before: old_text.clone(),
+                    after: String::new(),
+                })
+                .after
+                .clone_from(new_text);
+        }
+        changes.into_values().collect()
     }
 
     /// The recording as JSON Lines: the daemon, its sessions, then the

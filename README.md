@@ -4,7 +4,7 @@
 
 The desktop app for [rho](https://github.com/matthewyjiang/rho). Run rho's coding-agent sessions in a window, on this machine and on any machine you reach over ssh. Sessions live in the rho daemon, so they keep running after you close the window, and sessions started in rho's terminal UI show up here too.
 
-![A session in rho-ui fixing a bug: the turn's tool calls and its edit's diff, then the reply](docs/public/shots/work-steps.webp)
+![A session in rho-ui fixing a bug: the turn's tool calls and reply, beside its change in the Diff panel](docs/public/shots/work-steps.webp)
 
 ## Install
 
