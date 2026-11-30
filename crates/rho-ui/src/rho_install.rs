@@ -163,6 +163,22 @@ impl Installs {
         }
     }
 
+    /// The newest rho out for `machine`, once a check there told:
+    /// the one installed if no newer one is out.
+    pub(crate) fn newest(&self, machine: &MachineId) -> Option<&str> {
+        match self.states.get(machine) {
+            Some(State::Checked {
+                check: RhoCheck::Installed { current, update },
+                ..
+            }) => match update {
+                Update::UpToDate => Some(current),
+                Update::Available { latest } | Update::InTerminal { latest, .. } => Some(latest),
+                Update::Unknown(_) => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The rho installed on `machine`, once a check found it, if its
     /// daemon runs another version, `running`: what a restart of the daemon
     /// would run instead. A restart into the same version changes nothing.

@@ -28,7 +28,7 @@ use gpui_kit::{
 use web_time::Instant;
 
 use crate::{
-    app_update::{AppOffer, AppUpdate},
+    app_update::{AppUpdate, OfferState},
     machines::{MachineId, MachineStatus, Machines},
     rho_install::{Change, Installs, Offer},
 };
@@ -277,6 +277,34 @@ pub(crate) struct Chosen {
     pub(crate) rho: bool,
 }
 
+/// rho-ui's update on offer and the Rho it needs: the machines below it
+/// update with it, as one set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Together {
+    /// The rho-ui on offer.
+    pub(crate) app: SharedString,
+    /// The Rho it needs, the one it was built against.
+    pub(crate) needs: semver::Version,
+    /// Each machine whose Rho rho-ui updates with it, out to choose or in
+    /// its run, and is older than that: the version it runs.
+    pub(crate) rho: BTreeMap<MachineId, semver::Version>,
+    /// The machines whose newest Rho out, as their checks said, is still
+    /// older.
+    pub(crate) short: Vec<MachineId>,
+}
+
+impl Together {
+    /// Whether `item` is a Rho that updates with rho-ui.
+    pub(crate) fn includes(&self, item: &Item) -> bool {
+        matches!(item, Item::Rho(machine) if self.rho.contains_key(machine))
+    }
+
+    /// Whether any Rho updates with rho-ui, so the dialog groups them.
+    pub(crate) fn grouped(&self) -> bool {
+        !self.rho.is_empty()
+    }
+}
+
 /// Where a run is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -365,6 +393,7 @@ impl Updates {
             _subscriptions: subscriptions,
         }
     }
+
     /// rho-ui's own update, then each machine's Rho that has one, or had
     /// one in the last run, or doesn't connect for its version; machines
     /// that can't be reached come last, when there is anything else.
@@ -376,10 +405,11 @@ impl Updates {
         // rho-ui installed its update in this run, so its restart connects
         // to a Rho updated with it.
         let app_installed = self.run.as_ref().is_some_and(|run| run.app)
-            && matches!(
-                self.app_update.read(cx).offer(),
-                Some(AppOffer::Installed { .. })
-            );
+            && self
+                .app_update
+                .read(cx)
+                .offer()
+                .is_some_and(|offer| offer.state == OfferState::Installed);
         let running = self.run.as_ref().map(|run| run.stage) == Some(Stage::Running);
         for machine in machines.iter() {
             let id = &machine.id;
@@ -475,17 +505,56 @@ impl Updates {
     /// rho-ui's own row, while a newer rho-ui is out.
     fn app_row(&self, cx: &App) -> Option<Row> {
         let offer = self.app_update.read(cx).offer()?;
-        let state = match offer {
-            AppOffer::Available { .. } => RowState::Available,
-            AppOffer::Installing { .. } => RowState::Installing,
-            AppOffer::Installed { .. } => RowState::Installed,
-            AppOffer::Failed { why, .. } => RowState::Failed { why: why.clone() },
+        let state = match &offer.state {
+            OfferState::Available => RowState::Available,
+            OfferState::Installing => RowState::Installing,
+            OfferState::Installed => RowState::Installed,
+            OfferState::Failed { why } => RowState::Failed { why: why.clone() },
         };
         Some(Row {
             item: Item::App,
             from: Some(env!("CARGO_PKG_VERSION").into()),
-            to: Some(offer.latest().clone()),
+            to: Some(offer.latest.clone()),
             state,
+        })
+    }
+
+    /// rho-ui's update on offer and the Rho it needs, if it says which.
+    pub(crate) fn together(&self, rows: &[Row], cx: &App) -> Option<Together> {
+        let offer = self.app_update.read(cx).offer()?;
+        let needs = offer.needs_rho.clone()?;
+        // A version that doesn't parse is never taken for an older one.
+        let below = |version: &str| {
+            semver::Version::parse(version)
+                .ok()
+                .filter(|version| *version < needs)
+        };
+        let app_runs = self.run.as_ref().is_some_and(|run| run.app && run.open());
+        let rho = rows
+            .iter()
+            .filter_map(|row| {
+                let Item::Rho(machine) = &row.item else {
+                    return None;
+                };
+                let with_app =
+                    row.state == RowState::Available || (app_runs && self.ran(&row.item));
+                with_app.then_some(())?;
+                Some((machine.clone(), below(row.from.as_deref()?)?))
+            })
+            .collect();
+        let installs = self.installs.read(cx);
+        let short = self
+            .machines
+            .read(cx)
+            .iter()
+            .map(|machine| machine.id.clone())
+            .filter(|id| installs.newest(id).and_then(below).is_some())
+            .collect();
+        Some(Together {
+            app: offer.latest.clone(),
+            needs,
+            rho,
+            short,
         })
     }
 

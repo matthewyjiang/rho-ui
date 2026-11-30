@@ -18,7 +18,7 @@ use gpui_kit::{
     Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
 };
 
-use super::{Chosen, Item, OlderFix, Phase, Row, RowState, Updates};
+use super::{Chosen, Item, OlderFix, Phase, Row, RowState, Together, Updates};
 use crate::{
     app::RESTART_DEADLINE,
     machines::{self, DaemonAction, MachineId, Machines},
@@ -89,49 +89,51 @@ impl Render for UpdatesDialog {
         let rows = updates.rows(cx);
         let phase = updates.phase(&rows, cx);
         let chosen = updates.chosen(&rows);
-        let title: SharedString = match phase {
-            Phase::Running => "Updating".into(),
-            Phase::Countdown(seconds) => format!("Restarting rho-ui in {seconds} s").into(),
-            Phase::Settled
-                if !rows.is_empty() && rows.iter().all(|row| row.state == RowState::Done) =>
-            {
-                "Up to date".into()
-            }
-            Phase::Choosing | Phase::Settled => "Updates".into(),
-        };
-        let description = match phase {
-            Phase::Choosing if chosen.app && chosen.rho => Some(
-                "rho-ui restarts last, once every Rho is installed. Nothing running is cut \
-                 short: each Rho waits for its tasks to end before it restarts.",
-            ),
-            Phase::Choosing if chosen.rho => Some(
-                "Each Rho restarts once nothing running would be cut short, and rho-ui \
-                 connects again by itself.",
-            ),
-            Phase::Choosing if chosen.app => Some("rho-ui restarts once it's installed."),
-            Phase::Countdown(_) => {
-                Some("Your sessions keep running in Rho, but text you haven't sent is lost.")
-            }
-            Phase::Settled if rows.is_empty() => Some("Nothing to update."),
-            Phase::Choosing | Phase::Running | Phase::Settled => None,
-        };
-        let note = match phase {
-            Phase::Running => Some("You can close this: the footer keeps track."),
-            Phase::Settled if rows.iter().any(|row| row.state.needs_you()) => {
-                Some("Trying again only touches what needs it.")
-            }
-            Phase::Choosing | Phase::Countdown(_) | Phase::Settled => None,
-        };
+        let together = updates.together(&rows, cx);
+        let grouped = together.as_ref().filter(|together| together.grouped());
+        let Words {
+            title,
+            description,
+            note,
+        } = words(phase, &rows, chosen);
         let theme = cx.theme();
-        let list = v_flex()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
-            .children(
-                rows.iter()
-                    .enumerate()
-                    .map(|(at, row)| self.render_row(row, at, phase, chosen, cx)),
-            );
+        // rho-ui and each Rho below what it needs, as one set, then the rest.
+        let (group, rest): (Vec<&Row>, Vec<&Row>) = match grouped {
+            Some(together) => rows
+                .iter()
+                .partition(|row| row.item == Item::App || together.includes(&row.item)),
+            None => (Vec::new(), rows.iter().collect()),
+        };
+        let list = |rows: &[&Row], header: Option<AnyElement>| {
+            let after = usize::from(header.is_some());
+            (!rows.is_empty()).then(|| {
+                v_flex()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .children(header)
+                    .children(rows.iter().enumerate().map(|(at, row)| {
+                        self.render_row(row, at + after, phase, chosen, together.as_ref(), cx)
+                    }))
+            })
+        };
+        let header = grouped.map(|together| {
+            h_flex()
+                .id("updates-together")
+                .test_support()
+                .px_3()
+                .pt_2()
+                .gap_1p5()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(Lucide::Link).xsmall())
+                .child(format!(
+                    "Update together: rho-ui {} needs Rho {}",
+                    together.app, together.needs
+                ))
+                .into_any_element()
+        });
+        let lists = [list(&group, header), list(&rest, None)];
         let footer = self.render_footer(phase, &rows, chosen);
         v_flex()
             .id("updates-dialog")
@@ -139,7 +141,7 @@ impl Render for UpdatesDialog {
             .gap_3()
             .child(DialogTitle::new().child(title))
             .children(description.map(|text| DialogDescription::new().child(text)))
-            .when(!rows.is_empty(), |dialog| dialog.child(list))
+            .children(lists.into_iter().flatten())
             .child(
                 h_flex()
                     .gap_3()
@@ -153,6 +155,58 @@ impl Render for UpdatesDialog {
                     )
                     .child(footer),
             )
+    }
+}
+
+/// The dialog's title, the description under it, and the note beside its
+/// buttons.
+struct Words {
+    title: SharedString,
+    description: Option<SharedString>,
+    note: Option<&'static str>,
+}
+
+/// What the dialog says in `phase`, of `rows`, with `chosen`.
+fn words(phase: Phase, rows: &[Row], chosen: Chosen) -> Words {
+    let title: SharedString = match phase {
+        Phase::Running => "Updating".into(),
+        Phase::Countdown(seconds) => format!("Restarting rho-ui in {seconds} s").into(),
+        Phase::Settled
+            if !rows.is_empty() && rows.iter().all(|row| row.state == RowState::Done) =>
+        {
+            "Up to date".into()
+        }
+        Phase::Choosing | Phase::Settled => "Updates".into(),
+    };
+    let description: Option<SharedString> = match phase {
+        Phase::Choosing if chosen.app && chosen.rho => Some(
+            "rho-ui restarts last, once every Rho is installed. Nothing running is cut \
+             short: each Rho waits for its tasks to end before it restarts."
+                .into(),
+        ),
+        Phase::Choosing if chosen.rho => Some(
+            "Each Rho restarts once nothing running would be cut short, and rho-ui \
+             connects again by itself."
+                .into(),
+        ),
+        Phase::Choosing if chosen.app => Some("rho-ui restarts once it's installed.".into()),
+        Phase::Countdown(_) => {
+            Some("Your sessions keep running in Rho, but text you haven't sent is lost.".into())
+        }
+        Phase::Settled if rows.is_empty() => Some("Nothing to update.".into()),
+        Phase::Choosing | Phase::Running | Phase::Settled => None,
+    };
+    let note = match phase {
+        Phase::Running => Some("You can close this: the footer keeps track."),
+        Phase::Settled if rows.iter().any(|row| row.state.needs_you()) => {
+            Some("Trying again only touches what needs it.")
+        }
+        Phase::Choosing | Phase::Countdown(_) | Phase::Settled => None,
+    };
+    Words {
+        title,
+        description,
+        note,
     }
 }
 
@@ -174,6 +228,7 @@ impl UpdatesDialog {
         at: usize,
         phase: Phase,
         chosen: Chosen,
+        together: Option<&Together>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let updates = self.updates.read(cx);
@@ -249,7 +304,7 @@ impl UpdatesDialog {
                     .child(v_flex().flex_1().min_w_0().child(name).child(versions))
                     .child(state),
             )
-            .children(self.render_needs(row, cx))
+            .children(self.render_needs(row, phase, together, cx))
             .into_any_element()
     }
 
@@ -344,7 +399,13 @@ impl UpdatesDialog {
     /// What `row` needs, under it: what went wrong or waits, in a line,
     /// with the buttons that act on it. What a failure said, in rho's or
     /// the script's words, shows only on Details.
-    fn render_needs(&self, row: &Row, cx: &Context<'_, Self>) -> Option<AnyElement> {
+    fn render_needs(
+        &self,
+        row: &Row,
+        phase: Phase,
+        together: Option<&Together>,
+        cx: &Context<'_, Self>,
+    ) -> Option<AnyElement> {
         let machine = match &row.item {
             Item::Rho(machine) => Some(machine),
             Item::App => None,
@@ -375,6 +436,10 @@ impl UpdatesDialog {
                 );
                 Need::new(alert, vec![self.retry(machine, &id)])
             }
+            (RowState::Available, Some(machine)) if phase == Phase::Choosing => {
+                self.left_behind(row, machine, together?, cx)?
+            }
+            (RowState::Available, None) if phase == Phase::Choosing => self.short(together?, cx)?,
             _ => return None,
         };
         let theme = cx.theme();
@@ -386,7 +451,14 @@ impl UpdatesDialog {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().flex_1().min_w_0().child(need.alert.small()))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("update-need-{id}")))
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .child(need.alert.small()),
+                        )
                         .children(need.buttons),
                 )
                 .children(need.said.map(|said| {
@@ -403,6 +475,55 @@ impl UpdatesDialog {
                 }))
                 .into_any_element(),
         )
+    }
+
+    /// While choosing, what leaving `machine`'s Rho out of rho-ui's update
+    /// costs, when it's older than the Rho that needs.
+    fn left_behind(
+        &self,
+        row: &Row,
+        machine: &MachineId,
+        together: &Together,
+        cx: &App,
+    ) -> Option<Need> {
+        let from = together.rho.get(machine)?;
+        if !self.updates.read(cx).left_out(&row.item) {
+            return None;
+        }
+        let label = self.machines.read(cx).label(machine);
+        let Together { app, needs, .. } = together;
+        let alert = Alert::warning(
+            SharedString::from(format!("update-behind-{machine}")),
+            format!(
+                "{label} keeps Rho {from}, older than the {needs} rho-ui {app} needs: some of \
+                 it won't work there until you update it."
+            ),
+        );
+        Some(Need::new(alert, Vec::new()))
+    }
+
+    /// While choosing, in rho-ui's row: the machines that can't get the Rho
+    /// its update needs yet.
+    fn short(&self, together: &Together, cx: &App) -> Option<Need> {
+        if together.short.is_empty() {
+            return None;
+        }
+        let machines = self.machines.read(cx);
+        let labels: Vec<SharedString> = together
+            .short
+            .iter()
+            .map(|machine| machines.label(machine))
+            .collect();
+        let alert = Alert::new(
+            "update-short-app",
+            format!(
+                "It needs Rho {}, which isn't out yet for {}: some of it won't work there \
+                 until it is.",
+                together.needs,
+                labels.join(", ")
+            ),
+        );
+        Some(Need::new(alert, Vec::new()))
     }
 
     /// A click that runs `run` on the updates, for `item`.

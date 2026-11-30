@@ -11,11 +11,12 @@ use crate::{app_update::FakeRelease, updates::RESTART_COUNTDOWN};
 
 use super::*;
 
-/// Offers rho-ui 0.9.0 in `ui`, as a release build's check finds it. The
-/// returned sender says how each install of it ends; the count is of the
-/// restarts into it.
+/// Offers rho-ui 0.9.0 in `ui`, needing Rho `needs_rho`, as a release
+/// build's check finds it. The returned sender says how each install of it
+/// ends; the count is of the restarts into it.
 fn offer_app_update(
     ui: &mut Harness,
+    needs_rho: Option<&str>,
 ) -> (UnboundedSender<Result<(), SharedString>>, Rc<Cell<usize>>) {
     let (outcomes, ends) = mpsc::unbounded();
     let release = FakeRelease::new(ends);
@@ -24,7 +25,7 @@ fn offer_app_update(
     ui.cx.update(|cx| {
         let app_update = app.read(cx).updates().read(cx).app_update().clone();
         app_update.update(cx, |app_update, cx| {
-            app_update.pretend("0.9.0", release, cx);
+            app_update.pretend("0.9.0", needs_rho, release, cx);
         });
     });
     (outcomes, restarts)
@@ -80,7 +81,7 @@ fn updates_install_together_and_rho_ui_restarts_last() {
         ..Machines::default()
     };
     let mut ui = Harness::open_with("updates", local.target(), Some(local), machines);
-    let (installs, restarts) = offer_app_update(&mut ui);
+    let (installs, restarts) = offer_app_update(&mut ui, None);
     ui.wait_until("three updates out", |window, cx, app| {
         is_visible(window, "updates-entry")
             && entry(app, cx) == Some(UpdatesEntry::Available { count: 3 })
@@ -168,7 +169,7 @@ fn a_failed_update_stays_in_its_row_and_tries_again_alone() {
         ..Machines::default()
     };
     let mut ui = Harness::open_with("update-failed", daemon.target(), Some(daemon), machines);
-    let (installs, restarts) = offer_app_update(&mut ui);
+    let (installs, restarts) = offer_app_update(&mut ui, None);
     ui.wait_until("two updates out", |_, cx, app| {
         entry(app, cx) == Some(UpdatesEntry::Available { count: 2 })
     });
@@ -232,7 +233,7 @@ fn a_put_off_restart_stays_in_reach_beside_a_left_out_rho() {
         ..Machines::default()
     };
     let mut ui = Harness::open_with("update-left-out", daemon.target(), Some(daemon), machines);
-    let (installs, restarts) = offer_app_update(&mut ui);
+    let (installs, restarts) = offer_app_update(&mut ui, None);
     ui.wait_until("two updates out", |_, cx, app| {
         entry(app, cx) == Some(UpdatesEntry::Available { count: 2 })
     });
@@ -256,4 +257,54 @@ fn a_put_off_restart_stays_in_reach_beside_a_left_out_rho() {
     ui.click("updates-restart-app");
     ui.frame();
     assert_eq!(restarts.get(), 1, "restarted on request");
+}
+
+/// rho-ui's update and each Rho older than the one it needs go together:
+/// leaving that Rho out says what it costs, in its row, and a need no Rho
+/// out meets yet is said in rho-ui's row.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_rho_older_than_rho_ui_needs_goes_with_it() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let rho = dir.path().join("rho");
+    write_updatable_rho(&rho);
+    let daemon = FakeDaemon::start(Script::default());
+    let machines = Machines {
+        rho: Some(rho),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("update-together", daemon.target(), Some(daemon), machines);
+    offer_app_update(&mut ui, Some("3.2.0"));
+    ui.wait_until("two updates out", |_, cx, app| {
+        entry(app, cx) == Some(UpdatesEntry::Available { count: 2 })
+    });
+    open_updates(&mut ui);
+    ui.wait_until("the Rho on local with rho-ui", |window, cx, app| {
+        let updates = app.updates().read(cx);
+        let together = updates.together(&updates.rows(cx), cx);
+        is_visible(window, "updates-together")
+            && together.is_some_and(|together| {
+                together.includes(&UpdateItem::Rho(MachineId::local()))
+                    && together.rho.len() == 1
+                    && together.short.is_empty()
+            })
+    });
+    ui.shot("together");
+    ui.click("update-check-local");
+    ui.wait_until("what leaving it out costs", |window, cx, app| {
+        app.updates()
+            .read(cx)
+            .left_out(&UpdateItem::Rho(MachineId::local()))
+            && is_visible(window, "update-need-local")
+    });
+    ui.shot("left-out");
+
+    offer_app_update(&mut ui, Some("3.3.0"));
+    ui.wait_until("a Rho that isn't out yet", |window, cx, app| {
+        let updates = app.updates().read(cx);
+        let together = updates.together(&updates.rows(cx), cx);
+        is_visible(window, "update-need-app")
+            && together.is_some_and(|together| together.short == [MachineId::local()])
+    });
+    ui.shot("short");
 }
