@@ -164,9 +164,11 @@ fn pr_menu(
         })
         .collect();
     let surface = cx.entity().downgrade();
-    Button::new("pull-request-pick")
+    let button = Button::new("pull-request-pick")
         .ghost()
         .with_size(TOOL)
+        .min_w_0()
+        .flex_shrink(1.)
         .label(label)
         .dropdown_caret(true)
         .accessibility_label("Pull requests of this session")
@@ -181,8 +183,12 @@ fn pr_menu(
                         }),
                 )
             })
-        })
-        .into_any_element()
+        });
+    // It gives way before the tools at the strip's end: its label cuts short
+    // rather than push them out of the panel.
+    // A block, not a row: the menu's trigger fills it, so the button's
+    // label is what gives way.
+    div().min_w_0().child(button).into_any_element()
 }
 
 /// The title, then its state, author and branches, then its size and
