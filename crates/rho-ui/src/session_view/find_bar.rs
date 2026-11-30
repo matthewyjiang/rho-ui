@@ -150,17 +150,23 @@ impl FindBar {
                             .text_color(theme.muted_foreground)
                             .child(label),
                     )
-                    .child(previous)
-                    .child(next)
+                    // One cluster of icon buttons.
                     .child(
-                        Button::new("find-close")
-                            .with_size(FIELD)
-                            .ghost()
-                            .icon(IconName::Close)
-                            .tooltip("Close")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_find(window, cx);
-                            })),
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap(space::PART)
+                            .child(previous)
+                            .child(next)
+                            .child(
+                                Button::new("find-close")
+                                    .with_size(FIELD)
+                                    .ghost()
+                                    .icon(IconName::Close)
+                                    .tooltip("Close")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_find(window, cx);
+                                    })),
+                            ),
                     ),
             )
     }
