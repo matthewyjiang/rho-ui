@@ -19,8 +19,8 @@ use gpui_kit::Rems;
 pub(crate) mod space {
     use gpui_kit::Rems;
 
-    /// Between the parts of one thing, and a box's edge to the rows that
-    /// fill it: 4 px.
+    /// Between the parts of one thing (the tools of one cluster, such as a
+    /// row's actions), and a box's edge to the rows that fill it: 4 px.
     pub(crate) const PART: Rems = Rems(0.25);
     /// Between separate controls side by side, and from a control to the
     /// label beside it: 8 px.
@@ -42,3 +42,7 @@ pub(crate) const CHROME: Size = Size::Medium;
 
 /// Fields you type in, and the controls beside them.
 pub(crate) const FIELD: Size = Size::Medium;
+
+/// Controls inside the content: a surface's own header, a row's actions, a
+/// control riding a line of text (the title's repo link).
+pub(crate) const TOOL: Size = Size::Small;

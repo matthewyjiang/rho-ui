@@ -46,7 +46,7 @@ use rho_ui_core::{
 pub(crate) use self::output::BackHandler;
 use self::output::OutputView;
 use self::processes::Processes;
-use crate::design::CHROME;
+use crate::design::{CHROME, TOOL};
 use crate::time;
 
 /// How long a running process must have written nothing before its status
@@ -402,8 +402,8 @@ impl RenderOnce for BackgroundList {
                     stop_button(format!("{ids}-stop-{ix}"), work, state, on_stop).into_any_element()
                 }
                 // Keeps the status in the lane of the rows that can stop:
-                // the size of an xsmall icon button.
-                None => div().flex_shrink_0().size_5().into_any_element(),
+                // the size of a TOOL icon button (Kit's small, `size_6`).
+                None => div().flex_shrink_0().size_6().into_any_element(),
             };
             let row = Row::new(listed, self.output, state);
             rows.extend(row.render_tree(
@@ -471,7 +471,7 @@ fn stop_button(
     let (on_stop, work) = (Rc::clone(on_stop), work.id().clone());
     Button::new(id.into())
         .ghost()
-        .xsmall()
+        .with_size(TOOL)
         .icon(Lucide::Square)
         .tooltip("Stop")
         .disabled(state == Stop::Asked)

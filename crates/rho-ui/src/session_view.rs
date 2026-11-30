@@ -93,6 +93,7 @@ use crate::{
     },
     background_log::{BackgroundLog, Recorded},
     composer::{Composer, ComposerMode, ComposerState, McpLink},
+    design::TOOL,
     input_card::{InputCard, InputCardEvent, Queue},
     leads::Kind,
     machines::{Machines, Place, SessionKey},
@@ -2189,7 +2190,7 @@ impl SessionView {
                     .child(
                         Button::new(SharedString::from(format!("unsteer-{ix}")))
                             .ghost()
-                            .xsmall()
+                            .with_size(TOOL)
                             .icon(IconName::Close)
                             .tooltip("Take it back")
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2411,7 +2412,7 @@ impl SessionView {
             .child(
                 Button::new("take-back-held")
                     .ghost()
-                    .xsmall()
+                    .with_size(TOOL)
                     .icon(IconName::Close)
                     .tooltip("Take it back")
                     .on_click(cx.listener(|this, _, window, cx| this.take_back_held(window, cx))),

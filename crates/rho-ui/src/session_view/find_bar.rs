@@ -20,6 +20,7 @@ use gpui_kit::{
 };
 
 use super::SessionView;
+use crate::design::{space, FIELD};
 use crate::transcript::find::{Count, Direction};
 
 /// The find bar of a session view, while open.
@@ -94,7 +95,7 @@ impl FindBar {
         let none = !matches!(count, Count::At { .. });
         let step = |id: &'static str, icon, tooltip: &'static str, direction| {
             Button::new(id)
-                .xsmall()
+                .with_size(FIELD)
                 .ghost()
                 .icon(icon)
                 .tooltip(tooltip)
@@ -130,15 +131,13 @@ impl FindBar {
                     .w_full()
                     .max_w(rems(48.))
                     .mx_auto()
-                    .gap_2()
+                    .gap(space::SIBLING)
                     .child(
+                        // The steps and close take its size, so they stand
+                        // as tall as it.
                         Input::new(&self.input)
-                            .small()
-                            .prefix(
-                                Icon::new(IconName::Search)
-                                    .small()
-                                    .text_color(theme.muted_foreground),
-                            )
+                            .with_size(FIELD)
+                            .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
                             .flex_1(),
                     )
                     .child(
@@ -155,7 +154,7 @@ impl FindBar {
                     .child(next)
                     .child(
                         Button::new("find-close")
-                            .xsmall()
+                            .with_size(FIELD)
                             .ghost()
                             .icon(IconName::Close)
                             .tooltip("Close")

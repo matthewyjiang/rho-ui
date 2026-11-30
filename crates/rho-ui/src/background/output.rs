@@ -23,6 +23,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{BackgroundId, BackgroundStatus, OutputLine, ProcessStream};
 
+use crate::design::TOOL;
+
 use super::{
     processes::{Done, Processes},
     stop_button, Listed, OpensOutput, Row, Stop, StopHandler,
@@ -97,7 +99,7 @@ impl RenderOnce for OutputView {
             .child(
                 Button::new("process-output-back")
                     .ghost()
-                    .xsmall()
+                    .with_size(TOOL)
                     .icon(Icon::new(Lucide::ArrowLeft))
                     .accessibility_label("Back to the background work")
                     .tooltip("Back to the background work")

@@ -28,6 +28,7 @@ use rho_ui_core::platform;
 
 use super::message;
 use crate::{
+    design::TOOL,
     folders::{find, Deadline, Reader},
     local,
     machines::Place,
@@ -220,7 +221,7 @@ impl DiffSurface {
 fn refresh_button(cx: &Context<'_, DiffSurface>) -> Button {
     Button::new("diff-refresh")
         .ghost()
-        .xsmall()
+        .with_size(TOOL)
         .icon(IconName::RotateCw)
         .tooltip("Refresh")
         .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))

@@ -66,7 +66,7 @@ use rho_ui_core::{Job, NewSessionMark, SessionMark, SessionSummary};
 
 use crate::{
     badge::Badge,
-    design::{space, CHROME, FIELD, PANE_INSET},
+    design::{space, CHROME, FIELD, PANE_INSET, TOOL},
     leads::Kind,
     machines::{
         self, DaemonAction, MachineId, MachineStatus, MachineTag, Machines, Place, SessionKey,
@@ -928,7 +928,7 @@ impl SidebarView {
             return Some(
                 Button::new("unpin")
                     .ghost()
-                    .xsmall()
+                    .with_size(TOOL)
                     .icon(Icon::new(Lucide::PinOff))
                     .tooltip("Unpin")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -947,7 +947,7 @@ impl SidebarView {
             let row_id = row.id.clone();
             Button::new(id)
                 .ghost()
-                .xsmall()
+                .with_size(TOOL)
                 .on_click(cx.listener(move |this, _, _, cx| this.shelve(&row_id, action, cx)))
         };
         let mut buttons = Vec::new();
@@ -969,7 +969,7 @@ impl SidebarView {
                 buttons.push(
                     Button::new("snooze")
                         .ghost()
-                        .xsmall()
+                        .with_size(TOOL)
                         .icon(Icon::new(Lucide::AlarmClock))
                         .tooltip("Snooze")
                         .on_click(cx.listener(|this, _, _, cx| this.start_snoozing(cx)))
@@ -991,9 +991,11 @@ impl SidebarView {
             }
         }
         Some(
+            // As tall as the buttons, so a press anywhere on them stops at
+            // this guard; the line around it keeps its own height.
             h_flex()
                 .flex_shrink_0()
-                .h(rems(LINE_REMS))
+                .gap(space::PART)
                 // The buttons act on the row; they must not also open it.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(buttons)
@@ -1135,7 +1137,7 @@ impl SidebarView {
         let right = if state.hovered {
             Button::new("discard-draft")
                 .ghost()
-                .xsmall()
+                .with_size(TOOL)
                 .icon(Icon::new(Lucide::Trash))
                 .tooltip("Discard draft")
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1290,6 +1292,7 @@ impl SidebarView {
         let right = if state.hovered && !offered.is_empty() {
             // Icon-only: the row is one line.
             h_flex()
+                .gap(space::PART)
                 // The buttons act on the row; they must not also open it.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .children(offered.iter().filter_map(|&action| {
@@ -1302,7 +1305,7 @@ impl SidebarView {
                     Some(
                         Button::new(id)
                             .ghost()
-                            .xsmall()
+                            .with_size(TOOL)
                             .icon(action.icon())
                             .tooltip(action.label())
                             .on_click(cx.listener(move |this, _, _, cx| {
