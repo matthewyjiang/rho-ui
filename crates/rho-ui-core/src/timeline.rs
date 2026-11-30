@@ -7,9 +7,9 @@
 //! starts a turn, as does each turn the daemon began itself
 //! ([`Entry::Wake`]); a UI can fold a turn's working once it finishes.
 
-use std::ops::Range;
+use std::{ops::Range, path::Path};
 
-use crate::{Entry, Message, ToolCall, ToolKind, ToolStatus};
+use crate::{Entry, Message, SessionId, ToolCall, ToolKind, ToolStatus};
 
 /// An entry a work row holds.
 #[derive(Clone, Copy, Debug)]
@@ -198,7 +198,8 @@ pub enum Lead {
     /// Working with other sessions: calls that name the session they acted
     /// on ([`ToolCall::session`]), counted by session.
     Sessions,
-    /// Tool calls of a kind, counted by call.
+    /// Tool calls of a kind, counted by call; reads by the file each names,
+    /// a read that names none as a file of its own.
     Tool(ToolKind),
 }
 
@@ -216,23 +217,28 @@ impl Lead {
 /// (sessions, edits, commands, reads, searches, fetches, others) and counts
 /// the rest; a row of thoughts alone is "Thought (×2)". The calls that
 /// name a session count once per session they name, as "worked with 2
-/// sessions": a lead prompts and waits on the same worker.
+/// sessions": a lead prompts and waits on the same worker. Reads count
+/// once per file, as "read 1 file" for three reads of one; edits count by
+/// call, as "made 4 edits" for four of one file.
 pub fn summary(entries: &[Entry]) -> Summary {
     let mut counts = [0usize; ORDER.len()];
-    let mut sessions = Vec::new();
+    let mut counted = Vec::new();
     let mut thoughts = 0;
     for step in entries.iter().filter_map(Entry::as_step) {
         match step {
             Step::Tool(tool) if is_thinking(tool) => thoughts += 1,
-            Step::Tool(tool) => match tool.session() {
-                Some(session) if !sessions.contains(&session) => sessions.push(session),
-                Some(_) => {}
-                None => counts[slot(Lead::Tool(tool.kind()))] += 1,
-            },
+            Step::Tool(tool) => {
+                if let Some(unit) = Unit::of(tool) {
+                    if counted.contains(&unit) {
+                        continue;
+                    }
+                    counted.push(unit);
+                }
+                counts[slot(Lead::of(tool))] += 1;
+            }
             Step::Thought(_) => thoughts += 1,
         }
     }
-    counts[slot(Lead::Sessions)] = sessions.len();
     let Some(lead) = counts.iter().position(|&count| count > 0) else {
         let text = match thoughts {
             0 | 1 => "Thought".to_owned(),
@@ -267,12 +273,32 @@ pub fn summary(entries: &[Entry]) -> Summary {
     }
 }
 
+/// What [`summary`] counts a call once per, where it isn't per call.
+#[derive(PartialEq, Eq)]
+enum Unit<'a> {
+    /// The session the call acted on.
+    Session(&'a SessionId),
+    /// The file a read names.
+    File(&'a Path),
+}
+
+impl<'a> Unit<'a> {
+    fn of(tool: &'a ToolCall) -> Option<Self> {
+        match tool.session() {
+            Some(session) => Some(Self::Session(session)),
+            None => tool.file().map(Self::File),
+        }
+    }
+}
+
 /// The kinds of action in the order [`summary`] names them, each with its
 /// verb and what it counts.
 const ORDER: [(Lead, &str, &str); 7] = [
     (Lead::Sessions, "worked with", "session"),
-    (Lead::Tool(ToolKind::Edit), "changed", "file"),
+    // Calls, not files: four edits of one file are "made 4 edits".
+    (Lead::Tool(ToolKind::Edit), "made", "edit"),
     (Lead::Tool(ToolKind::Execute), "ran", "command"),
+    // Files: three reads of one file are "read 1 file".
     (Lead::Tool(ToolKind::Read), "read", "file"),
     (Lead::Tool(ToolKind::Search), "searched code", "time"),
     (Lead::Tool(ToolKind::Fetch), "fetched", "page"),
@@ -341,7 +367,8 @@ mod tests {
     use super::*;
     use crate::{Session, SessionId, SessionUpdate};
 
-    /// A session built from daemon events: `("tool", kind)`,
+    /// A session built from daemon events: `("tool", kind)`, `("read",
+    /// path)` for a read whose location is `path`,
     /// `("session", id)` for a finished call that names session `id`,
     /// `("thought", text)`, `("agent", text)`, `("notice", text)` or
     /// `("user", text)`.
@@ -351,6 +378,9 @@ mod tests {
             let event = match *what {
                 "tool" => serde_json::json!({"type": "tool_call",
                     "id": format!("t{n}"), "title": "x", "kind": text}),
+                "read" => serde_json::json!({"type": "tool_call",
+                    "id": format!("t{n}"), "title": "x", "kind": "read",
+                    "locations": [{"path": text}]}),
                 "session" => serde_json::json!({"type": "tool_call",
                     "id": format!("t{n}"), "title": "x", "kind": "other", "status": "completed",
                     "content": [{"type": "session", "session": text}]}),
@@ -465,12 +495,27 @@ mod tests {
         };
         assert_eq!(summary_text(&tools(&["read"])), "Read 1 file");
         assert_eq!(
+            summary_text(&tools(&["edit"; 4])),
+            "Made 4 edits",
+            "edits count by call, as four of one file are"
+        );
+        assert_eq!(
+            summary_text(&entries(&[
+                ("read", "/w/src/a.rs"),
+                ("read", "/w/./src/a.rs"),
+                ("read", "/w/src/b/../a.rs"),
+            ])),
+            "Read 1 file",
+            "reads count by the file they name, however it is written"
+        );
+        assert_eq!(
             summary_text(&tools(&["read", "execute", "execute", "read"])),
-            "Ran 2 commands and read 2 files"
+            "Ran 2 commands and read 2 files",
+            "a read that names no file, as an MCP tool's, counts as a file of its own"
         );
         assert_eq!(
             summary_text(&tools(&["fetch", "search", "edit", "read", "other"])),
-            "Changed 1 file, read 1 file, and performed 3 other actions"
+            "Made 1 edit, read 1 file, and performed 3 other actions"
         );
         assert_eq!(
             summary_text(&entries(&[

@@ -40,6 +40,7 @@ use crate::{
     daemon::{Location, SessionId, SessionMark},
     input::{InputId, InputRequest},
     options::{commands, CommandInfo, SessionOptions, StartedSessionDefaults},
+    platform,
     prompt::{Attachment, Image, Prompt},
     streamed_reply::{MissingReply, StreamedReply},
     surface::{PlacedSurface, SurfaceRef},
@@ -306,6 +307,7 @@ pub struct ToolCall {
     content: Vec<ToolContent>,
     card: Option<ToolCard>,
     session: Option<SessionId>,
+    file: Option<PathBuf>,
 }
 
 impl ToolCall {
@@ -346,6 +348,16 @@ impl ToolCall {
     /// names it for a client to link to.
     pub fn session(&self) -> Option<&SessionId> {
         self.session.as_ref()
+    }
+
+    /// The file a read names, as its one location from the daemon, which
+    /// joins the path the model wrote onto the session's folder, with `.`
+    /// and `..` taken by name ([`platform::lexical_path`]); `None` for
+    /// another kind of call, or a read that names no file, as an MCP
+    /// tool's doesn't. It is for telling files apart, not for opening: a
+    /// remote machine's path reads by this machine's rules.
+    pub(crate) fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
     }
 
     /// The call in one line: its card's header, or else its title.
@@ -1969,6 +1981,7 @@ impl Session {
                 content: Vec::new(),
                 card: None,
                 session: None,
+                file: None,
             }));
             self.entries.len() - 1
         });
@@ -2005,6 +2018,12 @@ impl Session {
                 Status::Failed => ToolStatus::Failed,
                 Status::Cancelled => ToolStatus::Cancelled,
                 _ => tool.status,
+            };
+        }
+        if let Some(locations) = update.locations.filter(|_| tool.kind == ToolKind::Read) {
+            tool.file = match locations.as_slice() {
+                [one] => Some(platform::lexical_path(&one.path)),
+                _ => None,
             };
         }
         let mut surface = None;
