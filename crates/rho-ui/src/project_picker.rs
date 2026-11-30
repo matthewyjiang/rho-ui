@@ -93,7 +93,7 @@ const SEARCH_REMS: f32 = 2.;
 const SEARCH_BORDER: Pixels = px(1.);
 /// A row's height: measured at 51.5 px with a 16 px rem (3.219 rem) and
 /// 64.5 px with a 20 px rem (3.225 rem), in the default font and Noto Sans.
-/// The added directories' list of projects draws the same rows.
+/// Both lists of the added directories' popover draw the same rows.
 pub(crate) const ROW_REMS: f32 = 3.22;
 /// Rows the list shows before it scrolls.
 const MAX_ROWS: u8 = 5;
@@ -1670,8 +1670,8 @@ impl ListDelegate for ProjectList {
 }
 
 /// A project's row: its badge, its name, and under it its path, with the
-/// home directory as `~`. Callers add what goes on the right. The added
-/// directories' list of projects draws the same.
+/// home directory as `~`. Callers add what goes on the right. Both lists
+/// of the added directories' popover draw the same.
 pub(crate) fn project_row(workspace: &Workspace, cx: &App) -> Div {
     row(
         Badge::new(workspace.mark(), rems(1.75)).into_any_element(),

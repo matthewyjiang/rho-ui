@@ -31,23 +31,24 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Entity, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{Daemon, Session, SessionId};
 
 use crate::{
-    design::CHROME,
+    design::{space, CHROME, FIELD},
     folders::{PathStyle, Typed},
     leads::Kind,
     machines::{MachineId, Place},
     project_picker::{project_row, ROW_REMS},
     project_stack::session_projects,
     projects::Projects,
-    workspaces::{tilde, Workspace, WorkspaceRef, Workspaces},
+    workspaces::{Workspace, WorkspaceRef, Workspaces},
 };
 
-/// Rows the list of projects shows before it scrolls: as many as the
-/// project picker, so the popover stays about its height.
+/// Rows each list, the directories and the projects offered, shows before
+/// it scrolls: as many as the project picker, so each list stays about
+/// the picker's list's height.
 const MAX_ROWS: f32 = 5.;
 
 /// Whether the user can add a directory to a session.
@@ -354,9 +355,8 @@ impl AddedDirs {
         let dirs = this_entity.read(cx);
         v_flex()
             .w(rems(26.))
-            .gap_2()
-            .child(section_heading(heading(dirs.kind), cx))
-            .child(dirs.render_listed(cx))
+            .gap(space::SIBLING)
+            .child(section(heading(dirs.kind), dirs.render_listed(cx), cx))
             .when_some(dirs.form.as_ref(), |content, form| {
                 content
                     .children(dirs.render_offer(this, form, cx))
@@ -375,30 +375,32 @@ impl AddedDirs {
             .into_any_element()
     }
 
-    /// The directories listed. rho can't take one out of a session.
+    /// The directories listed, each as the projects offered under them
+    /// are. rho can't take one out of a session, so they take no click.
     fn render_listed(&self, cx: &App) -> impl IntoElement {
-        let theme = cx.theme();
-        let home = self.workspaces.read(cx).home(&self.machine);
+        let workspaces = self.workspaces.read(cx);
         v_flex()
             .id("added-dirs-list")
-            .max_h(rems(16.))
+            .max_h(rems(ROW_REMS * MAX_ROWS))
             .overflow_y_scroll()
-            .gap_1()
-            .when(self.dirs.is_empty(), |list| {
+            .when(self.indices.is_empty(), |list| {
                 list.child(
                     div()
                         .text_sm()
-                        .text_color(theme.muted_foreground)
+                        .text_color(cx.theme().muted_foreground)
                         .child(empty_text(self.kind)),
                 )
             })
-            .children(self.dirs.iter().enumerate().map(|(ix, dir)| {
-                div()
-                    .id(SharedString::from(format!("added-dir-{ix}")))
-                    .test_support()
-                    .text_sm()
-                    .truncate()
-                    .child(tilde(dir, home.as_deref()))
+            .children(self.indices.iter().enumerate().map(|(n, &ix)| {
+                let workspace = workspaces.get(ix);
+                row_inset(
+                    div()
+                        .id(SharedString::from(format!("added-dir-{n}")))
+                        // Two folders of one repository share its name.
+                        .aria_label(format!("{}, {}", workspace.name, workspace.path))
+                        .test_support(),
+                )
+                .child(project_row(workspace, cx))
             }))
     }
 
@@ -417,31 +419,29 @@ impl AddedDirs {
         let rows = form.offered.iter().enumerate().map(|(n, &ix)| {
             let workspace = workspaces.get(ix);
             let (this, path) = (this.clone(), workspace.cwd().to_path_buf());
-            ListItem::new(SharedString::from(format!("add-project-{n}")))
-                .accessibility_label(format!("Add {}", workspace.name))
-                .rounded(cx.theme().radius)
-                .px_2()
-                .disabled(form.adding)
-                .on_click(move |_, window, cx| {
-                    let path = path.clone();
-                    let _ = this.update(cx, |this, cx| {
-                        this.add(path, Source::Project, window, cx);
-                    });
-                })
-                .child(project_row(workspace, cx))
+            row_inset(ListItem::new(SharedString::from(format!(
+                "add-project-{n}"
+            ))))
+            .accessibility_label(format!("Add {}", workspace.name))
+            .rounded(cx.theme().radius)
+            .disabled(form.adding)
+            .on_click(move |_, window, cx| {
+                let path = path.clone();
+                let _ = this.update(cx, |this, cx| {
+                    this.add(path, Source::Project, window, cx);
+                });
+            })
+            .child(project_row(workspace, cx))
         });
-        Some(
+        Some(section(
+            "Your projects",
             v_flex()
-                .gap_1()
-                .child(section_heading("Your projects", cx))
-                .child(
-                    v_flex()
-                        .id("add-projects-list")
-                        .max_h(rems(ROW_REMS * MAX_ROWS))
-                        .overflow_y_scroll()
-                        .children(rows),
-                ),
-        )
+                .id("add-projects-list")
+                .max_h(rems(ROW_REMS * MAX_ROWS))
+                .overflow_y_scroll()
+                .children(rows),
+            cx,
+        ))
     }
 }
 
@@ -473,32 +473,44 @@ fn button_label(kind: Kind, count: usize) -> Option<String> {
     }
 }
 
-/// A small heading over a part of the popover.
-fn section_heading(text: &'static str, cx: &App) -> impl IntoElement {
-    div()
-        .text_xs()
-        .font_semibold()
-        .text_color(cx.theme().muted_foreground)
-        .child(text)
+/// A part of the popover: a small heading over `body`.
+fn section(heading: &'static str, body: impl IntoElement, cx: &App) -> impl IntoElement {
+    v_flex()
+        .gap(space::PART)
+        .child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().muted_foreground)
+                .child(heading),
+        )
+        .child(body)
+}
+
+/// A project's row frame, listed or offered: a list row's `py_1`, which
+/// [`ROW_REMS`] was measured with, and a narrower `px` than Kit's, so a
+/// row that takes no click lines up with one that does.
+fn row_inset<E: Styled>(row: E) -> E {
+    row.px(space::SIBLING).py(space::PART)
 }
 
 /// The box that takes a path, and its Add button.
 fn render_box(this: &WeakEntity<AddedDirs>, form: &AddForm) -> impl IntoElement {
     let add = this.clone();
     h_flex()
-        .gap_2()
+        .gap(space::SIBLING)
         .child(
             div()
                 .id("added-dirs-input")
                 .test_support()
                 .flex_1()
                 .min_w_0()
-                .child(Input::new(&form.input).small()),
+                .child(Input::new(&form.input).with_size(FIELD)),
         )
         .child(
             Button::new("added-dirs-add")
                 .primary()
-                .small()
+                .with_size(FIELD)
                 .label("Add")
                 .loading(form.adding)
                 // Loading alone doesn't mark it unavailable to assistive technology.
