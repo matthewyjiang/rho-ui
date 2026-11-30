@@ -17,18 +17,23 @@ use regex::Regex;
 /// `?l=` and `&c=` with its line and column, if any.
 pub(crate) const SCHEME: &str = "rho-ui-path:";
 
-/// A word that may be a path, perhaps with `:line` or `:line:column`
-/// after it. Its characters are those a path link can carry in its
-/// destination and title unescaped: no spaces, quotes, brackets or
-/// parentheses.
+/// A word that may be a path, perhaps from a Windows drive, as `C:\`,
+/// and with `:line` or `:line:column` after it. Its characters are those
+/// a path link can carry in its text unescaped: no spaces, quotes,
+/// brackets or parentheses. Its destination holds the path as
+/// [`Target::parse`] writes it, with `/` between names.
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[\w.\-/+@~]+(?::\d+(?::\d+)?)?").expect("the path pattern compiles")
+    Regex::new(r"(?:[A-Za-z]:[\\/])?[\w.\-/\\+@~]+(?::\d+(?::\d+)?)?")
+        .expect("the path pattern compiles")
 });
 
-/// A file, from the session's folder, and where in it to look.
+/// A file a text names, and where in it to look.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Target {
-    /// From the session's folder, `/` between names, with no `.` or `..`.
+    /// `/` between names, with no `.` or `..`: absolute, from `/` or from a
+    /// Windows drive, its letter upper case, as `C:/`; or relative to the
+    /// session's folder or one of its added directories, which
+    /// [`super::PathLinks::resolve`] finds.
     pub(crate) path: String,
     pub(crate) line: Option<NonZeroU32>,
     pub(crate) column: Option<NonZeroU32>,
@@ -55,27 +60,22 @@ pub(crate) struct Mention {
 
 impl Target {
     /// The file `token` names, a path with perhaps `:line` or
-    /// `:line:column` after it, if it reads as one under `folder`, the
-    /// session's folder: relative, or absolute within `folder`. It names a
-    /// file if its name has an extension, as `main.rs`, or it has a folder,
-    /// as `src/main`; a word such as `and/or` reads as one too, and is
-    /// left to the check.
-    pub(crate) fn parse(token: &str, folder: &str) -> Option<Self> {
+    /// `:line:column` after it, if it reads as one: relative, kept within
+    /// the folder it is from, or absolute, `/` or `\` between its names. It
+    /// names a file if its name has an extension, as `main.rs`, or it has a
+    /// folder, as `src/main`; a word such as `and/or` reads as one too, and
+    /// is left to the check. A Windows network path, as `\\host\share`,
+    /// doesn't read as one.
+    pub(crate) fn parse(token: &str) -> Option<Self> {
         let token = token.trim_end_matches('.');
         let (path, line, column) = split_position(token);
         let path = path.trim_end_matches('.');
-        if path.contains("://") || path.starts_with('~') {
+        if path.contains("://") || path.starts_with(['~', '\\']) {
             return None;
         }
-        let relative = match path.strip_prefix('/') {
-            Some(_) => {
-                let folder = folder.trim_end_matches('/');
-                path.strip_prefix(folder)?.strip_prefix('/')?
-            }
-            None => path,
-        };
+        let (root, rest) = split_root(path);
         let mut names: Vec<&str> = Vec::new();
-        for name in relative.split('/') {
+        for name in rest.split(['/', '\\']) {
             match name {
                 "" | "." => {}
                 ".." => {
@@ -93,7 +93,7 @@ impl Target {
             return None;
         }
         Some(Self {
-            path: names.join("/"),
+            path: format!("{root}{}", names.join("/")),
             line,
             column,
         })
@@ -101,11 +101,11 @@ impl Target {
 
     /// The file `text` names, if it is one path and nothing else, as
     /// [`Self::parse`] reads it.
-    pub(crate) fn whole(text: &str, folder: &str) -> Option<Self> {
+    pub(crate) fn whole(text: &str) -> Option<Self> {
         let whole = TOKEN
             .find(text)
             .is_some_and(|token| token.start() == 0 && token.len() == text.len());
-        whole.then(|| Self::parse(text, folder)).flatten()
+        whole.then(|| Self::parse(text)).flatten()
     }
 
     /// The path, then `:line` and `:column` if it has them.
@@ -148,6 +148,20 @@ impl Target {
     }
 }
 
+/// The root `path` is absolute from, as [`Target::path`] writes it, `/`
+/// or a drive's, as `C:/`, or none, and the rest of it.
+fn split_root(path: &str) -> (String, &str) {
+    let bytes = path.as_bytes();
+    match bytes {
+        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => (
+            format!("{}:/", char::from(drive.to_ascii_uppercase())),
+            &path[3..],
+        ),
+        [b'/', ..] => ("/".to_owned(), &path[1..]),
+        _ => (String::new(), path),
+    }
+}
+
 /// `token` without its `:line` or `:line:column`, and those numbers; a
 /// zero, which names no line, is none.
 fn split_position(token: &str) -> (&str, Option<NonZeroU32>, Option<NonZeroU32>) {
@@ -170,36 +184,36 @@ fn split_position(token: &str) -> (&str, Option<NonZeroU32>, Option<NonZeroU32>)
     }
 }
 
-/// The paths `source`, a text's Markdown, mentions under `folder`, in
-/// order. Kit's parser reads it as [`crate::figures::parse_options`] has
-/// it, so the mentions are where Kit draws text.
-pub(crate) fn scan(source: &str, folder: &str) -> Vec<Mention> {
+/// The paths `source`, a text's Markdown, mentions, in order. Kit's
+/// parser reads it as [`crate::figures::parse_options`] has it, so the
+/// mentions are where Kit draws text.
+pub(crate) fn scan(source: &str) -> Vec<Mention> {
     let Ok(root) = markdown::to_mdast(source, &crate::figures::parse_options()) else {
         return Vec::new();
     };
     let mut mentions = Vec::new();
-    visit(&root, source, folder, &mut mentions);
+    visit(&root, source, &mut mentions);
     mentions
 }
 
-fn visit(node: &Node, source: &str, folder: &str, mentions: &mut Vec<Mention>) {
+fn visit(node: &Node, source: &str, mentions: &mut Vec<Mention>) {
     let Some(at) = node.position().map(|at| at.start.offset..at.end.offset) else {
         return;
     };
     match node {
-        Node::Text(text) => {
-            // Its words where they are written: one with an escape or a
-            // character reference in it is left alone.
-            if source.get(at.clone()) != Some(text.value.as_str()) {
+        Node::Text(_) => {
+            // Its words as written, escapes and all: a Windows path's `\.`,
+            // as in `C:\Users\me\.rho`, is an escape to Markdown.
+            let Some(text) = source.get(at.clone()) else {
                 return;
-            }
-            for token in TOKEN.find_iter(&text.value) {
+            };
+            for token in TOKEN.find_iter(text) {
                 // As in `https:x/y.rs` or `a:b/c.rs`.
-                let after_colon = text.value[..token.start()].ends_with(':');
+                let after_colon = text[..token.start()].ends_with(':');
                 if after_colon {
                     continue;
                 }
-                if let Some(target) = Target::parse(token.as_str(), folder) {
+                if let Some(target) = Target::parse(token.as_str()) {
                     let written = token.as_str().trim_end_matches('.');
                     let start = at.start + token.start();
                     mentions.push(Mention {
@@ -211,7 +225,7 @@ fn visit(node: &Node, source: &str, folder: &str, mentions: &mut Vec<Mention>) {
             }
         }
         Node::InlineCode(code) => {
-            if let Some(target) = Target::whole(code.value.trim(), folder) {
+            if let Some(target) = Target::whole(code.value.trim()) {
                 mentions.push(Mention {
                     range: at,
                     target,
@@ -233,7 +247,7 @@ fn visit(node: &Node, source: &str, folder: &str, mentions: &mut Vec<Mention>) {
         | Node::Toml(_) => {}
         node => {
             for child in node.children().into_iter().flatten() {
-                visit(child, source, folder, mentions);
+                visit(child, source, mentions);
             }
         }
     }
@@ -289,6 +303,9 @@ pub(crate) fn mark(
             continue;
         }
         marked.push_str(&source[at..range.start]);
+        // A label may hold a folder of the session's roots, whose name the
+        // token never checked.
+        let label = label.replace('\\', "\\\\").replace('"', "\\\"");
         let link = format!(
             "[{}]({} \"{label}\")",
             &source[range.clone()],
@@ -306,10 +323,12 @@ pub(crate) fn mark(
 
 /// Whether `range` of `source` can be put in brackets and stay its own
 /// link: not after `!`, which would make it an image, `]`, which could
-/// join it to a link before it, or `\`, which would escape the bracket.
+/// join it to a link before it, or `\`, which would escape the bracket,
+/// nor ending in `\`, which would escape the closing one.
 fn can_mark(source: &str, range: Range<usize>) -> bool {
     let before = source[..range.start].chars().next_back();
-    !matches!(before, Some('!' | ']' | '\\')) && !source[range].contains(['[', ']'])
+    let text = &source[range];
+    !matches!(before, Some('!' | ']' | '\\')) && !text.contains(['[', ']']) && !text.ends_with('\\')
 }
 
 #[cfg(test)]
@@ -324,10 +343,12 @@ mod tests {
         }
     }
 
-    /// A token reads as a file under the folder with its line and column;
-    /// what can't be one, or lies outside the folder, doesn't.
+    /// A token reads as a file with its line and column, absolute or
+    /// relative, `/` between its names; a Windows one, from a drive and
+    /// with `\`, as `/` from the drive's letter upper case. What can't be
+    /// one, or climbs out of its folder or drive, doesn't.
     #[test]
-    fn a_token_names_a_file_under_the_folder() {
+    fn a_token_names_a_file() {
         let cases = [
             ("src/fold.rs", Some(target("src/fold.rs", 0, 0))),
             ("src/fold.rs:42", Some(target("src/fold.rs", 42, 0))),
@@ -335,19 +356,35 @@ mod tests {
             ("src/fold.rs:0", Some(target("src/fold.rs", 0, 0))),
             ("Cargo.toml.", Some(target("Cargo.toml", 0, 0))),
             ("./a/../b/c.md", Some(target("b/c.md", 0, 0))),
-            ("/work/repo/src/a.rs", Some(target("src/a.rs", 0, 0))),
+            (
+                "/work/repo/./src/../a.rs",
+                Some(target("/work/repo/a.rs", 0, 0)),
+            ),
             ("src/main", Some(target("src/main", 0, 0))),
             (".gitignore", Some(target(".gitignore", 0, 0))),
-            ("/etc/hosts", None),
-            ("/work/repository/a.rs", None),
+            ("/etc/hosts", Some(target("/etc/hosts", 0, 0))),
+            ("/hosts", None),
+            ("/../a.rs", None),
             ("../outside.rs", None),
             ("~/notes.md", None),
             ("1.2.3", None),
             ("Makefile", None),
             ("e.g.", Some(target("e.g", 0, 0))),
+            (
+                r"C:\w\api\docs\guide.md",
+                Some(target("C:/w/api/docs/guide.md", 0, 0)),
+            ),
+            ("c:/w/api/a.rs:4", Some(target("C:/w/api/a.rs", 4, 0))),
+            (
+                r"C:\Users\RUNNER~1\.rho\a.rs",
+                Some(target("C:/Users/RUNNER~1/.rho/a.rs", 0, 0)),
+            ),
+            (r"src\.\fold.rs:42:7", Some(target("src/fold.rs", 42, 7))),
+            (r"C:\..\a.rs", None),
+            (r"\\host\share\a.rs", None),
         ];
         for (token, want) in cases {
-            assert_eq!(Target::parse(token, "/work/repo"), want, "{token}");
+            assert_eq!(Target::parse(token), want, "{token}");
         }
     }
 
@@ -358,6 +395,7 @@ mod tests {
             target("src/fold.rs", 0, 0),
             target("src/fold.rs", 42, 0),
             target("a/b-c+d@e~f.rs", 42, 7),
+            target("C:/w/a.rs", 4, 0),
         ] {
             assert_eq!(Target::from_url(&target.url()), Some(target.clone()));
         }
@@ -369,10 +407,10 @@ mod tests {
     /// code spans of more than a path don't.
     #[test]
     fn mentions_are_prose_and_code_spans() {
-        let source = "See src/a.rs:4, `b/c.toml` and `cargo test b.rs`.\n\n\
+        let source = "See src/a.rs:4, `b/c.toml` and `cargo test b.rs`, C:\\w\\.rho\\x.rs:2.\n\n\
             [link](d.rs) ![img](e.png) https://x.io/f.rs a:g/h.rs\n\n\
             ```\ni.rs\n```\n\n- *j/k.md* \\_l.rs\n";
-        let mentions = scan(source, "/w");
+        let mentions = scan(source);
         let found: Vec<(&str, &str, Written)> = mentions
             .iter()
             .map(|mention| {
@@ -388,6 +426,7 @@ mod tests {
             [
                 ("src/a.rs:4", "src/a.rs", Written::Prose),
                 ("`b/c.toml`", "b/c.toml", Written::Code),
+                (r"C:\w\.rho\x.rs:2", "C:/w/.rho/x.rs", Written::Prose),
                 ("j/k.md", "j/k.md", Written::Prose),
             ]
         );
@@ -424,7 +463,7 @@ mod tests {
     #[test]
     fn marking_links_confirmed_mentions() {
         let source = "Open src/a.rs:4 and `b.rs`, not c.rs or !d.rs.";
-        let mentions = scan(source, "/w");
+        let mentions = scan(source);
         let labels = labels(["src/a.rs", "b.rs", "d.rs"]);
         let marked = mark(source, &mentions, &labels);
         assert_eq!(
@@ -435,5 +474,43 @@ mod tests {
             )
         );
         assert_eq!(mark(source, &mentions, &HashMap::new()), None);
+    }
+
+    /// A marked path parses back as one link, with one text in it, as the
+    /// plugin takes it, to its target, and titled with its label as it
+    /// was: a Windows path whose `\.` is an escape to Markdown, and a
+    /// label, which may hold a root's folder name, with quotes and
+    /// backslashes.
+    #[test]
+    fn a_marked_path_parses_back_as_its_link() {
+        let cases = [
+            ("See src/a.rs.", "src/a.rs", r#"my "app"\src/a.rs"#),
+            (r"See C:\w\.rho\a.rs:3 here.", "C:/w/.rho/a.rs", "a.rs"),
+        ];
+        for (source, path, label) in cases {
+            let labels = HashMap::from([(path, label.to_owned())]);
+            let mentions = scan(source);
+            let marked = mark(source, &mentions, &labels).expect("a path marked");
+            let root = markdown::to_mdast(&marked, &crate::figures::parse_options()).unwrap();
+            let Some(Node::Paragraph(paragraph)) = root.children().and_then(|nodes| nodes.first())
+            else {
+                panic!("a paragraph: {marked}");
+            };
+            let link = paragraph.children.iter().find_map(|node| match node {
+                Node::Link(link) => Some(link),
+                _ => None,
+            });
+            let link = link.unwrap_or_else(|| panic!("a link: {marked}"));
+            assert!(
+                matches!(link.children.as_slice(), [Node::Text(_)]),
+                "{marked}: {:?}",
+                link.children
+            );
+            assert_eq!(
+                Target::from_url(&link.url),
+                Some(mentions[0].target.clone())
+            );
+            assert_eq!(link.title.as_deref(), Some(label), "{marked}");
+        }
     }
 }

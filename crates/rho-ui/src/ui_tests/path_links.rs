@@ -162,6 +162,107 @@ fn paths_link_to_the_files_they_name() {
     ui.shot("revealed");
 }
 
+/// A lead's paths link to files in its projects, its added directories,
+/// which lie outside its own folder: the reply's relative paths, found in
+/// the project, and the prompt's absolute path into it; an absolute path
+/// outside both stays as written. A link opens its file in the Files
+/// surface, which lists the lead's folder, so no row is selected.
+#[test]
+fn a_leads_paths_link_to_files_in_its_projects() {
+    use crate::{machines::MachineId, projects::Projects};
+
+    let rho_home = tempfile::tempdir().unwrap();
+    let code = tempfile::tempdir().unwrap();
+    let code = platform::canonicalize(code.path()).unwrap();
+    let api = code.join("api");
+    write_files(&api);
+    let outside = code.join("notes/todo.md");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(&outside, "- fold\n").unwrap();
+    let daemon = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open_with(
+        "path-links-lead",
+        daemon.target(),
+        Some(daemon),
+        Machines {
+            projects: Projects::of([&api]),
+            rho_home: Some(rho_home.path().to_path_buf()),
+            ..Machines::default()
+        },
+    );
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new-lead"));
+    ui.click("new-lead");
+    let row: &'static str = format!("project-{}:{}", MachineId::local(), api.display()).leak();
+    ui.wait_until("the lead's draft", move |window, _, _| {
+        is_visible(window, row)
+    });
+    ui.click(row);
+    ui.wait_until("api picked", |window, _, _| {
+        let names = window.try_find("title-project-names");
+        names.is_some_and(|names| names.label() == Some("api"))
+    });
+    let app = ui.app.clone();
+    ui.act(|window, cx| {
+        let draft = app.read(cx).draft().expect("the lead's draft");
+        window.focus(&draft.read(cx).composer_focus_handle(cx), cx);
+    });
+    let guide = api.join("docs/guide.md");
+    ui.send(&format!(
+        "paths: see {} and {}",
+        guide.display(),
+        outside.display()
+    ));
+    let picked = vec![api.clone()];
+    ui.wait_for_session("the lead's reply", |session| {
+        session.added_dirs() == picked
+            && session.state() == &RunState::Idle
+            && matches!(session.entries().last(), Some(Entry::Agent(_)))
+    });
+    let reply: &'static str = format!("reply-{}", ui.session().entries().len() - 1).leak();
+    // A link names its file with `/` between names, Windows' too.
+    let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
+    let fold: &'static str = format!("{}:42", slashed(&api.join("src/fold.rs"))).leak();
+    let core_mod: &'static str = slashed(&api.join("src/core/mod.rs")).leak();
+    let guide: &'static str = slashed(&guide).leak();
+    ui.wait_until("the paths linked, found in api", |window, _, _| {
+        [fold, core_mod, guide]
+            .iter()
+            .all(|label| shows_label(window, label))
+    });
+    ui.act(|window, _| {
+        // Every label, the prompt's text and the links' paths among them,
+        // so a failure on another platform says what was linked.
+        let seen = super::labels(window);
+        assert_eq!(
+            labelled(window, "user-0", guide),
+            1,
+            "the prompt's: {seen:#?}"
+        );
+        assert_eq!(
+            labelled(window, "user-0", &slashed(&outside)),
+            0,
+            "outside api"
+        );
+        let missing = slashed(&api.join("src/fold_tests.rs"));
+        assert_eq!(
+            labelled(window, reply, &missing),
+            0,
+            "a path that isn't there"
+        );
+    });
+    hover_label(&mut ui, reply, fold);
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("linked");
+
+    click_label(&mut ui, reply, fold);
+    let opened = slashed(&api.join("src/fold.rs"));
+    ui.wait_until("fold.rs at line 42", move |_, cx, app| {
+        app.open_file(cx).map(|(path, _)| path).as_ref() == Some(&opened)
+            && app.file_caret(cx) == Some((41, 0, None))
+    });
+    ui.shot("opened");
+}
+
 /// Moves the pointer over the element labelled `label` in `scope`.
 fn hover_label(ui: &mut Harness, scope: &'static str, label: &str) {
     ui.act(|window, cx| {

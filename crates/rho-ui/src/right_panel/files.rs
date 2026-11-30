@@ -6,7 +6,8 @@
 //! session's machine when it opens, when its session comes back on screen
 //! or its turn ends ([`super::RightPanel`] says when), and on Refresh, and
 //! the open file with them. A path link in the transcript shows its file
-//! here ([`FilesSurface::reveal`]), at its line.
+//! here ([`FilesSurface::reveal`]), at its line, even one outside the
+//! folder, in one of the session's added directories.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -24,6 +25,7 @@ use gpui_kit::component::{
     tree::{tree, TreeEntry, TreeEvent, TreeItem, TreeState},
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, AppContext as _, BackgroundExecutor, Context, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy, SharedString,
@@ -37,8 +39,8 @@ use crate::{
     folders::{find, Deadline, FileRead, Reader},
     local,
     machines::Place,
-    path_links::Target,
-    workspaces::Workspaces,
+    path_links::Located,
+    workspaces::{tilde, Workspaces},
 };
 
 /// The most of the file list the surface reads, in bytes of paths; past
@@ -124,9 +126,10 @@ enum Status {
     Ready,
 }
 
-/// The file opened from the tree.
+/// The file opened from the tree, or from a path link.
 struct OpenFile {
-    /// From the session's folder.
+    /// From the session's folder, or absolute for a file outside it,
+    /// which a path link opens, as [`Reader::read_file`] takes it.
     path: SharedString,
     /// `None` until the first read of it comes.
     read: Option<Result<Read, SharedString>>,
@@ -227,12 +230,14 @@ impl FilesSurface {
         cx.notify();
     }
 
-    /// Shows the file `target` names in place of the tree, its caret at
+    /// Shows the file `located` names in place of the tree, its caret at
     /// its line, and selects its row in the tree, opening the folders down
-    /// to it. A file the tree doesn't list, as one git ignores, shows all
-    /// the same.
-    pub(super) fn reveal(&mut self, target: Target, cx: &mut Context<'_, Self>) {
-        let path = SharedString::from(target.path);
+    /// to it. A file the tree doesn't list, as one git ignores or one
+    /// outside the folder, named by its absolute path, shows all the same,
+    /// with no row selected.
+    pub(super) fn reveal(&mut self, located: &Located, cx: &mut Context<'_, Self>) {
+        let target = located.target();
+        let path = SharedString::from(target.path.clone());
         match self.status {
             Status::Ready => self.select(&path, cx),
             Status::Loading | Status::Failed(_) => self.revealing = Some(path.clone()),
@@ -265,8 +270,8 @@ impl FilesSurface {
         }
     }
 
-    /// Shows the file at `path`, from the session's folder, in place of
-    /// the tree.
+    /// Shows the file at `path`, from the session's folder or absolute, in
+    /// place of the tree.
     fn open_file(&mut self, path: SharedString, cx: &mut Context<'_, Self>) {
         self.open = Some(OpenFile {
             path: path.clone(),
@@ -442,6 +447,8 @@ impl FilesSurface {
                     .into_any_element()
             }
         };
+        let home = self.workspaces.read(cx).home(&self.place.machine);
+        let (name, folder) = header_parts(&path, home.as_deref());
         let theme = cx.theme();
         let header = h_flex()
             .id("files-open-file")
@@ -463,7 +470,23 @@ impl FilesSurface {
                     .tooltip("Back to the files")
                     .on_click(cx.listener(|this, _, _, cx| this.close_file(cx))),
             )
-            .child(div().flex_1().min_w_0().truncate().child(path))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when(folder.is_some(), gpui_kit::Styled::flex_shrink_0)
+                            .child(name),
+                    )
+                    .children(folder.map(|folder| {
+                        let folder = div().min_w_0().truncate().child(folder);
+                        folder.text_color(theme.muted_foreground)
+                    })),
+            )
             .child(refresh_button(cx));
         Some(
             v_flex()
@@ -472,6 +495,20 @@ impl FilesSurface {
                 .child(div().flex_1().min_h_0().child(body))
                 .into_any_element(),
         )
+    }
+}
+
+/// What the open file's header reads: its path from the folder, or for a
+/// file outside it, at `path` absolute, its name and then the folder it
+/// is in, `~` for `home`, so a long path still shows the name.
+fn header_parts(path: &str, home: Option<&Path>) -> (String, Option<String>) {
+    let file = Path::new(path);
+    match (file.has_root(), file.parent(), file.file_name()) {
+        (true, Some(folder), Some(name)) => (
+            name.to_string_lossy().into_owned(),
+            Some(tilde(folder, home)),
+        ),
+        _ => (path.to_owned(), None),
     }
 }
 

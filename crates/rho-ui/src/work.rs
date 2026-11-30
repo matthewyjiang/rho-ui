@@ -873,13 +873,15 @@ fn linked_label(
     let Step::Tool(tool) = step else {
         return None;
     };
-    let read = links.read(cx);
-    let (range, target) = path_links::card_target(tool, read.folder())?;
-    let whole = label == tool.label() && marks.is_empty() && read.is_file(&target.path);
-    if !whole {
+    let (range, written) = path_links::card_target(tool)?;
+    if label != tool.label() || !marks.is_empty() {
         return None;
     }
-    let name = target.path.rsplit('/').next().unwrap_or_default();
+    let located = links.read(cx).resolve(&written)?;
+    let file = std::path::Path::new(&located.target().path);
+    let name = file
+        .file_name()
+        .map_or_default(|name| name.to_string_lossy());
     let style = path_links::Style {
         written: path_links::Written::Prose,
         size: small_text(cx),
@@ -890,8 +892,8 @@ fn linked_label(
             .child(label[..range.start].to_owned())
             .child(path_links::link(
                 "path-link".into(),
-                &target,
-                name,
+                &located,
+                &name,
                 style,
                 links,
                 cx,
