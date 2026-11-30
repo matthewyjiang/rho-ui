@@ -87,6 +87,10 @@ const WIDTH_REMS: f32 = 47.5;
 /// Kit's dialog padding (`Edges::all(px(16.))` in gpui-component's
 /// `dialog.rs`), a fixed size, not a rem: the places and folders band runs
 /// edge to edge through it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Kit's dialog padding is in pixels"
+)]
 const DIALOG_INSET: Pixels = px(16.);
 /// One row of places or folders, and a column's heading: the mockup's
 /// 28 px, Kit's compact list row.
@@ -125,6 +129,10 @@ const NAV_REMS: f32 = 6.75;
 /// Kit's medium input's border and padding on each side and the gap after
 /// its prefix, fixed sizes: 1 + 10, 10 + 1 and 6 px (`border_1`,
 /// `Size::input_px` and `gap_x` in gpui-component).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Kit's input padding is in pixels"
+)]
 const INPUT_PAD: Pixels = px(28.);
 /// The recent projects the places list: as many as the project list shows
 /// before it scrolls (`project_picker::MAX_ROWS`); the rest are a search
@@ -725,7 +733,7 @@ impl FolderChooser {
         // The path takes what the input leaves after the room to type.
         let input =
             dialog_width(window) - DIALOG_INSET * 2. - INPUT_PAD - window.rem_size() * NAV_REMS;
-        let room = (input - window.rem_size() * TYPING_REMS).max(px(0.));
+        let room = (input - window.rem_size() * TYPING_REMS).max(Pixels::ZERO);
         let nav = |id: &'static str,
                    icon: IconName,
                    label: &'static str,
@@ -1043,6 +1051,10 @@ impl Render for FolderChooser {
         // A whole number of rows, as many as fit in half the window.
         let rem = window.rem_size();
         // Its height holds its two hairlines too.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the band's two hairlines are a pixel each"
+        )]
         let band = |rows: u8| rem * (ROW_REMS * (f32::from(rows) + 1.) + BAND_PAD_REMS) + px(2.);
         let half = window.viewport_size().height * 0.5;
         let band = band(

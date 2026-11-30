@@ -14,6 +14,9 @@ allow-print-in-tests = true
 # std resolves a path on Windows to one starting `\\?\`, which git, the shells
 # and the user rarely take; rho-ui's own canonicalize leaves that out.
 disallowed-methods = [
+    # rho-ui's lengths are rems, to follow Settings > UI scale (see its
+    # `design.rs`). `Pixels::from` would get past this too: don't.
+    { path = "gpui::px", reason = "use a rem length (a scale helper, `rems`, or `crate::design`); pixels only for physical geometry, with an `expect` saying why" },
     { path = "std::fs::canonicalize", reason = "use rho_ui_core::platform::canonicalize, which leaves out Windows' \\\\?\\ prefix" },
     { path = "std::path::Path::canonicalize", reason = "use rho_ui_core::platform::canonicalize, which leaves out Windows' \\\\?\\ prefix" },
 ]

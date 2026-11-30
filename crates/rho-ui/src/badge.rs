@@ -9,7 +9,7 @@
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{oklch, ActiveTheme as _};
 use gpui_kit::{
-    div, px, relative, rems, App, Hsla, IntoElement, ParentElement as _, Rems, RenderOnce,
+    div, relative, rems, App, Hsla, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce,
     SharedString, StyleRefinement, Styled, Window,
 };
 
@@ -62,10 +62,10 @@ impl RenderOnce for Badge {
         let cap_height = text_system.cap_height(text_system.resolve_font(&style.font()), text_size);
         let run = style.to_run(self.initials.len());
         let line = text_system.shape_line(self.initials.clone(), text_size, &[run], None);
-        let nudge = if cap_height > px(0.) {
+        let nudge = if cap_height > Pixels::ZERO {
             (cap_height - line.ascent + line.descent) / 2.
         } else {
-            px(0.)
+            Pixels::ZERO
         };
 
         div()

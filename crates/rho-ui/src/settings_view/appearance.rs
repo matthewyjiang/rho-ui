@@ -121,7 +121,7 @@ fn column(
                 .toggled(picked)
                 .w_full()
                 .h_auto()
-                .p(px(2.))
+                .p_0p5()
                 .border_2()
                 .border_color(frame)
                 .rounded(theme.radius_lg)
@@ -175,6 +175,10 @@ fn split(light: Look, dark: Look) -> Div {
 /// rho-ui drawn small in `look`'s colors: the sidebar with a session
 /// picked, a turn with a code block in the syntax colors, the composer,
 /// and a diff.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a theme thumbnail is a miniature picture of the app, drawn on a fixed pixel grid"
+)]
 pub(super) fn thumbnail(look: Look) -> Div {
     h_flex()
         .size_full()
@@ -189,6 +193,10 @@ pub(super) fn thumbnail(look: Look) -> Div {
 }
 
 /// A line of text, `width` of its row.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a theme thumbnail is a miniature picture of the app, drawn on a fixed pixel grid"
+)]
 fn line(color: Hsla, width: f32) -> Div {
     div().h(px(3.)).w(relative(width)).rounded(px(2.)).bg(color)
 }
@@ -201,6 +209,10 @@ fn muted(look: Look) -> Hsla {
     look.muted.opacity(0.65)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a theme thumbnail is a miniature picture of the app, drawn on a fixed pixel grid"
+)]
 fn sidebar(look: Look) -> Div {
     let row = |child: Div| div().p(px(3.)).child(child);
     v_flex()
@@ -231,6 +243,10 @@ fn sidebar(look: Look) -> Div {
 }
 
 /// A turn: the prompt, the reply's text and code, and the composer.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a theme thumbnail is a miniature picture of the app, drawn on a fixed pixel grid"
+)]
 fn turn(look: Look) -> Div {
     let code = |parts: &[(Hsla, f32)]| {
         h_flex()
@@ -297,6 +313,10 @@ fn turn(look: Look) -> Div {
         .child(composer)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a theme thumbnail is a miniature picture of the app, drawn on a fixed pixel grid"
+)]
 fn diff(look: Look) -> Div {
     let diff_line = |color: Hsla| div().h(px(6.)).rounded(px(1.)).bg(color);
     let context = look.muted.opacity(0.18);
@@ -320,6 +340,10 @@ const SWATCH_GAP_PX: f32 = 2.;
 pub(super) const SWATCHES_PX: f32 = 4. * SWATCH_PX + 3. * SWATCH_GAP_PX;
 
 /// Swatches of `look`'s background, accent and two syntax colors.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a theme thumbnail is a miniature picture of the app, drawn on a fixed pixel grid"
+)]
 pub(super) fn swatches(look: Look) -> Div {
     // Raw GPUI: Kit has no color swatch for a row.
     let swatch = |color| {

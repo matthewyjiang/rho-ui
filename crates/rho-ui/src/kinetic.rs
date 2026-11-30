@@ -267,6 +267,10 @@ impl Kinetic {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests scroll by pixels, as a wheel does"
+)]
 mod tests {
     use super::*;
     use gpui_kit::{point, px};

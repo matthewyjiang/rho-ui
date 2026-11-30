@@ -260,6 +260,10 @@ impl MarkdownPlugin for Diagrams {
         )
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a diagram is sized from its own measured geometry"
+    )]
     fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let Some(data) = node.data::<Diagram>() else {
             return div().into_any_element();
@@ -395,6 +399,10 @@ impl Formula {
 
     /// The formula drawn in `ink`, with its baseline's distance from its
     /// top.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a formula is sized from its own measured geometry"
+    )]
     fn draw(&self, ink: Ink) -> Option<(Drawn, Pixels)> {
         let em = ink.em();
         let drawn = self.memo.get(ink, |ink| {
@@ -527,6 +535,10 @@ fn is_formula(source: &str, next: Option<char>) -> bool {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests draw at a fixed pixel size"
+)]
 mod tests {
     use super::*;
 

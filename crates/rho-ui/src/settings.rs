@@ -528,6 +528,10 @@ impl Settings {
 
     /// Makes `self` the current settings and applies them to the theme and
     /// every window.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the base font size is the rem itself"
+    )]
     pub(crate) fn apply(self, cx: &mut App) {
         // First: loading a mode's theme resets what the theme file sets.
         let mode = self.appearance.mode(cx.window_appearance());

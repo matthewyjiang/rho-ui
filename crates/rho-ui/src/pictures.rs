@@ -783,6 +783,10 @@ impl Plugin {
     /// `picture-loading`, or `picture-failed` with why, and a web
     /// picture's address as `picture-link`; one that couldn't be read is
     /// in `picture-retry`, a click on which reads it again.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a picture is sized from its own pixels"
+    )]
     fn picture(
         &self,
         id: SharedString,

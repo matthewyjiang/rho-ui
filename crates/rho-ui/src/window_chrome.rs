@@ -17,6 +17,10 @@
 //! lays out, and [`drag_areas`], in the uncached root, marks every one
 //! each frame. A reused view keeps its hitbox, id and all; GPUI numbers
 //! hitboxes afresh for the window's life, so a stale one never matches.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "window buttons, traffic lights and the top row's hairline are the platform's, in pixels"
+)]
 
 use std::collections::HashMap;
 

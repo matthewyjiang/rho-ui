@@ -1898,12 +1898,17 @@ impl SessionView {
                 });
                 cx.notify();
             }));
-        // Its bottom left corner 8px above the pointer, kept 8px inside the
-        // window.
-        let corner = selected.at - point(px(0.), px(8.));
+        // Its bottom left corner 8px above the pointer, which the platform
+        // draws at its own size, and kept 8px inside the window.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the pointer is the platform's, in pixels"
+        )]
+        let gap = px(8.);
+        let corner = selected.at - point(Pixels::ZERO, gap);
         Some(deferred(
             Positioner::corner(Anchor::BottomLeft, corner)
-                .margin(px(8.))
+                .margin(gap)
                 .occlude()
                 .child(
                     div()

@@ -469,6 +469,10 @@ fn rectangle(modifiers: Modifiers) -> bool {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests place the pointer and cells in pixels"
+)]
 mod tests {
     use gpui_kit::{point, px, size, Bounds};
 

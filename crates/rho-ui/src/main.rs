@@ -27,6 +27,7 @@ mod badge;
 mod cloning;
 mod composer;
 mod configured;
+mod design;
 mod draft;
 mod figures;
 mod fold;
@@ -48,6 +49,10 @@ mod pele;
 mod pictures;
 mod plan;
 mod pr_mark;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the list's hairlines and the lead's missing-projects banner are in pixels"
+)]
 mod project_picker;
 mod project_stack;
 mod projects;
@@ -77,6 +82,10 @@ mod title_bar;
 mod transcript;
 mod turn_times;
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "tests size the window and place the pointer in pixels"
+)]
 mod ui_tests;
 mod unseen;
 mod updates;
@@ -611,6 +620,10 @@ fn shortcut(keys: &str, action: impl Action, context: Option<&str>, cx: &App) ->
 /// The main window: centered, large enough for the sidebar and a readable
 /// transcript side by side, with the app's own title bar where it draws
 /// one (`window_chrome`).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a window's size is the platform's, in pixels"
+)]
 fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1200.), px(800.)), cx)),

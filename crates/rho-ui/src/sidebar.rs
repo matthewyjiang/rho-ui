@@ -56,7 +56,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, px, rems, size, Anchor, AnyElement, App, AppContext as _, Axis, ClipboardItem,
+    canvas, div, rems, size, Anchor, AnyElement, App, AppContext as _, Axis, ClipboardItem,
     Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Rems,
     Render, ScrollStrategy, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
@@ -66,6 +66,7 @@ use rho_ui_core::{Job, NewSessionMark, SessionMark, SessionSummary};
 
 use crate::{
     badge::Badge,
+    design::space,
     leads::Kind,
     machines::{
         self, DaemonAction, MachineId, MachineStatus, MachineTag, Machines, Place, SessionKey,
@@ -1585,7 +1586,7 @@ impl SidebarView {
             .list
             .items()
             .iter()
-            .map(|&item| size(px(0.), rem * item_rems(item)))
+            .map(|&item| size(Pixels::ZERO, rem * item_rems(item)))
             .collect();
         // The gap takes whatever height the rows leave, pushing the shelves
         // to the bottom; once they overflow it is gone.
@@ -1815,9 +1816,13 @@ impl SidebarView {
             .children(entry)
             .child(
                 // The toggle's inset, so Settings stays put in the rail.
-                h_flex().px_3().gap_2().child(settings_button(cx)).children(
-                    version.map(|version| div().text_xs().text_color(muted).child(version)),
-                ),
+                h_flex()
+                    .px_3()
+                    .gap(space::SIBLING)
+                    .child(settings_button(cx))
+                    .children(
+                        version.map(|version| div().text_xs().text_color(muted).child(version)),
+                    ),
             )
     }
 }

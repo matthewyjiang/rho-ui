@@ -345,6 +345,10 @@ impl Render for ContextSurface {
 
 /// The tokens in use against the window, with a tick where automatic
 /// compaction starts, and when it does.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the threshold's tick is a stroke, in pixels like a border"
+)]
 fn render_fill(reports: &Reports, cx: &App) -> AnyElement {
     let used = reports.context.tokens;
     let compaction = &reports.compaction;

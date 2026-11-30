@@ -684,6 +684,10 @@ impl TerminalView {
     /// says whether `font` draws a character, for [`Symbol::of`], and
     /// `image_of` gives an emoji's image, `cells` wide in a color, or
     /// `None` to keep it in the text.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "an underline is a pixel thick, a stroke"
+    )]
     fn frame(
         &mut self,
         font: &Font,
