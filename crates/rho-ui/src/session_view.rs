@@ -2171,12 +2171,12 @@ impl SessionView {
     }
 
     /// The steers the turn has taken that the model has not read yet,
-    /// each with a button to take it back.
+    /// each with a button to take it back until the provider has it.
     fn render_steers(&self, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
         let steers = self.session.pending_steers().enumerate();
         steers
-            .map(|(ix, (steer, text))| {
-                let steer = steer.clone();
+            .map(|(ix, pending)| {
+                let (steer, text) = (pending.id().clone(), pending.text());
                 h_flex()
                     .id(SharedString::from(format!("steer-{ix}")))
                     .test_support()
@@ -2187,16 +2187,18 @@ impl SessionView {
                     .text_color(cx.theme().muted_foreground)
                     .child(Icon::new(Lucide::CornerDownRight).xsmall())
                     .child(div().flex_1().min_w_0().truncate().child(text.to_owned()))
-                    .child(
-                        Button::new(SharedString::from(format!("unsteer-{ix}")))
-                            .ghost()
-                            .with_size(TOOL)
-                            .icon(IconName::Close)
-                            .tooltip("Take it back")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.unsteer(steer.clone(), window, cx);
-                            })),
-                    )
+                    .when(pending.can_withdraw(), |row| {
+                        row.child(
+                            Button::new(SharedString::from(format!("unsteer-{ix}")))
+                                .ghost()
+                                .with_size(TOOL)
+                                .icon(IconName::Close)
+                                .tooltip("Take it back")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.unsteer(steer.clone(), window, cx);
+                                })),
+                        )
+                    })
                     .into_any_element()
             })
             .collect()

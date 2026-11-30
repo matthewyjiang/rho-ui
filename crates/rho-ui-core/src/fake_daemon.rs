@@ -133,6 +133,8 @@
 //!   one rho's terminal UI started: it is listed, its job runs, and a steer
 //!   is read at once, answered, and ends the turn. The steer "wait" is
 //!   never read: it stays queued until withdrawn or the turn is cancelled.
+//!   The steer "taken" is too, but the provider has taken it
+//!   (`steering_delivered`), so it can't be withdrawn.
 //!   The steer "keep going" is read, and the turn runs on unanswered.
 //! - Settings are shaped like rho's: four permission modes, three models,
 //!   three reasoning levels, and fast mode. Every session offers the slash
@@ -1751,6 +1753,9 @@ struct Turn {
     input: Option<InputRequest>,
     /// Steers it accepted and has not read.
     queued: Vec<SteerId>,
+    /// Those of [`Self::queued`] the provider took, which can't be
+    /// withdrawn.
+    delivered: Vec<SteerId>,
     began: Instant,
 }
 
@@ -3010,6 +3015,7 @@ impl State {
             tool: ToolCallId::new(format!("tool-{}", self.turns)),
             input: None,
             queued: Vec::new(),
+            delivered: Vec::new(),
             began: Instant::now(),
         }
     }

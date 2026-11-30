@@ -810,7 +810,7 @@ fn a_steer_waits_until_it_applies_and_comes_back_if_the_turn_drops_it() {
     ));
 
     session.steer_sent(SteerId("a".to_owned()), "use tabs".to_owned());
-    let pending: Vec<_> = session.pending_steers().map(|(_, text)| text).collect();
+    let pending: Vec<_> = session.pending_steers().map(PendingSteer::text).collect();
     assert_eq!(pending, ["use tabs"]);
     session.apply(applied("a"));
     assert_eq!(session.pending_steers().count(), 0);
@@ -830,6 +830,34 @@ fn a_steer_waits_until_it_applies_and_comes_back_if_the_turn_drops_it() {
     assert_eq!(session.pending_steers().count(), 0);
     assert_eq!(session.take_dropped_steers(), ["never read"]);
     assert_eq!(session.state(), &RunState::Cancelled);
+}
+
+/// A steer the provider took can't be withdrawn, whether the daemon says
+/// so before or after its answer to the steer reaches the UI.
+#[test]
+fn a_steer_the_provider_took_cannot_be_withdrawn() {
+    let delivered = |id: &str| update(json!({"type": "steering_delivered", "id": id}));
+    let mut session = session();
+    session.apply(update(
+        json!({"type": "state", "state": "running", "turn": "t1"}),
+    ));
+    session.steer_sent(SteerId("a".to_owned()), "use tabs".to_owned());
+    session.apply(delivered("a"));
+    session.apply(delivered("b"));
+    session.steer_sent(SteerId("b".to_owned()), "and spaces".to_owned());
+    session.steer_sent(SteerId("c".to_owned()), "not yet".to_owned());
+    let withdrawable: Vec<_> = session
+        .pending_steers()
+        .map(|steer| (steer.text(), steer.can_withdraw()))
+        .collect();
+    assert_eq!(
+        withdrawable,
+        [
+            ("use tabs", false),
+            ("and spaces", false),
+            ("not yet", true)
+        ]
+    );
 }
 
 /// A steer's answer can arrive after its whole turn. One the model read

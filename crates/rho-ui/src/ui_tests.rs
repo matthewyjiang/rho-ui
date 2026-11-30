@@ -4684,6 +4684,38 @@ fn a_job_started_elsewhere_is_listed_attached_and_steered() {
     ui.shot("steered");
 }
 
+/// A steer the provider has already taken waits above the box like any
+/// other, but offers no way to take it back: it applies whatever happens.
+#[test]
+fn a_steer_the_provider_took_offers_no_withdraw() {
+    let script = Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    };
+    let mut ui = Harness::start_with("steer-taken", script, &[]);
+    ui.wait_until("the running job", |window, _, _| {
+        is_visible(window, "session-local-tui-1")
+    });
+    ui.click("session-local-tui-1");
+    ui.wait_for_session("the turn under way", |session| {
+        session.state() == &RunState::Running
+    });
+    ui.act(|window, cx| {
+        window.input("taken", cx);
+        window.press("enter", cx);
+    });
+    ui.wait_for_session("the steer taken", |session| {
+        session
+            .pending_steers()
+            .map(|steer| (steer.text(), steer.can_withdraw()))
+            .eq([("taken", false)])
+    });
+    ui.wait_until("the queued steer", |window, _, _| {
+        is_visible(window, "steer-0") && !is_visible(window, "unsteer-0")
+    });
+    ui.shot("taken");
+}
+
 /// Whether turn header `id` shows, counting up.
 fn working(window: &Window, id: &'static str) -> bool {
     window
