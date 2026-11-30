@@ -31,9 +31,11 @@ rho-ui keeps two ssh connections to each machine: one for its daemon and reads, 
 
 A dead link, as when a laptop sleeps, shows within about 45 seconds. Open sessions stay open while their machine's connection comes and goes:
 
-- **When the daemon restarts in place**, as it does to upgrade, open sessions reconnect by themselves. What you typed stays, and a message sent as it went is sent again once it's back. It runs once. rho-ui reconnects by itself when it knows of the restart: an open session heard of it, an upgrade was waiting, or rho-ui is updating rho there. If the daemon hasn't answered after 15 seconds, **Updates** says it didn't come back, with **Retry**.
-- **When the daemon stops**, as with `rho daemon stop` in a terminal, an open session hears of it, and the machine shows as stopped, with **Start**.
-- **When the link dies**, or the daemon stops or restarts with no session open, open sessions keep what they showed and wait for **Retry** in the sidebar. rho-ui never starts a daemon by itself here, because it can't tell a restart from a stop.
+- **When the daemon restarts in place**, as it does to upgrade, rho-ui reconnects by itself, and open sessions with it. What you typed stays, and a message sent as it went is sent again once it's back. It runs once. If the daemon hasn't answered after 15 seconds, **Updates** says it didn't come back, with **Retry**.
+- **When another rho takes the daemon's place**, as `rho update` does when it installs rho somewhere else, rho-ui waits 10 seconds for the new daemon, then starts one.
+- **When the daemon stops**, as with `rho daemon stop` in a terminal, the machine shows as stopped, with **Start**. rho-ui never starts it by itself.
+- **When the daemon exits unexpectedly**, as when it crashes, or the link dies, open sessions keep what they showed and wait for **Retry** in the sidebar.
+- **A daemon older than rho 3.8** doesn't say how it ends. rho-ui reconnects to it by itself only when it knows of the restart: an open session heard of it, an upgrade was waiting, or rho-ui is updating rho there. Otherwise it waits for **Retry**, since it can't tell a restart from a stop.
 
 ## Syncing settings
 

@@ -1,6 +1,7 @@
 //! The fake daemon's answer to each protocol method.
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -20,15 +21,16 @@ use rho_protocol::{
     AuthLoginCancelResponse, AuthLoginParams, AuthLoginResponse, AuthLogoutParams,
     AuthLogoutResponse, BackgroundStatus, BuildId, CardTone, ClientInfo, ConfigGetParams,
     ConfigSchema, ConfigSetParams, ConfigSetResponse, ConfigTableGetParams, ConfigTableGetResponse,
-    ConfigTableSetParams, ConfigTableSetResponse, ConfigWatch, ContentBlock, DaemonStatus,
-    DetachReason, DetailedSessionSummary, ErrorCode, HooksFileGetParams, HooksFileGetResponse,
-    HooksFileSetParams, HooksFileSetResponse, HooksListParams, HooksListResponse, InputAnswer,
-    InputAsker, InputRequest, InputRequestId, InputTimeout, LoginStream, McpConfigGetParams,
-    McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse,
-    ModelListParams, ModelWatch, Operation, PermissionMode, PlanApprovalAsk, PluginsInstallParams,
-    PluginsInstallResponse, PluginsListParams, PluginsListResponse, PluginsRemoveParams,
-    PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams,
-    PluginsUpdateResponse, ProtocolVersion, QuestionAsk, RestartCost, RpcError, Service,
+    ConfigTableSetParams, ConfigTableSetResponse, ConfigWatch, ContentBlock, DaemonEnding,
+    DaemonFeature, DaemonStatus, DetachReason, DetailedSessionSummary, ErrorCode,
+    HooksFileGetParams, HooksFileGetResponse, HooksFileSetParams, HooksFileSetResponse,
+    HooksListParams, HooksListResponse, InputAnswer, InputAsker, InputRequest, InputRequestId,
+    InputTimeout, LoginStream, McpConfigGetParams, McpConfigGetResponse, McpConfigSetParams,
+    McpConfigSetResponse, McpListParams, McpListResponse, ModelListParams, ModelWatch, Operation,
+    PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse,
+    PluginsListParams, PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse,
+    PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse,
+    ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError, Service,
     SessionAnswerParams, SessionAnswerResponse, SessionAttachParams, SessionAttachResponse,
     SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams,
     SessionCancelResponse, SessionChange, SessionEvent, SessionForkParams, SessionForkResponse,
@@ -79,7 +81,10 @@ impl Fake {
     /// test held end, then every connection closes.
     pub(super) fn restart_now(&self) {
         let mut state = self.lock();
-        state.upgrade = None;
+        let upgrade = state.upgrade.take();
+        state.ending = Some(upgrade.map_or(DaemonEnding::Restart, |upgrade| {
+            DaemonEnding::upgrade(upgrade.version)
+        }));
         // It runs the program installed, rho-ui's own build.
         state.skew = None;
         state.answer_holds.end();
@@ -94,6 +99,31 @@ impl Fake {
         }
         drop(state);
         self.restarted.send_modify(|restarts| *restarts += 1);
+        self.closed.send_replace(());
+    }
+
+    /// Stops, as `rho/daemon/stop` asks.
+    pub(super) fn stop_now(&self) {
+        self.lock().stops += 1;
+        self.end(DaemonEnding::Stop);
+    }
+
+    /// Ends as `ending`: every attached session is detached as the daemon
+    /// stopping, then every connection closes. The next client to start
+    /// the daemon starts the program installed, so it serves that one as
+    /// rho-ui's own build.
+    pub(super) fn end(&self, ending: DaemonEnding) {
+        let mut state = self.lock();
+        state.ending = Some(ending);
+        state.upgrade = None;
+        state.skew = None;
+        state.answer_holds.end();
+        for session in state.sessions.values_mut() {
+            for publisher in session.publishers.drain(..) {
+                publisher.close(DetachReason::DaemonStopping);
+            }
+        }
+        drop(state);
         self.closed.send_replace(());
     }
 
@@ -712,21 +742,29 @@ impl Service for Fake {
         }
     }
 
-    /// The next client to start the daemon starts the program installed,
-    /// so it serves that one as rho-ui's own build.
     async fn stop(&self) {
-        let mut state = self.lock();
-        state.stops += 1;
-        state.upgrade = None;
-        state.skew = None;
-        state.answer_holds.end();
-        for session in state.sessions.values_mut() {
-            for publisher in session.publishers.drain(..) {
-                publisher.close(DetachReason::DaemonStopping);
-            }
+        self.stop_now();
+    }
+
+    async fn replace(&self, _: ReplaceParams) -> Result<ReplaceResponse, RpcError> {
+        self.end(DaemonEnding::Replace);
+        Ok(ReplaceResponse::default())
+    }
+
+    fn features(&self) -> BTreeSet<DaemonFeature> {
+        if self.lock().says_how_it_ends {
+            BTreeSet::from([DaemonFeature::StoppingNotice])
+        } else {
+            BTreeSet::new()
         }
-        drop(state);
-        self.closed.send_replace(());
+    }
+
+    fn ending(&self) -> Option<DaemonEnding> {
+        let state = self.lock();
+        state
+            .says_how_it_ends
+            .then(|| state.ending.clone())
+            .flatten()
     }
 
     async fn restart(&self) {

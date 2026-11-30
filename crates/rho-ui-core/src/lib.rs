@@ -39,12 +39,12 @@ pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
 pub use daemon::{
-    Daemon, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget,
-    Detached, Enablement, Excerpt, ExcerptRole, HooksFileRead, IfExists, Location, PendingUpgrade,
-    PluginError, PromptKey, PullRequestError, Report, ReportError, ReportedWorktree,
-    ResourceAttachment, RestartCost, SearchHit, SearchPage, SessionId, SessionMark, SessionSummary,
-    SurfaceActionError, TableRead, Unsteered, VersionFix, VersionMismatch, LEAD_AGENT,
-    MAX_RESOURCE_TEXT_BYTES,
+    Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus,
+    DaemonTarget, Detached, Enablement, Excerpt, ExcerptRole, HooksFileRead, IfExists, Location,
+    PendingUpgrade, PluginError, PromptKey, PullRequestError, Report, ReportError,
+    ReportedWorktree, ResourceAttachment, RestartCost, SearchHit, SearchPage, SessionId,
+    SessionMark, SessionSummary, SurfaceActionError, TableRead, Unsteered, VersionFix,
+    VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use input::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, QuestionChoice,

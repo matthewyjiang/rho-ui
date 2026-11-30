@@ -21,7 +21,7 @@ pub use self::state::{SharedState, StateDone, StateWriter};
 pub(crate) use self::stream::WsStream;
 use self::ws::Frame;
 use crate::{
-    daemon::{handshake, DaemonError, Machine},
+    daemon::{handshake, DaemonError, Machine, Start},
     exec::{on_io, within},
     link::{Ending, Link, Output, ScriptError},
     setup,
@@ -235,15 +235,16 @@ pub(crate) fn script_end(
 }
 
 /// Connects to the daemon on `target`'s machine, starting it there first
-/// if none runs, and completes the handshake as `hello`. Runs on the I/O
-/// runtime.
+/// if none runs and `start` says to, and completes the handshake as
+/// `hello`. Runs on the I/O runtime.
 pub(crate) async fn connect(
     target: &ServerTarget,
     hello: ClientHello,
+    start: Start,
 ) -> Result<(Client, Notifications, HelloResponse, Machine), DaemonError> {
     let server = target.link();
     let link = Link::Server(server.clone());
-    let setup = setup::run(&link, target.rho()).await?;
+    let setup = setup::run(&link, target.rho(), start).await?;
     let stream = server.socket(&setup.socket).await?;
     let where_ = format!("at {} through {}", setup.socket, server.name());
     let (client, notifications, hello) = handshake(stream, hello, &where_).await?;
