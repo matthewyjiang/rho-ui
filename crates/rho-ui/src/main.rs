@@ -224,7 +224,6 @@ gpui_kit::assets::icon_assets!(
         // The Updates entry and dialog (`updates.rs`).
         AppWindow,
         CircleArrowUp,
-        Unplug,
         // Machine icons (`machine_icon.rs`) the lines above and Kit's
         // default bundle leave out.
         Laptop,
