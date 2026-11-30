@@ -139,6 +139,10 @@ fn a_leads_draft_checks_its_projects_in_its_list() {
     badges_fan_apart(&mut ui);
 }
 
+/// What [`check_by_search`] searches for. The search matches paths too,
+/// and a temp folder's random name may hold any letters, but no dash.
+const SEARCH: &str = "lunar-sim";
+
 /// With the keyboard in the search, as a click there puts it, Enter
 /// checks `lunar_row`, the row it is on, and the search stays, hiding
 /// `rho_row`; then the search is cleared.
@@ -147,7 +151,7 @@ fn check_by_search(ui: &mut Harness, lunar_row: &'static str, rho_row: &'static 
     ui.act(|window, cx| {
         let draft = app.read(cx).draft().expect("the lead's draft");
         draft.update(cx, |draft, cx| draft.choose_project(window, cx));
-        window.input("lu", cx);
+        window.input(SEARCH, cx);
     });
     ui.wait_until("lunar-sim selected", move |_, cx, app| {
         selected_project(cx, app).as_deref() == Some(lunar_row)
@@ -161,8 +165,9 @@ fn check_by_search(ui: &mut Harness, lunar_row: &'static str, rho_row: &'static 
     );
     ui.shot("search");
     ui.act(|window, cx| {
-        window.press("backspace", cx);
-        window.press("backspace", cx);
+        for _ in SEARCH.chars() {
+            window.press("backspace", cx);
+        }
     });
     ui.wait_until("the whole list again", move |window, _, _| {
         is_visible(window, rho_row)
