@@ -219,9 +219,11 @@ fn a_leads_paths_link_to_files_in_its_projects() {
             && matches!(session.entries().last(), Some(Entry::Agent(_)))
     });
     let reply: &'static str = format!("reply-{}", ui.session().entries().len() - 1).leak();
-    let fold: &'static str = format!("{}:42", api.join("src/fold.rs").display()).leak();
-    let core_mod: &'static str = api.join("src/core/mod.rs").display().to_string().leak();
-    let guide: &'static str = guide.display().to_string().leak();
+    // A link names its file with `/` between names, Windows' too.
+    let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
+    let fold: &'static str = format!("{}:42", slashed(&api.join("src/fold.rs"))).leak();
+    let core_mod: &'static str = slashed(&api.join("src/core/mod.rs")).leak();
+    let guide: &'static str = slashed(&guide).leak();
     ui.wait_until("the paths linked, found in api", |window, _, _| {
         [fold, core_mod, guide]
             .iter()
@@ -229,9 +231,12 @@ fn a_leads_paths_link_to_files_in_its_projects() {
     });
     ui.act(|window, _| {
         assert_eq!(labelled(window, "user-0", guide), 1, "the prompt's");
-        let outside = outside.display().to_string();
-        assert_eq!(labelled(window, "user-0", &outside), 0, "outside api");
-        let missing = api.join("src/fold_tests.rs").display().to_string();
+        assert_eq!(
+            labelled(window, "user-0", &slashed(&outside)),
+            0,
+            "outside api"
+        );
+        let missing = slashed(&api.join("src/fold_tests.rs"));
         assert_eq!(
             labelled(window, reply, &missing),
             0,
@@ -243,7 +248,7 @@ fn a_leads_paths_link_to_files_in_its_projects() {
     ui.shot("linked");
 
     click_label(&mut ui, reply, fold);
-    let opened = api.join("src/fold.rs").display().to_string();
+    let opened = slashed(&api.join("src/fold.rs"));
     ui.wait_until("fold.rs at line 42", move |_, cx, app| {
         app.open_file(cx).map(|(path, _)| path).as_ref() == Some(&opened)
             && app.file_caret(cx) == Some((41, 0, None))

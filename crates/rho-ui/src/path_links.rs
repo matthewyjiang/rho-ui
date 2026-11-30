@@ -19,7 +19,7 @@ pub(crate) mod mention;
 
 use std::{
     collections::{HashMap, HashSet},
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::Range,
     path::{Path, PathBuf},
@@ -45,7 +45,7 @@ use rho_ui_core::ToolCall;
 
 use crate::{
     attachments::file_icon,
-    folders::{find, Deadline, PathStyle, Reader},
+    folders::{find, Deadline, Reader},
     machines::Place,
     workspaces::Workspaces,
 };
@@ -100,9 +100,9 @@ impl Located {
 pub(crate) struct PathLinks {
     /// The session's folder.
     place: Place,
-    /// The session's added directories, in its order: the roots after its
-    /// folder that its paths are found from.
-    dirs: Vec<PathBuf>,
+    /// The roots its paths are found from, as [`slashed_root`] writes
+    /// them: its folder, then its added directories in its order.
+    roots: Vec<String>,
     workspaces: Entity<Workspaces>,
     /// Per entry, the paths a message mentions: found off the UI thread,
     /// as finding them parses its Markdown, 60 ms for 531 real messages
@@ -128,8 +128,8 @@ impl PathLinks {
     /// directories [`Self::set_dirs`] gives.
     pub(crate) fn new(place: Place, workspaces: Entity<Workspaces>) -> Self {
         Self {
+            roots: vec![slashed_root(&place.path)],
             place,
-            dirs: Vec::new(),
             workspaces,
             mentions: Vec::new(),
             wanted: HashSet::new(),
@@ -142,19 +142,22 @@ impl PathLinks {
     /// Finds paths in `dirs` too, the session's added directories as it
     /// lists them, checking again those mentioned already.
     pub(crate) fn set_dirs(&mut self, dirs: &[PathBuf], cx: &mut Context<'_, Self>) {
-        if self.dirs == dirs {
+        let folder = std::iter::once(self.place.path.as_path());
+        let roots: Vec<String> = folder
+            .chain(dirs.iter().map(PathBuf::as_path))
+            .map(slashed_root)
+            .collect();
+        if self.roots == roots {
             return;
         }
-        self.dirs = dirs.to_vec();
+        self.roots = roots;
         let wanted: Vec<String> = self.wanted.iter().cloned().collect();
         self.want(wanted.iter().map(String::as_str), cx);
     }
 
     /// The files `path`, as written, may name, in the order they are tried.
     fn candidates<'a>(&'a self, path: &'a str) -> impl Iterator<Item = String> + 'a {
-        let roots = std::iter::once(self.place.path.as_path())
-            .chain(self.dirs.iter().map(PathBuf::as_path));
-        candidates(PathStyle::of(&self.place.machine), roots, path)
+        candidates(&self.roots, path)
     }
 
     /// The file `path`, as written, names, by absolute path: the first
@@ -169,9 +172,9 @@ impl PathLinks {
     /// `None` until it is known to be a file.
     pub(crate) fn resolve(&self, target: &Target) -> Option<Located> {
         let file = self.file(&target.path)?;
-        let path = match Path::new(&file).strip_prefix(&self.place.path) {
-            Ok(relative) => relative.to_string_lossy().into_owned(),
-            Err(_) => file,
+        let path = match within(&self.roots[0], &file) {
+            Some(relative) => relative.to_owned(),
+            None => file,
         };
         Some(Located(Target {
             path,
@@ -322,25 +325,54 @@ impl PathLinks {
     }
 }
 
-/// The files a relative `path`, as a text writes it, may name, by absolute
-/// path, in the order they are tried: from each of `roots` in turn, joined
-/// by `style`, the machine's. An absolute one is itself, if one of `roots`
-/// holds it, and none else.
-fn candidates<'a>(
-    style: PathStyle,
-    roots: impl IntoIterator<Item = &'a Path, IntoIter: 'a>,
-    path: &'a str,
-) -> impl Iterator<Item = String> + 'a {
-    let absolute = path.starts_with('/');
+/// `root`, a session's folder or added directory as its machine names
+/// it, as [`Target::path`] writes an absolute path, so the paths a text
+/// names compare with it and join onto it: a Windows one with `/` between
+/// its names, its drive's letter upper case and without the `\\?\` of a
+/// verbatim path, which would take `/` as part of a name; with no `/` at
+/// its end, so `/` itself is empty. Windows opens a path so written as it
+/// does with `\`.
+fn slashed_root(root: &Path) -> String {
+    let text = root.to_string_lossy();
+    let mut slashed = if text.starts_with('/') {
+        text.into_owned()
+    } else {
+        let text = text
+            .strip_prefix(r"\\?\")
+            .map_or(text.as_ref(), |rest| rest);
+        let text = match text.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => text.to_owned(),
+        };
+        text.replace('\\', "/")
+    };
+    if slashed.as_bytes().get(1) == Some(&b':') {
+        slashed[..1].make_ascii_uppercase();
+    }
+    slashed.trim_end_matches('/').to_owned()
+}
+
+/// What of `file` is under `root`, both as [`slashed_root`] writes them,
+/// if `root` holds it: compared name by name, so `/w/api` holds
+/// `/w/api/a.rs` but not `/w/apis/a.rs`.
+fn within<'a>(root: &str, file: &'a str) -> Option<&'a str> {
+    file.strip_prefix(root)?.strip_prefix('/')
+}
+
+/// The files a relative `path`, as [`Target::path`] writes it, may name,
+/// by absolute path, in the order they are tried: from each of `roots`, as
+/// [`slashed_root`] writes them, in turn. An absolute one is itself, if
+/// one of `roots` holds it, and none else.
+fn candidates<'a>(roots: &'a [String], path: &'a str) -> impl Iterator<Item = String> + 'a {
+    let absolute = path.starts_with('/') || path.as_bytes().get(1..3) == Some(b":/");
     let tried = roots
-        .into_iter()
-        .filter(move |root| !absolute || Path::new(path).starts_with(root))
+        .iter()
+        .filter(move |root| !absolute || within(root, path).is_some())
         .map(move |root| {
             if absolute {
                 path.to_owned()
             } else {
-                let file = style.join(root, OsStr::new(path));
-                file.to_string_lossy().into_owned()
+                format!("{root}/{path}")
             }
         });
     // An absolute path is itself however many roots hold it.
@@ -444,12 +476,8 @@ impl Scanned {
                 file(path).map(|file| (path, file))
             })
             .collect();
-        let slashed: Vec<(&str, String)> = confirmed
-            .iter()
-            .map(|(path, file)| (*path, slashed(file)))
-            .collect();
-        let by_file = mention::labels(slashed.iter().map(|(_, file)| file.as_str()));
-        let labels: HashMap<&str, String> = slashed
+        let by_file = mention::labels(confirmed.iter().map(|(_, file)| file.as_str()));
+        let labels: HashMap<&str, String> = confirmed
             .iter()
             .map(|(path, file)| (*path, by_file[file.as_str()].clone()))
             .collect();
@@ -462,16 +490,6 @@ impl Scanned {
             })
             .collect()
     }
-}
-
-/// `file`'s names with `/` between them, as [`mention::labels`] takes
-/// them, whichever separators its machine uses.
-fn slashed(file: &str) -> String {
-    let names = Path::new(file).components().filter_map(|name| match name {
-        std::path::Component::Normal(name) => Some(name.to_string_lossy()),
-        _ => None,
-    });
-    names.collect::<Vec<_>>().join("/")
 }
 
 /// A hash of a message's Markdown parts, to know the text [`Scanned`]
@@ -668,22 +686,53 @@ mod tests {
 
     /// A relative path is tried from the session's folder, then from each
     /// added directory in turn; an absolute one only where one of them
-    /// holds it, folder by folder.
+    /// holds it, folder by folder. Windows roots, however written, take
+    /// the paths a text names on Windows, as [`Target::parse`] writes them.
+    /// Lexical, so it runs the same on every platform.
     #[test]
     fn a_path_is_tried_from_each_root_in_turn() {
-        let roots = [Path::new("/lead"), Path::new("/w/api"), Path::new("/w/web")];
-        let cases: [(&str, &[&str]); 4] = [
+        let unix = ["/lead", "/w/api/", "/w/web"];
+        let windows = [
+            r"C:\lead",
+            r"\\?\c:\w\api\",
+            "C:/w/web",
+            r"\\?\UNC\host\share",
+        ];
+        let cases: [(&[&str], &str, &[&str]); 9] = [
             (
+                &unix,
                 "src/a.rs",
                 &["/lead/src/a.rs", "/w/api/src/a.rs", "/w/web/src/a.rs"],
             ),
-            ("/w/web/src/a.rs", &["/w/web/src/a.rs"]),
-            ("/w/apis/a.rs", &[]),
-            ("/etc/hosts", &[]),
+            (&unix, "/w/web/src/a.rs", &["/w/web/src/a.rs"]),
+            (&unix, "/w/apis/a.rs", &[]),
+            (&unix, "/etc/hosts", &[]),
+            (&["/"], "/etc/hosts", &["/etc/hosts"]),
+            (
+                &windows,
+                "src/a.rs",
+                &[
+                    "C:/lead/src/a.rs",
+                    "C:/w/api/src/a.rs",
+                    "C:/w/web/src/a.rs",
+                    "//host/share/src/a.rs",
+                ],
+            ),
+            (
+                &windows,
+                "C:/w/api/docs/guide.md",
+                &["C:/w/api/docs/guide.md"],
+            ),
+            (&windows, "C:/w/apis/a.rs", &[]),
+            (&windows, "D:/w/api/a.rs", &[]),
         ];
-        for (path, want) in cases {
-            let tried: Vec<String> = candidates(PathStyle::Posix, roots, path).collect();
-            assert_eq!(tried, want, "{path}");
+        for (roots, path, want) in cases {
+            let roots: Vec<String> = roots
+                .iter()
+                .map(|root| slashed_root(Path::new(root)))
+                .collect();
+            let tried: Vec<String> = candidates(&roots, path).collect();
+            assert_eq!(tried, want, "{path} from {roots:?}");
         }
     }
 

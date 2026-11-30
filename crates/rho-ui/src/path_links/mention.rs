@@ -17,18 +17,21 @@ use regex::Regex;
 /// `?l=` and `&c=` with its line and column, if any.
 pub(crate) const SCHEME: &str = "rho-ui-path:";
 
-/// A word that may be a path, perhaps with `:line` or `:line:column`
-/// after it. Its characters are those a path link can carry in its
-/// destination and title unescaped: no spaces, quotes, brackets or
-/// parentheses.
+/// A word that may be a path, perhaps from a Windows drive, as `C:\`,
+/// and with `:line` or `:line:column` after it. Its characters are those
+/// a path link can carry in its text unescaped: no spaces, quotes,
+/// brackets or parentheses. Its destination holds the path as
+/// [`Target::parse`] writes it, with `/` between names.
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[\w.\-/+@~]+(?::\d+(?::\d+)?)?").expect("the path pattern compiles")
+    Regex::new(r"(?:[A-Za-z]:[\\/])?[\w.\-/\\+@~]+(?::\d+(?::\d+)?)?")
+        .expect("the path pattern compiles")
 });
 
 /// A file a text names, and where in it to look.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Target {
-    /// `/` between names, with no `.` or `..`: absolute, or relative to the
+    /// `/` between names, with no `.` or `..`: absolute, from `/` or from a
+    /// Windows drive, its letter upper case, as `C:/`; or relative to the
     /// session's folder or one of its added directories, which
     /// [`super::PathLinks::resolve`] finds.
     pub(crate) path: String,
@@ -58,18 +61,21 @@ pub(crate) struct Mention {
 impl Target {
     /// The file `token` names, a path with perhaps `:line` or
     /// `:line:column` after it, if it reads as one: relative, kept within
-    /// the folder it is from, or absolute. It names a file if its name has
-    /// an extension, as `main.rs`, or it has a folder, as `src/main`; a
-    /// word such as `and/or` reads as one too, and is left to the check.
+    /// the folder it is from, or absolute, `/` or `\` between its names. It
+    /// names a file if its name has an extension, as `main.rs`, or it has a
+    /// folder, as `src/main`; a word such as `and/or` reads as one too, and
+    /// is left to the check. A Windows network path, as `\\host\share`,
+    /// doesn't read as one.
     pub(crate) fn parse(token: &str) -> Option<Self> {
         let token = token.trim_end_matches('.');
         let (path, line, column) = split_position(token);
         let path = path.trim_end_matches('.');
-        if path.contains("://") || path.starts_with('~') {
+        if path.contains("://") || path.starts_with(['~', '\\']) {
             return None;
         }
+        let (root, rest) = split_root(path);
         let mut names: Vec<&str> = Vec::new();
-        for name in path.split('/') {
+        for name in rest.split(['/', '\\']) {
             match name {
                 "" | "." => {}
                 ".." => {
@@ -86,13 +92,8 @@ impl Target {
         if names.len() < 2 && extension.is_none() {
             return None;
         }
-        let names = names.join("/");
         Some(Self {
-            path: if path.starts_with('/') {
-                format!("/{names}")
-            } else {
-                names
-            },
+            path: format!("{root}{}", names.join("/")),
             line,
             column,
         })
@@ -144,6 +145,20 @@ impl Target {
             }
         }
         (!target.path.is_empty()).then_some(target)
+    }
+}
+
+/// The root `path` is absolute from, as [`Target::path`] writes it, `/`
+/// or a drive's, as `C:/`, or none, and the rest of it.
+fn split_root(path: &str) -> (String, &str) {
+    let bytes = path.as_bytes();
+    match bytes {
+        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => (
+            format!("{}:/", char::from(drive.to_ascii_uppercase())),
+            &path[3..],
+        ),
+        [b'/', ..] => ("/".to_owned(), &path[1..]),
+        _ => (String::new(), path),
     }
 }
 
@@ -308,10 +323,12 @@ pub(crate) fn mark(
 
 /// Whether `range` of `source` can be put in brackets and stay its own
 /// link: not after `!`, which would make it an image, `]`, which could
-/// join it to a link before it, or `\`, which would escape the bracket.
+/// join it to a link before it, or `\`, which would escape the bracket,
+/// nor ending in `\`, which would escape the closing one.
 fn can_mark(source: &str, range: Range<usize>) -> bool {
     let before = source[..range.start].chars().next_back();
-    !matches!(before, Some('!' | ']' | '\\')) && !source[range].contains(['[', ']'])
+    let text = &source[range];
+    !matches!(before, Some('!' | ']' | '\\')) && !text.contains(['[', ']']) && !text.ends_with('\\')
 }
 
 #[cfg(test)]
@@ -327,7 +344,9 @@ mod tests {
     }
 
     /// A token reads as a file with its line and column, absolute or
-    /// relative; what can't be one, or climbs out of its folder, doesn't.
+    /// relative, `/` between its names; a Windows one, from a drive and
+    /// with `\`, as `/` from the drive's letter upper case. What can't be
+    /// one, or climbs out of its folder or drive, doesn't.
     #[test]
     fn a_token_names_a_file() {
         let cases = [
@@ -351,6 +370,14 @@ mod tests {
             ("1.2.3", None),
             ("Makefile", None),
             ("e.g.", Some(target("e.g", 0, 0))),
+            (
+                r"C:\w\api\docs\guide.md",
+                Some(target("C:/w/api/docs/guide.md", 0, 0)),
+            ),
+            ("c:/w/api/a.rs:4", Some(target("C:/w/api/a.rs", 4, 0))),
+            (r"src\.\fold.rs:42:7", Some(target("src/fold.rs", 42, 7))),
+            (r"C:\..\a.rs", None),
+            (r"\\host\share\a.rs", None),
         ];
         for (token, want) in cases {
             assert_eq!(Target::parse(token), want, "{token}");
@@ -364,6 +391,7 @@ mod tests {
             target("src/fold.rs", 0, 0),
             target("src/fold.rs", 42, 0),
             target("a/b-c+d@e~f.rs", 42, 7),
+            target("C:/w/a.rs", 4, 0),
         ] {
             assert_eq!(Target::from_url(&target.url()), Some(target.clone()));
         }
@@ -375,7 +403,7 @@ mod tests {
     /// code spans of more than a path don't.
     #[test]
     fn mentions_are_prose_and_code_spans() {
-        let source = "See src/a.rs:4, `b/c.toml` and `cargo test b.rs`.\n\n\
+        let source = "See src/a.rs:4, `b/c.toml` and `cargo test b.rs`, C:\\w\\x.rs:2.\n\n\
             [link](d.rs) ![img](e.png) https://x.io/f.rs a:g/h.rs\n\n\
             ```\ni.rs\n```\n\n- *j/k.md* \\_l.rs\n";
         let mentions = scan(source);
@@ -394,6 +422,7 @@ mod tests {
             [
                 ("src/a.rs:4", "src/a.rs", Written::Prose),
                 ("`b/c.toml`", "b/c.toml", Written::Code),
+                (r"C:\w\x.rs:2", "C:/w/x.rs", Written::Prose),
                 ("j/k.md", "j/k.md", Written::Prose),
             ]
         );
