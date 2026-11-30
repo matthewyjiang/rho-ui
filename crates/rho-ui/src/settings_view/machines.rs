@@ -10,19 +10,20 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputGroup, InputGroupAddon, InputGroupButton, InputState},
     popover::{Popover, PopoverState},
     setting::{SettingField, SettingGroup, SettingItem, SettingPage},
-    v_flex, ActiveTheme as _, Selectable as _, Sizable as _,
+    v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _,
 };
 use gpui_kit::{
-    div, prelude::FluentBuilder as _, rems, Anchor, App, AppContext as _, Context, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, rems, Anchor, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window,
 };
 
 use super::{update, SettingsView, CONTROL_REMS};
 use crate::{
+    design::space,
     machine_icon::{MachineIcon, GROUPS},
     machines::{self, host_problem, MachineId, Machines, RemoteMachine, DEFAULT_REMOTE_RHO},
     settings::Settings,
@@ -409,7 +410,9 @@ impl Field {
 /// `field` of `machine`, a text field the page keeps the state of, so it
 /// can show a default as its placeholder. Its element ID is
 /// `{field id}-{machine}`, and `machines` name it for assistive technology.
-/// The Name field starts with the machine's icon, which chooses another.
+/// The Name field starts with the machine's icon, which chooses another:
+/// an addon of a Kit input group, which leaves the button room in the
+/// frame and starts the text after it.
 fn field_input(
     field: Field,
     machine: &MachineId,
@@ -424,13 +427,30 @@ fn field_input(
         icon: machines.icon(machine),
         name: machines.control_name("Icon", machine),
     });
-    SettingField::render(move |options, _, _| {
-        Input::new(&state)
-            .id(id.clone())
-            .aria_label(name.clone())
-            .with_size(options.size())
-            .w(rems(CONTROL_REMS))
-            .when_some(icon.clone(), |input, icon| input.prefix(icon.render()))
+    SettingField::render(move |options, _, cx| {
+        let input = Input::new(&state).id(id.clone()).aria_label(name.clone());
+        match icon.clone() {
+            // `=`, which no host has, keeps it apart from another machine's.
+            Some(icon) => InputGroup::new(SharedString::from(format!("{id}=group")))
+                .with_size(options.size())
+                .w(rems(CONTROL_REMS))
+                // The fields below it are Inputs: a group is clear in light
+                // mode, where an Input fills with the background.
+                .bg(cx.theme().input_background())
+                .addon(
+                    InputGroupAddon::new("icon")
+                        // 4 px from the border, beside the 3 px above and
+                        // below the button; Kit's own 6 px is twice that.
+                        .pl(space::PART)
+                        .child(icon.render()),
+                )
+                .input(input)
+                .into_any_element(),
+            None => input
+                .with_size(options.size())
+                .w(rems(CONTROL_REMS))
+                .into_any_element(),
+        }
     })
 }
 
@@ -451,10 +471,10 @@ impl IconPicker {
             icon,
             name,
         } = self;
-        let button = Button::new(SharedString::from(format!("machine-icon-{machine}")))
-            .ghost()
-            .small()
-            .icon(icon)
+        // The icon is a child, not `.icon()`: Kit sizes a button with an
+        // icon alone square, which leaves its caret no room.
+        let button = InputGroupButton::new(SharedString::from(format!("machine-icon-{machine}")))
+            .child(Icon::new(icon).small())
             .dropdown_caret(true)
             .accessibility_label(name)
             .tooltip(icon.title());

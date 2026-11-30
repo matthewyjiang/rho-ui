@@ -124,7 +124,8 @@ fn each_machines_fields_are_named_after_it() {
 }
 
 /// A machine's icon, chosen from the button its Name field starts with,
-/// goes to the settings and shows as chosen when the grid opens again;
+/// fits in the field at every UI scale, beside the text; it goes to the
+/// settings and shows as chosen when the grid opens again;
 /// this machine's stays unset, showing its default. A page that differs by
 /// machine lists them, with their icons, in a dropdown of rho-ui's own,
 /// which shows the one picked.
@@ -149,6 +150,13 @@ fn a_machines_icon_is_chosen_from_its_name_field() {
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    // 100 last: the rest of the test runs at the default.
+    for percent in [80, 150, 100] {
+        set_ui_scale(&mut ui, percent);
+        ui.act(assert_icon_fits);
+        ui.shot(&format!("field-{percent}"));
+    }
+
     // Opens the grid and says which icons show as chosen: server, gpu.
     let open = |ui: &mut Harness| {
         ui.click("machine-icon-box");
@@ -190,6 +198,49 @@ fn a_machines_icon_is_chosen_from_its_name_field() {
             .is_some_and(|picker| picker.label() == Some("Machine: box"))
     });
     ui.shot("rho-page");
+}
+
+/// Asserts that box's icon button sits inside its Name field, as wide as
+/// its icon and caret, with the same clearance from the field's edge on
+/// the left as above and below, and that the field's text starts after it.
+fn assert_icon_fits(window: &mut Window, _: &mut App) {
+    let field = window.find("machine-name-box=group").bounds();
+    let button = window.find("machine-icon-box").bounds();
+    let text = window.find_by_label("Name on box").bounds();
+    let geometry = format!("field {field:?}, button {button:?}, text {text:?}");
+    let insets = [
+        button.left() - field.left(),
+        button.top() - field.top(),
+        field.bottom() - button.bottom(),
+    ];
+    assert!(
+        insets.iter().all(|&inset| inset > px(0.)),
+        "the button is inside the field: {geometry}"
+    );
+    assert!(
+        insets
+            .iter()
+            .all(|&inset| (inset - insets[0]).abs() <= px(1.)),
+        "even insets {insets:?}: {geometry}"
+    );
+    assert!(
+        button.size.width > button.size.height,
+        "a square button has no room for its caret beside the icon: {geometry}"
+    );
+    assert!(
+        text.left() > button.right(),
+        "the text starts after the button: {geometry}"
+    );
+}
+
+/// Sets Settings → UI scale to `percent`.
+fn set_ui_scale(ui: &mut Harness, percent: u16) {
+    ui.cx.update(|cx| {
+        let mut settings = cx.global::<Settings>().clone();
+        settings.ui_scale = UiScale::from_percent(percent).expect("a scale on offer");
+        settings.apply(cx);
+    });
+    ui.frame();
 }
 
 /// Asserts that each name names one control, inside element `id`:
