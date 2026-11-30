@@ -77,6 +77,11 @@ fn each_way_the_daemon_ends_is_answered_as_it_says() {
             && app.machine_status(&MachineId::local(), cx) == Some(MachineStatus::Stopped)
     });
     stays_down(&mut ui, hellos);
+    let app = ui.app.clone();
+    let refused = ui
+        .cx
+        .update(|cx| app.read(cx).refused_listings(&MachineId::local(), cx));
+    assert_eq!(refused, [], "the stop is no failed listing");
     ui.shot("stopped");
     ui.click("start-daemon-local");
     back(&mut ui, hellos, "back on Start");

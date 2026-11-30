@@ -1562,6 +1562,8 @@ impl RhoApp {
                             .update(cx, |sidebar, cx| sidebar.set_saved(&id, sessions, cx));
                         None
                     }
+                    // The event pump reports the connection's end.
+                    Err(DaemonError::Closed) => return,
                     Err(error) => Some(error.to_string().into()),
                 };
                 this.set_listing_error(&id, Listing::Sessions, error, cx);
@@ -2765,6 +2767,16 @@ impl RhoApp {
     /// How `machine`'s connection is doing, for UI tests.
     pub(crate) fn machine_status(&self, machine: &MachineId, cx: &App) -> Option<MachineStatus> {
         self.machines.read(cx).status(machine).cloned()
+    }
+    /// The listings `machine`'s daemon refused, which the sidebar shows,
+    /// for UI tests.
+    pub(crate) fn refused_listings(&self, machine: &MachineId, cx: &App) -> Vec<Listing> {
+        self.machines
+            .read(cx)
+            .troubles()
+            .filter(|(id, _, _)| *id == machine)
+            .flat_map(|(_, _, refused)| refused.into_iter().map(|(listing, _)| listing))
+            .collect()
     }
     /// The updates, for UI tests.
     pub(crate) fn updates(&self) -> &Entity<Updates> {
