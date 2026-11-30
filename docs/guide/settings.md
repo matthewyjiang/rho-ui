@@ -91,12 +91,12 @@ Agent plugins bring sessions skills, MCP servers and agent files. Each machine's
 
 - **Restart** cuts running turns short. They carry on afterwards, but background processes stop.
 - **Stop** sticks: rho-ui won't start that daemon again by itself until you press **Start** or rho-ui restarts.
-- **A daemon too old for rho-ui** refuses to connect. The sidebar offers to restart it into the newer rho installed there, or says to update rho. On a remote machine where the daemon is busy and older than the rho installed there, rho-ui can only show rho's message with **Retry**.
-- **A daemon newer than rho-ui** says to update rho-ui.
+- **A daemon too old for rho-ui** refuses to connect. **Updates** offers to update rho there, or to restart the daemon into the newer rho installed there. On a remote machine where the daemon is busy and older than the rho installed there, rho-ui can only show rho's message with **Retry**.
+- **A daemon newer than rho-ui** refuses to connect too, and **Updates** says to update rho-ui.
 - **A daemon of another build**, such as one built from source, speaks the same protocol, but some requests may fail. The sidebar warns until you close the warning or turn off **Warn about other builds** in About.
 
 ## Updating rho
 
-rho-ui checks each machine for a newer rho when it connects, at most once an hour, because GitHub allows 60 unauthenticated requests an hour. **Update** runs `rho update`, so rho updates itself the way it was installed. When that needs a terminal, as pacman's `sudo` does, rho-ui shows the command to copy instead.
+rho-ui checks each machine for a newer rho when it connects, at most once an hour, because GitHub allows 60 unauthenticated requests an hour. **Updates**, in the sidebar and in **Settings → About**, runs `rho update` on each machine you leave checked, so rho updates itself the way it was installed. When that needs a terminal, as pacman's `sudo` does, rho-ui shows the command to copy instead.
 
-After an update, the daemon keeps running the old rho until nothing would be cut short. **Restart now** doesn't wait. A rho too old for `rho update --check` gets no offer: update it once by hand.
+After an update, the daemon keeps running the old rho until nothing would be cut short, and rho-ui connects again by itself once it restarts. **Restart now** in its row doesn't wait. A rho too old for `rho update --check` gets no offer: update it once by hand.

@@ -1,8 +1,8 @@
-//! The About page: rho-ui's version, with a newer one to update to, its
-//! source and license, then Rho on each machine: its daemon's version and
-//! process ID, with Restart and Stop, or why there is none to show yet,
-//! with what would fix it, and under it what its rho needs: installing,
-//! updating, or a restart into the newer one; then whether the sidebar
+//! The About page: rho-ui's version, how its and every Rho's updates are
+//! doing, with the Updates dialog a click away, its source and license,
+//! then Rho on each machine: its daemon's version and process ID, with
+//! Restart and Stop, or why there is none to show yet, with what would fix
+//! it, and under it an install of rho it needs; then whether the sidebar
 //! warns of a daemon of another build.
 
 use gpui_kit::assets::IconName as Lucide;
@@ -20,11 +20,11 @@ use gpui_kit::{
 
 use super::{page_header, value, Tone};
 use crate::{
-    app_update::{render_offer as render_app_offer, AppUpdate},
     machine_icon::MachineIcon,
     machines::{self, DaemonAction, MachineId, MachineStatus, Machines},
-    rho_install::{render_offer, Installs},
+    rho_install::{render_install, Installs, Offer},
     settings::{self, Settings},
+    updates::{self, Updates},
 };
 
 /// rho-ui's source, from its `Cargo.toml`.
@@ -39,22 +39,19 @@ struct DaemonButton {
     action: DaemonAction,
 }
 
-/// The About page: rho-ui, with what `app_update` offers under its
-/// version, then a row for each of `machines`, with what `installs` offers
-/// for its rho under it.
+/// The About page: rho-ui, with how `updates` are doing under its
+/// version, then a row for each of `machines`, with an install of rho
+/// `installs` offers under it.
 pub(super) fn about_page(
     machines: &Entity<Machines>,
     installs: &Entity<Installs>,
-    app_update: &Entity<AppUpdate>,
+    updates: &Entity<Updates>,
     cx: &App,
 ) -> SettingPage {
     let machines_read = machines.read(cx);
-    let update = app_update.read(cx).offer().cloned().map(|offer| {
-        let app_update = app_update.clone();
-        SettingItem::render(move |_, _, cx| render_app_offer(&app_update, &offer, cx))
-    });
     let version = SettingItem::new("Version", value(env!("CARGO_PKG_VERSION"), Tone::Plain));
-    let app = SettingGroup::new().items(std::iter::once(version).chain(update).chain([
+    let updates_item = updates_item(updates, machines, cx);
+    let app = SettingGroup::new().items([version, updates_item].into_iter().chain([
         SettingItem::new(
             "Source",
             SettingField::render(|options, _, _| {
@@ -133,14 +130,7 @@ pub(super) fn about_page(
                     row(muted("Didn't come back"), Some(why.clone()))
                 }
             };
-            // What its rho needs, on a row of its own under it.
-            let offer = installs.read(cx).offer(id, cx).map(|offer| {
-                let (installs, id) = (installs.clone(), id.clone());
-                SettingItem::render(move |_, _, cx| {
-                    render_offer(&installs, &id, Some(&label), &offer, cx)
-                })
-            });
-            std::iter::once(item).chain(offer)
+            std::iter::once(item).chain(install_item(installs, id, &label, cx))
         }))
         .item(warn_item());
     SettingPage::new("About")
@@ -148,6 +138,47 @@ pub(super) fn about_page(
         .header_style(&page_header())
         .group(app)
         .group(rho)
+}
+
+/// An install of rho that `machine`, labelled `label`, needs, on a row of
+/// its own under the machine's.
+fn install_item(
+    installs: &Entity<Installs>,
+    machine: &MachineId,
+    label: &SharedString,
+    cx: &App,
+) -> Option<SettingItem> {
+    let offer = installs
+        .read(cx)
+        .offer(machine, cx)
+        .filter(Offer::installs)?;
+    let (installs, machine, label) = (installs.clone(), machine.clone(), label.clone());
+    Some(SettingItem::render(move |_, _, cx| {
+        render_install(&installs, &machine, Some(&label), &offer, cx)
+            .unwrap_or_else(|| div().into_any_element())
+    }))
+}
+
+/// How `updates` are doing, as the footer's entry says, with a button that
+/// opens the Updates dialog.
+fn updates_item(updates: &Entity<Updates>, machines: &Entity<Machines>, cx: &App) -> SettingItem {
+    let summary = updates
+        .read(cx)
+        .entry(cx)
+        .map_or_else(|| "Nothing to update".to_owned(), |entry| entry.text());
+    let (updates, machines) = (updates.clone(), machines.clone());
+    SettingItem::new(
+        "Updates",
+        SettingField::render(move |options, _, _| {
+            let (updates, machines) = (updates.clone(), machines.clone());
+            Button::new("about-updates")
+                .outline()
+                .with_size(options.size())
+                .label("Updates…")
+                .on_click(move |_, window, cx| updates::open(&updates, &machines, window, cx))
+        }),
+    )
+    .description(summary)
 }
 
 /// The switch for whether the sidebar warns of a daemon of another build.

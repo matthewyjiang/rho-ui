@@ -2,7 +2,8 @@
 //! newer release is out ([`rho_ui_core::RhoInstall::check`]), installing or
 //! updating it, and the upgrade its daemon waits to run. [`Installs`] keeps
 //! that for every machine; [`Installs::offer`] says what the views offer:
-//! the setup screen, the sidebar's footer, and Settings › About.
+//! installs on the setup screen, the sidebar's footer and Settings › About
+//! ([`render_install`]), updates in the Updates dialog ([`crate::updates`]).
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -17,13 +18,13 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, IconName, Sizable as _, StyledExt as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, Context, Div, Entity, EventEmitter, IntoElement, ParentElement as _,
+    div, AnyElement, App, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
     SharedString, Styled as _, Task,
 };
 use rho_ui_core::{platform, DaemonError, PendingUpgrade, RhoCheck, RhoInstall, Update};
 
 use crate::{
-    machines::{self, DaemonAction, MachineId, MachineStatus, Machines},
+    machines::{MachineId, MachineStatus, Machines},
     workspaces::tilde,
 };
 
@@ -80,9 +81,10 @@ pub(crate) enum Offer {
 }
 
 impl Offer {
-    /// Whether it means the machine has no rho to connect to, so its
-    /// connection's failure says nothing more.
-    pub(crate) fn replaces_connection_error(&self) -> bool {
+    /// Whether it is about installing rho, which isn't an update: the
+    /// machine has no rho to connect to, so its connection's failure says
+    /// nothing more.
+    pub(crate) fn installs(&self) -> bool {
         matches!(
             self,
             Self::Install
@@ -148,6 +150,17 @@ impl Installs {
     /// Never on Windows, whose update needs a terminal.
     pub(crate) fn updating(&self, machine: &MachineId) -> bool {
         self.states.get(machine) == Some(&State::Changing(Change::Update))
+    }
+
+    /// The version of the rho installed on `machine`, once a check found it.
+    pub(crate) fn installed(&self, machine: &MachineId) -> Option<&str> {
+        match self.states.get(machine) {
+            Some(State::Checked {
+                check: RhoCheck::Installed { current, .. },
+                ..
+            }) => Some(current),
+            _ => None,
+        }
     }
 
     /// The rho installed on `machine`, once a check found it, if its
@@ -357,19 +370,20 @@ fn offer(
     }
 }
 
-/// What `offer` says, and the button that acts on it, for `machine`,
-/// named `tag` where machines need telling apart, as are its buttons'
-/// accessible names: the sidebar's footer and the About page draw it.
-pub(crate) fn render_offer(
+/// What an install `offer` says, and the button that acts on it, for
+/// `machine`, named `tag` where machines need telling apart, as are its
+/// buttons' accessible names: the sidebar's footer and the About page draw
+/// it. `None` for an update, which the Updates dialog shows.
+pub(crate) fn render_install(
     installs: &Entity<Installs>,
     machine: &MachineId,
     tag: Option<&str>,
     offer: &Offer,
     cx: &App,
-) -> AnyElement {
+) -> Option<AnyElement> {
     let muted = cx.theme().muted_foreground;
     // " on box", or nothing with no tag.
-    let on = |preposition: &str| tag.map_or_default(|tag| format!(" {preposition} {tag}"));
+    let on = tag.map_or_default(|tag| format!(" on {tag}"));
     let line = |text: String| div().text_xs().text_color(muted).child(text);
     let named = |label: &str| control_name(installs, machine, tag, label, cx);
     let button = |action: &str, label: &'static str| {
@@ -379,95 +393,57 @@ pub(crate) fn render_offer(
             .label(label)
             .accessibility_label(named(label))
     };
-    let act = |run: fn(&mut Installs, &MachineId, &mut Context<'_, Installs>)| {
+    let install = {
         let (installs, machine) = (installs.clone(), machine.clone());
         move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, cx: &mut App| {
-            installs.update(cx, |installs, cx| run(installs, &machine, cx));
+            installs.update(cx, |installs, cx| installs.install(&machine, cx));
         }
     };
-    let row = |text: AnyElement, button: Option<AnyElement>| {
-        h_flex()
+    let shown = match offer {
+        Offer::Install => h_flex()
             .gap_2()
             .justify_between()
-            .child(div().flex_1().min_w_0().child(text))
-            .children(button)
-            .into_any_element()
-    };
-    match offer {
-        Offer::Install => row(
-            line(format!("Rho isn't installed{}", on("on"))).into_any_element(),
-            Some(
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(line(format!("Rho isn't installed{on}"))),
+            )
+            .child(
                 button("install", "Install")
                     .icon(IconName::ArrowDown)
-                    .on_click(act(Installs::install))
-                    .into_any_element(),
-            ),
-        ),
-        Offer::Changing(change) => {
-            let doing = match change {
-                Change::Install => "Installing",
-                Change::Update => "Updating",
-            };
-            h_flex()
-                .gap_1()
-                .child(Spinner::new().xsmall())
-                .child(line(format!("{doing} Rho{}…", on("on"))))
-                .into_any_element()
-        }
-        Offer::Failed { change, why } => {
-            let retry: fn(&mut Installs, &MachineId, &mut Context<'_, Installs>) = match change {
-                Change::Install => Installs::install,
-                Change::Update => Installs::update,
-            };
-            render_failure(machine, *change, &on("on"), why)
-                .child(
-                    h_flex().justify_end().child(
-                        button("retry", "Try again")
-                            .icon(IconName::RotateCw)
-                            .on_click(act(retry)),
-                    ),
-                )
-                .into_any_element()
-        }
-        Offer::Update { latest } => row(
-            line(format!("Rho v{latest} available{}", on("for"))).into_any_element(),
-            Some(
-                button("update", "Update")
-                    .icon(IconName::ArrowDown)
-                    .on_click(act(Installs::update))
-                    .into_any_element(),
-            ),
-        ),
-        Offer::InTerminal { latest, command } => v_flex()
-            .gap_1()
-            .child(line(format!(
-                "Rho v{latest} available{}. Update it in a terminal:",
-                on("for")
-            )))
-            .child(render_command(machine, command, named("Copy"), cx))
-            .into_any_element(),
-        Offer::Restart {
-            version,
-            waiting_for,
-        } => {
-            let text = match waiting_for {
-                0 => format!("Rho {version} starts{} in a moment", on("on")),
-                1 => format!("Rho {version} starts{} once 1 task ends", on("on")),
-                n => format!("Rho {version} starts{} once {n} tasks end", on("on")),
-            };
-            let machines = installs.read(cx).machines.clone();
-            let restart = DaemonAction::Restart(machine.clone());
-            row(
-                line(text).into_any_element(),
-                (*waiting_for > 0).then(|| {
-                    button("restart", "Restart now…")
-                        .icon(IconName::RotateCw)
-                        .on_click(move |_, _, cx| machines::ask(&machines, restart.clone(), cx))
-                        .into_any_element()
-                }),
+                    .on_click(install),
             )
-        }
-    }
+            .into_any_element(),
+        Offer::Changing(Change::Install) => h_flex()
+            .gap_1()
+            .child(Spinner::new().xsmall())
+            .child(line(format!("Installing Rho{on}…")))
+            .into_any_element(),
+        Offer::Failed {
+            change: Change::Install,
+            why,
+        } => v_flex()
+            .gap_1()
+            .child(
+                Alert::error(
+                    SharedString::from(format!("rho-failed-{machine}")),
+                    last_lines(why),
+                )
+                .title(format!("Couldn't install Rho{on}"))
+                .small(),
+            )
+            .child(
+                h_flex().justify_end().child(
+                    button("retry", "Try again")
+                        .icon(IconName::RotateCw)
+                        .on_click(install),
+                ),
+            )
+            .into_any_element(),
+        _ => return None,
+    };
+    Some(shown)
 }
 
 /// The accessible name of `label`, a control of `machine`'s offer: by
@@ -490,25 +466,9 @@ fn control_name(
     }
 }
 
-/// Why `change` failed on `machine`, named by `on`, in an alert.
-fn render_failure(machine: &MachineId, change: Change, on: &str, why: &str) -> Div {
-    let title = match change {
-        Change::Install => format!("Couldn't install Rho{on}"),
-        Change::Update => format!("Couldn't update Rho{on}"),
-    };
-    v_flex().gap_1().child(
-        Alert::error(
-            SharedString::from(format!("rho-failed-{machine}")),
-            last_lines(why),
-        )
-        .title(title)
-        .small(),
-    )
-}
-
 /// `command`, which updates rho in a terminal, with a button to copy it,
 /// named `copy` for assistive technology.
-fn render_command(
+pub(crate) fn render_command(
     machine: &MachineId,
     command: &SharedString,
     copy: SharedString,

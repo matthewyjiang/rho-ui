@@ -1,0 +1,633 @@
+//! The Updates dialog: every row of [`Updates::rows`], each with its own
+//! progress, and what to do about it in the row itself. Its title, the
+//! description under it and its buttons follow the [`Phase`] the updates
+//! are in. Closing it leaves the updates going: the footer keeps track.
+
+use gpui_kit::component::{
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    dialog::{DialogDescription, DialogFooter, DialogTitle},
+    h_flex,
+    spinner::Spinner,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+};
+use gpui_kit::{
+    assets::IconName as Lucide, div, prelude::FluentBuilder as _, AnyElement, App, AppContext as _,
+    ClickEvent, Context, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
+};
+
+use super::{Chosen, Item, OlderFix, Phase, Row, RowState, Updates};
+use crate::{
+    app::RESTART_DEADLINE,
+    machines::{self, DaemonAction, MachineId, Machines},
+    rho_install::{last_lines, render_command},
+};
+
+/// The dialog's width: the mockup's 600 px at a 16 px rem.
+const WIDTH_REMS: f32 = 37.5;
+
+/// Opens the dialog over whatever is open, as Settings → About is.
+pub(crate) fn open(
+    updates: &Entity<Updates>,
+    machines: &Entity<Machines>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let view = cx.new(|cx| UpdatesDialog::new(updates.clone(), machines.clone(), cx));
+    window.open_dialog(cx, move |dialog, window, _| {
+        let view = view.clone();
+        dialog
+            .w(window.rem_size() * WIDTH_REMS)
+            .content(move |content, _, _| content.child(view.clone()))
+    });
+}
+
+/// The dialog's content.
+struct UpdatesDialog {
+    updates: Entity<Updates>,
+    machines: Entity<Machines>,
+    _subscription: Subscription,
+}
+
+impl UpdatesDialog {
+    fn new(
+        updates: Entity<Updates>,
+        machines: Entity<Machines>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let subscription = cx.observe(&updates, |_, _, cx| cx.notify());
+        Self {
+            updates,
+            machines,
+            _subscription: subscription,
+        }
+    }
+}
+
+/// How a row reads `item` in element IDs.
+fn key(item: &Item) -> String {
+    match item {
+        Item::App => "app".to_owned(),
+        Item::Rho(machine) => machine.to_string(),
+    }
+}
+
+/// "1 task" or "{n} tasks".
+fn tasks(n: u64) -> String {
+    if n == 1 {
+        "1 task".to_owned()
+    } else {
+        format!("{n} tasks")
+    }
+}
+
+impl Render for UpdatesDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let updates = self.updates.read(cx);
+        let rows = updates.rows(cx);
+        let phase = updates.phase(&rows, cx);
+        let chosen = updates.chosen(&rows);
+        let title: SharedString = match phase {
+            Phase::Running => "Updating".into(),
+            Phase::Countdown(seconds) => format!("Restarting rho-ui in {seconds} s").into(),
+            Phase::Settled
+                if !rows.is_empty() && rows.iter().all(|row| row.state == RowState::Done) =>
+            {
+                "Up to date".into()
+            }
+            Phase::Choosing | Phase::Settled => "Updates".into(),
+        };
+        let description = match phase {
+            Phase::Choosing if chosen.app && chosen.rho => Some(
+                "rho-ui restarts last, once every Rho is installed. Nothing running is cut \
+                 short: each Rho waits for its tasks to end before it restarts.",
+            ),
+            Phase::Choosing if chosen.rho => Some(
+                "Each Rho restarts once nothing running would be cut short, and rho-ui \
+                 connects again by itself.",
+            ),
+            Phase::Choosing if chosen.app => Some("rho-ui restarts once it's installed."),
+            Phase::Countdown(_) => {
+                Some("Your sessions keep running in Rho, but text you haven't sent is lost.")
+            }
+            Phase::Settled if rows.is_empty() => Some("Nothing to update."),
+            Phase::Choosing | Phase::Running | Phase::Settled => None,
+        };
+        let note = match phase {
+            Phase::Running => Some("You can close this: the footer keeps track."),
+            Phase::Settled if rows.iter().any(|row| row.state.needs_you()) => {
+                Some("Trying again only touches what needs it.")
+            }
+            Phase::Choosing | Phase::Countdown(_) | Phase::Settled => None,
+        };
+        let theme = cx.theme();
+        let list = v_flex()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .children(
+                rows.iter()
+                    .enumerate()
+                    .map(|(at, row)| self.render_row(row, at, phase, chosen, cx)),
+            );
+        let footer = self.render_footer(phase, &rows, chosen);
+        v_flex()
+            .id("updates-dialog")
+            .test_support()
+            .gap_3()
+            .child(DialogTitle::new().child(title))
+            .children(description.map(|text| DialogDescription::new().child(text)))
+            .when(!rows.is_empty(), |dialog| dialog.child(list))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .children(note),
+                    )
+                    .child(footer),
+            )
+    }
+}
+
+/// A row's state at its right: an icon and a word or two, in a color.
+struct Said {
+    icon: Option<Lucide>,
+    spinning: bool,
+    text: SharedString,
+    color: Hsla,
+}
+
+impl UpdatesDialog {
+    /// One row: its checkbox while choosing, its icon, its name over its
+    /// versions, its state at the right, and under it, what it needs. The
+    /// rows after the first, `at` 0, have a line above them.
+    fn render_row(
+        &self,
+        row: &Row,
+        at: usize,
+        phase: Phase,
+        chosen: Chosen,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let updates = self.updates.read(cx);
+        let machines = self.machines.read(cx);
+        let theme = cx.theme();
+        let id = key(&row.item);
+        let left_out = updates.left_out(&row.item);
+        let checkbox = (phase == Phase::Choosing).then(|| {
+            let checkable = row.state == RowState::Available;
+            let item = row.item.clone();
+            let updates = self.updates.clone();
+            div().w_4().children(checkable.then(|| {
+                Checkbox::new(SharedString::from(format!("update-check-{id}")))
+                    .checked(!left_out)
+                    .accessibility_label(updates.read(cx).name(&item, cx))
+                    .on_click(move |_, _, cx| {
+                        updates.update(cx, |updates, cx| updates.toggle(&item, cx));
+                    })
+            }))
+        });
+        let icon = match &row.item {
+            Item::App => Lucide::AppWindow,
+            Item::Rho(machine) => machines.icon(machine).lucide(),
+        };
+        let name = h_flex()
+            .gap_1p5()
+            .text_sm()
+            .child(updates.name(&row.item, cx))
+            .when(row.item == Item::App, |name| {
+                name.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("this app"),
+                )
+            });
+        let versions = h_flex()
+            .gap_1()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .children(row.from.clone())
+            .when_some(row.to.clone(), |line, to| {
+                line.child("→")
+                    .child(div().text_color(theme.foreground).child(to))
+            });
+        let said = self.said(row, phase, chosen, cx);
+        let state = h_flex()
+            .gap_1()
+            .flex_shrink_0()
+            .text_xs()
+            .text_color(said.color)
+            .children(said.icon.map(|icon| {
+                if said.spinning {
+                    Spinner::new().icon(icon).xsmall().into_any_element()
+                } else {
+                    Icon::new(icon).xsmall().into_any_element()
+                }
+            }))
+            .child(said.text);
+        v_flex()
+            .id(SharedString::from(format!("update-row-{id}")))
+            .test_support()
+            .px_3()
+            .py_2p5()
+            .gap_2()
+            .when(at > 0, |row| row.border_t_1().border_color(theme.border))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .when(left_out, |line| line.opacity(0.6))
+                    .children(checkbox)
+                    .child(Icon::new(icon).small().text_color(theme.muted_foreground))
+                    .child(v_flex().flex_1().min_w_0().child(name).child(versions))
+                    .child(state),
+            )
+            .children(self.render_needs(row, cx))
+            .into_any_element()
+    }
+
+    /// What `row`'s state says at its right.
+    fn said(&self, row: &Row, phase: Phase, chosen: Chosen, cx: &App) -> Said {
+        let theme = cx.theme();
+        let said = |icon, text: &str, color| Said {
+            icon,
+            spinning: false,
+            text: text.to_owned().into(),
+            color,
+        };
+        let (muted, warn, bad, ok) = (
+            theme.muted_foreground,
+            theme.warning,
+            theme.danger,
+            theme.success,
+        );
+        match &row.state {
+            RowState::Available
+                if row.item == Item::App
+                    && phase == Phase::Choosing
+                    && chosen.app
+                    && chosen.rho =>
+            {
+                said(None, "Restarts last", muted)
+            }
+            RowState::Available => said(None, "", muted),
+            RowState::InTerminal { .. } => said(None, "In a terminal", muted),
+            RowState::Installing => Said {
+                spinning: true,
+                ..said(Some(Lucide::LoaderCircle), "Installing", muted)
+            },
+            RowState::Restarting => Said {
+                spinning: true,
+                ..said(Some(Lucide::LoaderCircle), "Restarting", muted)
+            },
+            RowState::Installed if phase == Phase::Running => {
+                said(Some(Lucide::CircleCheck), "Installed · restarts last", ok)
+            }
+            RowState::Installed => said(Some(Lucide::CircleCheck), "Installed", ok),
+            RowState::Waits { tasks: n } => said(
+                Some(Lucide::Clock),
+                &format!("Restarts when {} end", tasks(*n)),
+                muted,
+            ),
+            RowState::Done => {
+                let version = row.to.clone().unwrap_or_else(|| "Updated".into());
+                said(Some(Lucide::CircleCheck), &version, ok)
+            }
+            RowState::Failed { .. } => said(Some(Lucide::CircleX), "Couldn't update", bad),
+            RowState::NotBack { .. } => said(Some(Lucide::TriangleAlert), "Didn't come back", warn),
+            RowState::Older { .. } => said(Some(Lucide::TriangleAlert), "Older than rho-ui", warn),
+            RowState::Newer => said(Some(Lucide::TriangleAlert), "Newer than rho-ui", warn),
+            RowState::Unreachable => {
+                let Item::Rho(machine) = &row.item else {
+                    return said(None, "", muted);
+                };
+                let label = self.machines.read(cx).label(machine);
+                said(Some(Lucide::Unplug), &format!("Can't reach {label}"), muted)
+            }
+        }
+    }
+}
+
+/// What a row needs, in a line, with the buttons that act on it, and what
+/// a failure said, once Details shows it.
+struct Need {
+    alert: Alert,
+    buttons: Vec<Button>,
+    said: Option<SharedString>,
+}
+
+impl Need {
+    fn new(alert: Alert, buttons: Vec<Button>) -> Self {
+        Self {
+            alert,
+            buttons,
+            said: None,
+        }
+    }
+}
+
+/// The button `{action}` of the row `id`: `update-{action}-{id}`.
+fn row_button(action: &str, id: &str, label: &str) -> Button {
+    Button::new(SharedString::from(format!("update-{action}-{id}")))
+        .xsmall()
+        .label(label.to_owned())
+}
+
+impl UpdatesDialog {
+    /// What `row` needs, under it: what went wrong or waits, in a line,
+    /// with the buttons that act on it. What a failure said, in rho's or
+    /// the script's words, shows only on Details.
+    fn render_needs(&self, row: &Row, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let machine = match &row.item {
+            Item::Rho(machine) => Some(machine),
+            Item::App => None,
+        };
+        let need = match (&row.state, machine) {
+            (RowState::InTerminal { command }, Some(machine)) => {
+                let copy = self.machines.read(cx).control_name("Copy", machine);
+                return Some(
+                    v_flex()
+                        .pl_7()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Update it in a terminal there:")
+                        .child(render_command(machine, command, copy, cx))
+                        .into_any_element(),
+                );
+            }
+            (RowState::Waits { tasks: n }, Some(machine)) => self.waits(machine, *n, cx),
+            (RowState::Failed { why }, _) => self.failed(row, why, cx),
+            (RowState::NotBack { why }, Some(machine)) => self.not_back(row, machine, why, cx),
+            (RowState::Older { fix }, Some(machine)) => self.older(row, machine, *fix),
+            (RowState::Newer, Some(machine)) => {
+                let id = key(&row.item);
+                let alert = Alert::new(
+                    SharedString::from(format!("update-newer-{id}")),
+                    "It can't talk to this rho-ui until rho-ui is updated.",
+                );
+                Need::new(alert, vec![self.retry(machine, &id)])
+            }
+            _ => return None,
+        };
+        let theme = cx.theme();
+        let id = key(&row.item);
+        Some(
+            v_flex()
+                .pl_7()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(need.alert.small()))
+                        .children(need.buttons),
+                )
+                .children(need.said.map(|said| {
+                    div()
+                        .id(SharedString::from(format!("update-said-{id}")))
+                        .test_support()
+                        .p_2()
+                        .rounded(theme.radius)
+                        .bg(theme.muted)
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.muted_foreground)
+                        .child(said)
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// A click that runs `run` on the updates, for `item`.
+    fn on_item(
+        &self,
+        item: &Item,
+        run: fn(&mut Updates, &Item, &mut Context<'_, Updates>),
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let (updates, item) = (self.updates.clone(), item.clone());
+        move |_, _, cx| updates.update(cx, |updates, cx| run(updates, &item, cx))
+    }
+
+    /// A click that asks `action` of a machine's daemon.
+    fn on_daemon(
+        &self,
+        action: DaemonAction,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let machines = self.machines.clone();
+        move |_, _, cx| machines::ask(&machines, action.clone(), cx)
+    }
+
+    /// Retry: connects to `machine` again.
+    fn retry(&self, machine: &MachineId, id: &str) -> Button {
+        row_button("connect", id, "Retry")
+            .outline()
+            .icon(Lucide::RotateCw)
+            .on_click(self.on_daemon(DaemonAction::Connect(machine.clone())))
+    }
+
+    /// Details, which shows or hides what `row`'s failure said, `why`.
+    fn details(&self, row: &Row, why: &SharedString, cx: &App) -> (Button, Option<SharedString>) {
+        let shown = self.updates.read(cx).shows_details(&row.item);
+        let label = if shown { "Hide details" } else { "Details" };
+        let toggle = row_button("details", &key(&row.item), label)
+            .ghost()
+            .on_click(self.on_item(&row.item, Updates::toggle_details));
+        (toggle, shown.then(|| last_lines(why)))
+    }
+
+    /// `machine`'s Rho restarts once `n` tasks end: Restart now, which asks
+    /// first in the row, saying what it cuts short.
+    fn waits(&self, machine: &MachineId, n: u64, cx: &App) -> Need {
+        let id = machine.to_string();
+        let label = self.machines.read(cx).label(machine);
+        let updates = self.updates.clone();
+        if self.updates.read(cx).confirming() != Some(machine) {
+            let machine = machine.clone();
+            let ask = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                let machine = Some(machine.clone());
+                updates.update(cx, |updates, cx| updates.confirm_restart(machine, cx));
+            };
+            let alert = Alert::new(
+                SharedString::from(format!("update-waits-{id}")),
+                "Its sessions connect again when Rho there restarts.",
+            )
+            .icon(Lucide::Clock);
+            let restart = row_button("restart-now", &id, "Restart now…")
+                .outline()
+                .icon(Lucide::RotateCw)
+                .on_click(ask);
+            return Need::new(alert, vec![restart]);
+        }
+        let cancel = {
+            let updates = updates.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                updates.update(cx, |updates, cx| updates.confirm_restart(None, cx));
+            }
+        };
+        let restart = {
+            let (machines, action) = (
+                self.machines.clone(),
+                DaemonAction::RestartNow(machine.clone()),
+            );
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                updates.update(cx, |updates, cx| updates.confirm_restart(None, cx));
+                machines::ask(&machines, action.clone(), cx);
+            }
+        };
+        let alert = Alert::warning(
+            SharedString::from(format!("update-cut-{id}")),
+            format!(
+                "Restarting now cuts short {} on {label}. Running turns carry on after the \
+                 restart; background processes stop.",
+                tasks(n)
+            ),
+        );
+        let buttons = vec![
+            row_button("restart-cancel", &id, "Cancel")
+                .ghost()
+                .on_click(cancel),
+            row_button("restart-confirm", &id, &format!("Restart {label}"))
+                .danger()
+                .on_click(restart),
+        ];
+        Need::new(alert, buttons)
+    }
+
+    /// `row`'s update failed, saying `why`: what still runs, Details, and
+    /// Try again.
+    fn failed(&self, row: &Row, why: &SharedString, cx: &App) -> Need {
+        let id = key(&row.item);
+        let keeps = match (&row.item, &row.from) {
+            (Item::App, Some(from)) => format!("rho-ui {from} keeps running."),
+            (Item::Rho(_), Some(from)) => format!("Rho {from} keeps running there."),
+            (_, None) => "The version before keeps running.".to_owned(),
+        };
+        let (toggle, said) = self.details(row, why, cx);
+        let alert = Alert::error(SharedString::from(format!("update-failed-{id}")), keeps);
+        let retry = row_button("retry", &id, "Try again")
+            .outline()
+            .icon(Lucide::RotateCw)
+            .on_click(self.on_item(&row.item, Updates::update_one));
+        Need {
+            said,
+            ..Need::new(alert, vec![toggle, retry])
+        }
+    }
+
+    /// `machine`'s daemon didn't come back from a restart, saying `why`.
+    fn not_back(&self, row: &Row, machine: &MachineId, why: &SharedString, cx: &App) -> Need {
+        let id = key(&row.item);
+        let (toggle, said) = self.details(row, why, cx);
+        let alert = Alert::warning(
+            SharedString::from(format!("update-not-back-{id}")),
+            format!(
+                "Its daemon hasn't answered for {} s since it restarted.",
+                RESTART_DEADLINE.as_secs()
+            ),
+        );
+        Need {
+            said,
+            ..Need::new(alert, vec![toggle, self.retry(machine, &id)])
+        }
+    }
+
+    /// `machine`'s daemon is older than rho-ui: Retry, and what else
+    /// would `fix` it.
+    fn older(&self, row: &Row, machine: &MachineId, fix: OlderFix) -> Need {
+        let id = key(&row.item);
+        let retry = self.retry(machine, &id);
+        let (text, buttons) = match fix {
+            OlderFix::Update => {
+                let update = row_button("one", &id, "Update")
+                    .outline()
+                    .icon(Lucide::ArrowDown)
+                    .on_click(self.on_item(&row.item, Updates::update_one));
+                (
+                    "It can't talk to this rho-ui until it's updated.",
+                    vec![retry, update],
+                )
+            }
+            OlderFix::Restart => {
+                let restart = row_button("restart-older", &id, "Restart…")
+                    .outline()
+                    .icon(Lucide::RotateCw)
+                    .on_click(self.on_daemon(DaemonAction::Restart(machine.clone())));
+                let text = "A newer Rho is installed there: restart it to connect.";
+                (text, vec![retry, restart])
+            }
+            OlderFix::ByHand => ("Update Rho there to connect.", vec![retry]),
+        };
+        let alert = Alert::new(SharedString::from(format!("update-older-{id}")), text);
+        Need::new(alert, buttons)
+    }
+
+    /// The dialog's buttons in `phase`, with `chosen` what the next run
+    /// would update.
+    fn render_footer(&self, phase: Phase, rows: &[Row], chosen: Chosen) -> DialogFooter {
+        let close = |id: &'static str, label: &'static str| {
+            Button::new(id)
+                .outline()
+                .label(label)
+                .on_click(|_, window, cx| window.close_dialog(cx))
+        };
+        let on = |run: fn(&mut Updates, &mut Context<'_, Updates>)| {
+            let updates = self.updates.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| updates.update(cx, run)
+        };
+        let restart_app = |id: &'static str, label: &'static str| {
+            Button::new(id)
+                .icon(Lucide::RotateCw)
+                .label(label)
+                .on_click(on(Updates::restart_app))
+        };
+        // rho-ui installed and waiting for its restart: offered beside
+        // whatever else the dialog offers, as after Not now.
+        let installed = rows.iter().any(|row| row.state == RowState::Installed);
+        let restart = installed.then(|| restart_app("updates-restart-app", "Restart rho-ui"));
+        let footer = DialogFooter::new();
+        match phase {
+            Phase::Choosing => {
+                let label = match chosen.count {
+                    _ if chosen.app => "Update and restart".to_owned(),
+                    0 | 1 => "Update".to_owned(),
+                    n => format!("Update {n}"),
+                };
+                footer
+                    .child(close("updates-later", "Later"))
+                    // With nothing checked, restarting is what's left to do.
+                    .children(restart.map(|button| match chosen.count {
+                        0 => button.primary(),
+                        _ => button.outline(),
+                    }))
+                    .child(
+                        Button::new("updates-update")
+                            .primary()
+                            .label(label)
+                            .disabled(chosen.count == 0)
+                            .on_click(on(Updates::update)),
+                    )
+            }
+            Phase::Running => footer
+                .child(close("updates-hide", "Hide"))
+                .children(restart.map(Button::outline)),
+            Phase::Countdown(_) => footer
+                .child(
+                    Button::new("updates-not-now")
+                        .outline()
+                        .label("Not now")
+                        .on_click(on(Updates::not_now)),
+                )
+                .child(restart_app("updates-restart-now", "Restart now").primary()),
+            Phase::Settled => footer
+                .child(close("updates-close", "Close"))
+                .children(restart.map(Button::primary)),
+        }
+    }
+}

@@ -56,7 +56,6 @@ use attention::Attention;
 
 use crate::machines::RemoteMachine;
 use crate::{
-    app_update::AppUpdate,
     attention::Notifier,
     auths::Auths,
     background_log::BackgroundLog,
@@ -85,6 +84,7 @@ use crate::{
     settings_sync::SettingsSync,
     settings_view,
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
+    updates::Updates,
     window_chrome,
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
@@ -308,8 +308,8 @@ pub(crate) struct RhoApp {
     configured: Entity<Configured>,
     /// Each machine's rho, apart from its daemon: installing and updating.
     installs: Entity<Installs>,
-    /// rho-ui's own updates.
-    app_update: Entity<AppUpdate>,
+    /// rho-ui's and every Rho's updates, which the footer and About offer.
+    updates: Entity<Updates>,
     /// The forge CLIs on each machine, for Settings and pull requests.
     forges: Entity<Forges>,
     /// The pull requests the right panel shows, and the sidebar and the
@@ -368,7 +368,9 @@ impl RhoApp {
         // Empty until `sync_machines` connects to each.
         let machines = cx.new(|_| Machines::default());
         let installs = cx.new(|_| Installs::new(machines.clone()));
-        let app_update = cx.new(AppUpdate::new);
+        let app_update = cx.new(crate::app_update::AppUpdate::new);
+        let updates =
+            cx.new(|cx| Updates::new(app_update.clone(), installs.clone(), machines.clone(), cx));
         let forges = cx.new(|_| Forges::new(workspaces.clone()));
         let prs = cx.new(|cx| PullRequests::new(forges.clone(), workspaces.clone(), cx));
         let sidebar = cx.new(|cx| {
@@ -376,7 +378,7 @@ impl RhoApp {
                 workspaces: workspaces.clone(),
                 machines: machines.clone(),
                 installs: installs.clone(),
-                app_update: app_update.clone(),
+                updates: updates.clone(),
                 projects: projects.clone(),
                 prs: prs.clone(),
             };
@@ -416,7 +418,7 @@ impl RhoApp {
             worktrees: cx.new(|_| Worktrees::default()),
             configured: cx.new(|_| Configured::default()),
             installs,
-            app_update,
+            updates,
             forges,
             prs,
             next_epoch: 0,
@@ -1127,7 +1129,7 @@ impl RhoApp {
             workspaces: self.workspaces.clone(),
             forges: self.forges.clone(),
             installs: self.installs.clone(),
-            app_update: self.app_update.clone(),
+            updates: self.updates.clone(),
         };
         settings_view::open(app, window, cx);
     }
@@ -2491,7 +2493,7 @@ impl RhoApp {
             .installs
             .read(cx)
             .offer(&MachineId::local(), cx)
-            .filter(Offer::replaces_connection_error);
+            .filter(Offer::installs);
         let on_this_machine = match &self.pane {
             Pane::Empty => true,
             Pane::Draft(view) => view.read(cx).request().0.machine.is_local(),
@@ -2568,6 +2570,10 @@ impl RhoApp {
     /// How `machine`'s connection is doing, for UI tests.
     pub(crate) fn machine_status(&self, machine: &MachineId, cx: &App) -> Option<MachineStatus> {
         self.machines.read(cx).status(machine).cloned()
+    }
+    /// The updates, for UI tests.
+    pub(crate) fn updates(&self) -> &Entity<Updates> {
+        &self.updates
     }
     /// What the views offer for `machine`'s rho, for UI tests.
     pub(crate) fn rho_offer(&self, machine: &MachineId, cx: &App) -> Option<Offer> {

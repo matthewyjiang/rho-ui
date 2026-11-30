@@ -1,26 +1,16 @@
 //! Updating rho-ui itself. A release build looks for a newer release at
-//! start and then every [`CHECK_EVERY`]; the sidebar's footer and Settings
-//! › About offer to install it ([`render_offer`]), then to restart into it.
-//! Installing runs the release's own install script
-//! ([`rho_ui_core::release`]).
+//! start and then every [`CHECK_EVERY`]; the Updates dialog
+//! ([`crate::updates`]) installs it, then restarts into it. Installing runs
+//! the release's own install script ([`rho_ui_core::release`]).
 
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
-use gpui_kit::component::{
-    alert::Alert, button::Button, h_flex, spinner::Spinner, v_flex, ActiveTheme as _, IconName,
-    Sizable as _,
-};
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::Task;
-use gpui_kit::{
-    div, AnyElement, App, Context, Entity, IntoElement, ParentElement as _, SharedString,
-    Styled as _,
-};
+use gpui_kit::{Context, SharedString};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::release::{self, Installation};
-
-use crate::rho_install::last_lines;
 
 /// How long a release build waits between checks. Each is one request to
 /// github.com, not its API, and releases come days apart.
@@ -34,7 +24,7 @@ const CHECK_EVERY: Duration = Duration::from_hours(1);
 #[cfg(not(target_family = "wasm"))]
 const UPDATES: bool = option_env!("RHO_UI_RELEASE").is_some();
 
-/// What the views offer about a newer rho-ui.
+/// What is known of a newer rho-ui.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     target_family = "wasm",
@@ -54,6 +44,18 @@ pub(crate) enum AppOffer {
     Installed { latest: SharedString },
 }
 
+impl AppOffer {
+    /// The release it is about.
+    pub(crate) fn latest(&self) -> &SharedString {
+        match self {
+            Self::Available { latest }
+            | Self::Installing { latest }
+            | Self::Failed { latest, .. }
+            | Self::Installed { latest } => latest,
+        }
+    }
+}
+
 /// rho-ui's own updates.
 pub(crate) struct AppUpdate {
     offer: Option<AppOffer>,
@@ -63,12 +65,10 @@ pub(crate) struct AppUpdate {
     updater: Option<Updater>,
 }
 
-/// The installation an update replaces, and the work on it.
+/// What installs an update and restarts into it, and the work on it.
 #[cfg(not(target_family = "wasm"))]
 struct Updater {
-    /// Found at start: on Linux, once an update renames the new program
-    /// over the old, the running one's path names a deleted file.
-    installation: Installation,
+    installer: Installer,
     /// Every [`CHECK_EVERY`], for as long as rho-ui runs.
     _checks: Task<()>,
     /// The install under way, if one is.
@@ -110,7 +110,7 @@ impl AppUpdate {
             return None;
         };
         Some(Updater {
-            installation,
+            installer: Installer::Release(installation),
             _checks: Self::check(cx),
             install: None,
         })
@@ -147,9 +147,10 @@ impl AppUpdate {
         })
     }
 
-    /// Installs the release on offer over this rho-ui.
+    /// Installs the release on offer over this rho-ui; the running one keeps
+    /// running until [`Self::restart`].
     #[cfg(not(target_family = "wasm"))]
-    fn install(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn install(&mut self, cx: &mut Context<'_, Self>) {
         let latest = match &self.offer {
             Some(AppOffer::Available { latest } | AppOffer::Failed { latest, .. }) => {
                 latest.clone()
@@ -159,49 +160,28 @@ impl AppUpdate {
         let Some(updater) = self.updater.as_mut() else {
             return;
         };
-        let installation = updater.installation.clone();
+        let source = updater.installer.clone();
         self.offer = Some(AppOffer::Installing {
             latest: latest.clone(),
         });
         cx.notify();
         updater.install = Some(cx.spawn(async move |this, cx| {
-            let installed = release::install_release(&latest, &installation).await;
+            let installed = source.install(&latest).await;
             let _ = this.update(cx, |this, cx| {
                 this.offer = Some(match installed {
                     Ok(()) => AppOffer::Installed { latest },
-                    Err(error) => AppOffer::Failed {
-                        latest,
-                        why: error.to_string().into(),
-                    },
+                    Err(why) => AppOffer::Failed { latest, why },
                 });
                 cx.notify();
             });
         }));
     }
 
-    /// Quits, and starts the program installed with the arguments this one
-    /// started with. On Unix it starts in this one's folder and environment,
-    /// so relative arguments and `RHO_HOME` mean what they did; GPUI's own
-    /// restart would reopen a macOS app as the Finder does, without them.
-    /// On Windows, GPUI's restart does, with the arguments from `main`.
+    /// Quits, and starts the update installed, as `Installer::restart` says.
     #[cfg(not(target_family = "wasm"))]
-    #[cfg_attr(
-        unix,
-        expect(clippy::print_stderr, reason = "the desktop app has no log")
-    )]
-    fn restart(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(updater) = &self.updater else {
-            return;
-        };
-        #[cfg(unix)]
-        match release::relaunch(&updater.installation, std::env::args_os().skip(1)) {
-            Ok(()) => cx.quit(),
-            Err(error) => eprintln!("rho-ui: couldn't restart into the update: {error}"),
-        }
-        #[cfg(windows)]
-        {
-            cx.set_restart_path(updater.installation.exe().to_path_buf());
-            cx.restart();
+    pub(crate) fn restart(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(updater) = &self.updater {
+            updater.installer.restart(cx);
         }
     }
 
@@ -211,7 +191,7 @@ impl AppUpdate {
         clippy::unused_self,
         reason = "the views call the desktop's, which uses it"
     )]
-    fn install(&mut self, _: &mut Context<'_, Self>) {}
+    pub(crate) fn install(&mut self, _: &mut Context<'_, Self>) {}
 
     /// A page in a browser never updates itself.
     #[cfg(target_family = "wasm")]
@@ -219,61 +199,118 @@ impl AppUpdate {
         clippy::unused_self,
         reason = "the views call the desktop's, which uses it"
     )]
-    fn restart(&mut self, _: &mut Context<'_, Self>) {}
+    pub(crate) fn restart(&mut self, _: &mut Context<'_, Self>) {}
+
+    /// Offers rho-ui `latest`, as a check in a release build does, with
+    /// `release` to install it and to restart: for UI tests.
+    #[cfg(test)]
+    pub(crate) fn pretend(
+        &mut self,
+        latest: &str,
+        release: FakeRelease,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.offer = Some(AppOffer::Available {
+            latest: latest.to_owned().into(),
+        });
+        self.updater = Some(Updater {
+            installer: Installer::Fake(std::rc::Rc::new(release)),
+            _checks: Task::ready(()),
+            install: None,
+        });
+        cx.notify();
+    }
 }
 
-/// What `offer` says, and the button that acts on it: the sidebar's footer
-/// and the About page draw it.
-pub(crate) fn render_offer(update: &Entity<AppUpdate>, offer: &AppOffer, cx: &App) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    let line = |text: String| div().text_xs().text_color(muted).child(text);
-    let button = |id: &'static str, label: &'static str, icon: IconName| {
-        Button::new(id).outline().xsmall().icon(icon).label(label)
-    };
-    let install = {
-        let update = update.clone();
-        move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, cx: &mut App| {
-            update.update(cx, AppUpdate::install);
+/// What installs a release and restarts into it.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone)]
+enum Installer {
+    /// The install scripts' layout, found at start: on Linux, once an
+    /// update renames the new program over the old, the running one's
+    /// path names a deleted file.
+    Release(Installation),
+    /// A UI test's.
+    #[cfg(test)]
+    Fake(std::rc::Rc<FakeRelease>),
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Installer {
+    /// Installs release `latest`; why not, in the script's words.
+    async fn install(&self, latest: &str) -> Result<(), SharedString> {
+        match self {
+            Self::Release(installation) => release::install_release(latest, installation)
+                .await
+                .map_err(|error| error.to_string().into()),
+            #[cfg(test)]
+            Self::Fake(release) => release.install().await,
         }
-    };
-    let row = |text: String, button: Button| {
-        h_flex()
-            .gap_2()
-            .justify_between()
-            .child(div().flex_1().min_w_0().child(line(text)))
-            .child(button)
-            .into_any_element()
-    };
-    match offer {
-        AppOffer::Available { latest } => row(
-            format!("rho-ui v{latest} available"),
-            button("update-rho-ui", "Update", IconName::ArrowDown).on_click(install),
-        ),
-        AppOffer::Installing { latest } => h_flex()
-            .gap_1()
-            .child(Spinner::new().xsmall())
-            .child(line(format!("Updating rho-ui to v{latest}…")))
-            .into_any_element(),
-        AppOffer::Failed { why, .. } => {
-            v_flex()
-                .gap_1()
-                .child(
-                    Alert::error("rho-ui-update-failed", last_lines(why))
-                        .title("Couldn't update rho-ui")
-                        .small(),
-                )
-                .child(h_flex().justify_end().child(
-                    button("retry-rho-ui", "Try again", IconName::RotateCw).on_click(install),
-                ))
-                .into_any_element()
+    }
+
+    /// Quits, and starts the program installed with the arguments this one
+    /// started with. On Unix it starts in this one's folder and
+    /// environment, so relative arguments and `RHO_HOME` mean what they
+    /// did; GPUI's own restart would reopen a macOS app as the Finder
+    /// does, without them. On Windows, GPUI's restart does, with the
+    /// arguments from `main`.
+    #[cfg_attr(
+        unix,
+        expect(clippy::print_stderr, reason = "the desktop app has no log")
+    )]
+    fn restart(&self, cx: &mut gpui_kit::App) {
+        match self {
+            #[cfg(unix)]
+            Self::Release(installation) => {
+                match release::relaunch(installation, std::env::args_os().skip(1)) {
+                    Ok(()) => cx.quit(),
+                    Err(error) => eprintln!("rho-ui: couldn't restart into the update: {error}"),
+                }
+            }
+            #[cfg(windows)]
+            Self::Release(installation) => {
+                cx.set_restart_path(installation.exe().to_path_buf());
+                cx.restart();
+            }
+            #[cfg(test)]
+            Self::Fake(release) => release.restarts.set(release.restarts.get() + 1),
         }
-        AppOffer::Installed { latest } => {
-            let update = update.clone();
-            row(
-                format!("rho-ui v{latest} is installed"),
-                button("restart-rho-ui", "Restart", IconName::RotateCw)
-                    .on_click(move |_, _, cx| update.update(cx, AppUpdate::restart)),
-            )
+    }
+}
+
+/// A release for UI tests: each install ends as the test sends, and
+/// restarts are counted instead of done.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct FakeRelease {
+    /// How each install ends, in order.
+    outcomes: std::cell::RefCell<
+        Option<futures::channel::mpsc::UnboundedReceiver<Result<(), SharedString>>>,
+    >,
+    /// How many times rho-ui restarted into it.
+    pub(crate) restarts: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+#[cfg(test)]
+impl FakeRelease {
+    /// A release whose installs end as `outcomes` says, one each.
+    pub(crate) fn new(
+        outcomes: futures::channel::mpsc::UnboundedReceiver<Result<(), SharedString>>,
+    ) -> Self {
+        Self {
+            outcomes: std::cell::RefCell::new(Some(outcomes)),
+            restarts: std::rc::Rc::default(),
         }
+    }
+
+    async fn install(&self) -> Result<(), SharedString> {
+        use futures::StreamExt as _;
+        let mut outcomes = self.outcomes.take().expect("one install at a time");
+        let outcome = outcomes
+            .next()
+            .await
+            .unwrap_or_else(|| Err("the test ended".into()));
+        self.outcomes.replace(Some(outcomes));
+        outcome
     }
 }

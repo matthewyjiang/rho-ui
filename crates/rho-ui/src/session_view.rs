@@ -2019,7 +2019,7 @@ impl SessionView {
             .title("Reconnecting"),
             Link::Lost => Alert::warning(
                 "link-alert",
-                "Retry, or Start, from the sidebar to follow this session again.",
+                "To follow this session again, reconnect from the bottom left.",
             )
             .title("Lost the connection to the Rho daemon"),
             Link::Refused(why) => Alert::error("link-alert", SharedString::from(why.clone()))
