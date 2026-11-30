@@ -7482,10 +7482,10 @@ fn the_context_ring_opens_what_fills_the_context() {
     // unload it. Back on screen, the panel reads before the session is
     // followed again; that read's answer, that the session isn't loaded,
     // mostly lands before the view caught up, which then reads again.
-    let_go_and_come_back(&mut ui, &key, Answer::Prompt);
+    let_go_and_come_back(&mut ui, &key, ReportTab::Context, Answer::Prompt);
     // When the answer comes only after the view caught up, as from a busy
     // daemon, the view catching up reads again too.
-    let_go_and_come_back(&mut ui, &key, Answer::Late);
+    let_go_and_come_back(&mut ui, &key, ReportTab::Context, Answer::Late);
 }
 
 /// The panel's Hooks surface shows the hooks the session runs, and reads
@@ -7639,12 +7639,69 @@ enum Answer {
     Late,
 }
 
+/// The Hooks tab reads again once the session it came back to is loaded,
+/// as Context does: [`let_go_and_come_back`] with the Hooks tab open.
+#[test]
+fn the_hooks_tab_reads_again_once_the_session_is_loaded() {
+    let mut ui = Harness::start("hooks-come-back", Script::default());
+    new_session_with(&mut ui, "list files");
+    approve_turn(&mut ui);
+    let key = active_key(&mut ui);
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.click("open-surface-hooks");
+    ui.wait_until("the hooks", |_, cx, app| {
+        ReportTab::Hooks
+            .read(app, cx)
+            .is_some_and(|(found, _)| found)
+    });
+    let_go_and_come_back(&mut ui, &key, ReportTab::Hooks, Answer::Prompt);
+    let_go_and_come_back(&mut ui, &key, ReportTab::Hooks, Answer::Late);
+}
+
+/// A panel tab that reads a session's reports.
+#[derive(Clone, Copy)]
+enum ReportTab {
+    Context,
+    Hooks,
+}
+
+impl ReportTab {
+    /// Whether the tab's latest read found its report, and how many reads
+    /// have landed, if the tab is open.
+    fn read(self, app: &RhoApp, cx: &App) -> Option<(bool, usize)> {
+        match self {
+            ReportTab::Context => app
+                .context_read(cx)
+                .map(|(failed, tokens, landed)| (failed.is_none() && tokens.is_some(), landed)),
+            ReportTab::Hooks => app
+                .hooks_read(cx)
+                .map(|read| (read.failed.is_none() && !read.hooks.is_empty(), read.landed)),
+        }
+    }
+
+    /// The reports one read asks for at once.
+    fn reports_per_read(self) -> usize {
+        match self {
+            ReportTab::Context => 3,
+            ReportTab::Hooks => 1,
+        }
+    }
+
+    /// An element the tab shows once it has its report.
+    fn shown(self) -> &'static str {
+        match self {
+            ReportTab::Context => "context-figure",
+            ReportTab::Hooks => "hooks-figure",
+        }
+    }
+}
+
 /// Shows another session until the app lets `key`'s go, then `key`'s
-/// again, and waits for a fresh read of its context to land.
-fn let_go_and_come_back(ui: &mut Harness, key: &SessionKey, answer: Answer) {
-    let read = ui.cx.update(|cx| ui.app.read(cx).context_read(cx));
-    let Some((_, _, landed)) = read else {
-        panic!("the context read")
+/// again, and waits for a fresh read of `tab` to land.
+fn let_go_and_come_back(ui: &mut Harness, key: &SessionKey, tab: ReportTab, answer: Answer) {
+    let read = ui.cx.update(|cx| tab.read(ui.app.read(cx), cx));
+    let Some((_, landed)) = read else {
+        panic!("the tab's read")
     };
     ui.click("session-local-s1");
     ui.wait_for_daemon("the session let go", |fake| {
@@ -7657,18 +7714,19 @@ fn let_go_and_come_back(ui: &mut Harness, key: &SessionKey, answer: Answer) {
     ui.act(|window, cx| window.click(row, cx));
     if let Answer::Late = answer {
         // Held, the first read is under way when the view catches up,
-        // whichever reached the daemon first. `Reports::read` asks for
-        // three reports at once, so two reads hold six: the one as the
-        // session came back, and the one the view catching up sends, once
-        // its replay has ended.
+        // whichever reached the daemon first. Two reads are held: the one
+        // as the session came back, and the one the view catching up
+        // sends, once its replay has ended.
+        let held = 2 * tab.reports_per_read();
         ui.wait_for_daemon("a read once the view caught up", |fake| {
-            fake.waiting(Answers::Reports) >= 6
+            fake.waiting(Answers::Reports) >= held
         });
         ui.fake().release(Answers::Reports);
     }
-    ui.wait_until("the context read once loaded", |window, cx, app| {
-        matches!(app.context_read(cx), Some((None, Some(_), now)) if now > landed)
-            && is_visible(window, "context-figure")
+    ui.wait_until("the tab read once loaded", |window, cx, app| {
+        tab.read(app, cx)
+            .is_some_and(|(found, now)| found && now > landed)
+            && is_visible(window, tab.shown())
     });
 }
 
