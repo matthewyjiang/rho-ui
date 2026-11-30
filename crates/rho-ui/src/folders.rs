@@ -12,7 +12,7 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -155,17 +155,7 @@ impl PathStyle {
                     }
                     None => from.join(text),
                 };
-                let mut path = PathBuf::new();
-                for part in joined.components() {
-                    match part {
-                        Component::ParentDir => {
-                            path.pop();
-                        }
-                        Component::CurDir => {}
-                        part => path.push(part),
-                    }
-                }
-                Some(path)
+                Some(platform::lexical_path(&joined))
             }
             Self::Posix => {
                 let (start, rest) = match under_home {

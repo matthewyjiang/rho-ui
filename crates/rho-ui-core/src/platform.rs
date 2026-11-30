@@ -1,7 +1,8 @@
 //! What differs between the operating systems rho-ui runs on, in one
 //! place: where the user's home, rho-ui's own folders and rho's install
 //! folder are, how a setting's `~` reads, which shell a terminal runs, how
-//! to run a program in the background, how a path becomes the bytes a
+//! to run a program in the background, how `.` and `..` read in a path,
+//! how a path becomes the bytes a
 //! database row or a remote shell takes, and how to reach a daemon's local
 //! endpoint.
 //!
@@ -12,7 +13,7 @@
 use std::{
     ffi::{OsStr, OsString},
     io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -189,6 +190,24 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// As [`std::fs::canonicalize`]: if `path` isn't there, or can't be read.
 pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
     dunce::canonicalize(path)
+}
+
+/// `path` with `.` and `..` taken by name, not through symlinks, as a file
+/// chooser's path bar takes them: `..` drops the name before it and stops
+/// at the root. By this machine's path rules.
+#[must_use]
+pub fn lexical_path(path: &Path) -> PathBuf {
+    let mut tidy = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                tidy.pop();
+            }
+            Component::CurDir => {}
+            part => tidy.push(part),
+        }
+    }
+    tidy
 }
 
 /// The shell a terminal on this machine runs. On Unix, `$SHELL`, else

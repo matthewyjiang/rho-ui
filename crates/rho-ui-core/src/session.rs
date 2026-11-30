@@ -19,7 +19,7 @@
 //! session showed.
 
 use std::{
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -40,6 +40,7 @@ use crate::{
     daemon::{Location, SessionId, SessionMark},
     input::{InputId, InputRequest},
     options::{commands, CommandInfo, SessionOptions, StartedSessionDefaults},
+    platform,
     prompt::{Attachment, Image, Prompt},
     streamed_reply::{MissingReply, StreamedReply},
     surface::{PlacedSurface, SurfaceRef},
@@ -306,7 +307,7 @@ pub struct ToolCall {
     content: Vec<ToolContent>,
     card: Option<ToolCard>,
     session: Option<SessionId>,
-    path: Option<PathBuf>,
+    file: Option<PathBuf>,
 }
 
 impl ToolCall {
@@ -349,11 +350,14 @@ impl ToolCall {
         self.session.as_ref()
     }
 
-    /// The file the call's input names as `path`, as a read's always does:
-    /// from the session's workspace when relative, with `.` and `..` taken
-    /// by name. `None` when its input names none.
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+    /// The file a read names, as its one location from the daemon, which
+    /// joins the path the model wrote onto the session's folder, with `.`
+    /// and `..` taken by name ([`platform::lexical_path`]); `None` for
+    /// another kind of call, or a read that names no file, as an MCP
+    /// tool's doesn't. It is for telling files apart, not for opening: a
+    /// remote machine's path reads by this machine's rules.
+    pub(crate) fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
     }
 
     /// The call in one line: its card's header, or else its title.
@@ -1977,7 +1981,7 @@ impl Session {
                 content: Vec::new(),
                 card: None,
                 session: None,
-                path: None,
+                file: None,
             }));
             self.entries.len() - 1
         });
@@ -2016,9 +2020,11 @@ impl Session {
                 _ => tool.status,
             };
         }
-        if let Some(input) = update.raw_input {
-            let path = input.get("path").and_then(serde_json::Value::as_str);
-            tool.path = path.map(|path| named_path(workspace.as_deref(), path));
+        if let Some(locations) = update.locations.filter(|_| tool.kind == ToolKind::Read) {
+            tool.file = match locations.as_slice() {
+                [one] => Some(platform::lexical_path(&one.path)),
+                _ => None,
+            };
         }
         let mut surface = None;
         if let Some(content) = update.content {
@@ -2079,24 +2085,6 @@ impl Session {
         session.sync = Sync::Live;
         session
     }
-}
-
-/// The file a call names as `written`, from `workspace` when relative, with
-/// `.` and `..` taken by name rather than through symlinks, as a folder's
-/// path bar takes them, so each way a model writes one file names it alike.
-fn named_path(workspace: Option<&Path>, written: &str) -> PathBuf {
-    let joined = workspace.map_or_else(|| PathBuf::from(written), |dir| dir.join(written));
-    let mut path = PathBuf::new();
-    for part in joined.components() {
-        match part {
-            Component::ParentDir => {
-                path.pop();
-            }
-            Component::CurDir => {}
-            part => path.push(part),
-        }
-    }
-    path
 }
 
 /// What opens an unopened turn.
