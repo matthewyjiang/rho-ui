@@ -4,6 +4,7 @@
 
 use rho_ui_core::{ModelListKind, ModelListRefresh, ModelRefreshOutcome};
 
+use super::configured::{scroll_page, End};
 use super::*;
 
 /// The fetch of `provider`'s `list`, as the daemon reports it.
@@ -71,6 +72,13 @@ fn providers_refresh_the_model_lists() {
     ui.shot("refreshing");
 
     ui.fake().release(Answers::ModelRefreshes);
+    // The button takes clicks again in the update that adds the rows.
+    ui.wait_until("the daemon's answer", |window, _, _| {
+        is_usable(window, "providers-refresh-models")
+    });
+    // The rows end the group, which can fall below the page's fold, as
+    // Windows' taller text puts the catalog's row.
+    scroll_page(&mut ui, End::Bottom);
     ui.wait_until("a row for each fetch", |window, _, _| {
         [
             "providers-model-list-fake-chat",
@@ -80,7 +88,6 @@ fn providers_refresh_the_model_lists() {
         ]
         .into_iter()
         .all(|row| is_visible(window, row))
-            && is_usable(window, "providers-refresh-models")
     });
     ui.act(|window, _| {
         assert!(is_visible(
