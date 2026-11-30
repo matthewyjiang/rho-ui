@@ -109,7 +109,9 @@ impl Render for UpdatesDialog {
                  connects again by itself.",
             ),
             Phase::Choosing if chosen.app => Some("rho-ui restarts once it's installed."),
-            Phase::Countdown(_) => Some("Your open sessions and drafts come back as they are."),
+            Phase::Countdown(_) => {
+                Some("Your sessions keep running in Rho, but text you haven't sent is lost.")
+            }
             Phase::Settled if rows.is_empty() => Some("Nothing to update."),
             Phase::Choosing | Phase::Running | Phase::Settled => None,
         };

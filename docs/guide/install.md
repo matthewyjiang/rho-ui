@@ -46,7 +46,7 @@ $env:RHO_UI_VERSION = "0.1.0"; irm https://matthewyjiang.github.io/rho-ui/instal
 
 A release build checks GitHub for a newer release when it starts, then hourly, and lists it under **Updates**, in the sidebar and in **Settings → About**, with each machine's rho. Updating runs that release's install script over the running rho-ui, in the folder it's in, so it needs `curl` on Linux and macOS.
 
-rho-ui and rho update together: rho-ui installs everything you leave checked, each machine's rho restarts into its update once nothing would be cut short, and rho-ui restarts into its own last, 5 seconds after every install ends. **Not now** puts off the restart until you choose it. A failed update holds off rho-ui's restart until you try it again or restart rho-ui yourself. Your sessions keep running in the daemon across the restart, but text you haven't sent is lost.
+rho-ui and rho update together: rho-ui installs everything you leave checked, each machine's rho restarts into its update once nothing would be cut short, and rho-ui restarts into its own last, 5 seconds after every install ends. **Not now** puts off the restart until you choose it. An update that fails, or a machine that doesn't come back, holds off rho-ui's restart until it's fixed, or you restart rho-ui yourself. Your sessions keep running in the daemon across the restart, but text you haven't sent is lost.
 
 Running the install script again updates rho-ui too.
 
