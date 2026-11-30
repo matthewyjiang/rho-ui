@@ -49,10 +49,6 @@ mod pele;
 mod pictures;
 mod plan;
 mod pr_mark;
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the list's hairlines and the lead's missing-projects banner are in pixels"
-)]
 mod project_picker;
 mod project_stack;
 mod projects;
