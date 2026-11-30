@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 
 use super::{on_click, Filter, MachineChoice, Part, ProjectChoice, SidebarView};
+use crate::design::PANE_INSET;
 use crate::machines::MachineTag;
 use crate::sidebar::badge;
 
@@ -84,7 +85,7 @@ pub(in crate::sidebar) fn chips(
             .id("sidebar-filter-chips")
             .test_support()
             .flex_shrink_0()
-            .mx_3()
+            .mx(PANE_INSET)
             .mb_2()
             .child(
                 div()

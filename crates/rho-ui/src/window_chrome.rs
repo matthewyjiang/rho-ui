@@ -96,9 +96,9 @@ const CAPTION_GLYPH: Pixels = px(10.);
 /// Windows 11's red behind a hovered close button.
 const CLOSE_RED: u32 = 0x00C4_2B1C;
 
-/// How far the traffic lights sit from the window's left edge: the open
-/// sidebar's inset at the default scale, so the close button lines up with
-/// the rail's buttons under it.
+/// How far the traffic lights sit from the window's left edge, and the
+/// least room the sidebar keeps past them. Like the lights, a pixel
+/// length: it doesn't follow the UI scale.
 const LIGHTS_X: Pixels = px(12.);
 
 /// The width of macOS's three traffic lights: 14px buttons, each 20px
@@ -108,9 +108,6 @@ const LIGHTS_SPAN: Pixels = px(54.);
 /// The height of one traffic light's frame. GPUI Kit's title bar centers
 /// them in its 34px with a 9px margin above and below.
 const LIGHT_HEIGHT: Pixels = px(16.);
-
-/// The gap between the traffic lights and the first control after them.
-const LIGHTS_GAP: Pixels = px(8.);
 
 /// The window's title, which the taskbar and window switchers show;
 /// [`crate::attention::window_title`] counts the sessions that want the
@@ -179,7 +176,8 @@ pub(crate) fn traffic_light_room(window: &Window, cx: &App) -> Option<Div> {
     matches!(drawn(window, cx), Some(Drawn::Mac)).then(|| {
         div()
             .flex_shrink_0()
-            .w(LIGHTS_X + LIGHTS_SPAN + LIGHTS_GAP)
+            // The row's own gap spaces the first control after the lights.
+            .w(LIGHTS_X + LIGHTS_SPAN)
             .h_full()
             .moves_window(DragArea::TrafficLights, window, cx)
     })

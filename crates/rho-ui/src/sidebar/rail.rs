@@ -18,6 +18,7 @@ use gpui_kit::{
 
 use super::{new_session_button, settings_button, SidebarEvent, SidebarView};
 use crate::{
+    design::{CHROME, PANE_INSET},
     session_list::Busy,
     store::{Key, StateDb},
     window_chrome,
@@ -33,8 +34,8 @@ pub(super) enum Layout {
     Rail,
 }
 
-/// The rail's width, in rems so it follows the UI scale: one small button
-/// with the open sidebar's inset on each side.
+/// The rail's width, in rems so it follows the UI scale: one [`CHROME`]
+/// button with [`PANE_INSET`] on each side, 8 + 32 + 8 px.
 const RAIL_REMS: f32 = 3.;
 
 /// The open sidebar's default width: 288px at the default scale.
@@ -142,14 +143,14 @@ impl SidebarView {
         let top = h_flex().flex_shrink_0().h(super::top_row());
         let top = match lights {
             // The room starts at the window's edge, not at the inset.
-            Some(room) => top.mx_neg_3().child(room),
+            Some(room) => top.mx(-PANE_INSET).child(room),
             None => top.child(toggle_button(Layout::Rail, cx)),
         };
         v_flex()
             .id("sidebar-rail")
             .test_support()
             .size_full()
-            .px_3()
+            .px(PANE_INSET)
             .child(top)
             .child(
                 v_flex()
@@ -181,7 +182,7 @@ pub(super) fn toggle_button(layout: Layout, cx: &Context<'_, SidebarView>) -> Bu
     };
     Button::new("toggle-sidebar")
         .ghost()
-        .small()
+        .with_size(CHROME)
         .icon(icon)
         .accessibility_label(label)
         .tooltip_with_action(label, &crate::ToggleSidebar, Some("RhoApp"))
@@ -219,7 +220,7 @@ fn busy_buttons(busy: Busy, cx: &Context<'_, SidebarView>) -> Vec<Button> {
         };
         Button::new(id)
             .ghost()
-            .small()
+            .with_size(CHROME)
             .icon(Icon::new(icon).text_color(color))
             .accessibility_label(label.clone())
             .tooltip(label)

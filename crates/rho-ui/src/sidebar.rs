@@ -66,7 +66,7 @@ use rho_ui_core::{Job, NewSessionMark, SessionMark, SessionSummary};
 
 use crate::{
     badge::Badge,
-    design::space,
+    design::{space, CHROME, FIELD, PANE_INSET},
     leads::Kind,
     machines::{
         self, DaemonAction, MachineId, MachineStatus, MachineTag, Machines, Place, SessionKey,
@@ -1541,16 +1541,25 @@ impl SidebarView {
     /// The toggle, "Rho", and New session at the far end; on macOS, the
     /// traffic lights first. "Rho" moves the window, as a title does.
     fn render_header(window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
-        let row = h_flex().flex_shrink_0().h(top_row()).pr_3().gap_1();
+        let row = h_flex()
+            .flex_shrink_0()
+            .h(top_row())
+            .pr(PANE_INSET)
+            .gap(space::SIBLING);
         match window_chrome::traffic_light_room(window, cx) {
             Some(room) => row.child(room),
-            None => row.pl_3(),
+            None => row.pl(PANE_INSET),
         }
         .child(toggle_button(Layout::Open, cx))
         .child(
+            // It gives way first: on macOS, at the narrowest sidebar, the
+            // traffic lights leave it less than its width (224 px, 202 of
+            // them the lights and buttons).
             div()
                 .id("sidebar-title")
                 .flex_1()
+                .min_w_0()
+                .truncate()
                 .h_full()
                 .flex()
                 .items_center()
@@ -1644,7 +1653,7 @@ impl SidebarView {
                 let label = machines.tag(&machine.id).map(|tag| tag.label);
                 let offer =
                     render_install(&self.installs, &machine.id, label.as_deref(), &offer, cx)?;
-                Some(div().px_3().child(offer).into_any_element())
+                Some(div().px(PANE_INSET).child(offer).into_any_element())
             })
             .collect()
     }
@@ -1698,7 +1707,7 @@ impl SidebarView {
             | MachineStatus::NewerDaemon
             | MachineStatus::NotBack(_) => return None,
             MachineStatus::Connecting => h_flex()
-                .px_3()
+                .px(PANE_INSET)
                 .gap_1()
                 .text_xs()
                 .text_color(muted)
@@ -1721,7 +1730,7 @@ impl SidebarView {
                 vec![retry()],
             ),
             MachineStatus::Stopped => h_flex()
-                .px_3()
+                .px(PANE_INSET)
                 .gap_2()
                 .justify_between()
                 .child(
@@ -1817,7 +1826,7 @@ impl SidebarView {
             .child(
                 // The toggle's inset, so Settings stays put in the rail.
                 h_flex()
-                    .px_3()
+                    .px(PANE_INSET)
                     .gap(space::SIBLING)
                     .child(settings_button(cx))
                     .children(
@@ -1901,17 +1910,17 @@ impl Render for SidebarView {
         frame
             .child(Self::render_header(window, cx))
             .child(
-                // The header's padding, so the filter lines up under New session.
+                // The header's inset, so the filter lines up under New session.
                 h_flex()
                     .flex_shrink_0()
-                    .px_3()
+                    .px(PANE_INSET)
                     .pb_2()
-                    .gap_1()
+                    .gap(space::SIBLING)
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&self.search)
-                                .small()
-                                .prefix(Icon::new(IconName::Search).small().text_color(muted))
+                                .with_size(FIELD)
+                                .prefix(Icon::new(IconName::Search).text_color(muted))
                                 .cleanable(true),
                         ),
                     )
@@ -1922,7 +1931,7 @@ impl Render for SidebarView {
                 frame.child(
                     div()
                         .flex_shrink_0()
-                        .px_3()
+                        .px(PANE_INSET)
                         .pb_2()
                         .child(search_sessions_button(self.list.query(), cx)),
                 )
@@ -1949,7 +1958,7 @@ impl Render for SidebarView {
 fn new_session_button(cx: &Context<'_, SidebarView>) -> Button {
     Button::new("new-session")
         .ghost()
-        .small()
+        .with_size(CHROME)
         .icon(Lucide::SquarePen)
         .accessibility_label("New session")
         .tooltip_with_action("New session", &crate::NewSession, Some("RhoApp"))
@@ -1977,7 +1986,7 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
 fn new_lead_button(cx: &Context<'_, SidebarView>) -> Button {
     Button::new("new-lead")
         .ghost()
-        .small()
+        .with_size(CHROME)
         .icon(Lucide::Network)
         .accessibility_label("New lead")
         .tooltip("New lead")
@@ -1987,7 +1996,7 @@ fn new_lead_button(cx: &Context<'_, SidebarView>) -> Button {
 fn settings_button(cx: &Context<'_, SidebarView>) -> Button {
     Button::new("open-settings")
         .ghost()
-        .small()
+        .with_size(CHROME)
         .icon(IconName::Settings)
         .accessibility_label("Settings")
         .tooltip_with_action("Settings", &crate::OpenSettings, Some("RhoApp"))

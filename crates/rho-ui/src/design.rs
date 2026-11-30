@@ -12,11 +12,30 @@
 //! The scale follows Kit's design guide ("Spatial grammar"); the pixels in
 //! the comments are at the default 16 px rem.
 
+use gpui_kit::component::Size;
+use gpui_kit::Rems;
+
 /// Space by the relationship it expresses.
 pub(crate) mod space {
     use gpui_kit::Rems;
 
+    /// Between the parts of one thing, and a box's edge to the rows that
+    /// fill it: 4 px.
+    pub(crate) const PART: Rems = Rems(0.25);
     /// Between separate controls side by side, and from a control to the
     /// label beside it: 8 px.
     pub(crate) const SIBLING: Rems = Rems(0.5);
+    /// Between a row's text and its trailing actions: 12 px.
+    pub(crate) const GROUP: Rems = Rems(0.75);
 }
+
+/// A pane's edge to its first control's frame: the sidebar, its rail and
+/// its header. With [`CHROME`] buttons this puts their glyphs on the rows'
+/// text edge, 16 px in, and makes the rail 8 + 32 + 8 px wide.
+pub(crate) const PANE_INSET: Rems = space::SIBLING;
+
+/// The window's bands of controls: the sidebar's header and rail.
+pub(crate) const CHROME: Size = Size::Medium;
+
+/// Fields you type in, and the controls beside them.
+pub(crate) const FIELD: Size = Size::Medium;
