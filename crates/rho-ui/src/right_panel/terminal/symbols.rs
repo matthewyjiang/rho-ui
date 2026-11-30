@@ -128,6 +128,10 @@ pub(super) struct IconFont {
 }
 
 impl IconFont {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a font is measured at 1 px to size it to the cell"
+    )]
     pub(super) fn new(cell_width: Pixels, window: &Window) -> Self {
         let font = gpui_kit::font(SYMBOLS_FONT);
         let text_system = window.text_system();
@@ -220,6 +224,10 @@ fn shape(c: char) -> Option<Shape> {
 
 impl Shape {
     /// Draws the shape over `cell`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a symbol is drawn in its cell's pixels"
+    )]
     fn paint(self, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
         let at = |(x, y): (f32, f32)| -> Point<Pixels> {
             point(

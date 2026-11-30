@@ -193,6 +193,10 @@ fn problem_row(file: &CustomFile, problem: &Problem, cx: &App) -> ListItem {
 
 /// `body` after `slot`, which takes the swatches' place, so `body` lines up
 /// with the theme names.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the slot is as wide as the swatches, which are drawn in pixels"
+)]
 fn beside_swatches(slot: impl IntoElement, body: impl IntoElement) -> Div {
     h_flex()
         .items_start()

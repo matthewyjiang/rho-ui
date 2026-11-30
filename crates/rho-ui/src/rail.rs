@@ -397,10 +397,10 @@ impl CardRows<'_> {
                     v_flex()
                         .id(SharedString::from(format!("{}-detail", card.key)))
                         .test_support()
-                        .mt(px(2.))
-                        .mb(px(6.))
-                        .px(px(10.))
-                        .py(px(6.))
+                        .mt_0p5()
+                        .mb_1p5()
+                        .px_2p5()
+                        .py_1p5()
                         .border_l_2()
                         .border_color(cx.theme().border)
                         .rounded_r(cx.theme().radius)
@@ -537,6 +537,10 @@ fn chevron(icon: Lucide, cx: &App) -> Div {
 /// The row that folds a run's cards, `folded`, in place of the first,
 /// whose key it takes: how many rows, a tally of what they say, and when
 /// the last came. Clicking it unfolds them.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the rail is drawn in pixels: its gutter, line, dots and rows"
+)]
 pub(crate) fn fold_row(
     folded: &[Card<'_>],
     ends: Ends,
@@ -640,6 +644,10 @@ fn outcome_words(outcome: NotificationOutcome) -> Option<&'static str> {
 
 /// A row's line, card or fold, without its content: one line of small
 /// text, reaching [`ROW_PAD`] past the measure on both sides for its hover.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the rail is drawn in pixels: its gutter, line, dots and rows"
+)]
 fn row_frame(cx: &App) -> Div {
     h_flex()
         .min_h(px(ROW_HEIGHT))
@@ -728,6 +736,10 @@ impl Dot {
 }
 
 /// A dot `diameter` wide whose ring is `ring` wide.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the rail is drawn in pixels: its gutter, line, dots and rows"
+)]
 fn dot(kind: Dot, diameter: f32, ring: f32, cx: &App) -> Div {
     let background = cx.theme().background;
     let base = div()
@@ -744,6 +756,10 @@ fn dot(kind: Dot, diameter: f32, ring: f32, cx: &App) -> Div {
 
 /// A row on the rail: the gutter with its stretch of line and its dot,
 /// then whatever the caller adds beside it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the rail is drawn in pixels: its gutter, line, dots and rows"
+)]
 fn on_rail(kind: Dot, ends: Ends, cx: &App) -> Div {
     let line = cx.theme().border;
     let center = ROW_HEIGHT / 2.;

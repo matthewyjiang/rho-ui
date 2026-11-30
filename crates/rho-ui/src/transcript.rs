@@ -96,11 +96,19 @@ pub(crate) const IMAGE_HEIGHT: f32 = 10.;
 /// top corner, 8px down; its copy button is 20px tall, its icon 12px to 24px
 /// down. This starts the code's letters about 4px under the icon, so the
 /// corner sits in the padding rather than over the first line.
-const CODE_BLOCK_PAD_TOP: f32 = 26.;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it fits Kit's code-block corner, which is placed in pixels"
+)]
+const CODE_BLOCK_PAD_TOP: Pixels = px(26.);
 
 /// A code block's padding below its code, as far from its last line's
 /// letters as Kit's corner leaves the first line's under the icon.
-const CODE_BLOCK_PAD_BOTTOM: f32 = 21.;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it fits Kit's code-block corner, which is placed in pixels"
+)]
+const CODE_BLOCK_PAD_BOTTOM: Pixels = px(21.);
 
 /// The group a message's hover shows its time through.
 const MESSAGE_GROUP: &str = "message";
@@ -128,8 +136,8 @@ fn message_style(body: Pixels) -> TextViewStyle {
     TextViewStyle {
         heading_base_font_size: body,
         code_block: StyleRefinement::default()
-            .pt(px(CODE_BLOCK_PAD_TOP))
-            .pb(px(CODE_BLOCK_PAD_BOTTOM)),
+            .pt(CODE_BLOCK_PAD_TOP)
+            .pb(CODE_BLOCK_PAD_BOTTOM),
         ..TextViewStyle::default()
     }
     .heading_font_size(|level, body| body * heading_scale(level))

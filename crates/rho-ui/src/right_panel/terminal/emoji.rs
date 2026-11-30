@@ -107,6 +107,10 @@ impl EmojiImages {
 
 /// Draws an emoji in the middle of its cells, as big as fits, a black and
 /// white one in its color; `None` when nothing drew.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "an emoji is rasterized in its cells' pixels"
+)]
 fn draw(
     (grapheme, cells, color): &Key,
     cell: Size<Pixels>,

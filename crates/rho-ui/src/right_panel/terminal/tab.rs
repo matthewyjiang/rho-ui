@@ -473,6 +473,10 @@ impl Render for TerminalTab {
 
 /// The pane next to `from` toward `to`: of those past its edge that way and
 /// beside it across, the nearest, then the most in line with its middle.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "panes' edges meet within half a pixel of rounding"
+)]
 fn neighbor(
     from: Bounds<Pixels>,
     to: Direction,
@@ -510,6 +514,7 @@ fn neighbor(
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "tests lay panes out in pixels")]
 mod tests {
     use super::*;
     use gpui_kit::{point, size};

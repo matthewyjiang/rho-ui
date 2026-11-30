@@ -93,7 +93,9 @@ fn stage_size(window: &Window, cx: &App) -> Size<Pixels> {
     let room = viewport.height - margin * 2. - window.rem_size() * CHROME_REMS;
     size(
         viewport.width * STAGE_SHARE.width,
-        (viewport.height * STAGE_SHARE.height).min(room).max(px(0.)),
+        (viewport.height * STAGE_SHARE.height)
+            .min(room)
+            .max(Pixels::ZERO),
     )
 }
 
@@ -166,7 +168,7 @@ impl Lightbox {
     fn zoom_to(&mut self, scale: f32, around: Option<Point<Pixels>>, cx: &mut Context<'_, Self>) {
         let stage = self.stage.get();
         // Not laid out yet: there is nothing to zoom.
-        if stage.size.width <= px(0.) || stage.size.height <= px(0.) {
+        if stage.size.width <= Pixels::ZERO || stage.size.height <= Pixels::ZERO {
             return;
         }
         let fit = self.fit_scale(stage.size);
@@ -192,6 +194,10 @@ impl Lightbox {
 
     /// `offset` kept so the picture covers the stage on any side it is
     /// larger than the stage, and is centered on any side it is smaller.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a picture is panned and scaled in its own pixels"
+    )]
     fn clamped(&self, offset: Point<Pixels>, scale: f32, stage: Size<Pixels>) -> Point<Pixels> {
         let natural = self.natural();
         let slack = |side: f32, stage: Pixels| px(((side * scale - f32::from(stage)) / 2.).max(0.));
@@ -274,6 +280,10 @@ impl Lightbox {
     }
 
     /// The picture on the stage, at its zoom.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a picture is panned and scaled in its own pixels"
+    )]
     fn picture(&self, stage: Size<Pixels>) -> impl IntoElement {
         let natural = self.natural();
         let scale = self.scale(stage);
