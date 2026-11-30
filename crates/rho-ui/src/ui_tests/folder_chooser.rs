@@ -376,7 +376,7 @@ fn the_folder_chooser_lists_again_when_its_machine_reconnects() {
     // box's daemon goes, and with it the connection; a folder appears
     // there meanwhile.
     std::fs::create_dir(&www).expect("www");
-    on.daemon.restart();
+    on.daemon.crash();
     let away = |window: &Window| {
         window
             .try_find("folder-away")

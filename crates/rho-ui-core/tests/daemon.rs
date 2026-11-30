@@ -14,10 +14,10 @@ use rho_ui_core::{
     },
     surface::{Node, SurfaceStore},
     AgentSettings, Answer, Attachment, AuthStatus, BackgroundKind, BackgroundStatus,
-    BackgroundWork, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonError, DaemonEvent,
-    DaemonEvents, DaemonTarget, Detached, Entry, Form, Image, ImageFormat, JobActivity,
-    LoginOutcome, ModelRef, NewSessionMark, OptionChange, PermissionMode, Prompt, PromptKey,
-    PullRequestError, PullRequestId, ReportError, RestartCost, RunState, Session,
+    BackgroundWork, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
+    DaemonEvent, DaemonEvents, DaemonTarget, Detached, Entry, Form, Image, ImageFormat,
+    JobActivity, LoginOutcome, ModelRef, NewSessionMark, OptionChange, PermissionMode, Prompt,
+    PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost, RunState, Session,
     SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId, SessionMark,
     SessionProviderContextReport, SessionSummary, StartedMode, StartedSessionChange,
     StartedSessionDefaults, SurfaceActionError, ToolStatus, Unsteered, VersionFix, WorktreeVerdict,
@@ -959,6 +959,87 @@ fn the_stream_ends_when_the_daemon_goes() {
         };
         assert!(ended.is_none(), "{ended:?}");
     });
+}
+
+/// The stream's end, failing the test instead of hanging.
+async fn end(events: &mut DaemonEvents) -> Option<DaemonEvent> {
+    let timeout = async {
+        smol::Timer::after(Duration::from_secs(5)).await;
+        panic!("the stream stayed open for 5 s");
+    };
+    futures::select! {
+        event = events.recv().fuse() => event,
+        never = timeout.fuse() => never,
+    }
+}
+
+/// What a test has the fake daemon do.
+type Act = fn(&FakeDaemon);
+
+/// A daemon that says how it ends says so last, before it closes each
+/// connection; an earlier one closes without a word.
+#[test]
+fn a_daemon_says_how_it_ends_before_it_closes() {
+    let fake = FakeDaemon::start(Script::default());
+    let ends: [(Act, DaemonEnding); 4] = [
+        (FakeDaemon::restart, DaemonEnding::Restart),
+        (
+            |fake| {
+                fake.replace_program("9.9.10", 0);
+                fake.restart();
+            },
+            DaemonEnding::upgrade("9.9.10"),
+        ),
+        (FakeDaemon::replace, DaemonEnding::Replace),
+        (FakeDaemon::stop, DaemonEnding::Stop),
+    ];
+    block_on(async {
+        for (act, ending) in ends {
+            let (daemon, mut events) = connect(&fake).await;
+            assert!(daemon.info().says_how_it_ends());
+            act(&fake);
+            let said = end(&mut events).await;
+            assert!(
+                matches!(&said, Some(DaemonEvent::Stopping(said)) if *said == ending),
+                "{ending:?}: {said:?}"
+            );
+            assert!(
+                end(&mut events).await.is_none(),
+                "{ending:?}: the stream ends"
+            );
+        }
+        fake.say_nothing_of_how_it_ends();
+        let (daemon, mut events) = connect(&fake).await;
+        assert!(!daemon.info().says_how_it_ends());
+        fake.restart();
+        let said = end(&mut events).await;
+        assert!(said.is_none(), "an earlier daemon says nothing: {said:?}");
+    });
+}
+
+/// Connecting again to a daemon that restarts or is replaced never
+/// starts one, which would race the one coming back.
+#[cfg(unix)]
+#[test]
+fn connecting_to_a_running_daemon_never_starts_one() {
+    use rho_ui_core::fake_daemon::write_program;
+
+    let dir = tempfile::tempdir().expect("a folder");
+    let rho = dir.path().join("rho");
+    write_program(&rho, "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\nexit 1\n");
+    let target = DaemonTarget::Home {
+        home: dir.path().join("home"),
+        rho,
+    };
+    let result = block_on(Daemon::connect_running(target.clone()));
+    assert!(
+        matches!(result, Err(DaemonError::Unreachable(_))),
+        "{result:?}"
+    );
+    assert!(!dir.path().join("ran").exists(), "rho ran");
+    // As Retry does, which starts it.
+    let _ = block_on(Daemon::connect(target));
+    assert!(dir.path().join("ran").exists(), "rho never ran");
 }
 
 /// A turn ends while the process it started runs on, which the session

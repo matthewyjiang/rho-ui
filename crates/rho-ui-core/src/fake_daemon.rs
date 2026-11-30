@@ -255,7 +255,7 @@ use rho_protocol::{
     },
     serve_connection, subscription_of, AnswerStop, BuildId, CardTone, Choice, ClientEnvironment,
     CommandAudience, CommandKind, CompactionCounts, CompactionId, CompactionStatus,
-    CompactionTrigger, ConfigTable, ContentBlock, Cursor, DaemonEndpoint, DaemonInfo,
+    CompactionTrigger, ConfigTable, ContentBlock, Cursor, DaemonEnding, DaemonEndpoint, DaemonInfo,
     DefaultAnswer, DefaultStyle, DetachReason, ErrorCode, InputRequest, McpSecretKind,
     McpSecretSlot, ModelList, PermissionMode, PlanEntry, PlanStatus, ProcessStream,
     ProtocolVersion, Published, Publisher, Question, Resolution, RestartCost, RetryReason,
@@ -773,6 +773,32 @@ impl FakeDaemon {
     /// a client finds a daemon that restarts but isn't listening yet.
     pub fn turn_away(&self, connections: usize) {
         self.service.lock().turn_away = connections;
+    }
+
+    /// Has the daemon close connections without saying how it ends, as a
+    /// rho from before 3.8 does.
+    pub fn say_nothing_of_how_it_ends(&self) {
+        self.service.lock().says_how_it_ends = false;
+    }
+
+    /// Stops the daemon, as `rho daemon stop` in a terminal does: every
+    /// connection closes, told so. The fake keeps listening, as the next
+    /// client to start the daemon would find it.
+    pub fn stop(&self) {
+        self.service.stop_now();
+    }
+
+    /// Ends the daemon for another to take its place, as `rho update`
+    /// does once it installed rho at another path: every connection
+    /// closes, told so.
+    pub fn replace(&self) {
+        self.service.end(DaemonEnding::Replace);
+    }
+
+    /// Closes every connection without a word, as a daemon that crashed
+    /// does; it answers the next one as it did.
+    pub fn crash(&self) {
+        self.service.crash();
     }
 
     /// How many connections the daemon has yet to turn away.
@@ -2729,6 +2755,12 @@ struct State {
     /// How many of the next connections it closes before their hello, as
     /// a restarting daemon not listening yet looks to a client.
     turn_away: usize,
+    /// Whether it says how it ends before it closes a connection
+    /// ([`rho_protocol::DaemonFeature::StoppingNotice`]), as rho does from
+    /// 3.8 on.
+    says_how_it_ends: bool,
+    /// How it ended last, which each connection it closed was told.
+    ending: Option<DaemonEnding>,
     /// How many hellos it refused for their protocol.
     refusals: usize,
     /// How many hellos it accepted.
@@ -2893,6 +2925,8 @@ impl State {
             older: None,
             newer: false,
             turn_away: 0,
+            says_how_it_ends: true,
+            ending: None,
             refusals: 0,
             hellos: 0,
             stops: 0,

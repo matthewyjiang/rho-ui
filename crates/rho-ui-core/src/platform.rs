@@ -291,10 +291,37 @@ pub(crate) mod endpoint {
         LocalDaemon::new(home)
             .connect_or_start(rho, hello)
             .await
-            .map_err(|error| match error {
-                LocalDaemonError::Handshake(error) => error.into(),
-                // Each names the command or socket that failed, and why.
-                other => DaemonError::Unreachable(other.to_string()),
+            .map_err(failure)
+    }
+
+    /// Why `LocalDaemon` couldn't connect.
+    fn failure(error: LocalDaemonError) -> DaemonError {
+        match error {
+            LocalDaemonError::Handshake(error) => error.into(),
+            // Each names the command or socket that failed, and why.
+            other => DaemonError::Unreachable(other.to_string()),
+        }
+    }
+
+    /// Connects to the daemon of the rho home `home` and completes the
+    /// handshake as `hello`, never starting one. Runs on the I/O runtime.
+    ///
+    /// # Errors
+    ///
+    /// Fails if no daemon answers there, or the handshake fails.
+    pub(crate) async fn connect_running(
+        home: PathBuf,
+        hello: ClientHello,
+    ) -> Result<(Client, Notifications, HelloResponse), DaemonError> {
+        LocalDaemon::new(&home)
+            .connect(hello)
+            .await
+            .map_err(failure)?
+            .ok_or_else(|| {
+                DaemonError::Unreachable(format!(
+                    "no Rho daemon answers for {} yet",
+                    home.display()
+                ))
             })
     }
 

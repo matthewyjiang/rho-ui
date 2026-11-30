@@ -10,11 +10,15 @@
 //! goes: when the daemon stops sending its events, or the machine connects
 //! again, the app follows it again on the same view, from where its events
 //! left off ([`RhoApp::reattach`]). rho-ui connects again by itself only
-//! when it expects the daemon to restart: it said so, an upgrade waits, or
-//! rho-ui is updating rho there (see [`RhoApp::expect_restart`]),
-//! trying for up to [`RESTART_DEADLINE`]. Otherwise it waits for the
-//! user's Retry, as with no session followed it can't tell a restart from
-//! a stop; a followed session hears of a stop, which then shows as one.
+//! when it expects the daemon back. A daemon from rho 3.8 on says how it
+//! ends before it closes the connection ([`DaemonEvent::Stopping`]): after
+//! a restart or an upgrade rho-ui connects again without starting one,
+//! after a replacement it waits [`REPLACE_WAIT`] for the replacement
+//! first, and a stop, or a close without a word, as from a crash, waits
+//! for the user. An earlier daemon says nothing, so rho-ui expects a
+//! restart only when a followed session heard of one, an upgrade waits,
+//! or rho-ui is updating rho there (see [`RhoApp::expect_restart`]), and
+//! otherwise waits for the user's Retry.
 //!
 //! The view stays, too, while the session is off screen with nothing under
 //! way and the app stops following it, so the daemon can unload it; showing
@@ -43,8 +47,8 @@ use gpui_kit::{
     StyleRefinement, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::{
-    Attached, Daemon, DaemonError, DaemonEvent, Detached, Job, Jobs, NewSessionMark,
-    PendingUpgrade, Prompt, Session, SessionId, VersionFix, VersionMismatch, LEAD_AGENT,
+    Attached, Daemon, DaemonEnding, DaemonError, DaemonEvent, Detached, Job, Jobs, NewSessionMark,
+    PendingUpgrade, Prompt, Session, SessionId, Start, VersionFix, VersionMismatch, LEAD_AGENT,
 };
 
 mod attention;
@@ -127,6 +131,18 @@ pub(crate) const RESTART_DEADLINE: Duration = Duration::from_secs(15);
 /// (306 ms, see [`RESTART_DEADLINE`]), so one lands soon after it's back.
 pub(crate) const RESTART_RETRY: Duration = Duration::from_millis(250);
 
+/// How long rho-ui connects again, without starting a daemon, to one that
+/// another client replaces ([`DaemonEnding::Replace`]) before it starts
+/// one itself: rho's bound for a replacement to answer, its
+/// `DAEMON_RESTART_TIMEOUT` (`crates/rho/src/daemon/client.rs`), which
+/// rho's protocol docs name for this wait. A daemon that ended some way
+/// this rho-ui doesn't know is waited for as long, then taken as stopped.
+pub(crate) const REPLACE_WAIT: Duration = Duration::from_secs(10);
+
+/// Why a direct connection to a daemon that says how it ends closed
+/// without a word: as when it crashes, or something killed it.
+pub(crate) const EXITED: &str = "Rho exited unexpectedly, as when it crashes";
+
 /// What the command line asked for.
 pub(crate) struct LaunchConfig {
     /// Where new sessions start on this machine; `None` for its home, as
@@ -189,10 +205,9 @@ struct Connection {
     epoch: u64,
     /// How rho-ui expects the connection to end.
     ending: Ending,
-    /// While rho-ui connects again to a daemon it expected to restart:
-    /// when to give up and say it didn't come back ([`RESTART_DEADLINE`]).
-    /// Outlives [`RhoApp::connect`]; a connection clears it.
-    back_by: Option<Instant>,
+    /// While rho-ui connects again to a daemon it expects back. Outlives
+    /// [`RhoApp::connect`]; a connection clears it.
+    awaited: Option<Awaited>,
     /// rho-ui restarted a daemon that refused it for its older protocol;
     /// a refusal on the connection after says the Rho installed there is
     /// older too. Outlives [`RhoApp::connect`], which that restart calls.
@@ -218,16 +233,107 @@ struct Connection {
 /// end does ([`RhoApp::disconnected`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Ending {
-    /// Nothing said it would: a failure, unless rho-ui is updating rho there
+    /// Nothing said it would: from a daemon that says how it ends, a crash;
+    /// from an earlier one, a failure, unless rho-ui is updating rho there
     /// ([`Installs::updating`]).
     #[default]
     Unexpected,
-    /// The daemon may restart in place: it said it is restarting, the user
-    /// asked it to, or it waits to upgrade. Answered by connecting again.
+    /// The daemon may restart in place: it said it restarts or upgrades,
+    /// the user asked it to, or it waits to upgrade. Answered by connecting
+    /// again.
     Restart,
-    /// The daemon stopped, as the user asked here or it told a followed
-    /// session: no failure, and nothing connects again until the user asks.
+    /// Another client has another daemon take its place: answered by
+    /// connecting again, starting one only after [`REPLACE_WAIT`].
+    Replace,
+    /// It ended some way this rho-ui doesn't know, which something may
+    /// follow: answered by connecting again for [`REPLACE_WAIT`], never
+    /// starting one, then taken as stopped.
+    Unknown,
+    /// The daemon stopped, as the user asked here or it said: no failure,
+    /// and nothing connects again until the user asks.
     Stop,
+}
+
+/// A daemon rho-ui connects to again by itself, after it ended
+/// ([`RhoApp::disconnected`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Awaited {
+    /// Until when it tries.
+    until: Instant,
+    /// Whether a try may start the daemon: not while one it said restarts
+    /// or another client replaces may answer yet.
+    start: Start,
+    /// What follows once nothing answered by then.
+    then: Unanswered,
+}
+
+/// What follows when an [`Awaited`] daemon didn't answer in time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unanswered {
+    /// It says it didn't come back ([`MachineStatus::NotBack`]).
+    NotBack,
+    /// One more try, which may start it.
+    Start,
+    /// It's taken as stopped ([`MachineStatus::Stopped`]).
+    Stopped,
+}
+
+/// What follows a machine's connection closing ([`after_close`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AfterClose {
+    /// Connect again for `wait`, as [`Awaited`] says.
+    Await {
+        wait: Duration,
+        start: Start,
+        then: Unanswered,
+    },
+    /// The daemon exited without a word: [`EXITED`], with Retry.
+    Exited,
+    /// The connection closed, with Retry, or Start if it stopped.
+    Closed,
+}
+
+/// How a machine's connection closed, which decides what follows
+/// ([`after_close`]).
+#[derive(Clone, Copy, Debug)]
+struct Closing {
+    /// How rho-ui expected it to.
+    ending: Ending,
+    /// Whether the daemon says how it ends
+    /// ([`rho_ui_core::DaemonInfo::says_how_it_ends`]).
+    says: bool,
+    /// Whether rho-ui is updating rho there ([`Installs::updating`]).
+    updating: bool,
+    /// Whether the connection was direct
+    /// ([`rho_ui_core::DaemonTarget::is_direct`]).
+    direct: bool,
+}
+
+/// What follows a connection `closing`. Never starts a daemon that may be
+/// coming back, or that the user stopped.
+fn after_close(closing: Closing) -> AfterClose {
+    let Closing {
+        ending,
+        says,
+        updating,
+        direct,
+    } = closing;
+    let wait = |wait, start, then| AfterClose::Await { wait, start, then };
+    let earlier = if says { Start::Never } else { Start::IfNone };
+    match ending {
+        // An earlier daemon's restart starts one, as its socket may be
+        // gone: rho-ui updating rho with mise has the next client start
+        // the new program.
+        Ending::Restart => wait(RESTART_DEADLINE, earlier, Unanswered::NotBack),
+        Ending::Replace => wait(REPLACE_WAIT, Start::Never, Unanswered::Start),
+        Ending::Unknown => wait(REPLACE_WAIT, Start::Never, Unanswered::Stopped),
+        Ending::Unexpected if !says && updating => {
+            wait(RESTART_DEADLINE, Start::IfNone, Unanswered::NotBack)
+        }
+        // An ssh connection or a WebSocket may drop by itself.
+        Ending::Unexpected if says && direct => AfterClose::Exited,
+        Ending::Unexpected | Ending::Stop => AfterClose::Closed,
+    }
 }
 
 impl Connection {
@@ -237,7 +343,7 @@ impl Connection {
             daemon: None,
             epoch: 0,
             ending: Ending::Unexpected,
-            back_by: None,
+            awaited: None,
             restarted_older: false,
             task: Task::ready(()),
             jobs_task: Task::ready(()),
@@ -595,10 +701,36 @@ impl RhoApp {
         });
     }
 
-    /// Connects to `machine`'s daemon, starting it if none runs. Its open
-    /// sessions keep their views, which follow them again once it
-    /// connects ([`Self::connected`]).
+    /// Connects to `machine`'s daemon, starting it if none runs, as the
+    /// user or an install asks: whatever daemon rho-ui waited for is no
+    /// longer awaited. Its open sessions keep their views, which follow
+    /// them again once it connects ([`Self::connected`]).
     fn connect(&mut self, machine: &MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(connection) = self.connection_mut(machine) {
+            connection.awaited = None;
+        }
+        self.dial(machine, Start::IfNone, window, cx);
+    }
+
+    /// Connects to `machine`'s daemon again while rho-ui awaits it, as its
+    /// [`Awaited::start`] says.
+    fn reconnect(&mut self, machine: &MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let start = self
+            .connection(machine)
+            .and_then(|connection| connection.awaited)
+            .map_or(Start::IfNone, |awaited| awaited.start);
+        self.dial(machine, start, window, cx);
+    }
+
+    /// Connects to `machine`'s daemon, starting one if none runs as
+    /// `start` says.
+    fn dial(
+        &mut self,
+        machine: &MachineId,
+        start: Start,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.set_link(machine, &Link::Reconnecting, window, cx);
         self.rho_settings
             .update(cx, |settings, cx| settings.forget(machine, cx));
@@ -631,7 +763,11 @@ impl RhoApp {
         connection.daemon = None;
         let id = machine.clone();
         connection.task = cx.spawn_in(window, async move |this, cx| {
-            let mut events = match Daemon::connect(target).await {
+            let connected = match start {
+                Start::IfNone => Daemon::connect(target).await,
+                Start::Never => Daemon::connect_running(target).await,
+            };
+            let mut events = match connected {
                 Ok((daemon, events)) => {
                     let stored = this.update_in(cx, |this, window, cx| {
                         this.connected(&id, daemon, window, cx);
@@ -762,7 +898,7 @@ impl RhoApp {
             connection.jobs_task = jobs_task;
             connection.daemon = Some(daemon);
             connection.restarted_older = false;
-            connection.back_by = None;
+            connection.awaited = None;
         }
         self.refresh_sessions(machine, cx);
         self.reattach_all(machine, window, cx);
@@ -780,8 +916,9 @@ impl RhoApp {
     }
 
     /// Connecting to `machine` failed with `error`. A daemon rho-ui
-    /// expected to restart may not listen yet: until [`RESTART_DEADLINE`]
-    /// that is tried again, quietly. A refusal for its protocol is final.
+    /// expects back may not answer yet: until its [`Awaited::until`] that is
+    /// tried again, quietly, and then once more starting it, if it said
+    /// another daemon replaces it. A refusal for its protocol is final.
     fn connect_failed(
         &mut self,
         machine: &MachineId,
@@ -790,14 +927,19 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         let now = cx.background_executor().now();
-        let waiting = self
+        let awaited = self
             .connection(machine)
-            .and_then(|connection| connection.back_by)
-            .is_some_and(|back_by| now < back_by);
-        if waiting && !matches!(error, DaemonError::Incompatible(_)) {
-            self.connect_again_soon(machine, window, cx);
-        } else {
-            self.failed(machine, error, window, cx);
+            .and_then(|connection| connection.awaited);
+        match awaited {
+            _ if matches!(error, DaemonError::Incompatible(_)) => {
+                self.failed(machine, error, window, cx);
+            }
+            Some(awaited) if now < awaited.until => self.connect_again_soon(machine, window, cx),
+            Some(Awaited {
+                then: Unanswered::Start,
+                ..
+            }) => self.connect(machine, window, cx),
+            _ => self.failed(machine, error, window, cx),
         }
     }
 
@@ -816,9 +958,13 @@ impl RhoApp {
         if let Some(connection) = self.connection_mut(machine) {
             connection.daemon = None;
             connection.jobs = None;
+            let then = connection.awaited.take().map(|awaited| awaited.then);
+            if then == Some(Unanswered::Stopped) {
+                connection.ending = Ending::Stop;
+            }
             stopped = connection.ending == Ending::Stop;
             restarted_older = std::mem::take(&mut connection.restarted_older);
-            not_back = connection.back_by.take().is_some();
+            not_back = then == Some(Unanswered::NotBack);
         }
         // Nothing says what runs there until it connects again.
         self.sidebar
@@ -1054,6 +1200,7 @@ impl RhoApp {
                     }
                     Detached::Behind => {}
                     Detached::Deleted => self.session_deleted(&session, window, cx),
+                    // A daemon that says how it ends says so next.
                     Detached::Restarting => self.expect_restart(machine),
                     Detached::Stopping => self.daemon_stopping(machine, cx),
                     Detached::Unloaded => {
@@ -1078,6 +1225,7 @@ impl RhoApp {
                     auths.login_finished(machine, &login, outcome, cx);
                 });
             }
+            DaemonEvent::Stopping(ending) => self.daemon_ending(machine, &ending),
         }
     }
 
@@ -1174,11 +1322,28 @@ impl RhoApp {
         }
     }
 
-    /// `machine`'s connection `epoch` ended. After the daemon said it was
-    /// restarting, or while rho-ui updates rho under it, that is expected,
-    /// and answered by connecting again, until [`RESTART_DEADLINE`]: the
-    /// daemon restarts in place on the same socket, and the handshake waits
-    /// until it answers. Either way the open sessions keep their views.
+    /// `machine`'s daemon said how it ends, which overrides what a detach
+    /// before it, or rho-ui updating rho there, implied; but not a stop the
+    /// user asked for here, which another client's replacement may have
+    /// overtaken.
+    fn daemon_ending(&mut self, machine: &MachineId, ending: &DaemonEnding) {
+        if let Some(connection) = self
+            .connection_mut(machine)
+            .filter(|connection| connection.ending != Ending::Stop)
+        {
+            connection.ending = match ending {
+                DaemonEnding::Stop => Ending::Stop,
+                DaemonEnding::Restart | DaemonEnding::Upgrade { .. } => Ending::Restart,
+                DaemonEnding::Replace => Ending::Replace,
+                _ => Ending::Unknown,
+            };
+        }
+    }
+
+    /// `machine`'s connection `epoch` ended, as its [`Ending`] says. A
+    /// daemon rho-ui expects back is connected to again, quietly, until
+    /// its [`Awaited::until`]; else the machine says why it's gone. Either
+    /// way the open sessions keep their views.
     fn disconnected(
         &mut self,
         machine: &MachineId,
@@ -1189,19 +1354,38 @@ impl RhoApp {
         if !self.is_current(machine, epoch) {
             return;
         }
-        let restart = match self.connection(machine).map(|connection| connection.ending) {
-            Some(Ending::Restart) => true,
-            Some(Ending::Unexpected) => self.installs.read(cx).updating(machine),
-            Some(Ending::Stop) | None => false,
+        let Some(connection) = self.connection(machine) else {
+            return;
         };
-        if restart {
-            let back_by = cx.background_executor().now() + RESTART_DEADLINE;
-            if let Some(connection) = self.connection_mut(machine) {
-                connection.back_by = Some(back_by);
+        let says = connection
+            .daemon
+            .as_ref()
+            .is_some_and(|daemon| daemon.info().says_how_it_ends());
+        let updating = self.installs.read(cx).updating(machine);
+        let direct = self
+            .machines
+            .read(cx)
+            .get(machine)
+            .is_some_and(|known| known.target.is_direct());
+        let closing = Closing {
+            ending: connection.ending,
+            says,
+            updating,
+            direct,
+        };
+        match after_close(closing) {
+            AfterClose::Await { wait, start, then } => {
+                let until = cx.background_executor().now() + wait;
+                if let Some(connection) = self.connection_mut(machine) {
+                    connection.awaited = Some(Awaited { until, start, then });
+                }
+                self.reconnect(machine, window, cx);
             }
-            self.connect(machine, window, cx);
-        } else {
-            self.failed(machine, &DaemonError::Closed, window, cx);
+            AfterClose::Exited => {
+                let exited = DaemonError::Unreachable(EXITED.to_owned());
+                self.failed(machine, &exited, window, cx);
+            }
+            AfterClose::Closed => self.failed(machine, &DaemonError::Closed, window, cx),
         }
     }
 
@@ -1222,7 +1406,7 @@ impl RhoApp {
             cx.background_executor().timer(RESTART_RETRY).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.is_current(&id, epoch) {
-                    this.connect(&id, window, cx);
+                    this.reconnect(&id, window, cx);
                 }
             });
         });
@@ -1233,10 +1417,21 @@ impl RhoApp {
     /// which has its restart expected if one does: one that already
     /// restarted while rho updated waits for nothing. One that went away
     /// meanwhile, or refused rho-ui for its protocol, is connected to
-    /// again; one that stopped stays stopped.
+    /// again; one that stopped stays stopped. One the update replaced, as
+    /// `rho update` does once it installed rho to another path (mise),
+    /// leaves the next client to start the new program: rho-ui is that
+    /// client, so it starts it now rather than wait for another.
     fn updated(&mut self, machine: &MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.daemon(machine).is_some() {
             self.ask_upgrade(machine, cx);
+            return;
+        }
+        let replaced = self
+            .connection(machine)
+            .and_then(|connection| connection.awaited)
+            .is_some_and(|awaited| awaited.then == Unanswered::Start);
+        if replaced {
+            self.connect(machine, window, cx);
             return;
         }
         let stopped = self
@@ -1367,6 +1562,8 @@ impl RhoApp {
                             .update(cx, |sidebar, cx| sidebar.set_saved(&id, sessions, cx));
                         None
                     }
+                    // The event pump reports the connection's end.
+                    Err(DaemonError::Closed) => return,
                     Err(error) => Some(error.to_string().into()),
                 };
                 this.set_listing_error(&id, Listing::Sessions, error, cx);
@@ -2571,6 +2768,16 @@ impl RhoApp {
     pub(crate) fn machine_status(&self, machine: &MachineId, cx: &App) -> Option<MachineStatus> {
         self.machines.read(cx).status(machine).cloned()
     }
+    /// The listings `machine`'s daemon refused, which the sidebar shows,
+    /// for UI tests.
+    pub(crate) fn refused_listings(&self, machine: &MachineId, cx: &App) -> Vec<Listing> {
+        self.machines
+            .read(cx)
+            .troubles()
+            .filter(|(id, _, _)| *id == machine)
+            .flat_map(|(_, _, refused)| refused.into_iter().map(|(listing, _)| listing))
+            .collect()
+    }
     /// The updates, for UI tests.
     pub(crate) fn updates(&self) -> &Entity<Updates> {
         &self.updates
@@ -2743,5 +2950,50 @@ impl Render for RhoApp {
         .children(window_chrome::drag_areas(cx))
         .children(window_chrome::caption_buttons(window, cx))
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each way a connection closes, from a daemon that says how it ends
+    /// and an earlier one: nothing that may be coming back, or that the
+    /// user stopped, is started, and only a direct connection's silent
+    /// close is taken for a crash.
+    #[test]
+    fn a_closed_connection_starts_a_daemon_only_when_none_may_answer() {
+        use AfterClose::{Closed, Exited};
+        let wait = |wait, start, then| AfterClose::Await { wait, start, then };
+        let restart = wait(RESTART_DEADLINE, Start::Never, Unanswered::NotBack);
+        let restart_starting = wait(RESTART_DEADLINE, Start::IfNone, Unanswered::NotBack);
+        let replace = wait(REPLACE_WAIT, Start::Never, Unanswered::Start);
+        let unknown = wait(REPLACE_WAIT, Start::Never, Unanswered::Stopped);
+        // (ending, says, updating, direct) -> what follows
+        let cases = [
+            ((Ending::Restart, true, false, true), restart),
+            ((Ending::Restart, true, true, false), restart),
+            // An earlier daemon's socket may be gone across its restart.
+            ((Ending::Restart, false, false, true), restart_starting),
+            ((Ending::Replace, true, true, true), replace),
+            ((Ending::Unknown, true, false, true), unknown),
+            ((Ending::Stop, true, true, true), Closed),
+            ((Ending::Stop, false, true, true), Closed),
+            ((Ending::Unexpected, true, false, true), Exited),
+            ((Ending::Unexpected, true, true, true), Exited),
+            ((Ending::Unexpected, true, false, false), Closed),
+            // An earlier daemon closes without a word for any reason.
+            ((Ending::Unexpected, false, false, true), Closed),
+            ((Ending::Unexpected, false, true, false), restart_starting),
+        ];
+        for ((ending, says, updating, direct), then) in cases {
+            let closing = Closing {
+                ending,
+                says,
+                updating,
+                direct,
+            };
+            assert_eq!(after_close(closing), then, "{closing:?}");
+        }
     }
 }

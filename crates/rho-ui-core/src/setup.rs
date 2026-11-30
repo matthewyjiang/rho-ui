@@ -8,7 +8,7 @@ use rho_protocol::ClientEnvironment;
 use serde::Deserialize;
 
 use crate::{
-    daemon::DaemonError,
+    daemon::{DaemonError, Start},
     link::{self, quote, Link, ScriptError},
     rho_install::find_rho_sh,
 };
@@ -44,15 +44,15 @@ pub(crate) struct Setup {
 }
 
 /// Runs [`setup_script`] on `link`'s machine, starting the daemon through
-/// `rho` there, and reads what it reports.
+/// `rho` there if `start` says to, and reads what it reports.
 ///
 /// # Errors
 ///
 /// Fails, in the script's words, if rho isn't there or its daemon doesn't
 /// start, the login shell hangs, or the output is cut short.
-pub(crate) async fn run(link: &Link, rho: &str) -> Result<Setup, DaemonError> {
+pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, DaemonError> {
     let host = link.name();
-    let script = setup_script(rho);
+    let script = setup_script(rho, start);
     let stdout = link
         .script(script.into_bytes(), Some(SETUP_DEADLINE))
         .await
@@ -87,22 +87,31 @@ pub(crate) async fn run(link: &Link, rho: &str) -> Result<Setup, DaemonError> {
 
 /// The POSIX sh script [`run`] feeds `sh -s` on the host, so the user's
 /// login shell, which may be zsh or fish, never parses it. It finds `rho`
-/// as [`find_rho_sh`] says and starts the daemon through it, as
-/// `rho daemon start` does locally, then prints, after [`SETUP_MARKER`],
+/// as [`find_rho_sh`] says and, unless `start` is [`Start::Never`], starts
+/// the daemon through it, as `rho daemon start` does locally, then prints,
+/// after [`SETUP_MARKER`],
 /// `HOME`, `rho daemon status --json` on one line (JSON keeps newlines
 /// only between tokens), and after [`ENV_MARKER`], the login shell's
 /// `env`. `env -0` would be easier to read, but macOS and the BSDs lack it.
-fn setup_script(rho: &str) -> String {
+fn setup_script(rho: &str, start: Start) -> String {
     let rho = quote(rho);
+    let (starting, no_status) = match start {
+        Start::IfNone => (
+            r#""$rho" daemon start </dev/null >/dev/null || exit
+"#,
+            "\\`$rho daemon status --json\\` failed; rho-ui reads the daemon's socket from \
+             it, so update rho there",
+        ),
+        Start::Never => ("", "no Rho daemon answers there yet"),
+    };
     format!(
         r#"rho={rho}
 {find_rho}if ! command -v "$rho" >/dev/null 2>&1; then
   echo "there is no program $rho; a non-interactive ssh command's PATH may lack it, so set this machine's Rho path in Settings to an absolute path" >&2
   exit 127
 fi
-"$rho" daemon start </dev/null >/dev/null || exit
-status=$("$rho" daemon status --json </dev/null) || {{
-  echo "\`$rho daemon status --json\` failed; rho-ui reads the daemon's socket from it, so update rho there" >&2
+{starting}status=$("$rho" daemon status --json </dev/null) || {{
+  echo "{no_status}" >&2
   exit 1
 }}
 printf '\n%s\n%s\n' {SETUP_MARKER} "$HOME"
@@ -221,7 +230,7 @@ mod tests {
         ] {
             let output = Command::new("sh")
                 .arg("-c")
-                .arg(setup_script(&rho))
+                .arg(setup_script(&rho, Start::IfNone))
                 .env("HOME", home)
                 .output()
                 .expect("sh runs");
@@ -236,10 +245,46 @@ mod tests {
 
         let missing = Command::new("sh")
             .arg("-c")
-            .arg(setup_script("no-such-rho-program"))
+            .arg(setup_script("no-such-rho-program", Start::IfNone))
             .output()
             .expect("sh runs");
         assert_eq!(missing.status.code(), Some(127));
+    }
+
+    /// Connecting again to a daemon that restarts or is replaced runs
+    /// the script with [`Start::Never`]: it asks the daemon for its socket
+    /// but starts none.
+    #[cfg(unix)]
+    #[test]
+    fn the_script_starts_the_daemon_only_when_asked() {
+        use std::process::Command;
+
+        use crate::fake_daemon::write_program;
+
+        let dir = tempfile::tempdir().expect("a folder");
+        let rho = dir.path().join("rho");
+        // Logs each run's arguments; its daemon status fails, as with none
+        // running.
+        write_program(
+            &rho,
+            r#"#!/bin/sh
+echo "$*" >> "$(dirname "$0")/ran"
+[ "$2" = status ] && exit 1
+exit 0
+"#,
+        );
+        let ran = |start| {
+            let _ = std::fs::remove_file(dir.path().join("ran"));
+            let status = Command::new("sh")
+                .arg("-c")
+                .arg(setup_script(&rho.display().to_string(), start))
+                .status()
+                .expect("sh runs");
+            assert!(!status.success(), "no daemon answers");
+            std::fs::read_to_string(dir.path().join("ran")).unwrap_or_default()
+        };
+        assert_eq!(ran(Start::IfNone), "daemon start\ndaemon status --json\n");
+        assert_eq!(ran(Start::Never), "daemon status --json\n");
     }
 
     #[test]

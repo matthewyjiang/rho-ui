@@ -50,7 +50,7 @@ pub use connection::MAX_SHELLS;
 use connection::{Lease, Purpose};
 
 use crate::{
-    daemon::{handshake, DaemonError, Machine},
+    daemon::{handshake, DaemonError, Machine, Start},
     exec::on_io,
     link::{Link, ScriptError},
     server::wire,
@@ -131,15 +131,17 @@ impl SshTarget {
 }
 
 /// Connects to the daemon `target` names, starting it there first if none
-/// runs, and completes the handshake as `hello`. Runs on the I/O runtime.
+/// runs and `start` says to, and completes the handshake as `hello`. Runs
+/// on the I/O runtime.
 pub(crate) async fn connect(
     target: &SshTarget,
     hello: ClientHello,
+    start: Start,
 ) -> Result<(Client, Notifications, HelloResponse, Machine), DaemonError> {
     let link = target.open_link().await?;
     let connection = Arc::clone(link.lease.connection());
     let link = Link::Ssh(link);
-    let setup = setup::run(&link, &target.rho).await?;
+    let setup = setup::run(&link, &target.rho, start).await?;
     let stream = connection.daemon(&setup.socket).await?;
     let (client, notifications, hello) = handshake(
         stream,

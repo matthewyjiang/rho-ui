@@ -32,14 +32,15 @@ use std::{
 use rho_protocol::{
     methods, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo, ConfigGetParams,
     ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams, ConfigSetParams,
-    ConfigWriter, DaemonNotification, DeleteWork, DetachReason, ErrorCode, FrameError,
-    HelloResponse, IdempotencyKey, IdleWake, JobListParams, LoginId, LoginOutcome, LoginPrompt,
-    ModelListParams, Notifications, RestartParams, SessionAnswerParams, SessionAttachParams,
-    SessionBackgroundStopParams, SessionCancelParams, SessionChange, SessionConfigureParams,
-    SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionHoldParams,
-    SessionListParams, SessionNewParams, SessionObserveParams, SessionPromptParams,
-    SessionRenameParams, SessionSteerParams, SessionSurfaceActionParams, SessionUnsteerParams,
-    SettingChange, SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    ConfigWriter, DaemonFeature, DaemonNotification, DeleteWork, DetachReason, ErrorCode,
+    FrameError, HelloResponse, IdempotencyKey, IdleWake, JobListParams, LoginId, LoginOutcome,
+    LoginPrompt, ModelListParams, Notifications, RestartParams, SessionAnswerParams,
+    SessionAttachParams, SessionBackgroundStopParams, SessionCancelParams, SessionChange,
+    SessionConfigureParams, SessionDeleteParams, SessionDetachParams, SessionForkParams,
+    SessionHoldParams, SessionListParams, SessionNewParams, SessionObserveParams,
+    SessionPromptParams, SessionRenameParams, SessionSteerParams, SessionSurfaceActionParams,
+    SessionUnsteerParams, SettingChange, SignIn, StatusParams, StopParams, TurnOutcome,
+    UnsteerOutcome,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -113,6 +114,19 @@ pub enum DaemonTarget {
     Server(ServerTarget),
 }
 
+impl DaemonTarget {
+    /// Whether the connection is this machine's own socket or pipe, which
+    /// closes for nothing but the daemon, unlike an ssh connection or a
+    /// `rho-ui serve` WebSocket.
+    pub fn is_direct(&self) -> bool {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Home { .. } | Self::Socket(_) => true,
+            _ => false,
+        }
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl DaemonTarget {
     /// The daemon of the rho home `rho` itself uses
@@ -130,6 +144,19 @@ impl DaemonTarget {
 /// pair must change ([`DaemonError::Incompatible`]), as rho-protocol has
 /// them.
 pub use rho_protocol::{RestartCost, VersionFix, VersionMismatch};
+
+/// How a daemon that says so ends ([`DaemonEvent::Stopping`]), as
+/// rho-protocol has it.
+pub use rho_protocol::DaemonEnding;
+
+/// Whether connecting may start the daemon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// When none runs, as [`Daemon::connect`] does.
+    IfNone,
+    /// Never, as [`Daemon::connect_running`] does.
+    Never,
+}
 
 /// Why the daemon could not be reached, or refused a request.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -245,6 +272,7 @@ pub struct DaemonInfo {
     pid: u32,
     skew: Option<RestartCost>,
     home: Option<PathBuf>,
+    says_how_it_ends: bool,
 }
 
 impl DaemonInfo {
@@ -271,6 +299,14 @@ impl DaemonInfo {
     /// no `HOME`, for a daemon on this machine.
     pub fn home(&self) -> Option<&Path> {
         self.home.as_deref()
+    }
+
+    /// Whether the daemon says how it ends before it closes a connection
+    /// ([`DaemonEvent::Stopping`]), so a close without that means it
+    /// ended some other way, as by a crash. Earlier daemons close without
+    /// a word.
+    pub fn says_how_it_ends(&self) -> bool {
+        self.says_how_it_ends
     }
 }
 
@@ -460,6 +496,10 @@ pub enum DaemonEvent {
         /// Whether it succeeded, failed (and why) or was cancelled.
         outcome: LoginOutcome,
     },
+    /// The daemon closes the connection next, and what it does then: the
+    /// last event, after every [`Self::Detached`]. Only from a daemon that
+    /// [`DaemonInfo::says_how_it_ends`].
+    Stopping(DaemonEnding),
 }
 
 /// The daemon's event stream. It ends when the connection does.
@@ -520,6 +560,9 @@ impl DaemonEvents {
                         login: finished.login,
                         outcome: finished.outcome,
                     });
+                }
+                DaemonNotification::DaemonStopping(stopping) => {
+                    return Some(DaemonEvent::Stopping(stopping.ending));
                 }
                 // Other clients' settings, which this client does not use.
                 _ => {}
@@ -639,7 +682,7 @@ pub(crate) async fn handshake(
     }
 }
 
-async fn open(target: DaemonTarget) -> Result<(Daemon, DaemonEvents), DaemonError> {
+async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvents), DaemonError> {
     let hello = ClientHello::frontend(ClientInfo {
         name: "rho-ui".to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -647,9 +690,13 @@ async fn open(target: DaemonTarget) -> Result<(Daemon, DaemonEvents), DaemonErro
     let (client, notifications, hello, machine) = match target {
         #[cfg(not(target_family = "wasm"))]
         DaemonTarget::Home { home, rho } => {
-            let rho = Command::new(crate::rho_install::find_rho(&rho));
-            let (client, notifications, hello) =
-                platform::endpoint::connect_or_start(home, rho, hello).await?;
+            let (client, notifications, hello) = match start {
+                Start::IfNone => {
+                    let rho = Command::new(crate::rho_install::find_rho(&rho));
+                    platform::endpoint::connect_or_start(home, rho, hello).await?
+                }
+                Start::Never => platform::endpoint::connect_running(home, hello).await?,
+            };
             (client, notifications, hello, Machine::this_process())
         }
         #[cfg(not(target_family = "wasm"))]
@@ -667,10 +714,13 @@ async fn open(target: DaemonTarget) -> Result<(Daemon, DaemonEvents), DaemonErro
             (client, notifications, hello, Machine::this_process())
         }
         #[cfg(not(target_family = "wasm"))]
-        DaemonTarget::Ssh(target) => ssh::connect(&target, hello).await?,
-        DaemonTarget::Server(target) => server::connect(&target, hello).await?,
+        DaemonTarget::Ssh(target) => ssh::connect(&target, hello, start).await?,
+        DaemonTarget::Server(target) => server::connect(&target, hello, start).await?,
     };
     let info = DaemonInfo {
+        says_how_it_ends: client
+            .daemon_features()
+            .contains(&DaemonFeature::StoppingNotice),
         version: hello.daemon.version,
         pid: hello.daemon.pid,
         skew: hello.skew.map(|skew| skew.restart),
@@ -768,7 +818,22 @@ impl Daemon {
     /// speaks another protocol version; the message then says which side
     /// to update.
     pub async fn connect(target: DaemonTarget) -> Result<(Daemon, DaemonEvents), DaemonError> {
-        exec::on_io(open(target)).await?
+        exec::on_io(open(target, Start::IfNone)).await?
+    }
+
+    /// Connects to the daemon as [`Self::connect`] does, but never starts
+    /// one: for a daemon that said it restarts, or that another client
+    /// replaces ([`DaemonEnding`]), which must not find a second one
+    /// started meanwhile. A socket left listening across a restart, as on
+    /// Unix, has the handshake wait until the daemon answers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::connect`], and when no daemon answers yet.
+    pub async fn connect_running(
+        target: DaemonTarget,
+    ) -> Result<(Daemon, DaemonEvents), DaemonError> {
+        exec::on_io(open(target, Start::Never)).await?
     }
 
     /// Who answered `rho/hello`.

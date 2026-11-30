@@ -69,6 +69,7 @@ use crate::{
 
 mod cards;
 mod configured;
+mod endings;
 mod filter;
 mod folder_chooser;
 mod lead_draft;
@@ -4001,13 +4002,10 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
     // The restart already happened: a stop now is no restart to wait for,
     // and rho-ui doesn't start the daemon again.
     stop_from_elsewhere(&mut ui);
-    ui.wait_until("a stop rho-ui can't tell", |_, cx, app| {
-        matches!(
-            app.machine_status(&MachineId::local(), cx),
-            Some(MachineStatus::Failed(_))
-        )
+    ui.wait_until("the stop", |_, cx, app| {
+        app.machine_status(&MachineId::local(), cx) == Some(MachineStatus::Stopped)
     });
-    ui.click("retry-local");
+    ui.click("start-daemon-local");
     // The list keeps its rows meanwhile: a click before the connection is
     // back finds no daemon to attach through.
     connected(&mut ui, &MachineId::local());
