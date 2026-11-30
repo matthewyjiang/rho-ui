@@ -1161,39 +1161,55 @@ impl Service for Fake {
         &self,
         params: SessionListParams,
     ) -> Result<SessionListResponse, RpcError> {
-        let state = self.lock();
-        let page = state.saved_page(params.cursor.as_deref())?;
-        Ok(SessionListResponse {
-            sessions: page
-                .sessions
-                .iter()
-                .map(|(id, session)| summary(id, session))
-                .collect(),
-            next_cursor: page.next_cursor,
-        })
+        let (answer, wait) = {
+            let state = self.lock();
+            let answer =
+                state
+                    .saved_page(params.cursor.as_deref())
+                    .map(|page| SessionListResponse {
+                        sessions: page
+                            .sessions
+                            .iter()
+                            .map(|(id, session)| summary(id, session))
+                            .collect(),
+                        next_cursor: page.next_cursor,
+                    });
+            (
+                answer,
+                state.answer_holds.of(Answers::SessionLists).arrive(),
+            )
+        };
+        hold::released(wait).await?;
+        answer
     }
 
     async fn list_sessions_detailed(
         &self,
         params: SessionListParams,
     ) -> Result<SessionListDetailedResponse, RpcError> {
-        let mut state = self.lock();
-        state.detailed_lists += 1;
-        if state.session_lists == SessionLists::Plain {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                "this rho daemon does not serve rho/session/list_detailed",
-            ));
-        }
-        let page = state.saved_page(params.cursor.as_deref())?;
-        let sessions = page
-            .sessions
-            .iter()
-            .map(|(id, session)| detailed(id, session));
-        Ok(SessionListDetailedResponse::new(
-            sessions.collect(),
-            page.next_cursor,
-        ))
+        let (answer, wait) = {
+            let mut state = self.lock();
+            state.detailed_lists += 1;
+            if state.session_lists == SessionLists::Plain {
+                return Err(RpcError::new(
+                    ErrorCode::MethodNotFound,
+                    "this rho daemon does not serve rho/session/list_detailed",
+                ));
+            }
+            let answer = state.saved_page(params.cursor.as_deref()).map(|page| {
+                let sessions = page
+                    .sessions
+                    .iter()
+                    .map(|(id, session)| detailed(id, session));
+                SessionListDetailedResponse::new(sessions.collect(), page.next_cursor)
+            });
+            (
+                answer,
+                state.answer_holds.of(Answers::SessionLists).arrive(),
+            )
+        };
+        hold::released(wait).await?;
+        answer
     }
 
     async fn search_sessions(
