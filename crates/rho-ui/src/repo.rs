@@ -1,12 +1,19 @@
 //! What a session's workspace is: project name and branch. On this machine,
 //! read straight from `.git` files: no `git` process, no git library. On a
-//! remote machine, from [`REMOTE_SCRIPT`], which runs `git` there.
+//! remote machine, from [`REMOTE_SCRIPT`], which runs `git` there and spots
+//! the project's icon too (see [`crate::project_icon`]).
 
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use rho_ui_core::platform;
 
-use crate::folders;
+use crate::{
+    folders,
+    project_icon::{self, Spotted},
+};
 
 /// A workspace's project, as the sidebar shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,13 +158,21 @@ pub(crate) fn project_root(work_tree: PathBuf, common_dir: &Path) -> PathBuf {
 }
 
 /// The POSIX `sh` script that reads the repositories of the folders given
-/// as its arguments, on a remote machine with `git`. After [`READ`], for
-/// each it prints four fields, each ended by a NUL: the work tree root, the
-/// common git dir, what `HEAD` holds (as its file would), and the origin
-/// remote's URL. All four are empty outside a git repository. Read with
+/// as its arguments after the first two, on a remote machine with `git`,
+/// and spots each project's icon: the first of the candidates the second
+/// argument lists, split at spaces, that is a file at the project's root.
+/// After [`READ`], for each folder it prints seven fields, each ended by a
+/// NUL: the work tree root, the common git dir, what `HEAD` holds (as its
+/// file would), and the origin remote's URL, all four empty outside a git
+/// repository; then the icon's candidate, its size in bytes, and what
+/// `cksum` prints for it when that is at most the first argument, all
+/// empty without one. It reads no more of an icon than one byte past that,
+/// whatever its size says: a `/proc` file says 0. Run it with [`remote_args`]; read it with
 /// [`parse_remote`].
 pub(crate) const REMOTE_SCRIPT: &str = r#"unset CDPATH
 printf 'rho-ui-repos\0'
+max=$1 icons=$2
+shift 2
 for dir do
   if top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null); then
     common=$(cd "$dir" && cd "$(git rev-parse --git-common-dir)" && pwd -P)
@@ -167,22 +182,54 @@ for dir do
       head=$(git -C "$dir" rev-parse -q --verify HEAD)
     fi
     url=$(git -C "$dir" config --get remote.origin.url)
+    case $common in
+      */.git) root=${common%/.git} ;;
+      *) root=$top ;;
+    esac
   else
-    top= common= head= url=
+    top= common= head= url= root=$dir
   fi
-  printf '%s\0%s\0%s\0%s\0' "$top" "$common" "$head" "$url"
+  icon= size= stamp=
+  for candidate in $icons; do
+    if [ -f "$root/$candidate" ]; then
+      icon=$candidate
+      size=$(ls -nL -- "$root/$candidate" | awk '{ print $5 }')
+      if [ "$size" -le "$max" ] 2>/dev/null; then
+        stamp=$(dd bs=$((max + 1)) count=1 2>/dev/null < "$root/$candidate" | cksum)
+        got=${stamp#* }
+        if [ "$got" -gt "$max" ]; then size=$got stamp=; fi
+      fi
+      break
+    fi
+  done
+  printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0' "$top" "$common" "$head" "$url" "$icon" "$size" "$stamp"
 done
 "#;
+
+/// The arguments of [`REMOTE_SCRIPT`] for `dirs`.
+pub(crate) fn remote_args(dirs: &[PathBuf]) -> Vec<OsString> {
+    [
+        project_icon::MAX_BYTES.to_string().into(),
+        project_icon::CANDIDATES.join(" ").into(),
+    ]
+    .into_iter()
+    .chain(dirs.iter().map(|dir| dir.clone().into_os_string()))
+    .collect()
+}
 
 /// Printed before [`REMOTE_SCRIPT`]'s fields, so whatever a login file
 /// prints comes first and is skipped.
 const READ: &[u8] = b"rho-ui-repos\0";
 
-/// The projects of `dirs`, from what [`REMOTE_SCRIPT`] printed for them.
-/// `None` if it printed something else, or the wrong number of fields.
-pub(crate) fn parse_remote(dirs: &[PathBuf], output: &[u8]) -> Option<Vec<Repo>> {
+/// The projects of `dirs`, from what [`REMOTE_SCRIPT`] printed for them,
+/// each with the icon it spotted. `None` if it printed something else, or
+/// the wrong number of fields.
+pub(crate) fn parse_remote(
+    dirs: &[PathBuf],
+    output: &[u8],
+) -> Option<Vec<(Repo, Option<Spotted>)>> {
     let fields = nul_fields(folders::after(output, READ)?)?;
-    let (facts, []) = fields.as_chunks::<4>() else {
+    let (facts, []) = fields.as_chunks::<7>() else {
         return None;
     };
     if facts.len() != dirs.len() {
@@ -194,11 +241,13 @@ pub(crate) fn parse_remote(dirs: &[PathBuf], output: &[u8]) -> Option<Vec<Repo>>
     let repos = dirs
         .iter()
         .zip(facts)
-        .map(|(dir, [top, common, head, url])| {
-            if top.is_empty() || common.is_empty() {
-                return folder(dir);
-            }
-            checkout(path(top), &path(common), text(url), text(head).as_deref())
+        .map(|(dir, [top, common, head, url, icon, size, stamp])| {
+            let repo = if top.is_empty() || common.is_empty() {
+                folder(dir)
+            } else {
+                checkout(path(top), &path(common), text(url), text(head).as_deref())
+            };
+            (repo, Spotted::parse(icon, size, stamp))
         })
         .collect();
     Some(repos)
@@ -494,7 +543,11 @@ mod tests {
     /// [`REMOTE_SCRIPT`], run with this machine's `git`, names each folder's
     /// project as reading its `.git` files here does: a main checkout with
     /// an origin, a linked worktree of it, a detached checkout, a folder
-    /// outside any repository, and one that isn't there.
+    /// outside any repository, and one that isn't there. It spots the same
+    /// icon as the files do, the first candidate of two, and the one over
+    /// the cap without reading it; and the icon [`project_icon::FETCH_SCRIPT`]
+    /// prints is the file's bytes, with the stamp the read gave, so an
+    /// unchanged icon isn't fetched again.
     // The script runs on remote machines, which are Unix.
     #[cfg(unix)]
     #[test]
@@ -532,22 +585,31 @@ mod tests {
             "../detached",
         ]);
         std::fs::create_dir(dir.join("plain")).unwrap();
+        // A PNG's bytes hold NULs, as the fetch's fields end with.
+        let icon = b"\x89PNG\r\n\x1a\n\0rho-ui-icons\0".to_vec();
+        for (file, bytes) in [
+            ("main/assets/logo.svg", b"<svg/>".to_vec()),
+            ("main/public/favicon.png", icon.clone()),
+        ] {
+            std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(file), bytes).unwrap();
+        }
+        std::fs::File::create(dir.join("plain/favicon.svg"))
+            .unwrap()
+            .set_len(project_icon::MAX_BYTES + 1)
+            .unwrap();
         let dirs: Vec<PathBuf> = ["main", "it's a tree", "detached", "plain", "gone"]
             .iter()
             .map(|name| dir.join(name))
             .collect();
 
-        let output = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(REMOTE_SCRIPT)
-            .arg("sh")
-            .args(&dirs)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
+        let output = crate::local::test::sh(REMOTE_SCRIPT, &remote_args(&dirs)).unwrap();
         // As a login file that prints would have it.
-        let output = [b"Welcome!\n".as_slice(), output.stdout.as_slice()].concat();
-        let remote = parse_remote(&dirs, &output).expect("four fields a folder");
+        let output = [b"Welcome!\n".as_slice(), output.as_slice()].concat();
+        let (remote, spotted): (Vec<Repo>, Vec<Option<Spotted>>) = parse_remote(&dirs, &output)
+            .expect("seven fields a folder")
+            .into_iter()
+            .unzip();
 
         let local: Vec<Repo> = dirs.iter().map(|dir| inspect(dir)).collect();
         assert_eq!(remote, local);
@@ -555,5 +617,36 @@ mod tests {
         assert_eq!(remote[1].head, Some(Head::Branch("feat".into())));
         assert_eq!(remote[1].root, dir.join("main"));
         assert_eq!(remote[3], folder(&dirs[3]));
+
+        let found = |spotted: Option<&Spotted>| spotted.map(|spotted| (spotted.file, spotted.size));
+        let here: Vec<_> = local
+            .iter()
+            .map(|repo| found(project_icon::spot_here(&repo.root).as_ref()))
+            .collect();
+        assert_eq!(
+            spotted
+                .iter()
+                .map(Option::as_ref)
+                .map(found)
+                .collect::<Vec<_>>(),
+            here
+        );
+        let png = Some(("public/favicon.png", u64::try_from(icon.len()).unwrap()));
+        let too_big = Some(("favicon.svg", project_icon::MAX_BYTES + 1));
+        assert_eq!(here, [png, png, png, too_big, None]);
+
+        let main = spotted[0].as_ref().unwrap();
+        let output = crate::local::test::sh(
+            project_icon::FETCH_SCRIPT,
+            &project_icon::fetch_args([
+                dir.join("main").join(main.file),
+                dir.join("plain/favicon.svg"),
+            ]),
+        )
+        .unwrap();
+        let fetched = project_icon::parse_fetched(&output, 2).expect("a field and bytes a file");
+        let first = fetched[0].as_ref().expect("the icon");
+        assert_eq!((&first.stamp, &first.bytes), (&main.stamp, &icon));
+        assert!(fetched[1].is_none(), "over the cap, no bytes");
     }
 }

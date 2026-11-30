@@ -8,11 +8,14 @@
 //! too. A remote machine whose repositories can't be read says why at the
 //! foot of the sidebar until a read succeeds. The saved sessions say how
 //! recently each was used, which dates the projects in the new-session
-//! picker.
+//! picker. Each read also finds the project's own icon
+//! ([`crate::project_icon`]), whose bytes are read again only when it
+//! changed.
 
 use std::{
     cmp::Reverse,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -22,6 +25,7 @@ use rho_ui_core::{platform, Daemon, Link};
 use crate::{
     folders::Reader,
     machines::{MachineId, Place},
+    project_icon::{self, IconFile, ProjectIcon, Spotted},
     repo::{self, Repo},
 };
 
@@ -37,6 +41,9 @@ pub(crate) struct Workspace {
     /// see [`Self::project_key`].
     pub(crate) short_name: SharedString,
     pub(crate) initials: SharedString,
+    /// The project's own icon, which its badge shows in place of the
+    /// initials, once read.
+    pub(crate) icon: Option<ProjectIcon>,
     pub(crate) branch: Option<SharedString>,
     /// The directory, with its machine's home directory shown as `~`.
     pub(crate) path: SharedString,
@@ -55,6 +62,7 @@ impl Workspace {
             name: repo.name.clone().into(),
             short_name: repo.short_name().to_owned().into(),
             initials: repo.initials().into(),
+            icon: None,
             branch: repo.head.as_ref().map(|head| head.name().to_owned().into()),
             repo,
             last_used: 0,
@@ -471,32 +479,159 @@ impl Workspaces {
         }
         if !local.is_empty() {
             let dirs = self.dirs(&local);
+            // Every project's icon here, by its root, which its worktrees
+            // share: each is read once.
+            let known: Vec<(PathBuf, ProjectIcon)> = self
+                .list
+                .iter()
+                .filter(|workspace| reads_here(workspace.machine()))
+                .filter_map(|workspace| {
+                    let icon = workspace.icon.clone()?;
+                    Some((workspace.root_path().to_owned(), icon))
+                })
+                .collect();
             cx.spawn(async move |this, cx| {
-                let repos = cx
+                let read: Vec<(Repo, Option<ProjectIcon>)> = cx
                     .background_executor()
-                    .spawn(async move { dirs.iter().map(|dir| repo::inspect(dir)).collect() })
+                    .spawn(async move {
+                        let mut icons: Vec<(PathBuf, Option<ProjectIcon>)> = Vec::new();
+                        dirs.iter()
+                            .map(|dir| {
+                                let repo = repo::inspect(dir);
+                                let read = icons.iter().find(|(root, _)| *root == repo.root);
+                                let icon = if let Some((_, icon)) = read {
+                                    icon.clone()
+                                } else {
+                                    let known = known
+                                        .iter()
+                                        .find(|(root, _)| *root == repo.root)
+                                        .map(|(_, icon)| icon);
+                                    let icon = project_icon::read_here(&repo.root, known);
+                                    icons.push((repo.root.clone(), icon.clone()));
+                                    icon
+                                };
+                                (repo, icon)
+                            })
+                            .collect()
+                    })
                     .await;
-                let _ = this.update(cx, |this, cx| this.set_repos(&local, repos, cx));
+                let _ = this.update(cx, |this, cx| {
+                    let (repos, icons): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+                    this.set_repos(&local, repos, cx);
+                    this.set_icons(local.iter().copied().zip(icons), cx);
+                });
             })
             .detach();
         }
         for (ssh, indices) in by_link {
             let dirs = self.dirs(&indices);
             cx.spawn(async move |this, cx| {
-                let read = match ssh.run_script(repo::REMOTE_SCRIPT, &dirs).await {
+                let args = repo::remote_args(&dirs);
+                let read = match ssh.run_script(repo::REMOTE_SCRIPT, &args).await {
                     Ok(output) => repo::parse_remote(&dirs, &output)
                         .ok_or_else(|| "The script printed something else.".to_owned()),
                     Err(error) => Err(error.to_string()),
                 };
                 let _ = this.update(cx, |this, cx| match read {
-                    Ok(repos) => {
+                    Ok(read) => {
                         this.set_unread(&ssh, None, cx);
+                        let (repos, spotted): (Vec<_>, Vec<_>) = read.into_iter().unzip();
                         this.set_repos(&indices, repos, cx);
+                        this.spotted(&ssh, &indices, spotted, cx);
                     }
                     Err(why) => this.set_unread(&ssh, Some(why.as_str()), cx),
                 });
             })
             .detach();
+        }
+    }
+
+    /// Takes the icons a remote machine's read spotted for `indices`: keeps
+    /// each that hasn't changed, and fetches the bytes of the rest over
+    /// `link`. A fetch that fails leaves them as they were, for the next
+    /// read to fetch again.
+    fn spotted(
+        &mut self,
+        link: &Link,
+        indices: &[usize],
+        spotted: Vec<Option<Spotted>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut settled = Vec::new();
+        // Each file to fetch once, for every workspace of its project.
+        let mut fetch: Vec<(Vec<usize>, &'static str, PathBuf)> = Vec::new();
+        for (&ix, spotted) in indices.iter().zip(spotted) {
+            let Some(spotted) = spotted else {
+                settled.push((ix, None));
+                continue;
+            };
+            let root = self.list[ix].root();
+            let known = self
+                .list
+                .iter()
+                .filter(|workspace| workspace.root() == root)
+                .find_map(|workspace| ProjectIcon::settle(workspace.icon.as_ref(), &spotted));
+            if let Some(icon) = known {
+                settled.push((ix, Some(icon)));
+                continue;
+            }
+            let path = root.path.join(spotted.file);
+            match fetch.iter_mut().find(|(_, _, known)| *known == path) {
+                Some((theirs, _, _)) => theirs.push(ix),
+                None => fetch.push((vec![ix], spotted.file, path)),
+            }
+        }
+        self.set_icons(settled, cx);
+        if fetch.is_empty() {
+            return;
+        }
+        let link = link.clone();
+        cx.spawn(async move |this, cx| {
+            let args = project_icon::fetch_args(fetch.iter().map(|(_, _, path)| path.clone()));
+            let Ok(output) = link.run_script(project_icon::FETCH_SCRIPT, &args).await else {
+                return;
+            };
+            // Hashing the bytes takes milliseconds at the cap: off the UI thread.
+            let icons = cx.background_executor().spawn(async move {
+                let fetched = project_icon::parse_fetched(&output, fetch.len())?;
+                let icons: Vec<(usize, Option<ProjectIcon>)> = fetch
+                    .into_iter()
+                    .zip(fetched)
+                    .flat_map(|((indices, file, _), fetched)| {
+                        let icon = fetched.map(|fetched| {
+                            let file = IconFile::new(file, fetched.stamp, fetched.bytes);
+                            ProjectIcon::Read(Arc::new(file))
+                        });
+                        indices.into_iter().map(move |ix| (ix, icon.clone()))
+                    })
+                    .collect();
+                Some(icons)
+            });
+            let Some(icons) = icons.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| this.set_icons(icons, cx));
+        })
+        .detach();
+    }
+
+    /// Takes each icon read for the workspace at its index, and notifies
+    /// only if one changed.
+    fn set_icons(
+        &mut self,
+        icons: impl IntoIterator<Item = (usize, Option<ProjectIcon>)>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let mut changed = false;
+        for (ix, icon) in icons {
+            let workspace = &mut self.list[ix];
+            if workspace.icon != icon {
+                workspace.icon = icon;
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
         }
     }
 
