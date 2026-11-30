@@ -29,28 +29,53 @@ runs:
 
     # GPUI has no offscreen renderer for Windows, so there the UI tests
     # draw with its wgpu one on Mesa lavapipe, as on Linux. Windows has no
-    # Vulkan loader of its own: the runtime gives vulkan-1.dll, and the
-    # action registers lavapipe as the driver.
+    # Vulkan loader of its own: LunarG's runtime gives vulkan-1.dll, and
+    # lavapipe is registered as the driver.
+    #
+    # Both are pinned, with their hashes, so a run picks up no new loader
+    # or driver and the screenshots stay the same. Lavapipe comes from
+    # jakoch/rasterizers' Windows builds: to move it, take another
+    # lavapipe-win64 zip from that repo's releases (its versions.json lists
+    # them) and update the URL and hash. jakoch/install-vulkan-sdk-action
+    # did this before, but took the latest lavapipe and, done after 6 s,
+    # sat until 185 s on an HTTP connection it left open.
     - name: Install Vulkan and lavapipe
       if: runner.os == 'Windows' && inputs.lavapipe == 'true'
-      # v1.8.1. The runtime is pinned so a run doesn't pick up a new one.
-      uses: jakoch/install-vulkan-sdk-action@7fe84289ddbf750f7eff9f8e4588e600e1dd06c8
-      with:
-        vulkan_version: 1.4.363.0
-        install_runtime_only: true
-        install_lavapipe: true
-        # It reads release lists through GitHub's API, whose anonymous
-        # limit of 60 an hour a runner's shared address runs out of.
-        github_token: ${{ github.token }}
-    - name: Put the Vulkan loader on PATH
-      if: runner.os == 'Windows' && inputs.lavapipe == 'true'
       shell: pwsh
+      env:
+        RUNTIME_URL: https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/vulkan-runtime-components.zip
+        RUNTIME_SHA256: a25a927aa8b9f0371048f1861cf88ac3b9bc9b1fb332c42d897c8ab32695769a
+        LAVAPIPE_URL: https://github.com/jakoch/rasterizers/releases/download/20260413/lavapipe-win64-25.2.5.zip
+        LAVAPIPE_SHA256: 41abababf99235a47828e54af6d86f47cbea9c5b5baafecc4f20120dc969b6bd
       run: |
-        if (-not $env:VULKAN_SDK) { throw "the Vulkan step set no VULKAN_SDK" }
-        $loader = Get-ChildItem -Path $env:VULKAN_SDK -Recurse -Filter vulkan-1.dll |
-          Where-Object { $_.DirectoryName -match 'x64' } | Select-Object -First 1
-        if (-not $loader) { throw "no x64 vulkan-1.dll under $env:VULKAN_SDK" }
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+        $dir = Join-Path $env:RUNNER_TEMP vulkan
+        # Downloads the zip at $url into the folder $to, checked against $sha.
+        function Get-Pinned($url, $sha, $to) {
+          New-Item -ItemType Directory -Path $to -Force | Out-Null
+          $zip = "$to.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          $got = (Get-FileHash -Algorithm SHA256 $zip).Hash
+          if ($got -ne $sha) { throw "$url has SHA-256 $got, not the pinned $sha" }
+          # Windows' own tar (bsdtar) unpacks zips; Git's, also on PATH, doesn't.
+          & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $to
+          if ($LASTEXITCODE) { throw "couldn't unpack $zip" }
+        }
+        Get-Pinned $env:RUNTIME_URL $env:RUNTIME_SHA256 "$dir\runtime"
+        Get-Pinned $env:LAVAPIPE_URL $env:LAVAPIPE_SHA256 "$dir\lavapipe"
+
+        $loader = Get-ChildItem -Path "$dir\runtime" -Recurse -Filter vulkan-1.dll |
+          Where-Object { $_.Directory.Name -eq 'x64' } | Select-Object -First 1
+        if (-not $loader) { throw "no x64 vulkan-1.dll in the Vulkan runtime" }
         $loader.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append
+
+        $icd = "$dir\lavapipe\share\vulkan\icd.d\lvp_icd.x86_64.json"
+        if (-not (Test-Path $icd)) { throw "lavapipe's zip has no $icd" }
+        $drivers = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+        New-Item -Path $drivers -Force | Out-Null
+        # The value's name is the driver's manifest; 0 enables it.
+        New-ItemProperty -Path $drivers -Name $icd -PropertyType DWord -Value 0 -Force | Out-Null
 
     # Rust and Zig: libghostty-vt's build script builds Ghostty with Zig.
     # Third-party actions are pinned by commit, as they make what the
