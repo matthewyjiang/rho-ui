@@ -31,6 +31,18 @@ use self::local::LocalPty;
 /// isn't installed on most machines, a remote one least of all.
 pub(super) const TERM: &str = "xterm-256color";
 
+/// What the terminal calls itself to a shell rho-ui starts, the desktop
+/// app's or `rho-ui serve`'s, with [`TERM_PROGRAM_VERSION`]: otherwise it
+/// would see whatever terminal started rho-ui.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) const TERM_PROGRAM: &str = "rho-ui";
+#[cfg(not(target_family = "wasm"))]
+pub(crate) const TERM_PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The terminal's answer to XTVERSION (`CSI > q`), which reaches a program
+/// on a remote machine too, where sshd passes no `TERM_PROGRAM`.
+pub(super) const XTVERSION: &str = concat!("rho-ui ", env!("CARGO_PKG_VERSION"));
+
 /// The most reads of the program's output, each up to `local.rs`'s
 /// `READ_BYTES`, that wait for the UI thread. Past it the reader thread
 /// waits, and so does a program printing faster than the screen takes it,

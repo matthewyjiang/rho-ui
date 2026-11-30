@@ -66,10 +66,14 @@ use self::files::FilesSurface;
 use self::lead_work::WorkSurface;
 use self::pull_request::PullRequestSurface;
 use self::tabs::{Tab, TabKey, TabSet};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use self::terminal::add_symbols_font;
 pub(crate) use self::terminal::{Direction, PaneCommand, TerminalShell};
 use self::terminal::{Emptied, TerminalTab};
 #[cfg(test)]
-pub(crate) use self::terminal::{TerminalView, PROGRAM_POLL};
+pub(crate) use self::terminal::{TerminalView, PROGRAM_POLL, SYMBOLS_FONT};
+#[cfg(unix)]
+pub(crate) use self::terminal::{TERM_PROGRAM, TERM_PROGRAM_VERSION};
 use crate::{
     leads::Kind,
     machines::{Place, SessionKey},

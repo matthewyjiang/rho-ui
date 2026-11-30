@@ -31,6 +31,7 @@
 
 mod mouse;
 mod program;
+mod symbols;
 mod tab;
 
 use std::{ops::Range, path::PathBuf, time::Duration};
@@ -69,6 +70,13 @@ use rho_ui_core::platform;
 
 use self::mouse::{Mouse, Pressed, Released};
 use self::program::{Control, Input, Program, OUTPUT_QUEUE, TERM};
+#[cfg(unix)]
+pub(crate) use self::program::{TERM_PROGRAM, TERM_PROGRAM_VERSION};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use self::symbols::add_symbols_font;
+#[cfg(test)]
+pub(crate) use self::symbols::SYMBOLS_FONT;
+use self::symbols::{IconFont, Symbol};
 pub(crate) use self::tab::{Direction, PaneCommand};
 pub(super) use self::tab::{Emptied, TerminalTab};
 use crate::{folders::Reader, machines::Place, workspaces::Workspaces};
@@ -344,6 +352,7 @@ impl TerminalView {
             .set_scrollback_max_lines(Some(SCROLLBACK_LINES))
             .and_then(|terminal| terminal.set_terminfo_name(TERM))
             .and_then(|terminal| terminal.on_pty_write(move |_, data| replies.write(data.to_vec())))
+            .and_then(|terminal| terminal.on_xtversion(|_| Some(program::XTVERSION)))
             .map_err(|error| error.to_string())?;
 
         let ghostty = |error: libghostty_vt::Error| error.to_string();
@@ -652,8 +661,9 @@ impl TerminalView {
     }
 
     /// What the screen shows, copied out of libghostty for one frame.
-    /// Selected cells get `selection` over their background.
-    fn frame(&mut self, font: &Font, selection: Hsla) -> Frame {
+    /// Selected cells get `selection` over their background; `has_glyph`
+    /// says whether `font` draws a character, for [`Symbol::of`].
+    fn frame(&mut self, font: &Font, selection: Hsla, has_glyph: impl Fn(char) -> bool) -> Frame {
         let mut frame = Frame::default();
         let Ok(snapshot) = self.render.update(&self.terminal) else {
             return frame;
@@ -729,6 +739,18 @@ impl TerminalView {
                         color: Some(fg),
                         wavy: false,
                     });
+                // A symbol leaves a space in the text, which keeps its
+                // underline.
+                if let Some(symbol) = Symbol::of(&text, &has_glyph) {
+                    line.symbols.push(SymbolCell {
+                        column,
+                        at: line.text.len(),
+                        symbol,
+                        color: fg,
+                    });
+                    text.clear();
+                    text.push(' ');
+                }
                 line.push(&text, run_font, fg, underline);
                 column += 1;
             }
@@ -755,10 +777,17 @@ impl TerminalView {
     #[cfg(test)]
     pub(crate) fn text(&mut self) -> Vec<String> {
         let font = gpui_kit::font("monospace");
-        self.frame(&font, Hsla::default())
+        self.frame(&font, Hsla::default(), |_| false)
             .lines
             .into_iter()
-            .map(|line| line.text.trim_end().to_owned())
+            .map(|line| {
+                let mut text = line.text;
+                for cell in line.symbols.iter().rev() {
+                    let symbol = cell.symbol.char().to_string();
+                    text.replace_range(cell.at..=cell.at, &symbol);
+                }
+                text.trim_end().to_owned()
+            })
             .collect()
     }
 }
@@ -905,13 +934,27 @@ impl EntityInputHandler for TerminalView {
     }
 }
 
-/// One row of the screen: its text, styled in runs, and the cells whose
-/// background isn't the terminal's.
+/// One row of the screen: its text, styled in runs, the cells whose
+/// background isn't the terminal's, and the cells drawn apart from the text.
 #[derive(Default)]
 struct Line {
     text: String,
     runs: Vec<TextRun>,
     backgrounds: Vec<(u16, Hsla)>,
+    symbols: Vec<SymbolCell>,
+}
+
+/// A cell of a [`Line`] drawn as a [`Symbol`]: the line's text holds a
+/// space in its place, at byte `at`.
+struct SymbolCell {
+    column: u16,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only tests read the screen as text")
+    )]
+    at: usize,
+    symbol: Symbol,
+    color: Hsla,
 }
 
 impl Line {
@@ -962,7 +1005,10 @@ impl Render for TerminalView {
             .advance(font_id, font_size, 'm')
             .map_or(font_size * 0.6, |advance| advance.width);
         let cell = size(cell_width, line_height);
-        let frame = self.frame(&font, selection);
+        let frame = self.frame(&font, selection, |c| {
+            symbols::has_glyph(&font, font_size, c, window)
+        });
+        let icons = IconFont::new(cell_width, window);
         let focus = self.focus.clone();
         let focused = focus.is_focused(window);
         let view = cx.entity();
@@ -1000,7 +1046,8 @@ impl Render for TerminalView {
                             cx,
                         );
                         listen_to_mouse(&view, hitbox, window);
-                        paint(&frame, &grid, font_size, (focused, cursor), window, cx);
+                        let fonts = (font_size, &icons);
+                        paint(&frame, &grid, fonts, (focused, cursor), window, cx);
                     },
                 )
                 .size_full(),
@@ -1036,11 +1083,12 @@ fn listen_to_mouse(view: &Entity<TerminalView>, hitbox: Hitbox, window: &mut Win
     });
 }
 
-/// Draws `frame` on `grid`.
+/// Draws `frame` on `grid`, its text at `font_size` and its icons in
+/// `icons`.
 fn paint(
     frame: &Frame,
     grid: &Grid,
-    font_size: Pixels,
+    (font_size, icons): (Pixels, &IconFont),
     (focused, cursor_color): (bool, Hsla),
     window: &mut Window,
     cx: &mut App,
@@ -1072,6 +1120,12 @@ fn paint(
         );
         let origin = grid.cell_bounds(0, row).origin;
         let _ = shaped.paint(origin, height, TextAlign::Left, None, window, cx);
+    }
+    for (row, line) in (0..).zip(&frame.lines) {
+        for cell in &line.symbols {
+            let bounds = grid.cell_bounds(cell.column, row);
+            cell.symbol.paint(bounds, cell.color, icons, window, cx);
+        }
     }
     if let Some((marked, (column, row))) = &frame.marked {
         // Unforced widths, as composed text may hold wide characters.

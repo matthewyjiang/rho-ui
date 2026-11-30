@@ -15,7 +15,7 @@ use futures::{
 use gpui_kit::SharedString;
 use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 
-use super::{Control, Input, Program, OUTPUT_QUEUE, TERM};
+use super::{Control, Input, Program, OUTPUT_QUEUE, TERM, TERM_PROGRAM, TERM_PROGRAM_VERSION};
 
 /// The most bytes one read of the pseudo-terminal takes.
 const READ_BYTES: usize = 64 * 1024;
@@ -32,6 +32,8 @@ impl Program {
             .map_err(|error| error.to_string())?;
         command.env("TERM", TERM);
         command.env("COLORTERM", "truecolor");
+        command.env("TERM_PROGRAM", TERM_PROGRAM);
+        command.env("TERM_PROGRAM_VERSION", TERM_PROGRAM_VERSION);
         let child = pair
             .slave
             .spawn_command(command)
