@@ -21,6 +21,7 @@
 #[cfg(not(target_family = "wasm"))]
 use std::process::Command;
 use std::{
+    io,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -204,6 +205,9 @@ impl From<ClientError> for DaemonError {
         }
         match error {
             ClientError::Closed => Self::Closed,
+            // A request written as the daemon closed the connection, before
+            // the client read that it did.
+            ClientError::Frame(FrameError::Io(error)) if gone(error.kind()) => Self::Closed,
             ClientError::Rpc { error, .. } => match error.error_code() {
                 Some(ErrorCode::SessionBusy | ErrorCode::NotSteerable) => Self::Busy(error.message),
                 Some(ErrorCode::ConfigConflict) => Self::Conflict(error.message),
@@ -216,6 +220,18 @@ impl From<ClientError> for DaemonError {
             other => Self::Unreachable(other.to_string()),
         }
     }
+}
+
+/// Whether a stream failed with `kind` because its peer closed it.
+fn gone(kind: io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::UnexpectedEof
+    )
 }
 
 /// Why the daemon did not take an action on a surface
@@ -1634,5 +1650,27 @@ impl Daemon {
             .request::<methods::SessionDelete>(&params)
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A request written as the daemon closes the connection fails on the
+    /// stream before the client reads the close; it is lost with the
+    /// connection, as one the close cut short is, so the app follows the
+    /// daemon's ending and sends a prompt again rather than show an error.
+    /// Any other stream failure stays one.
+    #[test]
+    fn a_write_the_daemons_close_broke_is_a_closed_connection() {
+        let failed = |kind: io::ErrorKind| {
+            DaemonError::from(ClientError::Frame(FrameError::Io(kind.into())))
+        };
+        for kind in [io::ErrorKind::BrokenPipe, io::ErrorKind::ConnectionReset] {
+            assert_eq!(failed(kind), DaemonError::Closed, "{kind:?}");
+        }
+        let denied = failed(io::ErrorKind::PermissionDenied);
+        assert!(matches!(denied, DaemonError::Unreachable(_)), "{denied:?}");
     }
 }
