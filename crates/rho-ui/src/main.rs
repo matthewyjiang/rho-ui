@@ -155,6 +155,7 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         ArrowLeftRight,
+        Webhook,
         GitBranch,
         FolderGit2,
         Download,

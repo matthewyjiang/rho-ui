@@ -2823,6 +2823,13 @@ impl RhoApp {
     ) -> Option<(Option<rho_ui_core::ReportError>, Option<u64>, usize)> {
         self.panel.read(cx).context_read(cx)
     }
+    /// What the right panel's Hooks surface last read, as
+    /// [`crate::right_panel::RightPanel::hooks_read`] says, if it is open,
+    /// for UI tests.
+    #[cfg(test)]
+    pub(crate) fn hooks_read(&self, cx: &App) -> Option<crate::right_panel::HooksRead> {
+        self.panel.read(cx).hooks_read(cx)
+    }
     /// The right panel's tabs, in order, for UI tests.
     pub(crate) fn panel_tabs(&self, cx: &App) -> Vec<crate::right_panel::Surface> {
         self.panel.read(cx).tab_order()

@@ -582,7 +582,8 @@ fn pull_request_refusals_read_as_what_they_are() {
 /// A session's reports come between turns, typed: a turn under way reads
 /// as busy, a session the daemon hasn't loaded as such, and a daemon from
 /// before typed reports as one that serves none, so the app can say each
-/// plainly rather than fail.
+/// plainly rather than fail. A rho that would reload the session's hooks
+/// to report them isn't asked for that report.
 #[test]
 fn reports_come_between_turns_and_refusals_read_as_what_they_are() {
     let older = FakeDaemon::start(Script {
@@ -637,6 +638,20 @@ fn reports_come_between_turns_and_refusals_read_as_what_they_are() {
             .session_report::<SessionProviderContextReport>(id)
             .await;
         assert!(native.is_ok(), "{native:?}");
+
+        // A rho before 3.8 reloads the session's hooks to report them, so
+        // it isn't asked; it reports the rest.
+        served.set_version("3.7.2");
+        let (daemon, _events) = connect(&served).await;
+        let session = new_session(&daemon).await;
+        let hooks = daemon
+            .session_report::<SessionHooksReport>(session.id())
+            .await;
+        assert_eq!(hooks, Err(ReportError::Unserved));
+        let context = daemon
+            .session_report::<SessionContextReport>(session.id())
+            .await;
+        assert!(context.is_ok(), "{context:?}");
     });
 }
 

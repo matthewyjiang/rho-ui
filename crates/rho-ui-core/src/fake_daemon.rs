@@ -321,7 +321,7 @@ use pull_requests::FakePullRequests;
 pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY};
 pub use recorded::{RecordedChange, RecordedSession, RecordedTurn, Recorder, Recording};
 use reports::FakeReports;
-pub use reports::ReportMethod;
+pub use reports::{ProjectHooks, ReportMethod};
 use secrets::FakeSecrets;
 use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};

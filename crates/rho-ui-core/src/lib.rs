@@ -71,12 +71,15 @@ pub use rho_install::{RhoCheck, RhoInstall, Update};
 pub use rho_protocol::display::{
     NotificationId, NotificationItem, NotificationOutcome, NotificationSubject,
 };
+/// What [`Daemon::reload_hooks`] did, as rho-protocol has it.
+pub use rho_protocol::methods::HooksReloadOutcome;
 /// A session's reports, which [`Daemon::session_report`] reads, as
 /// rho-protocol has them.
 pub use rho_protocol::methods::{
     ContextBasis, ContextMessageKind, ContextMessagePart, ContextPromptPart, ContextToolResultPart,
-    ContextToolSchemaPart, PromptSourceKind, SessionCompactionReport, SessionContextReport,
-    SessionHooksReport, SessionProviderContextReport, ToolSchemaOrigin,
+    ContextToolSchemaPart, HookActivityRecord, HookOutcome, PromptSourceKind,
+    SessionCompactionReport, SessionContextReport, SessionHooksReport,
+    SessionProviderContextReport, ToolSchemaOrigin,
 };
 /// The mark [`Daemon::mark_session`] sets, as rho-protocol has it.
 pub use rho_protocol::NewSessionMark;

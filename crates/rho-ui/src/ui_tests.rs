@@ -28,10 +28,10 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
-        report, write_program, Answers, FakeDaemon, PullRequestMethods, Script, SessionLists,
-        Started, TuiJob, COMPACTED, KEY_AUTH, LOGIN_AUTH, PULL_REQUEST_BODY, QUESTION_REASON,
-        QUESTION_REASON_AT_LENGTH, REFUSED_KEY, SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK,
-        TUI_SESSION, UNCHECKED_KEY, WORKFLOW_ERROR,
+        report, write_program, Answers, FakeDaemon, ProjectHooks, PullRequestMethods, Script,
+        SessionLists, Started, TuiJob, COMPACTED, KEY_AUTH, LOGIN_AUTH, PULL_REQUEST_BODY,
+        QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY, SUBAGENT_AGENT, SUBAGENT_MODEL,
+        SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WORKFLOW_ERROR,
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
     Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, Form, InputRequest,
@@ -7483,6 +7483,148 @@ fn the_context_ring_opens_what_fills_the_context() {
     // When the answer comes only after the view caught up, as from a busy
     // daemon, the view catching up reads again too.
     let_go_and_come_back(&mut ui, &key, Answer::Late);
+}
+
+/// The panel's Hooks surface shows the hooks the session runs, and reads
+/// them again as a turn ends: a hooks file edited meanwhile shows as hooks
+/// the session doesn't run yet. Reload has the daemon load the files
+/// again, but not during a turn; then the session runs what they define.
+/// A file rho can't load keeps the hooks the session ran, and says so, as
+/// does a project's file it doesn't trust; with no files, none run.
+#[test]
+fn the_hooks_surface_shows_and_reloads_the_sessions_hooks() {
+    use rho_ui_core::HookStatus::{Active, Pending, Stale, Untrusted};
+    let mut ui = Harness::start("hooks", Script::default());
+    new_session_with(&mut ui, "list files");
+    approve_turn(&mut ui);
+    let key = active_key(&mut ui);
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.click("open-surface-hooks");
+    let original = [
+        ("user:notify", Active),
+        ("project:fmt", Active),
+        ("project:lint", Active),
+    ];
+    let landed = wait_for_hooks(&mut ui, "the hooks", 0, &original);
+    ui.act(|window, _| {
+        assert!(is_visible(window, "panel-tab-hooks"));
+        assert!(is_visible(window, "hooks-run-0"), "the latest runs show");
+        assert!(
+            !is_visible(window, "hooks-changed"),
+            "the files are as loaded"
+        );
+    });
+    ui.shot("hooks");
+    ui.click("hooks-hook-project:fmt");
+    // Past the panel's reveal.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("what the hook runs", |window, _, _| {
+        is_visible(window, "hooks-hook-project:fmt-contract")
+    });
+    ui.shot("open");
+
+    // Edited during a turn, which refuses a reload; its end reads again.
+    ui.fake().set_hooks_file(&key.id, ProjectHooks::Edited);
+    ui.send("list files");
+    ui.wait_until("the approval card", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    ui.click("hooks-reload");
+    ui.wait_until("the reload refused as busy", |window, _, _| {
+        is_visible(window, "hooks-reload-answer")
+    });
+    ui.shot("busy");
+    approve_turn(&mut ui);
+    let edited = [
+        ("user:notify", Active),
+        ("project:fmt", Active),
+        ("project:test", Pending),
+        ("project:lint", Stale),
+    ];
+    let landed = wait_for_hooks(&mut ui, "the hooks at the turn's end", landed, &edited);
+    ui.act(|window, _| {
+        assert!(is_visible(window, "hooks-changed"));
+        assert!(
+            !is_visible(window, "hooks-reload-answer"),
+            "the turn's end clears what the reload said"
+        );
+    });
+    assert_eq!(ui.fake().hook_reloads(), 0, "a turn refuses a reload");
+    ui.shot("changed");
+
+    ui.click("hooks-reload");
+    let reloaded = [
+        ("user:notify", Active),
+        ("project:fmt", Active),
+        ("project:test", Active),
+    ];
+    let landed = wait_for_hooks(&mut ui, "the reloaded hooks", landed, &reloaded);
+    assert_eq!(ui.fake().hook_reloads(), 1);
+    ui.act(|window, _| {
+        assert!(is_visible(window, "hooks-reload-answer"));
+        assert!(!is_visible(window, "hooks-changed"));
+    });
+    ui.shot("reloaded");
+
+    // rho keeps the hooks it ran while a file doesn't load.
+    ui.fake().set_hooks_file(&key.id, ProjectHooks::Invalid);
+    ui.click("hooks-reload");
+    let landed = wait_for_hooks(&mut ui, "the hooks kept", landed, &reloaded);
+    ui.act(|window, _| {
+        assert!(is_visible(window, "hooks-refused"));
+        assert!(is_visible(window, "hooks-invalid"));
+    });
+    assert_eq!(ui.fake().hook_reloads(), 1, "rho refused it");
+    ui.shot("refused");
+
+    ui.fake().set_hooks_file(&key.id, ProjectHooks::Untrusted);
+    ui.click("hooks-reload");
+    let untrusted = [
+        ("user:notify", Active),
+        ("project:fmt", Untrusted),
+        ("project:lint", Untrusted),
+    ];
+    let landed = wait_for_hooks(&mut ui, "the untrusted hooks", landed, &untrusted);
+    ui.act(|window, _| assert!(is_visible(window, "hooks-untrusted")));
+    ui.shot("untrusted");
+
+    ui.fake().set_hooks_file(&key.id, ProjectHooks::Absent);
+    ui.click("hooks-reload");
+    wait_for_hooks(&mut ui, "no hooks", landed, &[]);
+    ui.act(|window, _| assert!(is_visible(window, "hooks-empty")));
+    assert_eq!(ui.fake().hook_reloads(), 3);
+    ui.shot("empty");
+}
+
+/// Allows the turn's command and waits for the turn to end.
+fn approve_turn(ui: &mut Harness) {
+    ui.wait_until("the approval card", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the turn to finish", |session| {
+        session.state() == &RunState::Idle
+    });
+}
+
+/// Waits for a read of the Hooks surface after the `landed`th that found
+/// `hooks`, and returns how many have landed.
+fn wait_for_hooks(
+    ui: &mut Harness,
+    what: &str,
+    landed: usize,
+    hooks: &[(&str, rho_ui_core::HookStatus)],
+) -> usize {
+    let want: Vec<(String, rho_ui_core::HookStatus)> = hooks
+        .iter()
+        .map(|&(id, status)| (id.to_owned(), status))
+        .collect();
+    ui.wait_until(what, |_, cx, app| {
+        app.hooks_read(cx)
+            .is_some_and(|read| read.failed.is_none() && read.landed > landed && read.hooks == want)
+    });
+    let read = ui.cx.update(|cx| ui.app.read(cx).hooks_read(cx));
+    read.expect("the hooks tab is open").landed
 }
 
 /// When the daemon answers [`let_go_and_come_back`]'s first read.
