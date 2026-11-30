@@ -49,7 +49,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
     v_flex, ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, Selectable as _,
-    Sizable as _,
+    Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -75,6 +75,7 @@ pub(crate) use self::terminal::{TerminalView, PROGRAM_POLL, SYMBOLS_FONT};
 #[cfg(unix)]
 pub(crate) use self::terminal::{TERM_PROGRAM, TERM_PROGRAM_VERSION};
 use crate::{
+    design::{space, CHROME, PANE_INSET},
     leads::Kind,
     machines::{Place, SessionKey},
     path_links::Located,
@@ -101,6 +102,10 @@ const MIN_WIDTH_REMS: f32 = 16.;
 /// buttons in about 400px, and the composer sits 40px in from the pane's
 /// edges.
 pub(crate) const MIN_PANE_REMS: f32 = 30.;
+
+/// A tab's size in the header, and its +. Tabs carry labels, so they stay a
+/// size under the header's controls, to fit more of them.
+const TAB: Size = Size::Small;
 
 /// What the panel can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -388,7 +393,7 @@ pub(crate) fn toggle_button(cx: &App) -> Button {
     };
     Button::new("toggle-right-panel")
         .ghost()
-        .small()
+        .with_size(CHROME)
         .icon(icon)
         .accessibility_label(label)
         .tooltip_with_action(label, &crate::ToggleRightPanel, Some("RhoApp"))
@@ -1172,8 +1177,7 @@ impl RightPanel {
             let session = session.clone();
             Button::new(SharedString::from(format!("close-panel-tab-{id}")))
                 .ghost()
-                .xsmall()
-                .compact()
+                .with_size(TAB.smaller())
                 .icon(IconName::Close)
                 .accessibility_label("Close")
                 .tooltip("Close")
@@ -1190,12 +1194,14 @@ impl RightPanel {
         let view = cx.entity().downgrade();
         let button = Button::new(SharedString::from(format!("panel-tab-{id}")))
             .ghost()
-            .small()
+            .with_size(TAB)
             .selected(set.active == Some(key))
             .accessibility_label(label.clone())
             .child(
+                // As big as the close button it holds: Kit's xsmall icon
+                // button, 1.25 rem (`button.rs`, `Size::XSmall => size_5`).
                 h_flex()
-                    .size_4()
+                    .size_5()
                     .items_center()
                     .justify_center()
                     .child(lead),
@@ -1253,8 +1259,7 @@ impl RightPanel {
         h_flex()
             .flex_shrink_0()
             .h(rems(TOP_ROW_REMS))
-            .gap_1()
-            // The title bar's inset, so the toggle doesn't move.
+            .gap(space::SIBLING)
             .pl_4()
             .border_b_1()
             .border_color(cx.theme().border)
@@ -1276,7 +1281,7 @@ impl RightPanel {
                     .children(self.offers_more(cx).then(|| {
                         Button::new("panel-surfaces")
                             .ghost()
-                            .small()
+                            .with_size(TAB)
                             .icon(IconName::Plus)
                             .accessibility_label("Open a surface")
                             .tooltip("Open a surface")
@@ -1292,9 +1297,10 @@ impl RightPanel {
                     ),
             )
             .child(toggle_button(cx))
+            // The title bar's inset, so the toggle doesn't move.
             .map(|row| match window_chrome::caption_room(window, cx) {
                 Some(room) => row.child(room),
-                None => row.pr_4(),
+                None => row.pr(PANE_INSET),
             })
     }
 

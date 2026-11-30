@@ -26,6 +26,7 @@ use gpui_kit::{
 };
 
 use crate::{
+    design::{space, PANE_INSET},
     machines::MachineTag,
     project_stack::{self, Naming, ProjectStack},
     repo,
@@ -72,7 +73,7 @@ pub(crate) struct TitleBar {
     /// The machine the session runs on, after the title, when it isn't
     /// this one.
     machine: Option<MachineTag>,
-    trailing: Option<AnyElement>,
+    trailing: Vec<AnyElement>,
 }
 
 /// The projects at the head of the bar.
@@ -101,7 +102,7 @@ impl TitleBar {
             parents: Vec::new(),
             title: title.into(),
             machine: None,
-            trailing: None,
+            trailing: Vec::new(),
         }
     }
 
@@ -129,9 +130,9 @@ impl TitleBar {
         self
     }
 
-    /// Controls at the right end of the bar.
-    pub(crate) fn trailing(mut self, trailing: Option<impl IntoElement>) -> Self {
-        self.trailing = trailing.map(IntoElement::into_any_element);
+    /// Controls at the right end of the bar, before the panel's toggle.
+    pub(crate) fn trailing(mut self, trailing: Vec<AnyElement>) -> Self {
+        self.trailing = trailing;
         self
     }
 }
@@ -181,7 +182,7 @@ impl RenderOnce for TitleBar {
             .id("title-bar")
             .flex_shrink_0()
             .h(rems(TOP_ROW_REMS))
-            .gap_2()
+            .gap(space::SIBLING)
             .pl_4()
             .border_b_1()
             .border_color(theme.border)
@@ -230,7 +231,7 @@ impl RenderOnce for TitleBar {
             })
             .map(|bar| match window_chrome::caption_room(window, cx) {
                 Some(room) if !PanelLayout::get(cx) => bar.child(room),
-                _ => bar.pr_4(),
+                _ => bar.pr(PANE_INSET),
             })
     }
 }

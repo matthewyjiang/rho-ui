@@ -36,6 +36,7 @@ use gpui_kit::{
 use rho_ui_core::{Daemon, Session, SessionId};
 
 use crate::{
+    design::CHROME,
     folders::{PathStyle, Typed},
     leads::Kind,
     machines::{MachineId, Place},
@@ -533,13 +534,14 @@ impl Render for AddedDirs {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         // A view that only lists them, with none, has nothing to show.
         if self.form.is_none() && self.dirs.is_empty() {
-            return div().into_any_element();
+            // Hidden, so a row's gap doesn't count it.
+            return div().hidden().into_any_element();
         }
         let this = cx.entity().downgrade();
         let focus = self.form.as_ref().map(|form| form.input.focus_handle(cx));
         let button = Button::new("added-dirs-button")
             .ghost()
-            .xsmall()
+            .with_size(CHROME)
             .icon(Lucide::FolderPlus)
             .when_some(button_label(self.kind, self.dirs.len()), |button, label| {
                 button.label(label)

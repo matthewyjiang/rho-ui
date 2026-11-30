@@ -38,6 +38,7 @@ use rho_ui_core::{
     SessionId, SessionOptions, StartedSessionChange, StartedSessionDefaults,
 };
 
+use crate::design::CHROME;
 use crate::session_list::contains_ignore_case;
 use started::Applies;
 
@@ -330,7 +331,7 @@ impl SessionSettings {
                 .trigger(
                     Button::new("config-panel")
                         .custom(footer_button(cx))
-                        .small()
+                        .with_size(CHROME)
                         .when(options.fast_mode() == Some(true), |this| {
                             this.icon(Lucide::Zap).tooltip("Fast mode")
                         })
@@ -481,7 +482,7 @@ fn mode_menu(
     choice_menu(
         Button::new("config-mode")
             .custom(footer_button(cx))
-            .small()
+            .with_size(CHROME)
             .icon(Lucide::Shield)
             .label(current.label())
             .accessibility_label("Mode"),

@@ -46,6 +46,7 @@ use rho_ui_core::{
 pub(crate) use self::output::BackHandler;
 use self::output::OutputView;
 use self::processes::Processes;
+use crate::design::CHROME;
 use crate::time;
 
 /// How long a running process must have written nothing before its status
@@ -488,7 +489,7 @@ impl RenderOnce for BackgroundHistory {
             .trigger(
                 Button::new("background-history-button")
                     .ghost()
-                    .xsmall()
+                    .with_size(CHROME)
                     .icon(Lucide::ListChecks)
                     .label(rows.len().to_string())
                     .tooltip("Ended background work"),
