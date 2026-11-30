@@ -489,12 +489,12 @@ fn sign_in_item(row: &Row, profile: &AuthSummary, target: &Target<'_>, cx: &App)
         target.machine.clone(),
         profile.clone(),
     );
-    let field = SettingField::render(move |_, _, cx| {
+    let field = SettingField::render(move |options, _, cx| {
         let controls = if profile.status == AuthStatus::SignedIn {
             let label = format!("{}: signed in", profile.label);
             status_mark(ids.clone().into(), label, Mark::On, "Signed in", cx).into_any_element()
         } else {
-            sign_in::controls(&ids, &auths, &machine, &profile, None, cx)
+            sign_in::controls(&ids, &auths, &machine, &profile, None, options.size(), cx)
         };
         let note = auths.read(cx).note(&machine, &profile.auth).cloned();
         v_flex()

@@ -317,9 +317,10 @@ pub(super) fn refresh_button(
     move |_, cx| {
         let asking = configured.read(cx).asking(&machine);
         let read = Rc::clone(&read);
+        // Small, as Kit's own Reset in the page's header is.
         Button::new("configured-refresh")
             .ghost()
-            .xsmall()
+            .small()
             .icon(IconName::RotateCw)
             .tooltip("Read again")
             .loading(asking)

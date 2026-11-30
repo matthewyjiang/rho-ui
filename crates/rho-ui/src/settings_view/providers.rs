@@ -19,7 +19,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     setting::{SettingField, SettingGroup, SettingItem, SettingPage},
-    v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -33,6 +33,7 @@ use rho_ui_core::{
 use super::{machine_picker, page_header, value, PickedMachine, SettingsView, Tone, CONTROL_REMS};
 use crate::{
     auths::{Auths, Profiles},
+    design::space,
     machines::{unreachable_note, MachineId, Machines},
     sign_in,
 };
@@ -378,12 +379,13 @@ impl SettingsView {
             profile.clone(),
             view.clone(),
         );
-        let field = SettingField::render(move |_, _, cx| {
+        let field = SettingField::render(move |options, _, cx| {
+            let size = options.size();
             let controls = if profile.status == AuthStatus::SignedIn {
-                signed_in(&ids, &auths, &machine, &profile, cx)
+                signed_in(&ids, &auths, &machine, &profile, size, cx)
             } else {
                 let controls =
-                    sign_in::controls(&ids, &auths, &machine, &profile, key.as_ref(), cx);
+                    sign_in::controls(&ids, &auths, &machine, &profile, key.as_ref(), size, cx);
                 // Cancel ends a login; only then can the row go.
                 let remove = (!logging_in).then(|| {
                     let busy = auths.read(cx).is_busy(&machine, &profile.auth);
@@ -391,7 +393,7 @@ impl SettingsView {
                         (view.clone(), machine.clone(), profile.auth.clone());
                     Button::new(SharedString::from(format!("{ids}-remove")))
                         .ghost()
-                        .small()
+                        .with_size(size)
                         .icon(Lucide::Close)
                         .tooltip("Remove from the list")
                         .accessibility_label("Remove")
@@ -403,7 +405,7 @@ impl SettingsView {
                         })
                 });
                 h_flex()
-                    .gap_1()
+                    .gap(space::SIBLING)
                     .child(div().flex_1().min_w_0().child(controls))
                     .children(remove)
                     .into_any_element()
@@ -449,11 +451,11 @@ fn add_item(
 ) -> SettingItem {
     let keywords: Vec<SharedString> = offered.iter().map(profile_keyword).collect();
     let machine = machine.clone();
-    let field = SettingField::render(move |_, _, _| {
+    let field = SettingField::render(move |options, _, _| {
         let (machine, offered, view) = (machine.clone(), offered.clone(), view.clone());
         Button::new("providers-add")
             .outline()
-            .small()
+            .with_size(options.size())
             .w(rems(CONTROL_REMS))
             .icon(Lucide::Plus)
             .label("Add provider")
@@ -500,12 +502,13 @@ fn profile_keyword(profile: &AuthSummary) -> SharedString {
     SharedString::from(format!("{} {}", profile.provider, profile.auth))
 }
 
-/// A signed-in profile's row: that it is, and Sign out.
+/// A signed-in profile's row: that it is, and Sign out at `size`.
 fn signed_in(
     ids: &str,
     auths: &Entity<Auths>,
     machine: &MachineId,
     profile: &AuthSummary,
+    size: Size,
     cx: &App,
 ) -> gpui_kit::AnyElement {
     let busy = auths.read(cx).is_busy(machine, &profile.auth);
@@ -522,7 +525,7 @@ fn signed_in(
         .child(
             Button::new(SharedString::from(format!("{ids}-logout")))
                 .ghost()
-                .small()
+                .with_size(size)
                 .label("Sign out")
                 .loading(busy)
                 .on_click(move |_, _, cx| {

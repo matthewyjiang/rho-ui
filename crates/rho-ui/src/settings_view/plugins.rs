@@ -39,6 +39,7 @@ use super::{
 };
 use crate::{
     configured::{short, Answer, Change, ChangeState, Configured, UpdateAllState},
+    design::space,
     machines::{unreachable_note, MachineId},
     workspaces::tilde,
 };
@@ -529,7 +530,7 @@ fn row_field(
             let (configured, row, removal) = (configured.clone(), row.clone(), removal.clone());
             Button::new(menu_id.clone())
                 .ghost()
-                .xsmall()
+                .with_size(options.size())
                 .icon(Lucide::Ellipsis)
                 .accessibility_label(format!("{name} actions"))
                 .disabled(still)
@@ -555,7 +556,7 @@ fn row_field(
             .w(rems(CONTROL_REMS))
             .justify_between()
             .child(status)
-            .child(h_flex().gap_1().children(toggle).child(menu))
+            .child(h_flex().gap(space::SIBLING).children(toggle).child(menu))
     })
 }
 

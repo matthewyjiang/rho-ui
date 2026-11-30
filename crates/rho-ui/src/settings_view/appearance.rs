@@ -7,7 +7,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     setting::SettingItem,
-    v_flex, ActiveTheme as _, Selectable as _, Sizable as _, ThemeMode,
+    v_flex, ActiveTheme as _, Selectable as _, Sizable as _, Size, StyleSized as _, ThemeMode,
 };
 use gpui_kit::{
     div, px, relative, rems, App, Div, Hsla, IntoElement, ParentElement as _, SharedString,
@@ -34,7 +34,7 @@ const THUMB_RADIUS_PX: f32 = 6.;
 /// The theme item: the three columns. The page's reset puts back the
 /// default mode and rho-ui's own themes.
 pub(super) fn theme_item() -> SettingItem {
-    SettingItem::render(|_, _, cx| tiles(cx))
+    SettingItem::render(|options, _, cx| tiles(options.size(), cx))
         .keywords(["theme", "mode", "dark", "light", "system", "colors"])
         .on_reset(
             |cx| {
@@ -57,16 +57,18 @@ pub(super) fn theme_item() -> SettingItem {
 }
 
 /// Three equal columns across the row, each a tile over its mode's name
-/// and a detail line of one height, so tiles and captions line up.
-fn tiles(cx: &App) -> impl IntoElement {
+/// and a detail line of one height, so tiles and captions line up. The
+/// theme buttons take the page's `size`, as its selects do.
+fn tiles(size: Size, cx: &App) -> impl IntoElement {
     let settings = cx.global::<Settings>();
     let themes = cx.global::<Themes>();
     let light = themes.chosen(settings, ThemeMode::Light);
     let dark = themes.chosen(settings, ThemeMode::Dark);
     let current = settings.appearance;
     // System has no theme button: an empty line of the buttons' height
-    // (Kit's small button is `h_6`) keeps the columns lined up.
-    let system = div().h_6();
+    // keeps the columns lined up. Kit's `input_h` is the height a Button of
+    // `size` shares (Medium `h_8`, Small `h_6`).
+    let system = div().input_h(size);
     h_flex()
         .w_full()
         .gap_3()
@@ -81,14 +83,14 @@ fn tiles(cx: &App) -> impl IntoElement {
             Appearance::Light,
             current,
             thumbnail(light.look),
-            theme_button(ThemeMode::Light, light.name().clone()),
+            theme_button(ThemeMode::Light, light.name().clone(), size),
             cx,
         ))
         .child(column(
             Appearance::Dark,
             current,
             thumbnail(dark.look),
-            theme_button(ThemeMode::Dark, dark.name().clone()),
+            theme_button(ThemeMode::Dark, dark.name().clone(), size),
             cx,
         ))
 }
@@ -134,13 +136,13 @@ fn column(
 }
 
 /// The button naming `mode`'s theme, `name`, which opens the palette: a
-/// compact select, as wide as the column, its name cut short with a
+/// select at the page's `size`, as wide as the column, its name cut short with a
 /// tooltip when it doesn't fit.
-fn theme_button(mode: ThemeMode, name: SharedString) -> Button {
+fn theme_button(mode: ThemeMode, name: SharedString, size: Size) -> Button {
     let id = Appearance::from(mode).name();
     Button::new(SharedString::from(format!("change-{id}-theme")))
         .outline()
-        .small()
+        .with_size(size)
         .w_full()
         .label(name.clone())
         .dropdown_caret(true)
