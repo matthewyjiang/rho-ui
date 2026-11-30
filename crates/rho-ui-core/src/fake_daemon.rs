@@ -584,6 +584,9 @@ impl FakeDaemon {
             while let Ok(stream) = listener.accept().await {
                 let service = Arc::clone(&serving);
                 tokio::spawn(async move {
+                    if service.lock().turned_away() {
+                        return;
+                    }
                     let greeting = service.lock().greet();
                     let build = match greeting {
                         Greeting::Refuse(mismatch) => {
@@ -764,6 +767,17 @@ impl FakeDaemon {
     /// release rho-ui doesn't speak yet: only a newer client connects.
     pub fn speak_newer_protocol(&self) {
         self.service.lock().newer = true;
+    }
+
+    /// Has the daemon close its next `connections` before their hello, as
+    /// a client finds a daemon that restarts but isn't listening yet.
+    pub fn turn_away(&self, connections: usize) {
+        self.service.lock().turn_away = connections;
+    }
+
+    /// How many connections the daemon has yet to turn away.
+    pub fn turning_away(&self) -> usize {
+        self.service.lock().turn_away
     }
 
     /// How many hellos the daemon refused for its protocol.
@@ -2712,6 +2726,9 @@ struct State {
     older: Option<Older>,
     /// Whether it refuses hellos as newer than its clients.
     newer: bool,
+    /// How many of the next connections it closes before their hello, as
+    /// a restarting daemon not listening yet looks to a client.
+    turn_away: usize,
     /// How many hellos it refused for their protocol.
     refusals: usize,
     /// How many hellos it accepted.
@@ -2795,6 +2812,14 @@ async fn refuse(stream: impl AsyncRead + AsyncWrite, mismatch: VersionMismatch, 
 }
 
 impl State {
+    /// Whether a new connection is closed unanswered, counting it off
+    /// [`Self::turn_away`].
+    fn turned_away(&mut self) -> bool {
+        let away = self.turn_away > 0;
+        self.turn_away = self.turn_away.saturating_sub(1);
+        away
+    }
+
     /// How to answer a new connection's hello: refused while the daemon is
     /// newer than its clients, or older and not yet replaced, else served
     /// as another build or this one.
@@ -2867,6 +2892,7 @@ impl State {
             skew: None,
             older: None,
             newer: false,
+            turn_away: 0,
             refusals: 0,
             hellos: 0,
             stops: 0,

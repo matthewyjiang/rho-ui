@@ -141,9 +141,11 @@ impl Installs {
         )
     }
 
-    /// Whether rho-ui is updating `machine`'s rho. Its daemon restarts, or
-    /// stops, before `rho update` ends: rho's update waits for a daemon with
-    /// nothing in progress to run the new program.
+    /// Whether rho-ui is updating `machine`'s rho. Its daemon restarts
+    /// before `rho update` ends: rho's update waits for a daemon with
+    /// nothing in progress to run the new program. One installed to
+    /// another path (mise) stops it instead, for the next client to start.
+    /// Never on Windows, whose update needs a terminal.
     pub(crate) fn updating(&self, machine: &MachineId) -> bool {
         self.states.get(machine) == Some(&State::Changing(Change::Update))
     }

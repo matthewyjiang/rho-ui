@@ -209,7 +209,8 @@ pub(crate) enum MachineStatus {
     /// Its daemon restarted, as rho-ui expected, but didn't answer again in
     /// time; why the last try failed, in rho's or ssh's words.
     NotBack(SharedString),
-    /// The user stopped its daemon. rho-ui starts it again only when asked
+    /// Its daemon stopped, as the user asked here or a followed session
+    /// heard. rho-ui starts it again only when asked
     /// ([`DaemonAction::Connect`]).
     Stopped,
 }

@@ -3994,6 +3994,16 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
         },
     );
     assert!(dir.path().join("updated").exists(), "rho update ran");
+    // The restart already happened: a stop now is no restart to wait for,
+    // and rho-ui doesn't start the daemon again.
+    stop_from_elsewhere(&mut ui);
+    ui.wait_until("a stop rho-ui can't tell", |_, cx, app| {
+        matches!(
+            app.machine_status(&MachineId::local(), cx),
+            Some(MachineStatus::Failed(_))
+        )
+    });
+    ui.click("retry-local");
 
     ui.wait_until("the job started elsewhere", |window, _, _| {
         is_visible(window, "session-local-tui-1")
@@ -4032,22 +4042,37 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
 }
 
 /// A daemon rho-ui expected to restart, as its upgrade waited, is tried
-/// again quietly until the deadline, then said not to have come back.
+/// again quietly until it answers; one that doesn't by the deadline is
+/// said not to have come back.
 #[test]
 fn a_daemon_that_doesnt_come_back_from_a_restart_says_so() {
     let mut ui = Harness::start("not-back", Script::default());
     let local = MachineId::local();
     connected(&mut ui, &local);
-    ui.fake().replace_program("3.2.0", 0);
-    advance_until(&mut ui, UPGRADE_STEP, "the upgrade it waits on", |ui| {
-        let app = ui.app.clone();
-        ui.cx.update(|cx| {
-            matches!(
-                app.read(cx).rho_offer(&MachineId::local(), cx),
-                Some(Offer::Restart { .. })
-            )
-        })
+    upgrade_waits(&mut ui, "3.2.0");
+    ui.fake().turn_away(3);
+    ui.fake().restart();
+    let restarting = local.clone();
+    ui.wait_until("the restart", move |_, cx, app| {
+        app.machine_status(&restarting, cx) == Some(MachineStatus::Connecting)
     });
+    advance_until(
+        &mut ui,
+        crate::app::RESTART_RETRY,
+        "back after a few tries",
+        |ui| {
+            let app = ui.app.clone();
+            ui.cx.update(|cx| {
+                matches!(
+                    app.read(cx).machine_status(&MachineId::local(), cx),
+                    Some(MachineStatus::Ready { .. })
+                )
+            })
+        },
+    );
+    assert_eq!(ui.fake().turning_away(), 0, "it took the retries");
+
+    upgrade_waits(&mut ui, "3.3.0");
     drop(ui.daemon.take());
     let gone = local.clone();
     ui.wait_until("connecting again", move |_, cx, app| {
@@ -4074,6 +4099,11 @@ fn a_daemon_that_doesnt_come_back_from_a_restart_says_so() {
                 .expect("window is open")
         },
     );
+    let app = ui.app.clone();
+    assert!(matches!(
+        ui.cx.update(|cx| app.read(cx).machine_status(&local, cx)),
+        Some(MachineStatus::NotBack(_))
+    ));
     ui.shot("shown");
 }
 
@@ -4394,6 +4424,35 @@ fn a_daemon_on_another_protocol_says_which_side_to_update() {
     ui.shot("newer");
 }
 
+/// Stops the daemon from another client, as `rho daemon stop` in a terminal.
+fn stop_from_elsewhere(ui: &mut Harness) {
+    let target = ui.target.clone();
+    ui.cx.update(|cx| {
+        cx.spawn(async move |_| {
+            let (daemon, _events) = Daemon::connect(target)
+                .await
+                .expect("the terminal connects");
+            let _ = daemon.stop().await;
+        })
+        .detach();
+    });
+}
+
+/// Has the local daemon's program replaced by rho `version`, with nothing to
+/// wait for, and waits until rho-ui learns its upgrade waits.
+fn upgrade_waits(ui: &mut Harness, version: &str) {
+    ui.fake().replace_program(version, 0);
+    advance_until(ui, UPGRADE_STEP, "the upgrade it waits on", |ui| {
+        let app = ui.app.clone();
+        ui.cx.update(|cx| {
+            matches!(
+                app.read(cx).rho_offer(&MachineId::local(), cx),
+                Some(Offer::Restart { .. })
+            )
+        })
+    });
+}
+
 /// Waits for `machine` to connect.
 fn connected(ui: &mut Harness, machine: &MachineId) {
     let machine = machine.clone();
@@ -4462,16 +4521,7 @@ fn a_stopped_daemon_stays_stopped_until_started() {
 
     ui.click("session-local-s1");
     ui.wait_for_daemon("s1 attached", |daemon| daemon.attaches("s1") == 1);
-    let target = ui.target.clone();
-    ui.cx.update(|cx| {
-        cx.spawn(async move |_| {
-            let (daemon, _events) = Daemon::connect(target)
-                .await
-                .expect("the terminal connects");
-            let _ = daemon.stop().await;
-        })
-        .detach();
-    });
+    stop_from_elsewhere(&mut ui);
     ui.wait_until("stopped from elsewhere", |window, cx, app| {
         is_visible(window, "start-daemon-local")
             && app.machine_status(&local, cx) == Some(MachineStatus::Stopped)

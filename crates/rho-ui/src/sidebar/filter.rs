@@ -233,7 +233,7 @@ impl MachineChoice {
 enum Connection {
     Connected,
     Connecting,
-    /// The user stopped its daemon.
+    /// Its daemon stopped.
     Stopped,
     /// Its daemon or its rho is of another protocol than rho-ui.
     Outdated,
