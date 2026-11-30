@@ -8,7 +8,9 @@
 //! - A question is a questionnaire of [`Question`]s, answered together, or
 //!   declined. It may come with a [`Timeout`]: the daemon answers it itself
 //!   at the deadline unless a client holds it first
-//!   ([`crate::Daemon::hold`]).
+//!   ([`crate::Daemon::hold`]). A timed question queued behind an older
+//!   request has no deadline yet: its clock starts once it is the session's
+//!   oldest open request.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -252,15 +254,26 @@ pub enum SuggestionStyle {
 /// client holds it first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Timeout {
-    deadline: SystemTime,
+    /// `None` while the clock waits for the session's older requests to
+    /// close; a daemon from before queued clocks always gives one.
+    deadline: Option<SystemTime>,
     fallback: String,
     assumption: Option<String>,
 }
 
 impl Timeout {
     /// How long until the daemon answers, as of `now`; zero once due.
-    pub fn remaining(&self, now: SystemTime) -> Duration {
-        self.deadline.duration_since(now).unwrap_or_default()
+    /// `None` while the clock waits for an older request: the daemon gives
+    /// the whole timeout once this request is the session's oldest.
+    pub fn remaining(&self, now: SystemTime) -> Option<Duration> {
+        let deadline = self.deadline?;
+        Some(deadline.duration_since(now).unwrap_or_default())
+    }
+
+    /// Whether the clock waits for an older request of the session to
+    /// close, so nothing counts down yet.
+    pub fn is_queued(&self) -> bool {
+        self.deadline.is_none()
     }
 
     /// The answer the daemon gives, which the agent then continues with,
@@ -330,6 +343,18 @@ impl InputRequest {
     pub(crate) fn hold(&mut self) {
         if let Form::Questions(questions) = &mut self.form {
             questions.timeout = None;
+        }
+    }
+
+    /// Starts a queued timeout's clock, to answer at `deadline_ms`, Unix
+    /// time in milliseconds. A held request has no timeout to start.
+    pub(crate) fn start_clock(&mut self, deadline_ms: u64) {
+        if let Form::Questions(Questions {
+            timeout: Some(timeout),
+            ..
+        }) = &mut self.form
+        {
+            timeout.deadline = Some(unix_ms(deadline_ms));
         }
     }
 
@@ -448,7 +473,7 @@ fn questions(ask: QuestionAsk, timeout: Option<InputTimeout>) -> (String, Option
     );
     let timeout = timeout.map(|timeout| {
         Timeout {
-            deadline: UNIX_EPOCH + Duration::from_millis(timeout.deadline_ms),
+            deadline: timeout.running_deadline_ms().map(unix_ms),
             fallback: fallback(&timeout.answer, &questions),
             // As with the question's `reason` below: no empty line if rho
             // sent one blank.
@@ -465,6 +490,10 @@ fn questions(ask: QuestionAsk, timeout: Option<InputTimeout>) -> (String, Option
         timeout,
     });
     (title, None, form)
+}
+
+fn unix_ms(ms: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(ms)
 }
 
 fn unique(mut values: Vec<&str>) -> bool {
@@ -779,9 +808,9 @@ mod tests {
         let timeout = two.timeout().expect("the request times out");
         assert_eq!(timeout.fallback(), "q1: One; Second: Two, mine");
         let now = UNIX_EPOCH + Duration::from_millis(4_000);
-        assert_eq!(timeout.remaining(now), Duration::from_secs(6));
+        assert_eq!(timeout.remaining(now), Some(Duration::from_secs(6)));
         let late = UNIX_EPOCH + Duration::from_secs(60);
-        assert_eq!(timeout.remaining(late), Duration::ZERO);
+        assert_eq!(timeout.remaining(late), Some(Duration::ZERO));
 
         // rho fills `reason` either way; only `assumption` says the agent
         // gave one.

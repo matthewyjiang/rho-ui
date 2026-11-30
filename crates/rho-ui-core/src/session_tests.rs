@@ -745,6 +745,57 @@ fn a_timed_out_question_leaves_the_answer_the_agent_continued_with() {
     }
 }
 
+/// A timed question queued behind an older request counts nothing down
+/// until the daemon starts its clock. The one the attach listed starts
+/// from the event's deadline; the one that came after stays queued, as
+/// the event names only the first. A held one stays held, and an id nobody
+/// knows changes nothing.
+#[test]
+fn a_queued_question_counts_down_once_its_clock_starts() {
+    let question = |id: u64| {
+        json!({"id": id,
+            "ask": {"kind": "question", "title": "Which?", "questions": [{"id": "q",
+                "prompt": "Pick", "selection": "one", "allow_other": false, "required": true,
+                "choices": [{"value": "a", "label": "A"}]}]},
+            "timeout": {"deadline_ms": 1_000, "queued": true, "reason": "r",
+                "answer": {"kind": "answers", "answers": {"q": ["a"]}}}})
+    };
+    let mut session = session();
+    session.attached(Attached(Box::new(SessionAttachResponse {
+        inputs: vec![serde_json::from_value(question(1)).expect("a valid request")],
+        ..*attach_response(JobState::WaitingForInput, 0).0
+    })));
+    for id in [2, 3] {
+        session.apply(update(
+            json!({"type": "input_requested", "request": question(id)}),
+        ));
+    }
+    session.apply(update(json!({"type": "input_held", "id": 3})));
+    let now = UNIX_EPOCH + Duration::from_secs(10);
+    let left = |session: &Session| -> Vec<Option<Option<Duration>>> {
+        let timeouts = session.inputs().iter().map(InputRequest::timeout);
+        timeouts
+            .map(|timeout| timeout.map(|timeout| timeout.remaining(now)))
+            .collect()
+    };
+    assert_eq!(
+        left(&session),
+        [Some(None), Some(None), None],
+        "two queued, one held"
+    );
+
+    for id in [1, 3, 99] {
+        session.apply(update(
+            json!({"type": "input_timeout_started", "id": id, "deadline_ms": 70_000}),
+        ));
+    }
+    assert_eq!(
+        left(&session),
+        [Some(Some(Duration::from_secs(60))), Some(None), None],
+        "the first counts down from the event's deadline"
+    );
+}
+
 /// The steer's answer and its `user_message` reach the UI on separate
 /// paths, in either order.
 #[test]

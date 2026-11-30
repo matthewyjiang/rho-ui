@@ -40,7 +40,9 @@
 //!   at length" with a long one, [`QUESTION_REASON_AT_LENGTH`]. "questions
 //!   timeout" asks the same with a five-minute timeout whose fallback picks
 //!   Rust, with the agent's assumption; holding it drops the timeout, and
-//!   [`FakeDaemon::expire_input`] lets the deadline pass.
+//!   [`FakeDaemon::expire_input`] lets the deadline pass. "questions
+//!   queued" asks it with the clock queued, as if behind an older request,
+//!   until [`FakeDaemon::start_input_clock`] starts it.
 //! - The session's commands include `/agent:worker`, which only
 //!   orchestration tools list.
 //! - The prompt "pictures" reads an image, whose call carries it, and
@@ -851,6 +853,29 @@ impl FakeDaemon {
         let timeout = request.timeout.clone().expect("the request has a deadline");
         let timed_out = (&request, Resolution::TimedOut, &timeout.answer);
         session.go_on(timed_out, &tool, &turn_id);
+    }
+
+    /// Starts the queued clock of session `id`'s open question, as the
+    /// daemon does once the requests before it close: it now runs its whole
+    /// timeout.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the session has no open request with a queued timeout.
+    pub fn start_input_clock(&self, id: &str) {
+        let mut state = self.service.lock();
+        let session = state.sessions.get_mut(id).expect("the session is open");
+        let turn = session.turn.as_mut().expect("a turn waits on a question");
+        let request = turn.input.as_mut().expect("a request is open");
+        let timeout = request
+            .timeout
+            .as_mut()
+            .expect("the request has a deadline");
+        assert!(timeout.queued, "the clock starts once, from queued");
+        let deadline_ms = service::question_deadline_ms();
+        timeout.start(deadline_ms);
+        let id = request.id;
+        session.publish(SessionEvent::InputTimeoutStarted { id, deadline_ms });
     }
 
     /// The directories session `id`'s tools reach besides its workspace,

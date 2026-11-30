@@ -33,8 +33,11 @@ rust-version = "1.98"
 # session a `sessions` call names (`ToolContent::Session`), the agent's
 # assumption for a timed question (`InputTimeout::assumption`), and a
 # host command's answer (`AnswerStop::Command`), and takes what a session
-# delete does with the session's `work`.
-rho-protocol = "1.7.0"
+# delete does with the session's `work`. 1.8 starts a queued timed
+# question's clock only once it is the session's oldest open request
+# (`InputTimeout::queued`, `SessionEvent::InputTimeoutStarted`). Pinned to a
+# rho main commit until rho 3.8 releases 1.8.
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "898d9888593ddd32d9fd7f5fd30c041a00705797" }
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.11.0", features = ["syntect"] }
 

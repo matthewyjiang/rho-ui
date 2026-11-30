@@ -1302,6 +1302,62 @@ fn an_expired_question_leaves_what_the_agent_continued_with() {
     ui.shot("expired");
 }
 
+/// A timed question queued behind an older request shows its fallback with
+/// no countdown, and counts down from the deadline the daemon gives once it
+/// starts the clock.
+#[test]
+fn a_queued_question_counts_down_once_its_clock_starts() {
+    let mut ui = Harness::start("queued", Script::default());
+    new_session_with(&mut ui, "questions queued");
+    ui.wait_until("the fallback and the agent's assumption", |window, _, _| {
+        is_visible(window, "input-timeout") && is_visible(window, "input-assumption")
+    });
+    let counting = |label: &str| label.starts_with("Continuing with Rust in ");
+    let waiting = ui.label("input-timeout").unwrap_or_default();
+    assert!(
+        !counting(&waiting),
+        "no countdown while queued: {waiting:?}"
+    );
+    let timeout = ui.session().inputs()[0].timeout().cloned();
+    assert!(timeout.is_some_and(|timeout| timeout.is_queued()));
+    ui.shot("waiting");
+
+    let id = ui.session().id().as_str().to_owned();
+    ui.fake().start_input_clock(&id);
+    ui.wait_until("the countdown", |window, _, _| {
+        window
+            .try_find("input-timeout")
+            .and_then(|element| element.label().map(counting))
+            .unwrap_or_default()
+    });
+    let countdown = ui.label("input-timeout").unwrap_or_default();
+    assert!(
+        countdown.starts_with("Continuing with Rust in 4:")
+            || countdown.starts_with("Continuing with Rust in 5:00"),
+        "the whole timeout, from the event's deadline: {countdown:?}"
+    );
+    ui.shot("countdown");
+
+    // A queued one holds on the first key too, so its clock never starts.
+    new_session_with(&mut ui, "questions queued");
+    ui.wait_until("the queued card, with the keyboard", |window, cx, app| {
+        app.active_session().is_some_and(|view| {
+            let view = view.read(cx);
+            let queued = view.session().inputs().first().and_then(|o| o.timeout());
+            queued.is_some_and(rho_ui_core::Timeout::is_queued)
+                && !view.composer_focus_handle(cx).is_focused(window)
+        })
+    });
+    ui.act(|window, cx| window.press("down", cx));
+    ui.wait_for_session("the hold", |session| {
+        session
+            .inputs()
+            .first()
+            .is_some_and(|open| open.timeout().is_none())
+    });
+    assert_eq!(ui.fake().session_holds(), 1, "the queued question is held");
+}
+
 /// A denial carries the user's reason, and a plan approval their feedback.
 #[test]
 fn denials_and_plan_approvals_carry_text_for_the_model() {

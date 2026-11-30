@@ -7,9 +7,11 @@
 //! Decline, under why the agent asks, if it says.
 //!
 //! A request with a timeout shows its countdown to the agent carrying on
-//! with its own fallback answer, and what the agent assumes in it. The
-//! user's first key or click in the card holds it
-//! ([`InputCardEvent::Hold`]), so it waits for them.
+//! with its own fallback answer, and what the agent assumes in it. One
+//! queued behind an older request shows the fallback without a countdown
+//! until the daemon starts its clock. The user's first key or click in the
+//! card holds it either way ([`InputCardEvent::Hold`]), so it waits for
+//! them.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -101,8 +103,8 @@ enum Body {
 pub(crate) struct Queue {
     /// How many.
     pub(crate) behind: usize,
-    /// The soonest timeout among them: the daemon may answer one before
-    /// its card shows.
+    /// The soonest timeout among them whose clock runs: the daemon may
+    /// answer one before its card shows. A queued one counts nothing down.
     pub(crate) timeout: Option<Timeout>,
 }
 
@@ -114,6 +116,7 @@ impl Queue {
         let timeout = behind
             .iter()
             .filter_map(InputRequest::timeout)
+            .filter(|timeout| !timeout.is_queued())
             .min_by_key(|timeout| timeout.remaining(now));
         Self {
             behind: behind.len(),
@@ -276,7 +279,7 @@ impl InputCard {
     }
 
     /// The user started on the request: the first time, hold it if it
-    /// times out.
+    /// times out, queued or not.
     fn start(&mut self, cx: &mut Context<'_, Self>) {
         if !self.held && self.request.timeout().is_some() {
             self.held = true;
@@ -324,10 +327,14 @@ impl InputCard {
         }
     }
 
-    /// Redraws once a second while this request, or one behind it, times
-    /// out.
+    /// Redraws once a second while this request, or one behind it, counts
+    /// down.
     fn sync_tick(&mut self, cx: &mut Context<'_, Self>) {
-        if self.request.timeout().is_none() && self.queue.timeout.is_none() {
+        let counts = self
+            .request
+            .timeout()
+            .is_some_and(|timeout| !timeout.is_queued());
+        if !counts && self.queue.timeout.is_none() {
             self.tick = None;
         } else if self.tick.is_none() {
             self.tick = Some(cx.spawn(async move |this, cx| loop {
@@ -350,7 +357,8 @@ impl InputCard {
                 .queue
                 .timeout
                 .as_ref()
-                .map(|timeout| countdown(timeout.remaining(SystemTime::now())));
+                .and_then(|timeout| timeout.remaining(SystemTime::now()))
+                .map(countdown);
             let label = match &left {
                 Some(left) => format!("{more}; one continues without you in {left}"),
                 None => more,
@@ -415,18 +423,30 @@ impl InputCard {
     }
 
     /// The countdown to the agent carrying on with its fallback answer,
-    /// then what it assumes in it, if it said.
+    /// then what it assumes in it, if it said. A queued clock shows the
+    /// fallback quietly, with no countdown: the daemon gives the whole
+    /// timeout once the requests before it close.
     fn render_timeout(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let timeout = self.request.timeout()?;
-        let left = timeout.remaining(SystemTime::now());
         let fallback = timeout.fallback();
-        let (line, label) = if left.is_zero() {
-            let line = format!("Continuing with {fallback}");
-            (line.clone(), line)
-        } else {
-            let line = format!("Continuing with {fallback} in {}", countdown(left));
-            let label = format!("{line} unless you start on it");
-            (line, label)
+        let (line, label, color) = match timeout.remaining(SystemTime::now()) {
+            None => (
+                format!("Continuing with {fallback}; the countdown waits for an earlier request"),
+                format!(
+                    "Continuing with {fallback} unless you start on it; \
+                     the countdown starts once an earlier request closes"
+                ),
+                cx.theme().muted_foreground,
+            ),
+            Some(left) if left.is_zero() => {
+                let line = format!("Continuing with {fallback}");
+                (line.clone(), line, cx.theme().warning)
+            }
+            Some(left) => {
+                let line = format!("Continuing with {fallback} in {}", countdown(left));
+                let label = format!("{line} unless you start on it");
+                (line, label, cx.theme().warning)
+            }
         };
         // One short line, as rho asks the model for; a longer one is cut,
         // whole in its tooltip, so the questions stay in view.
@@ -440,7 +460,7 @@ impl InputCard {
                 .gap_0p5()
                 .child(
                     hint("input-timeout", label, cx)
-                        .text_color(cx.theme().warning)
+                        .text_color(color)
                         .child(Icon::new(Lucide::Timer).xsmall())
                         .child(div().min_w_0().truncate().child(line))
                         .test_support(),
