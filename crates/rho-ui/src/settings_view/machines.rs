@@ -412,9 +412,7 @@ impl Field {
 /// `{field id}-{machine}`, and `machines` name it for assistive technology.
 /// The Name field starts with the machine's icon, which chooses another:
 /// an addon of a Kit input group, which leaves the button room in the
-/// frame and starts the text after it. The addon's inset matches the
-/// button's clearance above and below; Kit's own is twice that at this
-/// size.
+/// frame and starts the text after it.
 fn field_input(
     field: Field,
     machine: &MachineId,
@@ -429,14 +427,20 @@ fn field_input(
         icon: machines.icon(machine),
         name: machines.control_name("Icon", machine),
     });
-    SettingField::render(move |options, _, _| {
+    SettingField::render(move |options, _, cx| {
         let input = Input::new(&state).id(id.clone()).aria_label(name.clone());
         match icon.clone() {
-            Some(icon) => InputGroup::new(SharedString::from(format!("{id}-group")))
+            // `=`, which no host has, keeps it apart from another machine's.
+            Some(icon) => InputGroup::new(SharedString::from(format!("{id}=group")))
                 .with_size(options.size())
                 .w(rems(CONTROL_REMS))
+                // The fields below it are Inputs: a group is clear in light
+                // mode, where an Input fills with the background.
+                .bg(cx.theme().input_background())
                 .addon(
                     InputGroupAddon::new("icon")
+                        // 4 px from the border, beside the 3 px above and
+                        // below the button; Kit's own 6 px is twice that.
                         .pl(space::PART)
                         .child(icon.render()),
                 )

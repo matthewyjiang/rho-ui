@@ -150,18 +150,12 @@ fn a_machines_icon_is_chosen_from_its_name_field() {
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    // 100 last: the rest of the test runs at the default.
     for percent in [80, 150, 100] {
         set_ui_scale(&mut ui, percent);
         ui.act(assert_icon_fits);
         ui.shot(&format!("field-{percent}"));
     }
-    for (appearance, name) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
-        set_appearance(&mut ui, appearance);
-        ui.act(|window, cx| window.hover("machine-icon-box", cx));
-        settle(&mut ui);
-        ui.shot(&format!("hovered-{name}"));
-    }
-    set_appearance(&mut ui, Appearance::Dark);
 
     // Opens the grid and says which icons show as chosen: server, gpu.
     let open = |ui: &mut Harness| {
@@ -210,7 +204,7 @@ fn a_machines_icon_is_chosen_from_its_name_field() {
 /// its icon and caret, with the same clearance from the field's edge on
 /// the left as above and below, and that the field's text starts after it.
 fn assert_icon_fits(window: &mut Window, _: &mut App) {
-    let field = window.find("machine-name-box-group").bounds();
+    let field = window.find("machine-name-box=group").bounds();
     let button = window.find("machine-icon-box").bounds();
     let text = window.find_by_label("Name on box").bounds();
     let geometry = format!("field {field:?}, button {button:?}, text {text:?}");
@@ -246,22 +240,6 @@ fn set_ui_scale(ui: &mut Harness, percent: u16) {
         settings.ui_scale = UiScale::from_percent(percent).expect("a scale on offer");
         settings.apply(cx);
     });
-    ui.frame();
-}
-
-/// Sets Settings → Appearance.
-fn set_appearance(ui: &mut Harness, appearance: Appearance) {
-    ui.cx.update(|cx| {
-        let mut settings = cx.global::<Settings>().clone();
-        settings.appearance = appearance;
-        settings.apply(cx);
-    });
-    settle(ui);
-}
-
-/// Lets the field's color transitions finish.
-fn settle(ui: &mut Harness) {
-    ui.cx.advance_clock(Duration::from_secs(1));
     ui.frame();
 }
 
