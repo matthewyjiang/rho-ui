@@ -34,7 +34,10 @@ pub(crate) mod space {
 /// text edge, 16 px in, and makes the rail 8 + 32 + 8 px wide.
 pub(crate) const PANE_INSET: Rems = space::SIBLING;
 
-/// The window's bands of controls: the sidebar's header and rail.
+/// The window's bands of controls: the sidebar's header, rail and footer,
+/// the title bar, the panel's header, and the composer's controls. Status
+/// marks among them (a pull request's pill, the MCP servers' mark) keep
+/// their own, smaller size: they read as labels, not commands.
 pub(crate) const CHROME: Size = Size::Medium;
 
 /// Fields you type in, and the controls beside them.

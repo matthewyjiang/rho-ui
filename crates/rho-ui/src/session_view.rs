@@ -2386,13 +2386,11 @@ impl SessionView {
             &self.sources(cx),
             Self::open_handler(cx.entity().downgrade()),
         );
-        bar.trailing(Some(
-            h_flex()
-                .gap_1()
-                .children(self.render_pr_mark(cx))
-                .child(self.added_dirs.clone())
-                .children(ended),
-        ))
+        let mut trailing: Vec<AnyElement> = Vec::new();
+        trailing.extend(self.render_pr_mark(cx).map(IntoElement::into_any_element));
+        trailing.push(self.added_dirs.clone().into_any_element());
+        trailing.extend(ended.map(IntoElement::into_any_element));
+        bar.trailing(trailing)
     }
 
     /// The message held for when the turn ends, with a button to take it

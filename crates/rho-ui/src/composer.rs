@@ -57,6 +57,7 @@ use rho_ui_core::{
 
 use crate::{
     attachments::{self, Preview},
+    design::{space, CHROME},
     leads::Kind,
     usage::UsageRing,
 };
@@ -839,7 +840,7 @@ impl Composer {
         let state = self.state.clone();
         Button::new("composer-attach")
             .ghost()
-            .small()
+            .with_size(CHROME)
             .icon(Lucide::Paperclip)
             .tooltip("Attach files…")
             .disabled(self.mode == ComposerMode::Starting)
@@ -1040,6 +1041,7 @@ impl RenderOnce for Composer {
             let on_stop = self.on_stop;
             Button::new("composer-stop")
                 .danger()
+                .with_size(CHROME)
                 .icon(IconName::Square)
                 .rounded(ButtonRounded::Large)
                 .tooltip("Stop (Esc)")
@@ -1048,6 +1050,7 @@ impl RenderOnce for Composer {
             let on_send = self.on_send;
             Button::new("composer-send")
                 .primary()
+                .with_size(CHROME)
                 .icon(IconName::ArrowUp)
                 .rounded(ButtonRounded::Large)
                 .tooltip("Send (Enter)")
@@ -1090,7 +1093,7 @@ impl RenderOnce for Composer {
             .child(text_box)
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap(space::SIBLING)
                     // A browser's file chooser gives the page's files, not
                     // the machine's paths a prompt names; paste still works.
                     .children(cfg!(not(target_family = "wasm")).then_some(attach))
