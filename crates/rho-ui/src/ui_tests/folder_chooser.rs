@@ -85,12 +85,24 @@ fn open_chooser(ui: &mut Harness) {
     ui.cx.advance_clock(Duration::from_secs(1));
 }
 
+/// Waits for `ready`, moving the app's clock on a remote read's pause
+/// ([`crate::folders::REMOTE_PAUSE`]) at a time.
+fn remote_until(ui: &mut Harness, what: &str, ready: impl Fn(&Window, &App, &RhoApp) -> bool) {
+    super::advance_until(ui, crate::folders::REMOTE_PAUSE, what, |ui| {
+        let app = ui.app.clone();
+        ui.cx
+            .update_window(ui.window, |_, window, cx| ready(window, cx, app.read(cx)))
+            .expect("window is open")
+    });
+}
+
 /// On this machine, the chooser opens in the folder its projects are in,
 /// with hidden folders left out and git checkouts and projects marked. A
 /// name typed and Tab go into the one folder it starts, and Back and
 /// Forward go between the folders shown; a typed path goes where it
-/// leads, and a folder there that can't be read says so and can't be
-/// added. Enter goes into the selected folder, and with none selected,
+/// leads, and the path bar's "…" menu to the folders it leaves out. A
+/// folder that can't be read says so, can't be added, and Go up leaves
+/// it. Enter goes into the selected folder, and with none selected,
 /// Ctrl+Enter adds the folder shown and moves the draft there.
 #[test]
 fn the_folder_chooser_adds_a_project_on_this_machine() {
@@ -102,7 +114,8 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
     git(&["init", "-q", "-b", "main", "app"]);
     git(&["init", "-q", "-b", "feat", "lib"]);
     let (app, lib, notes) = (code.join("app"), code.join("lib"), code.join("notes"));
-    for folder in [notes.join("deep"), code.join(".hidden")] {
+    let d = code.join("a/b/c/d");
+    for folder in [notes.join("deep"), code.join(".hidden"), d.clone()] {
         std::fs::create_dir_all(folder).expect("a folder");
     }
     let denied = Locked::new(code.join("denied"));
@@ -154,8 +167,21 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
     ui.act(|window, cx| window.press(key("alt-right", "cmd-]"), cx));
     ui.wait_until("forward in notes", adds_path(&notes));
 
-    // A path typed from notes goes up and into the unreadable folder.
-    ui.act(|window, cx| window.input("../denied/", cx));
+    // A path typed from notes goes up and down to d, deep enough that the
+    // path bar leaves code out, behind "…".
+    ui.act(|window, cx| window.input("../a/b/c/d/", cx));
+    ui.wait_until("inside d", adds_path(&d));
+    ui.click("folder-crumbs-hidden");
+    click_menu_item(&mut ui, "code");
+    ui.wait_until("back up in code", adds_path(&code));
+    // A click on the folder shown's segment, which goes nowhere, leaves
+    // the keyboard in the path bar, for what is typed next.
+    let crumbs = ui.bounds_of("folder-crumbs");
+    let end = gpui_kit::point(crumbs.size.width - px(4.), px(8.));
+    ui.act(|window, cx| window.click_at("folder-crumbs", end, cx));
+
+    // Into the unreadable folder, which Go up leaves.
+    ui.act(|window, cx| window.input("denied/", cx));
     if denied.unreadable() {
         ui.wait_until("why denied can't be read", |window, _, _| {
             is_visible(window, "folder-unread") && adds(window).as_deref() == Some("")
@@ -165,11 +191,13 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
             assert_eq!(add.disabled(), Some(true), "nothing to add");
         });
         ui.shot("unreadable");
+        ui.click("folder-go-up");
+    } else {
+        ui.act(|window, cx| window.press(key("alt-up", "cmd-up"), cx));
     }
 
-    // Up to code, where `l` selects lib, Enter goes into it, and with
-    // nothing selected there, Ctrl+Enter adds it.
-    ui.act(|window, cx| window.press(key("alt-up", "cmd-up"), cx));
+    // Up in code, `l` selects lib, Enter goes into it, and with nothing
+    // selected there, Ctrl+Enter adds it.
     ui.wait_until("up in code", adds_path(&code));
     ui.act(|window, cx| window.input("l", cx));
     ui.wait_until("lib, selected", adds_path(&lib));
@@ -269,11 +297,12 @@ impl OnBox {
 }
 
 /// On a remote machine, the chooser reads its folders over ssh, git
-/// checkouts and their branches too, and Add adds the selected folder's
-/// project there.
+/// checkouts and their branches too, adds nothing while a folder is read,
+/// goes to a folder above a deep one by its segment after "…", and Add
+/// adds the selected folder's project there.
 #[test]
 fn the_folder_chooser_adds_a_project_on_a_remote_machine() {
-    let mut on = OnBox::open("folder-chooser-remote", &[]);
+    let mut on = OnBox::open("folder-chooser-remote", &["deep/one/two/three"]);
     let (ui, there, code) = (&mut on.ui, on.there.clone(), &on.code);
     let (api, web) = (code.join("api"), code.join("web"));
     open_chooser(ui);
@@ -291,8 +320,31 @@ fn the_folder_chooser_adds_a_project_on_a_remote_machine() {
     });
     ui.shot("remote");
 
-    ui.act(|window, cx| window.input("w", cx));
-    ui.wait_until("web, selected", adds_path(&web));
+    // Into notes, read after its pause on the app's clock: until then,
+    // there is nothing to add.
+    let notes = code.join("notes");
+    ui.act(|window, cx| window.input("notes/", cx));
+    ui.act(|window, _| {
+        assert_eq!(adds(window).as_deref(), Some(""), "nothing to add yet");
+        let add = window.try_find("folder-add").expect("Add");
+        assert_eq!(add.disabled(), Some(true));
+    });
+    ui.shot("reading");
+    remote_until(ui, "notes, read", adds_path(&notes));
+
+    // Deep under home, the path bar shows "~ › … › one › two › three":
+    // the segment after "…" takes a click, as the "~" before it does.
+    let deep = code.join("deep/one");
+    ui.act(|window, cx| window.input("../deep/one/two/three/", cx));
+    remote_until(ui, "three, read", adds_path(&deep.join("two/three")));
+    // Kit's segments have no id of their own: "one" leads the segments.
+    ui.act(|window, cx| {
+        window.click_at("folder-crumbs", gpui_kit::point(px(4.), px(8.)), cx);
+    });
+    remote_until(ui, "one, by its segment", adds_path(&deep));
+
+    ui.act(|window, cx| window.input("../../w", cx));
+    remote_until(ui, "web, selected", adds_path(&web));
     ui.click("folder-add");
     let picked = Place::new(there.clone(), &web);
     ui.wait_until("the draft in web on box", move |_, cx, app| {
@@ -349,17 +401,10 @@ fn the_folder_chooser_lists_again_when_its_machine_reconnects() {
     ui.click("folder-retry");
     let (www_row, web_row, notes_row) = (row(&www), row(&web), row(&code.join("notes")));
     let adds_wiki = adds_path(&wiki);
-    // A remote read waits out its pause on the app's clock.
-    let step = crate::folders::REMOTE_PAUSE;
-    super::advance_until(ui, step, "code, read again", |ui| {
-        let app = ui.app.clone();
-        ui.cx
-            .update_window(ui.window, |_, window, cx| {
-                is_visible(window, www_row.clone())
-                    && is_visible(window, web_row.clone())
-                    && adds_wiki(window, cx, app.read(cx))
-            })
-            .expect("window is open")
+    remote_until(ui, "code, read again", move |window, cx, app| {
+        is_visible(window, www_row.clone())
+            && is_visible(window, web_row.clone())
+            && adds_wiki(window, cx, app)
     });
     ui.act(|window, _| {
         assert!(!is_visible(window, notes_row.clone()), "w still typed");
