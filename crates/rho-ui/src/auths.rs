@@ -3,7 +3,8 @@
 //! daemon keeps credentials in. Settings → Providers lists them, and a
 //! session whose model is signed out offers its sign-in above the composer
 //! ([`crate::sign_in`]); both act through here, so a sign-in made in one
-//! shows in the other.
+//! shows in the other. Providers also reaches each machine's daemon
+//! through here, as to refresh its model lists.
 //!
 //! Nothing pushes changes to the list. It is read when the machine
 //! connects, after every change made here, when Providers opens, and when a
@@ -432,6 +433,13 @@ impl Auths {
         }
         self.refresh(machine, cx);
         cx.notify();
+    }
+
+    /// `machine`'s daemon, while it is connected, for a request the
+    /// Providers page makes of it beyond sign-ins, as refreshing its model
+    /// lists.
+    pub(crate) fn daemon(&self, machine: &MachineId) -> Option<Daemon> {
+        Some(self.entry(machine)?.daemon.clone())
     }
 
     /// Keeps `machine`'s credentials in `store` from now on.

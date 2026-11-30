@@ -77,6 +77,7 @@ mod live;
 mod machines;
 mod mcp;
 mod message_times;
+mod models;
 mod path_links;
 mod plugins;
 mod project_icons;

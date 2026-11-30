@@ -23,6 +23,9 @@ pub enum Answers {
     /// `rho/session/mcp/resource`, read once released, as a slow server's
     /// reads are.
     McpReads,
+    /// `rho/model/refresh`, answered once released, as slow providers'
+    /// fetches are.
+    ModelRefreshes,
     /// `rho/plugins/install`, installed once released, as a slow git
     /// fetch is.
     PluginInstalls,
@@ -39,7 +42,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 5]);
+pub(super) struct Holds([Hold; 6]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -49,6 +52,7 @@ impl Holds {
             Answers::Reports => 2,
             Answers::PluginInstalls => 3,
             Answers::SessionLists => 4,
+            Answers::ModelRefreshes => 5,
         };
         &self.0[index]
     }

@@ -72,6 +72,7 @@ mod config_files;
 mod configured;
 mod marks;
 mod mcp;
+mod models;
 mod plugins;
 mod processes;
 mod pull_requests;

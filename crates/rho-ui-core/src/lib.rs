@@ -111,6 +111,11 @@ pub use rho_protocol::{
     HooksFileScope, HooksFileStatus, HooksListResponse, McpListResponse, McpServerSource,
     McpTransport,
 };
+/// How each fetch of [`Daemon::refresh_models`] went, as rho-protocol has
+/// it.
+pub use rho_protocol::{
+    ModelListKind, ModelListRefresh, ModelRefreshOutcome, ModelRefreshResponse,
+};
 /// A machine's agent plugins, as [`Daemon::plugins`] lists them and its
 /// sibling methods change them, as rho-protocol has them.
 pub use rho_protocol::{

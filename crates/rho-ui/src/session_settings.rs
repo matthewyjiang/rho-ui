@@ -1,7 +1,10 @@
 //! The session settings in the composer footer, laid out by what rho lets a
 //! session change. The permission mode sits on the left as a menu. On the
 //! right, one button names the model and its reasoning and opens a panel: the
-//! model list with search, beside the reasoning levels and fast mode. Under
+//! model list with search, beside the reasoning levels and fast mode. A search
+//! that matches no model offers to refresh the model lists, which the
+//! session's daemon fetches again; the new models then join the list, still
+//! searched for what was typed. Under
 //! them, once the session has said what they open with, the mode and model of
 //! the sessions it starts.
 //!
@@ -17,6 +20,7 @@
 mod started;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
@@ -30,15 +34,18 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    rems, Anchor, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
+    div, rems, Anchor, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Choices, Daemon, ModelChoice, ModelRef, OptionChange, PermissionMode, ReasoningLevel,
-    SessionId, SessionOptions, StartedSessionChange, StartedSessionDefaults,
+    Choices, Daemon, ModelChoice, ModelListKind, ModelRef, ModelRefreshOutcome,
+    ModelRefreshResponse, OptionChange, PermissionMode, ReasoningLevel, SessionId, SessionOptions,
+    StartedSessionChange, StartedSessionDefaults,
 };
 
-use crate::design::CHROME;
+use crate::design::{space, CHROME, TOOL};
+use crate::model_refresh::{sentence, ModelRefresh};
 use crate::session_list::contains_ignore_case;
 use started::Applies;
 
@@ -97,8 +104,6 @@ pub(crate) struct SessionSettings {
 }
 
 struct ModelPicker {
-    /// The choices `list` was built from, to tell when to rebuild it.
-    choices: Vec<ModelChoice>,
     list: Entity<ListState<ModelList>>,
     _subscription: Subscription,
 }
@@ -189,10 +194,11 @@ impl SessionSettings {
         };
         let model = options.model();
         match &self.models {
-            Some(picker) if picker.choices == model.available() => {
+            Some(picker) => {
+                set_choices(&picker.list, model.available(), window, cx);
                 set_current_model(&picker.list, model.current(), window, cx);
             }
-            _ => {
+            None => {
                 self.models = Some(new_model_picker(
                     model.current(),
                     model.available(),
@@ -201,6 +207,38 @@ impl SessionSettings {
                 ));
             }
         }
+    }
+
+    /// Has the session's daemon fetch the model lists again, for the
+    /// search that found no model. The session's options bring any new
+    /// models; the picker says how the fetches went.
+    fn refresh_models(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(picker) = &self.models else {
+            return;
+        };
+        let list = picker.list.clone();
+        let delegate = list.read(cx).delegate();
+        if delegate
+            .refresh
+            .as_ref()
+            .is_some_and(|r| r.refresh.is_running())
+        {
+            return;
+        }
+        let query = delegate.query.clone();
+        let refresh = move |refresh| {
+            Some(SearchRefresh {
+                query: query.clone(),
+                refresh,
+            })
+        };
+        set_refresh(&list, refresh(ModelRefresh::Running), cx);
+        let daemon = self.daemon.clone();
+        cx.spawn(async move |_, cx| {
+            let done = ModelRefresh::finish(daemon.refresh_models()).await;
+            cx.update(|cx| set_refresh(&list, refresh(done), cx));
+        })
+        .detach();
     }
 
     /// Makes the controls for the sessions this one starts show `defaults`,
@@ -630,7 +668,7 @@ fn new_model_picker(
     window: &mut Window,
     cx: &mut Context<'_, SessionSettings>,
 ) -> ModelPicker {
-    let delegate = ModelList::new(choices.to_vec(), current.clone());
+    let delegate = ModelList::new(choices.to_vec(), current.clone(), cx.weak_entity());
     let list = cx.new(|cx| ListState::new(delegate, window, cx).searchable(true));
     set_current_model(&list, current, window, cx);
     let subscription = cx.subscribe_in(
@@ -649,10 +687,39 @@ fn new_model_picker(
         },
     );
     ModelPicker {
-        choices: choices.to_vec(),
         list,
         _subscription: subscription,
     }
+}
+
+/// Lists `choices` in place of the picker's, if they differ, searched again
+/// for what was typed.
+fn set_choices(
+    list: &Entity<ListState<ModelList>>,
+    choices: &[ModelChoice],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    list.update(cx, |list, cx| {
+        if list.delegate().choices == choices {
+            return;
+        }
+        let delegate = list.delegate_mut();
+        delegate.choices = choices.to_vec();
+        // Not `ListState::set_query`, which would write the query back into
+        // the field the user may be typing in.
+        let query = delegate.query.clone();
+        drop(delegate.perform_search(&query, window, cx));
+        cx.notify();
+    });
+}
+
+/// Shows how the picker's refresh of the model lists stands.
+fn set_refresh(list: &Entity<ListState<ModelList>>, refresh: Option<SearchRefresh>, cx: &mut App) {
+    list.update(cx, |list, cx| {
+        list.delegate_mut().refresh = refresh;
+        cx.notify();
+    });
 }
 
 /// Marks `model` as the model in use and moves the keyboard selection to it,
@@ -671,6 +738,43 @@ fn set_current_model(
     });
 }
 
+/// What the picker says of a refresh that found no match, and whether it
+/// is a problem: the first list or catalog that failed, or why the request
+/// did.
+fn refresh_note(answer: &Result<ModelRefreshResponse, SharedString>) -> (String, bool) {
+    let answer = match answer {
+        Ok(answer) => answer,
+        Err(why) => return (format!("Couldn't refresh the model lists: {why}"), true),
+    };
+    let chat_failure = answer.lists.iter().find_map(|list| match &list.outcome {
+        ModelRefreshOutcome::Failed { message } if list.list == ModelListKind::Chat => Some(
+            format!("{}'s list didn't refresh: {message}", list.provider),
+        ),
+        _ => None,
+    });
+    let catalog_failure = match &answer.catalog {
+        Some(ModelRefreshOutcome::Failed { message }) => {
+            Some(format!("The models.dev catalog didn't refresh: {message}"))
+        }
+        _ => None,
+    };
+    if let Some(failure) = chat_failure.or(catalog_failure) {
+        return (
+            format!(
+                "{} Settings → Providers shows each list.",
+                sentence(&failure)
+            ),
+            true,
+        );
+    }
+    let note = if answer.lists.is_empty() {
+        "Refreshed, but no provider Rho is signed in to here lists its models."
+    } else {
+        "Refreshed: no list has a match."
+    };
+    (note.to_owned(), false)
+}
+
 /// The model choices for a searchable [`List`].
 struct ModelList {
     choices: Vec<ModelChoice>,
@@ -678,14 +782,34 @@ struct ModelList {
     matches: Vec<usize>,
     /// The model in use.
     current: ModelRef,
+    /// What was searched for last.
+    query: String,
+    /// The last refresh of the model lists a search with no match made.
+    refresh: Option<SearchRefresh>,
+    /// The settings that run that refresh.
+    settings: WeakEntity<SessionSettings>,
+}
+
+/// A refresh of the model lists, and the search it was made for: how it
+/// went shows only while that search is on.
+struct SearchRefresh {
+    query: String,
+    refresh: ModelRefresh,
 }
 
 impl ModelList {
-    fn new(choices: Vec<ModelChoice>, current: ModelRef) -> Self {
+    fn new(
+        choices: Vec<ModelChoice>,
+        current: ModelRef,
+        settings: WeakEntity<SessionSettings>,
+    ) -> Self {
         Self {
             matches: (0..choices.len()).collect(),
             choices,
             current,
+            query: String::new(),
+            refresh: None,
+            settings,
         }
     }
 
@@ -716,6 +840,7 @@ impl ListDelegate for ModelList {
         _: &mut Window,
         _: &mut Context<'_, ListState<Self>>,
     ) -> Task<()> {
+        query.clone_into(&mut self.query);
         self.matches = self
             .choices
             .iter()
@@ -748,6 +873,80 @@ impl ListDelegate for ModelList {
                 .accessibility_label(choice.label().to_owned())
                 .child(Label::new(choice.label().to_owned()).truncate()),
         )
+    }
+
+    /// What no match offers: refreshing the model lists, as for a model
+    /// released since they were fetched.
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<'_, ListState<Self>>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let heading = if self.query.is_empty() {
+            "No models to pick.".to_owned()
+        } else {
+            format!("No model matches “{}”.", self.query)
+        };
+        let refresh = self.refresh.as_ref();
+        let running = refresh.is_some_and(|r| r.refresh.is_running());
+        let answer = refresh
+            .filter(|r| r.query == self.query)
+            .and_then(|r| match &r.refresh {
+                ModelRefresh::Done(answer) => Some(answer),
+                ModelRefresh::Running => None,
+            });
+        let (note, problem) = match answer {
+            Some(answer) => refresh_note(answer),
+            None => (
+                "Rho lists the models each provider had when it last fetched them.".to_owned(),
+                false,
+            ),
+        };
+        let color = if problem {
+            theme.danger
+        } else {
+            theme.muted_foreground
+        };
+        let settings = self.settings.clone();
+        v_flex()
+            .id("model-none")
+            .test_support()
+            .size_full()
+            .items_start()
+            .gap(space::SIBLING)
+            .px_3()
+            .py_2()
+            .text_sm()
+            .child(div().text_color(theme.muted_foreground).child(heading))
+            .child(
+                Button::new("model-refresh")
+                    .outline()
+                    .with_size(TOOL)
+                    .icon(Lucide::RotateCw)
+                    .label(if running {
+                        "Refreshing…"
+                    } else {
+                        "Refresh model lists"
+                    })
+                    .loading(running)
+                    .disabled(running)
+                    .on_click(move |_, _, cx| {
+                        let _ = settings.update(cx, SessionSettings::refresh_models);
+                    }),
+            )
+            .child(
+                div()
+                    .id(if problem {
+                        "model-refresh-problem"
+                    } else {
+                        "model-refresh-note"
+                    })
+                    .test_support()
+                    .text_xs()
+                    .text_color(color)
+                    .child(note),
+            )
     }
 
     fn set_selected_index(
