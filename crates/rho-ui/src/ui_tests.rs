@@ -4004,6 +4004,9 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
         )
     });
     ui.click("retry-local");
+    // The list keeps its rows meanwhile: a click before the connection is
+    // back finds no daemon to attach through.
+    connected(&mut ui, &MachineId::local());
 
     ui.wait_until("the job started elsewhere", |window, _, _| {
         is_visible(window, "session-local-tui-1")
