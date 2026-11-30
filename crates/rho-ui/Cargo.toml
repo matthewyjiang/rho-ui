@@ -12,14 +12,18 @@ publish.workspace = true
 # off the browser only; the web build compiles it here.
 semver = "1"
 gpui-kit.workspace = true
-# Reads a pasted image's format and size from its header. GPUI already
+# Reads a pasted image's format and size from its header, and decodes a
+# project's own PNG or ICO icon (see src/project_icon.rs). GPUI already
 # builds this version with these decoders.
-image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
 # LaTeX formulas in messages; see src/figures.rs.
 ratex-layout = "0.1.15"
 ratex-parser = "0.1.15"
 ratex-svg = { version = "0.1.15", features = ["embed-fonts"] }
 ratex-types = "0.1.15"
+# Draws a project's own SVG icon (see src/project_icon.rs), with what GPUI
+# already builds.
+resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 # The terminal surface's emulator: Ghostty's libghostty-vt 1.0.1, built
 # with Zig (see mise.toml). From git until a release with vt-1.0.1 is out.
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "483ea3d5247b214060da58ef6037a95f30ae89fb", default-features = false }

@@ -489,7 +489,7 @@ impl ProjectList {
             .border_color(warning.opacity(0.25))
             .child(
                 row(
-                    Badge::new(workspace.initials.clone(), rems(1.75))
+                    Badge::new(workspace.mark(), rems(1.75))
                         .opacity(0.6)
                         .into_any_element(),
                     workspace.name.clone(),

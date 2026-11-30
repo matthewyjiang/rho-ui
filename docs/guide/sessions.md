@@ -57,6 +57,8 @@ The title bar's link to a project's repository page leaves out any credentials i
 
 A project is a repository rather than one checkout of it. Adding a linked worktree or a subfolder adds the repository it belongs to. With several machines, checkouts of the same repository count as one project, matched by repository name, so a project missing from one machine offers to clone it there.
 
+A project's badge shows its own icon instead of its initials when its main checkout has one where [T3 Code](https://github.com/pingdotgg/t3code) looks: the first of `favicon.{svg,ico,png}`, `public/favicon.{svg,ico,png}`, `app/favicon.{ico,png}`, `app/icon.{svg,png,ico}`, `src/favicon.{ico,svg}`, `src/app/favicon.ico`, `src/app/icon.{svg,png}`, `assets/icon.{svg,png}`, `assets/logo.{svg,png}`, `.idea/icon.svg` and `web/favicon.png`. Files over 4 MiB, PNGs or ICOs over 4096 px a side, and SVGs whose embedded images add up to more than 4096×4096 px keep the initials and say why on hover. An SVG draws only images embedded in it as PNG, JPEG, GIF or WebP, never a file or URL it names. A changed or deleted icon shows within 30 seconds.
+
 ### No project
 
 For a quick question or throwaway work, pick **No project** instead. The session gets a folder of its own, `~/.rho/scratch/<name>/` on its machine (under `$RHO_HOME` if you set one), named from its first message like a lead's, and works there in place, never in a worktree. Like a lead's folder, it is in no project: nothing names it as one, the project filter never hides the session, and a new session started from it opens in a project. No project is never the default, and rho-ui doesn't remove these folders.

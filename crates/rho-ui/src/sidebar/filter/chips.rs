@@ -104,7 +104,7 @@ fn project_chip(project: &ProjectChoice, view: &WeakEntity<SidebarView>, cx: &Ap
     let place = project.place.clone();
     chip(
         cx,
-        badge(project.initials.clone()).into_any_element(),
+        badge(project.mark.clone()).into_any_element(),
         h_flex()
             .min_w_0()
             .gap_1()

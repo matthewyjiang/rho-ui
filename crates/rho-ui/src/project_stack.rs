@@ -19,7 +19,11 @@ use gpui_kit::{
 };
 
 use crate::{
-    badge::Badge, leads::Kind, no_project::in_no_project, projects::Projects, workspaces::Workspace,
+    badge::{Badge, Mark},
+    leads::Kind,
+    no_project::in_no_project,
+    projects::Projects,
+    workspaces::Workspace,
 };
 
 /// The most badges a stack draws; the names say how many more there are.
@@ -151,7 +155,8 @@ pub(crate) struct ProjectStack {
     /// Keys the hover and the spring, so a stack keeps them across frames;
     /// unique in its window.
     id: ElementId,
-    initials: Vec<SharedString>,
+    /// Each project's badge.
+    marks: Vec<Mark>,
     /// Every project's full name, which the stack is labelled with.
     label: SharedString,
     /// Whether hovering it lists every project's name: when the names
@@ -169,10 +174,10 @@ impl ProjectStack {
     pub(crate) fn new(id: impl Into<ElementId>, projects: &[&Workspace], side: Rems) -> Self {
         Self {
             id: id.into(),
-            initials: projects
+            marks: projects
                 .iter()
                 .take(MAX_TILES)
-                .map(|workspace| workspace.initials.clone())
+                .map(|workspace| workspace.mark())
                 .collect(),
             label: all_names(projects).into(),
             tooltip: projects.len() > NAMED_IN_FULL,
@@ -220,12 +225,12 @@ impl RenderOnce for ProjectStack {
             .when(self.tooltip, |base| {
                 base.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             });
-        match self.initials.as_slice() {
+        match self.marks.as_slice() {
             // A badge's room, so what follows lines up with its
             // neighbors' in a list.
             [] => return base.size(self.side).test_support().into_any_element(),
-            [one] => {
-                let badge = Badge::new(one.clone(), self.side);
+            [mark] => {
+                let badge = Badge::new(mark.clone(), self.side);
                 return with_veil(base.child(badge))
                     .test_support()
                     .aria_label(self.label)
@@ -243,8 +248,8 @@ impl RenderOnce for ProjectStack {
         let step = stack_step(side, rems(FANNED_GAP_REMS).to_pixels(rem), fanned);
         let corner = Badge::corner(self.side).to_pixels(rem) + ring;
         let mut left = Pixels::ZERO;
-        let mut tiles = Vec::with_capacity(self.initials.len());
-        for initials in self.initials {
+        let mut tiles = Vec::with_capacity(self.marks.len());
+        for mark in self.marks {
             tiles.push(
                 div()
                     .absolute()
@@ -253,7 +258,7 @@ impl RenderOnce for ProjectStack {
                     .p(ring)
                     .rounded(corner)
                     .bg(surface)
-                    .child(Badge::new(initials, self.side)),
+                    .child(Badge::new(mark, self.side)),
             );
             left += step;
         }

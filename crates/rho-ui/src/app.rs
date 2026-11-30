@@ -2790,6 +2790,18 @@ impl RhoApp {
     pub(crate) fn projects(&self, cx: &App) -> Vec<Place> {
         self.projects.read(cx).roots().cloned().collect()
     }
+    /// The icon read for the project of the workspace at `place`, for UI
+    /// tests.
+    pub(crate) fn project_icon(
+        &self,
+        place: &Place,
+        cx: &App,
+    ) -> Option<crate::project_icon::ProjectIcon> {
+        let workspaces = self.workspaces.read(cx);
+        workspaces
+            .find(&[place])
+            .and_then(|ix| workspaces.get(ix).icon.clone())
+    }
     /// `machine`'s home directory, as its daemon said, for UI tests.
     pub(crate) fn workspaces_home(&self, machine: &MachineId, cx: &App) -> Option<PathBuf> {
         self.workspaces.read(cx).home(machine)

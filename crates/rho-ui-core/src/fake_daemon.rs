@@ -951,6 +951,17 @@ impl FakeDaemon {
         )
     }
 
+    /// Saves session `id` in workspace `cwd`, titled `title`, with one
+    /// message and its reply: a saved session in a folder of the test's.
+    pub fn save_session(&self, id: &str, cwd: &Path, title: &str) {
+        let mut state = self.service.lock();
+        let date = state.next_date();
+        let mut session = FakeSession::new(&cwd.to_string_lossy(), Some(title), date);
+        session.publish(user_message(&format!("{id}-u1"), title));
+        session.say(&format!("{id}-m1"), "Done.");
+        state.sessions.insert(id.to_owned(), session);
+    }
+
     /// Has session `parent` start session `id` through session control, as
     /// rho's `sessions` tool does: saved now in `parent`'s workspace,
     /// titled `title`, and doing what `started` says. The list and its job

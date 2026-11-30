@@ -7,14 +7,26 @@
 //! [`crate::workspaces`] finds and reads it with the repository, here from
 //! the files and on a remote machine with [`crate::repo::REMOTE_SCRIPT`]
 //! and [`FETCH_SCRIPT`], so a changed or deleted icon shows within one
-//! re-read.
+//! re-read. [`Drawing`] draws it.
 //!
 //! The file comes from a repository, so it is not trusted: it is read only
 //! up to [`MAX_BYTES`].
 
-use std::{io::Read as _, path::Path, sync::Arc};
+mod draw;
+
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    io::Read as _,
+    path::Path,
+    sync::Arc,
+};
+
+use gpui_kit::SharedString;
 
 use crate::folders;
+
+pub(crate) use draw::{Drawing, Scheme, Undrawn};
 
 /// Where a project's icon may be, relative to its root, in T3 Code's order
 /// (`FAVICON_CANDIDATES`, then its `FALLBACK_FAVICON_CANDIDATES`), without
@@ -105,6 +117,46 @@ impl ProjectIcon {
             .filter(|known| matches!(known, Self::Read(read) if read.is(spotted)))
             .cloned()
     }
+
+    /// Why the badge shows initials, when the icon is too big to read.
+    pub(crate) fn too_big(&self) -> Option<SharedString> {
+        let Self::TooBig { file, size } = self else {
+            return None;
+        };
+        Some(too_big_bytes(file, *size))
+    }
+}
+
+fn too_big_bytes(file: &str, size: u64) -> SharedString {
+    const MIB: u64 = 1024 * 1024;
+    // Rounded up, so a size just over the cap doesn't read as the cap.
+    let tenths = size.saturating_mul(10).div_ceil(MIB);
+    format!(
+        "{file} is {}.{} MiB; project icons are read up to {} MiB",
+        tenths / 10,
+        tenths % 10,
+        MAX_BYTES / MIB
+    )
+    .into()
+}
+
+/// The image formats of [`CANDIDATES`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    Svg,
+    Png,
+    Ico,
+}
+
+impl Format {
+    /// The format of `file`, one of [`CANDIDATES`], by its extension.
+    fn of(file: &str) -> Self {
+        match file.rsplit('.').next() {
+            Some("svg") => Self::Svg,
+            Some("ico") => Self::Ico,
+            _ => Self::Png,
+        }
+    }
 }
 
 /// An icon file's bytes. Equal to another when it is the same file,
@@ -113,8 +165,13 @@ impl ProjectIcon {
 pub(crate) struct IconFile {
     /// One of [`CANDIDATES`].
     pub(crate) file: &'static str,
+    format: Format,
     stamp: String,
-    #[expect(dead_code, reason = "the badge draws them from the next commit")]
+    /// A hash of the bytes, which keys their drawings.
+    hash: u64,
+    /// Whether it draws differently for a dark theme: an SVG with
+    /// `prefers-color-scheme` styles. The rest draw once for both.
+    themed: bool,
     bytes: Vec<u8>,
 }
 
@@ -128,7 +185,21 @@ impl Eq for IconFile {}
 
 impl IconFile {
     pub(crate) fn new(file: &'static str, stamp: String, bytes: Vec<u8>) -> Self {
-        Self { file, stamp, bytes }
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let format = Format::of(file);
+        let themed = format == Format::Svg
+            && bytes
+                .windows(b"prefers-color-scheme".len())
+                .any(|window| window.eq_ignore_ascii_case(b"prefers-color-scheme"));
+        Self {
+            file,
+            format,
+            stamp,
+            hash: hasher.finish(),
+            themed,
+            bytes,
+        }
     }
 
     /// Whether it is the file `spotted` found, unchanged.

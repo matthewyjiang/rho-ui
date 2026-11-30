@@ -23,6 +23,7 @@ use gpui_kit::{App, Context, Entity, SharedString, Task};
 use rho_ui_core::{platform, Daemon, Link};
 
 use crate::{
+    badge::Mark,
     folders::Reader,
     machines::{MachineId, Place},
     project_icon::{self, IconFile, ProjectIcon, Spotted},
@@ -55,6 +56,14 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
+    /// What its badge shows.
+    pub(crate) fn mark(&self) -> Mark {
+        Mark {
+            initials: self.initials.clone(),
+            icon: self.icon.clone(),
+        }
+    }
+
     fn new(place: Place, repo: Repo, home: Option<&Path>) -> Self {
         Self {
             path: tilde(&place.path, home).into(),

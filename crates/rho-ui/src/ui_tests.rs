@@ -79,6 +79,7 @@ mod mcp;
 mod message_times;
 mod path_links;
 mod plugins;
+mod project_icons;
 mod recorded;
 mod sessions_steps;
 mod surfaces;
