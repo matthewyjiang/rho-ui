@@ -271,7 +271,8 @@ pub fn summary(entries: &[Entry]) -> Summary {
 /// verb and what it counts.
 const ORDER: [(Lead, &str, &str); 7] = [
     (Lead::Sessions, "worked with", "session"),
-    (Lead::Tool(ToolKind::Edit), "changed", "file"),
+    // Calls, not files: four edits of one file are "made 4 edits".
+    (Lead::Tool(ToolKind::Edit), "made", "edit"),
     (Lead::Tool(ToolKind::Execute), "ran", "command"),
     (Lead::Tool(ToolKind::Read), "read", "file"),
     (Lead::Tool(ToolKind::Search), "searched code", "time"),
@@ -465,12 +466,17 @@ mod tests {
         };
         assert_eq!(summary_text(&tools(&["read"])), "Read 1 file");
         assert_eq!(
+            summary_text(&tools(&["edit"; 4])),
+            "Made 4 edits",
+            "edits count by call, as four of one file are"
+        );
+        assert_eq!(
             summary_text(&tools(&["read", "execute", "execute", "read"])),
             "Ran 2 commands and read 2 files"
         );
         assert_eq!(
             summary_text(&tools(&["fetch", "search", "edit", "read", "other"])),
-            "Changed 1 file, read 1 file, and performed 3 other actions"
+            "Made 1 edit, read 1 file, and performed 3 other actions"
         );
         assert_eq!(
             summary_text(&entries(&[
