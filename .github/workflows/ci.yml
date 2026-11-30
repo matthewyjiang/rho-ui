@@ -50,11 +50,20 @@ jobs:
       # A cold build takes 8 to 13 minutes a step, almost all of it
       # dependencies, so keep them even when a test fails. rust-cache keys
       # on the member crates' manifests, not the root one, so the root's
-      # [profile] goes into the key here.
+      # [profile] goes into the key here; bump its v to start every OS
+      # over from a cold build.
+      #
+      # Only main saves. A PR reads main's cache (with a new Cargo.lock,
+      # main's closest), and its own copies, 1.3 to 1.9 GB an OS, pushed
+      # the repository past GitHub's 10 GB, which evicted main's: 6 of 16
+      # runs built some OS cold. A cancelled PR run also saved a half-built
+      # cache that later runs restored as a hit. Main cancels no run, and a
+      # failed test there still leaves a whole build to save.
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          key: ${{ hashFiles('Cargo.toml') }}
+          key: v2-${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
