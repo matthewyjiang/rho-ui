@@ -206,8 +206,19 @@ impl From<ClientError> for DaemonError {
         match error {
             ClientError::Closed => Self::Closed,
             // A request written as the daemon closed the connection, before
-            // the client read that it did.
-            ClientError::Frame(FrameError::Io(error)) if gone(error.kind()) => Self::Closed,
+            // the client read the close, fails on the stream; every request
+            // after it fails as `Closed`, and so should it. rho-protocol's
+            // `Client::request` returns that write's error as is. Only a
+            // close by the peer, which the event stream reports too: other
+            // stream failures stay errors.
+            ClientError::Frame(FrameError::Io(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                Self::Closed
+            }
             ClientError::Rpc { error, .. } => match error.error_code() {
                 Some(ErrorCode::SessionBusy | ErrorCode::NotSteerable) => Self::Busy(error.message),
                 Some(ErrorCode::ConfigConflict) => Self::Conflict(error.message),
@@ -220,18 +231,6 @@ impl From<ClientError> for DaemonError {
             other => Self::Unreachable(other.to_string()),
         }
     }
-}
-
-/// Whether a stream failed with `kind` because its peer closed it.
-fn gone(kind: io::ErrorKind) -> bool {
-    matches!(
-        kind,
-        io::ErrorKind::BrokenPipe
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::ConnectionAborted
-            | io::ErrorKind::NotConnected
-            | io::ErrorKind::UnexpectedEof
-    )
 }
 
 /// Why the daemon did not take an action on a surface
@@ -1657,11 +1656,9 @@ impl Daemon {
 mod tests {
     use super::*;
 
-    /// A request written as the daemon closes the connection fails on the
-    /// stream before the client reads the close; it is lost with the
-    /// connection, as one the close cut short is, so the app follows the
-    /// daemon's ending and sends a prompt again rather than show an error.
-    /// Any other stream failure stays one.
+    /// A write that failed because the daemon closed the connection is a
+    /// closed connection, as every request after it is; any other stream
+    /// failure stays an error.
     #[test]
     fn a_write_the_daemons_close_broke_is_a_closed_connection() {
         let failed = |kind: io::ErrorKind| {
