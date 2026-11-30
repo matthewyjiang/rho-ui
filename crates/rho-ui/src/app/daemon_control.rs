@@ -79,7 +79,8 @@ impl CutShort {
 }
 
 impl RhoApp {
-    /// Does `action`, asking first for a restart or a stop.
+    /// Does `action`, asking first for a restart or a stop, unless the
+    /// user confirmed a restart already, in the Updates dialog.
     pub(super) fn daemon_action(
         &mut self,
         action: &DaemonAction,
@@ -91,8 +92,8 @@ impl RhoApp {
             DaemonAction::Restart(machine) => self.confirm(machine, Control::Restart, window, cx),
             DaemonAction::RestartNow(machine) => {
                 if let Some(daemon) = self.daemon(machine).cloned() {
-                    self.expect_restart(machine);
-                    self.restart_daemon(machine, daemon, window, cx);
+                    let target = Target::Connected(daemon);
+                    self.confirmed(machine, Control::Restart, target, window, cx);
                 }
             }
             DaemonAction::Stop(machine) => self.confirm(machine, Control::Stop, window, cx),

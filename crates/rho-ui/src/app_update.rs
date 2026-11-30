@@ -177,11 +177,7 @@ impl AppUpdate {
         }));
     }
 
-    /// Quits, and starts the program installed with the arguments this one
-    /// started with. On Unix it starts in this one's folder and environment,
-    /// so relative arguments and `RHO_HOME` mean what they did; GPUI's own
-    /// restart would reopen a macOS app as the Finder does, without them.
-    /// On Windows, GPUI's restart does, with the arguments from `main`.
+    /// Quits, and starts the update installed, as `Installer::restart` says.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn restart(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(updater) = &self.updater {

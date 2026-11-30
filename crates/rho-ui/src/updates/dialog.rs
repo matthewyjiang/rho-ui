@@ -7,7 +7,7 @@ use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    dialog::{DialogFooter, DialogTitle},
+    dialog::{DialogDescription, DialogFooter, DialogTitle},
     h_flex,
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
@@ -18,7 +18,7 @@ use gpui_kit::{
     Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
 };
 
-use super::{Item, OlderFix, Row, RowState, Updates};
+use super::{Chosen, Item, OlderFix, Phase, Row, RowState, Updates};
 use crate::{
     app::RESTART_DEADLINE,
     machines::{self, DaemonAction, MachineId, Machines},
@@ -42,44 +42,6 @@ pub(crate) fn open(
             .w(window.rem_size() * WIDTH_REMS)
             .content(move |content, _, _| content.child(view.clone()))
     });
-}
-
-/// Where the updates are, which the dialog's title and buttons follow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    /// Updates are out: the user picks which to install.
-    Choosing,
-    /// A run is installing.
-    Running,
-    /// rho-ui restarts into its update in this many seconds.
-    Countdown(u64),
-    /// Nothing is under way or out to install.
-    Settled,
-}
-
-/// What the next run would update.
-#[derive(Clone, Copy, Debug)]
-struct Chosen {
-    /// How many rows.
-    count: usize,
-    /// Whether rho-ui is among them.
-    app: bool,
-    /// Whether a Rho is.
-    rho: bool,
-}
-
-impl Chosen {
-    fn of(updates: &Updates, rows: &[Row]) -> Self {
-        let chosen = || {
-            rows.iter()
-                .filter(|row| row.state == RowState::Available && !updates.left_out(&row.item))
-        };
-        Self {
-            count: chosen().count(),
-            app: chosen().any(|row| row.item == Item::App),
-            rho: chosen().any(|row| matches!(row.item, Item::Rho(_))),
-        }
-    }
 }
 
 /// The dialog's content.
@@ -121,32 +83,18 @@ fn tasks(n: u64) -> String {
     }
 }
 
-fn phase(updates: &Updates, rows: &[Row], cx: &App) -> Phase {
-    if let Some(seconds) = updates.seconds_left(cx) {
-        return Phase::Countdown(seconds);
-    }
-    let running = rows.iter().any(|row| {
-        row.state == RowState::Installing || (row.state.busy() && updates.ran(&row.item))
-    });
-    if running {
-        Phase::Running
-    } else if rows.iter().any(|row| row.state == RowState::Available) {
-        Phase::Choosing
-    } else {
-        Phase::Settled
-    }
-}
-
 impl Render for UpdatesDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let updates = self.updates.read(cx);
         let rows = updates.rows(cx);
-        let phase = phase(updates, &rows, cx);
-        let chosen = Chosen::of(updates, &rows);
+        let phase = updates.phase(&rows, cx);
+        let chosen = updates.chosen(&rows);
         let title: SharedString = match phase {
             Phase::Running => "Updating".into(),
             Phase::Countdown(seconds) => format!("Restarting rho-ui in {seconds} s").into(),
-            Phase::Settled if rows.iter().all(|row| row.state == RowState::Done) => {
+            Phase::Settled
+                if !rows.is_empty() && rows.iter().all(|row| row.state == RowState::Done) =>
+            {
                 "Up to date".into()
             }
             Phase::Choosing | Phase::Settled => "Updates".into(),
@@ -162,6 +110,7 @@ impl Render for UpdatesDialog {
             ),
             Phase::Choosing if chosen.app => Some("rho-ui restarts once it's installed."),
             Phase::Countdown(_) => Some("Your open sessions and drafts come back as they are."),
+            Phase::Settled if rows.is_empty() => Some("Nothing to update."),
             Phase::Choosing | Phase::Running | Phase::Settled => None,
         };
         let note = match phase {
@@ -187,13 +136,8 @@ impl Render for UpdatesDialog {
             .test_support()
             .gap_3()
             .child(DialogTitle::new().child(title))
-            .children(description.map(|text| {
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(text)
-            }))
-            .child(list)
+            .children(description.map(|text| DialogDescription::new().child(text)))
+            .when(!rows.is_empty(), |dialog| dialog.child(list))
             .child(
                 h_flex()
                     .gap_3()
@@ -324,7 +268,10 @@ impl UpdatesDialog {
         );
         match &row.state {
             RowState::Available
-                if row.item == Item::App && phase == Phase::Choosing && chosen.rho =>
+                if row.item == Item::App
+                    && phase == Phase::Choosing
+                    && chosen.app
+                    && chosen.rho =>
             {
                 said(None, "Restarts last", muted)
             }
@@ -634,28 +581,40 @@ impl UpdatesDialog {
         };
         let restart_app = |id: &'static str, label: &'static str| {
             Button::new(id)
-                .primary()
                 .icon(Lucide::RotateCw)
                 .label(label)
                 .on_click(on(Updates::restart_app))
         };
+        // rho-ui installed and waiting for its restart: offered beside
+        // whatever else the dialog offers, as after Not now.
+        let installed = rows.iter().any(|row| row.state == RowState::Installed);
+        let restart = installed.then(|| restart_app("updates-restart-app", "Restart rho-ui"));
         let footer = DialogFooter::new();
         match phase {
             Phase::Choosing => {
                 let label = match chosen.count {
                     _ if chosen.app => "Update and restart".to_owned(),
-                    1 => "Update".to_owned(),
+                    0 | 1 => "Update".to_owned(),
                     n => format!("Update {n}"),
                 };
-                footer.child(close("updates-later", "Later")).child(
-                    Button::new("updates-update")
-                        .primary()
-                        .label(label)
-                        .disabled(chosen.count == 0)
-                        .on_click(on(Updates::update)),
-                )
+                footer
+                    .child(close("updates-later", "Later"))
+                    // With nothing checked, restarting is what's left to do.
+                    .children(restart.map(|button| match chosen.count {
+                        0 => button.primary(),
+                        _ => button.outline(),
+                    }))
+                    .child(
+                        Button::new("updates-update")
+                            .primary()
+                            .label(label)
+                            .disabled(chosen.count == 0)
+                            .on_click(on(Updates::update)),
+                    )
             }
-            Phase::Running => footer.child(close("updates-hide", "Hide")),
+            Phase::Running => footer
+                .child(close("updates-hide", "Hide"))
+                .children(restart.map(Button::outline)),
             Phase::Countdown(_) => footer
                 .child(
                     Button::new("updates-not-now")
@@ -663,11 +622,10 @@ impl UpdatesDialog {
                         .label("Not now")
                         .on_click(on(Updates::not_now)),
                 )
-                .child(restart_app("updates-restart-now", "Restart now")),
-            Phase::Settled if rows.iter().any(|row| row.state == RowState::Installed) => footer
+                .child(restart_app("updates-restart-now", "Restart now").primary()),
+            Phase::Settled => footer
                 .child(close("updates-close", "Close"))
-                .child(restart_app("updates-restart-app", "Restart rho-ui")),
-            Phase::Settled => footer.child(close("updates-close", "Close")),
+                .children(restart.map(Button::primary)),
         }
     }
 }

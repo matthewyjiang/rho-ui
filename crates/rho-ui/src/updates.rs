@@ -184,15 +184,15 @@ impl Entry {
         }
     }
 
-    /// Its icon.
-    pub(crate) fn icon(&self) -> Lucide {
+    /// Its icon; `None` for work under way, which a spinner shows.
+    pub(crate) fn icon(&self) -> Option<Lucide> {
         match self {
-            Self::Restarting { .. } | Self::Updating { .. } => Lucide::LoaderCircle,
-            Self::NeedYou { .. } => Lucide::TriangleAlert,
-            Self::RestartToFinish => Lucide::RotateCw,
-            Self::Available { .. } => Lucide::CircleArrowUp,
-            Self::Waiting { .. } => Lucide::Clock,
-            Self::UpToDate => Lucide::CircleCheck,
+            Self::Restarting { .. } | Self::Updating { .. } => None,
+            Self::NeedYou { .. } => Some(Lucide::TriangleAlert),
+            Self::RestartToFinish => Some(Lucide::RotateCw),
+            Self::Available { .. } => Some(Lucide::CircleArrowUp),
+            Self::Waiting { .. } => Some(Lucide::Clock),
+            Self::UpToDate => Some(Lucide::CircleCheck),
         }
     }
 }
@@ -212,11 +212,9 @@ pub(crate) fn render_entry(
         Entry::UpToDate => theme.success,
         _ => theme.foreground,
     };
-    let icon = match entry {
-        Entry::Restarting { .. } | Entry::Updating { .. } => {
-            Spinner::new().xsmall().into_any_element()
-        }
-        _ => Icon::new(entry.icon()).xsmall().into_any_element(),
+    let icon = match entry.icon() {
+        Some(icon) => Icon::new(icon).xsmall().into_any_element(),
+        None => Spinner::new().xsmall().into_any_element(),
     };
     let end = match entry {
         Entry::Available { count } => Some(
@@ -255,22 +253,73 @@ pub(crate) fn render_entry(
         .into_any_element()
 }
 
+/// Where the updates are, which the footer's entry and the dialog follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// Updates are out: the user picks which to install.
+    Choosing,
+    /// Something is installing or restarting.
+    Running,
+    /// rho-ui restarts into its update in this many seconds.
+    Countdown(u64),
+    /// Nothing is under way or out to install.
+    Settled,
+}
+
+/// What the next run would update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Chosen {
+    /// How many rows.
+    pub(crate) count: usize,
+    /// Whether rho-ui is among them.
+    pub(crate) app: bool,
+    /// Whether a Rho is.
+    pub(crate) rho: bool,
+}
+
+/// Where a run is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Installing, or held by a row of it that needs the user, until that
+    /// row is fixed.
+    Running,
+    /// Every install ended: rho-ui restarts into its own at this instant.
+    Countdown(Instant),
+    /// The user said Not now to the countdown: rho-ui restarts when asked.
+    PutOff,
+    /// A run without rho-ui ended; the footer says so until this instant.
+    Done(Instant),
+}
+
 /// What a run updates: rho-ui if `app`, and the Rho on each machine of
 /// `rho`, from the version it ran to the one it updates to.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Run {
     app: bool,
     rho: BTreeMap<MachineId, (Option<SharedString>, Option<SharedString>)>,
-    /// Every install ended, and what follows was done.
-    ended: bool,
+    stage: Stage,
 }
 
 impl Run {
+    fn new() -> Self {
+        Self {
+            app: false,
+            rho: BTreeMap::new(),
+            stage: Stage::Running,
+        }
+    }
+
     fn includes(&self, item: &Item) -> bool {
         match item {
             Item::App => self.app,
             Item::Rho(machine) => self.rho.contains_key(machine),
         }
+    }
+
+    /// Whether more may join it: not once rho-ui's restart was put off,
+    /// or a run without rho-ui ended.
+    fn open(&self) -> bool {
+        matches!(self.stage, Stage::Running | Stage::Countdown(_))
     }
 }
 
@@ -287,12 +336,8 @@ pub(crate) struct Updates {
     confirming: Option<MachineId>,
     /// The rows whose failure shows what was said.
     details: BTreeSet<Item>,
-    /// When rho-ui restarts into its update, counting down to it.
-    restart_at: Option<Instant>,
-    /// Counts down to `restart_at`, or to the end of "Up to date".
+    /// Counts down to rho-ui's restart, or to the end of "Up to date".
     timer: Task<()>,
-    /// When the footer stops saying "Up to date".
-    done_until: Option<Instant>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -316,9 +361,7 @@ impl Updates {
             run: None,
             confirming: None,
             details: BTreeSet::new(),
-            restart_at: None,
             timer: Task::ready(()),
-            done_until: None,
             _subscriptions: subscriptions,
         }
     }
@@ -330,6 +373,14 @@ impl Updates {
         let installs = self.installs.read(cx);
         let mut rows: Vec<Row> = self.app_row(cx).into_iter().collect();
         let mut unreachable = Vec::new();
+        // rho-ui installed its update in this run, so its restart connects
+        // to a Rho updated with it.
+        let app_installed = self.run.as_ref().is_some_and(|run| run.app)
+            && matches!(
+                self.app_update.read(cx).offer(),
+                Some(AppOffer::Installed { .. })
+            );
+        let running = self.run.as_ref().map(|run| run.stage) == Some(Stage::Running);
         for machine in machines.iter() {
             let id = &machine.id;
             let ran = self.run.as_ref().and_then(|run| run.rho.get(id));
@@ -339,7 +390,6 @@ impl Updates {
                     .map(|version| version.to_owned().into());
                 (installed, None)
             });
-            let app_ran = self.run.as_ref().is_some_and(|run| run.app);
             let offer = installs.offer(id, cx);
             let status = machines.status(id);
             let update_out = matches!(offer, Some(Offer::Update { .. }));
@@ -366,7 +416,9 @@ impl Updates {
                 (_, Some(MachineStatus::OlderDaemon { .. })) => older(machines.restarts_older(id)),
                 (_, Some(MachineStatus::OlderRho)) => older(false),
                 // Updated with rho-ui, whose own restart connects them.
-                (_, Some(MachineStatus::NewerDaemon)) if app_ran && ran.is_some() => RowState::Done,
+                (_, Some(MachineStatus::NewerDaemon)) if app_installed && ran.is_some() => {
+                    RowState::Done
+                }
                 (_, Some(MachineStatus::NewerDaemon)) => RowState::Newer,
                 (
                     Some(Offer::Restart {
@@ -392,7 +444,9 @@ impl Updates {
                     to = Some(latest);
                     RowState::InTerminal { command }
                 }
-                (_, Some(MachineStatus::Connecting)) if ran.is_some() => RowState::Restarting,
+                (_, Some(MachineStatus::Connecting)) if running && ran.is_some() => {
+                    RowState::Restarting
+                }
                 (_, Some(MachineStatus::Ready { .. })) if ran.is_some() => RowState::Done,
                 (_, Some(MachineStatus::Failed(_))) => {
                     unreachable.push(Row {
@@ -435,33 +489,59 @@ impl Updates {
         })
     }
 
+    /// Where the updates in `rows` are: counting down to rho-ui's restart,
+    /// then anything installing or restarting, then anything out to
+    /// install. The footer's entry and the dialog both follow it.
+    pub(crate) fn phase(&self, rows: &[Row], cx: &App) -> Phase {
+        if let Some(seconds) = self.seconds_left(cx) {
+            Phase::Countdown(seconds)
+        } else if rows.iter().any(|row| row.state.busy()) {
+            Phase::Running
+        } else if rows.iter().any(|row| row.state == RowState::Available) {
+            Phase::Choosing
+        } else {
+            Phase::Settled
+        }
+    }
+
+    /// What the next run would update, of `rows`.
+    pub(crate) fn chosen(&self, rows: &[Row]) -> Chosen {
+        let chosen = || {
+            rows.iter()
+                .filter(|row| row.state == RowState::Available && !self.left_out(&row.item))
+        };
+        Chosen {
+            count: chosen().count(),
+            app: chosen().any(|row| row.item == Item::App),
+            rho: chosen().any(|row| matches!(row.item, Item::Rho(_))),
+        }
+    }
+
     /// What the footer's entry says, if anything: the countdown to rho-ui's
     /// restart, then the run under way, then what needs the user, then a
     /// restart of rho-ui put off, updates out, Rho waiting for its tasks,
     /// and for a moment after a run, that it ended.
     pub(crate) fn entry(&self, cx: &App) -> Option<Entry> {
-        if let Some(seconds) = self.seconds_left(cx) {
-            return Some(Entry::Restarting { seconds });
-        }
         let rows = self.rows(cx);
-        let ran: Vec<&Row> = rows
-            .iter()
-            .filter(|row| self.run.as_ref().is_some_and(|run| run.includes(&row.item)))
-            .collect();
-        let busy: Vec<&Row> = rows.iter().filter(|row| row.state.busy()).collect();
-        if let Some(first) = busy.first() {
-            let in_run = ran.iter().any(|row| row.state.busy());
-            let (done, of) = if in_run {
-                let done = ran.iter().filter(|row| !row.state.busy()).count();
-                (done, ran.len())
-            } else {
-                (0, busy.len())
-            };
-            return Some(Entry::Updating {
-                at: done + 1,
-                of,
-                on: self.short_name(&first.item, cx),
-            });
+        match self.phase(&rows, cx) {
+            Phase::Countdown(seconds) => return Some(Entry::Restarting { seconds }),
+            Phase::Running => {
+                let busy = rows.iter().filter(|row| row.state.busy());
+                let ran: Vec<&Row> = rows.iter().filter(|row| self.ran(&row.item)).collect();
+                let (done, of) = if ran.iter().any(|row| row.state.busy()) {
+                    let done = ran.iter().filter(|row| !row.state.busy()).count();
+                    (done, ran.len())
+                } else {
+                    (0, busy.clone().count())
+                };
+                let on = busy.map(|row| self.short_name(&row.item, cx)).next();
+                return Some(Entry::Updating {
+                    at: done + 1,
+                    of,
+                    on: on.unwrap_or_default(),
+                });
+            }
+            Phase::Choosing | Phase::Settled => {}
         }
         let needs: Vec<&Row> = rows.iter().filter(|row| row.state.needs_you()).collect();
         if let Some(first) = needs.first() {
@@ -496,9 +576,10 @@ impl Updates {
             });
         }
         let now = cx.background_executor().now();
-        self.done_until
-            .is_some_and(|until| now < until)
-            .then_some(Entry::UpToDate)
+        match self.run.as_ref().map(|run| run.stage) {
+            Some(Stage::Done(until)) if now < until => Some(Entry::UpToDate),
+            _ => None,
+        }
     }
 
     /// rho-ui's own update, for UI tests.
@@ -527,9 +608,10 @@ impl Updates {
 
     /// The whole seconds left before rho-ui restarts, while it counts down.
     pub(crate) fn seconds_left(&self, cx: &App) -> Option<u64> {
-        let left = self
-            .restart_at?
-            .saturating_duration_since(cx.background_executor().now());
+        let Some(Stage::Countdown(at)) = self.run.as_ref().map(|run| run.stage) else {
+            return None;
+        };
+        let left = at.saturating_duration_since(cx.background_executor().now());
         Some(left.as_secs() + u64::from(left.subsec_nanos() > 0))
     }
 
@@ -587,27 +669,30 @@ impl Updates {
             .into_iter()
             .filter(|row| row.state == RowState::Available && !self.left_out(&row.item))
             .collect();
-        self.run = None;
-        self.restart_at = None;
-        self.done_until = None;
+        self.run = Some(Run::new());
         for row in chosen {
             self.start(row, cx);
         }
     }
 
-    /// Updates `item` alone, as after a failure, in the run under way if
-    /// there is one.
+    /// Updates `item` alone, as after a failure: in the run under way, if
+    /// one is, else as a run of its own.
     pub(crate) fn update_one(&mut self, item: &Item, cx: &mut Context<'_, Self>) {
         if let Some(row) = self.rows(cx).into_iter().find(|row| row.item == *item) {
             self.details.remove(item);
+            if !self.run.as_ref().is_some_and(Run::open) {
+                self.run = Some(Run::new());
+            }
             self.start(row, cx);
         }
     }
 
-    /// Installs `row`'s update, in the run.
+    /// Installs `row`'s update in the run, which runs again: a countdown
+    /// stops until this install ends too.
     fn start(&mut self, row: Row, cx: &mut Context<'_, Self>) {
-        let run = self.run.get_or_insert_default();
-        run.ended = false;
+        let run = self.run.get_or_insert_with(Run::new);
+        run.stage = Stage::Running;
+        self.timer = Task::ready(());
         match &row.item {
             Item::App => {
                 run.app = true;
@@ -622,68 +707,88 @@ impl Updates {
         cx.notify();
     }
 
-    /// Restarts rho-ui into its update now.
+    /// Restarts rho-ui into its update now. Should that fail, the footer
+    /// offers it again.
     pub(crate) fn restart_app(&mut self, cx: &mut Context<'_, Self>) {
-        self.restart_at = None;
+        self.put_off(cx);
         self.app_update.update(cx, AppUpdate::restart);
     }
 
     /// Stops the countdown: rho-ui restarts when the user asks.
     pub(crate) fn not_now(&mut self, cx: &mut Context<'_, Self>) {
-        self.restart_at = None;
+        self.put_off(cx);
+    }
+
+    fn put_off(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(run) = &mut self.run {
+            run.stage = Stage::PutOff;
+        }
         self.timer = Task::ready(());
         cx.notify();
     }
 
-    /// Something changed. Once every install of the run under way ended,
-    /// with none failed, rho-ui counts down to its restart if the run
-    /// updated it, else the footer says the run ended, for a moment.
+    /// Something changed. What a row shows and asks follows its state. A
+    /// run whose every install ended, with nothing of it needing the user,
+    /// counts down to rho-ui's restart if it updated rho-ui, else the
+    /// footer says it ended, for a moment. Something of it needing the
+    /// user holds it, or stops its countdown, until that is fixed.
     fn advance(&mut self, cx: &mut Context<'_, Self>) {
         cx.notify();
-        let Some(run) = &self.run else {
+        let rows = self.rows(cx);
+        let needs = |item: &Item| {
+            rows.iter()
+                .any(|row| row.item == *item && row.state.needs_you())
+        };
+        self.details.retain(|item| needs(item));
+        if let Some(machine) = self.confirming.clone() {
+            let waits = rows.iter().any(|row| {
+                row.item == Item::Rho(machine.clone())
+                    && matches!(row.state, RowState::Waits { .. })
+            });
+            if !waits {
+                self.confirming = None;
+            }
+        }
+        let Some(run) = &mut self.run else {
             return;
         };
-        if run.ended {
-            return;
-        }
-        let rows = self.rows(cx);
         let ran: Vec<&Row> = rows.iter().filter(|row| run.includes(&row.item)).collect();
+        let held = ran.iter().any(|row| row.state.needs_you());
+        match run.stage {
+            Stage::Countdown(_) if held => {
+                run.stage = Stage::Running;
+                self.timer = Task::ready(());
+                return;
+            }
+            Stage::Running => {}
+            Stage::Countdown(_) | Stage::PutOff | Stage::Done(_) => return,
+        }
         let installing =
             |row: &&Row| row.state == RowState::Installing || (!run.app && row.state.busy());
-        if ran.iter().any(installing) {
-            return;
-        }
-        let failed = ran.iter().any(|row| row.state.needs_you());
-        let app = run.app;
-        if let Some(run) = &mut self.run {
-            run.ended = true;
-        }
-        if failed {
+        if held || ran.iter().any(installing) {
             return;
         }
         let now = cx.background_executor().now();
-        if app {
-            let restart_at = now + RESTART_COUNTDOWN;
-            self.restart_at = Some(restart_at);
+        if run.app {
+            let at = now + RESTART_COUNTDOWN;
+            run.stage = Stage::Countdown(at);
             self.timer = cx.spawn(async move |this, cx| loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let restarted = this.update(cx, |this, cx| {
-                    if this.restart_at != Some(restart_at) {
-                        return true;
-                    }
-                    if cx.background_executor().now() >= restart_at {
+                let ended = this.update(cx, |this, cx| {
+                    let counting =
+                        this.run.as_ref().map(|run| run.stage) == Some(Stage::Countdown(at));
+                    if counting && cx.background_executor().now() >= at {
                         this.restart_app(cx);
-                        return true;
                     }
                     cx.notify();
-                    false
+                    !counting || this.seconds_left(cx).is_none()
                 });
-                if restarted.unwrap_or(true) {
+                if ended.unwrap_or(true) {
                     break;
                 }
             });
         } else {
-            self.done_until = Some(now + DONE_SHOWN);
+            run.stage = Stage::Done(now + DONE_SHOWN);
             self.timer = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(DONE_SHOWN).await;
                 let _ = this.update(cx, |_, cx| cx.notify());

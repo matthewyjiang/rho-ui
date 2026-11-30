@@ -81,7 +81,9 @@ pub(crate) enum Offer {
 }
 
 impl Offer {
-    /// Whether it is about installing rho, which isn't an update.
+    /// Whether it is about installing rho, which isn't an update: the
+    /// machine has no rho to connect to, so its connection's failure says
+    /// nothing more.
     pub(crate) fn installs(&self) -> bool {
         matches!(
             self,
@@ -92,12 +94,6 @@ impl Offer {
                     ..
                 }
         )
-    }
-
-    /// Whether it means the machine has no rho to connect to, so its
-    /// connection's failure says nothing more.
-    pub(crate) fn replaces_connection_error(&self) -> bool {
-        self.installs()
     }
 }
 

@@ -2493,7 +2493,7 @@ impl RhoApp {
             .installs
             .read(cx)
             .offer(&MachineId::local(), cx)
-            .filter(Offer::replaces_connection_error);
+            .filter(Offer::installs);
         let on_this_machine = match &self.pane {
             Pane::Empty => true,
             Pane::Draft(view) => view.read(cx).request().0.machine.is_local(),

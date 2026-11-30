@@ -1637,10 +1637,7 @@ impl SidebarView {
             .iter()
             .filter_map(|machine| {
                 let offer = installs.offer(&machine.id, cx)?;
-                if machine.id.is_local()
-                    && self.list.on_screen().is_none()
-                    && offer.replaces_connection_error()
-                {
+                if machine.id.is_local() && self.list.on_screen().is_none() && offer.installs() {
                     return None;
                 }
                 let label = machines.tag(&machine.id).map(|tag| tag.label);
@@ -1772,7 +1769,7 @@ impl SidebarView {
             }
             let offers_install = installs
                 .offer(machine, cx)
-                .is_some_and(|offer| offer.replaces_connection_error());
+                .is_some_and(|offer| offer.installs());
             // Without rho there is nothing to reach: its offer says so.
             let unwarned = !warn_other_builds
                 && matches!(

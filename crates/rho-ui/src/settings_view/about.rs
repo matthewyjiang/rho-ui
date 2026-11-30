@@ -165,7 +165,7 @@ fn updates_item(updates: &Entity<Updates>, machines: &Entity<Machines>, cx: &App
     let summary = updates
         .read(cx)
         .entry(cx)
-        .map_or_else(|| "Up to date".to_owned(), |entry| entry.text());
+        .map_or_else(|| "Nothing to update".to_owned(), |entry| entry.text());
     let (updates, machines) = (updates.clone(), machines.clone());
     SettingItem::new(
         "Updates",
