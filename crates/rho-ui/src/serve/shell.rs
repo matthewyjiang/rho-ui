@@ -1,6 +1,7 @@
 //! `wire::SHELL`: the user's login shell under a pseudo-terminal here, as
 //! sshd runs one for the desktop app's terminal on a remote machine. It
-//! gets `TERM` from the client and `COLORTERM=truecolor`, as there. On a
+//! gets `TERM` from the client and `COLORTERM=truecolor`, as there, and
+//! `TERM_PROGRAM`, as the desktop app's own shell does. On a
 //! remote machine it is that shell, over ssh, as the desktop app opens it.
 //!
 //! A pseudo-terminal's reads, writes and wait block, so a thread of its
@@ -32,6 +33,8 @@ use rho_ui_core::{
 };
 use serde::Deserialize;
 use tokio::sync::{mpsc, Semaphore};
+
+use crate::right_panel::{TERM_PROGRAM, TERM_PROGRAM_VERSION};
 
 /// How much one read of the pseudo-terminal takes at most: 64 KiB, as the
 /// desktop app's terminal reads.
@@ -178,6 +181,8 @@ impl Shell {
         command.cwd(&query.dir);
         command.env("TERM", &query.term);
         command.env("COLORTERM", "truecolor");
+        command.env("TERM_PROGRAM", TERM_PROGRAM);
+        command.env("TERM_PROGRAM_VERSION", TERM_PROGRAM_VERSION);
         let child = pair
             .slave
             .spawn_command(command)

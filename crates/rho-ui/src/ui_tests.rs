@@ -56,7 +56,7 @@ use crate::{
     projects::Projects,
     pull_requests::{Serving, Shown, Which},
     rho_install::Offer,
-    right_panel::{PanelLayout, Surface, TerminalShell, TerminalView, PROGRAM_POLL},
+    right_panel::{PanelLayout, Surface, TerminalShell, TerminalView, PROGRAM_POLL, SYMBOLS_FONT},
     settings::{Appearance, Settings, SmoothScroll, UiScale},
     sidebar::{SavedFilter, SidebarLayout, SidebarState},
     store::{Key, StateDb},
@@ -108,16 +108,19 @@ static SELECT_LAVAPIPE: extern "C" fn() = {
     select_lavapipe
 };
 
-/// The text system the app draws with on this platform.
+/// The text system the app draws with on this platform. Any test that
+/// runs `gpui_kit::init` needs it: Kit lists the installed fonts once a
+/// process, so a test platform's empty list would make every later test's
+/// default code font `.SystemUIFont`.
 #[cfg(not(target_os = "macos"))]
-fn text_system() -> Arc<dyn gpui_kit::PlatformTextSystem> {
+pub(crate) fn text_system() -> Arc<dyn gpui_kit::PlatformTextSystem> {
     gpui_kit::platform::current_platform(true).text_system()
 }
 
 /// The text system GPUI's Mac platform makes, made alone: the platform
 /// itself must be made on the main thread, and tests run on others.
 #[cfg(target_os = "macos")]
-fn text_system() -> Arc<dyn gpui_kit::PlatformTextSystem> {
+pub(crate) fn text_system() -> Arc<dyn gpui_kit::PlatformTextSystem> {
     Arc::new(gpui_apple::AppleTextSystem::new())
 }
 
@@ -7201,6 +7204,78 @@ fn a_shell_that_exits_closes_its_pane() {
     ui.wait_until("the tab to close", |window, _, _| {
         !is_visible(window, "panel-tab-terminal")
     });
+}
+
+/// A program in the terminal can tell it is rho-ui's, which draws Nerd
+/// Font icons, from `TERM_PROGRAM` or its answer to XTVERSION; and those
+/// icons, which a shell's prompt or a TUI prints, draw in a code font that
+/// has none of them, as in Ghostty, in each theme.
+#[test]
+#[cfg_attr(windows, ignore = "scripts the POSIX sh test shell's output")]
+fn the_terminal_names_itself_and_draws_nerd_font_icons() {
+    let mut ui = Harness::with_terminal("terminal-icons");
+    let version = env!("CARGO_PKG_VERSION");
+    ui.act(|window, cx| {
+        window.input(
+            r#"echo "$TERM_PROGRAM $TERM_PROGRAM_VERSION"; printf '\033[>q'"#,
+            cx,
+        );
+        window.press("enter", cx);
+    });
+    // The answer arrives as typed, which the pseudo-terminal echoes,
+    // before or after the shell's next prompt.
+    let named = format!("rho-ui {version}");
+    let answer = format!("^[P>|rho-ui {version}^[\\");
+    ui.wait_for_terminal("the terminal's name", |lines| {
+        lines.contains(&named) && lines.iter().any(|line| line.contains(&answer))
+    });
+    ui.act(|window, cx| window.press("ctrl-u", cx));
+    // What GPUI couldn't draw: macOS's text system reports nothing, so
+    // there the screenshots show it.
+    let missing: Rc<RefCell<Vec<String>>> = Rc::default();
+    let _missing = ui.cx.update(|cx| {
+        let missing = Rc::clone(&missing);
+        cx.on_missing_glyphs(move |glyphs, _| {
+            let graphemes = glyphs.iter().map(|glyph| glyph.grapheme().to_owned());
+            missing.borrow_mut().extend(graphemes);
+        })
+    });
+    // A powerline prompt: a folder, a git branch and Rust, with separators
+    // between colored segments.
+    let prompt = "\\033[30;42m \u{f07b} src \\033[32;44m\u{e0b0}\\033[30m \u{e0a0} main \
+                  \\033[34;49m\u{e0b0}\\033[0m \u{e7a8} \u{f0001}";
+    ui.act(|window, cx| {
+        window.input(&format!("clear; printf '{prompt}\\n'"), cx);
+        window.press("enter", cx);
+    });
+    let shown = " \u{f07b} src \u{e0b0} \u{e0a0} main \u{e0b0} \u{e7a8} \u{f0001}";
+    ui.wait_for_terminal("the icons", |lines| lines.iter().any(|line| line == shown));
+    // The code font of a machine without rho-ui's default, in each theme,
+    // then a Nerd Font's own icons: rho-ui's bundled one, which every
+    // machine has.
+    let plain = gpui_kit::base::TypographyTokens::default().mono;
+    let nerd = SharedString::from(SYMBOLS_FONT);
+    for (shot, font, appearance) in [
+        ("dark", &plain, Appearance::Dark),
+        ("light", &plain, Appearance::Light),
+        ("nerd-font", &nerd, Appearance::Dark),
+    ] {
+        ui.cx.update(|cx| {
+            let mut settings = cx.global::<Settings>().clone();
+            settings.code_font = font.clone();
+            settings.appearance = appearance;
+            settings.apply(cx);
+            assert_eq!(&cx.theme().mono_font_family, font, "{font} is installed");
+        });
+        ui.shot(shot);
+    }
+    // Delivers the last frame's reports.
+    ui.frame();
+    assert_eq!(
+        *missing.borrow(),
+        Vec::<String>::new(),
+        "glyphs drawn as boxes"
+    );
 }
 
 /// The composer's context ring opens the session's context in the right

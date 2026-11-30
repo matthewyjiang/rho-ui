@@ -81,7 +81,7 @@ fn paragraph_text(paragraph: &Paragraph) -> String {
 #[cfg(test)]
 mod tests {
     use gpui_kit::component::text::TextViewState;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::{AppContext as _, TestAppContext, TestDispatcher};
 
     use super::shown_text;
 
@@ -102,7 +102,8 @@ mod tests {
 
     #[test]
     fn shown_text_is_what_a_view_renders() {
-        let cx = TestAppContext::single();
+        let text_system = crate::ui_tests::text_system();
+        let cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
         cx.update(gpui_kit::init);
         for source in SOURCES {
             let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(source, cx)));

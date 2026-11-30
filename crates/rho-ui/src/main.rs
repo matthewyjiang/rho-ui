@@ -466,6 +466,8 @@ fn init(cx: &mut App, db: &StateDb) {
     folder_chooser::init(cx);
     themes::install(cx);
     window_chrome::install(cx);
+    #[cfg(not(target_family = "wasm"))]
+    right_panel::add_symbols_font(cx);
     // Notifications name the app (on Linux, `notify-rust`'s app name).
     // Not on Windows, where this sets the AppUserModelID, which would part
     // the window from a pinned shortcut's taskbar button.
