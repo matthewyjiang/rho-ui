@@ -74,13 +74,14 @@ pub use rho_protocol::display::{
 };
 /// What [`Daemon::reload_hooks`] did, as rho-protocol has it.
 pub use rho_protocol::methods::HooksReloadOutcome;
-/// A session's conversation tree's rows, which [`SessionTree`] holds, and
-/// what [`Daemon::rewind_preview`] says a rewind would do, as rho-protocol
-/// has them.
+/// A session's conversation tree's rows, which [`SessionTree`] holds, what
+/// [`Daemon::rewind_preview`] says a rewind would do, and what
+/// [`Daemon::rewind_workspace`] says it did, as rho-protocol has them.
 pub use rho_protocol::methods::{
-    CaptureBudget, RewindAction, RewindConversation, RewindFile, SessionRewindPreviewResponse,
-    SessionTreeRow, TreeNodeId, TreePrompt, TreeRowContent, TreeTurn, TreeTurnEnd, TurnCheckpoint,
-    UntrackedEffect, UntrackedEffectKind,
+    CaptureBudget, RewindAction, RewindConversation, RewindFile, RewoundConversation, RewoundFile,
+    RewoundFileResult, SessionRewindPreviewResponse, SessionRewindResponse, SessionTreeRow,
+    TreeNodeId, TreePrompt, TreeRowContent, TreeTurn, TreeTurnEnd, TurnCheckpoint, UntrackedEffect,
+    UntrackedEffectKind,
 };
 /// A session's reports, which [`Daemon::session_report`] reads, as
 /// rho-protocol has them.

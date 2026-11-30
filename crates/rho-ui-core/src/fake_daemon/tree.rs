@@ -1,6 +1,6 @@
 //! The fake daemon's conversation trees (`rho/session/tree`), rewind
-//! previews (`rho/session/rewind/preview`), and the changes that move a
-//! session's conversation (`select_node`, `rewind_workspace_at`).
+//! previews (`rho/session/rewind/preview`), and what moves a session's
+//! conversation (`select_node`, `rho/session/rewind`).
 //!
 //! A test gives a session its tree with [`FakeDaemon::set_tree`], built
 //! with [`tree_start`] and [`tree_turn`]; a session has none until then, as
@@ -13,18 +13,19 @@
 //! current path, one file each: restored, or left as a conflict for a
 //! checkpoint [`FakeDaemon::conflict_checkpoint`] marked, which keeps the
 //! conversation where it is. A rewind held to a tip the conversation moved
-//! on from is `ConversationMoved`. Otherwise it says what became of the
-//! files in a notice, and, as rho's daemon, only when every file went back
-//! moves the conversation to before the turn and detaches every client as
-//! fallen behind (without replaying another conversation); a select of a
-//! node always does.
+//! on from is `ConversationMoved`. Otherwise it answers with what became of
+//! each file and of the conversation, says so in a notice too, and, as
+//! rho's daemon, only when every file went back moves the conversation to
+//! before the turn and detaches every client as fallen behind (without
+//! replaying another conversation); a select of a node always does.
 
 use rho_protocol::methods::{
-    RewindAction, RewindConversation, RewindFile, SessionRewindPreviewParams,
-    SessionRewindPreviewResponse, SessionTreeParams, SessionTreeResponse, SessionTreeRow,
-    TreePrompt, TreeRowContent, TreeTurn, TurnCheckpoint,
+    RewindAction, RewindConversation, RewindFile, RewoundConversation, RewoundFile,
+    RewoundFileResult, SessionRewindParams, SessionRewindPreviewParams,
+    SessionRewindPreviewResponse, SessionRewindResponse, SessionTreeParams, SessionTreeResponse,
+    SessionTreeRow, TreePrompt, TreeRowContent, TreeTurn, TurnCheckpoint,
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use rho_protocol::{ErrorCode, MessageId, RpcError, SessionEvent, TreeNodeId};
 
@@ -74,7 +75,7 @@ pub(super) struct FakeTree {
 pub enum TreeChange {
     /// `select_node` of this row.
     Select(TreeNodeId),
-    /// `rewind_workspace_at` of this checkpoint.
+    /// `rho/session/rewind` of this checkpoint.
     Rewind(TreeNodeId),
 }
 
@@ -84,10 +85,11 @@ struct Plan {
     turns: Vec<TreeNodeId>,
     /// The conversation's current row.
     tip: TreeNodeId,
-    /// The row before the one its turn started on.
-    before: Option<TreeNodeId>,
-    /// Whether every file goes back, which moves the conversation.
-    restores_fully: bool,
+    /// The row the conversation returns to when every file goes back:
+    /// the one before the row its turn started on.
+    moves_to: Option<TreeNodeId>,
+    /// One file per turn, in `cwd`, with what the rewind does to it.
+    files: Vec<(PathBuf, RewindAction)>,
 }
 
 impl FakeTree {
@@ -95,8 +97,9 @@ impl FakeTree {
         self.rows.iter().find(|row| &row.id == id)
     }
 
-    /// The rewind of `checkpoint`; `None` when it isn't on the current path.
-    fn plan(&self, checkpoint: &TreeNodeId) -> Option<Plan> {
+    /// The rewind of `checkpoint` of a session in `cwd`; `None` when it
+    /// isn't on the current path.
+    fn plan(&self, checkpoint: &TreeNodeId, cwd: &std::path::Path) -> Option<Plan> {
         let tip = self.current.clone()?;
         let mut path = Vec::new();
         let mut at = self.row(&tip);
@@ -114,11 +117,25 @@ impl FakeTree {
             .map(|taken| taken.id.clone())
             .skip_while(|taken| taken != checkpoint)
             .collect();
+        let files: Vec<_> = turns
+            .iter()
+            .map(|turn| {
+                let action = if self.conflicts.contains(turn) {
+                    RewindAction::Conflict
+                } else {
+                    RewindAction::Restore
+                };
+                (cwd.join(format!("{turn}.txt")), action)
+            })
+            .collect();
+        let restores_fully = files
+            .iter()
+            .all(|(_, action)| *action == RewindAction::Restore);
         Some(Plan {
-            restores_fully: !turns.iter().any(|turn| self.conflicts.contains(turn)),
+            moves_to: path[from].parent.clone().filter(|_| restores_fully),
             turns,
             tip,
-            before: path[from].parent.clone(),
+            files,
         })
     }
 }
@@ -152,35 +169,60 @@ impl FakeSession {
         Ok(())
     }
 
-    /// Applies `rewind_workspace_at`, held to `tip`.
-    pub(super) fn rewind_at(
+    /// Applies `rho/session/rewind` of `checkpoint`, held to `tip`.
+    fn rewind(
         &mut self,
         checkpoint: TreeNodeId,
         tip: &TreeNodeId,
-    ) -> Result<(), RpcError> {
+    ) -> Result<SessionRewindResponse, RpcError> {
         if self.tree.current.as_ref() != Some(tip) {
             return Err(RpcError::new(
                 ErrorCode::ConversationMoved,
                 format!("the conversation moved on from '{tip}' since the rewind was previewed; preview it again"),
             ));
         }
-        let plan = self
+        let Plan {
+            turns,
+            moves_to,
+            files,
+            ..
+        } = self
             .tree
-            .plan(&checkpoint)
+            .plan(&checkpoint, &self.cwd)
             .ok_or_else(|| not_on_branch(&checkpoint))?;
         self.tree.changes.push(TreeChange::Rewind(checkpoint));
         // The replay a reattach gets carries the notice.
         self.publish(SessionEvent::Notice {
-            text: if plan.restores_fully {
+            text: if moves_to.is_some() {
                 "workspace rewind audit; conversation restored to before the turn".to_owned()
             } else {
                 "workspace rewind audit; conflicts left the conversation where it is".to_owned()
             },
         });
-        if plan.restores_fully {
-            self.move_to(plan.before);
-        }
-        Ok(())
+        let files = files
+            .into_iter()
+            .map(|(path, action)| {
+                let result = match action {
+                    RewindAction::Restore => RewoundFileResult::Written,
+                    _ => RewoundFileResult::Left,
+                };
+                RewoundFile::new(path, action, result)
+            })
+            .collect();
+        let conversation = match moves_to {
+            Some(to) => {
+                self.move_to(Some(to.clone()));
+                RewoundConversation::Moved { to }
+            }
+            None => RewoundConversation::Stayed,
+        };
+        Ok(SessionRewindResponse::new(
+            turns,
+            files,
+            Vec::new(),
+            0,
+            conversation,
+        ))
     }
 }
 
@@ -208,27 +250,19 @@ impl State {
         let Plan {
             turns,
             tip,
-            before,
-            restores_fully,
+            moves_to,
+            files,
         } = session
             .tree
-            .plan(&params.checkpoint)
+            .plan(&params.checkpoint, &session.cwd)
             .ok_or_else(|| not_on_branch(&params.checkpoint))?;
-        let files = turns
-            .iter()
-            .map(|turn| {
-                let path = session.cwd.join(format!("{turn}.txt"));
-                let action = if session.tree.conflicts.contains(turn) {
-                    RewindAction::Conflict
-                } else {
-                    RewindAction::Restore
-                };
-                RewindFile::new(path, action, None)
-            })
+        let files = files
+            .into_iter()
+            .map(|(path, action)| RewindFile::new(path, action, None))
             .collect();
-        let conversation = match before {
-            Some(to) if restores_fully => RewindConversation::Moves { to },
-            _ => RewindConversation::Stays,
+        let conversation = match moves_to {
+            Some(to) => RewindConversation::Moves { to },
+            None => RewindConversation::Stays,
         };
         Ok(SessionRewindPreviewResponse::new(
             turns,
@@ -238,6 +272,17 @@ impl State {
             Vec::new(),
             conversation,
         ))
+    }
+}
+
+impl State {
+    /// Answers `rho/session/rewind`.
+    pub(super) fn rewind(
+        &mut self,
+        params: SessionRewindParams,
+    ) -> Result<SessionRewindResponse, RpcError> {
+        self.session(&params.session)?
+            .rewind(params.checkpoint, &params.tip)
     }
 }
 

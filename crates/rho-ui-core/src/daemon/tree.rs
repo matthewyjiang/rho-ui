@@ -1,10 +1,11 @@
 //! A session's conversation tree (`rho/session/tree`), what rewinding one of
 //! its workspace checkpoints would do (`rho/session/rewind/preview`), and the
 //! two changes they let a client offer: continuing from another node of the
-//! tree, and rewinding the workspace to a checkpoint.
+//! tree, and rewinding the workspace to a checkpoint (`rho/session/rewind`).
 
 use rho_protocol::methods::{
-    self, SessionRewindPreviewParams, SessionRewindPreviewResponse, SessionTreeParams,
+    self, SessionRewindParams, SessionRewindPreviewParams, SessionRewindPreviewResponse,
+    SessionRewindResponse, SessionTreeParams,
 };
 use rho_protocol::{ClientError, ErrorCode, SessionChange, SessionConfigureParams, TreeNodeId};
 
@@ -144,54 +145,49 @@ impl Daemon {
         session: &SessionId,
         node: &TreeNodeId,
     ) -> Result<(), TreeError> {
-        self.change_tree(
-            session,
-            SessionChange::SelectNode {
-                node: node.as_str().to_owned(),
-            },
-        )
-        .await
-    }
-
-    /// Rewinds the workspace of the session `preview` is of, undoing the
-    /// turns it showed: the files they changed go back where they still
-    /// hold what the last turn left, and, when every one did, the
-    /// conversation returns to before the first of them, as
-    /// [`Self::select_node`] does. Otherwise the conversation stays and its
-    /// clients stay attached. Either way the session's clients get a notice
-    /// saying what became of each file. Waits for a turn under way to end.
-    ///
-    /// # Errors
-    ///
-    /// [`TreeError::Moved`] once the conversation moved on since the
-    /// preview, as when a turn ended: nothing changed, so preview again.
-    /// [`TreeError::Refused`] as for [`Self::rewind_preview`],
-    /// [`TreeError::NotLoaded`], and [`TreeError::Daemon`] otherwise. A rho
-    /// older than 3.9 serves no preview to rewind with.
-    pub async fn rewind_workspace(&self, preview: &RewindPreview) -> Result<(), TreeError> {
-        self.change_tree(
-            &preview.session,
-            SessionChange::RewindWorkspaceAt {
-                checkpoint: preview.checkpoint.clone(),
-                tip: preview.plan.tip.clone(),
-            },
-        )
-        .await
-    }
-
-    async fn change_tree(
-        &self,
-        session: &SessionId,
-        change: SessionChange,
-    ) -> Result<(), TreeError> {
         let params = SessionConfigureParams {
             session: session.to_wire(),
-            change,
+            change: SessionChange::SelectNode {
+                node: node.as_str().to_owned(),
+            },
         };
         self.client
             .request::<methods::SessionConfigure>(&params)
             .await
             .map_err(refusal)?;
         Ok(())
+    }
+
+    /// Rewinds the workspace of the session `preview` is of, undoing the
+    /// turns it showed, and says what became of each file and of the
+    /// conversation. The files go back where they still hold what the last
+    /// turn left, and, when every one did, the conversation returns to
+    /// before the first of them ([`RewoundConversation::Moved`]), as
+    /// [`Self::select_node`] does. Otherwise it stays and its clients stay
+    /// attached. Either way the session's clients also get a notice saying
+    /// what became of each file. Waits for a turn under way to end.
+    ///
+    /// [`RewoundConversation::Moved`]: rho_protocol::methods::RewoundConversation::Moved
+    ///
+    /// # Errors
+    ///
+    /// [`TreeError::Moved`] once the conversation moved on since the
+    /// preview, as when a turn ended: nothing changed, so preview again.
+    /// [`TreeError::Refused`] as for [`Self::rewind_preview`],
+    /// [`TreeError::NotLoaded`], [`TreeError::Unserved`] from a rho older
+    /// than 3.9, and [`TreeError::Daemon`] otherwise.
+    pub async fn rewind_workspace(
+        &self,
+        preview: &RewindPreview,
+    ) -> Result<SessionRewindResponse, TreeError> {
+        let params = SessionRewindParams::new(
+            preview.session.to_wire(),
+            preview.checkpoint.clone(),
+            preview.plan.tip.clone(),
+        );
+        self.client
+            .request::<methods::SessionRewind>(&params)
+            .await
+            .map_err(refusal)
     }
 }

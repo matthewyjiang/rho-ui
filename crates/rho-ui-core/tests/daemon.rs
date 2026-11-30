@@ -17,11 +17,11 @@ use rho_ui_core::{
     BackgroundWork, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonTarget, Detached, Entry, Form, Image, ImageFormat,
     JobActivity, LoginOutcome, ModelRef, NewSessionMark, OptionChange, PermissionMode, Prompt,
-    PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost, RunState, Session,
-    SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId, SessionMark,
-    SessionProviderContextReport, SessionSummary, StartedMode, StartedSessionChange,
-    StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
-    VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
+    PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost, RewoundConversation,
+    RunState, Session, SessionCompactionReport, SessionContextReport, SessionHooksReport,
+    SessionId, SessionMark, SessionProviderContextReport, SessionSummary, StartedMode,
+    StartedSessionChange, StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError,
+    TreeNodeId, Unsteered, VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use smol::block_on;
 
@@ -1341,7 +1341,8 @@ fn a_replay_rebuilds_a_surface_once() {
 /// rewind undoes the turns its preview showed or nothing: once the
 /// conversation moved on, as when another client's turn ended, it reads as
 /// moved, so the app previews again rather than undo a turn the person
-/// never saw.
+/// never saw. One that goes ahead answers where the conversation went, so
+/// the app reads it rather than guess from a detach.
 #[test]
 fn a_rewind_undoes_the_turns_its_preview_showed_or_nothing() {
     let fake = FakeDaemon::start(Script::default());
@@ -1376,7 +1377,7 @@ fn a_rewind_undoes_the_turns_its_preview_showed_or_nothing() {
                 stale,
                 changes_after_stale,
                 again.plan().turns.clone(),
-                fresh,
+                fresh.map(|answer| (answer.turns, answer.conversation)),
                 fake.tree_changes(id),
             ),
             (
@@ -1385,7 +1386,12 @@ fn a_rewind_undoes_the_turns_its_preview_showed_or_nothing() {
                 Err(TreeError::Moved),
                 Vec::new(),
                 vec![checkpoint.clone()],
-                Ok(()),
+                Ok((
+                    vec![checkpoint.clone()],
+                    RewoundConversation::Moved {
+                        to: TreeNodeId::new("a")
+                    }
+                )),
                 vec![TreeChange::Rewind(checkpoint)],
             )
         );

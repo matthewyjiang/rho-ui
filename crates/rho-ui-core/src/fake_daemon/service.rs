@@ -13,9 +13,9 @@ use rho_protocol::{
         SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
         SessionDeleteResponse, SessionId, SessionListParams, SessionListResponse,
         SessionObserveParams, SessionRenameParams, SessionRenameResponse, SessionReportParams,
-        SessionReportResponse, SessionRewindPreviewParams, SessionRewindPreviewResponse,
-        SessionSummary, SessionTreeParams, SessionTreeResponse, SessionUnsteerParams,
-        SessionUnsteerResponse, SteerId, StreamId,
+        SessionReportResponse, SessionRewindParams, SessionRewindPreviewParams,
+        SessionRewindPreviewResponse, SessionRewindResponse, SessionSummary, SessionTreeParams,
+        SessionTreeResponse, SessionUnsteerParams, SessionUnsteerResponse, SteerId, StreamId,
     },
     ApprovalAsk, ApprovalSource, Ask, AuthChooseStoreParams, AuthChooseStoreResponse,
     AuthKeyParams, AuthKeyResponse, AuthListParams, AuthListResponse, AuthLoginCancelParams,
@@ -689,12 +689,6 @@ impl FakeSession {
             // none: the detach says it moved.
             SessionChange::SelectNode { node } => {
                 self.select_node(&node)?;
-                return Ok(SessionConfigureResponse {
-                    options: self.settings.options(),
-                });
-            }
-            SessionChange::RewindWorkspaceAt { checkpoint, tip } => {
-                self.rewind_at(checkpoint, &tip)?;
                 return Ok(SessionConfigureResponse {
                     options: self.settings.options(),
                 });
@@ -1520,6 +1514,13 @@ impl Service for Fake {
         params: SessionRewindPreviewParams,
     ) -> Result<SessionRewindPreviewResponse, RpcError> {
         self.lock().rewind_preview(&params)
+    }
+
+    async fn rewind_session(
+        &self,
+        params: SessionRewindParams,
+    ) -> Result<SessionRewindResponse, RpcError> {
+        self.lock().rewind(params)
     }
 
     async fn reload_session_hooks(
