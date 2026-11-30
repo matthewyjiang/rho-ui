@@ -1443,21 +1443,78 @@ fn first_line(cx: &App) -> Pixels {
     cx.theme().font_size * 1.618
 }
 
-/// When a reply arrived, in its top right corner, in the rail's column of
-/// times, over the first line's end on the page's color.
-fn reply_time(
+/// The least width of a reply's time lane: the time and the gap before
+/// it. The widest of the 1,440 times, "00:00", measured 30px (1.9 rem) at
+/// `text_xs` in the UI tests' Ubuntu, and the clock's gap is 0.5 rem;
+/// other fonts are unmeasured, so this leaves about 6px spare, and a font
+/// with wider digits widens the lane rather than letting the time cover
+/// the text. Sized from the time's text, so no spacing token fits it.
+const TIME_LANE_REMS: f32 = 2.75;
+
+/// Part `shown.part` of reply `ix`, which arrived at `arrived`: its text,
+/// and a lane at its end holding the time on the first part, centered on
+/// the first line and ending on the rail's column of times. Every part
+/// keeps the lane, time or not, so a reply's text and code blocks end on
+/// one edge while the time fits it, and the time never covers them.
+fn reply_part(
     ix: usize,
-    at: chrono::DateTime<chrono::Utc>,
+    arrived: Option<chrono::DateTime<chrono::Utc>>,
+    shown: &Shown<'_>,
     cx: &App,
-) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
-    hover_time("reply", ix, at, cx)
-        .absolute()
-        .top_0()
-        .right_0()
-        .h(first_line(cx))
-        .flex()
-        .items_center()
-        .bg(cx.theme().background)
+) -> AnyElement {
+    let Shown {
+        text,
+        part,
+        ends_message,
+        attachments: _,
+        pictures,
+        links,
+        phase,
+    } = *shown;
+    let style = message_style(cx.theme().font_size);
+    // The gap Kit would leave after the part's last block, were the reply
+    // one text.
+    let gap = style.paragraph_gap;
+    let id = match part {
+        0 => format!("reply-{ix}"),
+        part => format!("reply-{ix}-{part}"),
+    };
+    let time = arrived
+        .filter(|_| part == 0)
+        .map(|at| hover_time("reply", ix, at, cx));
+    let text = text.map(|text| {
+        TextView::new(text)
+            .style(style)
+            .code_block_actions(code_actions)
+            .markdown_extensions(message_extensions(pictures, links, ix))
+            .selectable(true)
+            .stream_fade(phase == Phase::Live)
+    });
+    let text_id = SharedString::from(format!("{id}-text"));
+    // Only the time's lane takes a line's height, so a blank part stays
+    // as short as its text.
+    let lane = h_flex()
+        .flex_none()
+        .min_w(rems(TIME_LANE_REMS))
+        .when(time.is_some(), |lane| lane.h(first_line(cx)))
+        .children(time);
+    h_flex()
+        .id(SharedString::from(id))
+        .test_support()
+        .group(MESSAGE_GROUP)
+        .w_full()
+        .items_start()
+        .when(!ends_message, |this| this.pb(gap))
+        .child(
+            div()
+                .id(text_id)
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .children(text),
+        )
+        .child(lane)
+        .into_any_element()
 }
 
 /// When a message arrived, shown while the pointer is on it, as faint as
@@ -1482,12 +1539,12 @@ fn hover_time(
 fn render_message(entry: &Entry, ix: usize, shown: &Shown<'_>, cx: &App) -> AnyElement {
     let Shown {
         text,
-        part,
-        ends_message,
+        part: _,
+        ends_message: _,
         attachments,
         pictures,
         links,
-        phase,
+        phase: _,
     } = *shown;
     let key = ElementId::named_usize("row", ix);
     match entry {
@@ -1542,37 +1599,7 @@ fn render_message(entry: &Entry, ix: usize, shown: &Shown<'_>, cx: &App) -> AnyE
                 .content(content)
                 .into_any_element()
         }
-        Entry::Agent(message) => {
-            let style = message_style(cx.theme().font_size);
-            // The gap Kit would leave after the part's last block, were
-            // the reply one text.
-            let gap = style.paragraph_gap;
-            let id = match part {
-                0 => format!("reply-{ix}"),
-                part => format!("reply-{ix}-{part}"),
-            };
-            let time = message
-                .arrived()
-                .filter(|_| part == 0)
-                .map(|at| reply_time(ix, at, cx));
-            div()
-                .id(SharedString::from(id))
-                .test_support()
-                .group(MESSAGE_GROUP)
-                .relative()
-                .w_full()
-                .when(!ends_message, |this| this.pb(gap))
-                .children(time)
-                .children(text.map(|text| {
-                    TextView::new(text)
-                        .style(style)
-                        .code_block_actions(code_actions)
-                        .markdown_extensions(message_extensions(pictures, links, ix))
-                        .selectable(true)
-                        .stream_fade(phase == Phase::Live)
-                }))
-                .into_any_element()
-        }
+        Entry::Agent(message) => reply_part(ix, message.arrived(), shown, cx),
         Entry::Wake => h_flex()
             .id(SharedString::from(format!("wake-{ix}")))
             .test_support()

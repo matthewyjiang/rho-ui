@@ -76,6 +76,7 @@ mod lead_draft;
 mod live;
 mod machines;
 mod mcp;
+mod message_times;
 mod path_links;
 mod plugins;
 mod sessions_steps;
