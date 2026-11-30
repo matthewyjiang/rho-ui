@@ -3,6 +3,8 @@
 //! its `config.toml` and plugins, its hooks files with the hooks they
 //! define, and its agent plugins, as a session in one workspace would see
 //! them. All three are read at once, since a plugin brings MCP servers.
+//! How hooks are worded, which the panel's Hooks surface shares, is here
+//! too.
 //!
 //! Nothing pushes changes to them. The pages read them when Settings
 //! opens, when another machine or project is picked, on Refresh, and after
@@ -18,9 +20,9 @@ use std::path::PathBuf;
 
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
-    Daemon, DaemonError, Enablement, HooksListResponse, IfExists, McpListResponse, Plugin,
-    PluginError, PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome,
-    PluginsUpdateResponse,
+    Daemon, DaemonError, Enablement, HookEvent, HookWarning, HooksListResponse, IfExists,
+    McpListResponse, Plugin, PluginError, PluginInstallSource, PluginScope, PluginTarget,
+    PluginUpdateOutcome, PluginsUpdateResponse,
 };
 
 use crate::machines::MachineId;
@@ -513,4 +515,42 @@ fn update_state(answer: &PluginsUpdateResponse, target: &PluginTarget) -> Option
 /// A commit as git abbreviates it.
 pub(crate) fn short(commit: &str) -> &str {
     commit.get(..7).unwrap_or(commit)
+}
+
+/// What `warning` means, if this rho-ui knows it.
+pub(crate) fn warning_line(warning: &HookWarning) -> Option<String> {
+    match warning {
+        HookWarning::MissingEditTools { tools } => Some(format!(
+            "Doesn't name {}, which a session may edit with instead.",
+            tools.join(", ")
+        )),
+        _ => None,
+    }
+}
+
+/// `event` by the name a hooks file gives it.
+pub(crate) fn event_name(event: HookEvent) -> &'static str {
+    match event {
+        HookEvent::SessionStarted => "session_started",
+        HookEvent::BeforeToolUse => "before_tool_use",
+        HookEvent::AfterToolUse => "after_tool_use",
+        HookEvent::RunCompleted => "run_completed",
+        HookEvent::RunFailed => "run_failed",
+        HookEvent::InputRequested => "input_requested",
+        HookEvent::SessionCompleted => "session_completed",
+        HookEvent::SessionFailed => "session_failed",
+        HookEvent::WorkflowStarted => "workflow_started",
+        HookEvent::WorkflowNodeStarted => "workflow_node_started",
+        HookEvent::WorkflowNodeFinished => "workflow_node_finished",
+        HookEvent::WorkflowCompleted => "workflow_completed",
+        HookEvent::WorkflowFailed => "workflow_failed",
+        HookEvent::WorkflowCancelled => "workflow_cancelled",
+        _ => "another event",
+    }
+}
+
+/// How to trust what a project brings: set `variable` in `place`, where
+/// a machine's sessions get their environment, which `trusts`.
+pub(crate) fn trust_hint(place: &str, variable: &str, trusts: &str) -> String {
+    format!("set {variable}=1 in {place} and restart rho-ui. That trusts {trusts}.")
 }

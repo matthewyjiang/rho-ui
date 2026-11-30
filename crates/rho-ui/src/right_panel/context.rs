@@ -7,10 +7,6 @@
 //! session view's live state changes while a read may predate the
 //! session's load, and when the composer's context ring is clicked. The daemon reads reports between
 //! turns only, so a read during a turn keeps the numbers shown.
-//!
-//! It doesn't read the hooks report: rho reloads the session's hooks to
-//! answer it, so reading it at every turn end would apply hook edits and
-//! fail with any hooks file problem.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -417,16 +413,17 @@ fn render_fill(reports: &Reports, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// A line of the surface's status, with more on hover when there is more.
-fn status_line(
-    id: &'static str,
+/// A line of a surface's status, with more on hover when there is more.
+pub(super) fn status_line(
+    id: impl Into<SharedString>,
     icon: Lucide,
     text: String,
     color: gpui_kit::Hsla,
     details: Option<Vec<String>>,
 ) -> AnyElement {
+    let id = id.into();
     let line = h_flex()
-        .id(id)
+        .id(id.clone())
         .test_support()
         .gap_1p5()
         .text_xs()

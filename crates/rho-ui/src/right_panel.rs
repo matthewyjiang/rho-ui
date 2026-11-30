@@ -14,7 +14,8 @@
 //! Work and Brief are a lead's alone ([`crate::leads::Kind`]): what it
 //! started, and its `brief.md`. Context shows how full the session's
 //! context window is and what fills it, and opens from the context ring in
-//! its composer too ([`RightPanel::show_context`]). With none open, the panel lists the
+//! its composer too ([`RightPanel::show_context`]). Hooks shows the hooks
+//! the session runs and reloads them. With none open, the panel lists the
 //! surfaces to open; + in the header opens a menu of the rest. Each
 //! session has its own tabs ([`TabSet`]): switching sessions switches
 //! tabs, and a session's first time on screen it has none, but a lead's
@@ -32,6 +33,7 @@ mod brief;
 mod context;
 mod diff;
 mod files;
+mod hooks;
 mod lead_work;
 mod pull_request;
 mod tabs;
@@ -57,12 +59,15 @@ use gpui_kit::{
     Global, InteractiveElement as _, IntoElement, ParentElement as _, Rems, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
-use rho_ui_core::PullRequestId;
+use rho_ui_core::{Daemon, PullRequestId, SessionId};
 
 use self::brief::BriefSurface;
 use self::context::ContextSurface;
 use self::diff::DiffSurface;
 use self::files::FilesSurface;
+#[cfg(test)]
+pub(crate) use self::hooks::HooksRead;
+use self::hooks::{HooksSurface, Why};
 use self::lead_work::WorkSurface;
 use self::pull_request::PullRequestSurface;
 use self::tabs::{Tab, TabKey, TabSet};
@@ -128,12 +133,14 @@ pub(crate) enum Surface {
     Brief,
     /// How full the session's context window is, and what fills it.
     Context,
+    /// The hooks the session runs, and their latest runs.
+    Hooks,
 }
 
 impl Surface {
     /// Every surface, in the order the panel lists them: a lead's own
     /// first.
-    const ALL: [Surface; 9] = [
+    const ALL: [Surface; 10] = [
         Surface::Work,
         Surface::Brief,
         Surface::Files,
@@ -143,6 +150,7 @@ impl Surface {
         Surface::PullRequest,
         Surface::Background,
         Surface::Context,
+        Surface::Hooks,
     ];
 
     /// A lead's own surfaces, which no other session offers, in the order
@@ -161,6 +169,7 @@ impl Surface {
             Surface::Work => "work",
             Surface::Brief => "brief",
             Surface::Context => "context",
+            Surface::Hooks => "hooks",
         }
     }
 
@@ -175,6 +184,7 @@ impl Surface {
             Surface::Work => "Work",
             Surface::Brief => "Brief",
             Surface::Context => "Context",
+            Surface::Hooks => "Hooks",
         }
     }
 
@@ -189,6 +199,7 @@ impl Surface {
             Surface::Work => Lucide::LayoutList,
             Surface::Brief => Lucide::NotebookText,
             Surface::Context => Lucide::Gauge,
+            Surface::Hooks => Lucide::Webhook,
         }
     }
 
@@ -480,7 +491,8 @@ impl RightPanel {
             | Tab::Files(_)
             | Tab::Work(_)
             | Tab::Brief(_)
-            | Tab::Context(_) => false,
+            | Tab::Context(_)
+            | Tab::Hooks(_) => false,
         })
     }
 
@@ -593,8 +605,8 @@ impl RightPanel {
     }
 
     /// Reads `session`'s surfaces again whenever `view`'s turn ends, and
-    /// its Context again on any change to `view`'s live state while its
-    /// latest read may predate the session's load (see
+    /// its Context and Hooks again on any change to `view`'s live state
+    /// while their latest read may predate the session's load (see
     /// [`ContextSurface::may_predate_load`]). Coming back to a session the
     /// app let go reads before the session is followed again, and that
     /// read's answer, that the session isn't loaded, can land after the
@@ -614,10 +626,14 @@ impl RightPanel {
                     return;
                 };
                 for tab in &set.tabs {
-                    if let Tab::Context(context) = tab {
-                        if context.read(cx).may_predate_load() {
+                    match tab {
+                        Tab::Context(context) if context.read(cx).may_predate_load() => {
                             read_context(&set.view, context, cx);
                         }
+                        Tab::Hooks(hooks) if hooks.read(cx).may_predate_load() => {
+                            read_hooks(&set.view, hooks, Why::CatchUp, cx);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -625,7 +641,7 @@ impl RightPanel {
         })
     }
 
-    /// Reads what `session`'s Diff, Files, Brief and Context show again,
+    /// Reads what `session`'s Diff, Files, Brief, Context and Hooks show again,
     /// and when its turn ended, its PR on screen (which is asked for again
     /// as it comes back).
     fn reload(&self, session: &SessionKey, why: Reload, cx: &mut Context<'_, Self>) {
@@ -638,6 +654,7 @@ impl RightPanel {
                 Tab::Files(files) => files.update(cx, FilesSurface::reload),
                 Tab::Brief(brief) => brief.update(cx, BriefSurface::reload),
                 Tab::Context(context) => read_context(&set.view, context, cx),
+                Tab::Hooks(hooks) => read_hooks(&set.view, hooks, Why::Again, cx),
                 Tab::PullRequest { view, .. } if why == Reload::TurnEnded => {
                     view.update(cx, PullRequestSurface::turn_ended);
                 }
@@ -819,6 +836,13 @@ impl RightPanel {
                 }
                 Tab::Context(context)
             }
+            Surface::Hooks => {
+                let hooks = cx.new(|_| HooksSurface::new(place.machine.clone()));
+                if let Some(set) = self.sets.get(session) {
+                    read_hooks(&set.view, &hooks, Why::Again, cx);
+                }
+                Tab::Hooks(hooks)
+            }
             Surface::Work | Surface::Brief => {
                 let sources = LeadSources {
                     workspaces: &self.workspaces,
@@ -856,7 +880,8 @@ impl RightPanel {
             | Surface::PullRequest
             | Surface::Terminal
             | Surface::SideChat
-            | Surface::Context => unreachable!("{surface:?} is not a lead's own"),
+            | Surface::Context
+            | Surface::Hooks => unreachable!("{surface:?} is not a lead's own"),
         }
     }
 
@@ -1070,6 +1095,15 @@ impl RightPanel {
     ) -> Option<(Option<rho_ui_core::ReportError>, Option<u64>, usize)> {
         self.set()?.tabs.iter().find_map(|tab| match tab {
             Tab::Context(context) => Some(context.read(cx).state()),
+            _ => None,
+        })
+    }
+
+    /// What the Hooks surface last read, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn hooks_read(&self, cx: &App) -> Option<HooksRead> {
+        self.set()?.tabs.iter().find_map(|tab| match tab {
+            Tab::Hooks(hooks) => Some(hooks.read(cx).state()),
             _ => None,
         })
     }
@@ -1353,6 +1387,7 @@ impl RightPanel {
             Tab::Work(work) => work.clone().into_any_element(),
             Tab::Brief(brief) => brief.clone().into_any_element(),
             Tab::Context(context) => context.clone().into_any_element(),
+            Tab::Hooks(hooks) => hooks.clone().into_any_element(),
             Tab::PullRequest { view, .. } => view.clone().into_any_element(),
             Tab::Terminal { view, .. } => view.clone().into_any_element(),
             Tab::SideChat { view, .. } => view.clone().into_any_element(),
@@ -1360,20 +1395,36 @@ impl RightPanel {
     }
 }
 
-/// A message in place of a surface's content, such as why it has none,
-/// over `media` such as a spinner.
-/// Has `context` read the reports of the session `view` shows, from the
-/// daemon it follows the session on now: one view can take another's place
-/// for the session, and a view's daemon changes as it follows again.
-fn read_context(view: &WeakEntity<SessionView>, context: &Entity<ContextSurface>, cx: &mut App) {
-    let Some(view) = view.upgrade() else {
-        return;
-    };
+/// The daemon `view` follows its session on now, and the session: one view
+/// can take another's place for the session, and a view's daemon changes
+/// as it follows again, so a surface asks each time it reads.
+fn followed(view: &WeakEntity<SessionView>, cx: &App) -> Option<(Daemon, SessionId)> {
+    let view = view.upgrade()?;
     let view = view.read(cx);
-    let (daemon, session) = (view.daemon().clone(), view.key().id);
-    context.update(cx, |context, cx| context.reload(daemon, session, cx));
+    Some((view.daemon().clone(), view.key().id))
 }
 
+/// Has `context` read the reports of the session `view` shows.
+fn read_context(view: &WeakEntity<SessionView>, context: &Entity<ContextSurface>, cx: &mut App) {
+    if let Some((daemon, session)) = followed(view, cx) {
+        context.update(cx, |context, cx| context.reload(daemon, session, cx));
+    }
+}
+
+/// Has `hooks` read the hooks report of the session `view` shows.
+fn read_hooks(
+    view: &WeakEntity<SessionView>,
+    hooks: &Entity<HooksSurface>,
+    why: Why,
+    cx: &mut App,
+) {
+    if let Some((daemon, session)) = followed(view, cx) {
+        hooks.update(cx, |hooks, cx| hooks.read(daemon, session, why, cx));
+    }
+}
+
+/// A message in place of a surface's content, such as why it has none,
+/// over `media` such as a spinner.
 fn message(text: impl Into<SharedString>, media: Option<AnyElement>) -> AnyElement {
     let mut header = EmptyHeader::new().description(EmptyDescription::new().child(text.into()));
     if let Some(media) = media {

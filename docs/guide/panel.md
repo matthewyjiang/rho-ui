@@ -1,6 +1,6 @@
 # The right panel
 
-The panel beside the transcript (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd>) holds a terminal, side chats, the session's files, its diff, its pull request, its background work, and what fills its context, and for a lead, its work and its brief (see [Leads](./sessions#leads)). Each session has its own tabs, and they stay alive while you look at another session, terminal shells included, until rho-ui quits. Everything in the panel runs on the session's machine.
+The panel beside the transcript (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd>) holds a terminal, side chats, the session's files, its diff, its pull request, its background work, what fills its context, and its hooks, and for a lead, its work and its brief (see [Leads](./sessions#leads)). Each session has its own tabs, and they stay alive while you look at another session, terminal shells included, until rho-ui quits. Everything in the panel runs on the session's machine.
 
 ![A pull request in the panel, beside its session](/shots/pull-request-pr.webp)
 
@@ -54,3 +54,13 @@ What fills the session's context window, and where automatic compaction starts.
 - **It needs rho 3.6 or newer** on the session's machine; an older one says to update rho.
 - **It reads between turns.** rho reports on a session only while no turn runs, so the tab reads when it opens, when a turn ends, and when you click the context ring. During a turn it keeps the numbers it read before.
 - **Left out** means the conversation holds blocks another provider's model wrote, which the session's model can't be sent: its requests leave them out.
+
+## Hooks
+
+The hooks the session runs, what each one runs, and their latest runs. Settings → MCP & hooks shows the hooks files themselves.
+
+- **It needs rho 3.8 or newer** on the session's machine: an older rho reloads the hooks to report them, so the tab says to update rho instead.
+- **It reads between turns**, as Context does: when it opens, when a turn ends, and after a reload.
+- **An edited hooks file doesn't apply by itself.** The session keeps running the hooks it loaded, and the tab marks those the file added (**Not loaded**) and dropped (**Dropped on reload**) until you reload. A reload during a turn is refused; reload once it ends.
+- **rho refuses a reload** while a hooks file doesn't validate, keeping the hooks the session ran, and when the file adds a blocking hook to a session that started without one, or an observing hook to one without those: such a hook loads once the session is opened again.
+- **Project hooks need trust.** rho skips a project's `.rho/hooks.toml` unless `RHO_TRUST_PROJECT_HOOKS=1` is set where the session's machine gets its environment.

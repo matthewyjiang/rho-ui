@@ -29,9 +29,8 @@ use gpui_kit::{
     Styled as _, Subscription, WeakEntity,
 };
 use rho_ui_core::{
-    ConfiguredMcpServer, HookContract, HookEvent, HookStatus, HookTools, HookWarning, HooksFile,
-    HooksFileScope, HooksFileStatus, HooksListResponse, McpListResponse, McpServerSource,
-    McpTransport,
+    ConfiguredMcpServer, HookContract, HookStatus, HookTools, HooksFile, HooksFileScope,
+    HooksFileStatus, HooksListResponse, McpListResponse, McpServerSource, McpTransport,
 };
 
 use super::{
@@ -39,7 +38,7 @@ use super::{
     Tone, CONTROL_REMS,
 };
 use crate::{
-    configured::{Answer, Configured, Reading},
+    configured::{event_name, warning_line, Answer, Configured, Reading},
     machines::{unreachable_note, MachineId, Machines, Place},
     projects::Projects,
     workspaces::{tilde, Workspaces},
@@ -504,15 +503,15 @@ fn file_lines(file: &HooksFile, shown: &Shown<'_>) -> Vec<String> {
     }
 }
 
-/// How to trust what a project brings on the machine shown: set
-/// `variable` where its sessions get their environment, which `trusts`.
+/// How to trust what a project brings on the machine shown, as
+/// [`crate::configured::trust_hint`] says.
 pub(super) fn trust_hint(shown: &Shown<'_>, variable: &str, trusts: &str) -> String {
     let place = if shown.machine.is_local() {
         "rho-ui's environment".to_owned()
     } else {
         format!("the login environment on {}", shown.label)
     };
-    format!("set {variable}=1 in {place} and restart rho-ui. That trusts {trusts}.")
+    crate::configured::trust_hint(&place, variable, trusts)
 }
 
 fn hook_item(hook: &HookContract) -> SettingItem {
@@ -535,38 +534,6 @@ fn hook_item(hook: &HookContract) -> SettingItem {
         .into_iter()
         .chain(hook.warnings.iter().filter_map(warning_line));
     status_item(format!("hook-{}", hook.id), hook.id.clone(), status, lines)
-}
-
-/// What `warning` means, if this rho-ui knows it.
-fn warning_line(warning: &HookWarning) -> Option<String> {
-    match warning {
-        HookWarning::MissingEditTools { tools } => Some(format!(
-            "Doesn't name {}, which a session may edit with instead.",
-            tools.join(", ")
-        )),
-        _ => None,
-    }
-}
-
-/// `event` by the name a hooks file gives it.
-fn event_name(event: HookEvent) -> &'static str {
-    match event {
-        HookEvent::SessionStarted => "session_started",
-        HookEvent::BeforeToolUse => "before_tool_use",
-        HookEvent::AfterToolUse => "after_tool_use",
-        HookEvent::RunCompleted => "run_completed",
-        HookEvent::RunFailed => "run_failed",
-        HookEvent::InputRequested => "input_requested",
-        HookEvent::SessionCompleted => "session_completed",
-        HookEvent::SessionFailed => "session_failed",
-        HookEvent::WorkflowStarted => "workflow_started",
-        HookEvent::WorkflowNodeStarted => "workflow_node_started",
-        HookEvent::WorkflowNodeFinished => "workflow_node_finished",
-        HookEvent::WorkflowCompleted => "workflow_completed",
-        HookEvent::WorkflowFailed => "workflow_failed",
-        HookEvent::WorkflowCancelled => "workflow_cancelled",
-        _ => "another event",
-    }
 }
 
 /// `url` with what most often holds a token by accident left out, as the
