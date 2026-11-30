@@ -9,6 +9,7 @@ The panel beside the transcript (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd>) ho
 - **Where it runs**: your `$SHELL` in the session's folder on this machine. On a remote machine, your login shell there, over rho-ui's own ssh connection, so this machine needs no `ssh` program.
 - **Keys**: it uses Ghostty's ([Keyboard shortcuts](./keys#terminal)). It takes <kbd>Tab</kbd> for the shell, and off macOS also <kbd>Ctrl</kbd>+<kbd>B</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd> and <kbd>Ctrl</kbd>+<kbd>C</kbd>.
 - **Icons**: Nerd Font icons draw in any code font, as in Ghostty. rho-ui bundles JetBrains Mono Nerd Font Mono for the icons your font lacks, and draws powerline separators to fill their cell. In a browser the icons come from the code font alone, which by default is a Nerd Font.
+- **Emoji**: on Linux they draw in color from any color emoji font, Fedora's COLRv1 Noto Color Emoji included, and an emoji sequence or a flag takes one cell pair, as in Ghostty.
 - **Who it is**: a shell on this machine, and one `rho-ui serve` starts for a browser on its machine, gets `TERM_PROGRAM=rho-ui` and `TERM_PROGRAM_VERSION`. The terminal answers XTVERSION (`CSI > q`) with `rho-ui` and its version, which a program on a remote machine can ask too, as sshd passes no `TERM_PROGRAM`.
 - **Mouse**: a program that takes the mouse, such as vim or htop, gets your clicks. Hold <kbd>Shift</kbd> to select or paste anyway.
 - **Remote limits**: a remote machine runs at most 10 terminal shells at once, the sessions sshd allows on one connection by default (`MaxSessions`).

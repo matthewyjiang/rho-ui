@@ -29,12 +29,13 @@
 //! commits goes to the shell as typed, and what it composes shows at the
 //! cursor until then ([`EntityInputHandler`]).
 
+mod emoji;
 mod mouse;
 mod program;
 mod symbols;
 mod tab;
 
-use std::{ops::Range, path::PathBuf, time::Duration};
+use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::base::TestSupportExt as _;
@@ -49,9 +50,9 @@ use gpui_kit::{
     Context, DispatchPhase, ElementInputHandler, Entity, EntityId, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hitbox, HitboxBehavior,
     Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent,
-    SharedString, Size, Styled as _, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle,
-    Window,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, RenderImage,
+    ScrollEvent, SharedString, Size, Styled as _, Task, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window,
 };
 use libghostty_vt::{
     color::Rgb,
@@ -60,6 +61,7 @@ use libghostty_vt::{
     mode::Mode,
     paste,
     render::{CellIterator, RowIterator},
+    screen::{self, CellWide},
     style::Underline,
     terminal::ScrollViewport,
     RenderState, Terminal,
@@ -68,6 +70,7 @@ use libghostty_vt::{
 use portable_pty::CommandBuilder;
 use rho_ui_core::platform;
 
+use self::emoji::EmojiImages;
 use self::mouse::{Mouse, Pressed, Released};
 use self::program::{Control, Input, Program, OUTPUT_QUEUE, TERM};
 #[cfg(unix)]
@@ -323,6 +326,8 @@ pub(crate) struct TerminalView {
     scrolled: Pixels,
     /// Scrolls while a selection drag is past the top or bottom.
     autoscroll: Option<Task<()>>,
+    /// The images of the emoji on screen.
+    emoji: EmojiImages,
     /// Autoscroll ticks since the grid was last drawn.
     undrawn_ticks: u8,
     focus: FocusHandle,
@@ -353,6 +358,14 @@ impl TerminalView {
             .and_then(|terminal| terminal.set_terminfo_name(TERM))
             .and_then(|terminal| terminal.on_pty_write(move |_, data| replies.write(data.to_vec())))
             .and_then(|terminal| terminal.on_xtversion(|_| Some(program::XTVERSION)))
+            // An emoji sequence, a flag or a skin tone takes one cell pair,
+            // as in Ghostty, rather than a pair for each of its characters,
+            // after a reset too. Only where emoji draw as images: in a row's
+            // text, a sequence the emoji font lacks would shape to more
+            // glyphs than cells, and push the rest of the row out of line.
+            .and_then(|terminal| {
+                terminal.set_default_mode(Mode::GRAPHEME_CLUSTER, emoji::AS_IMAGES)
+            })
             .map_err(|error| error.to_string())?;
 
         let ghostty = |error: libghostty_vt::Error| error.to_string();
@@ -371,12 +384,18 @@ impl TerminalView {
             colors: None,
             scrolled: Pixels::ZERO,
             autoscroll: None,
+            emoji: EmojiImages::default(),
             undrawn_ticks: 0,
             focus: cx.focus_handle(),
             reader: Task::ready(()),
             waiter: Task::ready(()),
         };
-        let view = cx.new(|_| view);
+        let view = cx.new(|cx| {
+            // Its emoji images go with it.
+            cx.on_release(|view: &mut Self, cx| view.emoji.clear(cx))
+                .detach();
+            view
+        });
         let read = cx.spawn({
             let view = view.downgrade();
             async move |_, cx| {
@@ -662,8 +681,16 @@ impl TerminalView {
 
     /// What the screen shows, copied out of libghostty for one frame.
     /// Selected cells get `selection` over their background; `has_glyph`
-    /// says whether `font` draws a character, for [`Symbol::of`].
-    fn frame(&mut self, font: &Font, selection: Hsla, has_glyph: impl Fn(char) -> bool) -> Frame {
+    /// says whether `font` draws a character, for [`Symbol::of`], and
+    /// `image_of` gives an emoji's image, `cells` wide in a color, or
+    /// `None` to keep it in the text.
+    fn frame(
+        &mut self,
+        font: &Font,
+        selection: Hsla,
+        has_glyph: impl Fn(char) -> bool,
+        mut image_of: impl FnMut(&str, u8, Hsla) -> Option<Arc<RenderImage>>,
+    ) -> Frame {
         let mut frame = Frame::default();
         let Ok(snapshot) = self.render.update(&self.terminal) else {
             return frame;
@@ -739,18 +766,16 @@ impl TerminalView {
                         color: Some(fg),
                         wavy: false,
                     });
-                // A symbol leaves a space in the text, which keeps its
-                // underline.
-                if let Some(symbol) = Symbol::of(&text, &has_glyph) {
-                    line.symbols.push(SymbolCell {
-                        column,
-                        at: line.text.len(),
-                        symbol,
-                        color: fg,
-                    });
-                    text.clear();
-                    text.push(' ');
-                }
+                let cells = || {
+                    let wide = cell.raw_cell().and_then(screen::Cell::wide);
+                    if matches!(wide, Ok(CellWide::Wide)) {
+                        2
+                    } else {
+                        1
+                    }
+                };
+                let apart = (&has_glyph, &mut image_of);
+                line.set_apart((column, cells), &mut text, fg, apart);
                 line.push(&text, run_font, fg, underline);
                 column += 1;
             }
@@ -777,7 +802,7 @@ impl TerminalView {
     #[cfg(test)]
     pub(crate) fn text(&mut self) -> Vec<String> {
         let font = gpui_kit::font("monospace");
-        self.frame(&font, Hsla::default(), |_| false)
+        self.frame(&font, Hsla::default(), |_| false, |_, _, _| None)
             .lines
             .into_iter()
             .map(|line| {
@@ -942,6 +967,7 @@ struct Line {
     runs: Vec<TextRun>,
     backgrounds: Vec<(u16, Hsla)>,
     symbols: Vec<SymbolCell>,
+    emoji: Vec<EmojiCell>,
 }
 
 /// A cell of a [`Line`] drawn as a [`Symbol`]: the line's text holds a
@@ -957,7 +983,53 @@ struct SymbolCell {
     color: Hsla,
 }
 
+/// A cell of a [`Line`] that holds an emoji, drawn as its image: the
+/// line's text holds a space in its place.
+struct EmojiCell {
+    column: u16,
+    /// How many cells it covers: 2 when wide.
+    cells: u8,
+    image: Arc<RenderImage>,
+}
+
 impl Line {
+    /// Takes the cell at `column`, `cells` wide, out of the text when it is
+    /// drawn apart, as an emoji with an image or as a symbol, in `color`:
+    /// its `text` becomes a space, which keeps its underline. `has_glyph`
+    /// and `image_of` are [`TerminalView::frame`]'s.
+    fn set_apart(
+        &mut self,
+        (column, cells): (u16, impl FnOnce() -> u8),
+        text: &mut String,
+        color: Hsla,
+        (has_glyph, image_of): (
+            impl FnOnce(char) -> bool,
+            impl FnOnce(&str, u8, Hsla) -> Option<Arc<RenderImage>>,
+        ),
+    ) {
+        if emoji::is_emoji(text) {
+            let cells = cells();
+            if let Some(image) = image_of(text, cells, color) {
+                self.emoji.push(EmojiCell {
+                    column,
+                    cells,
+                    image,
+                });
+                text.clear();
+                text.push(' ');
+            }
+        } else if let Some(symbol) = Symbol::of(text, has_glyph) {
+            self.symbols.push(SymbolCell {
+                column,
+                at: self.text.len(),
+                symbol,
+                color,
+            });
+            text.clear();
+            text.push(' ');
+        }
+    }
+
     /// Adds a cell's text, joining the last run if it looks the same.
     fn push(&mut self, text: &str, font: Font, color: Hsla, underline: Option<UnderlineStyle>) {
         self.text.push_str(text);
@@ -1005,9 +1077,16 @@ impl Render for TerminalView {
             .advance(font_id, font_size, 'm')
             .map_or(font_size * 0.6, |advance| advance.width);
         let cell = size(cell_width, line_height);
-        let frame = self.frame(&font, selection, |c| {
-            symbols::has_glyph(&font, font_size, c, window)
-        });
+        let mut emoji = std::mem::take(&mut self.emoji);
+        emoji.begin(cell, window, cx);
+        let frame = self.frame(
+            &font,
+            selection,
+            |c| symbols::has_glyph(&font, font_size, c, window),
+            |grapheme, cells, color| emoji.image(grapheme, cells, color, window, cx),
+        );
+        emoji.finish(cx);
+        self.emoji = emoji;
         let icons = IconFont::new(cell_width, window);
         let focus = self.focus.clone();
         let focused = focus.is_focused(window);
@@ -1125,6 +1204,11 @@ fn paint(
         for cell in &line.symbols {
             let bounds = grid.cell_bounds(cell.column, row);
             cell.symbol.paint(bounds, cell.color, icons, window, cx);
+        }
+        for cell in &line.emoji {
+            let first = grid.cell_bounds(cell.column, row);
+            let last = grid.cell_bounds(cell.column + u16::from(cell.cells) - 1, row);
+            emoji::paint(&cell.image, first.union(&last), window);
         }
     }
     if let Some((marked, (column, row))) = &frame.marked {
