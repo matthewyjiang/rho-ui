@@ -144,18 +144,7 @@ impl State {
             .copied()
             .unwrap_or_default();
         let session = self.session(&params.session)?;
-        if !session.publishers.iter().any(|client| !client.is_gone()) {
-            return Err(RpcError::new(
-                ErrorCode::SessionNotLoaded,
-                "the daemon has not loaded the session; attach to it first",
-            ));
-        }
-        if session.turn.is_some() {
-            return Err(RpcError::new(
-                ErrorCode::SessionBusy,
-                "the session is in a turn; ask again once it ends",
-            ));
-        }
+        session.between_turns()?;
         let data = match params.report {
             SessionReport::Context => SessionReportData::Context(context(session)),
             SessionReport::Hooks => SessionReportData::Hooks(hooks(session, hook_files)),
@@ -195,18 +184,7 @@ impl State {
             ));
         }
         let session = self.session(&params.session)?;
-        if !session.publishers.iter().any(|client| !client.is_gone()) {
-            return Err(RpcError::new(
-                ErrorCode::SessionNotLoaded,
-                "the daemon has not loaded the session; attach to it first",
-            ));
-        }
-        if session.turn.is_some() {
-            return Err(RpcError::new(
-                ErrorCode::SessionBusy,
-                "the session is in a turn; reload its hooks once it ends",
-            ));
-        }
+        session.between_turns()?;
         let project = project_file(&session.cwd);
         let hooks = self
             .reports

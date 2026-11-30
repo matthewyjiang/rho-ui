@@ -9,8 +9,8 @@ use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
-        FakeDaemon, PullRequestMethods, ReportMethod, Script, SessionLists, Started, TuiJob,
-        KEY_AUTH, LOGIN_AUTH, LOGIN_URL, TUI_SESSION,
+        tree_start, tree_turn, FakeDaemon, PullRequestMethods, ReportMethod, Script, SessionLists,
+        Started, TreeChange, TuiJob, KEY_AUTH, LOGIN_AUTH, LOGIN_URL, TUI_SESSION,
     },
     surface::{Node, SurfaceStore},
     AgentSettings, Answer, Attachment, AuthStatus, BackgroundKind, BackgroundStatus,
@@ -20,8 +20,8 @@ use rho_ui_core::{
     PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost, RunState, Session,
     SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId, SessionMark,
     SessionProviderContextReport, SessionSummary, StartedMode, StartedSessionChange,
-    StartedSessionDefaults, SurfaceActionError, ToolStatus, Unsteered, VersionFix, WorktreeVerdict,
-    MAX_PROMPT_ATTACHMENT_BYTES,
+    StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
+    VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use smol::block_on;
 
@@ -1334,5 +1334,60 @@ fn a_replay_rebuilds_a_surface_once() {
             .collect::<Vec<_>>();
         assert_eq!(replayed, live);
         assert_eq!(store(&mut again).tree("gallery"), drawn);
+    });
+}
+
+/// A session's tree and a rewind's preview come from the daemon, and a
+/// rewind undoes the turns its preview showed or nothing: once the
+/// conversation moved on, as when another client's turn ended, it reads as
+/// moved, so the app previews again rather than undo a turn the person
+/// never saw.
+#[test]
+fn a_rewind_undoes_the_turns_its_preview_showed_or_nothing() {
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        let session = new_session(&daemon).await;
+        let id = session.id();
+        fake.set_tree(
+            id,
+            vec![
+                tree_start("start"),
+                tree_turn("a", "start", Some("cp-a")),
+                tree_turn("b", "a", Some("cp-b")),
+                tree_turn("c", "b", Some("cp-c")),
+            ],
+            "c",
+        );
+        let checkpoint = TreeNodeId::new("cp-b");
+
+        let tree = daemon.session_tree(id).await.unwrap();
+        let preview = daemon.rewind_preview(id, &checkpoint).await.unwrap();
+        fake.move_tree_tip(id, "b");
+        let stale = daemon.rewind_workspace(&preview).await;
+        let changes_after_stale = fake.tree_changes(id);
+        let again = daemon.rewind_preview(id, &checkpoint).await.unwrap();
+        let fresh = daemon.rewind_workspace(&again).await;
+
+        assert_eq!(
+            (
+                tree.current().map(|row| row.id().clone()),
+                preview.plan().turns.clone(),
+                stale,
+                changes_after_stale,
+                again.plan().turns.clone(),
+                fresh,
+                fake.tree_changes(id),
+            ),
+            (
+                Some(TreeNodeId::new("c")),
+                vec![checkpoint.clone(), TreeNodeId::new("cp-c")],
+                Err(TreeError::Moved),
+                Vec::new(),
+                vec![checkpoint.clone()],
+                Ok(()),
+                vec![TreeChange::Rewind(checkpoint)],
+            )
+        );
     });
 }

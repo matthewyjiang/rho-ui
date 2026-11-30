@@ -80,6 +80,7 @@ mod pull_requests;
 mod reports;
 mod search;
 mod sync_secrets;
+mod tree;
 mod worktrees;
 
 pub use config_files::{HooksFileRead, TableRead};
@@ -89,6 +90,7 @@ pub use plugins::{Enablement, IfExists, PluginError};
 pub use pull_requests::PullRequestError;
 pub use reports::{Report, ReportError};
 pub use search::{Excerpt, ExcerptRole, Location, SearchHit, SearchPage};
+pub use tree::{RewindPreview, TreeError};
 pub use worktrees::ReportedWorktree;
 
 /// How to reach the daemon.

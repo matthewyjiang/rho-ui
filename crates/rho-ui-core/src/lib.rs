@@ -25,6 +25,7 @@ mod remote_shell;
 mod rho_install;
 pub mod server;
 mod session;
+mod session_tree;
 mod setup;
 #[cfg(not(target_family = "wasm"))]
 mod ssh;
@@ -42,9 +43,9 @@ pub use daemon::{
     Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus,
     DaemonTarget, Detached, Enablement, Excerpt, ExcerptRole, HooksFileRead, IfExists, Location,
     PendingUpgrade, PluginError, PromptKey, PullRequestError, Report, ReportError,
-    ReportedWorktree, ResourceAttachment, RestartCost, SearchHit, SearchPage, SessionId,
-    SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, Unsteered, VersionFix,
-    VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview, SearchHit, SearchPage,
+    SessionId, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError,
+    Unsteered, VersionFix, VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use input::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, QuestionChoice,
@@ -73,6 +74,14 @@ pub use rho_protocol::display::{
 };
 /// What [`Daemon::reload_hooks`] did, as rho-protocol has it.
 pub use rho_protocol::methods::HooksReloadOutcome;
+/// A session's conversation tree's rows, which [`SessionTree`] holds, and
+/// what [`Daemon::rewind_preview`] says a rewind would do, as rho-protocol
+/// has them.
+pub use rho_protocol::methods::{
+    CaptureBudget, RewindAction, RewindConversation, RewindFile, SessionRewindPreviewResponse,
+    SessionTreeRow, TreeNodeId, TreePrompt, TreeRowContent, TreeTurn, TreeTurnEnd, TurnCheckpoint,
+    UntrackedEffect, UntrackedEffectKind,
+};
 /// A session's reports, which [`Daemon::session_report`] reads, as
 /// rho-protocol has them.
 pub use rho_protocol::methods::{
@@ -146,6 +155,7 @@ pub use session::{
     SessionUpdate, SteerId, ToolCall, ToolContent, ToolKind, ToolStatus, TurnId, Urgency, Usage,
     UserMessage, Worktree,
 };
+pub use session_tree::{SessionTree, TreeRow, Versions};
 #[cfg(not(target_family = "wasm"))]
 pub use ssh::{SshLink, SshTarget, MAX_SHELLS};
 pub use timeline::{

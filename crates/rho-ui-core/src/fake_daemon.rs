@@ -328,6 +328,7 @@ mod service;
 mod sessions;
 mod started;
 pub mod surface;
+mod tree;
 
 use auth::FakeAuth;
 pub use auth::{
@@ -358,6 +359,7 @@ use secrets::FakeSecrets;
 use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
 use started::{HeldChange, StartedChoice};
+pub use tree::{tree_start, tree_turn, TreeChange};
 
 /// The session [`Script::tui_job`] runs.
 pub const TUI_SESSION: &str = "tui-1";
@@ -1524,9 +1526,7 @@ impl FakeDaemon {
     pub fn fall_behind(&self, session: &UiSessionId) {
         let mut state = self.service.lock();
         if let Some(session) = state.sessions.get_mut(session.as_str()) {
-            for publisher in session.publishers.drain(..) {
-                publisher.close(DetachReason::Lagged);
-            }
+            session.fall_behind();
         }
     }
 
@@ -1914,9 +1914,37 @@ struct FakeSession {
     surface_actions: Vec<SessionSurfaceActionParams>,
     /// Its reasoning, and how its `/compact`s and `model_after_compaction` go.
     handoff: handoff::Handoff,
+    /// Its conversation tree, once a test set one.
+    tree: tree::FakeTree,
 }
 
 impl FakeSession {
+    /// Refuses what rho's daemon does between turns only, of a session it
+    /// has loaded: here, one some client follows.
+    fn between_turns(&self) -> Result<(), RpcError> {
+        if !self.publishers.iter().any(|client| !client.is_gone()) {
+            return Err(RpcError::new(
+                ErrorCode::SessionNotLoaded,
+                "the daemon has not loaded the session; attach to it first",
+            ));
+        }
+        if self.turn.is_some() {
+            return Err(RpcError::new(
+                ErrorCode::SessionBusy,
+                "the session is in a turn; ask again once it ends",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Detaches every client as fallen behind; attaching again replays the
+    /// session.
+    fn fall_behind(&mut self) {
+        for publisher in self.publishers.drain(..) {
+            publisher.close(DetachReason::Lagged);
+        }
+    }
+
     fn new(cwd: &str, title: Option<&str>, updated_at: u64) -> Self {
         Self {
             cwd: PathBuf::from(cwd),
@@ -1948,6 +1976,7 @@ impl FakeSession {
             parent: None,
             surface_actions: Vec::new(),
             handoff: handoff::Handoff::default(),
+            tree: tree::FakeTree::default(),
         }
     }
 

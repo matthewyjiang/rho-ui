@@ -39,7 +39,10 @@ rust-version = "1.98"
 # how the daemon ends before it closes each connection
 # (`rho/daemon/stopping`, the `stopping_notice` hello feature). 1.9 counts
 # the other connected clients in `rho/daemon/status`, and says which
-# background work a session waits on (`awaited`).
+# background work a session waits on (`awaited`), lists a session's tree
+# (`rho/session/tree`), previews a workspace rewind
+# (`rho/session/rewind/preview`) and rewinds as previewed
+# (`rho/session/rewind`).
 rho-protocol = "1.9.0"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.11.0", features = ["syntect"] }
