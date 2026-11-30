@@ -66,7 +66,7 @@ use rho_ui_core::{Job, NewSessionMark, SessionMark, SessionSummary};
 
 use crate::{
     badge::{Badge, Mark},
-    design::{space, CHROME, FIELD, PANE_INSET, TOOL},
+    design::{space, IconLine, OnIconLine as _, CHROME, FIELD, PANE_INSET, TOOL},
     leads::Kind,
     machines::{
         self, DaemonAction, MachineId, MachineStatus, MachineTag, Machines, Place, SessionKey,
@@ -1556,22 +1556,32 @@ impl SidebarView {
         .child(toggle_button(Layout::Open, cx))
         .child(
             // It gives way first: on macOS, at the narrowest sidebar, the
-            // traffic lights leave it less than its width (224 px, 202 of
+            // traffic lights leave it less than its width (224 px, 198 of
             // them the lights and buttons).
             div()
                 .id("sidebar-title")
                 .flex_1()
                 .min_w_0()
-                .truncate()
                 .h_full()
                 .flex()
                 .items_center()
                 .font_semibold()
                 .moves_window(DragArea::SidebarTitle, window, cx)
-                .child("Rho"),
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .on_icon_line(IconLine::of(rems(1.), window, cx))
+                        .child("Rho"),
+                ),
         )
-        .child(new_lead_button(cx))
-        .child(new_session_button(cx))
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .gap(space::PART)
+                .child(new_lead_button(cx))
+                .child(new_session_button(cx)),
+        )
     }
 
     fn render_list(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
@@ -1756,7 +1766,8 @@ impl SidebarView {
     /// What isn't right with each machine, then why any remote machine's
     /// repositories couldn't be read, then what each rho needs, then
     /// Settings and the local rho's version.
-    fn render_footer(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let line = IconLine::of(rems(0.75), window, cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let machines = self.machines.read(cx);
@@ -1832,9 +1843,13 @@ impl SidebarView {
                     .px(PANE_INSET)
                     .gap(space::SIBLING)
                     .child(settings_button(cx))
-                    .children(
-                        version.map(|version| div().text_xs().text_color(muted).child(version)),
-                    ),
+                    .children(version.map(|version| {
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .on_icon_line(line)
+                            .child(version)
+                    })),
             )
     }
 }
@@ -1940,7 +1955,7 @@ impl Render for SidebarView {
                 )
             })
             .child(self.render_list(window, cx))
-            .child(self.render_footer(cx))
+            .child(self.render_footer(window, cx))
             // [`crate::app::RhoApp`] follows the drag, as it lays out the
             // row the sidebar sits in.
             .child(

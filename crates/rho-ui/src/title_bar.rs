@@ -26,7 +26,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    design::{space, PANE_INSET, TOOL},
+    design::{space, IconLine, OnIconLine as _, PANE_INSET, TOOL},
     machines::MachineTag,
     project_stack::{self, Naming, ProjectStack},
     repo,
@@ -73,7 +73,11 @@ pub(crate) struct TitleBar {
     /// The machine the session runs on, after the title, when it isn't
     /// this one.
     machine: Option<MachineTag>,
-    trailing: Vec<AnyElement>,
+    /// A status mark at the right, before the tools.
+    mark: Option<AnyElement>,
+    /// Ghost buttons at the right end, before the panel's toggle: one
+    /// cluster with it.
+    tools: Vec<AnyElement>,
 }
 
 /// The projects at the head of the bar.
@@ -102,7 +106,8 @@ impl TitleBar {
             parents: Vec::new(),
             title: title.into(),
             machine: None,
-            trailing: Vec::new(),
+            mark: None,
+            tools: Vec::new(),
         }
     }
 
@@ -130,9 +135,16 @@ impl TitleBar {
         self
     }
 
-    /// Controls at the right end of the bar, before the panel's toggle.
-    pub(crate) fn trailing(mut self, trailing: Vec<AnyElement>) -> Self {
-        self.trailing = trailing;
+    /// Shows `mark`, a status, at the right, before the tools.
+    pub(crate) fn mark(mut self, mark: Option<AnyElement>) -> Self {
+        self.mark = mark;
+        self
+    }
+
+    /// Ghost buttons at the right end of the bar, before the panel's toggle:
+    /// icons, or an icon with a count.
+    pub(crate) fn tools(mut self, tools: Vec<AnyElement>) -> Self {
+        self.tools = tools;
         self
     }
 }
@@ -141,10 +153,12 @@ impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, foreground) = (theme.muted_foreground, theme.foreground);
+        let line = IconLine::of(rems(1.), window, cx);
         let slash = || {
             div()
                 .flex_shrink_0()
                 .text_color(muted.opacity(0.5))
+                .on_icon_line(line)
                 .child("/")
         };
         let parents = self
@@ -158,6 +172,7 @@ impl RenderOnce for TitleBar {
                     .aria_label(label.clone())
                     .min_w_0()
                     .truncate()
+                    .on_icon_line(line)
                     .text_color(muted)
                     .cursor_pointer()
                     .hover(move |style| style.text_color(foreground))
@@ -168,7 +183,7 @@ impl RenderOnce for TitleBar {
         let on_project = self.on_project;
         let project = self
             .project
-            .map(|project| project_step(project, on_project, cx));
+            .map(|project| project_step(project, on_project, line, cx));
         let has_project = project.is_some();
         let repo_page = self.repo_page.map(|url| {
             Button::new("title-repo")
@@ -219,16 +234,18 @@ impl RenderOnce for TitleBar {
                             .gap_2()
                             .font_medium()
                             .moves_window(DragArea::SessionTitle, window, cx)
-                            .child(div().min_w_0().truncate().child(self.title))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .on_icon_line(line)
+                                    .child(self.title),
+                            )
                             .children(self.machine.map(machine_tag)),
                     ),
             )
-            .children(self.trailing)
-            // At the window's right edge while the panel is hidden, where
-            // the window buttons' room takes the place of the inset.
-            .when(!PanelLayout::get(cx), |bar| {
-                bar.child(right_panel::toggle_button(cx))
-            })
+            .children(self.mark)
+            .children(tool_cluster(self.tools, cx))
             .map(|bar| match window_chrome::caption_room(window, cx) {
                 Some(room) if !PanelLayout::get(cx) => bar.child(room),
                 _ => bar.pr(PANE_INSET),
@@ -236,10 +253,30 @@ impl RenderOnce for TitleBar {
     }
 }
 
+/// The ghost buttons at the bar's right end, `tools` and, while the panel is
+/// hidden, its toggle: one cluster, [`space::PART`] apart. `None` when it
+/// would be empty, so it takes no gap.
+fn tool_cluster(tools: Vec<AnyElement>, cx: &App) -> Option<impl IntoElement> {
+    let panel_shown = PanelLayout::get(cx);
+    if tools.is_empty() && panel_shown {
+        return None;
+    }
+    let cluster = h_flex()
+        .flex_shrink_0()
+        .gap(space::PART)
+        .children(tools)
+        // At the window's right edge while the panel is hidden, where the
+        // window buttons' room takes the place of the inset.
+        .when(!panel_shown, |tools| {
+            tools.child(right_panel::toggle_button(cx))
+        });
+    Some(cluster)
+}
+
 /// The projects at the head of the bar: the same text with or without a
 /// click, so the bar reads alike in every pane; with `go`, a link that
 /// starts a session in the first, as the steps after it are.
-fn project_step(project: Project, go: Option<Go>, cx: &App) -> AnyElement {
+fn project_step(project: Project, go: Option<Go>, line: IconLine, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (muted, foreground) = (theme.muted_foreground, theme.foreground);
     let Project {
@@ -257,6 +294,7 @@ fn project_step(project: Project, go: Option<Go>, cx: &App) -> AnyElement {
                 .id("title-project-names")
                 .test_support()
                 .aria_label(names.clone())
+                .on_icon_line(line)
                 .child(names),
         );
     match go {

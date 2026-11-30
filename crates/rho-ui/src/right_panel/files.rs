@@ -36,7 +36,7 @@ use rho_ui_core::platform;
 
 use super::message;
 use crate::{
-    design::TOOL,
+    design::{IconLine, OnIconLine as _, TOOL},
     folders::{find, Deadline, FileRead, Reader},
     local,
     machines::Place,
@@ -450,6 +450,7 @@ impl FilesSurface {
         };
         let home = self.workspaces.read(cx).home(&self.place.machine);
         let (name, folder) = header_parts(&path, home.as_deref());
+        let line = IconLine::of(rems(0.75), window, cx);
         let theme = cx.theme();
         let header = h_flex()
             .id("files-open-file")
@@ -476,6 +477,7 @@ impl FilesSurface {
                     .flex_1()
                     .min_w_0()
                     .gap_2()
+                    .on_icon_line(line)
                     .child(
                         div()
                             .min_w_0()

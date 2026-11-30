@@ -33,7 +33,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity,
+    div, relative, rems, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity,
     Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
@@ -49,6 +49,7 @@ use self::{
 };
 use super::Visibility;
 use crate::{
+    design::IconLine,
     machines::SessionKey,
     pictures::{self, PictureRead, Pictures},
     pull_requests::{every_post, PullRequests, Seen, Shown, Which},
@@ -525,6 +526,7 @@ impl Render for PullRequestSurface {
                 &reading,
                 &self.which,
                 &prs.choices(&self.session),
+                IconLine::of(rems(0.75), window, cx),
                 cx,
             ))
             .children(self.link_form(cx))
