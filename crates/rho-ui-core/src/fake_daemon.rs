@@ -97,7 +97,14 @@
 //! - The prompt "/compact" compacts the context from [`COMPACTED`]'s
 //!   before to its after, and answers saying so, as rho does. The prompt
 //!   "long" reads a file, compacts the same automatically, reads it again,
-//!   and answers.
+//!   and answers. [`FakeDaemon::compact_without_shortening`] makes it
+//!   remove nothing, and [`FakeDaemon::hold_compaction`] makes the next
+//!   one wait, compacting, for [`FakeDaemon::finish_compaction`].
+//! - [`FakeDaemon::reason_with`] gives a session reasoning blocks a model
+//!   wrote, which its provider-context report leaves out while it runs on
+//!   another, until a "/compact" shortens the conversation. As rho does,
+//!   `model_after_compaction` waits for the turn under way, then switches
+//!   only if the last prompted turn is a "/compact" that shortened it.
 //! - The prompt "flaky" sets a plan of three steps, one done, one under
 //!   way and one to do, then streams half an answer that the provider
 //!   discards, and waits 30 s to retry, rate limited. The turn runs on
@@ -287,6 +294,7 @@ mod cards;
 mod config;
 mod config_files;
 mod configured;
+mod handoff;
 mod hold;
 mod listener;
 mod mcp;
@@ -1848,6 +1856,8 @@ struct FakeSession {
     parent: Option<String>,
     /// The actions clients sent on its surfaces.
     surface_actions: Vec<SessionSurfaceActionParams>,
+    /// Its reasoning, and how its `/compact`s and `model_after_compaction` go.
+    handoff: handoff::Handoff,
 }
 
 impl FakeSession {
@@ -1879,6 +1889,7 @@ impl FakeSession {
             fork_of: None,
             parent: None,
             surface_actions: Vec::new(),
+            handoff: handoff::Handoff::default(),
         }
     }
 
@@ -2153,24 +2164,19 @@ impl FakeSession {
     /// then a reply that says again what it did, a command's answer. Unlike
     /// rho's, the fake's history keeps the prompt and reply for a replay.
     fn compact(&mut self, turn: Turn, echo: SessionEvent) {
-        let id = turn.id.clone();
+        let compaction = CompactionId::new(format!("c-{}", turn.id));
         self.turn = Some(turn);
         self.state(JobState::Running);
         self.publish(echo);
-        self.compacted(&format!("c-{id}"), CompactionTrigger::Command);
-        let CompactionCounts {
-            previous_messages,
-            current_messages,
-            previous_tokens,
-            current_tokens,
-            ..
-        } = COMPACTED;
-        let reply = format!(
-            "context compacted: {previous_messages} → {current_messages} messages, \
-             {previous_tokens} → {current_tokens} tokens"
-        );
-        self.say(&format!("m-{id}"), &reply);
-        self.answered(&reply, AnswerStop::Command);
+        self.publish(SessionEvent::Compaction {
+            id: compaction.clone(),
+            status: CompactionStatus::Started {
+                trigger: Some(CompactionTrigger::Command),
+            },
+        });
+        if !self.holds_compaction(&compaction) {
+            self.finish_compact(compaction);
+        }
     }
 
     /// Runs the turn of the prompt "long", one whose context fills: a read,
@@ -2345,6 +2351,7 @@ impl FakeSession {
             turn: Some(turn.id),
         });
         self.apply_held_started();
+        self.apply_held_handoffs();
     }
 
     /// Reads an image with `read_file`, whose card is text and whose

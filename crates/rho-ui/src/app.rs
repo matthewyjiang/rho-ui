@@ -2662,6 +2662,8 @@ impl RhoApp {
                     let id = view.read(cx).key();
                     this.discard_side_chat(&id, window, cx);
                 }
+                // The right panel's Context reads it again.
+                SessionEvent::ModelChanged => {}
             },
         );
         if view.read(cx).is_listed() {

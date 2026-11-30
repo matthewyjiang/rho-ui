@@ -3,7 +3,8 @@
 //! (`rho/session/report`).
 //!
 //! [`super::RightPanel`] asks it to read the reports when its tab opens,
-//! when the session's turn ends or it comes back on screen, when the
+//! when the session's turn ends or it comes back on screen, when its model
+//! changes between turns, when the
 //! session view's live state changes while a read may predate the
 //! session's load, and when the composer's context ring is clicked. The daemon reads reports between
 //! turns only, so a read during a turn keeps the numbers shown.
@@ -14,13 +15,13 @@ use std::time::Duration;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    accordion::Accordion, h_flex, hover_card::HoverCard, progress::Progress, spinner::Spinner,
-    v_flex, ActiveTheme as _, Icon, Sizable as _,
+    accordion::Accordion, button::Button, h_flex, hover_card::HoverCard, progress::Progress,
+    spinner::Spinner, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, px, relative, Anchor, AnyElement, App, Context, FontWeight, InteractiveElement as _,
+    div, px, relative, rems, Anchor, AnyElement, App, Context, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window,
+    Styled as _, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     ContextMessageKind, Daemon, PromptSourceKind, ReportError, SessionCompactionReport,
@@ -28,6 +29,7 @@ use rho_ui_core::{
 };
 
 use super::message;
+use crate::session_view::SessionView;
 use crate::{time::took, usage::tokens, workspaces::tilde};
 
 /// The reports the surface draws, as one read found them.
@@ -171,6 +173,9 @@ pub(super) struct ContextSurface {
     load: Task<()>,
     /// Whether that read hasn't landed yet.
     reading: bool,
+    /// The view of the session read, which compacts on the model that
+    /// wrote what the left-out line counts.
+    view: WeakEntity<SessionView>,
     /// Reads landed, for UI tests.
     #[cfg(test)]
     landed: usize,
@@ -184,19 +189,22 @@ impl ContextSurface {
             open: Vec::new(),
             load: Task::ready(()),
             reading: false,
+            view: WeakEntity::new_invalid(),
             #[cfg(test)]
             landed: 0,
         }
     }
 
     /// Reads `session`'s reports from `daemon`, keeping what shows until
-    /// the read lands.
+    /// the read lands; `view` shows the session.
     pub(super) fn reload(
         &mut self,
         daemon: Daemon,
         session: SessionId,
+        view: WeakEntity<SessionView>,
         cx: &mut Context<'_, Self>,
     ) {
+        self.view = view;
         self.failed = None;
         self.reading = true;
         cx.notify();
@@ -332,6 +340,7 @@ impl Render for ContextSurface {
                     .gap_1p5()
                     .child(render_fill(reports, cx))
                     .children(left_out(&reports.native, cx))
+                    .children(compact_first(&reports.native, &self.view, cx))
                     .children(compacted(&reports.compaction, cx)),
             )
             .child(self.render_sources(reports, cx))
@@ -487,6 +496,32 @@ fn left_out(native: &SessionProviderContextReport, cx: &App) -> Option<AnyElemen
         cx.theme().warning,
         Some(details),
     ))
+}
+
+/// The left-out line's offer to compact on the model that wrote what it
+/// counts, then switch back, when the session may switch to that model and
+/// compacting would summarize the conversation.
+fn compact_first(
+    native: &SessionProviderContextReport,
+    view: &WeakEntity<SessionView>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let session = view.upgrade()?;
+    let session = session.read(cx);
+    let writer = session.writer_to_compact_on(native)?;
+    let (native, view) = (native.clone(), view.clone());
+    let button = Button::new("context-compact-first")
+        .outline()
+        .xsmall()
+        .icon(Lucide::FoldVertical)
+        .label(format!("Compact on {writer} first"))
+        .disabled(!session.can_compact_on_writer())
+        .on_click(move |_, window, cx| {
+            let _ = view.update(cx, |view, cx| view.compact_on_writer(&native, window, cx));
+        });
+    // Under the line's text: past its xsmall mark (0.75 rem) and gap
+    // (0.375 rem), as `status_line` lays them out.
+    Some(h_flex().pl(rems(1.125)).child(button).into_any_element())
 }
 
 /// How often the session has compacted, once it has, and the latest

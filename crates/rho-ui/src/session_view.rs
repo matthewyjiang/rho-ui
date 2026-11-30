@@ -48,6 +48,7 @@
 //! [`crate::background_log`]).
 
 mod find_bar;
+mod handoff;
 mod side_chat;
 
 use std::{collections::HashSet, rc::Rc, time::Duration};
@@ -152,6 +153,9 @@ pub(crate) enum SessionEvent {
     /// Show this session's context in the right panel, from the context
     /// ring in its composer.
     ShowContext,
+    /// The session's model changed between turns, and with it what of the
+    /// conversation its requests leave out.
+    ModelChanged,
     /// Show a file of this session's folder or added directories in the
     /// right panel's Files surface, from a link in its transcript.
     ShowFile(Located),
@@ -344,6 +348,9 @@ pub(crate) struct SessionView {
     mcp: Option<Entity<McpStatus>>,
     /// Redraws "Working for" while a turn runs.
     _tick: Task<()>,
+    /// What its model can't read of the conversation, and the handoff to
+    /// the model that wrote it; see [`handoff`].
+    handoff: handoff::Handoff,
 }
 
 /// What a session's title bar reads besides the session.
@@ -477,6 +484,7 @@ impl SessionView {
             title_bar: TitleBarSources::default(),
             mcp: None,
             _tick: Self::tick(cx),
+            handoff: handoff::Handoff::default(),
         };
         view.sync_link_dirs(cx);
         view.transcript.sync(view.session.entries(), cx);
@@ -1135,7 +1143,10 @@ impl SessionView {
 
     /// Puts `prompt` back in the composer, before anything typed or pasted
     /// since.
-    fn give_back(&self, prompt: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn give_back(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.handoff_unsent(&prompt) {
+            return;
+        }
         self.composer
             .update(cx, |composer, cx| composer.give_back(prompt, window, cx));
     }
@@ -1217,6 +1228,7 @@ impl SessionView {
         cx.global::<BackgroundLog>()
             .record(&key, &self.session, &mut self.recorded);
         self.report_live(cx);
+        self.check_handoff(cx);
         cx.notify();
         if matches!(self.loading, Loading::Ready) {
             if let Some(prompt) = self.opening.take() {
@@ -1303,6 +1315,7 @@ impl SessionView {
     ) {
         self.outgoing = Some(Outgoing::Sent);
         self.error = None;
+        self.handoff_prompted();
         // A new session's attach may still be on its way, as when the first
         // message goes at once; `after_change` then takes the state for
         // history. The turn this prompt starts is the next one all the
@@ -1325,6 +1338,7 @@ impl SessionView {
                 match result {
                     Ok(turn) => {
                         this.session.turn_began(&turn);
+                        this.handoff_began(&prompt, window, cx);
                         if !this.prompted {
                             this.prompted = true;
                             cx.emit(SessionEvent::Saved);
@@ -1547,6 +1561,7 @@ impl SessionView {
         if !self.is_busy() || self.is_subagent() {
             return;
         }
+        self.handoff_stopping();
         // A prompt waiting for the daemon to come back hasn't run here: it
         // goes back in the composer.
         if matches!(self.outgoing, Some(Outgoing::Waiting { .. })) {
@@ -2089,6 +2104,7 @@ impl SessionView {
                     .as_ref()
                     .and_then(|slot| slot.card(self.session.auth(), cx)),
             )
+            .children(self.render_handoff(cx))
             .when_some(self.card.as_ref(), |this, (card, _)| {
                 this.child(card.clone())
             })

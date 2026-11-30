@@ -621,6 +621,17 @@ impl RightPanel {
         let session = session.clone();
         cx.subscribe(view, move |this, _, event: &SessionEvent, cx| match event {
             SessionEvent::Saved => this.reload(&session, Reload::TurnEnded, cx),
+            // What the model can't be sent changes with it.
+            SessionEvent::ModelChanged => {
+                let Some(set) = this.sets.get(&session) else {
+                    return;
+                };
+                for tab in &set.tabs {
+                    if let Tab::Context(context) = tab {
+                        read_context(&set.view, context, cx);
+                    }
+                }
+            }
             SessionEvent::LiveChanged => {
                 let Some(set) = this.sets.get(&session) else {
                     return;
@@ -1407,7 +1418,8 @@ fn followed(view: &WeakEntity<SessionView>, cx: &App) -> Option<(Daemon, Session
 /// Has `context` read the reports of the session `view` shows.
 fn read_context(view: &WeakEntity<SessionView>, context: &Entity<ContextSurface>, cx: &mut App) {
     if let Some((daemon, session)) = followed(view, cx) {
-        context.update(cx, |context, cx| context.reload(daemon, session, cx));
+        let view = view.clone();
+        context.update(cx, |context, cx| context.reload(daemon, session, view, cx));
     }
 }
 

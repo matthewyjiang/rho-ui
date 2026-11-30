@@ -54,7 +54,8 @@ use crate::{
     jobs::Jobs,
     link::Link,
     options::{
-        OptionChange, SessionOptions, StartedMode, StartedSessionChange, StartedSessionDefaults,
+        ModelRef, OptionChange, SessionOptions, StartedMode, StartedSessionChange,
+        StartedSessionDefaults,
     },
     prompt::{mebibytes, Prompt},
     server::{self, ServerTarget},
@@ -1400,6 +1401,30 @@ impl Daemon {
         change: OptionChange,
     ) -> Result<SessionOptions, DaemonError> {
         self.configure(id, change.into_wire()).await
+    }
+
+    /// Switches session `id` to `model` on auth profile `auth` once its
+    /// `/compact` turn ends, only if that compaction shortened the
+    /// conversation; otherwise the session keeps its model. Send it once
+    /// the daemon began the `/compact` turn: the daemon checks the turn
+    /// under way, or the last one prompted. It answers once that turn
+    /// ended, with the settings then, which name `model` only if it
+    /// switched. The switch applies even if this client goes meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon rejects the model or the connection is gone.
+    pub async fn switch_model_after_compaction(
+        &self,
+        id: &SessionId,
+        model: ModelRef,
+        auth: &str,
+    ) -> Result<SessionOptions, DaemonError> {
+        let change = SessionChange::ModelAfterCompaction {
+            model: model.into_wire(),
+            auth: Some(auth.to_owned()),
+        };
+        self.configure(id, change).await
     }
 
     /// Applies `change` to what the sessions session `id` starts through

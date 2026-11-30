@@ -177,7 +177,7 @@ impl ModelRef {
         }
     }
 
-    fn into_wire(self) -> rho_protocol::ModelRef {
+    pub(crate) fn into_wire(self) -> rho_protocol::ModelRef {
         rho_protocol::ModelRef {
             provider: self.provider,
             model: self.model,

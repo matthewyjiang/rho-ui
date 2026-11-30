@@ -72,6 +72,7 @@ mod configured;
 mod endings;
 mod filter;
 mod folder_chooser;
+mod handoff;
 mod lead_draft;
 mod live;
 mod machines;
