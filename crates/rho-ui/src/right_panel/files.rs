@@ -36,6 +36,7 @@ use rho_ui_core::platform;
 
 use super::message;
 use crate::{
+    design::TOOL,
     folders::{find, Deadline, FileRead, Reader},
     local,
     machines::Place,
@@ -464,7 +465,7 @@ impl FilesSurface {
             .child(
                 Button::new("files-back")
                     .ghost()
-                    .xsmall()
+                    .with_size(TOOL)
                     .icon(Icon::new(Lucide::ArrowLeft))
                     .accessibility_label("Back to the files")
                     .tooltip("Back to the files")
@@ -553,7 +554,7 @@ fn render_entry(
 fn refresh_button(cx: &Context<'_, FilesSurface>) -> Button {
     Button::new("files-refresh")
         .ghost()
-        .xsmall()
+        .with_size(TOOL)
         .icon(IconName::RotateCw)
         .tooltip("Refresh")
         .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))

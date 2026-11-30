@@ -26,7 +26,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    design::{space, PANE_INSET},
+    design::{space, PANE_INSET, TOOL},
     machines::MachineTag,
     project_stack::{self, Naming, ProjectStack},
     repo,
@@ -173,7 +173,7 @@ impl RenderOnce for TitleBar {
         let repo_page = self.repo_page.map(|url| {
             Button::new("title-repo")
                 .ghost()
-                .xsmall()
+                .with_size(TOOL)
                 .icon(IconName::ExternalLink)
                 .tooltip(format!("Open {url}"))
                 .on_click(move |_, _, cx| cx.open_url(&url))

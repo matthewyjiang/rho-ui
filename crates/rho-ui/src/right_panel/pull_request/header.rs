@@ -21,6 +21,7 @@ use rho_ui_core::{
 
 use super::PullRequestSurface;
 use crate::{
+    design::TOOL,
     pictures::Pictures,
     pr_mark::state_look,
     pull_requests::{PullRequests, Reading, Seen, Which},
@@ -88,7 +89,7 @@ pub(super) fn toolbar(
             this.child(
                 Button::new("pull-request-open")
                     .ghost()
-                    .xsmall()
+                    .with_size(TOOL)
                     .icon(IconName::ExternalLink)
                     .tooltip("Open on GitHub")
                     .on_click(move |_, _, cx| cx.open_url(&url)),
@@ -98,7 +99,7 @@ pub(super) fn toolbar(
             this.child(
                 Button::new("pull-request-link")
                     .ghost()
-                    .xsmall()
+                    .with_size(TOOL)
                     .icon(Lucide::Link)
                     .tooltip("Link another pull request")
                     .on_click(cx.listener(|this, _, window, cx| this.start_linking(window, cx))),
@@ -108,7 +109,7 @@ pub(super) fn toolbar(
             this.child(
                 Button::new("pull-request-unlink")
                     .ghost()
-                    .xsmall()
+                    .with_size(TOOL)
                     .icon(Lucide::Unlink)
                     .tooltip(unlink_tooltip(reading.link))
                     .on_click(cx.listener(|this, _, _, cx| this.unlink(cx))),
@@ -163,9 +164,11 @@ fn pr_menu(
         })
         .collect();
     let surface = cx.entity().downgrade();
-    Button::new("pull-request-pick")
+    let button = Button::new("pull-request-pick")
         .ghost()
-        .xsmall()
+        .with_size(TOOL)
+        .min_w_0()
+        .flex_shrink(1.)
         .label(label)
         .dropdown_caret(true)
         .accessibility_label("Pull requests of this session")
@@ -180,8 +183,12 @@ fn pr_menu(
                         }),
                 )
             })
-        })
-        .into_any_element()
+        });
+    // It gives way before the tools at the strip's end: its label cuts short
+    // rather than push them out of the panel.
+    // A block, not a row: the menu's trigger fills it, so the button's
+    // label is what gives way.
+    div().min_w_0().child(button).into_any_element()
 }
 
 /// The title, then its state, author and branches, then its size and
@@ -299,7 +306,7 @@ pub(super) fn size_and_review(
 pub(super) fn refresh_button(cx: &Context<'_, PullRequestSurface>) -> Button {
     Button::new("pull-request-refresh")
         .ghost()
-        .xsmall()
+        .with_size(TOOL)
         .icon(IconName::RotateCw)
         .tooltip("Refresh")
         .on_click(cx.listener(|this, _, _, cx| {
