@@ -52,8 +52,8 @@ The GitHub pull request for the session's branch, and any you link to the sessio
 What fills the session's context window, and where automatic compaction starts.
 
 - **It needs rho 3.6 or newer** on the session's machine; an older one says to update rho.
-- **It reads between turns.** rho reports on a session only while no turn runs, so the tab reads when it opens, when a turn ends, and when you click the context ring. During a turn it keeps the numbers it read before.
-- **Left out** means the conversation holds blocks another provider's model wrote, which the session's model can't be sent: its requests leave them out.
+- **It reads between turns.** rho reports on a session only while no turn runs, so the tab reads when it opens, when a turn ends, when the session's model changes, and when you click the context ring. During a turn it keeps the numbers it read before.
+- **Left out** means the conversation holds blocks another provider's model wrote, which the session's model can't be sent: its requests leave them out. It offers to compact on the model that wrote them, as the card above the composer does (see [Switching models](./turns#switching-models)).
 
 ## Hooks
 

@@ -28,6 +28,14 @@ When the agent starts, prompts, waits on or otherwise acts on another session, a
 
 A session whose model isn't signed in still opens, with a card above the composer to sign in. A message sent before you do fails, saying why. rho doesn't report a sign-out made elsewhere until a turn fails because of it.
 
+## Switching models
+
+A model switch applies at once. A model can't be sent the reasoning another provider's model wrote, so after a switch, or when you open a session whose model can't read its reasoning, a card above the composer says how many blocks its requests leave out. It offers to switch back, or to compact on the model that wrote them first: rho-ui moves the session back to that model and runs `/compact` there, so the summary carries the reasoning, then rho moves the session to the model you picked.
+
+- **rho moves it on only if the compaction shortened the conversation.** One that removes nothing, fails, or that you stop leaves the session on the model that wrote the reasoning. The move happens in rho, so it happens even if you close rho-ui meanwhile.
+- **Closing the card continues without the blocks**, as does switching on from the card that says the session stayed. The card comes back only for blocks you haven't gone without, until rho-ui restarts.
+- **Compacting doesn't reach every block.** Blocks in the turns the compaction keeps are still left out. The card doesn't offer again for them, but the panel's Context tab still counts them.
+
 ## Replies
 
 - **Images by path**, as in `![The loss curve](out/loss.png)`, are drawn in place, read from the session's machine relative to its folder. rho-ui draws PNG, JPEG, GIF and WebP images up to 32 MiB and 4096 px a side. It doesn't fetch web links.

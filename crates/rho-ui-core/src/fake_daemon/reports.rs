@@ -164,7 +164,10 @@ impl State {
             }
             SessionReport::ProviderContext => {
                 let writer = left_out.then(|| model("openai", "gpt-5"));
-                SessionReportData::ProviderContext(provider_context(writer))
+                let report = session
+                    .handoff_report()
+                    .unwrap_or_else(|| provider_context(writer));
+                SessionReportData::ProviderContext(report)
             }
             _ => {
                 return Err(RpcError::new(

@@ -236,6 +236,7 @@ fn start_prompt(
     }
     session.saved = true;
     session.updated_at = date;
+    session.prompted_for_handoff();
     if prompt == "busy" && !session.refused_busy {
         session.refused_busy = true;
         run_own_turn(session, turn);
@@ -906,6 +907,7 @@ impl Service for Fake {
             if request_was_ls {
                 session.cancelled(&tool);
             }
+            session.cancel_compaction();
             session.end_turn(TurnOutcome::Cancelled, JobState::Cancelled);
         }
         Ok(SessionCancelResponse {})
@@ -1068,12 +1070,18 @@ impl Service for Fake {
         let answered = {
             let mut state = self.lock();
             let session = state.session(&params.session)?;
-            let change = match params.change {
-                SessionChange::StartedSessionPermissionMode { mode } => StartedChange::Mode(mode),
-                SessionChange::StartedSessionModel { model } => StartedChange::Model(model),
+            match params.change {
+                SessionChange::StartedSessionPermissionMode { mode } => {
+                    session.change_started(StartedChange::Mode(mode))
+                }
+                SessionChange::StartedSessionModel { model } => {
+                    session.change_started(StartedChange::Model(model))
+                }
+                SessionChange::ModelAfterCompaction { model, .. } => {
+                    session.model_after_compaction(model)
+                }
                 change => return session.configure(change),
-            };
-            session.change_started(change)
+            }
         };
         answered.await.unwrap_or_else(|_| {
             Err(RpcError::new(

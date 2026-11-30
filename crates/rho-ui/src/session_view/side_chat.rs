@@ -76,7 +76,7 @@ impl SessionView {
     /// A side chat asked for with `prompt` didn't open, as the app says
     /// in a notification: the prompt goes back in the composer.
     pub(crate) fn side_chat_failed(
-        &self,
+        &mut self,
         prompt: Option<Prompt>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
