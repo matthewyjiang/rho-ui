@@ -7278,6 +7278,64 @@ fn the_terminal_names_itself_and_draws_nerd_font_icons() {
     );
 }
 
+/// Emoji draw in color in the terminal on Linux, as images from GPUI's SVG
+/// renderer, which draws the COLR v1 font that is Fedora's only one, where
+/// GPUI's text draws them blank; and a sequence or a flag takes one cell
+/// pair. CI's emoji font is a bitmap one, which GPUI's text draws too: the
+/// COLR v1 case needs a `FONTCONFIG_FILE` with Noto-COLRv1.ttf alone.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "freebsd")),
+    ignore = "emoji are images, and sequences one cell pair, only on Linux"
+)]
+fn emoji_draw_in_color_in_the_terminal() {
+    let mut ui = Harness::with_terminal("terminal-emoji");
+    // A globe, a check mark, a rocket, a woman technologist (a ZWJ
+    // sequence) and Japan's flag; then the globe faint and bold in green,
+    // as starship shows it in an ssh session, and two Nerd Font icons
+    // beside them.
+    let emoji = [
+        "\u{1f310}",
+        "\u{2705}",
+        "\u{1f680}",
+        "\u{1f469}\u{200d}\u{1f4bb}",
+        "\u{1f1ef}\u{1f1f5}",
+    ];
+    let line = emoji.join(" ");
+    ui.act(|window, cx| {
+        let styled = "\\033[1;2;32m\u{1f310}\\033[0m \u{f07b} \u{e0a0}";
+        window.input(&format!("clear; printf '{line} {styled}\\n'"), cx);
+        window.press("enter", cx);
+    });
+    // A wide cell's second reads as a space.
+    let shown = format!("{}  \u{1f310}  \u{f07b} \u{e0a0}", emoji.join("  "));
+    ui.wait_for_terminal("the emoji", |lines| lines.contains(&shown));
+    let shot = ui.shot("emoji");
+    let image = image::open(shot).expect("the screenshot").to_rgba8();
+    let scale = ui
+        .cx
+        .update_window(ui.window, |_, window, _| f64::from(window.scale_factor()))
+        .expect("window is open");
+    // Each takes two cells, and a space follows.
+    for (index, grapheme) in (0u16..).zip(emoji.iter().chain(&["\u{1f310}"])) {
+        let (_, cell) = ui.terminal_cell(&shown, index * 3);
+        let span = |from: Pixels, to: Pixels| f64::from(from)..f64::from(to);
+        let across = span(cell.left(), cell.left() + cell.size.width * 2.);
+        let down = span(cell.top(), cell.bottom());
+        let colored = image
+            .enumerate_pixels()
+            .filter(|(x, y, _)| {
+                across.contains(&(f64::from(*x) / scale)) && down.contains(&(f64::from(*y) / scale))
+            })
+            .filter(|(_, _, pixel)| {
+                let [r, g, b, _] = pixel.0;
+                r.max(g).max(b) - r.min(g).min(b) > 64
+            })
+            .count();
+        assert!(colored > 0, "{grapheme} is drawn in color");
+    }
+}
+
 /// The composer's context ring opens the session's context in the right
 /// panel: how full it is, where it compacts, what it left out, and what
 /// fills it, a source opening to its parts. The daemon reads it between
