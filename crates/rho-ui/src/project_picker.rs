@@ -61,7 +61,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     accesskit::Toggled, div, px, rems, Anchor, App, AppContext as _, BorrowAppContext as _,
     Context, Div, Entity, EventEmitter, Focusable as _, Global, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 
@@ -85,9 +85,12 @@ use crate::{
 
 use lead::{Landing, LeadPicks};
 
-/// The search field's height: Kit's medium input is `h_8`, 2 rem, over a
-/// 1 px border.
+/// The search field's height: Kit's medium input is `h_8`, 2 rem, over
+/// [`SEARCH_BORDER`].
 const SEARCH_REMS: f32 = 2.;
+/// The border under the search field.
+#[expect(clippy::disallowed_methods, reason = "a border is a pixel")]
+const SEARCH_BORDER: Pixels = px(1.);
 /// A row's height: measured at 51.5 px with a 16 px rem (3.219 rem) and
 /// 64.5 px with a 20 px rem (3.225 rem), in the default font and Noto Sans.
 /// The added directories' list of projects draws the same rows.
@@ -959,8 +962,8 @@ impl Render for ProjectPicker {
                 // rows so none shows cut off; it can give some up to a
                 // short window.
                 v_flex()
-                    .h(rem * (SEARCH_REMS + rows * ROW_REMS) + px(1.))
-                    .min_h(rem * (SEARCH_REMS + ROW_REMS) + px(1.))
+                    .h(rem * (SEARCH_REMS + rows * ROW_REMS) + SEARCH_BORDER)
+                    .min_h(rem * (SEARCH_REMS + ROW_REMS) + SEARCH_BORDER)
                     .flex_shrink(1.)
                     .child(
                         List::new(&self.list).search_placeholder("Search projects or type a path"),

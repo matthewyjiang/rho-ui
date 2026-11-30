@@ -20,7 +20,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     accesskit::Toggled, div, px, rems, App, Context, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled,
+    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
 };
 
 use super::{newest_checkout, row, Candidate, ProjectList, ProjectPicker, Row};
@@ -323,9 +323,9 @@ impl ProjectPicker {
                 .test_support()
                 .w_full()
                 .items_start()
-                .gap(px(6.))
-                .px(px(12.))
-                .py(px(8.))
+                .gap_1p5()
+                .px_3()
+                .py_2()
                 .rounded(theme.radius)
                 .border_1()
                 .border_color(warning.opacity(0.3))
@@ -334,7 +334,7 @@ impl ProjectPicker {
                 .text_color(warning)
                 .child(
                     div()
-                        .mt(px(2.))
+                        .mt_0p5()
                         .child(Icon::new(IconName::TriangleAlert).small()),
                 )
                 .child(div().flex_1().min_w_0().child(text))
@@ -538,6 +538,13 @@ pub(super) enum Tone {
     Warning,
 }
 
+/// The most a [`checkbox`]'s corners round, as Kit's `Checkbox` caps them.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Kit's Checkbox caps its radius in pixels (gpui-component's `checkbox.rs`)"
+)]
+const CHECKBOX_RADIUS: Pixels = px(4.);
+
 /// A lead's draft's checkbox, drawn as Kit's `Checkbox` indicator is:
 /// Kit's is a control of its own, which would take the row's click and
 /// a tab stop inside it, and has no amber.
@@ -553,7 +560,7 @@ pub(super) fn checkbox(toggled: Toggled, tone: Tone, cx: &App) -> impl IntoEleme
         .size(rems(1.))
         .justify_center()
         .border_1()
-        .rounded(theme.radius.min(px(4.)))
+        .rounded(theme.radius.min(CHECKBOX_RADIUS))
         .map(|this| {
             if checked {
                 this.border_color(fill).bg(fill).child(
