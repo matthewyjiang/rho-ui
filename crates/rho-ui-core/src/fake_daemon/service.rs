@@ -926,6 +926,12 @@ impl Service for Fake {
             turn.queued.push(id.clone());
             return Ok(SessionSteerResponse { id });
         }
+        if params.text == "taken" {
+            turn.queued.push(id.clone());
+            turn.delivered.push(id.clone());
+            session.publish(SessionEvent::SteeringDelivered { id: id.clone() });
+            return Ok(SessionSteerResponse { id });
+        }
         session.publish(SessionEvent::UserMessage {
             message: MessageId::new(format!("u-{id}")),
             content: vec![ContentBlock::Text {
@@ -952,6 +958,7 @@ impl Service for Fake {
         };
         let queued = turn.queued.iter().position(|id| *id == params.id);
         let outcome = match queued {
+            Some(_) if turn.delivered.contains(&params.id) => UnsteerOutcome::Delivered,
             Some(at) => {
                 turn.queued.remove(at);
                 UnsteerOutcome::Withdrawn

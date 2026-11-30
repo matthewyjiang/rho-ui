@@ -814,11 +814,32 @@ pub enum Delay {
     },
 }
 
-/// A steer the turn accepted that has not reached the conversation yet.
+/// A steer the turn accepted that has not reached the conversation yet;
+/// see [`Session::pending_steers`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Steer {
+pub struct PendingSteer {
     id: SteerId,
     text: String,
+    /// The provider already took it mid-request: it applies at the turn's
+    /// next model request, and can't be withdrawn.
+    delivered: bool,
+}
+
+impl PendingSteer {
+    /// Its ID, for [`crate::Daemon::unsteer`].
+    pub fn id(&self) -> &SteerId {
+        &self.id
+    }
+
+    /// What it says.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Whether it can still be withdrawn: the provider hasn't taken it.
+    pub fn can_withdraw(&self) -> bool {
+        !self.delivered
+    }
 }
 
 /// A message held until the turn that could not take it ends.
@@ -861,7 +882,7 @@ pub struct Session {
     /// Open requests, oldest first.
     inputs: Vec<InputRequest>,
     /// Steers waiting to apply, oldest first.
-    steers: Vec<Steer>,
+    steers: Vec<PendingSteer>,
     /// Background work, as the daemon last listed it.
     background: Vec<BackgroundWork>,
     /// Background work seen to end, in the order it ended; only ever
@@ -880,6 +901,9 @@ pub struct Session {
     /// client's steers land in it too, and stay. Emptied when the next
     /// turn starts, by when every answer to this turn's steers is in.
     early_steers: Vec<SteerId>,
+    /// IDs of steers the provider took that [`Self::steer_sent`] has not
+    /// recorded, as [`Self::early_steers`] holds those that applied.
+    early_deliveries: Vec<SteerId>,
     /// The turn that last ended, so [`Self::turn_began`] can tell an answer
     /// that arrives after its whole turn.
     ended_turn: Option<TurnId>,
@@ -957,6 +981,7 @@ impl Session {
             held: None,
             dropped_steers: Vec::new(),
             early_steers: Vec::new(),
+            early_deliveries: Vec::new(),
             ended_turn: None,
             unopened: false,
             workspace: None,
@@ -1385,7 +1410,12 @@ impl Session {
         if let Some(at) = self.early_steers.iter().position(|early| *early == id) {
             self.early_steers.swap_remove(at);
         } else if self.state.is_busy() {
-            self.steers.push(Steer { id, text });
+            let delivered = self.early_deliveries.contains(&id);
+            self.steers.push(PendingSteer {
+                id,
+                text,
+                delivered,
+            });
         } else {
             // The turn ended before this answer arrived, and with it the
             // steer the model never read.
@@ -1394,11 +1424,20 @@ impl Session {
     }
 
     /// Steers the turn accepted that the model has not read yet, oldest
-    /// first: each one's ID, for [`crate::Daemon::unsteer`], and its text.
-    pub fn pending_steers(&self) -> impl Iterator<Item = (&SteerId, &str)> {
-        self.steers
-            .iter()
-            .map(|steer| (&steer.id, steer.text.as_str()))
+    /// first.
+    pub fn pending_steers(&self) -> impl Iterator<Item = &PendingSteer> {
+        self.steers.iter()
+    }
+
+    /// The provider took steer `id`: it can no longer be withdrawn. It
+    /// changes no entry, so it returns `None` for [`Self::apply_change`].
+    fn steer_delivered(&mut self, id: &rho_protocol::SteerId) -> Option<usize> {
+        let id = SteerId(id.as_str().to_owned());
+        match self.steers.iter_mut().find(|steer| steer.id == id) {
+            Some(steer) => steer.delivered = true,
+            None => self.early_deliveries.push(id),
+        }
+        None
     }
 
     /// Forgets pending steer `id`, once the daemon withdrew it, and returns
@@ -1582,6 +1621,7 @@ impl Session {
                 self.set_background(work);
                 None
             }
+            SessionEvent::SteeringDelivered { id } => self.steer_delivered(&id),
             SessionEvent::Compaction { status, .. } => self.track_compaction(&status),
             event @ (SessionEvent::ProviderRequest
             | SessionEvent::ResponseDiscarded
@@ -1810,6 +1850,7 @@ impl Session {
             JobState::Running | JobState::Queued => {
                 if !self.state.is_busy() {
                     self.early_steers.clear();
+                    self.early_deliveries.clear();
                 }
                 self.state = RunState::Running;
             }
