@@ -13,7 +13,7 @@ use futures::future::{self, Either};
 use gpui_kit::{assets::IconName as Lucide, Context, Styled as _, Window};
 use rho_ui_core::{Daemon, DaemonError, RestartCost, RhoInstall};
 
-use super::RhoApp;
+use super::{Ending, RhoApp};
 use crate::machines::{DaemonAction, MachineId, MachineStatus};
 
 /// How long Restart and Stop wait for the daemon's status, to say what
@@ -286,9 +286,8 @@ impl RhoApp {
         let Some(connection) = self.connection_mut(machine) else {
             return;
         };
-        connection.stopped = true;
         // Put back if the daemon refuses to stop.
-        let restarting = std::mem::take(&mut connection.restarting);
+        let was = std::mem::replace(&mut connection.ending, Ending::Stop);
         let id = machine.clone();
         cx.spawn_in(window, async move |this, cx| {
             match daemon.stop().await {
@@ -297,8 +296,7 @@ impl RhoApp {
                 Err(error) => {
                     let _ = this.update_in(cx, |this, window, cx| {
                         if let Some(connection) = this.connection_mut(&id) {
-                            connection.stopped = false;
-                            connection.restarting = restarting;
+                            connection.ending = was;
                         }
                         let note = Notification::error(error.to_string())
                             .title(format!("Couldn't stop Rho on {label}"));

@@ -3909,16 +3909,41 @@ fn a_missing_rho_offers_its_install() {
     ui.shot("install");
 }
 
-/// An update found by the check installs from the sidebar, and once the
-/// daemon finds the new program waiting on work, Restart now restarts it.
-/// rho-ui follows its open sessions again, the one on screen and the one
-/// with work under way, so the daemon carries on its turn.
+/// Writes a `rho` at `path` like [`write_fake_rho`]'s, with 3.2.0 out
+/// until an update ran, whose `update` creates `updating` beside it, then
+/// waits for the file `go` there before it creates `updated` and ends: a
+/// test acts meanwhile, as a daemon does while `rho update` waits for it.
+fn write_gated_rho(path: &Path) {
+    let script = r#"#!/bin/sh
+dir=$(dirname "$0")
+case $1 in
+  --version) echo "rho 3.1.0" ;;
+  update)
+    if [ "$2" = --check ]; then
+      if [ -e "$dir/updated" ]; then a=false; else a=true; fi
+      printf '{"current":"3.1.0","latest":"3.2.0","update_available":%s,"method":"script","command":"rho update","needs_terminal":false}\n' "$a"
+    else
+      touch "$dir/updating"
+      while [ ! -e "$dir/go" ]; do sleep 0.01; done
+      touch "$dir/updated"
+    fi ;;
+esac
+"#;
+    write_program(path, script);
+}
+
+/// Update, clicked with nothing open, has the daemon restart into the new
+/// rho while `rho update` still runs, as rho does once nothing would be
+/// cut short: rho-ui expected that, and connects again by itself. Once
+/// the daemon finds a newer program waiting on work, Restart now restarts
+/// it, and rho-ui follows its open sessions again, the one on screen and
+/// the one with work under way, so the daemon carries on its turn.
 #[test]
 #[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
-fn an_update_installs_then_restarts_the_daemon_on_request() {
+fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
     let rho = dir.path().join("rho");
-    write_fake_rho(&rho, r#"[ ! -e "$dir/updated" ]"#);
+    write_gated_rho(&rho);
     let script = Script {
         tui_job: TuiJob::Running,
         ..Script::default()
@@ -3936,6 +3961,31 @@ fn an_update_installs_then_restarts_the_daemon_on_request() {
     ui.shot("offered");
 
     ui.click("update-rho-local");
+    let updating = dir.path().join("updating");
+    ui.poll(
+        WAIT,
+        "rho update to start",
+        |ui| {
+            ui.frame();
+            updating.exists()
+        },
+        Harness::labels_seen,
+    );
+    let hellos = ui.fake().hellos();
+    ui.fake().restart();
+    ui.wait_for_daemon("rho-ui back", |daemon| daemon.hellos() == hellos + 1);
+    ui.wait_until("connected while rho updates", |window, cx, app| {
+        matches!(
+            app.machine_status(&MachineId::local(), cx),
+            Some(MachineStatus::Ready { .. })
+        ) && !is_visible(window, "retry-local")
+    });
+    assert!(
+        !dir.path().join("updated").exists(),
+        "rho update still runs: rho-ui didn't wait for its end"
+    );
+    ui.shot("updating");
+    std::fs::write(dir.path().join("go"), "").expect("the gate");
     ui.wait_until(
         "the update installed and checked again",
         |window, cx, app| {
@@ -3944,6 +3994,19 @@ fn an_update_installs_then_restarts_the_daemon_on_request() {
         },
     );
     assert!(dir.path().join("updated").exists(), "rho update ran");
+    // The restart already happened: a stop now is no restart to wait for,
+    // and rho-ui doesn't start the daemon again.
+    stop_from_elsewhere(&mut ui);
+    ui.wait_until("a stop rho-ui can't tell", |_, cx, app| {
+        matches!(
+            app.machine_status(&MachineId::local(), cx),
+            Some(MachineStatus::Failed(_))
+        )
+    });
+    ui.click("retry-local");
+    // The list keeps its rows meanwhile: a click before the connection is
+    // back finds no daemon to attach through.
+    connected(&mut ui, &MachineId::local());
 
     ui.wait_until("the job started elsewhere", |window, _, _| {
         is_visible(window, "session-local-tui-1")
@@ -3965,7 +4028,7 @@ fn an_update_installs_then_restarts_the_daemon_on_request() {
 
     ui.click("restart-rho-local");
     click_label(&mut ui, "Restart");
-    ui.wait_for_daemon("the restart", |daemon| daemon.restarts() == 1);
+    ui.wait_for_daemon("the restart", |daemon| daemon.restarts() == 2);
     ui.cx.advance_clock(Duration::from_secs(2));
     ui.wait_until(
         "the restarted daemon waits on nothing",
@@ -3979,6 +4042,72 @@ fn an_update_installs_then_restarts_the_daemon_on_request() {
     });
     assert_eq!(ui.session().id().as_str(), "s1", "s1 is back on screen");
     ui.shot("restarted");
+}
+
+/// A daemon rho-ui expected to restart, as its upgrade waited, is tried
+/// again quietly until it answers; one that doesn't by the deadline is
+/// said not to have come back.
+#[test]
+fn a_daemon_that_doesnt_come_back_from_a_restart_says_so() {
+    let mut ui = Harness::start("not-back", Script::default());
+    let local = MachineId::local();
+    connected(&mut ui, &local);
+    upgrade_waits(&mut ui, "3.2.0");
+    ui.fake().turn_away(3);
+    ui.fake().restart();
+    let restarting = local.clone();
+    ui.wait_until("the restart", move |_, cx, app| {
+        app.machine_status(&restarting, cx) == Some(MachineStatus::Connecting)
+    });
+    advance_until(
+        &mut ui,
+        crate::app::RESTART_RETRY,
+        "back after a few tries",
+        |ui| {
+            let app = ui.app.clone();
+            ui.cx.update(|cx| {
+                matches!(
+                    app.read(cx).machine_status(&MachineId::local(), cx),
+                    Some(MachineStatus::Ready { .. })
+                )
+            })
+        },
+    );
+    assert_eq!(ui.fake().turning_away(), 0, "it took the retries");
+
+    upgrade_waits(&mut ui, "3.3.0");
+    drop(ui.daemon.take());
+    let gone = local.clone();
+    ui.wait_until("connecting again", move |_, cx, app| {
+        app.machine_status(&gone, cx) == Some(MachineStatus::Connecting)
+    });
+    let before = crate::app::RESTART_DEADLINE.saturating_sub(Duration::from_secs(1));
+    ui.cx.advance_clock(before);
+    ui.frame();
+    let app = ui.app.clone();
+    assert_eq!(
+        ui.cx.update(|cx| app.read(cx).machine_status(&local, cx)),
+        Some(MachineStatus::Connecting),
+        "still trying, quietly, before the deadline"
+    );
+    advance_until(
+        &mut ui,
+        Duration::from_secs(1),
+        "it didn't come back",
+        |ui| {
+            ui.cx
+                .update_window(ui.window, |_, window, _| {
+                    is_visible(window, "not-back-local")
+                })
+                .expect("window is open")
+        },
+    );
+    let app = ui.app.clone();
+    assert!(matches!(
+        ui.cx.update(|cx| app.read(cx).machine_status(&local, cx)),
+        Some(MachineStatus::NotBack(_))
+    ));
+    ui.shot("shown");
 }
 
 /// An open session keeps its view while the daemon stops sending its
@@ -4247,9 +4376,101 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
     ui.shot("restarted");
 }
 
+/// A daemon that refused rho-ui for its older protocol offers Rho's update,
+/// and once that ran rho-ui connects by itself, with no Retry. A daemon
+/// that restarts into a newer protocol than rho-ui's says to update rho-ui,
+/// not that it can't be reached.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_daemon_on_another_protocol_says_which_side_to_update() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let rho = dir.path().join("rho");
+    write_fake_rho(&rho, r#"[ ! -e "$dir/updated" ]"#);
+    let daemon = FakeDaemon::start(Script::default());
+    keep(&daemon, &["s1", "old"]);
+    let cost = RestartCost {
+        in_progress: 0,
+        clients: 0,
+    };
+    // The update replaces it, as rho's daemon finds its new program.
+    daemon.speak_older_protocol(cost, &dir.path().join("updated"));
+    let machines = Machines {
+        rho: Some(rho),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("protocol", daemon.target(), Some(daemon), machines);
+    let local = MachineId::local();
+    let older = local.clone();
+    ui.wait_until(
+        "the older daemon, with Rho's update",
+        move |window, cx, app| {
+            matches!(
+                app.machine_status(&older, cx),
+                Some(MachineStatus::OlderDaemon { .. })
+            ) && is_visible(window, "update-rho-local")
+        },
+    );
+    ui.shot("older");
+    ui.click("update-rho-local");
+    connected(&mut ui, &local);
+    assert!(dir.path().join("updated").exists(), "rho update ran");
+
+    ui.click("session-local-s1");
+    ui.wait_for_daemon("s1 attached", |daemon| daemon.attaches("s1") == 1);
+    ui.fake().speak_newer_protocol();
+    ui.fake().restart();
+    let newer = local.clone();
+    ui.wait_until("told to update rho-ui", move |window, cx, app| {
+        app.machine_status(&newer, cx) == Some(MachineStatus::NewerDaemon)
+            && is_visible(window, "newer-daemon-local")
+    });
+    ui.shot("newer");
+}
+
+/// Stops the daemon from another client, as `rho daemon stop` in a terminal.
+fn stop_from_elsewhere(ui: &mut Harness) {
+    let target = ui.target.clone();
+    ui.cx.update(|cx| {
+        cx.spawn(async move |_| {
+            let (daemon, _events) = Daemon::connect(target)
+                .await
+                .expect("the terminal connects");
+            let _ = daemon.stop().await;
+        })
+        .detach();
+    });
+}
+
+/// Has the local daemon's program replaced by rho `version`, with nothing to
+/// wait for, and waits until rho-ui learns its upgrade waits.
+fn upgrade_waits(ui: &mut Harness, version: &str) {
+    ui.fake().replace_program(version, 0);
+    advance_until(ui, UPGRADE_STEP, "the upgrade it waits on", |ui| {
+        let app = ui.app.clone();
+        ui.cx.update(|cx| {
+            matches!(
+                app.read(cx).rho_offer(&MachineId::local(), cx),
+                Some(Offer::Restart { .. })
+            )
+        })
+    });
+}
+
+/// Waits for `machine` to connect.
+fn connected(ui: &mut Harness, machine: &MachineId) {
+    let machine = machine.clone();
+    ui.wait_until("connected", move |_, cx, app| {
+        matches!(
+            app.machine_status(&machine, cx),
+            Some(MachineStatus::Ready { .. })
+        )
+    });
+}
+
 /// Stop asks first, then stops the daemon, and rho-ui doesn't start it
 /// again by itself, though it expected the daemon to restart into an
-/// upgrade; Start does.
+/// upgrade; Start does. A stop from elsewhere, as `rho daemon stop` in a
+/// terminal, which an open session hears of, shows the same.
 #[test]
 fn a_stopped_daemon_stays_stopped_until_started() {
     let mut ui = Harness::start("stop", Script::default());
@@ -4298,13 +4519,18 @@ fn a_stopped_daemon_stays_stopped_until_started() {
     });
     ui.shot("stopped");
     ui.click("start-daemon-local");
-    ui.wait_until("connected again", |_, cx, app| {
-        matches!(
-            app.machine_status(&local, cx),
-            Some(MachineStatus::Ready { .. })
-        )
-    });
+    connected(&mut ui, &local);
     assert_eq!(ui.fake().hellos(), hellos + 1);
+
+    ui.click("session-local-s1");
+    ui.wait_for_daemon("s1 attached", |daemon| daemon.attaches("s1") == 1);
+    stop_from_elsewhere(&mut ui);
+    ui.wait_until("stopped from elsewhere", |window, cx, app| {
+        is_visible(window, "start-daemon-local")
+            && app.machine_status(&local, cx) == Some(MachineStatus::Stopped)
+    });
+    assert_eq!(ui.fake().stops(), 2);
+    ui.shot("stopped-elsewhere");
 }
 
 /// A turn rho's terminal UI started shows in the sidebar as running, though

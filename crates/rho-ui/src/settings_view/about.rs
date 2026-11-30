@@ -123,8 +123,15 @@ pub(super) fn about_page(
                     let field = controls(machines, id, "Older than rho-ui".into(), Vec::new());
                     row(field, Some(machines::OLDER_RHO.into()))
                 }
+                Some(MachineStatus::NewerDaemon) => {
+                    let field = controls(machines, id, "Newer than rho-ui".into(), Vec::new());
+                    row(field, Some(machines::NEWER_DAEMON.into()))
+                }
                 None | Some(MachineStatus::Connecting) => row(muted("Connecting…"), None),
                 Some(MachineStatus::Failed(why)) => row(muted("Can't reach"), Some(why.clone())),
+                Some(MachineStatus::NotBack(why)) => {
+                    row(muted("Didn't come back"), Some(why.clone()))
+                }
             };
             // What its rho needs, on a row of its own under it.
             let offer = installs.read(cx).offer(id, cx).map(|offer| {

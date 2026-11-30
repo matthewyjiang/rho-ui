@@ -20,9 +20,9 @@
 //! search hides machines or keeps to chosen projects, shown as chips under
 //! the search while it does (see [`filter`]), and the footer says
 //! which machines aren't connected, with what would fix it (Retry, a
-//! restart of a daemon too old for rho-ui or of another build, Start for
-//! one the user stopped), and why any remote machine's repositories
-//! couldn't be read.
+//! restart of a daemon too old for rho-ui or of another build, an update
+//! of rho-ui for one newer than it, Start for one that stopped), and why
+//! any remote machine's repositories couldn't be read.
 //!
 //! Drag the open sidebar's right edge to resize it, and double-click the
 //! edge for its default width. The sidebar collapses to a rail of buttons;
@@ -1685,16 +1685,11 @@ impl SidebarView {
             let action = DaemonAction::Restart(machine.clone());
             ask("restart-daemon", "Restart…", Lucide::RotateCw, action)
         };
-        // The alert registered as `{kind}-{machine}`, which Kit's Alert
-        // isn't, with `buttons` under it.
-        let alert_with = |kind: &str, alert: Alert, buttons: Vec<Button>| {
-            let id = SharedString::from(format!("{kind}-{machine}"));
-            v_flex()
-                .px_2()
-                .gap_1()
-                .child(div().id(id).test_support().child(alert.small()))
-                .child(h_flex().justify_end().gap_1().children(buttons))
-                .into_any_element()
+        let alert_with = |kind: &str, alert, buttons| machine_alert(kind, machine, alert, buttons);
+        // An error under `title`, saying `why`.
+        let error = |kind: &str, title: String, why: SharedString, buttons: Vec<Button>| {
+            let id = SharedString::from(format!("machine-error-{machine}"));
+            alert_with(kind, Alert::error(id, why).title(title), buttons)
         };
         let shown = match status {
             MachineStatus::Ready {
@@ -1718,35 +1713,38 @@ impl SidebarView {
                 let why = skew_note(version, restart_runs);
                 alert_with("skew", skew_alert(machine, on, why), buttons)
             }
-            MachineStatus::OlderDaemon { .. } => alert_with(
+            MachineStatus::OlderDaemon { .. } => error(
                 "older-daemon",
-                Alert::error(
-                    SharedString::from(format!("machine-error-{machine}")),
-                    machines::OLDER_DAEMON,
-                )
-                .title(format!("Rho{on} is older than rho-ui")),
+                format!("Rho{on} is older than rho-ui"),
+                machines::OLDER_DAEMON.into(),
                 if machines.restarts_older(machine) {
                     vec![retry(), restart()]
                 } else {
                     vec![retry()]
                 },
             ),
-            MachineStatus::OlderRho => alert_with(
+            MachineStatus::OlderRho => error(
                 "older-rho",
-                Alert::error(
-                    SharedString::from(format!("machine-error-{machine}")),
-                    machines::OLDER_RHO,
-                )
-                .title(format!("Rho{on} is older than rho-ui")),
+                format!("Rho{on} is older than rho-ui"),
+                machines::OLDER_RHO.into(),
                 vec![retry()],
             ),
-            MachineStatus::Failed(why) => alert_with(
+            MachineStatus::NewerDaemon => error(
+                "newer-daemon",
+                format!("Rho{on} is newer than rho-ui"),
+                machines::NEWER_DAEMON.into(),
+                vec![retry()],
+            ),
+            MachineStatus::Failed(why) => error(
                 "unreachable",
-                Alert::error(
-                    SharedString::from(format!("machine-error-{machine}")),
-                    why.clone(),
-                )
-                .title(format!("Can't reach {label}")),
+                format!("Can't reach {label}"),
+                why.clone(),
+                vec![retry()],
+            ),
+            MachineStatus::NotBack(why) => error(
+                "not-back",
+                format!("Rho{on} didn't come back"),
+                why.clone(),
                 vec![retry()],
             ),
             MachineStatus::Stopped => h_flex()
@@ -1852,6 +1850,23 @@ impl SidebarView {
                 ),
             )
     }
+}
+
+/// `alert` about `machine`, registered as `{kind}-{machine}`, which Kit's
+/// Alert isn't, with `buttons` under it.
+fn machine_alert(
+    kind: &str,
+    machine: &MachineId,
+    alert: Alert,
+    buttons: Vec<Button>,
+) -> AnyElement {
+    let id = SharedString::from(format!("{kind}-{machine}"));
+    v_flex()
+        .px_2()
+        .gap_1()
+        .child(div().id(id).test_support().child(alert.small()))
+        .child(h_flex().justify_end().gap_1().children(buttons))
+        .into_any_element()
 }
 
 /// The warning that `machine`'s daemon is another build, saying `why`; `on`
