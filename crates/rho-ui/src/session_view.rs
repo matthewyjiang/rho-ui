@@ -98,7 +98,7 @@ use crate::{
     machines::{Machines, Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
-    path_links::{LinksEvent, PathLinks, Target},
+    path_links::{LinksEvent, Located, PathLinks},
     pictures::PictureRead,
     plan::PlanList,
     pr_mark::pr_pill,
@@ -151,9 +151,9 @@ pub(crate) enum SessionEvent {
     /// Show this session's context in the right panel, from the context
     /// ring in its composer.
     ShowContext,
-    /// Show a file of this session's folder in the right panel's Files
-    /// surface, from a link in its transcript.
-    ShowFile(Target),
+    /// Show a file of this session's folder or added directories in the
+    /// right panel's Files surface, from a link in its transcript.
+    ShowFile(Located),
     /// Start a side chat of this session, sending the prompt first if
     /// there is one; see [`SessionView::start_side_chat`].
     SideChat(Option<Prompt>),
@@ -477,6 +477,7 @@ impl SessionView {
             mcp: None,
             _tick: Self::tick(cx),
         };
+        view.sync_link_dirs(cx);
         view.transcript.sync(view.session.entries(), cx);
         view.sync_settings(window, cx);
         view.sync_kind(window, cx);
@@ -1145,6 +1146,7 @@ impl SessionView {
         if !replaying {
             self.caught_up(cx);
         }
+        self.sync_link_dirs(cx);
         // A saved session's rows are built only once its replay is all
         // there, so a long session opens at its end rather than drawing as
         // it replays. A new one's replay is short, and builds as it comes.
@@ -1788,6 +1790,15 @@ impl SessionView {
         });
         self.added_dirs.update(cx, |dirs, cx| {
             dirs.sync(self.session.added_dirs(), cx);
+        });
+    }
+
+    /// Has the transcript find its paths in the session's added
+    /// directories too, as the session lists them: before it syncs, so its
+    /// first checks look there.
+    fn sync_link_dirs(&self, cx: &mut Context<'_, Self>) {
+        self.transcript.links().update(cx, |links, cx| {
+            links.set_dirs(self.session.added_dirs(), cx);
         });
     }
 

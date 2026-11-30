@@ -4,10 +4,13 @@
 //! opens the file in the right panel's Files surface, at the line a
 //! `path:42` names ([`LinksEvent::Open`]).
 //!
-//! Only a path that is a file in the session's folder, on the session's
-//! machine, links: [`PathLinks`] checks the paths a session mentions, a
-//! batch at a time, with [`EXISTS_SCRIPT`] there or the file system here,
-//! and a text draws as written until its paths are checked. A message's
+//! Only a path that is a file in the session's folder or one of its added
+//! directories, on the session's machine, links: [`PathLinks`] checks the
+//! paths a session mentions, a batch at a time, with [`EXISTS_SCRIPT`]
+//! there or the file system here, and a text draws as written until its
+//! paths are checked. A relative path is the first file it names from
+//! the folder, then from each directory in turn ([`candidates`]); an
+//! absolute one links if one of them holds it. A message's
 //! Markdown is given to Kit with its confirmed paths written as links
 //! ([`mention::mark`]), which [`Plugin`] draws: a link is atomic in a line,
 //! as Kit draws a plugin's node, and the rest of the text is Kit's own.
@@ -16,10 +19,10 @@ pub(crate) mod mention;
 
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::Range,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use gpui_kit::base::TestSupportExt as _;
@@ -42,19 +45,15 @@ use rho_ui_core::ToolCall;
 
 use crate::{
     attachments::file_icon,
-    folders::{find, Deadline, Reader},
+    folders::{find, Deadline, PathStyle, Reader},
     machines::Place,
     workspaces::Workspaces,
 };
 
-/// The POSIX `sh` script that says which of the paths given after its
-/// first argument, a folder, are files from that folder: [`CHECKED`], then
-/// each that is, ended by a NUL. It fails if the folder isn't one. Read
+/// The POSIX `sh` script that says which of the absolute paths it is
+/// given are files: [`CHECKED`], then each that is, ended by a NUL. Read
 /// with [`parse_checked`]; [`check_here`] does the same here.
-pub(crate) const EXISTS_SCRIPT: &str = r#"unset CDPATH
-cd -- "$1" || exit
-shift
-printf 'rho-ui-exists\0'
+pub(crate) const EXISTS_SCRIPT: &str = r#"printf 'rho-ui-exists\0'
 for path; do
   if [ -f "$path" ]; then printf '%s\0' "$path"; fi
 done
@@ -64,7 +63,7 @@ done
 /// and is skipped.
 const CHECKED: &[u8] = b"rho-ui-exists\0";
 
-/// What is known of a path.
+/// What is known of a file a path may name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Known {
     /// Waiting to be checked, or being checked.
@@ -81,20 +80,38 @@ pub(crate) enum LinksEvent {
     /// link them now.
     Found(Vec<usize>),
     /// A link was clicked: show its file.
-    Open(Target),
+    Open(Located),
+}
+
+/// A file a link opens, as [`PathLinks::resolve`] finds it, and where in
+/// it: its path is from the session's folder if the file is in it, else
+/// absolute, as [`crate::folders::Reader::read_file`] takes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Located(Target);
+
+impl Located {
+    pub(crate) fn target(&self) -> &Target {
+        &self.0
+    }
 }
 
 /// The paths a session's messages and tool calls mention, and which are
-/// files in its folder.
+/// files in its folder or its added directories.
 pub(crate) struct PathLinks {
+    /// The session's folder.
     place: Place,
-    /// `place`'s path, as [`mention::scan`] takes it.
-    folder: String,
+    /// The session's added directories, in its order: the roots after its
+    /// folder that its paths are found from.
+    dirs: Vec<PathBuf>,
     workspaces: Entity<Workspaces>,
     /// Per entry, the paths a message mentions: found off the UI thread,
     /// as finding them parses its Markdown, 60 ms for 531 real messages
     /// (605 KB) in a release build.
     mentions: Vec<Scanned>,
+    /// Every path the messages and tool calls mention, as written, to
+    /// look for again in a directory added later.
+    wanted: HashSet<String>,
+    /// The files those may name, by absolute path ([`candidates`]).
     known: HashMap<String, Known>,
     /// Paths waiting for the next check, which takes them all.
     queue: Vec<String>,
@@ -107,40 +124,78 @@ pub(crate) struct PathLinks {
 impl EventEmitter<LinksEvent> for PathLinks {}
 
 impl PathLinks {
-    /// Checks paths in `place`, a session's folder.
+    /// Checks paths in `place`, a session's folder, and in the added
+    /// directories [`Self::set_dirs`] gives.
     pub(crate) fn new(place: Place, workspaces: Entity<Workspaces>) -> Self {
         Self {
-            folder: place.path.to_string_lossy().into_owned(),
             place,
+            dirs: Vec::new(),
             workspaces,
             mentions: Vec::new(),
+            wanted: HashSet::new(),
             known: HashMap::new(),
             queue: Vec::new(),
             checking: false,
         }
     }
 
-    /// The session's folder, as [`mention::scan`] takes it.
-    pub(crate) fn folder(&self) -> &str {
-        &self.folder
+    /// Finds paths in `dirs` too, the session's added directories as it
+    /// lists them, checking again those mentioned already.
+    pub(crate) fn set_dirs(&mut self, dirs: &[PathBuf], cx: &mut Context<'_, Self>) {
+        if self.dirs == dirs {
+            return;
+        }
+        self.dirs = dirs.to_vec();
+        let wanted: Vec<String> = self.wanted.iter().cloned().collect();
+        self.want(wanted.iter().map(String::as_str), cx);
     }
 
-    /// Whether `path`, from the session's folder, is known to be a file.
-    pub(crate) fn is_file(&self, path: &str) -> bool {
-        self.known.get(path) == Some(&Known::File)
+    /// The files `path`, as written, may name, in the order they are tried.
+    fn candidates<'a>(&'a self, path: &'a str) -> impl Iterator<Item = String> + 'a {
+        let roots = std::iter::once(self.place.path.as_path())
+            .chain(self.dirs.iter().map(PathBuf::as_path));
+        candidates(PathStyle::of(&self.place.machine), roots, path)
     }
 
-    /// Checks those of `paths` not checked yet. [`LinksEvent::Found`]
-    /// says when some turn out to be files.
+    /// The file `path`, as written, names, by absolute path: the first
+    /// it may name that is known to be one. One checked again may still
+    /// turn out to be an earlier one, which then takes its place.
+    fn file(&self, path: &str) -> Option<String> {
+        let is_file = |candidate: &String| self.known.get(candidate) == Some(&Known::File);
+        self.candidates(path).find(is_file)
+    }
+
+    /// The file `target`, as a text writes it, names, as a link opens it;
+    /// `None` until it is known to be a file.
+    pub(crate) fn resolve(&self, target: &Target) -> Option<Located> {
+        let file = self.file(&target.path)?;
+        let path = match Path::new(&file).strip_prefix(&self.place.path) {
+            Ok(relative) => relative.to_string_lossy().into_owned(),
+            Err(_) => file,
+        };
+        Some(Located(Target {
+            path,
+            ..target.clone()
+        }))
+    }
+
+    /// Checks the files those of `paths`, as written, may name that
+    /// aren't checked yet. [`LinksEvent::Found`] says when some turn out
+    /// to be files.
     pub(crate) fn want<'a>(
         &mut self,
         paths: impl IntoIterator<Item = &'a str>,
         cx: &mut Context<'_, Self>,
     ) {
         for path in paths {
-            if !self.known.contains_key(path) {
-                self.known.insert(path.to_owned(), Known::Checking);
-                self.queue.push(path.to_owned());
+            self.wanted.insert(path.to_owned());
+            let unknown: Vec<String> = self
+                .candidates(path)
+                .filter(|candidate| !self.known.contains_key(candidate))
+                .collect();
+            for candidate in unknown {
+                self.known.insert(candidate.clone(), Known::Checking);
+                self.queue.push(candidate);
             }
         }
         self.check_next(cx);
@@ -162,10 +217,9 @@ impl PathLinks {
             hash,
             parts: Vec::new(),
         };
-        let folder = self.folder.clone();
         let sources: Vec<String> = parts.iter().map(|&part| part.to_owned()).collect();
         let scan = cx.background_spawn(async move {
-            let scan = |source: &String| mention::scan(source, &folder);
+            let scan = |source: &String| mention::scan(source);
             sources.iter().map(scan).collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
@@ -180,7 +234,7 @@ impl PathLinks {
                     .map(|mention| mention.target.path.clone())
                     .collect();
                 scanned.parts = parts;
-                if paths.iter().any(|path| this.is_file(path)) {
+                if paths.iter().any(|path| this.file(path).is_some()) {
                     cx.emit(LinksEvent::Found(vec![ix]));
                 }
                 this.want(paths.iter().map(String::as_str), cx);
@@ -194,7 +248,8 @@ impl PathLinks {
         self.mentions.truncate(from);
     }
 
-    /// The message entries that mention a path `wanted` takes.
+    /// The message entries that mention a path, as written, that `wanted`
+    /// takes.
     pub(crate) fn mentioning(&self, wanted: impl Fn(&str) -> bool) -> Vec<usize> {
         let mentions = |scanned: &Scanned| {
             let mut mentions = scanned.parts.iter().flatten();
@@ -211,15 +266,15 @@ impl PathLinks {
     /// among all of the message's ([`mention::mark`]); as written until its
     /// paths are found in these.
     pub(crate) fn shown(&self, ix: usize, sources: &[&str]) -> Vec<String> {
-        let is_file = |path: &str| self.is_file(path);
+        let file = |path: &str| self.file(path);
         match self.mentions.get(ix) {
-            Some(scanned) => scanned.shown(sources, is_file),
+            Some(scanned) => scanned.shown(sources, file),
             None => sources.iter().map(|&source| source.to_owned()).collect(),
         }
     }
 
-    /// Checks again the paths that weren't files, as a turn that ended
-    /// may have written them.
+    /// Checks again the files that weren't, as a turn that ended may have
+    /// written them.
     pub(crate) fn retry(&mut self, cx: &mut Context<'_, Self>) {
         for (path, known) in &mut self.known {
             if *known == Known::Missing {
@@ -238,10 +293,9 @@ impl PathLinks {
         self.checking = true;
         let paths = std::mem::take(&mut self.queue);
         let reader = self.workspaces.read(cx).reader(&self.place.machine);
-        let folder = self.place.path.clone();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let found = check(reader, &folder, paths.clone(), &executor).await;
+            let found = check(reader, paths.clone(), &executor).await;
             let _ = this.update(cx, |this, cx| {
                 this.checking = false;
                 let files = found.unwrap_or_default();
@@ -254,7 +308,11 @@ impl PathLinks {
                     this.known.insert(path, known);
                 }
                 if !files.is_empty() {
-                    let entries = this.mentioning(|path| files.contains(path));
+                    let names_one = |path: &str| {
+                        let mut candidates = this.candidates(path);
+                        candidates.any(|candidate| files.contains(&candidate))
+                    };
+                    let entries = this.mentioning(names_one);
                     cx.emit(LinksEvent::Found(entries));
                 }
                 this.check_next(cx);
@@ -264,25 +322,47 @@ impl PathLinks {
     }
 }
 
-/// Which of `paths`, from `folder`, are files, read through `reader`.
+/// The files a relative `path`, as a text writes it, may name, by absolute
+/// path, in the order they are tried: from each of `roots` in turn, joined
+/// by `style`, the machine's. An absolute one is itself, if one of `roots`
+/// holds it, and none else.
+fn candidates<'a>(
+    style: PathStyle,
+    roots: impl IntoIterator<Item = &'a Path, IntoIter: 'a>,
+    path: &'a str,
+) -> impl Iterator<Item = String> + 'a {
+    let absolute = path.starts_with('/');
+    let tried = roots
+        .into_iter()
+        .filter(move |root| !absolute || Path::new(path).starts_with(root))
+        .map(move |root| {
+            if absolute {
+                path.to_owned()
+            } else {
+                let file = style.join(root, OsStr::new(path));
+                file.to_string_lossy().into_owned()
+            }
+        });
+    // An absolute path is itself however many roots hold it.
+    tried.take(if absolute { 1 } else { usize::MAX })
+}
+
+/// Which of `paths`, absolute, are files, read through `reader`.
 ///
 /// # Errors
 ///
-/// As [`Reader::query`]: the machine isn't connected, `folder` isn't a
-/// folder, or the script printed something else.
+/// As [`Reader::query`]: the machine isn't connected, or the script
+/// printed something else.
 async fn check(
     reader: Reader,
-    folder: &Path,
     paths: Vec<String>,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> Result<HashSet<String>, String> {
-    let mut args = vec![folder.as_os_str().to_owned()];
-    args.extend(paths.iter().map(OsString::from));
-    let folder = folder.to_path_buf();
+    let args = paths.iter().map(OsString::from).collect();
     reader
         .query(
             executor,
-            move || check_here(&folder, &paths),
+            move || Ok(check_here(&paths)),
             EXISTS_SCRIPT,
             args,
             Deadline::Script,
@@ -291,21 +371,14 @@ async fn check(
         .await
 }
 
-/// Which of `paths`, from `folder`, are files on this machine, as
+/// Which of `paths`, absolute, are files on this machine, as
 /// [`EXISTS_SCRIPT`] says there. Blocks; call it off the UI thread.
-///
-/// # Errors
-///
-/// Says why if `folder` isn't one.
-fn check_here(folder: &Path, paths: &[String]) -> Result<HashSet<String>, String> {
-    if !folder.is_dir() {
-        return Err(format!("{} isn't a folder.", folder.display()));
-    }
-    Ok(paths
+fn check_here(paths: &[String]) -> HashSet<String> {
+    paths
         .iter()
-        .filter(|path| folder.join(path).is_file())
+        .filter(|path| Path::new(path).is_file())
         .cloned()
-        .collect())
+        .collect()
 }
 
 /// The files [`EXISTS_SCRIPT`] printed.
@@ -318,33 +391,29 @@ fn parse_checked(output: &[u8]) -> Result<HashSet<String>, String> {
         .collect())
 }
 
-/// Where in its line tool call `tool` names a file under `folder`, and
-/// that file: the main argument of its card's `verb(argument)` line, when
+/// Where in its line tool call `tool` names a file, and that file, as
+/// written: the main argument of its card's `verb(argument)` line, when
 /// that is one path, perhaps with a range of lines, as in
 /// `read_file(src/main.rs:1-40)`, which goes to the first. The range is
 /// that of the path and its first line, so `-40` stays after it.
-pub(crate) fn card_target(tool: &ToolCall, folder: &str) -> Option<(Range<usize>, Target)> {
+pub(crate) fn card_target(tool: &ToolCall) -> Option<(Range<usize>, Target)> {
     let card = tool.card()?;
     if card.header() != tool.label() {
         return None;
     }
-    primary_target(card.header(), card.primary()?, folder)
+    primary_target(card.header(), card.primary()?)
 }
 
-/// Where in `header` its argument at `range` names a file under `folder`,
-/// and that file, as [`card_target`] says.
-fn primary_target(
-    header: &str,
-    range: Range<usize>,
-    folder: &str,
-) -> Option<(Range<usize>, Target)> {
+/// Where in `header` its argument at `range` names a file, and that file,
+/// as [`card_target`] says.
+fn primary_target(header: &str, range: Range<usize>) -> Option<(Range<usize>, Target)> {
     let primary = header.get(range.clone())?;
     let first_line = primary.rsplit_once('-').and_then(|(head, last)| {
         let numbered = !last.is_empty() && last.bytes().all(|byte| byte.is_ascii_digit());
         (numbered && head.contains(':')).then_some(head)
     });
     let path = first_line.unwrap_or(primary);
-    let target = Target::whole(path, folder)?;
+    let target = Target::whole(path)?;
     Some((range.start..range.start + path.len(), target))
 }
 
@@ -358,21 +427,32 @@ struct Scanned {
 }
 
 impl Scanned {
-    /// `sources` with the paths `is_file` confirms written as links, if
-    /// they are the text the paths were found in; else as written, as
-    /// their ranges are another text's.
-    fn shown(&self, sources: &[&str], is_file: impl Fn(&str) -> bool) -> Vec<String> {
+    /// `sources` with the paths `file` finds a file for written as links,
+    /// labelled by those files, if they are the text the paths were found
+    /// in; else as written, as their ranges are another text's.
+    fn shown(&self, sources: &[&str], file: impl Fn(&str) -> Option<String>) -> Vec<String> {
         let parts = if self.hash == text_hash(sources) {
             self.parts.as_slice()
         } else {
             &[]
         };
-        let confirmed = parts
+        let confirmed: Vec<(&str, String)> = parts
             .iter()
             .flatten()
-            .map(|mention| mention.target.path.as_str())
-            .filter(|path| is_file(path));
-        let labels = mention::labels(confirmed);
+            .filter_map(|mention| {
+                let path = mention.target.path.as_str();
+                file(path).map(|file| (path, file))
+            })
+            .collect();
+        let slashed: Vec<(&str, String)> = confirmed
+            .iter()
+            .map(|(path, file)| (*path, slashed(file)))
+            .collect();
+        let by_file = mention::labels(slashed.iter().map(|(_, file)| file.as_str()));
+        let labels: HashMap<&str, String> = slashed
+            .iter()
+            .map(|(path, file)| (*path, by_file[file.as_str()].clone()))
+            .collect();
         sources
             .iter()
             .enumerate()
@@ -382,6 +462,16 @@ impl Scanned {
             })
             .collect()
     }
+}
+
+/// `file`'s names with `/` between them, as [`mention::labels`] takes
+/// them, whichever separators its machine uses.
+fn slashed(file: &str) -> String {
+    let names = Path::new(file).components().filter_map(|name| match name {
+        std::path::Component::Normal(name) => Some(name.to_string_lossy()),
+        _ => None,
+    });
+    names.collect::<Vec<_>>().join("/")
 }
 
 /// A hash of a message's Markdown parts, to know the text [`Scanned`]
@@ -450,9 +540,7 @@ impl MarkdownPlugin for Plugin {
     ) -> Option<InlineElement> {
         let parsed = node.data::<Parsed>()?;
         // Only a path checked here: Markdown can hold such a link itself.
-        if !self.links.read(cx).is_file(&parsed.target.path) {
-            return None;
-        }
+        let located = self.links.read(cx).resolve(&parsed.target)?;
         let start = node.source_range().map_or(0, |range| range.start);
         let size = match parsed.written {
             Written::Prose => context.font_size(),
@@ -461,7 +549,7 @@ impl MarkdownPlugin for Plugin {
         };
         let element = link(
             ElementId::from(SharedString::from(format!("path-link-{start}"))),
-            &parsed.target,
+            &located,
             &parsed.label,
             Style {
                 written: parsed.written,
@@ -482,19 +570,20 @@ pub(crate) struct Style {
     pub(crate) size: Pixels,
 }
 
-/// A link to `target` that reads `label`: the file's icon, and the label,
+/// A link to `located`'s file that reads `label`: the file's icon, and the label,
 /// its folders dimmer, with `:line` after it, dimmer, if it has one. A
 /// click shows the file ([`LinksEvent::Open`]); hovering shows its whole
 /// path. Its accessibility label is that path.
 pub(crate) fn link(
     id: ElementId,
-    target: &Target,
+    located: &Located,
     label: &str,
     style: Style,
     links: &Entity<PathLinks>,
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
+    let target = located.target();
     let (folders, name) = match label.rsplit_once('/') {
         Some((folders, name)) => (Some(format!("{folders}/")), name),
         None => (None, label),
@@ -505,7 +594,7 @@ pub(crate) fn link(
     });
     let dim = |text: String| div().opacity(DIM).child(text);
     let whole: SharedString = target.display().into();
-    let (open, links) = (target.clone(), links.clone());
+    let (open, links) = (located.clone(), links.clone());
     div()
         .id(id)
         .test_support()
@@ -554,10 +643,10 @@ mod tests {
     #[test]
     fn a_tool_lines_path_keeps_its_range_of_lines() {
         let header = "read_file(src/main.rs:1-40)";
-        let (range, target) = primary_target(header, 10..26, "/w").unwrap();
+        let (range, target) = primary_target(header, 10..26).unwrap();
         assert_eq!(&header[range.end..], "-40)");
         assert_eq!(target.display(), "src/main.rs:1");
-        let (range, _) = primary_target("edit(src/a.rs)", 5..13, "/w").unwrap();
+        let (range, _) = primary_target("edit(src/a.rs)", 5..13).unwrap();
         assert_eq!(range, 5..13);
     }
 
@@ -569,36 +658,54 @@ mod tests {
         let text = "See src/a.rs here.";
         let scanned = Scanned {
             hash: text_hash(&[text]),
-            parts: vec![mention::scan(text, "/w")],
+            parts: vec![mention::scan(text)],
         };
-        let shown = scanned.shown(&[text], |_| true);
+        let file = |path: &str| Some(format!("/w/{path}"));
+        let shown = scanned.shown(&[text], file);
         assert!(shown[0].contains("](rho-ui-path:src/a.rs"), "{shown:?}");
-        assert_eq!(scanned.shown(&["See"], |_| true), ["See"]);
+        assert_eq!(scanned.shown(&["See"], file), ["See"]);
     }
 
-    /// Says which of the paths are files from the folder: not a folder,
-    /// nor one that isn't there, nor one outside it; and fails for a
-    /// folder that isn't there. `check` checks paths from a folder.
-    fn finds_the_files(check: impl Fn(&Path, &[String]) -> Result<HashSet<String>, String>) {
+    /// A relative path is tried from the session's folder, then from each
+    /// added directory in turn; an absolute one only where one of them
+    /// holds it, folder by folder.
+    #[test]
+    fn a_path_is_tried_from_each_root_in_turn() {
+        let roots = [Path::new("/lead"), Path::new("/w/api"), Path::new("/w/web")];
+        let cases: [(&str, &[&str]); 4] = [
+            (
+                "src/a.rs",
+                &["/lead/src/a.rs", "/w/api/src/a.rs", "/w/web/src/a.rs"],
+            ),
+            ("/w/web/src/a.rs", &["/w/web/src/a.rs"]),
+            ("/w/apis/a.rs", &[]),
+            ("/etc/hosts", &[]),
+        ];
+        for (path, want) in cases {
+            let tried: Vec<String> = candidates(PathStyle::Posix, roots, path).collect();
+            assert_eq!(tried, want, "{path}");
+        }
+    }
+
+    /// Says which of the absolute paths are files: not a folder, nor one
+    /// that isn't there. `check` checks the paths.
+    fn finds_the_files(check: impl Fn(&[String]) -> Result<HashSet<String>, String>) {
         let dir = tempfile::tempdir().unwrap();
+        let at = |path: &str| dir.path().join(path).to_string_lossy().into_owned();
         std::fs::create_dir_all(dir.path().join("src/sub")).unwrap();
         std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
         std::fs::write(dir.path().join("my file.md"), "").unwrap();
-        let paths: Vec<String> = ["src/a.rs", "src/sub", "src/gone.rs", "my file.md", "-n"]
-            .map(str::to_owned)
+        let paths: Vec<String> = ["src/a.rs", "src/sub", "src/gone.rs", "my file.md"]
+            .map(at)
             .into();
-        let found = check(dir.path(), &paths).unwrap();
-        let want: HashSet<String> = ["src/a.rs", "my file.md"].map(str::to_owned).into();
+        let found = check(&paths).unwrap();
+        let want: HashSet<String> = ["src/a.rs", "my file.md"].map(at).into();
         assert_eq!(found, want);
-        assert!(
-            check(&dir.path().join("gone"), &paths).is_err(),
-            "no folder"
-        );
     }
 
     #[test]
     fn checking_here_finds_the_files() {
-        finds_the_files(check_here);
+        finds_the_files(|paths| Ok(check_here(paths)));
     }
 
     /// [`EXISTS_SCRIPT`], which checks a remote machine's paths, finds the
@@ -606,9 +713,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_exists_script_finds_the_files() {
-        finds_the_files(|folder, paths| {
-            let mut args = vec![folder.as_os_str().to_owned()];
-            args.extend(paths.iter().map(OsString::from));
+        finds_the_files(|paths| {
+            let args: Vec<OsString> = paths.iter().map(OsString::from).collect();
             crate::local::test::sh(EXISTS_SCRIPT, &args).and_then(|output| parse_checked(&output))
         });
     }

@@ -409,7 +409,7 @@ impl Transcript {
                     .update(cx, |links, cx| links.scan(ix, &parts, cx));
             }
             Some(Entry::Tool(tool)) => self.links.update(cx, |links, cx| {
-                if let Some((_, target)) = path_links::card_target(tool, links.folder()) {
+                if let Some((_, target)) = path_links::card_target(tool) {
                     links.want([target.path.as_str()], cx);
                 }
             }),

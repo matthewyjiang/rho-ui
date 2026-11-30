@@ -73,7 +73,7 @@ pub(crate) use self::terminal::{TerminalView, PROGRAM_POLL};
 use crate::{
     leads::Kind,
     machines::{Place, SessionKey},
-    path_links::Target,
+    path_links::Located,
     pull_requests::PullRequests,
     session_view::{SessionEvent, SessionView},
     sidebar::SidebarView,
@@ -742,12 +742,12 @@ impl RightPanel {
         self.show(key, cx);
     }
 
-    /// Shows `target`, a file of the session on screen, in its Files
+    /// Shows `located`, a file of the session on screen, in its Files
     /// surface, opening its tab if it wasn't: the file, at its line, and
     /// its row in the tree behind it.
     pub(crate) fn show_file(
         &mut self,
-        target: &Target,
+        located: &Located,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -757,7 +757,7 @@ impl RightPanel {
         if let Some(Tab::Files(files)) = self.tab(key) {
             files
                 .clone()
-                .update(cx, |files, cx| files.reveal(target.clone(), cx));
+                .update(cx, |files, cx| files.reveal(located, cx));
         }
         self.show(key, cx);
     }
