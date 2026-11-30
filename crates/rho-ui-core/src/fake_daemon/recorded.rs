@@ -4,7 +4,8 @@
 //! A [`Recording`] holds what one daemon said: its version, its saved
 //! sessions as its list gave them, and for the session a [`Recorder`]
 //! followed, every event the daemon sent while its turn ran, with the
-//! session's options. It is kept as JSON Lines, one record a line, each
+//! session's options, less the models it may switch to and its auth
+//! profile. It is kept as JSON Lines, one record a line, each
 //! event as rho-protocol decoded it. [`FakeDaemon::replaying`] serves one: its
 //! list holds the recorded sessions alone, each saved as long before the
 //! daemon started as it was before the recording, and an attach replays the
@@ -220,7 +221,7 @@ impl Recorder {
                     .iter_mut()
                     .find(|recorded| recorded.id == session.as_str())
                     .ok_or("the followed session isn't listed")?;
-                followed.options = Some(observed.options);
+                followed.options = Some(public(observed.options));
                 followed.turn = Some(turn);
                 recording.events = events;
                 Ok(recording)
@@ -261,6 +262,16 @@ impl Recorder {
             })
             .unwrap_or_else(|error| panic!("listing {}: {error}", home.display()))
     }
+}
+
+/// `options` with no more of the user's setup than a replay shows: the
+/// model in use alone of the models it may switch to, and no auth profile.
+fn public(mut options: SessionOptions) -> SessionOptions {
+    let model = &mut options.model;
+    let current = model.current.clone();
+    model.available.retain(|choice| choice.model == current);
+    model.auth.clear();
+    options
 }
 
 fn runtime() -> tokio::runtime::Runtime {
