@@ -222,13 +222,15 @@ pub(crate) struct Row {
     pub(crate) mark: Option<SessionMark>,
     pub(crate) shelf: Shelf,
     /// The daemon lists it as saved. Unsaved rows are sessions made in this run,
-    /// and sessions the daemon runs that it doesn't list as saved.
+    /// and sessions the daemon runs, or just ran a turn of, that its list
+    /// doesn't have.
     pub(crate) saved: bool,
     /// When it was pinned, if it is: pinned rows come first among the
     /// active leads, and among the other active sessions.
     pub(crate) pinned: Option<i64>,
     /// Its turn finished since it was last on screen (see [`Unseen`]): the
-    /// row says Done once no work runs. As of the last rebuild.
+    /// row says Done once no work runs and the daemon lists it. As of the
+    /// last rebuild.
     pub(crate) done: bool,
     /// Its agent watches a pull request, which the row says instead of
     /// Done or its age while no work runs. An active row's only: nothing
@@ -473,16 +475,30 @@ impl SessionList {
 
     /// Replaces the saved sessions of `machine`, whose daemon listed
     /// `saved`. Unsaved sessions the daemon now lists become saved rows;
-    /// live titles and activity carry over.
+    /// live titles and activity carry over. One it doesn't list that is
+    /// neither open nor running goes, Done or not: the app asks for the
+    /// list when a turn ends, so one missing from it is a session the
+    /// daemon never lists, as a fork.
     pub(crate) fn set_saved(&mut self, machine: &MachineId, saved: Vec<SavedSession>) {
+        let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
+        let has_job = |id: &SessionKey| self.jobs.iter().any(|job| job.id == *id);
+        let mut unlisted = Vec::new();
         self.rows.retain(|row| {
-            let listed = || saved.iter().any(|session| session.id == row.id);
-            if row.saved {
-                row.id.machine != *machine
-            } else {
-                !listed()
+            if row.id.machine != *machine {
+                return true;
             }
+            if row.saved || saved.iter().any(|session| session.id == row.id) {
+                return false;
+            }
+            let kept = is_open(&row.id) || has_job(&row.id);
+            if !kept {
+                unlisted.push(row.id.clone());
+            }
+            kept
         });
+        for id in &unlisted {
+            self.unseen.remove(id);
+        }
         // Keep the unsaved rows on top.
         self.rows.sort_by_key(|row| row.saved);
         let unsaved = self.rows.iter().take_while(|row| !row.saved).count();
@@ -601,8 +617,9 @@ impl SessionList {
 
     /// Replaces the jobs of `machine`'s daemon. A session that isn't open
     /// here takes its activity from them, and one the saved list doesn't
-    /// have gets a row while its job lasts. A job that goes on keeps the
-    /// moment its activity began, so its clock doesn't jump between polls.
+    /// have gets a row while its job lasts, and after while unseen, until
+    /// the daemon's next list. A job that goes on keeps the moment its
+    /// activity began, so its clock doesn't jump between polls.
     pub(crate) fn set_jobs(
         &mut self,
         machine: &MachineId,
@@ -633,10 +650,6 @@ impl SessionList {
             activity: began(job),
             parent: job.parent.clone(),
         }));
-        let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
-        let has_job = |id: &SessionKey| self.jobs.iter().any(|job| job.id == *id);
-        self.rows
-            .retain(|row| row.saved || is_open(&row.id) || has_job(&row.id));
         for job in jobs {
             if self.rows.iter().any(|row| row.id == job.id) {
                 continue;
@@ -680,11 +693,21 @@ impl SessionList {
             }
             self.set_activity(ix, activity);
         }
+        // A row whose turn just ended stays, unseen, though the daemon's
+        // list may not have it yet: that list is asked for when the jobs
+        // change, so it can land after the turn's end, and says it Done.
+        // This must follow the loop above, which marks the row unseen.
+        let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
+        let has_job = |id: &SessionKey| self.jobs.iter().any(|job| job.id == *id);
+        self.rows.retain(|row| {
+            row.saved || is_open(&row.id) || has_job(&row.id) || self.unseen.contains(&row.id)
+        });
     }
 
     /// Sets what row `ix`'s session is doing. A turn that stops working
     /// leaves the session unseen, which shows as Done once its background
-    /// work ends too; a new turn, or a request for the user, clears it.
+    /// work ends too and the daemon lists it; a new turn, or a request for
+    /// the user, clears it.
     fn set_activity(&mut self, ix: usize, activity: Activity) {
         let row = &mut self.rows[ix];
         match activity {
@@ -989,7 +1012,9 @@ impl SessionList {
     /// snoozed apart from it ([`Row::apart`]).
     fn shelve(&mut self, families: &Families, now: i64, watching: &HashSet<SessionKey>) {
         for row in &mut self.rows {
-            row.done = self.unseen.contains(&row.id);
+            // Done waits for the daemon's list, which drops a session it
+            // never lists, as a fork, before it says Done or notifies.
+            row.done = row.saved && self.unseen.contains(&row.id);
             row.watching = watching.contains(&row.id);
             row.apart = None;
         }
@@ -1490,7 +1515,8 @@ mod tests {
 
     /// A running session the saved list lacks, such as one that has saved
     /// nothing yet, is listed while its job lasts. An open session's own
-    /// view outranks the poll.
+    /// view outranks the poll. One the daemon never lists, as a fork, is
+    /// never Done: it goes with the list that follows its turn.
     #[test]
     fn a_job_without_a_saved_session_gets_a_row_while_it_runs() {
         let now = Instant::now();
@@ -1517,6 +1543,24 @@ mod tests {
         list.clear_live(&here());
         rebuild(&mut list, 3);
         assert!(shown(&list).is_empty(), "gone with the connection");
+
+        list.set_jobs(
+            &here(),
+            vec![job("fork", JobActivity::Working, None)],
+            now,
+            4,
+        );
+        list.set_jobs(&here(), Vec::new(), now, 5);
+        rebuild(&mut list, 5);
+        assert_eq!(
+            list.row(&id("fork")).map(|row| row.done),
+            Some(false),
+            "not Done until the daemon lists it"
+        );
+        list.set_saved(&here(), Vec::new());
+        rebuild(&mut list, 5);
+        assert!(shown(&list).is_empty(), "the daemon doesn't list it");
+        assert!(!list.unseen.contains(&id("fork")));
     }
 
     #[test]

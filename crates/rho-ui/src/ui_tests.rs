@@ -4770,9 +4770,10 @@ fn a_turn_finished_off_screen_is_done_until_opened() {
 /// A turn that ends on a remote machine while rho-ui is in the background
 /// counts in the window's title and, a burst's wait later, sends one
 /// notification naming its session; a click on it brings the window back
-/// and opens the session, which clears the count. With the window focused,
-/// the session on screen asking for an approval sends nothing, though the
-/// title counts it.
+/// and opens the session, which clears the count. The turn ends before the
+/// machine's list of sessions arrives, which then says it Done. With the
+/// window focused, the session on screen asking for an approval sends
+/// nothing, though the title counts it.
 #[test]
 fn a_turn_finished_in_the_background_notifies_and_opens_on_a_click() {
     let local = FakeDaemon::start(Script::default());
@@ -4780,6 +4781,8 @@ fn a_turn_finished_in_the_background_notifies_and_opens_on_a_click() {
         tui_job: TuiJob::Running,
         ..Script::default()
     });
+    // The session is known from its job alone until after its turn ends.
+    remote.hold(Answers::SessionLists);
     let remote_target = remote.target();
     let DaemonTarget::Socket(remote_socket) = remote.target() else {
         panic!("a fake daemon listens on a socket");
@@ -4804,6 +4807,23 @@ fn a_turn_finished_in_the_background_notifies_and_opens_on_a_click() {
     });
     ui.blur();
     ui.send_on(remote_target.clone(), TUI_SESSION, "wrap up", Send::Steer);
+    // The jobs are polled on the test's clock.
+    ui.poll(
+        WAIT,
+        "the turn over, its row kept",
+        |ui| {
+            ui.cx.advance_clock(crate::app::JOB_POLL);
+            ui.frame();
+            ui.cx
+                .update_window(ui.window, |_, window, _| {
+                    is_visible(window, "session-box-tui-1")
+                        && !is_visible(window, "session-box-tui-1-busy")
+                })
+                .expect("window is open")
+        },
+        Harness::labels_seen,
+    );
+    remote.release(Answers::SessionLists);
     ui.wait_for_label("session-box-tui-1-done", "Done");
     let count = |ui: &mut Harness| ui.cx.update(|cx| ui.app.read(cx).attention_count());
     assert_eq!(count(&mut ui), 1, "the title counts the Done session");

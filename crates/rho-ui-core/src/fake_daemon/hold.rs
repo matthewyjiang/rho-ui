@@ -30,11 +30,16 @@ pub enum Answers {
     /// released, as a busy daemon's answer comes late: it says what was so
     /// when it was asked.
     Reports,
+    /// The pages of `rho/session/list` and `rho/session/list_detailed`,
+    /// read as they are asked but answered once released, as a busy
+    /// daemon's list comes late: it says what was saved when it was asked.
+    /// A daemon from before `list_detailed` refuses that at once.
+    SessionLists,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 4]);
+pub(super) struct Holds([Hold; 5]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -43,6 +48,7 @@ impl Holds {
             Answers::McpReads => 1,
             Answers::Reports => 2,
             Answers::PluginInstalls => 3,
+            Answers::SessionLists => 4,
         };
         &self.0[index]
     }
