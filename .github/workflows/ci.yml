@@ -62,11 +62,13 @@ jobs:
       # cache and rebuilds what changed. The root manifest is in neither, so
       # its [profile] sections, which change how every dependency builds,
       # go into the prefix here. Only they do: the whole file sent every
-      # version bump or dependency edit to a cold build on every OS.
+      # version bump or dependency edit to a cold build on every OS. Their
+      # settings only, without blank or comment lines: a comment above the
+      # next section, such as a [patch] after them, falls in their span.
       - name: Hash the root's [profile] sections
         id: profile
         shell: bash
-        run: echo "hash=$(awk '/^\[/ { p = /^\[profile/ } p' Cargo.toml | tr -d '\r' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        run: echo "hash=$(awk '/^\[/ { p = /^\[profile/ } p && !/^[[:space:]]*(#|$)/' Cargo.toml | tr -d '\r' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       # A cold build takes 8 to 13 minutes a step, almost all of it
       # dependencies, so keep them even when a test fails. Bump the key's v
