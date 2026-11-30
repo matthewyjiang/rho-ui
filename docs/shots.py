@@ -5,8 +5,9 @@
 """Copy the docs' screenshots from the headless UI tests' output.
 
 `cargo test -p rho-ui` writes every screenshot to target/ui-shots/; the docs
-use the few named in SHOTS, as WebP in docs/public/shots/. Run it after a UI
-change the docs show:
+use the few SHOTS names, each as the WebP it names in docs/public/shots/.
+The README's and the Machines guide's are of a real session, recorded from
+a real rho (see docs/testing.md). Run it after a UI change the docs show:
 
     cargo test -j 8 -p rho-ui ui_tests && uv run docs/shots.py
 """
@@ -15,18 +16,19 @@ from pathlib import Path
 
 from PIL import Image
 
-SHOTS = [
-    "machines-listed",
-    "pull-request-pr",
-    "work-steps",
-]
+# The WebP each screenshot becomes.
+SHOTS = {
+    "recorded-machines": "machines-listed",
+    "pull-request-pr": "pull-request-pr",
+    "recorded-session": "work-steps",
+}
 
 root = Path(__file__).resolve().parent.parent
 source = root / "target" / "ui-shots"
 dest = root / "docs" / "public" / "shots"
 dest.mkdir(parents=True, exist_ok=True)
-for name in SHOTS:
-    image = Image.open(source / f"{name}.png").convert("RGB")
+for shot, name in SHOTS.items():
+    image = Image.open(source / f"{shot}.png").convert("RGB")
     image.thumbnail((1600, 1600))
     image.save(dest / f"{name}.webp", quality=85, method=6)
     print(f"{name}.webp {image.size[0]}x{image.size[1]}")

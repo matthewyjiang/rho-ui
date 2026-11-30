@@ -79,6 +79,7 @@ mod mcp;
 mod message_times;
 mod path_links;
 mod plugins;
+mod recorded;
 mod sessions_steps;
 mod surfaces;
 mod sync;
@@ -302,6 +303,7 @@ impl Harness {
             workspace,
             rho,
             rho_home,
+            window,
         } = machines;
         let rho = rho.map(|rho| RhoInstall::Here { rho });
         let notifications: Rc<RefCell<Vec<SystemNotification>>> = Rc::default();
@@ -373,7 +375,7 @@ impl Harness {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: gpui_kit::Point::default(),
-                            size: size(px(1200.), px(800.)),
+                            size: window.unwrap_or_else(|| size(px(1200.), px(800.))),
                         })),
                         focus: false,
                         show: false,
@@ -861,6 +863,8 @@ struct Machines {
     /// This machine's rho home, where leads keep their folders; one that
     /// isn't there, so none can be made, when `None`.
     rho_home: Option<PathBuf>,
+    /// The window's size; 1200x800 when `None`.
+    window: Option<Size<Pixels>>,
 }
 
 /// Another app's window, which [`Harness::blur`] gives the focus.

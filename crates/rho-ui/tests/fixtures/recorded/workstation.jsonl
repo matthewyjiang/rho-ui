@@ -1,0 +1,3 @@
+{"daemon":{"version":"3.8.0"}}
+{"session":{"id":"e4bcd231-a382-471e-8525-bf10ba210f47","cwd":"/home/dev/code/dotfiles","title":"Add git branch to tmux status bar","age_secs":2933,"files":["README.md","gitconfig","install.sh","tmux.conf"]}}
+{"session":{"id":"f78a1c64-8274-4322-b3e7-d79e900e66d4","cwd":"/home/dev/code/blog","title":"Add estimated reading time to post titles","age_secs":2972,"files":[".gitignore","build.py","posts/2026-08-14-cold-starts.md","posts/2026-10-03-small-tools.md","templates/page.html"]}}
