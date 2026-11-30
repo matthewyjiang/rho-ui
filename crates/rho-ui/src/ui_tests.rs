@@ -82,7 +82,6 @@ mod surfaces;
 mod sync;
 mod themes;
 mod tool_steps;
-#[cfg(unix)]
 mod updates;
 
 /// Points the Vulkan loader at lavapipe before `main`, while the process has
