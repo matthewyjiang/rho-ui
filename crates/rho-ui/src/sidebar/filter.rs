@@ -235,7 +235,7 @@ enum Connection {
     Connecting,
     /// The user stopped its daemon.
     Stopped,
-    /// Its daemon or its rho is older than rho-ui.
+    /// Its daemon or its rho is of another protocol than rho-ui.
     Outdated,
     Unreachable,
 }
@@ -248,8 +248,12 @@ impl Connection {
             Some(MachineStatus::Ready { .. }) => Self::Connected,
             Some(MachineStatus::Connecting) => Self::Connecting,
             Some(MachineStatus::Stopped) => Self::Stopped,
-            Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho) => Self::Outdated,
-            Some(MachineStatus::Failed(_)) | None => Self::Unreachable,
+            Some(
+                MachineStatus::OlderDaemon { .. }
+                | MachineStatus::OlderRho
+                | MachineStatus::NewerDaemon,
+            ) => Self::Outdated,
+            Some(MachineStatus::Failed(_) | MachineStatus::NotBack(_)) | None => Self::Unreachable,
         }
     }
 

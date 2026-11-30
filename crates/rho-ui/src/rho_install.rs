@@ -100,8 +100,9 @@ impl Offer {
 pub(crate) enum InstallsEvent {
     /// rho was installed on the machine: connect to it again.
     Installed(MachineId),
-    /// rho was updated under the machine's daemon, which may now restart
-    /// in place, or stop for the next client to start the new rho.
+    /// rho was updated under the machine's daemon, which may restart in
+    /// place, or stop for the next client to start the new rho, if it
+    /// hasn't while rho updated ([`Installs::updating`]).
     Updated(MachineId),
 }
 
@@ -138,6 +139,13 @@ impl Installs {
             self.upgrades.get(machine),
             self.machines.read(cx).status(machine),
         )
+    }
+
+    /// Whether rho-ui is updating `machine`'s rho. Its daemon restarts, or
+    /// stops, before `rho update` ends: rho's update waits for a daemon with
+    /// nothing in progress to run the new program.
+    pub(crate) fn updating(&self, machine: &MachineId) -> bool {
+        self.states.get(machine) == Some(&State::Changing(Change::Update))
     }
 
     /// The rho installed on `machine`, once a check found it, if its

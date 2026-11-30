@@ -417,6 +417,9 @@ pub enum Detached {
     /// connection closes next; connect again, and attach with the
     /// session's cursor.
     Restarting,
+    /// The daemon is stopping, as `rho daemon stop` asks. The connection
+    /// closes next, and nothing answers until someone starts it again.
+    Stopping,
 }
 
 /// Everything the daemon pushes without being asked.
@@ -485,9 +488,8 @@ impl DaemonEvents {
                         DetachReason::Deleted => Detached::Deleted,
                         DetachReason::Restarting => Detached::Restarting,
                         DetachReason::NotLoaded => Detached::Unloaded,
-                        // `daemon_stopping` is followed by the connection
-                        // closing, which says as much; the rest a newer
-                        // daemon added.
+                        DetachReason::DaemonStopping => Detached::Stopping,
+                        // What a newer daemon added.
                         _ => continue,
                     };
                     return Some(DaemonEvent::Detached {

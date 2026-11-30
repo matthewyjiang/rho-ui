@@ -200,9 +200,15 @@ pub(crate) enum MachineStatus {
     /// Its daemon still refused rho-ui after rho-ui restarted it: the Rho
     /// installed there is older than rho-ui too, and must be updated.
     OlderRho,
+    /// Its daemon refused rho-ui for speaking a newer protocol: rho-ui must
+    /// be updated, or restarted if it was updated while it ran.
+    NewerDaemon,
     /// Couldn't connect, or the connection closed; why, in rho's or ssh's
     /// words.
     Failed(SharedString),
+    /// Its daemon restarted, as rho-ui expected, but didn't answer again in
+    /// time; why the last try failed, in rho's or ssh's words.
+    NotBack(SharedString),
     /// The user stopped its daemon. rho-ui starts it again only when asked
     /// ([`DaemonAction::Connect`]).
     Stopped,
@@ -296,6 +302,11 @@ pub(crate) const OLDER_DAEMON: &str = "Its daemon speaks an older protocol. Rest
 pub(crate) const OLDER_RHO: &str =
     "The Rho installed there speaks an older protocol than rho-ui. Update it there to connect.";
 
+/// What the views say of a daemon that refused rho-ui for its newer
+/// protocol ([`MachineStatus::NewerDaemon`]).
+pub(crate) const NEWER_DAEMON: &str = "Its daemon speaks a newer protocol than rho-ui. Update \
+     rho-ui to connect, or restart it if it was updated while it ran.";
+
 /// Asks for `action`, which `machines` passes on; see [`DaemonAction`].
 pub(crate) fn ask(machines: &Entity<Machines>, action: DaemonAction, cx: &mut App) {
     machines.update(cx, |_, cx| cx.emit(action));
@@ -314,6 +325,12 @@ pub(crate) fn unreachable_note(machines: &Machines, machine: &MachineId) -> Opti
         Some(MachineStatus::OlderRho) => Some(format!(
             "Rho on {label} is older than rho-ui: update it there to connect"
         )),
+        Some(MachineStatus::NewerDaemon) => Some(format!(
+            "Rho on {label} is newer than rho-ui: update rho-ui to connect"
+        )),
+        Some(MachineStatus::NotBack(why)) => {
+            Some(format!("Rho on {label} didn't come back: {why}"))
+        }
         Some(MachineStatus::Stopped) => Some(format!("Rho on {label} is stopped")),
         Some(MachineStatus::Ready { .. }) => None,
     }

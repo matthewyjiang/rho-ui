@@ -11,9 +11,10 @@
 //! again, the app follows it again on the same view, from where its events
 //! left off ([`RhoApp::reattach`]). rho-ui connects again by itself only
 //! when it expects the daemon to restart: it said so, an upgrade waits, or
-//! rho-ui updated rho (see [`RhoApp::expect_restart`]). Otherwise it waits
-//! for the user's Retry, as with no session followed it can't tell a
-//! restart from a stop.
+//! rho-ui is updating rho or just did (see [`RhoApp::expect_restart`]),
+//! trying for up to [`RESTART_DEADLINE`]. Otherwise it waits for the
+//! user's Retry, as with no session followed it can't tell a restart from
+//! a stop; a followed session hears of a stop, which then shows as one.
 //!
 //! The view stays, too, while the session is off screen with nothing under
 //! way and the app stops following it, so the daemon can unload it; showing
@@ -110,6 +111,22 @@ pub(crate) const JOB_POLL: Duration = Duration::from_secs(1);
 /// a terminal shows within this.
 pub(crate) const UPGRADE_POLL: Duration = Duration::from_secs(30);
 
+/// How long rho-ui keeps connecting again to a daemon it expected to
+/// restart before it says the daemon didn't come back. A tripwire just
+/// past rho's own bound: `rho daemon restart`, and `rho update`, wait up to
+/// 10 s for the restarted daemon (`DAEMON_RESTART_TIMEOUT` in rho's
+/// `crates/rho/src/daemon/client.rs`), which covers the up to 4 s the
+/// restart drains turns first (`DRAIN_TIMEOUT`); rho measured the restart
+/// itself at 22 ms median idle and 306 ms at most with all cores busy.
+pub(crate) const RESTART_DEADLINE: Duration = Duration::from_secs(15);
+
+/// How long rho-ui waits between those tries. On Unix a connection made
+/// while the daemon restarts waits in its socket's backlog, so the first
+/// try usually lands; the retries are for a daemon that isn't listening
+/// yet, as on Windows or over ssh. Below the slowest restart rho measured
+/// (306 ms, see [`RESTART_DEADLINE`]), so one lands soon after it's back.
+const RESTART_RETRY: Duration = Duration::from_millis(250);
+
 /// What the command line asked for.
 pub(crate) struct LaunchConfig {
     /// Where new sessions start on this machine; `None` for its home, as
@@ -175,9 +192,14 @@ struct Connection {
     /// restarting, the user asked it to, rho was updated under it, or it
     /// waits to upgrade.
     restarting: bool,
-    /// The user stopped the daemon: the connection's end is no failure,
-    /// and nothing connects again until the user asks.
+    /// The daemon stopped, as the user asked here or it told a followed
+    /// session: the connection's end is no failure, and nothing connects
+    /// again until the user asks.
     stopped: bool,
+    /// While rho-ui connects again to a daemon it expected to restart:
+    /// when to give up and say it didn't come back ([`RESTART_DEADLINE`]).
+    /// Outlives [`RhoApp::connect`]; a connection clears it.
+    back_by: Option<Instant>,
     /// rho-ui restarted a daemon that refused it for its older protocol;
     /// a refusal on the connection after says the Rho installed there is
     /// older too. Outlives [`RhoApp::connect`], which that restart calls.
@@ -207,6 +229,7 @@ impl Connection {
             epoch: 0,
             restarting: false,
             stopped: false,
+            back_by: None,
             restarted_older: false,
             task: Task::ready(()),
             jobs_task: Task::ready(()),
@@ -364,10 +387,7 @@ impl RhoApp {
             window,
             |this, _, event: &InstallsEvent, window, cx| match event {
                 InstallsEvent::Installed(machine) => this.connect(machine, window, cx),
-                InstallsEvent::Updated(machine) => {
-                    this.expect_restart(machine);
-                    this.ask_upgrade(machine, cx);
-                }
+                InstallsEvent::Updated(machine) => this.updated(machine, window, cx),
             },
         );
         let machines_subscription = cx.subscribe_in(
@@ -733,6 +753,7 @@ impl RhoApp {
             connection.jobs_task = jobs_task;
             connection.daemon = Some(daemon);
             connection.restarted_older = false;
+            connection.back_by = None;
         }
         self.refresh_sessions(machine, cx);
         self.reattach_all(machine, window, cx);
@@ -749,9 +770,10 @@ impl RhoApp {
         cx.notify();
     }
 
-    /// `machine`'s daemon couldn't be reached, because of `error`, or the
-    /// user stopped it. Its open sessions say so, and wait for the user's
-    /// Retry or Start.
+    /// `machine`'s daemon couldn't be reached, because of `error`, or it
+    /// stopped. One rho-ui expected to restart may not listen yet: until
+    /// [`RESTART_DEADLINE`] that is tried again, quietly. Otherwise its open
+    /// sessions say so, and wait for the user's Retry or Start.
     fn failed(
         &mut self,
         machine: &MachineId,
@@ -759,13 +781,22 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let (mut stopped, mut restarted_older) = (false, false);
+        let waiting = self
+            .connection(machine)
+            .and_then(|connection| connection.back_by)
+            .filter(|_| !matches!(error, DaemonError::Incompatible(_)));
+        if waiting.is_some_and(|back_by| cx.background_executor().now() < back_by) {
+            self.connect_again_soon(machine, window, cx);
+            return;
+        }
+        let (mut stopped, mut restarted_older, mut not_back) = (false, false, false);
         self.unprime_attention(machine);
         if let Some(connection) = self.connection_mut(machine) {
             connection.daemon = None;
             connection.jobs = None;
             stopped = connection.stopped;
             restarted_older = std::mem::take(&mut connection.restarted_older);
+            not_back = connection.back_by.take().is_some();
         }
         // Nothing says what runs there until it connects again.
         self.sidebar
@@ -797,6 +828,11 @@ impl RhoApp {
                 restart,
                 ..
             }) => MachineStatus::OlderDaemon { cost: *restart },
+            DaemonError::Incompatible(VersionMismatch {
+                fix: VersionFix::UpdateClient,
+                ..
+            }) => MachineStatus::NewerDaemon,
+            other if not_back => MachineStatus::NotBack(other.to_string().into()),
             other => MachineStatus::Failed(other.to_string().into()),
         };
         self.set_status(machine, status, cx);
@@ -997,6 +1033,7 @@ impl RhoApp {
                     Detached::Behind => {}
                     Detached::Deleted => self.session_deleted(&session, window, cx),
                     Detached::Restarting => self.expect_restart(machine),
+                    Detached::Stopping => self.daemon_stopping(machine, cx),
                     Detached::Unloaded => {
                         if let Some(open) = self.opened(&session) {
                             open.view.update(cx, |view, _| view.unload());
@@ -1102,11 +1139,24 @@ impl RhoApp {
         }
     }
 
+    /// `machine`'s daemon told a followed session it is stopping. While
+    /// rho-ui updates rho there, that is the update stopping it to run the
+    /// new program, as `rho update` does where a running program can't be
+    /// replaced; else it stays stopped until the user starts it.
+    fn daemon_stopping(&mut self, machine: &MachineId, cx: &App) {
+        if self.installs.read(cx).updating(machine) {
+            self.expect_restart(machine);
+        } else if let Some(connection) = self.connection_mut(machine) {
+            connection.stopped = true;
+            connection.restarting = false;
+        }
+    }
+
     /// `machine`'s connection `epoch` ended. After the daemon said it was
-    /// restarting, or while rho was updated under it, that is expected,
-    /// and answered by connecting again: the daemon restarts in place on
-    /// the same socket, and the handshake waits until it answers. Either
-    /// way the open sessions keep their views.
+    /// restarting, or while rho-ui updates rho under it, that is expected,
+    /// and answered by connecting again, until [`RESTART_DEADLINE`]: the
+    /// daemon restarts in place on the same socket, and the handshake waits
+    /// until it answers. Either way the open sessions keep their views.
     fn disconnected(
         &mut self,
         machine: &MachineId,
@@ -1117,13 +1167,65 @@ impl RhoApp {
         if !self.is_current(machine, epoch) {
             return;
         }
-        let restarting = self
+        let (restarting, stopped) = self
             .connection(machine)
-            .is_some_and(|connection| connection.restarting);
-        if restarting {
+            .map_or((false, false), |connection| {
+                (connection.restarting, connection.stopped)
+            });
+        let updating = self.installs.read(cx).updating(machine);
+        if !stopped && (restarting || updating) {
+            let back_by = cx.background_executor().now() + RESTART_DEADLINE;
+            if let Some(connection) = self.connection_mut(machine) {
+                connection.back_by.get_or_insert(back_by);
+            }
             self.connect(machine, window, cx);
         } else {
             self.failed(machine, &DaemonError::Closed, window, cx);
+        }
+    }
+
+    /// Connects to `machine` again after [`RESTART_RETRY`], as its daemon,
+    /// which rho-ui expected to restart, may not listen yet. It stays
+    /// connecting meanwhile, and its sessions wait to follow it again.
+    fn connect_again_soon(
+        &mut self,
+        machine: &MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(connection) = self.connection_mut(machine) else {
+            return;
+        };
+        let (id, epoch) = (machine.clone(), connection.epoch);
+        connection.task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(RESTART_RETRY).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.is_current(&id, epoch) {
+                    this.connect(&id, window, cx);
+                }
+            });
+        });
+    }
+
+    /// rho-ui updated `machine`'s rho. A daemon still connected may restart
+    /// into it once nothing would be cut short, so it is asked what waits.
+    /// One that went away meanwhile, or refused rho-ui for its protocol, is
+    /// connected to again; one the user stopped stays stopped.
+    fn updated(&mut self, machine: &MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.expect_restart(machine);
+        if self.daemon(machine).is_some() {
+            self.ask_upgrade(machine, cx);
+            return;
+        }
+        let stopped = self
+            .connection(machine)
+            .is_some_and(|connection| connection.stopped);
+        let connecting = matches!(
+            self.machines.read(cx).status(machine),
+            Some(MachineStatus::Connecting)
+        );
+        if !stopped && !connecting {
+            self.connect(machine, window, cx);
         }
     }
 

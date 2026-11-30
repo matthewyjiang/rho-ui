@@ -218,6 +218,8 @@
 //!   [`FakeDaemon::speak_older_protocol`] has it refuse every hello as a
 //!   daemon of an older protocol, until a file appears, as a fake `rho
 //!   daemon restart` makes it: the real one replaces the daemon.
+//!   [`FakeDaemon::speak_newer_protocol`] has it refuse every hello as a
+//!   daemon of a newer protocol from then on.
 //! - Every session's origin is `acme/widgets` on github.com, and its
 //!   pull requests are those of a workspace in no git repository that
 //!   links nothing, until [`FakeDaemon::open_pull_request`] gives its
@@ -584,8 +586,8 @@ impl FakeDaemon {
                 tokio::spawn(async move {
                     let greeting = service.lock().greet();
                     let build = match greeting {
-                        Greeting::Refuse(cost) => {
-                            refuse_as_older(stream, cost, &service).await;
+                        Greeting::Refuse(mismatch) => {
+                            refuse(stream, mismatch, &service).await;
                             return;
                         }
                         Greeting::Serve(build) => build,
@@ -757,7 +759,14 @@ impl FakeDaemon {
         });
     }
 
-    /// How many hellos the daemon refused as older than the client.
+    /// Has the daemon refuse each hello from now on as a daemon of a newer
+    /// protocol than the client's would, as after rho was updated to a
+    /// release rho-ui doesn't speak yet: only a newer client connects.
+    pub fn speak_newer_protocol(&self) {
+        self.service.lock().newer = true;
+    }
+
+    /// How many hellos the daemon refused for its protocol.
     pub fn refusals(&self) -> usize {
         self.service.lock().refusals
     }
@@ -2701,7 +2710,9 @@ struct State {
     skew: Option<RestartCost>,
     /// While the daemon refuses hellos as older than its clients.
     older: Option<Older>,
-    /// How many hellos it refused so.
+    /// Whether it refuses hellos as newer than its clients.
+    newer: bool,
+    /// How many hellos it refused for their protocol.
     refusals: usize,
     /// How many hellos it accepted.
     hellos: usize,
@@ -2754,18 +2765,17 @@ const OLDER_PROTOCOL: ProtocolVersion = ProtocolVersion::new(0, 0);
 
 /// How the daemon answers a new connection's hello.
 enum Greeting {
-    /// As older than the client, saying a restart costs this.
-    Refuse(RestartCost),
+    /// Refused for its protocol, as this mismatch says.
+    Refuse(VersionMismatch),
     /// Accepted, as a daemon of this build.
     Serve(BuildId),
 }
 
-/// Reads the hello on `stream` and refuses it as a daemon of
-/// [`OLDER_PROTOCOL`] would, saying a restart costs `cost`, as rho-protocol's
-/// own server does a client newer than itself; its server speaks only
-/// [`PROTOCOL_VERSION`], so this writes the refusal itself. Counts it in
-/// `service`'s refusals.
-async fn refuse_as_older(stream: impl AsyncRead + AsyncWrite, cost: RestartCost, service: &Fake) {
+/// Reads the hello on `stream` and refuses it for `mismatch`, as
+/// rho-protocol's own server does a client of another protocol; its server
+/// speaks only [`PROTOCOL_VERSION`], so this writes the refusal itself.
+/// Counts it in `service`'s refusals.
+async fn refuse(stream: impl AsyncRead + AsyncWrite, mismatch: VersionMismatch, service: &Fake) {
     let (reader, mut writer) = tokio::io::split(stream);
     let mut hello = String::new();
     if BufReader::new(reader).read_line(&mut hello).await.is_err() {
@@ -2776,11 +2786,6 @@ async fn refuse_as_older(stream: impl AsyncRead + AsyncWrite, cost: RestartCost,
         .ok()
         .and_then(|hello| hello.get("id").cloned())
         .unwrap_or(Value::Null);
-    let mismatch = VersionMismatch {
-        restart: Some(cost),
-        ..VersionMismatch::between(OLDER_PROTOCOL, PROTOCOL_VERSION)
-            .expect("rho-ui speaks a protocol newer than 0.0")
-    };
     let data = serde_json::to_value(mismatch).expect("a mismatch is JSON");
     let error = RpcError::new(ErrorCode::VersionMismatch, mismatch.to_string()).with_data(data);
     let mut answer = json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string();
@@ -2791,14 +2796,25 @@ async fn refuse_as_older(stream: impl AsyncRead + AsyncWrite, cost: RestartCost,
 
 impl State {
     /// How to answer a new connection's hello: refused while the daemon is
-    /// older than its clients and not yet replaced, else served as another
-    /// build or this one.
+    /// newer than its clients, or older and not yet replaced, else served
+    /// as another build or this one.
     fn greet(&mut self) -> Greeting {
         if self.older.as_ref().is_some_and(Older::is_replaced) {
             self.older = None;
         }
+        if self.newer {
+            let newer = ProtocolVersion::new(PROTOCOL_VERSION.major + 1, 0);
+            return Greeting::Refuse(
+                VersionMismatch::between(newer, PROTOCOL_VERSION)
+                    .expect("another major is never compatible"),
+            );
+        }
         match (&self.older, self.skew) {
-            (Some(older), _) => Greeting::Refuse(older.cost),
+            (Some(older), _) => Greeting::Refuse(VersionMismatch {
+                restart: Some(older.cost),
+                ..VersionMismatch::between(OLDER_PROTOCOL, PROTOCOL_VERSION)
+                    .expect("rho-ui speaks a protocol newer than 0.0")
+            }),
             (None, Some(_)) => Greeting::Serve(BuildId::new("another-build")),
             (None, None) => Greeting::Serve(BuildId::of_this_crate()),
         }
@@ -2850,6 +2866,7 @@ impl State {
             in_progress: 0,
             skew: None,
             older: None,
+            newer: false,
             refusals: 0,
             hellos: 0,
             stops: 0,
