@@ -798,8 +798,7 @@ impl FakeDaemon {
     /// Closes every connection without a word, as a daemon that crashed
     /// does; it answers the next one as it did.
     pub fn crash(&self) {
-        self.service.lock().ending = None;
-        self.service.closed.send_replace(());
+        self.service.crash();
     }
 
     /// How many connections the daemon has yet to turn away.

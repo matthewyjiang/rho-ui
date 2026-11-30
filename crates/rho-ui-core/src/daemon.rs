@@ -114,6 +114,19 @@ pub enum DaemonTarget {
     Server(ServerTarget),
 }
 
+impl DaemonTarget {
+    /// Whether the connection is this machine's own socket or pipe, which
+    /// closes for nothing but the daemon, unlike an ssh connection or a
+    /// `rho-ui serve` WebSocket.
+    pub fn is_direct(&self) -> bool {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Home { .. } | Self::Socket(_) => true,
+            _ => false,
+        }
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 impl DaemonTarget {
     /// The daemon of the rho home `rho` itself uses
@@ -138,7 +151,7 @@ pub use rho_protocol::DaemonEnding;
 
 /// Whether connecting may start the daemon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Start {
+pub enum Start {
     /// When none runs, as [`Daemon::connect`] does.
     IfNone,
     /// Never, as [`Daemon::connect_running`] does.

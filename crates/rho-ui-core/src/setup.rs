@@ -95,7 +95,7 @@ pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, D
 /// `env`. `env -0` would be easier to read, but macOS and the BSDs lack it.
 fn setup_script(rho: &str, start: Start) -> String {
     let rho = quote(rho);
-    let (start, no_status) = match start {
+    let (starting, no_status) = match start {
         Start::IfNone => (
             r#""$rho" daemon start </dev/null >/dev/null || exit
 "#,
@@ -110,7 +110,7 @@ fn setup_script(rho: &str, start: Start) -> String {
   echo "there is no program $rho; a non-interactive ssh command's PATH may lack it, so set this machine's Rho path in Settings to an absolute path" >&2
   exit 127
 fi
-{start}status=$("$rho" daemon status --json </dev/null) || {{
+{starting}status=$("$rho" daemon status --json </dev/null) || {{
   echo "{no_status}" >&2
   exit 1
 }}

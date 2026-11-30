@@ -291,11 +291,16 @@ pub(crate) mod endpoint {
         LocalDaemon::new(home)
             .connect_or_start(rho, hello)
             .await
-            .map_err(|error| match error {
-                LocalDaemonError::Handshake(error) => error.into(),
-                // Each names the command or socket that failed, and why.
-                other => DaemonError::Unreachable(other.to_string()),
-            })
+            .map_err(failure)
+    }
+
+    /// Why `LocalDaemon` couldn't connect.
+    fn failure(error: LocalDaemonError) -> DaemonError {
+        match error {
+            LocalDaemonError::Handshake(error) => error.into(),
+            // Each names the command or socket that failed, and why.
+            other => DaemonError::Unreachable(other.to_string()),
+        }
     }
 
     /// Connects to the daemon of the rho home `home` and completes the
@@ -308,15 +313,16 @@ pub(crate) mod endpoint {
         home: PathBuf,
         hello: ClientHello,
     ) -> Result<(Client, Notifications, HelloResponse), DaemonError> {
-        match LocalDaemon::new(&home).connect(hello).await {
-            Ok(Some(connected)) => Ok(connected),
-            Ok(None) => Err(DaemonError::Unreachable(format!(
-                "no Rho daemon answers for {} yet",
-                home.display()
-            ))),
-            Err(LocalDaemonError::Handshake(error)) => Err(error.into()),
-            Err(other) => Err(DaemonError::Unreachable(other.to_string())),
-        }
+        LocalDaemon::new(&home)
+            .connect(hello)
+            .await
+            .map_err(failure)?
+            .ok_or_else(|| {
+                DaemonError::Unreachable(format!(
+                    "no Rho daemon answers for {} yet",
+                    home.display()
+                ))
+            })
     }
 
     /// Connects to the socket at `path`. Runs on the I/O runtime.

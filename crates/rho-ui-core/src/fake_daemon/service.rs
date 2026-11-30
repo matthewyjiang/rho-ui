@@ -102,6 +102,12 @@ impl Fake {
         self.closed.send_replace(());
     }
 
+    /// Closes every connection without a word.
+    pub(super) fn crash(&self) {
+        self.lock().ending = None;
+        self.closed.send_replace(());
+    }
+
     /// Stops, as `rho/daemon/stop` asks.
     pub(super) fn stop_now(&self) {
         self.lock().stops += 1;

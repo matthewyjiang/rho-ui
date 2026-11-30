@@ -2,7 +2,7 @@
 //! (`RhoApp::disconnected`), which a daemon from rho 3.8 on says before it
 //! closes the connection, though no open session would hear it.
 
-use crate::app::{EXITED, RESTART_RETRY};
+use crate::app::{EXITED, REPLACE_WAIT, RESTART_DEADLINE, RESTART_RETRY};
 
 use super::*;
 
@@ -16,10 +16,11 @@ fn back(ui: &mut Harness, hellos: usize, what: &str) {
     });
 }
 
-/// Moves the clock past every wait that could connect again, then checks
+/// Moves the clock past the longest wait that connects again, then checks
 /// nothing did.
 fn stays_down(ui: &mut Harness, hellos: usize) {
-    ui.cx.advance_clock(Duration::from_secs(61));
+    ui.cx
+        .advance_clock(RESTART_DEADLINE.max(REPLACE_WAIT) + RESTART_RETRY);
     ui.frame();
     assert_eq!(ui.fake().hellos(), hellos, "nothing connected by itself");
 }
@@ -76,6 +77,7 @@ fn each_way_the_daemon_ends_is_answered_as_it_says() {
             && app.machine_status(&MachineId::local(), cx) == Some(MachineStatus::Stopped)
     });
     stays_down(&mut ui, hellos);
+    ui.shot("stopped");
     ui.click("start-daemon-local");
     back(&mut ui, hellos, "back on Start");
 

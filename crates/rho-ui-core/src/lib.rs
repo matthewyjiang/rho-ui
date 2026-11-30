@@ -43,7 +43,7 @@ pub use daemon::{
     DaemonTarget, Detached, Enablement, Excerpt, ExcerptRole, HooksFileRead, IfExists, Location,
     PendingUpgrade, PluginError, PromptKey, PullRequestError, Report, ReportError,
     ReportedWorktree, ResourceAttachment, RestartCost, SearchHit, SearchPage, SessionId,
-    SessionMark, SessionSummary, SurfaceActionError, TableRead, Unsteered, VersionFix,
+    SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, Unsteered, VersionFix,
     VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use input::{
