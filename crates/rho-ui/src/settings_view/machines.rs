@@ -8,7 +8,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputGroup, InputGroupAddon, InputGroupButton, InputState},
     popover::{Popover, PopoverState},
@@ -442,7 +442,7 @@ fn field_input(
                         // 4 px from the border, beside the 3 px above and
                         // below the button; Kit's own 6 px is twice that.
                         .pl(space::PART)
-                        .child(icon.render()),
+                        .child(icon.render(cx)),
                 )
                 .input(input)
                 .into_any_element(),
@@ -465,7 +465,7 @@ struct IconPicker {
 }
 
 impl IconPicker {
-    fn render(self) -> impl IntoElement {
+    fn render(self, cx: &App) -> impl IntoElement {
         let Self {
             machine,
             icon,
@@ -478,12 +478,29 @@ impl IconPicker {
             .dropdown_caret(true)
             .accessibility_label(name)
             .tooltip(icon.title());
+        let button = if cx.theme().is_dark() {
+            button.custom(ghost_in_dark(cx))
+        } else {
+            button
+        };
         Popover::new(SharedString::from(format!("machine-icons-{machine}")))
             // Over the row's description, inside the dialog.
             .anchor(Anchor::TopRight)
             .trigger(button)
             .content(move |_, _, cx| icon_grid(&machine, icon, cx))
     }
+}
+
+/// The hover and selected colors of a ghost button in dark mode, for the
+/// icon picker. In an input group, Kit swaps a ghost button's own colors
+/// for `muted` x 0.5 on hover and `muted` when selected (`InputGroupButton`,
+/// `render_in_group`). On rho Dark, `muted` is about the field's own color,
+/// so neither state showed. Light mode keeps Kit's colors, which show there.
+fn ghost_in_dark(cx: &App) -> ButtonCustomVariant {
+    let theme = cx.theme();
+    ButtonCustomVariant::new(cx)
+        .hover(theme.accent.opacity(0.5))
+        .active(theme.secondary_active)
 }
 
 /// Every icon `machine` can show, in [`GROUPS`], `chosen` selected.
