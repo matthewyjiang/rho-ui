@@ -45,11 +45,12 @@ pub fn tree_start(id: &str) -> SessionTreeRow {
     )
 }
 
-/// A prompt's row `id` after row `parent`: its text is `id` and its user
-/// message `m-{id}`, and `checkpoint`, if any, is its turn's workspace
-/// checkpoint, of one file.
+/// A prompt's row `id` after row `parent`: its text and its user message's
+/// ID are `id` too, so a session whose transcript replays a message of that
+/// ID shows it as the row's prompt. `checkpoint`, if any, is its turn's
+/// workspace checkpoint, of one file.
 pub fn tree_turn(id: &str, parent: &str, checkpoint: Option<&str>) -> SessionTreeRow {
-    let prompt = TreePrompt::new(MessageId::new(format!("m-{id}")), id.to_owned());
+    let prompt = TreePrompt::new(MessageId::new(id), id.to_owned());
     SessionTreeRow::new(
         TreeNodeId::new(id),
         Some(TreeNodeId::new(parent)),

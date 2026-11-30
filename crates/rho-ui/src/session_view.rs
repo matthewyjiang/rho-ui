@@ -49,6 +49,8 @@
 
 mod find_bar;
 mod handoff;
+mod history;
+mod rewind_dialog;
 mod side_chat;
 
 use std::{collections::HashSet, rc::Rc, time::Duration};
@@ -113,7 +115,7 @@ use crate::{
     sign_in::SignInSlot,
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::TitleBar,
-    transcript::{find::Direction, ActionHandler, Handlers, ItemContent, Transcript},
+    transcript::{find::Direction, ActionHandler, Handlers, ItemContent, MoveHandler, Transcript},
     usage::UsageRing,
     work::Disclosure,
     workspaces::{Workspace, WorkspaceRef},
@@ -350,6 +352,9 @@ pub(crate) struct SessionView {
     /// What its model can't read of the conversation, and the handoff to
     /// the model that wrote it; see [`handoff`].
     handoff: handoff::Handoff,
+    /// The session's conversation tree, and the moves along it that its
+    /// messages offer; see [`history`].
+    history: history::History,
 }
 
 /// What a session's title bar reads besides the session.
@@ -375,6 +380,17 @@ struct Selected {
 }
 
 impl SessionView {
+    /// What the background log holds of `session`'s work: one about to
+    /// attach may have run background work in an earlier run of the app,
+    /// which the daemon may no longer list.
+    fn remembered(loading: &Loading, cwd: &Place, session: &mut Session, cx: &App) -> Recorded {
+        if !matches!(loading, Loading::Attaching) {
+            return Recorded::default();
+        }
+        let key = SessionKey::new(cwd.machine.clone(), session.id().clone());
+        cx.global::<BackgroundLog>().remember(&key, session)
+    }
+
     /// A saved session starts as [`Loading::Attaching`] until its replay
     /// has caught up.
     pub(crate) fn new(
@@ -388,14 +404,7 @@ impl SessionView {
     ) -> Self {
         let cwd = workspace.read(cx).place().clone();
         let transcript = Transcript::new(&cwd, workspace.table(), cx);
-        // A session about to attach may have run background work in an
-        // earlier run of the app, which the daemon may no longer list.
-        let recorded = if matches!(loading, Loading::Attaching) {
-            let key = SessionKey::new(cwd.machine.clone(), session.id().clone());
-            cx.global::<BackgroundLog>().remember(&key, &mut session)
-        } else {
-            Recorded::default()
-        };
+        let recorded = Self::remembered(&loading, &cwd, &mut session, cx);
         let remote = machines.read(cx).remote_label(&cwd.machine);
         let composer = cx.new(|cx| ComposerState::new(remote, window, cx));
         let input = composer.read(cx).input().clone();
@@ -484,6 +493,7 @@ impl SessionView {
             mcp: None,
             _tick: Self::tick(cx),
             handoff: handoff::Handoff::default(),
+            history: history::History::default(),
         };
         view.sync_link_dirs(cx);
         view.transcript.sync(view.session.entries(), cx);
@@ -946,6 +956,8 @@ impl SessionView {
                 if let Continuity::Replaced(shown) = self.session.attached(attached) {
                     self.replaced(shown);
                 }
+                // As after a move of the conversation, which detaches.
+                self.history_attached(cx);
                 self.attachments += 1;
             }
             // The connection ends next; the next one follows the session
@@ -1190,10 +1202,12 @@ impl SessionView {
             (true, None, None) => {
                 self.busy_since = Some(now);
                 self.transcript.expect_turn(now);
+                self.history.turn_began();
             }
             (false, Some(_), _) => {
                 self.busy_since = None;
                 self.transcript.end_turn(self.session.entries(), cx);
+                self.history_stale(cx);
                 // A sign-out elsewhere fails the next turn: read whether
                 // the model's profile is still signed in.
                 if matches!(self.session.state(), RunState::Failed(_)) {
@@ -1233,6 +1247,7 @@ impl SessionView {
         }
         self.send_held(window, cx);
         self.discard_when_idle(cx);
+        self.read_history(window, cx);
     }
 
     /// Tells the app when what the sidebar shows of it changed, and once a
@@ -2113,6 +2128,7 @@ impl SessionView {
                     ),
                 )
             })
+            .children(self.render_history_notice(cx))
             .children(
                 self.sign_in
                     .as_ref()
@@ -2309,11 +2325,17 @@ impl SessionView {
                 });
             })
         };
+        let open: rail::OpenHandler = {
+            let view = view.clone();
+            Rc::new(move |link, _, cx| {
+                let _ = view.update(cx, |this, cx| this.open_link(link.clone(), cx));
+            })
+        };
         let view = view.clone();
-        let open: rail::OpenHandler = Rc::new(move |link, _, cx| {
-            let _ = view.update(cx, |this, cx| this.open_link(link.clone(), cx));
+        let moves: MoveHandler = Rc::new(move |action, window, cx| {
+            let _ = view.update(cx, |this, cx| this.take_move(&action, window, cx));
         });
-        Handlers { act, open }
+        Handlers { act, open, moves }
     }
 
     /// Opens what a card on the rail is about: a session, or a pull request
@@ -2538,6 +2560,13 @@ impl SessionView {
     }
 }
 
+impl SessionView {
+    /// What the composer holds.
+    pub(crate) fn composer_text(&self, cx: &App) -> String {
+        self.composer.read(cx).input().read(cx).value().to_string()
+    }
+}
+
 #[cfg(test)]
 impl SessionView {
     /// The composer's focus, for UI tests.
@@ -2548,11 +2577,6 @@ impl SessionView {
     /// The session state behind this view, for UI tests.
     pub(crate) fn session(&self) -> &Session {
         &self.session
-    }
-
-    /// What the composer holds, for UI tests.
-    pub(crate) fn composer_text(&self, cx: &App) -> String {
-        self.composer.read(cx).input().read(cx).value().to_string()
     }
 
     /// The kind of session the empty composer is worded for, for UI tests.

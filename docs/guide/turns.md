@@ -4,6 +4,16 @@
 
 Pressing <kbd>Enter</kbd> while a turn runs doesn't queue your message: it steers the turn, joining the turn's next model request. Until the model reads it, it waits above the composer and you can take it back. A message the turn can't take, such as one with attachments, or one sent while the turn waits on you, goes as the next prompt once the turn ends.
 
+## Going back
+
+A session's conversation is a tree. Asking a message again, or continuing from an earlier reply, starts a new branch and keeps the old one, so a message asked more than once switches between its versions. These moves need rho 3.9; with an older rho, messages don't offer them. They aren't offered while a turn runs.
+
+- **Moving the conversation changes no files.** Editing a message, continuing from a reply, or switching versions leaves your files as the later turns left them.
+- **Rewind puts files back too**, from the checkpoints rho takes each turn: what the message's turn and every turn after it changed. It can't undo what commands, subagents or other tools did; the dialog names those. Rewound files can't be brought back.
+- **A file that changed since the turns stays as it is**, whoever changed it, and then the conversation stays where it was too, though the other files go back.
+- **If the conversation moves on before you confirm**, as when another client's turn ends, rho-ui asks again with the rewind as it then stands.
+- **Edit puts back the message's text**, not its attachments.
+
 ## Questions with a deadline
 
 When the agent gives a question fallback answers, it continues with them after a timeout, 5 minutes by default, and the conversation notes what it went with. A question that waits behind an earlier one gets its whole timeout once the earlier ones close; until then it shows what the agent will continue with, but no countdown. Your first key, paste or click in the question stops that, and the question waits for you. Setting rho's `[questionnaire] timeout_seconds` to `0` turns the timeout off. The timeout runs on this machine's clock, so a remote machine whose clock is off shifts it.
