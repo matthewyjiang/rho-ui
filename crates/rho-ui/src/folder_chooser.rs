@@ -111,6 +111,12 @@ const CRUMB_REMS: (f32, f32) = (8., 2.5);
 /// others at their narrowest, the smallest window's path bar has room for
 /// it at its narrowest.
 const CURRENT_REMS: (f32, f32) = (12., 6.);
+/// The widest the Adds line's name shows, a share of the line, and the
+/// narrowest in rems.
+const ADDS_NAME: (f32, f32) = (0.6, 6.);
+/// The narrowest the Adds line's folder shows, in rems: enough for more
+/// than its last segment.
+const ADDS_PARENT_REMS: f32 = 10.;
 /// The room the path bar keeps to type in, however long the path.
 const TYPING_REMS: f32 = 8.;
 /// The nav buttons and their gaps before the path bar: three 2 rem
@@ -610,7 +616,13 @@ impl FolderChooser {
             }
         };
         let crumb = |(name, path): (String, PathBuf)| {
-            fitted(BreadcrumbItem::new(name.clone()), &name, CRUMB_REMS).on_click(go(path))
+            let (widest, narrowest) = CRUMB_REMS;
+            fitted(
+                BreadcrumbItem::new(name.clone()).max_w(rems(widest)),
+                &name,
+                narrowest,
+            )
+            .on_click(go(path))
         };
         let muted = cx.theme().muted_foreground;
         // As Kit's Breadcrumb draws between its items, left to right, as
@@ -682,8 +694,13 @@ impl FolderChooser {
             items.extend(crumbs.into_iter().map(crumb));
         }
         items.extend(current.map(|(name, _)| {
-            fitted(BreadcrumbItem::new(name.clone()), &name, CURRENT_REMS)
-                .font_weight(FontWeight::MEDIUM)
+            let (widest, narrowest) = CURRENT_REMS;
+            fitted(
+                BreadcrumbItem::new(name.clone()).max_w(rems(widest)),
+                &name,
+                narrowest,
+            )
+            .font_weight(FontWeight::MEDIUM)
         }));
         if !items.is_empty() {
             // Kit's Breadcrumb ids its items by index: an id of their own
@@ -917,24 +934,24 @@ impl FolderChooser {
         };
         let name = self.list.read(cx).delegate().name(path);
         let parent = self.style.parent(path).map(|parent| self.shown(&parent));
+        // Short of room, the name and its folder both give way, each down
+        // to a floor, and "in" between them stays.
+        let (widest, narrowest) = ADDS_NAME;
         shown
             .child(div().flex_shrink_0().text_color(muted).child("Adds"))
             .child(
-                div()
-                    .flex_shrink_0()
-                    .max_w(gpui_kit::relative(0.75))
-                    .truncate()
+                fitted(div().max_w(gpui_kit::relative(widest)), &name, narrowest)
                     .font_weight(FontWeight::MEDIUM)
                     .child(name),
             )
-            .children(parent.map(|parent| {
-                div()
-                    .min_w_0()
-                    .text_color(muted)
-                    .overflow_hidden()
-                    .text_ellipsis_start()
-                    .child(format!("in {parent}"))
-            }))
+            .when_some(parent, |line, parent| {
+                line.child(div().flex_shrink_0().text_color(muted).child("in"))
+                    .child(
+                        fitted(div().text_color(muted), &parent, ADDS_PARENT_REMS)
+                            .text_ellipsis_start()
+                            .child(parent),
+                    )
+            })
     }
 
     fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -1080,15 +1097,14 @@ impl Render for FolderChooser {
     }
 }
 
-/// A path segment named `name`, `(widest, narrowest)` rems wide: one too
-/// short to need truncating keeps its width, as a floor wider than it
-/// would pad it.
-fn fitted(item: BreadcrumbItem, name: &str, (widest, narrowest): (f32, f32)) -> BreadcrumbItem {
-    // About two letters a rem, in the path bar's 14 px text.
-    let letters = u16::try_from(name.chars().count()).unwrap_or(u16::MAX);
-    let short = f32::from(letters) <= narrowest * 2.;
-    let item = item.max_w(rems(widest)).truncate();
-    if short {
+/// `item`, showing `text`, truncated to fit down to `narrowest` rems;
+/// text too short to need truncating keeps its width, as a floor wider
+/// than it would pad it.
+fn fitted<E: gpui_kit::Styled>(item: E, text: &str, narrowest: f32) -> E {
+    // About two letters a rem, in 14 px text.
+    let letters = u16::try_from(text.chars().count()).unwrap_or(u16::MAX);
+    let item = item.truncate();
+    if f32::from(letters) <= narrowest * 2. {
         item.flex_shrink_0()
     } else {
         item.min_w(rems(narrowest))
