@@ -23,6 +23,7 @@ use gpui_kit::{
 
 use super::{row_item, Choose, FolderChooser, Up, CONTEXT, ROW_REMS};
 use crate::{
+    design::Pill as _,
     folders::{self, PathStyle, Subfolder},
     repo,
 };
@@ -31,7 +32,8 @@ use crate::{
 /// 168 px.
 const BRANCH_REMS: f32 = 10.5;
 /// The lane of the Added tag, kept on rows without one so the branch
-/// names line up: the mockup's 52 px.
+/// names line up: the mockup's 52 px. The tag, a pill, measures 50.5 px
+/// in the default font.
 const ADDED_REMS: f32 = 3.25;
 
 /// What the folder shown holds, as far as it is read.
@@ -335,7 +337,7 @@ impl ListDelegate for FolderList {
                             .w(rems(ADDED_REMS))
                             .flex_shrink_0()
                             .justify_end()
-                            .children(added.then(|| Tag::secondary().small().child("Added"))),
+                            .children(added.then(|| Tag::secondary().pill(theme).child("Added"))),
                     ),
             ),
         )

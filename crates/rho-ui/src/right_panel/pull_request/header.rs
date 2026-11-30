@@ -21,7 +21,7 @@ use rho_ui_core::{
 
 use super::PullRequestSurface;
 use crate::{
-    design::{IconLine, OnIconLine, TOOL},
+    design::{pill, IconLine, OnIconLine, Pill as _, TOOL},
     pictures::Pictures,
     pr_mark::state_look,
     pull_requests::{PullRequests, Reading, Seen, Which},
@@ -220,12 +220,10 @@ pub(super) fn identity(
         .text_xs()
         .text_color(muted)
         .child(
-            Tag::color(color).small().child(
-                h_flex()
-                    .gap_1()
-                    .child(Icon::new(icon).xsmall())
-                    .child(label),
-            ),
+            Tag::color(color)
+                .pill(theme)
+                .child(Icon::new(icon).with_size(pill::ICON))
+                .child(label),
         )
         .when_some(detail, |this, detail| {
             this.child(

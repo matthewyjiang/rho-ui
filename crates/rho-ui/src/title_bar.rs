@@ -17,7 +17,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     tag::Tag,
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -26,7 +26,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    design::{space, IconLine, OnIconLine as _, PANE_INSET, TOOL},
+    design::{pill, space, IconLine, OnIconLine as _, Pill as _, PANE_INSET, TOOL},
     machines::MachineTag,
     project_stack::{self, Naming, ProjectStack},
     repo,
@@ -241,7 +241,7 @@ impl RenderOnce for TitleBar {
                                     .on_icon_line(line)
                                     .child(self.title),
                             )
-                            .children(self.machine.map(machine_tag)),
+                            .children(self.machine.map(|tag| machine_tag(tag, theme))),
                     ),
             )
             .children(self.mark)
@@ -311,19 +311,20 @@ fn project_step(project: Project, go: Option<Go>, line: IconLine, cx: &App) -> A
 }
 
 /// The most the machine's label takes after the title, so the title keeps
-/// the bar: about 20 characters, an ssh host such as `me@node0.example.edu`,
-/// at roughly 0.4 rem a character in the tag's extra-small text.
+/// the bar: about 25 characters, an ssh host such as
+/// `me@node0.example.edu` with room to spare, at 0.39 rem a character in
+/// the pill's text (measured: "Workstation", 68.5 px at a 16 px rem).
 const MACHINE_LABEL_REMS: f32 = 10.;
 
 /// The tag after the title naming the session's machine, by icon and label.
-fn machine_tag(MachineTag { label, icon }: MachineTag) -> impl IntoElement {
-    Tag::secondary().small().flex_shrink_0().child(
+fn machine_tag(MachineTag { label, icon }: MachineTag, theme: &Theme) -> impl IntoElement {
+    Tag::secondary().pill(theme).flex_shrink_0().child(
         h_flex()
             .id("title-machine")
             .test_support()
             .aria_label(format!("On {label}"))
-            .gap_1()
-            .child(Icon::new(icon).xsmall().flex_shrink_0())
+            .gap(pill::GAP)
+            .child(Icon::new(icon).with_size(pill::ICON).flex_shrink_0())
             .child(
                 div()
                     .max_w(rems(MACHINE_LABEL_REMS))
