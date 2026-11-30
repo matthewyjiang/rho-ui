@@ -9,8 +9,8 @@ use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
-        write_program, FakeDaemon, PullRequestMethods, ReportMethod, Script, SessionLists, Started,
-        TuiJob, KEY_AUTH, LOGIN_AUTH, LOGIN_URL, TUI_SESSION,
+        FakeDaemon, PullRequestMethods, ReportMethod, Script, SessionLists, Started, TuiJob,
+        KEY_AUTH, LOGIN_AUTH, LOGIN_URL, TUI_SESSION,
     },
     surface::{Node, SurfaceStore},
     AgentSettings, Answer, Attachment, AuthStatus, BackgroundKind, BackgroundStatus,
@@ -1022,6 +1022,8 @@ fn a_daemon_says_how_it_ends_before_it_closes() {
 #[cfg(unix)]
 #[test]
 fn connecting_to_a_running_daemon_never_starts_one() {
+    use rho_ui_core::fake_daemon::write_program;
+
     let dir = tempfile::tempdir().expect("a folder");
     let rho = dir.path().join("rho");
     write_program(&rho, "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\nexit 1\n");
