@@ -8,6 +8,10 @@ Pressing <kbd>Enter</kbd> while a turn runs doesn't queue your message: it steer
 
 When the agent gives a question fallback answers, it continues with them after a timeout, 5 minutes by default, and the conversation notes what it went with. A question that waits behind an earlier one gets its whole timeout once the earlier ones close; until then it shows what the agent will continue with, but no countdown. Your first key, paste or click in the question stops that, and the question waits for you. Setting rho's `[questionnaire] timeout_seconds` to `0` turns the timeout off. The timeout runs on this machine's clock, so a remote machine whose clock is off shifts it.
 
+## Secrets for MCP servers
+
+The agent can ask you for a secret one of rho's MCP servers reads, such as an API key. The daemon saves what you type in its credential store, for that server; the value never reaches the agent, the conversation, or other windows. Such a request never times out, and only you can answer it. <kbd>Escape</kbd> in it declines, rather than stopping the turn. If the daemon refuses the value, type it again: rho-ui doesn't keep it.
+
 ## Background work
 
 Processes, workflow runs and subagents a turn starts can outlive the turn. When one finishes, the daemon starts a turn of its own to give the model the result. rho-ui keeps a history of the work that ended, across restarts. Work that started and ended while rho-ui was closed isn't in it.

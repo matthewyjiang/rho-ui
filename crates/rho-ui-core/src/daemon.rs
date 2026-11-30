@@ -815,6 +815,8 @@ fn session_setup() -> rho_protocol::SessionSetup {
         idle_wake: IdleWake::Turn,
         sign_in: SignIn::Later,
         surfaces: rho_protocol::Surfaces::Drawn,
+        // The input card masks a secret ask, so a session's agent may ask.
+        secret_asks: rho_protocol::SecretAsks::Shown,
         ..Default::default()
     }
 }

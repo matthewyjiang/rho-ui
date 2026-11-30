@@ -438,6 +438,13 @@ pub fn questions() -> Vec<Question> {
     ]
 }
 
+/// The MCP server whose secret the prompt "secret" asks the user for.
+pub const SECRET_SERVER: &str = "github";
+
+/// The variable [`SECRET_SERVER`] reads the secret the prompt "secret" asks
+/// for as.
+pub const SECRET_NAME: &str = "GITHUB_TOKEN";
+
 /// Why the agent asks [`questions`], for the prompt "questions why": one
 /// line of Markdown.
 pub const QUESTION_REASON: &str =
@@ -751,6 +758,15 @@ impl FakeDaemon {
     /// How many open requests clients have held ([`rho_protocol::SESSION_HOLD`]).
     pub fn session_holds(&self) -> usize {
         self.service.lock().session_holds
+    }
+
+    /// The secret the user gave MCP server `server` as `name`, answering a
+    /// secret ask; the daemon stores it, as rho does in its credential
+    /// store.
+    pub fn asked_secret(&self, server: &str, name: &str) -> Option<String> {
+        let state = self.service.lock();
+        let slot = (server.to_owned(), name.to_owned());
+        state.asked_secrets.get(&slot).cloned()
     }
 
     /// Has the daemon find rho `version` installed over its program,
@@ -2875,6 +2891,8 @@ struct State {
     session_worktrees: Vec<WorktreeReport>,
     /// How many requests clients held.
     session_holds: usize,
+    /// The secrets users gave in answer to secret asks, by server and name.
+    asked_secrets: BTreeMap<(String, String), String>,
     /// The upgrade `rho/daemon/status` reports.
     upgrade: Option<PendingUpgrade>,
     /// What `rho/daemon/status` says stopping or restarting would cut short.
@@ -3058,6 +3076,7 @@ impl State {
             worktrees: 0,
             session_worktrees: Vec::new(),
             session_holds: 0,
+            asked_secrets: BTreeMap::new(),
             upgrade: None,
             in_progress: 0,
             skew: None,

@@ -32,12 +32,17 @@ use crate::{
     workspaces,
 };
 
-/// A masked box for an API key.
-pub(crate) fn key_box(window: &mut Window, cx: &mut App) -> Entity<InputState> {
+/// A masked box for a key or other secret, with `placeholder` naming it.
+pub(crate) fn key_box(
+    placeholder: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
+    let placeholder = placeholder.into();
     cx.new(|cx| {
         InputState::new(window, cx)
             .masked(true)
-            .placeholder("API key")
+            .placeholder(placeholder)
     })
 }
 
@@ -289,7 +294,7 @@ impl SignInSlot {
         window: &mut Window,
         cx: &mut Context<'_, V>,
     ) -> Self {
-        let key = key_box(window, cx);
+        let key = key_box("API key", window, cx);
         let (saved_auths, saved_machine) = (auths.clone(), machine.clone());
         let subscriptions = [
             cx.observe(&auths, |_, _, cx| cx.notify()),

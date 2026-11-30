@@ -80,7 +80,7 @@ impl KeyInput {
         window: &mut Window,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
-        let state = sign_in::key_box(window, cx);
+        let state = sign_in::key_box("API key", window, cx);
         let (saved_machine, saved_auth) = (machine.clone(), auth.to_owned());
         let subscription = cx.subscribe_in(
             &state,

@@ -1640,7 +1640,8 @@ impl SessionView {
 
     /// Sends `answer` to open request `request`, whose card takes no other
     /// answer meanwhile. Once the daemon takes it, the request closes; if
-    /// not, the card takes an answer again, filled in as it was.
+    /// not, the card takes an answer again, filled in as it was, but for a
+    /// secret ([`InputCard::answer_failed`]).
     fn answer(
         &mut self,
         request: InputId,
@@ -1655,7 +1656,13 @@ impl SessionView {
             let sent = daemon.answer(&id, request, &answer).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(error) = sent {
-                    let _ = card.update(cx, InputCard::answer_failed);
+                    // The keyboard goes back to the card, which sending
+                    // took it from, so what the user types next, such as
+                    // a secret again, doesn't land in the composer.
+                    let _ = card.update(cx, |card, cx| {
+                        card.answer_failed(cx);
+                        card.focus(window, cx);
+                    });
                     this.error = Some(format!("Couldn't send the answer: {error}"));
                     cx.notify();
                     return;

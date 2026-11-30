@@ -1,10 +1,14 @@
 //! The card pinned above a session's composer while a turn waits for a
-//! person: permission to run a tool, approval of a plan, or questions.
+//! person: permission to run a tool, approval of a plan, questions, or a
+//! secret an MCP server reads.
 //!
 //! An approval or a plan approval is a row of buttons, with a text box for
 //! what some of them carry: a denial's reason, a plan approval's feedback.
 //! Questions are GPUI Kit's questionnaire, one question at a time, beside
-//! Decline, under why the agent asks, if it says.
+//! Decline, under why the agent asks, if it says. A secret is the sign-in
+//! screen's masked key box, with Save (Enter) and Decline (Esc); the box
+//! empties as the value goes, and stays empty if the daemon refuses it, so
+//! the secret never lingers in the card.
 //!
 //! A request with a timeout shows its countdown to the agent carrying on
 //! with its own fallback answer, and what the agent assumes in it. One
@@ -48,6 +52,8 @@ use rho_ui_core::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, Questions, Suggestion,
     Timeout,
 };
+
+use crate::{sign_in, StopTurn};
 
 /// How often the countdown redraws.
 const TICK: Duration = Duration::from_secs(1);
@@ -94,6 +100,11 @@ enum Body {
         decline: InputChoice,
         /// Why the agent asks, parsed once as Markdown.
         reason: Option<Entity<TextViewState>>,
+    },
+    Secret {
+        /// The masked box the user types the secret in.
+        value: Entity<InputState>,
+        decline: InputChoice,
     },
     Unsupported,
 }
@@ -191,6 +202,22 @@ impl InputCard {
                     reason: reason.map(|reason| cx.new(|cx| TextViewState::markdown(reason, cx))),
                 }
             }
+            Form::Secret { name, decline, .. } => {
+                let value = sign_in::key_box(name.clone(), window, cx);
+                subscriptions.push(cx.subscribe_in(
+                    &value,
+                    window,
+                    |this: &mut Self, _, event: &InputEvent, window, cx| {
+                        if let InputEvent::PressEnter { .. } = event {
+                            this.save_secret(window, cx);
+                        }
+                    },
+                ));
+                Body::Secret {
+                    value,
+                    decline: decline.clone(),
+                }
+            }
             Form::Unsupported => Body::Unsupported,
         };
         let mut card = Self {
@@ -230,7 +257,8 @@ impl InputCard {
     }
 
     /// The answer didn't reach the daemon: the card takes one again, with
-    /// what the user filled in still there.
+    /// what the user filled in still there; but for a secret, which the
+    /// box let go as it was sent, so the user types it again.
     pub(crate) fn answer_failed(&mut self, cx: &mut Context<'_, Self>) {
         self.sending = false;
         cx.notify();
@@ -247,11 +275,19 @@ impl InputCard {
     }
 
     /// Moves the keyboard into the card: to the current question, or its
-    /// choice the agent marked, or else the default answer.
+    /// choice the agent marked, or a secret's box, or else the default
+    /// answer.
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
-        let Body::Questions { state, .. } = &self.body else {
-            window.focus(&self.default_focus, cx);
-            return;
+        let state = match &self.body {
+            Body::Questions { state, .. } => state,
+            Body::Secret { value, .. } => {
+                value.update(cx, |value, cx| value.focus(window, cx));
+                return;
+            }
+            Body::Choices { .. } | Body::Unsupported => {
+                window.focus(&self.default_focus, cx);
+                return;
+            }
         };
         let current = state.read(cx).current_item().cloned();
         let marked = self.marked_choice(current.as_deref());
@@ -308,6 +344,38 @@ impl InputCard {
 
     fn choose(&mut self, choice: &InputChoice, cx: &mut Context<'_, Self>) {
         let answer = choice.answer(&self.typed(cx));
+        self.send(answer, cx);
+    }
+
+    /// Saves the secret typed in the box, unless it is blank or an answer
+    /// is on its way. The box empties first, so the value lives on only in
+    /// the answer on its way to the daemon.
+    fn save_secret(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Body::Secret { value, .. } = &self.body else {
+            return;
+        };
+        if self.sending {
+            return;
+        }
+        let Some(answer) = Answer::secret(&value.read(cx).value()) else {
+            return;
+        };
+        value.update(cx, |value, cx| value.set_value("", window, cx));
+        self.send(answer, cx);
+    }
+
+    /// Declines the secret, emptying the box of anything typed. Esc in the
+    /// card does this too: it would otherwise stop the turn, which
+    /// withdraws the ask without an answer.
+    fn decline_secret(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Body::Secret { value, decline } = &self.body else {
+            return;
+        };
+        if self.sending {
+            return;
+        }
+        let answer = decline.answer("");
+        value.update(cx, |value, cx| value.set_value("", window, cx));
         self.send(answer, cx);
     }
 
@@ -376,15 +444,19 @@ impl InputCard {
         });
         let questions = match &self.body {
             Body::Questions { state, .. } => Some(state),
-            Body::Choices { .. } | Body::Unsupported => None,
+            Body::Choices { .. } | Body::Secret { .. } | Body::Unsupported => None,
         };
         let muted = cx.theme().muted_foreground;
-        let (icon, title) = match questions {
-            Some(_) => (
+        let (icon, title) = match &self.body {
+            Body::Questions { .. } => (
                 Icon::new(Lucide::MessageCircleQuestionMark).text_color(muted),
                 muted,
             ),
-            None => (
+            Body::Secret { .. } => (
+                Icon::new(Lucide::KeyRound).text_color(cx.theme().warning),
+                cx.theme().foreground,
+            ),
+            Body::Choices { .. } | Body::Unsupported => (
                 Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning),
                 cx.theme().foreground,
             ),
@@ -746,6 +818,38 @@ impl Render for InputCard {
                     )
                 })
                 .into_any_element(),
+            Body::Secret { value, decline } => {
+                let save = Button::new("secret-save")
+                    .small()
+                    .primary()
+                    .label("Save")
+                    .disabled(self.sending)
+                    .on_click(cx.listener(|this, _, window, cx| this.save_secret(window, cx)));
+                // Not `buttons`: declining empties the box, which takes the
+                // window.
+                let decline = Button::new(SharedString::from(format!("approval-{}", decline.id())))
+                    .small()
+                    .outline()
+                    .label(decline.label().to_owned())
+                    .disabled(self.sending)
+                    .on_click(cx.listener(|this, _, window, cx| this.decline_secret(window, cx)));
+                h_flex()
+                    .gap_2()
+                    // Esc anywhere in the row declines, before the session
+                    // view takes it to stop the turn.
+                    .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
+                        this.decline_secret(window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(rems(12.))
+                            .child(Input::new(value).id("secret-value").small().mask_toggle()),
+                    )
+                    .child(save)
+                    .child(decline)
+                    .into_any_element()
+            }
             Body::Unsupported => gpui_kit::Empty.into_any_element(),
         };
         v_flex()

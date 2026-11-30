@@ -31,7 +31,7 @@ use rho_protocol::{
     PluginsInstallResponse, PluginsListParams, PluginsListResponse, PluginsRemoveParams,
     PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams,
     PluginsUpdateResponse, ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse,
-    RestartCost, RpcError, Service, SessionAnswerParams, SessionAnswerResponse,
+    RestartCost, RpcError, SecretAsk, Service, SessionAnswerParams, SessionAnswerResponse,
     SessionAttachParams, SessionAttachResponse, SessionBackgroundListAnswer,
     SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams,
     SessionCancelResponse, SessionChange, SessionEvent, SessionForkParams, SessionForkResponse,
@@ -462,6 +462,8 @@ fn reply(answer: &InputAnswer) -> String {
             format!("you answered {}", answers.collect::<Vec<_>>().join("; "))
         }
         InputAnswer::Decline => "you declined".to_owned(),
+        // Never the value: rho keeps it from the agent.
+        InputAnswer::Secret { .. } => "you gave the secret".to_owned(),
         _ => "you chose something else".to_owned(),
     }
 }
@@ -470,7 +472,9 @@ fn reply(answer: &InputAnswer) -> String {
 /// `ls`: [`super::questions`], with [`super::QUESTION_REASON`] for "questions
 /// why", [`super::QUESTION_REASON_AT_LENGTH`] for "questions why at length",
 /// a timeout for "questions timeout", and one whose clock waits, as if
-/// behind an older request, for "questions queued"; or a plan approval.
+/// behind an older request, for "questions queued"; a plan approval; or,
+/// for "secret", [`super::SECRET_NAME`] of MCP server
+/// [`super::SECRET_SERVER`].
 fn other_ask(prompt: &str) -> Option<(Ask, Option<InputTimeout>)> {
     let questions = |reason: Option<&str>| {
         Ask::Question(QuestionAsk {
@@ -501,6 +505,17 @@ fn other_ask(prompt: &str) -> Option<(Ask, Option<InputTimeout>)> {
             Ask::PlanApproval(PlanApprovalAsk {
                 plan: "1. Read the parser\n2. Split it in two".to_owned(),
                 modes: vec![PermissionMode::AllowEdits, PermissionMode::Auto],
+            }),
+            None,
+        )),
+        "secret" => Some((
+            Ask::Secret(SecretAsk {
+                server: super::SECRET_SERVER.to_owned(),
+                name: super::SECRET_NAME.to_owned(),
+                reason: Some("To read the repo's pull requests".to_owned()),
+                destination: rho_protocol::SecretDestination::Http {
+                    url: "https://api.githubcopilot.com/mcp/".to_owned(),
+                },
             }),
             None,
         )),
@@ -537,6 +552,23 @@ fn lang_timeout() -> InputTimeout {
         },
         reason: assumption.clone(),
         assumption: Some(assumption),
+    }
+}
+
+/// Why rho would refuse `answer` to `ask`: a secret takes only a value that
+/// isn't empty, or a decline. The fake also refuses the value "refuse", so
+/// a test can make an answer fail.
+fn refusal(ask: &Ask, answer: &InputAnswer) -> Option<&'static str> {
+    match (ask, answer) {
+        (Ask::Secret(_), InputAnswer::Secret { value }) if value.expose().is_empty() => {
+            Some("a secret must not be empty")
+        }
+        (Ask::Secret(_), InputAnswer::Secret { value }) if value.expose() == "refuse" => {
+            Some("the fake daemon refuses this secret")
+        }
+        (Ask::Secret(_), InputAnswer::Secret { .. } | InputAnswer::Decline) => None,
+        (Ask::Secret(_), _) => Some("a secret takes a value or a decline"),
+        _ => None,
     }
 }
 
@@ -1003,6 +1035,13 @@ impl Service for Fake {
         }
         let mut state = self.lock();
         let session = state.session(&params.session)?;
+        let asked = session.turn.as_ref().and_then(|turn| turn.input.as_ref());
+        if let Some(refused) = asked
+            .filter(|request| request.id == params.request)
+            .and_then(|request| refusal(&request.ask, &params.answer))
+        {
+            return Err(RpcError::new(ErrorCode::InvalidParams, refused));
+        }
         let open = session
             .turn
             .as_mut()
@@ -1016,6 +1055,11 @@ impl Service for Fake {
         let (tool, turn_id) = (turn.tool.clone(), turn.id.clone());
         let answered = (&request, Resolution::Answered, &params.answer);
         session.go_on(answered, &tool, &turn_id);
+        // The daemon stores a secret itself, as `rho/mcp/secret/set` does.
+        if let (Ask::Secret(ask), InputAnswer::Secret { value }) = (&request.ask, &params.answer) {
+            let slot = (ask.server.clone(), ask.name.clone());
+            state.asked_secrets.insert(slot, value.expose().to_owned());
+        }
         Ok(SessionAnswerResponse {})
     }
 
