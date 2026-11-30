@@ -2,14 +2,19 @@
 //! signed in to, each with Sign out, and Add provider, a menu of the rest.
 //! One picked there joins the list to be signed in (see
 //! [`crate::sign_in`]), and leaves it again if removed first; a profile
-//! signed out goes back to the menu. Below is the credential store Rho
-//! keeps them in, which can be changed here unless `RHO_CREDENTIAL_STORE`
-//! chooses it.
+//! signed out goes back to the menu. Below, Refresh models fetches the
+//! model lists again (`providers/models.rs`), and the credential store Rho
+//! keeps sign-ins in can be changed unless `RHO_CREDENTIAL_STORE` chooses
+//! it.
 //!
 //! Every machine's Rho has its own sign-ins. With more than one machine, a
 //! picker heads the page; this machine shows first. Opening the page, or
 //! picking a machine, reads its sign-ins again, as a sign-in made in a
 //! terminal reaches rho-ui no other way.
+
+mod models;
+
+use std::collections::BTreeMap;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -35,6 +40,7 @@ use crate::{
     auths::{Auths, Profiles},
     design::space,
     machines::{unreachable_note, MachineId, Machines},
+    model_refresh::ModelRefresh,
     sign_in,
 };
 
@@ -46,6 +52,8 @@ pub(super) struct ProvidersFields {
     adding: Vec<Adding>,
     /// The machine whose profiles `adding` are.
     adding_on: Option<MachineId>,
+    /// The refreshes of each machine's model lists made here.
+    model_refreshes: BTreeMap<MachineId, ModelRefresh>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -109,6 +117,7 @@ impl ProvidersFields {
             machine: PickedMachine::new(),
             adding: Vec::new(),
             adding_on: None,
+            model_refreshes: BTreeMap::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -263,7 +272,7 @@ impl SettingsView {
             } else {
                 "Sign in to another, with an account or an API key."
             };
-            items.push(add_item(&machine, offered, description, view));
+            items.push(add_item(&machine, offered, description, view.clone()));
         }
         if items.is_empty() {
             items.push(SettingItem::new(
@@ -272,6 +281,7 @@ impl SettingsView {
             ));
         }
         page = page.group(SettingGroup::new().title("Sign-ins").items(items));
+        page = page.group(self.models_group(&machine, &view));
         if let Some(store) = auths.store(&machine) {
             let store = self.store_item(&machine, store, cx);
             page = page.group(SettingGroup::new().title("Storage").item(store));

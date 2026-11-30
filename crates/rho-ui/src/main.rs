@@ -42,6 +42,7 @@ mod local;
 mod machine_icon;
 mod machines;
 mod mcp_status;
+mod model_refresh;
 mod no_project;
 mod parts;
 mod path_links;

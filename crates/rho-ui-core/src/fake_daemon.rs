@@ -234,6 +234,11 @@
 //!   [`Script::pull_requests`] [`PullRequestMethods::Unserved`], the
 //!   daemon is from before pull requests: every pull request method
 //!   answers `MethodNotFound`.
+//! - `rho/model/refresh` answers one list for provider `fake` while a
+//!   profile is signed in, and the models.dev catalog, until
+//!   [`FakeDaemon::answer_model_refresh`] says otherwise; the models
+//!   [`FakeDaemon::release_models`] released join the lists then
+//!   (`fake_daemon/models.rs`).
 //! - [`FakeDaemon::replaying`] serves sessions a real rho daemon sent, as
 //!   [`Recorder`] recorded them, in place of the sessions above, and
 //!   reports that daemon's version (`fake_daemon/recorded.rs`).
@@ -285,6 +290,7 @@ mod configured;
 mod hold;
 mod listener;
 mod mcp;
+mod models;
 mod plugins;
 mod processes;
 mod pull_requests;
@@ -1622,6 +1628,9 @@ struct Settings {
     /// A recorded session's options, which [`Self::options`] reports in
     /// place of its own ([`FakeDaemon::replaying`]).
     recorded: Option<Box<SessionOptions>>,
+    /// Models a refresh of the model lists found since the session
+    /// loaded ([`FakeDaemon::release_models`]), after [`MODELS`].
+    released: Vec<ModelChoice>,
 }
 
 impl Settings {
@@ -1633,6 +1642,7 @@ impl Settings {
             fast: false,
             added_dirs: Vec::new(),
             recorded: None,
+            released: Vec::new(),
         }
     }
 
@@ -1676,7 +1686,10 @@ impl Settings {
             model: ModelOptions {
                 current: self.model.clone(),
                 auth: KEY_AUTH.to_owned(),
-                available: model_choices(&MODELS),
+                available: model_choices(&MODELS)
+                    .into_iter()
+                    .chain(self.released.iter().cloned())
+                    .collect(),
             },
             reasoning: Some(ReasoningOptions {
                 current: self.reasoning,
@@ -2822,6 +2835,8 @@ struct State {
     /// The models a model setting may take, which every client that read
     /// them follows.
     models: watch::Sender<Arc<ModelList>>,
+    /// What `rho/model/refresh` finds and answers.
+    model_refresh: models::FakeModelRefresh,
     auth: FakeAuth,
     pull_requests: FakePullRequests,
     reports: FakeReports,
@@ -2982,6 +2997,7 @@ impl State {
             config_files: FakeConfigFiles::default(),
             secrets: FakeSecrets::default(),
             models: watch::Sender::new(Arc::new(model_list(&MODELS))),
+            model_refresh: models::FakeModelRefresh::default(),
             auth: FakeAuth::new(&script),
             pull_requests: FakePullRequests::new(script.pull_requests),
             reports: FakeReports::new(script.reports),

@@ -1542,6 +1542,19 @@ impl SettingsService for Fake {
         Ok(ModelWatch::new(self.lock().models.subscribe()))
     }
 
+    async fn refresh_models(
+        &self,
+        _: rho_protocol::ModelRefreshParams,
+    ) -> Result<rho_protocol::ModelRefreshResponse, RpcError> {
+        let wait = self
+            .lock()
+            .answer_holds
+            .of(Answers::ModelRefreshes)
+            .arrive();
+        hold::released(wait).await?;
+        Ok(self.lock().refresh_models())
+    }
+
     async fn list_mcp_servers(&self, params: McpListParams) -> Result<McpListResponse, RpcError> {
         self.lock().configured_mcp(&params)
     }
