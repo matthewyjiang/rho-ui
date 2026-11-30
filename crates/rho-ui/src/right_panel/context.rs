@@ -16,19 +16,19 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     accordion::Accordion, button::Button, h_flex, hover_card::HoverCard, progress::Progress,
-    spinner::Spinner, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::{
     div, px, relative, rems, Anchor, AnyElement, App, Context, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, WeakEntity, Window,
+    Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{
     ContextMessageKind, Daemon, PromptSourceKind, ReportError, SessionCompactionReport,
     SessionContextReport, SessionId, SessionProviderContextReport, ToolSchemaOrigin,
 };
 
-use super::message;
+use super::report_read::{Placeholder, ReportRead};
 use crate::session_view::SessionView;
 use crate::{time::took, usage::tokens, workspaces::tilde};
 
@@ -162,36 +162,20 @@ fn category(source: Source, mut parts: Vec<(String, u64)>) -> Category {
 /// The Context surface of [`super::RightPanel`], for one session, which
 /// says which daemon to read and when.
 pub(super) struct ContextSurface {
-    /// What the latest read that found them found, which shows through
-    /// later reads that find nothing.
-    reports: Option<Reports>,
-    /// Why the latest read found nothing, until the next read starts.
-    failed: Option<ReportError>,
+    reads: ReportRead<Reports>,
     /// The sources whose parts show.
     open: Vec<Source>,
-    /// The read under way; a newer one replaces it.
-    load: Task<()>,
-    /// Whether that read hasn't landed yet.
-    reading: bool,
     /// The view of the session read, which compacts on the model that
     /// wrote what the left-out line counts.
     view: WeakEntity<SessionView>,
-    /// Reads landed, for UI tests.
-    #[cfg(test)]
-    landed: usize,
 }
 
 impl ContextSurface {
     pub(super) fn new() -> Self {
         Self {
-            reports: None,
-            failed: None,
+            reads: ReportRead::new(),
             open: Vec::new(),
-            load: Task::ready(()),
-            reading: false,
             view: WeakEntity::new_invalid(),
-            #[cfg(test)]
-            landed: 0,
         }
     }
 
@@ -205,42 +189,27 @@ impl ContextSurface {
         cx: &mut Context<'_, Self>,
     ) {
         self.view = view;
-        self.failed = None;
-        self.reading = true;
-        cx.notify();
-        self.load = cx.spawn(async move |this, cx| {
-            let read = Reports::read(daemon, session).await;
-            let _ = this.update(cx, |this, cx| this.landed(read, cx));
-        });
+        let read = Reports::read(daemon, session);
+        self.reads
+            .start(read, |this: &mut Self| &mut this.reads, cx);
     }
 
     /// Whether the latest read may have gone out before the daemon loaded
-    /// the session: it found it unloaded, or it hasn't landed, so its
-    /// answer may yet say so. A read once the session is loaded should
-    /// replace it.
+    /// the session, as [`ReportRead::may_predate_load`].
     pub(super) fn may_predate_load(&self) -> bool {
-        self.reading || self.failed == Some(ReportError::NotLoaded)
-    }
-
-    fn landed(&mut self, read: Result<Reports, ReportError>, cx: &mut Context<'_, Self>) {
-        self.reading = false;
-        match read {
-            Ok(reports) => self.reports = Some(reports),
-            Err(error) => self.failed = Some(error),
-        }
-        #[cfg(test)]
-        {
-            self.landed += 1;
-        }
-        cx.notify();
+        self.reads.may_predate_load()
     }
 
     /// Why the latest read found nothing, the context's tokens the surface
     /// last found, and how many reads have landed, for UI tests.
     #[cfg(test)]
     pub(super) fn state(&self) -> (Option<ReportError>, Option<u64>, usize) {
-        let tokens = self.reports.as_ref().map(|reports| reports.context.tokens);
-        (self.failed.clone(), tokens, self.landed)
+        let tokens = self.reads.shown().map(|reports| reports.context.tokens);
+        (
+            self.reads.failed().cloned(),
+            tokens,
+            self.reads.landed_count(),
+        )
     }
 
     /// What fills the context, by source; a source opens to its parts.
@@ -301,24 +270,14 @@ impl ContextSurface {
 
 impl Render for ContextSurface {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let Some(reports) = &self.reports else {
-            let spinner = || Some(Spinner::new().into_any_element());
-            let body = match &self.failed {
-                None => message("Reading the session's context…", spinner()),
-                Some(ReportError::Busy) => {
-                    message("A turn is running. The context shows once it ends.", None)
-                }
-                // It reads again once the session is loaded.
-                Some(ReportError::NotLoaded) => {
-                    message("Waiting for rho to load the session…", spinner())
-                }
-                Some(ReportError::Unserved) => message(
-                    "This machine's rho is too old to report on sessions. Update rho to see \
-                     what fills the context.",
-                    None,
-                ),
-                Some(ReportError::Daemon(error)) => message(error.to_string(), None),
-            };
+        let Some(reports) = self.reads.shown() else {
+            let body = self.reads.placeholder(Placeholder {
+                reading: "Reading the session's context…",
+                busy: "A turn is running. The context shows once it ends.",
+                unserved: "This machine's rho is too old to report on sessions. Update rho to \
+                           see what fills the context."
+                    .to_owned(),
+            });
             return div()
                 .id("context-empty")
                 .test_support()

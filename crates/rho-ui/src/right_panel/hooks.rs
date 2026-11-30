@@ -17,7 +17,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     accordion::Accordion, alert::Alert, button::Button, description_list::DescriptionList, h_flex,
-    spinner::Spinner, tag::Tag, v_flex, ActiveTheme as _, Icon, Sizable as _,
+    tag::Tag, v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
     div, rems, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
@@ -29,6 +29,7 @@ use rho_ui_core::{
     HooksReloadOutcome, Report, ReportError, SessionHooksReport, SessionId,
 };
 
+use super::report_read::{Placeholder, ReportRead};
 use super::{context::status_line, message};
 use crate::{
     configured::{event_name, trust_hint, warning_line},
@@ -82,11 +83,7 @@ enum Reloading {
 /// The Hooks surface of [`super::RightPanel`], for one session, which
 /// says which daemon to read and when.
 pub(super) struct HooksSurface {
-    /// What the latest read that found it found, which shows through
-    /// later reads that find nothing.
-    read: Option<Read>,
-    /// Why the latest read found nothing, until the next read starts.
-    failed: Option<ReportError>,
+    reads: ReportRead<Read>,
     /// The daemon and session the latest read asked, which Reload asks.
     target: Option<(Daemon, SessionId)>,
     /// The session's machine, for how to trust its projects' hooks.
@@ -94,32 +91,20 @@ pub(super) struct HooksSurface {
     /// The hooks shown open, by their id and status: rho lists an edited
     /// hook twice under its id.
     open: Vec<(String, HookStatus)>,
-    /// The read under way; a newer one replaces it.
-    load: Task<()>,
-    /// Whether that read hasn't landed yet.
-    reading: bool,
     reloading: Reloading,
     /// The reload under way.
     reload_task: Task<()>,
-    /// Reads landed, for UI tests.
-    #[cfg(test)]
-    landed: usize,
 }
 
 impl HooksSurface {
     pub(super) fn new(machine: MachineId) -> Self {
         Self {
-            read: None,
-            failed: None,
+            reads: ReportRead::new(),
             target: None,
             machine,
             open: Vec::new(),
-            load: Task::ready(()),
-            reading: false,
             reloading: Reloading::Idle,
             reload_task: Task::ready(()),
-            #[cfg(test)]
-            landed: 0,
         }
     }
 
@@ -145,36 +130,19 @@ impl HooksSurface {
         let Some((daemon, session)) = self.target.clone() else {
             return;
         };
-        self.failed = None;
-        self.reading = true;
-        cx.notify();
-        self.load = cx.spawn(async move |this, cx| {
+        let read = async move {
             let home = daemon.info().home().map(PathBuf::from);
-            let read = daemon
-                .session_report::<SessionHooksReport>(&session)
-                .await
-                .map(|report| Read { report, home });
-            let _ = this.update(cx, |this, cx| this.landed(read, cx));
-        });
+            let report = daemon.session_report::<SessionHooksReport>(&session).await;
+            report.map(|report| Read { report, home })
+        };
+        self.reads
+            .start(read, |this: &mut Self| &mut this.reads, cx);
     }
 
     /// Whether the latest read may have gone out before the daemon loaded
-    /// the session, as [`super::context::ContextSurface::may_predate_load`].
+    /// the session, as [`ReportRead::may_predate_load`].
     pub(super) fn may_predate_load(&self) -> bool {
-        self.reading || self.failed == Some(ReportError::NotLoaded)
-    }
-
-    fn landed(&mut self, read: Result<Read, ReportError>, cx: &mut Context<'_, Self>) {
-        self.reading = false;
-        match read {
-            Ok(read) => self.read = Some(read),
-            Err(error) => self.failed = Some(error),
-        }
-        #[cfg(test)]
-        {
-            self.landed += 1;
-        }
-        cx.notify();
+        self.reads.may_predate_load()
     }
 
     /// Asks the session's daemon to load its hooks files again, then
@@ -201,14 +169,14 @@ impl HooksSurface {
     /// What the surface last read, for UI tests.
     #[cfg(test)]
     pub(super) fn state(&self) -> HooksRead {
-        let hooks = self.read.as_ref().map_or_else(Vec::new, |read| {
+        let hooks = self.reads.shown().map_or_else(Vec::new, |read| {
             let hooks = read.report.hooks.iter();
             hooks.map(|hook| (hook.id.clone(), hook.status)).collect()
         });
         HooksRead {
-            failed: self.failed.clone(),
+            failed: self.reads.failed().cloned(),
             hooks,
-            landed: self.landed,
+            landed: self.reads.landed_count(),
         }
     }
 
@@ -266,7 +234,7 @@ impl HooksSurface {
 
     /// Why the latest read found nothing, when the list is an older read's.
     fn render_unread(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let text = match self.failed.as_ref()? {
+        let text = match self.reads.failed()? {
             ReportError::Busy => {
                 "A turn is running, so this is from before it. It reads again once the turn ends."
                     .to_owned()
@@ -446,27 +414,15 @@ impl HooksSurface {
 
 impl Render for HooksSurface {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let Some(read) = &self.read else {
-            let spinner = || Some(Spinner::new().into_any_element());
-            let body = match &self.failed {
-                None => message("Reading the session's hooks…", spinner()),
-                Some(ReportError::Busy) => {
-                    message("A turn is running. The hooks show once it ends.", None)
-                }
-                // It reads again once the session is loaded.
-                Some(ReportError::NotLoaded) => {
-                    message("Waiting for rho to load the session…", spinner())
-                }
-                Some(ReportError::Unserved) => message(
-                    format!(
-                        "This machine's rho is too old to report hooks without reloading \
-                         them. {}",
-                        update_rho()
-                    ),
-                    None,
+        let Some(read) = self.reads.shown() else {
+            let body = self.reads.placeholder(Placeholder {
+                reading: "Reading the session's hooks…",
+                busy: "A turn is running. The hooks show once it ends.",
+                unserved: format!(
+                    "This machine's rho is too old to report hooks without reloading them. {}",
+                    update_rho()
                 ),
-                Some(ReportError::Daemon(error)) => message(error.to_string(), None),
-            };
+            });
             return empty(body);
         };
         let report = &read.report;

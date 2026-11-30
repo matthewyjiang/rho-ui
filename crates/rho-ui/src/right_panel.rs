@@ -36,6 +36,7 @@ mod files;
 mod hooks;
 mod lead_work;
 mod pull_request;
+mod report_read;
 mod tabs;
 mod terminal;
 
