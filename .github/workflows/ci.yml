@@ -15,6 +15,13 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Our own crates' debug info: line tables only, as the dependencies'
+  # ([profile.dev.package."*"]), so a backtrace still names file and line.
+  # Full debug info made rebuilding rho-ui for `cargo test` take 27 s,
+  # against 20 s with line tables (4 jobs, Linux). The dependencies don't
+  # change, but rust-cache keys on CARGO_* variables, so changing this
+  # starts the cache over.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   check:
@@ -47,14 +54,35 @@ jobs:
         with:
           lavapipe: true
 
+      # rust-cache restores its exact key, else the newest cache whose key
+      # starts with the same prefix: `key` below, the OS, and a hash of the
+      # Rust version and CARGO_*/RUST* variables (CARGO_PROFILE_DEV_DEBUG
+      # above too). The rest of the exact key hashes Cargo.lock and the
+      # member crates' manifests, so a dependency edit restores main's last
+      # cache and rebuilds what changed. The root manifest is in neither, so
+      # its [profile] sections, which change how every dependency builds,
+      # go into the prefix here. Only they do: the whole file sent every
+      # version bump or dependency edit to a cold build on every OS.
+      - name: Hash the root's [profile] sections
+        id: profile
+        shell: bash
+        run: echo "hash=$(awk '/^\[/ { p = /^\[profile/ } p' Cargo.toml | tr -d '\r' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
       # A cold build takes 8 to 13 minutes a step, almost all of it
-      # dependencies, so keep them even when a test fails. rust-cache keys
-      # on the member crates' manifests, not the root one, so the root's
-      # [profile] goes into the key here.
+      # dependencies, so keep them even when a test fails. Bump the key's v
+      # to start every OS over from a cold build.
+      #
+      # Only main saves. A PR reads main's cache (with a new Cargo.lock,
+      # main's closest), and its own copies, 1.3 to 1.9 GB an OS, pushed
+      # the repository past GitHub's 10 GB, which evicted main's: 6 of 16
+      # runs built some OS cold. A cancelled PR run also saved a half-built
+      # cache that later runs restored as a hit. Main cancels no run, and a
+      # failed test there still leaves a whole build to save.
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          key: ${{ hashFiles('Cargo.toml') }}
+          key: v2-profile-${{ steps.profile.outputs.hash }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings

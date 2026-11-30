@@ -13,7 +13,10 @@
 //! The wasm build needs one thing stable Rust doesn't give:
 //! `wasm_thread`, under GPUI's web platform, names a nightly feature even
 //! when unused, so these let that one crate build on stable with
-//! `RUSTC_BOOTSTRAP=wasm_thread`.
+//! `RUSTC_BOOTSTRAP=wasm_thread`. proc-macro2's build script reruns when
+//! `RUSTC_BOOTSTRAP` changes, which rebuilt every proc macro and all that
+//! uses them on each switch between a native build and a web one, so the
+//! web build has a target directory of its own ([`wasm_target_dir`]).
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -104,6 +107,14 @@ fn target_dir() -> PathBuf {
     std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root().join("target"), PathBuf::from)
 }
 
+/// Where the web build builds: a target directory of its own, inside
+/// [`target_dir`], so it never rebuilds the native build's dependencies
+/// (see the module docs). Also its build directory, where Cargo keeps what
+/// decides a rebuild, in case a configured one is shared.
+fn wasm_target_dir() -> PathBuf {
+    target_dir().join("wasm")
+}
+
 /// `cargo` with `args`, from the workspace's root.
 fn cargo(args: &[&str]) -> Command {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
@@ -116,7 +127,12 @@ fn cargo(args: &[&str]) -> Command {
 /// `args`.
 fn wasm_cargo(subcommand: &str, args: &[&str]) -> Result<Command> {
     let mut command = cargo(&[subcommand, "--target", WASM_TARGET]);
-    command.args(args).env("RUSTC_BOOTSTRAP", "wasm_thread");
+    let dir = wasm_target_dir();
+    command
+        .args(args)
+        .env("RUSTC_BOOTSTRAP", "wasm_thread")
+        .env("CARGO_TARGET_DIR", &dir)
+        .env("CARGO_BUILD_BUILD_DIR", &dir);
     let unset: Vec<_> = [(WASM_CC, "clang"), (WASM_AR, "llvm-ar")]
         .into_iter()
         .filter(|(variable, _)| std::env::var_os(variable).is_none())
@@ -187,7 +203,7 @@ fn web(profile: Profile) -> Result<()> {
         Profile::Release => "release",
         Profile::Dev => "debug",
     };
-    let wasm = target_dir()
+    let wasm = wasm_target_dir()
         .join(WASM_TARGET)
         .join(profile_dir)
         .join("rho-ui.wasm");
