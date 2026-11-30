@@ -48,6 +48,8 @@ A release build checks GitHub for a newer release when it starts, then hourly, a
 
 rho-ui and rho update together: rho-ui installs everything you leave checked, each machine's rho restarts into its update once nothing would be cut short, and rho-ui restarts into its own last, 5 seconds after every install ends. **Not now** puts off the restart until you choose it. An update that fails, or a machine that doesn't come back, holds off rho-ui's restart until it's fixed, or you restart rho-ui yourself. Your sessions keep running in the daemon across the restart, but text you haven't sent is lost.
 
+Each rho-ui release names the rho it was built against. A machine whose rho is older is listed with rho-ui, to update together. You can leave it out, but some of rho-ui won't work there until it's updated, and its row says so. If that rho isn't out yet, rho-ui's row says which machines can't get it, and rho-ui works there as it can.
+
 Running the install script again updates rho-ui too.
 
 Only a release laid out as the install script lays it out updates itself, including one you installed by hand as below: `rho-ui` (`rho-ui.exe`) on Linux and Windows, `Rho.app` on macOS. A renamed copy and a build from source never do. On macOS an update also links `rho-ui` into `~/.local/bin`, or into `RHO_UI_INSTALL_DIR` if that's set where rho-ui runs.

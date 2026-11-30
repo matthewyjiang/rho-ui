@@ -1,5 +1,6 @@
 //! rho-ui's own releases on GitHub: whether one newer than this rho-ui is
-//! out ([`newer_release`]), and installing it over this rho-ui
+//! out ([`newer_release`]), which Rho it needs ([`rho_needed`]), and
+//! installing it over this rho-ui
 //! ([`install_release`]) with that release's own install script, the one
 //! its docs tell people to run. Only an [`Installation`] the scripts made
 //! can be updated in place.
@@ -20,11 +21,17 @@ use crate::{
 /// share.
 const LATEST: &str = "https://github.com/matthewyjiang/rho-ui/releases/latest";
 
-/// How long `curl` may take to ask for [`LATEST`] or fetch an install
-/// script, in seconds: each took under half a second here, so this only
+/// How long `curl` may take to ask for [`LATEST`], or fetch an install
+/// script or a release's `needs-rho`, in seconds: each took under half a
+/// second here (`needs-rho`, found or not, 0.04 to 0.18 s), so this only
 /// stops one that hangs. The release's own download, inside the script,
 /// has no limit: on a slow link it takes as long as it takes.
 const FETCH_LIMIT_SECS: &str = "60";
+
+/// The URL of `path` in rho-ui's repository at release `version`'s tag.
+fn at_tag(version: &str, path: &str) -> String {
+    format!("https://raw.githubusercontent.com/matthewyjiang/rho-ui/v{version}/{path}")
+}
 
 /// A rho-ui that the install scripts put in place, which an update
 /// replaces: on macOS `Rho.app`, elsewhere `rho-ui` (`rho-ui.exe`), the
@@ -129,6 +136,48 @@ fn newer(redirect: &str, current: &str) -> Result<Option<String>, String> {
     Ok((latest > current).then(|| tag.to_owned()))
 }
 
+/// Which Rho release `version` needs, from the `needs-rho` file at its tag:
+/// the Rho whose `rho-protocol` it was built against, so the oldest that
+/// takes every request it makes. `None` for a release from before the file.
+/// Runs `curl`, as [`newer_release`] does.
+///
+/// # Errors
+///
+/// Fails if `curl` can't run or reach GitHub, or the file names no version.
+pub async fn rho_needed(version: &str) -> Result<Option<semver::Version>, DaemonError> {
+    let url = at_tag(version, "needs-rho");
+    on_own_thread(move || {
+        let output = output(platform::background_command("curl").args([
+            "-sS",
+            "--max-time",
+            FETCH_LIMIT_SECS,
+            "-w",
+            "\n%{http_code}",
+            &url,
+        ]))?;
+        succeeded(&output, &output.stderr)?;
+        needed(&String::from_utf8_lossy(&output.stdout))
+            .map_err(|why| DaemonError::Unreachable(format!("which Rho rho-ui needs: {why}")))
+    })
+    .await?
+}
+
+/// The version what `curl` printed names: the file, then the HTTP status on
+/// a line of its own. GitHub answers 404 for a tag without the file.
+fn needed(printed: &str) -> Result<Option<semver::Version>, String> {
+    let (file, status) = printed
+        .trim_end()
+        .rsplit_once('\n')
+        .unwrap_or(("", printed.trim()));
+    match status {
+        "404" => Ok(None),
+        "200" => semver::Version::parse(file.trim())
+            .map(Some)
+            .map_err(|error| format!("{:?}: {error}", file.trim())),
+        status => Err(format!("GitHub answered {status}")),
+    }
+}
+
 /// Installs release `version` over `installation` with the release's
 /// install script: `install.sh` with `sh` on Linux and macOS,
 /// `install.ps1` with `powershell` on Windows. The script checks it
@@ -143,9 +192,13 @@ pub async fn install_release(
     version: &str,
     installation: &Installation,
 ) -> Result<(), DaemonError> {
-    let script = format!(
-        "https://raw.githubusercontent.com/matthewyjiang/rho-ui/v{version}/scripts/install.{}",
-        if cfg!(windows) { "ps1" } else { "sh" }
+    let script = at_tag(
+        version,
+        if cfg!(windows) {
+            "scripts/install.ps1"
+        } else {
+            "scripts/install.sh"
+        },
     );
     let mut command = install_command(&script);
     let (setting, dir) = &installation.dir;
@@ -218,7 +271,46 @@ pub fn relaunch(
 
 #[cfg(test)]
 mod tests {
-    use super::newer;
+    use super::{needed, newer};
+
+    /// A release names the Rho it needs, one from before the file names
+    /// none, and anything else GitHub answers is an error.
+    #[test]
+    fn a_release_says_which_rho_it_needs() {
+        assert_eq!(
+            needed("3.8.0\n\n200"),
+            Ok(Some(semver::Version::new(3, 8, 0)))
+        );
+        assert_eq!(needed("404: Not Found\n404"), Ok(None));
+        assert!(needed("three\n200").is_err());
+        assert!(needed("\n500").is_err());
+    }
+
+    /// The `needs-rho` file names the Rho whose `rho-protocol` the
+    /// workspace builds against: rho 3.N releases rho-protocol 1.N (rho's
+    /// tags `rho-coding-agent-v3.6.0` and `-v3.7.0` carry rho-protocol
+    /// 1.6.0 and 1.7.0). A bump of one without the other fails here.
+    #[test]
+    fn needs_rho_follows_the_rho_protocol_built_against() {
+        let needs = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../needs-rho"));
+        let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
+        let protocol = lock
+            .split("[[package]]")
+            .find(|package| package.contains("name = \"rho-protocol\""))
+            .and_then(|package| {
+                package
+                    .lines()
+                    .find_map(|line| line.strip_prefix("version = "))
+            })
+            .expect("Cargo.lock has rho-protocol");
+        let protocol = semver::Version::parse(protocol.trim_matches('"')).expect("its version");
+        let needs = semver::Version::parse(needs.trim()).expect("needs-rho names a version");
+        assert_eq!(
+            (needs.major, needs.minor),
+            (protocol.major + 2, protocol.minor),
+            "needs-rho {needs} isn't the Rho that released rho-protocol {protocol}"
+        );
+    }
 
     /// Versions compare as versions, not strings, and a build newer than
     /// the latest release, as a build from main is, is offered nothing.
