@@ -23,6 +23,7 @@ use rho_ui_core::platform;
 
 use super::SidebarView;
 use crate::{
+    badge::Mark,
     design::FIELD,
     machine_icon::MachineIcon,
     machines::{MachineId, MachineStatus, MachineTag, Machines, Place},
@@ -165,29 +166,33 @@ impl Part {
 struct ProjectChoice {
     place: Place,
     name: SharedString,
-    initials: SharedString,
+    mark: Mark,
     /// Its machine, when that isn't this machine.
     machine: Option<MachineTag>,
 }
 
 impl ProjectChoice {
-    /// `place`'s name and initials: its workspace's once the sidebar has
-    /// read it, else its folder's.
+    /// `place`'s name and badge: its workspace's once the sidebar has read
+    /// it, else its folder's.
     fn new(place: Place, workspaces: &Workspaces, machines: &Machines) -> Self {
-        let (name, initials) = workspaces.find(&[&place]).map_or_else(
+        let (name, mark) = workspaces.find(&[&place]).map_or_else(
             || {
                 let folder = repo::folder(&place.path);
-                (folder.name.clone().into(), folder.initials().into())
+                let mark = Mark {
+                    initials: folder.initials().into(),
+                    icon: None,
+                };
+                (folder.name.into(), mark)
             },
             |ix| {
                 let workspace = workspaces.get(ix);
-                (workspace.name.clone(), workspace.initials.clone())
+                (workspace.name.clone(), workspace.mark())
             },
         );
         Self {
             machine: machines.remote_tag(&place.machine),
             name,
-            initials,
+            mark,
             place,
         }
     }

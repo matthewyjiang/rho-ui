@@ -173,7 +173,7 @@ impl Rows<'_> {
                 on: chosen,
                 dimmed: !chosen && !self.filter.projects().is_empty(),
                 count: Some(families),
-                mark: badge(project.initials.clone()).into_any_element(),
+                mark: badge(project.mark.clone()).into_any_element(),
             },
             on_click(self.view, move |filter| filter.toggle_project(&place)),
             on_click(self.view, move |filter| filter.only_project(&only)),

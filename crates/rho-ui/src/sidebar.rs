@@ -65,7 +65,7 @@ use gpui_kit::{
 use rho_ui_core::{Job, NewSessionMark, SessionMark, SessionSummary};
 
 use crate::{
-    badge::Badge,
+    badge::{Badge, Mark},
     design::{space, CHROME, FIELD, PANE_INSET, TOOL},
     leads::Kind,
     machines::{
@@ -1328,7 +1328,7 @@ impl SidebarView {
             title: row.title(),
             projects: projects
                 .iter()
-                .map(|project| (project.initials.clone(), project.name.clone()))
+                .map(|project| (project.mark(), project.name.clone()))
                 .collect(),
             branch: workspace.branch.clone(),
             machine,
@@ -2070,8 +2070,8 @@ fn named<'a>(
 }
 
 /// A workspace's badge, a line of the sidebar's text tall.
-fn badge(initials: SharedString) -> Badge {
-    Badge::new(initials, rems(LINE_REMS))
+fn badge(mark: Mark) -> Badge {
+    Badge::new(mark, rems(LINE_REMS))
 }
 
 /// The widest age [`time::relative_age`] gives below a year, in the rows'
@@ -2131,8 +2131,8 @@ fn row_bg(state: RowState, theme: &Theme) -> Option<Hsla> {
 /// Built with the row, so the card needs nothing from the view.
 struct Card {
     title: SharedString,
-    /// Each project's initials and name.
-    projects: Vec<(SharedString, SharedString)>,
+    /// Each project's badge and name.
+    projects: Vec<(Mark, SharedString)>,
     branch: Option<SharedString>,
     machine: Option<MachineTag>,
     wakes: Option<String>,
@@ -2153,8 +2153,8 @@ impl Card {
             // The icon plus a gap: unbordered lists have no padding.
             .label_width(rems(LINE_REMS + 0.75));
         // Each project on a line of its own: the card has the room.
-        for (initials, name) in &self.projects {
-            details = details.item(badge(initials.clone()).into_any_element(), name.clone(), 1);
+        for (mark, name) in &self.projects {
+            details = details.item(badge(mark.clone()).into_any_element(), name.clone(), 1);
         }
         if let Some(branch) = &self.branch {
             details = details.item(muted(Lucide::GitBranch), branch.clone(), 1);

@@ -1473,7 +1473,7 @@ impl ProjectList {
             .accessibility_label(workspace.name.clone())
             .child(
                 row(
-                    Badge::new(workspace.initials.clone(), rems(1.75)).into_any_element(),
+                    Badge::new(workspace.mark(), rems(1.75)).into_any_element(),
                     workspace.name.clone(),
                     path,
                     cx,
@@ -1674,7 +1674,7 @@ impl ListDelegate for ProjectList {
 /// directories' list of projects draws the same.
 pub(crate) fn project_row(workspace: &Workspace, cx: &App) -> Div {
     row(
-        Badge::new(workspace.initials.clone(), rems(1.75)).into_any_element(),
+        Badge::new(workspace.mark(), rems(1.75)).into_any_element(),
         workspace.name.clone(),
         div().truncate().child(workspace.path.clone()),
         cx,
