@@ -15,6 +15,13 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Our own crates' debug info: line tables only, as the dependencies'
+  # ([profile.dev.package."*"]), so a backtrace still names file and line.
+  # Full debug info made rebuilding rho-ui for `cargo test` take 27 s,
+  # against 20 s with line tables (4 jobs, Linux). The dependencies don't
+  # change, but rust-cache keys on CARGO_* variables, so changing this
+  # starts the cache over.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   check:
