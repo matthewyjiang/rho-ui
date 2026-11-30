@@ -198,7 +198,8 @@ pub enum Lead {
     /// Working with other sessions: calls that name the session they acted
     /// on ([`ToolCall::session`]), counted by session.
     Sessions,
-    /// Tool calls of a kind, counted by call.
+    /// Tool calls of a kind, counted by call; reads by the file each names
+    /// ([`ToolCall::path`]), a read that names none as a file of its own.
     Tool(ToolKind),
 }
 
@@ -216,10 +217,13 @@ impl Lead {
 /// (sessions, edits, commands, reads, searches, fetches, others) and counts
 /// the rest; a row of thoughts alone is "Thought (×2)". The calls that
 /// name a session count once per session they name, as "worked with 2
-/// sessions": a lead prompts and waits on the same worker.
+/// sessions": a lead prompts and waits on the same worker. Reads count
+/// once per file, as "read 1 file" for three reads of one; edits count by
+/// call, as "made 4 edits" for four of one file.
 pub fn summary(entries: &[Entry]) -> Summary {
     let mut counts = [0usize; ORDER.len()];
     let mut sessions = Vec::new();
+    let mut files = Vec::new();
     let mut thoughts = 0;
     for step in entries.iter().filter_map(Entry::as_step) {
         match step {
@@ -227,7 +231,14 @@ pub fn summary(entries: &[Entry]) -> Summary {
             Step::Tool(tool) => match tool.session() {
                 Some(session) if !sessions.contains(&session) => sessions.push(session),
                 Some(_) => {}
-                None => counts[slot(Lead::Tool(tool.kind()))] += 1,
+                None => match (tool.kind(), tool.path()) {
+                    (ToolKind::Read, Some(file)) if files.contains(&file) => {}
+                    (ToolKind::Read, Some(file)) => {
+                        files.push(file);
+                        counts[slot(Lead::Tool(ToolKind::Read))] += 1;
+                    }
+                    (kind, _) => counts[slot(Lead::Tool(kind))] += 1,
+                },
             },
             Step::Thought(_) => thoughts += 1,
         }
@@ -274,6 +285,7 @@ const ORDER: [(Lead, &str, &str); 7] = [
     // Calls, not files: four edits of one file are "made 4 edits".
     (Lead::Tool(ToolKind::Edit), "made", "edit"),
     (Lead::Tool(ToolKind::Execute), "ran", "command"),
+    // Files: three reads of one file are "read 1 file".
     (Lead::Tool(ToolKind::Read), "read", "file"),
     (Lead::Tool(ToolKind::Search), "searched code", "time"),
     (Lead::Tool(ToolKind::Fetch), "fetched", "page"),
@@ -342,7 +354,8 @@ mod tests {
     use super::*;
     use crate::{Session, SessionId, SessionUpdate};
 
-    /// A session built from daemon events: `("tool", kind)`,
+    /// A session built from daemon events: `("tool", kind)`, `("read",
+    /// path)` for a read whose input names `path`,
     /// `("session", id)` for a finished call that names session `id`,
     /// `("thought", text)`, `("agent", text)`, `("notice", text)` or
     /// `("user", text)`.
@@ -352,6 +365,9 @@ mod tests {
             let event = match *what {
                 "tool" => serde_json::json!({"type": "tool_call",
                     "id": format!("t{n}"), "title": "x", "kind": text}),
+                "read" => serde_json::json!({"type": "tool_call",
+                    "id": format!("t{n}"), "title": "x", "kind": "read",
+                    "raw_input": {"path": text}}),
                 "session" => serde_json::json!({"type": "tool_call",
                     "id": format!("t{n}"), "title": "x", "kind": "other", "status": "completed",
                     "content": [{"type": "session", "session": text}]}),
@@ -471,8 +487,18 @@ mod tests {
             "edits count by call, as four of one file are"
         );
         assert_eq!(
+            summary_text(&entries(&[
+                ("read", "src/a.rs"),
+                ("read", "./src/a.rs"),
+                ("read", "src/b/../a.rs"),
+            ])),
+            "Read 1 file",
+            "reads count by the file they name, however it is written"
+        );
+        assert_eq!(
             summary_text(&tools(&["read", "execute", "execute", "read"])),
-            "Ran 2 commands and read 2 files"
+            "Ran 2 commands and read 2 files",
+            "a read that names no file counts as a file of its own"
         );
         assert_eq!(
             summary_text(&tools(&["fetch", "search", "edit", "read", "other"])),
