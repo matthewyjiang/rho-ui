@@ -233,13 +233,13 @@ fn summary_item(
 ) -> SettingItem {
     let prune = run_pass(worktrees, machine, Pass::Prune);
     let removable = summary.removable;
-    let field = SettingField::render(move |_, _, _| {
+    let field = SettingField::render(move |options, _, _| {
         let prune = Rc::clone(&prune);
         div().when(removable, |this| {
             this.child(
                 Button::new("worktrees-remove")
                     .primary()
-                    .small()
+                    .with_size(options.size())
                     .label("Remove")
                     .loading(running == Some(Pass::Prune))
                     .disabled(running.is_some())
@@ -271,9 +271,10 @@ fn refresh_button(
     let check = run_pass(worktrees, machine, Pass::Check);
     move |_, _| {
         let check = Rc::clone(&check);
+        // Small, as Kit's own Reset in the page's header is.
         Button::new("worktrees-refresh")
             .ghost()
-            .xsmall()
+            .small()
             .icon(IconName::RotateCw)
             .tooltip("Check again")
             .loading(running == Some(Pass::Check))

@@ -17,7 +17,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -63,13 +63,15 @@ pub(crate) fn save_key(
 /// The controls that sign `profile` in on `machine`, by its kind: `key`
 /// and Save for an API key, or Sign in for a login, which gives way to
 /// the login's page and code while it waits. `ids` starts each element's
-/// ID, so two places that show one profile tell theirs apart.
+/// ID, so two places that show one profile tell theirs apart. They take
+/// `size`: a Settings page's, or the sign-in card's.
 pub(crate) fn controls(
     ids: &str,
     auths: &Entity<Auths>,
     machine: &MachineId,
     profile: &AuthSummary,
     key: Option<&Entity<InputState>>,
+    size: Size,
     cx: &App,
 ) -> AnyElement {
     let state = auths.read(cx);
@@ -84,14 +86,14 @@ pub(crate) fn controls(
                     div().flex_1().min_w_0().child(
                         Input::new(key)
                             .id(SharedString::from(format!("{ids}-key")))
-                            .small()
+                            .with_size(size)
                             .mask_toggle(),
                     ),
                 )
                 .child(
                     Button::new(SharedString::from(format!("{ids}-save")))
                         .primary()
-                        .small()
+                        .with_size(size)
                         .label("Save")
                         .loading(busy)
                         .on_click(move |_, window, cx| {
@@ -102,13 +104,13 @@ pub(crate) fn controls(
         }
         (AuthKind::Login, _) => match state.login(machine) {
             Some(login) if login.auth == profile.auth => {
-                login_progress(ids, auths, machine, login.prompt(), cx)
+                login_progress(ids, auths, machine, login.prompt(), size, cx)
             }
             other => {
                 let (auths, machine) = (auths.clone(), machine.clone());
                 Button::new(SharedString::from(format!("{ids}-login")))
                     .primary()
-                    .small()
+                    .with_size(size)
                     .label("Sign in")
                     // One login at a time per machine.
                     .disabled(other.is_some())
@@ -146,11 +148,13 @@ fn browser_elsewhere(machine: &MachineId) -> Option<String> {
 /// A login under way: until its prompt arrives, that it is starting;
 /// then what to do, the page with a button to copy it, any code to enter
 /// there, also to copy, and a spinner while it waits. Cancel stops it.
+/// Its buttons take `size`.
 fn login_progress(
     ids: &str,
     auths: &Entity<Auths>,
     machine: &MachineId,
     prompt: Option<&LoginPrompt>,
+    size: Size,
     cx: &App,
 ) -> AnyElement {
     let muted = cx.theme().muted_foreground;
@@ -158,7 +162,7 @@ fn login_progress(
         let (auths, machine) = (auths.clone(), machine.clone());
         Button::new(SharedString::from(format!("{ids}-cancel")))
             .ghost()
-            .small()
+            .with_size(size)
             .label("Cancel")
             .on_click(move |_, _, cx| {
                 auths.update(cx, |auths, cx| auths.cancel_login(&machine, cx));
@@ -187,7 +191,7 @@ fn login_progress(
         let page = page.clone();
         Button::new(SharedString::from(format!("{ids}-page")))
             .link()
-            .small()
+            .with_size(size)
             .label(shown)
             .tooltip("Open the page again")
             .on_click(move |_, _, cx| cx.open_url(&page))
@@ -392,6 +396,8 @@ impl SignInSlot {
                     &self.machine,
                     profile,
                     Some(&self.key),
+                    // A card above the composer keeps its controls small.
+                    Size::Small,
                     cx,
                 ))
                 .when_some(note, |this, note| {

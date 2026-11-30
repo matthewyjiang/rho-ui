@@ -258,7 +258,7 @@ impl SettingsView {
         let status_text = SharedString::from(status);
         let status_item = SettingItem::new(
             "Status",
-            SettingField::render(move |_, _, cx| {
+            SettingField::render(move |options, _, cx| {
                 let (forges, machine) = (forges.clone(), refreshed.clone());
                 h_flex()
                     .gap_2()
@@ -274,7 +274,7 @@ impl SettingsView {
                     .child(
                         Button::new(refresh_id.clone())
                             .ghost()
-                            .xsmall()
+                            .with_size(options.size())
                             .icon(IconName::RotateCw)
                             .tooltip("Check again")
                             .on_click(move |_, _, cx| {
