@@ -225,6 +225,9 @@ pub(crate) enum DaemonAction {
     Connect(MachineId),
     /// Restart the daemon, once the user confirms what that cuts short.
     Restart(MachineId),
+    /// Restart the daemon now: the user confirmed where they asked, which
+    /// said what it cuts short.
+    RestartNow(MachineId),
     /// Stop the daemon, once the user confirms what that cuts short.
     Stop(MachineId),
 }

@@ -89,6 +89,12 @@ impl RhoApp {
         match action {
             DaemonAction::Connect(machine) => self.connect(machine, window, cx),
             DaemonAction::Restart(machine) => self.confirm(machine, Control::Restart, window, cx),
+            DaemonAction::RestartNow(machine) => {
+                if let Some(daemon) = self.daemon(machine).cloned() {
+                    self.expect_restart(machine);
+                    self.restart_daemon(machine, daemon, window, cx);
+                }
+            }
             DaemonAction::Stop(machine) => self.confirm(machine, Control::Stop, window, cx),
         }
     }

@@ -20,9 +20,10 @@
 //! search hides machines or keeps to chosen projects, shown as chips under
 //! the search while it does (see [`filter`]), and the footer says
 //! which machines aren't connected, with what would fix it (Retry, a
-//! restart of a daemon too old for rho-ui or of another build, an update
-//! of rho-ui for one newer than it, Start for one that stopped), and why
-//! any remote machine's repositories couldn't be read.
+//! restart of a daemon of another build, Start for one that stopped), why
+//! any remote machine's repositories couldn't be read, and in one entry,
+//! how rho-ui's and every Rho's updates are doing ([`crate::updates`]),
+//! which also covers a daemon of another version.
 //!
 //! Drag the open sidebar's right edge to resize it, and double-click the
 //! edge for its default width. The sidebar collapses to a rail of buttons;
@@ -64,7 +65,6 @@ use gpui_kit::{
 use rho_ui_core::{Job, NewSessionMark, SessionMark, SessionSummary};
 
 use crate::{
-    app_update::{self, AppUpdate},
     badge::Badge,
     leads::Kind,
     machines::{
@@ -74,7 +74,7 @@ use crate::{
     project_stack::{self, session_projects, session_workspaces, Naming, ProjectStack},
     projects::Projects,
     pull_requests::{Focus, PullRequests},
-    rho_install::{render_offer, Installs},
+    rho_install::{render_install, Installs},
     session_list::{
         DraftRow, Family, Fold, FoldLine, Item, JobSession, LiveSession, Named, Pressing, Row,
         SavedSession, SessionList, Status, SHELF_PAGE,
@@ -85,6 +85,7 @@ use crate::{
     time,
     title_bar::TOP_ROW_REMS,
     unseen::Unseen,
+    updates::{self, Updates},
     window_chrome::{self, DragArea, MovesWindow as _},
     workspaces::{Workspace, Workspaces},
 };
@@ -350,10 +351,10 @@ pub(crate) struct SidebarView {
     list: SessionList,
     workspaces: Entity<Workspaces>,
     machines: Entity<Machines>,
-    /// Each machine's rho, which the footer offers to install or update.
+    /// Each machine's rho, which the footer offers to install.
     installs: Entity<Installs>,
-    /// A newer rho-ui, which the footer offers to install.
-    app_update: Entity<AppUpdate>,
+    /// rho-ui's and every Rho's updates, which the footer sums up.
+    updates: Entity<Updates>,
     projects: Entity<Projects>,
     /// Each active row's PR, which its branch line marks, and whether its
     /// agent watches one, which its status says.
@@ -383,10 +384,10 @@ pub(crate) struct SidebarModels {
     pub(crate) workspaces: Entity<Workspaces>,
     /// Labels each row's machine.
     pub(crate) machines: Entity<Machines>,
-    /// What each machine's rho needs, which the footer offers.
+    /// Each machine's rho, which the footer offers to install.
     pub(crate) installs: Entity<Installs>,
-    /// A newer rho-ui, which the footer offers.
-    pub(crate) app_update: Entity<AppUpdate>,
+    /// rho-ui's and every Rho's updates, which the footer sums up.
+    pub(crate) updates: Entity<Updates>,
     /// What the filter offers.
     pub(crate) projects: Entity<Projects>,
     /// Each active row's PR.
@@ -407,7 +408,7 @@ impl SidebarView {
             workspaces,
             machines,
             installs,
-            app_update,
+            updates,
             projects,
             prs,
         } = models;
@@ -430,7 +431,7 @@ impl SidebarView {
                 this.rebuild(cx);
             }),
             cx.observe(&installs, |_, _, cx| cx.notify()),
-            cx.observe(&app_update, |_, _, cx| cx.notify()),
+            cx.observe(&updates, |_, _, cx| cx.notify()),
             // A set of PRs answered or changed: the marks follow, and the
             // rows whose agents took up a watch or ended one move.
             cx.observe(&prs, |this, _, cx| this.rebuild(cx)),
@@ -448,7 +449,7 @@ impl SidebarView {
             workspaces,
             machines,
             installs,
-            app_update,
+            updates,
             projects,
             prs,
             layout: state.layout,
@@ -1626,19 +1627,15 @@ impl SidebarView {
             .into_any_element()
     }
 
-    /// A newer rho-ui, then what each machine's rho needs: installing,
-    /// updating, or a restart into the newer one its daemon waits to run.
-    /// Without a session on screen, the main pane offers this machine's
-    /// install itself.
+    /// Rho to install on each machine that hasn't it. Without a session on
+    /// screen, the main pane offers this machine's install itself. Updates
+    /// are the Updates entry's.
     fn render_offers(&self, cx: &App) -> Vec<AnyElement> {
         let machines = self.machines.read(cx);
         let installs = self.installs.read(cx);
-        let app = self.app_update.read(cx).offer().map(|offer| {
-            let offer = app_update::render_offer(&self.app_update, offer, cx);
-            div().px_3().child(offer).into_any_element()
-        });
-        app.into_iter()
-            .chain(machines.iter().filter_map(|machine| {
+        machines
+            .iter()
+            .filter_map(|machine| {
                 let offer = installs.offer(&machine.id, cx)?;
                 if machine.id.is_local()
                     && self.list.on_screen().is_none()
@@ -1647,9 +1644,10 @@ impl SidebarView {
                     return None;
                 }
                 let label = machines.tag(&machine.id).map(|tag| tag.label);
-                let offer = render_offer(&self.installs, &machine.id, label.as_deref(), &offer, cx);
+                let offer =
+                    render_install(&self.installs, &machine.id, label.as_deref(), &offer, cx)?;
                 Some(div().px_3().child(offer).into_any_element())
-            }))
+            })
             .collect()
     }
 
@@ -1661,7 +1659,6 @@ impl SidebarView {
     /// restart would change.
     fn render_status(
         &self,
-        machines: &Machines,
         machine: &MachineId,
         (label, on): (&str, &str),
         status: &MachineStatus,
@@ -1692,10 +1689,16 @@ impl SidebarView {
             alert_with(kind, Alert::error(id, why).title(title), buttons)
         };
         let shown = match status {
+            // The Updates entry says what isn't right with the rest, and
+            // its dialog what to do.
             MachineStatus::Ready {
                 another_build: false,
                 ..
-            } => return None,
+            }
+            | MachineStatus::OlderDaemon { .. }
+            | MachineStatus::OlderRho
+            | MachineStatus::NewerDaemon
+            | MachineStatus::NotBack(_) => return None,
             MachineStatus::Connecting => h_flex()
                 .px_3()
                 .gap_1()
@@ -1713,37 +1716,9 @@ impl SidebarView {
                 let why = skew_note(version, restart_runs);
                 alert_with("skew", skew_alert(machine, on, why), buttons)
             }
-            MachineStatus::OlderDaemon { .. } => error(
-                "older-daemon",
-                format!("Rho{on} is older than rho-ui"),
-                machines::OLDER_DAEMON.into(),
-                if machines.restarts_older(machine) {
-                    vec![retry(), restart()]
-                } else {
-                    vec![retry()]
-                },
-            ),
-            MachineStatus::OlderRho => error(
-                "older-rho",
-                format!("Rho{on} is older than rho-ui"),
-                machines::OLDER_RHO.into(),
-                vec![retry()],
-            ),
-            MachineStatus::NewerDaemon => error(
-                "newer-daemon",
-                format!("Rho{on} is newer than rho-ui"),
-                machines::NEWER_DAEMON.into(),
-                vec![retry()],
-            ),
             MachineStatus::Failed(why) => error(
                 "unreachable",
                 format!("Can't reach {label}"),
-                why.clone(),
-                vec![retry()],
-            ),
-            MachineStatus::NotBack(why) => error(
-                "not-back",
-                format!("Rho{on} didn't come back"),
                 why.clone(),
                 vec![retry()],
             ),
@@ -1813,14 +1788,7 @@ impl SidebarView {
                     MachineStatus::Ready { version, .. } => installs.restart_runs(machine, version),
                     _ => None,
                 };
-                troubles.extend(self.render_status(
-                    machines,
-                    machine,
-                    named,
-                    status,
-                    restart_runs,
-                    muted,
-                ));
+                troubles.extend(self.render_status(machine, named, status, restart_runs, muted));
             }
         }
         let workspaces = self.workspaces.read(cx);
@@ -1837,12 +1805,17 @@ impl SidebarView {
                 why.clone(),
             ));
         }
+        let entry = self.updates.read(cx).entry(cx).map(|entry| {
+            let entry = updates::render_entry(&self.updates, &self.machines, &entry, cx);
+            div().px_1().child(entry)
+        });
         v_flex()
             .flex_shrink_0()
             .py_2()
             .gap_1()
             .children(troubles)
             .children(offers)
+            .children(entry)
             .child(
                 // The toggle's inset, so Settings stays put in the rail.
                 h_flex().px_3().gap_2().child(settings_button(cx)).children(

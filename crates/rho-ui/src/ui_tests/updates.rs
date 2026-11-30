@@ -1,0 +1,214 @@
+//! The Updates entry and dialog (`updates.rs`): rho-ui's own update and
+//! each machine's Rho installed as one run, rho-ui restarting into its own
+//! last, and a failure kept to its row. Each machine's rho is a fake
+//! written as a POSIX sh script, so these run on Unix only.
+
+use futures::channel::mpsc::{self, UnboundedSender};
+
+use std::{cell::Cell, rc::Rc};
+
+use crate::{app_update::FakeRelease, updates::RESTART_COUNTDOWN};
+
+use super::*;
+
+/// Offers rho-ui 0.9.0 in `ui`, as a release build's check finds it. The
+/// returned sender says how each install of it ends; the count is of the
+/// restarts into it.
+fn offer_app_update(
+    ui: &mut Harness,
+) -> (UnboundedSender<Result<(), SharedString>>, Rc<Cell<usize>>) {
+    let (outcomes, ends) = mpsc::unbounded();
+    let release = FakeRelease::new(ends);
+    let restarts = Rc::clone(&release.restarts);
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let app_update = app.read(cx).updates().read(cx).app_update().clone();
+        app_update.update(cx, |app_update, cx| {
+            app_update.pretend("0.9.0", release, cx);
+        });
+    });
+    (outcomes, restarts)
+}
+
+/// rho-ui and the Rho on two machines update as one run: one entry and
+/// one dialog list them, and leaving one out says so in its row. Each Rho
+/// restarts under rho-ui while it installs, which connects again by
+/// itself; once every install ended, rho-ui counts down and restarts into
+/// its own update.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn updates_install_together_and_rho_ui_restarts_last() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let rho = dir.path().join("rho");
+    write_gated_rho(&rho);
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
+    let DaemonTarget::Socket(remote_socket) = remote.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("box")];
+    let machines = Machines {
+        settings,
+        remote_sockets: vec![("box".to_owned(), remote_socket)],
+        rho: Some(rho),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("updates", local.target(), Some(local), machines);
+    let (installs, restarts) = offer_app_update(&mut ui);
+    ui.wait_until("three updates out", |window, cx, app| {
+        is_visible(window, "updates-entry")
+            && entry(app, cx) == Some(UpdatesEntry::Available { count: 3 })
+    });
+    ui.shot("available");
+    open_updates(&mut ui);
+    ui.shot("choosing");
+    ui.click("update-check-box");
+    ui.wait_until("box left out", |_, cx, app| {
+        app.updates()
+            .read(cx)
+            .left_out(&UpdateItem::Rho(MachineId::remote("box")))
+    });
+    ui.shot("left-out");
+    ui.click("update-check-box");
+
+    ui.click("updates-update");
+    wait_for_file(&mut ui, &dir.path().join("updating"), "rho update to start");
+    ui.wait_until("all three installing", |_, cx, app| {
+        entry(app, cx)
+            == Some(UpdatesEntry::Updating {
+                at: 1,
+                of: 3,
+                on: "rho-ui".into(),
+            })
+    });
+    ui.shot("installing");
+    ui.click("updates-hide");
+    close_dialogs(&mut ui);
+    ui.shot("footer-installing");
+
+    // Each Rho restarts into its update while `rho update` waits for it.
+    let hellos = (ui.fake().hellos(), remote.hellos());
+    ui.fake().restart();
+    remote.restart();
+    ui.wait_for_daemon("local back", |daemon| daemon.hellos() == hellos.0 + 1);
+    ui.poll(
+        WAIT,
+        "box back",
+        |ui| {
+            ui.frame();
+            remote.hellos() == hellos.1 + 1
+        },
+        Harness::labels_seen,
+    );
+    ui.wait_until("both back, with nothing to retry", |window, cx, app| {
+        [MachineId::local(), MachineId::remote("box")]
+            .iter()
+            .all(|machine| {
+                matches!(
+                    app.machine_status(machine, cx),
+                    Some(MachineStatus::Ready { .. })
+                )
+            })
+            && !is_visible(window, "retry-local")
+            && !is_visible(window, "retry-box")
+    });
+    std::fs::write(dir.path().join("go"), "").expect("the gate");
+    installs.unbounded_send(Ok(())).expect("the install waits");
+    ui.wait_until("the countdown", |window, cx, app| {
+        is_visible(window, "updates-entry")
+            && matches!(entry(app, cx), Some(UpdatesEntry::Restarting { .. }))
+    });
+    assert_eq!(restarts.get(), 0, "not before the countdown");
+    open_updates(&mut ui);
+    ui.shot("countdown");
+    ui.cx.advance_clock(RESTART_COUNTDOWN);
+    ui.frame();
+    assert_eq!(restarts.get(), 1, "rho-ui restarted into its update, last");
+}
+
+/// A Rho whose update fails says so in its row, with what it said behind
+/// Details, and stops rho-ui's own restart; Try again updates that Rho
+/// alone. Not now puts off the restart, which the footer then offers.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_failed_update_stays_in_its_row_and_tries_again_alone() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let rho = dir.path().join("rho");
+    write_program(
+        &rho,
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+case $1 in
+  --version) echo "rho 3.1.0" ;;
+  update)
+    if [ "$2" = --check ]; then
+      if [ -e "$dir/updated" ]; then a=false; else a=true; fi
+      printf '{"current":"3.1.0","latest":"3.2.0","update_available":%s,"method":"script","command":"rho update","needs_terminal":false}\n' "$a"
+    elif [ -e "$dir/fail" ]; then
+      echo "downloading rho 3.2.0" >&2
+      echo "curl: (22) The requested URL returned error: 503" >&2
+      exit 1
+    else
+      touch "$dir/updated"
+    fi ;;
+esac
+"#,
+    );
+    std::fs::write(dir.path().join("fail"), "").expect("the failure");
+    let daemon = FakeDaemon::start(Script::default());
+    let machines = Machines {
+        rho: Some(rho),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("update-failed", daemon.target(), Some(daemon), machines);
+    let (installs, restarts) = offer_app_update(&mut ui);
+    ui.wait_until("two updates out", |_, cx, app| {
+        entry(app, cx) == Some(UpdatesEntry::Available { count: 2 })
+    });
+    open_updates(&mut ui);
+    ui.click("updates-update");
+    installs.unbounded_send(Ok(())).expect("the install waits");
+    let local = UpdateItem::Rho(MachineId::local());
+    let row = local;
+    ui.wait_until("Rho's update failed", move |window, cx, app| {
+        matches!(row_state(app, &row, cx), Some(RowState::Failed { .. }))
+            && is_visible(window, "update-retry-local")
+    });
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let updates = app.read(cx).updates().read(cx);
+        assert_eq!(updates.seconds_left(cx), None, "no restart over a failure");
+        assert_eq!(
+            updates.entry(cx),
+            Some(UpdatesEntry::NeedYou {
+                count: 1,
+                machines: true,
+                one: "Rho on local".into(),
+            })
+        );
+    });
+    ui.shot("failed");
+    ui.click("update-details-local");
+    ui.wait_until("what rho said", |window, _, _| {
+        is_visible(window, "update-said-local")
+    });
+    ui.shot("details");
+
+    std::fs::remove_file(dir.path().join("fail")).expect("the failure");
+    ui.click("update-retry-local");
+    ui.wait_until("the countdown, once it worked", |window, _, _| {
+        is_visible(window, "updates-not-now")
+    });
+    ui.click("updates-not-now");
+    close_dialogs(&mut ui);
+    ui.wait_until("the restart put off", |window, cx, app| {
+        is_visible(window, "updates-entry") && entry(app, cx) == Some(UpdatesEntry::RestartToFinish)
+    });
+    ui.shot("restart-to-finish");
+    open_updates(&mut ui);
+    ui.shot("installed");
+    ui.click("updates-restart-app");
+    ui.frame();
+    assert_eq!(restarts.get(), 1, "restarted on request");
+}

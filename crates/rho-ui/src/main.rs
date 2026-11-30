@@ -79,6 +79,7 @@ mod turn_times;
 #[cfg(test)]
 mod ui_tests;
 mod unseen;
+mod updates;
 mod usage;
 #[cfg(target_family = "wasm")]
 mod web;
@@ -220,6 +221,10 @@ gpui_kit::assets::icon_assets!(
         Gauge,
         // Settings → Plugins.
         Puzzle,
+        // The Updates entry and dialog (`updates.rs`).
+        AppWindow,
+        CircleArrowUp,
+        Unplug,
         // Machine icons (`machine_icon.rs`) the lines above and Kit's
         // default bundle leave out.
         Laptop,

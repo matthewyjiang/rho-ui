@@ -63,6 +63,7 @@ use crate::{
     title_bar::TOP_ROW_REMS,
     turn_times::TurnTimes,
     unseen::Unseen,
+    updates::{Entry as UpdatesEntry, Item as UpdateItem, RowState},
     window_chrome::Chrome,
 };
 
@@ -81,6 +82,8 @@ mod surfaces;
 mod sync;
 mod themes;
 mod tool_steps;
+#[cfg(unix)]
+mod updates;
 
 /// Points the Vulkan loader at lavapipe before `main`, while the process has
 /// one thread and setting a variable races no one; a variable already set
@@ -3955,22 +3958,16 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
         ..Machines::default()
     };
     let mut ui = Harness::open_with("update", daemon.target(), Some(daemon), machines);
-    ui.wait_until("the update offer", |window, _, _| {
-        is_visible(window, "update-rho-local")
+    ui.wait_until("the update offer", |window, cx, app| {
+        is_visible(window, "updates-entry")
+            && entry(app, cx) == Some(UpdatesEntry::Available { count: 1 })
     });
     ui.shot("offered");
+    open_updates(&mut ui);
+    ui.shot("choosing");
 
-    ui.click("update-rho-local");
-    let updating = dir.path().join("updating");
-    ui.poll(
-        WAIT,
-        "rho update to start",
-        |ui| {
-            ui.frame();
-            updating.exists()
-        },
-        Harness::labels_seen,
-    );
+    ui.click("updates-update");
+    wait_for_file(&mut ui, &dir.path().join("updating"), "rho update to start");
     let hellos = ui.fake().hellos();
     ui.fake().restart();
     ui.wait_for_daemon("rho-ui back", |daemon| daemon.hellos() == hellos + 1);
@@ -3984,16 +3981,21 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
         !dir.path().join("updated").exists(),
         "rho update still runs: rho-ui didn't wait for its end"
     );
+    ui.shot("installing");
+    ui.click("updates-hide");
+    close_dialogs(&mut ui);
+    ui.wait_until("the footer keeps track", |window, cx, app| {
+        is_visible(window, "updates-entry")
+            && matches!(entry(app, cx), Some(UpdatesEntry::Updating { .. }))
+    });
     ui.shot("updating");
     std::fs::write(dir.path().join("go"), "").expect("the gate");
-    ui.wait_until(
-        "the update installed and checked again",
-        |window, cx, app| {
-            app.rho_offer(&MachineId::local(), cx).is_none()
-                && !is_visible(window, "update-rho-local")
-        },
-    );
+    ui.wait_until("the update installed and checked again", |_, cx, app| {
+        app.rho_offer(&MachineId::local(), cx).is_none()
+            && entry(app, cx) == Some(UpdatesEntry::UpToDate)
+    });
     assert!(dir.path().join("updated").exists(), "rho update ran");
+    ui.shot("up-to-date");
     // The restart already happened: a stop now is no restart to wait for,
     // and rho-ui doesn't start the daemon again.
     stop_from_elsewhere(&mut ui);
@@ -4018,25 +4020,29 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
     ui.fake().replace_program("3.2.0", 2);
     // Its status is asked now and then, on the app's clock.
     advance_until(&mut ui, UPGRADE_STEP, "the restart offer", |ui| {
-        ui.cx
-            .update_window(ui.window, |_, window, _| {
-                is_visible(window, "restart-rho-local")
-            })
-            .expect("window is open")
+        let app = ui.app.clone();
+        ui.cx.update(|cx| {
+            matches!(
+                app.read(cx).updates().read(cx).entry(cx),
+                Some(UpdatesEntry::Waiting { tasks: 2, .. })
+            )
+        })
     });
     ui.shot("waiting");
 
-    ui.click("restart-rho-local");
-    click_label(&mut ui, "Restart");
+    open_updates(&mut ui);
+    ui.click("update-restart-now-local");
+    ui.wait_until("Restart now asks in its row", |window, _, _| {
+        is_visible(window, "update-restart-confirm-local")
+    });
+    ui.shot("restart-now");
+    ui.click("update-restart-confirm-local");
     ui.wait_for_daemon("the restart", |daemon| daemon.restarts() == 2);
     ui.cx.advance_clock(Duration::from_secs(2));
-    ui.wait_until(
-        "the restarted daemon waits on nothing",
-        |window, cx, app| {
-            app.rho_offer(&MachineId::local(), cx).is_none()
-                && !is_visible(window, "restart-rho-local")
-        },
-    );
+    ui.wait_until("the restarted daemon waits on nothing", |_, cx, app| {
+        app.rho_offer(&MachineId::local(), cx).is_none()
+    });
+    close_dialogs(&mut ui);
     ui.wait_for_daemon("the sessions followed again", |daemon| {
         daemon.attaches("s1") == 2 && daemon.attaches(TUI_SESSION) == 2
     });
@@ -4095,18 +4101,30 @@ fn a_daemon_that_doesnt_come_back_from_a_restart_says_so() {
         Duration::from_secs(1),
         "it didn't come back",
         |ui| {
-            ui.cx
-                .update_window(ui.window, |_, window, _| {
-                    is_visible(window, "not-back-local")
-                })
-                .expect("window is open")
+            let app = ui.app.clone();
+            ui.cx.update(|cx| {
+                matches!(
+                    app.read(cx).machine_status(&MachineId::local(), cx),
+                    Some(MachineStatus::NotBack(_))
+                )
+            })
         },
     );
-    let app = ui.app.clone();
-    assert!(matches!(
-        ui.cx.update(|cx| app.read(cx).machine_status(&local, cx)),
-        Some(MachineStatus::NotBack(_))
-    ));
+    ui.wait_until("the footer says it needs you", |window, cx, app| {
+        is_visible(window, "updates-entry")
+            && matches!(entry(app, cx), Some(UpdatesEntry::NeedYou { count: 1, .. }))
+    });
+    ui.shot("footer");
+    open_updates(&mut ui);
+    let row = UpdateItem::Rho(local.clone());
+    ui.wait_until("its row says so, with Retry", move |window, cx, app| {
+        matches!(row_state(app, &row, cx), Some(RowState::NotBack { .. }))
+            && is_visible(window, "update-connect-local")
+    });
+    ui.click("update-details-local");
+    ui.wait_until("what the connection said", |window, _, _| {
+        is_visible(window, "update-said-local")
+    });
     ui.shot("shown");
 }
 
@@ -4286,21 +4304,25 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
     };
     let mut ui = Harness::open_with("older-daemon", daemon.target(), Some(daemon), machines);
     let local = MachineId::local();
-    ui.wait_until("the restart offered", |window, cx, app| {
-        is_visible(window, "restart-daemon-local")
+    ui.wait_until("the older daemon", |window, cx, app| {
+        is_visible(window, "updates-entry")
             && app.machine_status(&local, cx)
                 == Some(MachineStatus::OlderDaemon { cost: Some(cost) })
     });
+    open_updates(&mut ui);
+    ui.wait_until("the restart offered", |window, _, _| {
+        is_visible(window, "update-restart-older-local")
+    });
     ui.shot("older");
-    ui.click("restart-daemon-local");
+    ui.click("update-restart-older-local");
     shot_dialog(&mut ui, "Restart", "older-confirm");
     click_label(&mut ui, "Restart");
     // Past the dialog's exit, so the next one is the only one.
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.wait_until("the installed Rho found older too", |window, cx, app| {
         app.machine_status(&local, cx) == Some(MachineStatus::OlderRho)
-            && is_visible(window, "retry-local")
-            && !is_visible(window, "restart-daemon-local")
+            && is_visible(window, "update-connect-local")
+            && !is_visible(window, "update-restart-older-local")
     });
     assert!(
         dir.path().join("restarted").exists(),
@@ -4314,11 +4336,11 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
     ui.fake()
         .speak_older_protocol(cost, &dir.path().join("restarted"));
     ui.fake().run_another_build(cost);
-    ui.click("retry-local");
+    ui.click("update-connect-local");
     ui.wait_until("the restart offered again", |window, _, _| {
-        is_visible(window, "restart-daemon-local")
+        is_visible(window, "update-restart-older-local")
     });
-    ui.click("restart-daemon-local");
+    ui.click("update-restart-older-local");
     click_label(&mut ui, "Restart");
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.wait_until("connected after the restart", |_, cx, app| {
@@ -4335,6 +4357,7 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
         3,
         "the restarted daemon took the hello"
     );
+    close_dialogs(&mut ui);
 
     ui.wait_until("the other build's restart offered", |window, _, _| {
         is_visible(window, "restart-daemon-local")
@@ -4407,13 +4430,18 @@ fn a_daemon_on_another_protocol_says_which_side_to_update() {
             matches!(
                 app.machine_status(&older, cx),
                 Some(MachineStatus::OlderDaemon { .. })
-            ) && is_visible(window, "update-rho-local")
+            ) && is_visible(window, "updates-entry")
         },
     );
+    open_updates(&mut ui);
+    ui.wait_until("Rho's update in its row", |window, _, _| {
+        is_visible(window, "update-one-local")
+    });
     ui.shot("older");
-    ui.click("update-rho-local");
+    ui.click("update-one-local");
     connected(&mut ui, &local);
     assert!(dir.path().join("updated").exists(), "rho update ran");
+    close_dialogs(&mut ui);
 
     ui.click("session-local-s1");
     ui.wait_for_daemon("s1 attached", |daemon| daemon.attaches("s1") == 1);
@@ -4422,7 +4450,12 @@ fn a_daemon_on_another_protocol_says_which_side_to_update() {
     let newer = local.clone();
     ui.wait_until("told to update rho-ui", move |window, cx, app| {
         app.machine_status(&newer, cx) == Some(MachineStatus::NewerDaemon)
-            && is_visible(window, "newer-daemon-local")
+            && is_visible(window, "updates-entry")
+    });
+    open_updates(&mut ui);
+    let row = UpdateItem::Rho(local.clone());
+    ui.wait_until("its row says rho-ui is older", move |_, cx, app| {
+        row_state(app, &row, cx) == Some(RowState::Newer)
     });
     ui.shot("newer");
 }
@@ -4456,6 +4489,52 @@ fn upgrade_waits(ui: &mut Harness, version: &str) {
     });
 }
 
+/// Waits for the file at `path` to be there, as a fake program makes it.
+fn wait_for_file(ui: &mut Harness, path: &Path, what: &str) {
+    ui.poll(
+        WAIT,
+        what,
+        |ui| {
+            ui.frame();
+            path.exists()
+        },
+        Harness::labels_seen,
+    );
+}
+
+/// What the footer's Updates entry says, if it shows.
+fn entry(app: &RhoApp, cx: &App) -> Option<UpdatesEntry> {
+    app.updates().read(cx).entry(cx)
+}
+
+/// How the Updates dialog's row of `item` is doing, if it has one.
+fn row_state(app: &RhoApp, item: &UpdateItem, cx: &App) -> Option<RowState> {
+    let rows = app.updates().read(cx).rows(cx);
+    rows.into_iter()
+        .find(|row| row.item == *item)
+        .map(|row| row.state)
+}
+
+/// Opens the Updates dialog from the footer's entry.
+fn open_updates(ui: &mut Harness) {
+    ui.click("updates-entry");
+    ui.wait_until("the Updates dialog", |window, _, _| {
+        is_visible(window, "updates-dialog")
+    });
+    // Past the dialog's entrance.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.frame();
+}
+
+/// Closes every dialog, and waits past their exit.
+fn close_dialogs(ui: &mut Harness) {
+    ui.act(Window::close_all_dialogs);
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("the dialogs closed", |window, _, _| {
+        !is_visible(window, "updates-dialog")
+    });
+}
+
 /// Waits for `machine` to connect.
 fn connected(ui: &mut Harness, machine: &MachineId) {
     let machine = machine.clone();
@@ -4484,11 +4563,13 @@ fn a_stopped_daemon_stays_stopped_until_started() {
     ui.fake().replace_program("3.2.0", 1);
     ui.fake().set_in_progress(1);
     advance_until(&mut ui, UPGRADE_STEP, "the upgrade it waits on", |ui| {
-        ui.cx
-            .update_window(ui.window, |_, window, _| {
-                is_visible(window, "restart-rho-local")
-            })
-            .expect("window is open")
+        let app = ui.app.clone();
+        ui.cx.update(|cx| {
+            matches!(
+                app.read(cx).rho_offer(&MachineId::local(), cx),
+                Some(Offer::Restart { .. })
+            )
+        })
     });
 
     open_settings(&mut ui);

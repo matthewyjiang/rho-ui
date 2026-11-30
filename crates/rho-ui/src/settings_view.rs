@@ -50,7 +50,6 @@ use gpui_kit::{
 };
 
 use crate::{
-    app_update::AppUpdate,
     auths::Auths,
     configured::Configured,
     forge::Forges,
@@ -62,6 +61,7 @@ use crate::{
         update, Notifications, Settings, SmoothScroll, UiScale, DEFAULT_CODE_FONT, DEFAULT_UI_FONT,
     },
     sidebar::SidebarView,
+    updates::Updates,
     workspaces::Workspaces,
     worktrees::Worktrees,
 };
@@ -149,8 +149,8 @@ pub(crate) struct AppState {
     pub(crate) forges: Entity<Forges>,
     /// Each machine's rho, for About: installing and updating.
     pub(crate) installs: Entity<Installs>,
-    /// rho-ui's own updates, for About.
-    pub(crate) app_update: Entity<AppUpdate>,
+    /// rho-ui's and every Rho's updates, for About.
+    pub(crate) updates: Entity<Updates>,
 }
 
 /// One choice in a font Select.
@@ -232,8 +232,8 @@ struct SettingsView {
     sync: SyncFields,
     /// Each machine's rho, for About.
     installs: Entity<Installs>,
-    /// rho-ui's own updates, for About.
-    app_update: Entity<AppUpdate>,
+    /// rho-ui's and every Rho's updates, for About.
+    updates: Entity<Updates>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -251,10 +251,10 @@ impl SettingsView {
             workspaces,
             forges,
             installs,
-            app_update,
+            updates,
         } = app;
         let installs_subscription = cx.observe(&installs, |_, _, cx| cx.notify());
-        let app_update_subscription = cx.observe(&app_update, |_, _, cx| cx.notify());
+        let updates_subscription = cx.observe(&updates, |_, _, cx| cx.notify());
         let fonts: Vec<Choice> = cx
             .text_system()
             .all_font_names()
@@ -285,12 +285,12 @@ impl SettingsView {
             rho: RhoFields::new(&machines, rho_settings, window, cx),
             machine_list: machines,
             installs,
-            app_update,
+            updates,
             _subscriptions: [
                 ui_subscription,
                 code_subscription,
                 installs_subscription,
-                app_update_subscription,
+                updates_subscription,
             ],
         };
         view.sync_machine_fields(window, cx);
@@ -727,7 +727,7 @@ impl Render for SettingsView {
         let rho = self.rho_page(window, cx);
         let configured = self.configured_page(cx);
         let plugins = self.plugins_page(cx);
-        let about = about::about_page(&self.machine_list, &self.installs, &self.app_update, cx);
+        let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
         let theme = cx.theme();
         // The page list is tinted and rounded where it meets the dialog's
         // corners, since the dialog has no padding to keep it inside.
