@@ -23,6 +23,7 @@ use rho_ui_core::platform;
 
 use super::SidebarView;
 use crate::{
+    design::FIELD,
     machine_icon::MachineIcon,
     machines::{MachineId, MachineStatus, MachineTag, Machines, Place},
     repo,
@@ -340,7 +341,7 @@ pub(super) fn button(
     });
     let trigger = Button::new("sidebar-filter")
         .ghost()
-        .small()
+        .with_size(FIELD)
         .icon(Lucide::ListFilter)
         .accessibility_label("Filter")
         .tooltip("Filter by project or machine")
