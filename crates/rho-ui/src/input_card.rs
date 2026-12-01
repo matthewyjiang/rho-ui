@@ -1,10 +1,14 @@
 //! The card pinned above a session's composer while a turn waits for a
-//! person: permission to run a tool, approval of a plan, or questions.
+//! person: permission to run a tool, approval of a plan, questions, or a
+//! secret an MCP server reads.
 //!
 //! An approval or a plan approval is a row of buttons, with a text box for
 //! what some of them carry: a denial's reason, a plan approval's feedback.
 //! Questions are GPUI Kit's questionnaire, one question at a time, beside
-//! Decline, under why the agent asks, if it says.
+//! Decline, under why the agent asks, if it says. A secret is the sign-in
+//! screen's masked key box, with Save (Enter) and Decline (Esc); the box
+//! empties as the value goes, and stays empty if the daemon refuses it, so
+//! the secret never lingers in the card.
 //!
 //! A request with a timeout shows its countdown to the agent carrying on
 //! with its own fallback answer, and what the agent assumes in it. One
@@ -49,6 +53,8 @@ use rho_ui_core::{
     Timeout,
 };
 
+use crate::{sign_in, StopTurn};
+
 /// How often the countdown redraws.
 const TICK: Duration = Duration::from_secs(1);
 
@@ -56,6 +62,11 @@ const TICK: Duration = Duration::from_secs(1);
 /// the card, in rems: 192 px at 100%, about nine lines of a reason's `text_sm`,
 /// so the answers under it stay on screen.
 const DETAIL_MAX_REMS: f32 = 12.;
+
+/// The narrowest a card's text box gets beside its buttons, in rems: 192
+/// px at 100%, room for a short reason or a pasted key's first characters.
+/// An approval's row wraps the box under its buttons sooner.
+const TEXT_BOX_MIN_REMS: f32 = 12.;
 
 /// A questionnaire's text size, in rems: the app's small text. Kit's own
 /// sizes are in pixels, so they stay put when the UI scale changes; this
@@ -91,6 +102,13 @@ enum Body {
     },
     Questions {
         state: Entity<QuestionnaireState>,
+        decline: InputChoice,
+        /// Why the agent asks, parsed once as Markdown.
+        reason: Option<Entity<TextViewState>>,
+    },
+    Secret {
+        /// The masked box the user types the secret in.
+        value: Entity<InputState>,
         decline: InputChoice,
         /// Why the agent asks, parsed once as Markdown.
         reason: Option<Entity<TextViewState>>,
@@ -191,6 +209,29 @@ impl InputCard {
                     reason: reason.map(|reason| cx.new(|cx| TextViewState::markdown(reason, cx))),
                 }
             }
+            Form::Secret {
+                name,
+                reason,
+                decline,
+            } => {
+                let value = sign_in::key_box(name.clone(), window, cx);
+                subscriptions.push(cx.subscribe_in(
+                    &value,
+                    window,
+                    |this: &mut Self, _, event: &InputEvent, window, cx| {
+                        if let InputEvent::PressEnter { .. } = event {
+                            this.save_secret(window, cx);
+                        }
+                    },
+                ));
+                Body::Secret {
+                    value,
+                    decline: decline.clone(),
+                    reason: reason
+                        .as_deref()
+                        .map(|reason| cx.new(|cx| TextViewState::markdown(reason, cx))),
+                }
+            }
             Form::Unsupported => Body::Unsupported,
         };
         let mut card = Self {
@@ -229,8 +270,20 @@ impl InputCard {
         cx.notify();
     }
 
+    /// Whether the card asks for a secret. Its box keeps the keyboard while
+    /// an answer goes, so a refused one leaves the user typing there again.
+    pub(crate) fn asks_secret(&self) -> bool {
+        matches!(self.body, Body::Secret { .. })
+    }
+
+    /// Whether an answer from this card is on its way to the daemon.
+    pub(crate) fn is_sending(&self) -> bool {
+        self.sending
+    }
+
     /// The answer didn't reach the daemon: the card takes one again, with
-    /// what the user filled in still there.
+    /// what the user filled in still there; but for a secret, which the
+    /// box let go as it was sent, so the user types it again.
     pub(crate) fn answer_failed(&mut self, cx: &mut Context<'_, Self>) {
         self.sending = false;
         cx.notify();
@@ -247,11 +300,19 @@ impl InputCard {
     }
 
     /// Moves the keyboard into the card: to the current question, or its
-    /// choice the agent marked, or else the default answer.
+    /// choice the agent marked, or a secret's box, or else the default
+    /// answer.
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
-        let Body::Questions { state, .. } = &self.body else {
-            window.focus(&self.default_focus, cx);
-            return;
+        let state = match &self.body {
+            Body::Questions { state, .. } => state,
+            Body::Secret { value, .. } => {
+                value.update(cx, |value, cx| value.focus(window, cx));
+                return;
+            }
+            Body::Choices { .. } | Body::Unsupported => {
+                window.focus(&self.default_focus, cx);
+                return;
+            }
         };
         let current = state.read(cx).current_item().cloned();
         let marked = self.marked_choice(current.as_deref());
@@ -309,6 +370,32 @@ impl InputCard {
     fn choose(&mut self, choice: &InputChoice, cx: &mut Context<'_, Self>) {
         let answer = choice.answer(&self.typed(cx));
         self.send(answer, cx);
+    }
+
+    /// Saves the secret typed in the box, unless it is blank or an answer
+    /// is on its way. The box empties first, so the value lives on only in
+    /// the answer on its way to the daemon.
+    fn save_secret(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Body::Secret { value, .. } = &self.body else {
+            return;
+        };
+        if self.sending {
+            return;
+        }
+        let Some(answer) = Answer::secret(&value.read(cx).value()) else {
+            return;
+        };
+        value.update(cx, |value, cx| value.set_value("", window, cx));
+        self.send(answer, cx);
+    }
+
+    /// Declines the secret, as Esc in its card does: Esc would otherwise
+    /// stop the turn, which withdraws the ask without an answer.
+    fn decline_secret(&mut self, cx: &mut Context<'_, Self>) {
+        if let Body::Secret { decline, .. } = &self.body {
+            let decline = decline.clone();
+            self.choose(&decline, cx);
+        }
     }
 
     /// Enter in the text box answers with what was typed, as a denial's
@@ -374,19 +461,22 @@ impl InputCard {
                 })
                 .test_support()
         });
-        let questions = match &self.body {
-            Body::Questions { state, .. } => Some(state),
-            Body::Choices { .. } | Body::Unsupported => None,
-        };
         let muted = cx.theme().muted_foreground;
-        let (icon, title) = match questions {
-            Some(_) => (
+        let (icon, title, questions) = match &self.body {
+            Body::Questions { state, .. } => (
                 Icon::new(Lucide::MessageCircleQuestionMark).text_color(muted),
                 muted,
+                Some(state),
             ),
-            None => (
+            Body::Secret { .. } => (
+                Icon::new(Lucide::KeyRound).text_color(cx.theme().warning),
+                cx.theme().foreground,
+                None,
+            ),
+            Body::Choices { .. } | Body::Unsupported => (
                 Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning),
                 cx.theme().foreground,
+                None,
             ),
         };
         let progress = questions
@@ -477,6 +567,7 @@ impl InputCard {
         Some(
             div()
                 .id("approval-detail")
+                .test_support()
                 .max_h(rems(DETAIL_MAX_REMS))
                 .overflow_y_scroll()
                 .text_xs()
@@ -487,17 +578,14 @@ impl InputCard {
         )
     }
 
-    /// Why the agent asks, as body text: it carries what the user needs to
-    /// answer, sometimes a whole design. A long one scrolls inside the card,
-    /// so the questions stay on screen, and a hairline under it ends the
-    /// region that scrolls.
+    /// Why the agent asks questions or for a secret, as body text: it
+    /// carries what the user needs to answer, sometimes a whole design. A
+    /// long one scrolls inside the card, so the answers stay on screen, and
+    /// a hairline under it ends the region that scrolls.
     fn render_reason(&self, window: &Window, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let Body::Questions {
-            reason: Some(reason),
-            ..
-        } = &self.body
-        else {
-            return None;
+        let reason = match &self.body {
+            Body::Questions { reason, .. } | Body::Secret { reason, .. } => reason.as_ref()?,
+            Body::Choices { .. } | Body::Unsupported => return None,
         };
         // Its headings, bold at the questions' text size, stay under the
         // question they lead to; Kit's would set a `##` larger than it.
@@ -741,17 +829,42 @@ impl Render for InputCard {
                     this.child(
                         div()
                             .flex_1()
-                            .min_w(rems(12.))
+                            .min_w(rems(TEXT_BOX_MIN_REMS))
                             .child(Input::new(text).id("input-text").small()),
                     )
                 })
                 .into_any_element(),
+            Body::Secret { value, decline, .. } => {
+                let save = Button::new("secret-save")
+                    .small()
+                    .primary()
+                    .label("Save")
+                    .disabled(self.sending)
+                    .on_click(cx.listener(|this, _, window, cx| this.save_secret(window, cx)));
+                let decline = self.buttons(std::slice::from_ref(decline), Emphasis::None, cx);
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(rems(TEXT_BOX_MIN_REMS))
+                            .child(Input::new(value).id("secret-value").small().mask_toggle()),
+                    )
+                    .child(save)
+                    .children(decline)
+                    .into_any_element()
+            }
             Body::Unsupported => gpui_kit::Empty.into_any_element(),
         };
         v_flex()
             .id("input-card")
             .test_support()
             .track_focus(&self.focus_handle)
+            // Esc anywhere in a secret's card declines, before the session
+            // view takes it to stop the turn.
+            .when(self.asks_secret(), |this| {
+                this.on_action(cx.listener(|this, _: &StopTurn, _, cx| this.decline_secret(cx)))
+            })
             .w_full()
             .gap_2()
             .p_3()

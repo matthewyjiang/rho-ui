@@ -8,6 +8,14 @@ Pressing <kbd>Enter</kbd> while a turn runs doesn't queue your message: it steer
 
 When the agent gives a question fallback answers, it continues with them after a timeout, 5 minutes by default, and the conversation notes what it went with. A question that waits behind an earlier one gets its whole timeout once the earlier ones close; until then it shows what the agent will continue with, but no countdown. Your first key, paste or click in the question stops that, and the question waits for you. Setting rho's `[questionnaire] timeout_seconds` to `0` turns the timeout off. The timeout runs on this machine's clock, so a remote machine whose clock is off shifts it.
 
+## Secrets for MCP servers
+
+The agent can ask you for a secret one of rho's MCP servers reads, such as an API key. It needs rho 3.9 or newer on the session's machine; an older rho's agent can't ask.
+
+- **Check where it goes.** The request names the command rho starts with the secret, or the URL it's sent to as a header. The agent may have written that server's config itself.
+- **Where it's kept.** The daemon on the session's machine saves the value in rho's credential store there (the OS keyring, or `~/.rho/credentials/secrets.json`, as its `behavior.credential_store` says), as `rho mcp secret set` does. Change or remove it with `rho mcp secret set` and `rho mcp secret delete` on that machine. The value never reaches the agent, the conversation, or other windows.
+- **Answering.** The request never times out, and only you can answer it. <kbd>Escape</kbd> in it declines, rather than stopping the turn. If the daemon refuses the value, type it again: rho-ui doesn't keep it. If the request closes elsewhere while you type, as when another window answers it, the keyboard goes nowhere rather than to the message box, so the rest of the secret can't reach the agent; click the message box to type again.
+
 ## Background work
 
 Processes, workflow runs and subagents a turn starts can outlive the turn. When one finishes, the daemon starts a turn of its own to give the model the result. rho-ui keeps a history of the work that ended, across restarts. Work that started and ended while rho-ui was closed isn't in it.

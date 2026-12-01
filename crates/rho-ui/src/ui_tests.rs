@@ -83,6 +83,7 @@ mod path_links;
 mod plugins;
 mod project_icons;
 mod recorded;
+mod secret_ask;
 mod sessions_steps;
 mod surfaces;
 mod sync;

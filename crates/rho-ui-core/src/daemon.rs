@@ -810,11 +810,15 @@ impl PromptKey {
 /// surfaces a session's `ui` tool shows (`surface.rs`), so it also asks for
 /// `surfaces: drawn`: a session it opens has the tool, and every attach
 /// counts it among the clients a waiting `ui` call can be answered in.
+/// The input card masks a secret an MCP server reads, so it asks for
+/// `secret_asks: shown` too: a session it opens may ask the user for one.
+/// An attach leaves that as the session's opener set it.
 fn session_setup() -> rho_protocol::SessionSetup {
     rho_protocol::SessionSetup {
         idle_wake: IdleWake::Turn,
         sign_in: SignIn::Later,
         surfaces: rho_protocol::Surfaces::Drawn,
+        secret_asks: rho_protocol::SecretAsks::Shown,
         ..Default::default()
     }
 }

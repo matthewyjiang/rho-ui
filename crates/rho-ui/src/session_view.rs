@@ -1595,8 +1595,17 @@ impl SessionView {
             _ => {}
         }
         // Another request takes the card: the keyboard follows it, if it
-        // was in the card.
-        let focused = shown.is_some_and(|card| card.read(cx).contains_focus(window, cx));
+        // was in the card. A secret's request that closed before its card
+        // sent anything, as when another client answered it, takes the
+        // keyboard nowhere: what the user goes on typing or pasting would
+        // reach the composer, and from there the agent.
+        let focused = shown
+            .as_ref()
+            .is_some_and(|card| card.read(cx).contains_focus(window, cx));
+        let unsent_secret = shown.is_some_and(|card| {
+            let card = card.read(cx);
+            card.asks_secret() && !card.is_sending()
+        });
         self.card = inputs.first().cloned().map(|request| {
             let card = cx.new(|cx| InputCard::new(request, queue, window, cx));
             let subscription = cx.subscribe_in(&card, window, Self::on_card_event);
@@ -1604,6 +1613,12 @@ impl SessionView {
         });
         if focused && self.card.is_some() {
             self.focus_card(window, cx);
+        } else if focused && unsent_secret {
+            window.focus(&self.focus_handle, cx);
+            self.error = Some(
+                "The request for a secret closed before you saved it; nothing you typed was sent"
+                    .to_owned(),
+            );
         } else if focused {
             window.focus(&self.composer.focus_handle(cx), cx);
         }
@@ -1623,13 +1638,15 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let secret = card.read(cx).asks_secret();
         let card = card.downgrade();
         match event {
             InputCardEvent::Answer(request, answer) => {
                 // The keyboard goes back to the composer now, not when the
                 // daemon answers, which may be after the user moved on.
-                // With more requests waiting, it stays to follow the next.
-                if self.session.inputs().len() <= 1 {
+                // With more requests waiting, it stays to follow the next;
+                // a secret's stays in its box, should the daemon refuse it.
+                if self.session.inputs().len() <= 1 && !secret {
                     window.focus(&self.composer.focus_handle(cx), cx);
                 }
                 self.answer(*request, answer.clone(), card, window, cx);
@@ -1640,7 +1657,8 @@ impl SessionView {
 
     /// Sends `answer` to open request `request`, whose card takes no other
     /// answer meanwhile. Once the daemon takes it, the request closes; if
-    /// not, the card takes an answer again, filled in as it was.
+    /// not, the card takes an answer again, filled in as it was, but for a
+    /// secret ([`InputCard::answer_failed`]).
     fn answer(
         &mut self,
         request: InputId,

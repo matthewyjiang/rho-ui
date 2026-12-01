@@ -11,6 +11,9 @@
 //!   ([`crate::Daemon::hold`]). A timed question queued behind an older
 //!   request has no deadline yet: its clock starts once it is the session's
 //!   oldest open request.
+//! - A secret is a value an MCP server reads, such as an API key, typed
+//!   masked and saved with [`Answer::secret`], or declined. The daemon
+//!   stores it; the agent never sees it. It never times out.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -18,7 +21,7 @@ use web_time::{SystemTime, UNIX_EPOCH};
 
 use rho_protocol::{
     Ask, DefaultStyle, InputAnswer, InputAsker, InputTimeout, Operation, PermissionMode,
-    QuestionAsk, Selection,
+    QuestionAsk, SecretAsk, SecretDestination, SecretValue, Selection,
 };
 
 use crate::options::mode_label;
@@ -39,7 +42,9 @@ pub enum ChoiceKind {
 }
 
 /// An answer to send with [`crate::Daemon::answer`]: a choice's, with
-/// [`InputChoice::answer`], or a questionnaire's, with [`Answer::questions`].
+/// [`InputChoice::answer`], a questionnaire's, with [`Answer::questions`],
+/// or a secret's, with [`Answer::secret`]. Its `Debug` shows a secret as
+/// `[redacted]` ([`SecretValue`]'s), so logging one leaks nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer(pub(crate) InputAnswer);
 
@@ -48,6 +53,18 @@ impl Answer {
     /// by question ID. A question left out goes unanswered.
     pub fn questions(answers: BTreeMap<String, Vec<String>>) -> Self {
         Self(InputAnswer::Answers { answers })
+    }
+
+    /// Answers a [`Form::Secret`] with `value`, trimmed, as a pasted key
+    /// often ends in a space; `None` when that leaves nothing, which the
+    /// daemon refuses.
+    pub fn secret(value: &str) -> Option<Self> {
+        let value = value.trim();
+        (!value.is_empty()).then(|| {
+            Self(InputAnswer::Secret {
+                value: SecretValue::new(value),
+            })
+        })
     }
 }
 
@@ -129,6 +146,18 @@ pub enum Form {
     },
     /// A questionnaire.
     Questions(Questions),
+    /// A secret an MCP server reads as `name`, typed in a masked box and
+    /// saved with [`Answer::secret`], or declined. The request's title
+    /// names the server, and its description what receives the secret.
+    /// Only a person answers it, and it never times out.
+    Secret {
+        /// The environment variable or header the server reads it as.
+        name: String,
+        /// Why the agent asks, as Markdown, if it said.
+        reason: Option<String>,
+        /// Turns it down.
+        decline: InputChoice,
+    },
     /// Nothing this app can answer: answer it in rho's terminal UI.
     Unsupported,
 }
@@ -420,6 +449,20 @@ impl InputRequest {
                 )
             }
             Ask::Question(ask) => questions(ask, request.timeout),
+            Ask::Secret(SecretAsk {
+                server,
+                name,
+                reason,
+                destination,
+            }) => (
+                format!("Secret {name} for {server}"),
+                Some(secret_destination(&name, &destination)),
+                Form::Secret {
+                    name,
+                    reason: reason.filter(|reason| !reason.trim().is_empty()),
+                    decline: decline(),
+                },
+            ),
             // A kind a newer daemon added: nothing here can answer it.
             _ => (
                 "Rho is waiting for an answer this app can't show".to_owned(),
@@ -465,12 +508,7 @@ fn questions(ask: QuestionAsk, timeout: Option<InputTimeout>) -> (String, Option
         let why = format!("Two of its questions, or two choices of one, are the same. {ELSEWHERE}");
         return (title, Some(why), Form::Unsupported);
     }
-    let decline = InputChoice::new(
-        "decline",
-        "Decline",
-        ChoiceKind::Reject,
-        Reply::Fixed(InputAnswer::Decline),
-    );
+    let decline = decline();
     let timeout = timeout.map(|timeout| {
         Timeout {
             deadline: timeout.running_deadline_ms().map(unix_ms),
@@ -620,6 +658,34 @@ fn fallback(answer: &InputAnswer, questions: &[Question]) -> String {
             })
             .collect::<Vec<_>>()
             .join("; "),
+    }
+}
+
+/// Turning down questions or a secret ask.
+fn decline() -> InputChoice {
+    InputChoice::new(
+        "decline",
+        "Decline",
+        ChoiceKind::Reject,
+        Reply::Fixed(InputAnswer::Decline),
+    )
+}
+
+/// What receives secret `name`, which a secret ask shows as its
+/// description: the agent may have written the server's config. Plain
+/// text, as the card shows a description.
+fn secret_destination(name: &str, destination: &SecretDestination) -> String {
+    match destination {
+        SecretDestination::Process { command, args } => {
+            let line = std::iter::once(command.as_str())
+                .chain(args.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("{name} goes to the process {line}")
+        }
+        SecretDestination::Http { url } => format!("{name} goes as a header to {url}"),
+        // A destination a newer daemon names.
+        _ => format!("{name} goes where the server's config sends it"),
     }
 }
 
@@ -781,6 +847,29 @@ mod tests {
             (vec!["v2".to_owned(), "v1".to_owned()], None),
             "no text for a question that takes none"
         );
+    }
+
+    /// A secret goes out trimmed, never blank, and never prints, so logging
+    /// an answer leaks nothing.
+    #[test]
+    fn a_secret_answer_is_trimmed_refuses_blank_and_never_prints() {
+        for (typed, sent) in [
+            ("sk-123", Some("sk-123")),
+            ("  sk-123\t", Some("sk-123")),
+            ("   ", None),
+            ("", None),
+        ] {
+            let answer = Answer::secret(typed);
+            let expected = sent.map(|value| {
+                Answer(InputAnswer::Secret {
+                    value: SecretValue::new(value),
+                })
+            });
+            assert_eq!(answer, expected, "{typed:?}");
+            if let (Some(answer), Some(value)) = (answer, sent) {
+                assert!(!format!("{answer:?}").contains(value), "{answer:?}");
+            }
+        }
     }
 
     #[test]
