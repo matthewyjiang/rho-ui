@@ -99,7 +99,7 @@ use crate::{
     design::TOOL,
     input_card::{InputCard, InputCardEvent, Queue},
     leads::Kind,
-    machines::{Machines, Place, SessionKey},
+    machines::{Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
     path_links::{LinksEvent, Located, PathLinks},
@@ -186,9 +186,12 @@ enum Role {
 pub(crate) enum Link {
     /// A connection follows the session, or is attaching to it.
     Following,
-    /// The connection ended as the daemon restarted in place, or its ssh
-    /// link stalled or dropped, and the app connects again by itself.
+    /// The connection ended as the daemon restarted in place, and the app
+    /// connects again by itself.
     Reconnecting,
+    /// The connection's ssh link stalled or dropped, and the app dials the
+    /// machine again by itself, as `Hold` was then.
+    Waiting(Hold),
     /// The connection ended, and rho-ui can't tell a restart from a stop:
     /// the app connects again only when the user asks.
     Lost,
@@ -197,6 +200,9 @@ pub(crate) enum Link {
     /// stays; the next connection tries again.
     Refused(String),
 }
+
+/// Makes one kind of Kit alert, for [`SessionView::render_link`].
+type AlertOf = fn(gpui_kit::ElementId, SharedString) -> Alert;
 
 /// How the app follows a session again, from [`SessionView::reattach`].
 pub(crate) struct Follow {
@@ -528,12 +534,13 @@ impl SessionView {
         dirs
     }
 
-    /// Redraws "Working for" every [`TICK`] while a turn runs.
+    /// Redraws every [`TICK`] while a turn runs, for "Working for", or the
+    /// session waits on its link, for how long it has.
     fn tick(cx: &Context<'_, Self>) -> Task<()> {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(TICK).await;
             let tick = this.update(cx, |this, cx| {
-                if this.busy_since.is_some() {
+                if this.busy_since.is_some() || matches!(this.link, Link::Waiting(_)) {
                     cx.notify();
                 }
             });
@@ -1051,19 +1058,19 @@ impl SessionView {
     }
 
     /// The ssh link under the session stalled or dropped, and the app dials
-    /// its machine again: a session it follows waits, and a prompt sent
-    /// meanwhile goes once one follows it again.
-    pub(crate) fn stalled(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// its machine again: the session waits, and a prompt sent meanwhile
+    /// goes once a connection follows it again, as `hold` was until now.
+    pub(crate) fn stalled(&mut self, hold: Hold, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.link == Link::Following {
-            self.set_link(Link::Reconnecting, window, cx);
+            self.set_link(Link::Waiting(hold), window, cx);
         }
     }
 
     /// The stalled link under the session moves again, with no connection
-    /// in its place: it follows the session as before, and a prompt that
-    /// waited for it goes.
+    /// in its place: one it followed carries on, and a prompt that waited
+    /// for it goes. One it had let go waits to be followed again.
     pub(crate) fn flowing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.link == Link::Reconnecting {
+        if self.link == Link::Waiting(Hold::Followed) {
             self.set_link(Link::Following, window, cx);
             self.send_waiting(window, cx);
         }
@@ -1313,7 +1320,7 @@ impl SessionView {
         // would go now.
         let prompt_only = match self.link {
             Link::Following => false,
-            Link::Reconnecting => true,
+            Link::Reconnecting | Link::Waiting(_) => true,
             Link::Lost | Link::Refused(_) => return,
         };
         if self.outgoing.is_some()
@@ -1376,7 +1383,7 @@ impl SessionView {
     ) {
         // No connection follows the session now, or the one that did
         // stalled: it goes once one follows it again.
-        if self.link == Link::Reconnecting {
+        if matches!(self.link, Link::Reconnecting | Link::Waiting(_)) {
             self.outgoing = Some(Outgoing::Waiting { prompt, key });
             self.after_change(window, cx);
             return;
@@ -2116,23 +2123,63 @@ impl SessionView {
 
     /// Says so while no connection follows the session: what it shows
     /// stays, and comes up to date once one does.
-    fn render_link(&self) -> Option<impl IntoElement> {
-        let alert = match &self.link {
+    fn render_link(&self, cx: &App) -> Option<impl IntoElement> {
+        let (alert, Notice { title, text }): (AlertOf, Notice) = match &self.link {
             Link::Following => return None,
-            Link::Reconnecting => Alert::info(
-                "link-alert",
-                "This session carries on once the Rho daemon is back.",
-            )
-            .title("Reconnecting"),
-            Link::Lost => Alert::warning(
-                "link-alert",
-                "To follow this session again, reconnect from the bottom left.",
-            )
-            .title("Lost the connection to the Rho daemon"),
-            Link::Refused(why) => Alert::error("link-alert", SharedString::from(why.clone()))
-                .title("Couldn't follow this session again"),
+            Link::Waiting(hold) => {
+                let machine = self.key().machine;
+                let machines = self.machines.read(cx);
+                let label = machines.label(&machine);
+                let notice = match machines.outage(&machine) {
+                    Some(outage) => {
+                        let now = cx.background_executor().now();
+                        outage.notice(&label, now, *hold)
+                    }
+                    // The link is back, and the session is being followed
+                    // again.
+                    None => Notice {
+                        title: format!("Reconnecting to {label}"),
+                        text: "This session catches up once it's back, and what you send goes \
+                               then."
+                            .to_owned(),
+                    },
+                };
+                (Alert::info, notice)
+            }
+            // A restarted daemon holds no session yet.
+            Link::Reconnecting => (
+                Alert::info,
+                Notice {
+                    title: "Reconnecting".to_owned(),
+                    text: "This session reloads once the Rho daemon is back, and what you send \
+                           goes then."
+                        .to_owned(),
+                },
+            ),
+            Link::Lost => (
+                Alert::warning,
+                Notice {
+                    title: "Lost the connection to the Rho daemon".to_owned(),
+                    text: "To follow this session again, reconnect from the bottom left."
+                        .to_owned(),
+                },
+            ),
+            Link::Refused(why) => (
+                Alert::error,
+                Notice {
+                    title: "Couldn't follow this session again".to_owned(),
+                    text: why.clone(),
+                },
+            ),
         };
-        Some(div().id("link-notice").test_support().child(alert.small()))
+        let label = format!("{title}: {text}");
+        Some(
+            div()
+                .id("link-notice")
+                .test_support()
+                .aria_label(label)
+                .child(alert("link-alert".into(), text.into()).title(title).small()),
+        )
     }
 
     /// Errors, approvals and the composer, under the transcript. A
@@ -2153,7 +2200,7 @@ impl SessionView {
             .pb_3()
             // Each alert is wrapped so UI tests can find it: Kit's Alert
             // does not register its ID with them.
-            .children(self.render_link())
+            .children(self.render_link(cx))
             .when_some(failure, |this, message| {
                 this.child(
                     div().id("turn-error").test_support().child(

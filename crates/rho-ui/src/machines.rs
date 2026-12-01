@@ -5,7 +5,11 @@
 //! the sessions of all of them side by side, each labelled with its
 //! machine.
 
-use std::{fmt, path::PathBuf};
+use std::{
+    fmt,
+    path::PathBuf,
+    time::{Duration, Instant, SystemTime},
+};
 
 use gpui_kit::{App, Entity, EventEmitter, SharedString};
 #[cfg(target_family = "wasm")]
@@ -14,7 +18,7 @@ use rho_ui_core::ServerTarget;
 use rho_ui_core::SshTarget;
 use rho_ui_core::{DaemonTarget, RestartCost, RhoInstall, SessionId};
 
-use crate::{forge::CliPaths, machine_icon::MachineIcon};
+use crate::{forge::CliPaths, machine_icon::MachineIcon, time};
 
 /// Names a machine in the settings and the state database: [`LOCAL`] for
 /// this one, else the SSH host a remote machine is reached at.
@@ -261,11 +265,117 @@ impl Listing {
     }
 }
 
+/// How long rho keeps a session loaded once no client follows it: rho's
+/// `UNLOAD_IDLE_AFTER`, 60 s, which `rho daemon run --unload-idle-after`
+/// may change. The daemon misses a client no sooner than its link went
+/// quiet, so within this of then the session is still loaded, and
+/// following it again resumes it rather than replaying it whole.
+const LOADED_FOR: Duration = Duration::from_secs(60);
+
+/// How a remote machine's ssh link is down ([`Outage`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Down {
+    /// Nothing comes over it, though it is still there, and a fresh one
+    /// opens beside it.
+    Stalled,
+    /// It closed.
+    Dropped,
+}
+
+/// Whether a connection followed a session when its machine's link went
+/// down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// It did, so the daemon keeps the session loaded for a while.
+    Followed,
+    /// rho-ui had let it go, so the daemon may have unloaded it already.
+    LetGo,
+}
+
+/// What a session says of how its connection is doing: a title, and what
+/// happens meanwhile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub(crate) title: String,
+    pub(crate) text: String,
+}
+
+/// A remote machine's ssh link that stalled or dropped by itself, while
+/// rho-ui dials the machine again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Outage {
+    down: Down,
+    /// When the link went quiet: nothing came over it since. On the app's
+    /// clock, which UI tests drive…
+    since: Instant,
+    /// …and in wall time, as a laptop's sleep counts, which `Instant`
+    /// leaves out on Linux and macOS.
+    since_wall: SystemTime,
+}
+
+impl Outage {
+    /// How long nothing has come over the link, at `now`.
+    fn quiet_for(self, now: Instant) -> Duration {
+        let wall = SystemTime::now()
+            .duration_since(self.since_wall)
+            .unwrap_or_default();
+        now.saturating_duration_since(self.since).max(wall)
+    }
+
+    /// Whether the machine's daemon may have let a session go by `now`,
+    /// so that following it again replays it whole ([`LOADED_FOR`]).
+    fn may_have_unloaded(self, now: Instant) -> bool {
+        self.quiet_for(now) >= LOADED_FOR
+    }
+
+    /// What an open session on the machine `label` says of it at `now`,
+    /// as `hold` was when the link went down. It promises the session
+    /// picks up where it left off only if followed, within [`LOADED_FOR`].
+    pub(crate) fn notice(self, label: &str, now: Instant, hold: Hold) -> Notice {
+        let quiet = time::running(self.quiet_for(now));
+        let (title, what) = match self.down {
+            Down::Stalled => (
+                format!("Waiting on {label}"),
+                format!(
+                    "Nothing has come from {label} for {quiet}, so rho-ui is opening a fresh \
+                     connection beside the quiet one."
+                ),
+            ),
+            Down::Dropped => (
+                format!("Reconnecting to {label}"),
+                format!("{label} has been offline for {quiet}, and rho-ui keeps trying."),
+            ),
+        };
+        let then = if hold == Hold::LetGo || self.may_have_unloaded(now) {
+            "This session reloads once it's back, and what you send goes then."
+        } else {
+            "This session picks up where it left off, and what you send goes once it's back."
+        };
+        Notice {
+            title,
+            text: format!("{what} {then}"),
+        }
+    }
+
+    /// The sidebar's line for it, naming the machine `label`:
+    /// "Reconnecting to devbox · quiet 6s".
+    pub(crate) fn line(self, label: &str, now: Instant) -> String {
+        let how = match self.down {
+            Down::Stalled => "quiet",
+            Down::Dropped => "offline",
+        };
+        let quiet = time::running(self.quiet_for(now));
+        format!("Reconnecting to {label} · {how} {quiet}")
+    }
+}
+
 /// A machine, and what the views show about its daemon.
 #[derive(Debug)]
 struct Entry {
     machine: Machine,
     status: MachineStatus,
+    /// Its ssh link stalled or dropped, while it connects again.
+    outage: Option<Outage>,
     /// Why its daemon refused to list its saved sessions.
     sessions_error: Option<SharedString>,
     /// Why its daemon refused to list its jobs.
@@ -361,6 +471,7 @@ impl Machines {
                     None => Entry {
                         machine,
                         status: MachineStatus::Connecting,
+                        outage: None,
                         sessions_error: None,
                         jobs_error: None,
                     },
@@ -468,15 +579,63 @@ impl Machines {
     /// starts its listings over, so their refusals go. Returns whether
     /// anything changed.
     pub(crate) fn set_status(&mut self, id: &MachineId, status: MachineStatus) -> bool {
-        match self.entry_mut(id) {
-            Some(entry) if entry.status != status => {
-                entry.status = status;
-                entry.sessions_error = None;
-                entry.jobs_error = None;
-                true
-            }
-            _ => false,
+        let Some(entry) = self.entry_mut(id) else {
+            return false;
+        };
+        // Its link is down while it connects again, and no longer once it
+        // is connected, refused, or stopped.
+        let outage_ended = status != MachineStatus::Connecting && entry.outage.take().is_some();
+        let changed = entry.status != status;
+        if changed {
+            entry.status = status;
+            entry.sessions_error = None;
+            entry.jobs_error = None;
         }
+        changed || outage_ended
+    }
+
+    /// Whether `id`'s ssh link is down, and since when.
+    pub(crate) fn outage(&self, id: &MachineId) -> Option<Outage> {
+        self.entry(id)?.outage
+    }
+
+    /// Records that `id`'s ssh link is `down` at `now`, after nothing came
+    /// over it for `quiet`, unless it was down already, which keeps when it
+    /// went quiet. It stays down while the machine connects
+    /// ([`Self::set_status`]), or until it comes back by itself
+    /// ([`Self::end_outage`]). Whether anything changed.
+    pub(crate) fn link_down(
+        &mut self,
+        id: &MachineId,
+        down: Down,
+        now: Instant,
+        quiet: Duration,
+    ) -> bool {
+        let Some(entry) = self.entry_mut(id) else {
+            return false;
+        };
+        let wall = SystemTime::now();
+        let outage = Some(match entry.outage {
+            Some(was) => Outage { down, ..was },
+            None => Outage {
+                down,
+                since: now.checked_sub(quiet).unwrap_or(now),
+                since_wall: wall.checked_sub(quiet).unwrap_or(wall),
+            },
+        });
+        std::mem::replace(&mut entry.outage, outage) != outage
+    }
+
+    /// `id`'s stalled ssh link moves again, or nothing dials the machine
+    /// any more. Whether it was down.
+    pub(crate) fn end_outage(&mut self, id: &MachineId) -> bool {
+        self.entry_mut(id)
+            .is_some_and(|entry| entry.outage.take().is_some())
+    }
+
+    /// Whether any machine's ssh link is down.
+    pub(crate) fn any_outage(&self) -> bool {
+        self.list.iter().any(|entry| entry.outage.is_some())
     }
 
     /// Records why `id`'s daemon refused `listing`, or with `None` that it
@@ -499,7 +658,7 @@ impl Machines {
 
     /// Each machine with something wrong: its ID, how its connection is
     /// doing, and each listing its daemon refused, with why. A daemon of
-    /// another build is something wrong.
+    /// another build is something wrong, and so is a link that is down.
     pub(crate) fn troubles(
         &self,
     ) -> impl Iterator<Item = (&MachineId, &MachineStatus, Vec<(Listing, &SharedString)>)> {
@@ -518,7 +677,8 @@ impl Machines {
                     ..
                 }
             );
-            (!ready || !refused.is_empty()).then_some((&entry.machine.id, &entry.status, refused))
+            let fine = ready && entry.outage.is_none() && refused.is_empty();
+            (!fine).then_some((&entry.machine.id, &entry.status, refused))
         })
     }
 }
@@ -645,5 +805,25 @@ mod tests {
             host_problem("a=b").is_some(),
             "the settings file splits at ="
         );
+    }
+
+    /// A session rho-ui had let go before its link went down may be
+    /// unloaded already, so even a short outage doesn't promise it picks
+    /// up where it left off.
+    #[test]
+    fn a_session_let_go_is_never_promised_a_resume() {
+        let now = Instant::now();
+        let outage = Outage {
+            down: Down::Dropped,
+            since: now,
+            since_wall: SystemTime::now(),
+        };
+        let followed = outage.notice("box", now, Hold::Followed).text;
+        assert!(
+            followed.contains("picks up where it left off"),
+            "{followed}"
+        );
+        let let_go = outage.notice("box", now, Hold::LetGo).text;
+        assert!(let_go.contains("reloads once it's back"), "{let_go}");
     }
 }

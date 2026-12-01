@@ -406,7 +406,7 @@ async fn pump(
     while let Some(event) = events.recv().await {
         let routed = this.update_in(cx, |this, window, cx| match event {
             // Of this connection's link, which another may have replaced.
-            DaemonEvent::Stalled => this.stalled(machine, epoch, window, cx),
+            DaemonEvent::Stalled { quiet } => this.stalled(machine, epoch, quiet, window, cx),
             DaemonEvent::Flowing => this.flowing(machine, epoch, window, cx),
             event => this.route_event(machine, event, window, cx),
         });
@@ -1235,7 +1235,7 @@ impl RhoApp {
             }
             DaemonEvent::Stopping(ending) => self.daemon_ending(machine, &ending),
             // The pump takes them, with its connection's epoch.
-            DaemonEvent::Stalled | DaemonEvent::Flowing => {}
+            DaemonEvent::Stalled { .. } | DaemonEvent::Flowing => {}
         }
     }
 
@@ -1519,6 +1519,13 @@ impl RhoApp {
         let Some((daemon, epoch)) = self.ready(&id.machine) else {
             return;
         };
+        // Its link stalled: the connection that takes over follows it.
+        if self
+            .connection(&id.machine)
+            .is_some_and(|connection| connection.redial.is_some())
+        {
+            return;
+        }
         let Some(open) = self.sessions.iter_mut().find(|open| open.id == *id) else {
             return;
         };

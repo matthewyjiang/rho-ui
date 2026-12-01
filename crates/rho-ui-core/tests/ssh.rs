@@ -143,7 +143,10 @@ fn a_stalled_link_is_replaced_by_a_fresh_one_beside_it() {
 
         sshd.stall();
         let stalled = within("a stall", events.recv()).await;
-        assert!(matches!(stalled, Some(DaemonEvent::Stalled)), "{stalled:?}");
+        assert!(
+            matches!(stalled, Some(DaemonEvent::Stalled { .. })),
+            "{stalled:?}"
+        );
         sshd.resume();
         let flowing = within("the link back", events.recv()).await;
         assert!(matches!(flowing, Some(DaemonEvent::Flowing)), "{flowing:?}");
@@ -154,7 +157,10 @@ fn a_stalled_link_is_replaced_by_a_fresh_one_beside_it() {
             async move { daemon.list_sessions().await }
         });
         let stalled = within("a stall", events.recv()).await;
-        assert!(matches!(stalled, Some(DaemonEvent::Stalled)), "{stalled:?}");
+        assert!(
+            matches!(stalled, Some(DaemonEvent::Stalled { .. })),
+            "{stalled:?}"
+        );
         let (fresh, _fresh_events) =
             within("a fresh link", Box::pin(Daemon::connect_running(target)))
                 .await

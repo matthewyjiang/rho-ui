@@ -28,9 +28,12 @@ pub enum Link {
 }
 
 impl Link {
-    /// Whether the link stalled, now and as it changes: an ssh link's
-    /// heartbeat; `None` for a link that has none.
-    pub(crate) fn stalls(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+    /// How long nothing had moved over the link when it stalled, now and
+    /// as it changes (`None` while it flows): an ssh link's heartbeat;
+    /// `None` for a link that has none.
+    pub(crate) fn stalls(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Option<std::time::Duration>>> {
         match self {
             #[cfg(not(target_family = "wasm"))]
             Self::Ssh(ssh) => Some(ssh.stalls()),

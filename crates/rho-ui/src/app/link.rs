@@ -12,7 +12,7 @@ use gpui_kit::{Context, Task, Window};
 use rho_ui_core::{Daemon, DaemonError, DaemonEvents};
 
 use super::{pump, RhoApp};
-use crate::machines::{MachineId, MachineStatus};
+use crate::machines::{Down, Hold, MachineId, MachineStatus};
 
 /// How long rho-ui waits to dial a machine again after the network failed
 /// a try ([`DaemonError::Offline`]). A try into a link that is down fails
@@ -71,8 +71,10 @@ impl RhoApp {
                 if let Some(connection) = this.connection_mut(&id) {
                     connection.redial = None;
                 }
-                if refused == Refused::Fail {
-                    this.failed(&id, &error, window, cx);
+                match refused {
+                    Refused::Fail => this.failed(&id, &error, window, cx),
+                    // Nothing dials it any more: the views stop saying so.
+                    Refused::Leave => this.end_outage(&id, cx),
                 }
             });
             return;
@@ -93,22 +95,22 @@ impl RhoApp {
         if self.renew(machine, cx).is_none() {
             return;
         }
-        for open in self.sessions_on(machine) {
-            open.update(cx, |view, cx| view.stalled(window, cx));
-        }
+        self.wait_on_link(machine, window, cx);
         self.set_status(machine, MachineStatus::Connecting, cx);
+        self.link_down(machine, Down::Dropped, Duration::ZERO, cx);
         self.restart_drafts(machine, window, cx);
         self.redial(machine, Refused::Fail, window, cx);
         cx.notify();
     }
 
     /// Nothing has moved over `machine`'s ssh link, connection `epoch`,
-    /// for a while: its sessions wait, and a fresh connection opens beside
+    /// for `quiet`: its sessions wait, and a fresh connection opens beside
     /// it, unless the old one speaks first ([`Self::flowing`]).
     pub(super) fn stalled(
         &mut self,
         machine: &MachineId,
         epoch: u64,
+        quiet: Duration,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -118,10 +120,55 @@ impl RhoApp {
         if !self.is_current(machine, epoch) || redialing {
             return;
         }
-        for open in self.sessions_on(machine) {
-            open.update(cx, |view, cx| view.stalled(window, cx));
-        }
+        self.wait_on_link(machine, window, cx);
+        self.link_down(machine, Down::Stalled, quiet, cx);
         self.redial(machine, Refused::Leave, window, cx);
+    }
+
+    /// `machine`'s open sessions wait on its link, each knowing whether a
+    /// connection followed it until now ([`Hold`]).
+    fn wait_on_link(&self, machine: &MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let open: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|open| open.id.machine == *machine)
+            .map(|open| {
+                let hold = match open.let_go {
+                    None => Hold::Followed,
+                    Some(_) => Hold::LetGo,
+                };
+                (open.view.clone(), hold)
+            })
+            .collect();
+        for (view, hold) in open {
+            view.update(cx, |view, cx| view.stalled(hold, window, cx));
+        }
+    }
+
+    /// The views stop saying `machine`'s link is down.
+    fn end_outage(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        self.machines.update(cx, |machines, cx| {
+            if machines.end_outage(machine) {
+                cx.notify();
+            }
+        });
+    }
+
+    /// Records for the views that `machine`'s link is `down`, after
+    /// nothing came over it for `quiet`.
+    fn link_down(
+        &self,
+        machine: &MachineId,
+        down: Down,
+        quiet: Duration,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let now = cx.background_executor().now();
+        self.machines.update(cx, |machines, cx| {
+            if machines.link_down(machine, down, now, quiet) {
+                cx.notify();
+            }
+        });
     }
 
     /// `machine`'s stalled link, connection `epoch`, speaks again before a
@@ -140,9 +187,12 @@ impl RhoApp {
         if let Some(connection) = self.connection_mut(machine) {
             connection.redial = None;
         }
+        self.end_outage(machine, cx);
         for open in self.sessions_on(machine) {
             open.update(cx, |view, cx| view.flowing(window, cx));
         }
+        // One let go and shown meanwhile is followed now.
+        self.sync_following(window, cx);
     }
 
     /// A redial of `machine`, begun while connection `epoch` was current,

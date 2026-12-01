@@ -293,8 +293,9 @@ impl SshLink {
         self.lease.connection().close();
     }
 
-    /// Whether the connection stalled, now and as it changes.
-    pub(crate) fn stalls(&self) -> tokio::sync::watch::Receiver<bool> {
+    /// How long nothing had moved when the connection stalled, now and as
+    /// it changes; `None` while it flows.
+    pub(crate) fn stalls(&self) -> tokio::sync::watch::Receiver<Option<Duration>> {
         self.lease.connection().pulse().watch()
     }
 

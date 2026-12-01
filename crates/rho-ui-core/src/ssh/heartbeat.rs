@@ -17,7 +17,7 @@ use std::{
         Arc, Weak,
     },
     task::{Context, Poll},
-    time::{Duration, Instant},
+    time::{Duration, SystemTime},
 };
 
 use futures::task::AtomicWaker;
@@ -63,10 +63,11 @@ impl Heartbeat {
 /// stalled, and a switch that cuts the stream.
 #[derive(Debug)]
 pub(super) struct Pulse {
-    opened: Instant,
-    /// Milliseconds after `opened` that something last moved.
+    /// When something last moved, in milliseconds of wall time: a laptop's
+    /// sleep counts, which `Instant` leaves out on Linux and macOS.
     last: AtomicU64,
-    stalled: watch::Sender<bool>,
+    /// How long nothing had moved when it stalled; `None` while it flows.
+    stalled: watch::Sender<Option<Duration>>,
     cut: AtomicBool,
     reader: AtomicWaker,
     writer: AtomicWaker,
@@ -75,9 +76,8 @@ pub(super) struct Pulse {
 impl Pulse {
     pub(super) fn new() -> Self {
         Self {
-            opened: Instant::now(),
-            last: AtomicU64::new(0),
-            stalled: watch::Sender::new(false),
+            last: AtomicU64::new(wall_millis()),
+            stalled: watch::Sender::new(None),
             cut: AtomicBool::new(false),
             reader: AtomicWaker::new(),
             writer: AtomicWaker::new(),
@@ -86,30 +86,34 @@ impl Pulse {
 
     /// Something moved: the connection flows again if it had stalled.
     pub(super) fn hear(&self) {
-        let since = u64::try_from(self.opened.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.last.store(since, Ordering::Relaxed);
+        self.last.store(wall_millis(), Ordering::Relaxed);
         self.stalled
-            .send_if_modified(|stalled| std::mem::replace(stalled, false));
+            .send_if_modified(|stalled| stalled.take().is_some());
     }
 
     /// How long nothing has moved.
     fn quiet(&self) -> Duration {
-        self.opened
-            .elapsed()
-            .saturating_sub(Duration::from_millis(self.last.load(Ordering::Relaxed)))
+        let last = self.last.load(Ordering::Relaxed);
+        Duration::from_millis(wall_millis().saturating_sub(last))
     }
 
-    fn stall(&self) {
-        self.stalled
-            .send_if_modified(|stalled| !std::mem::replace(stalled, true));
+    /// Nothing has moved for `quiet`: the connection stalls, unless it
+    /// had.
+    fn stall(&self, quiet: Duration) {
+        self.stalled.send_if_modified(|stalled| {
+            let was = stalled.is_some();
+            stalled.get_or_insert(quiet);
+            !was
+        });
     }
 
     pub(super) fn is_stalled(&self) -> bool {
-        *self.stalled.borrow()
+        self.stalled.borrow().is_some()
     }
 
-    /// Whether the connection has stalled, now and as it changes.
-    pub(super) fn watch(&self) -> watch::Receiver<bool> {
+    /// How long nothing had moved when the connection stalled, now and as
+    /// it changes; `None` while it flows.
+    pub(super) fn watch(&self) -> watch::Receiver<Option<Duration>> {
         self.stalled.subscribe()
     }
 
@@ -129,6 +133,14 @@ impl Pulse {
             Ok(())
         }
     }
+}
+
+/// Milliseconds since the Unix epoch; 0 on a clock set before it.
+fn wall_millis() -> u64 {
+    let since = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// A connection's TCP stream, which tells its [`Pulse`] what moves.
@@ -219,7 +231,7 @@ pub(super) fn beat(connection: &Arc<Connection>, heartbeat: Heartbeat) {
             let pulse = connection.pulse();
             let quiet = pulse.quiet();
             if quiet >= heartbeat.stall_after {
-                pulse.stall();
+                pulse.stall(quiet);
             }
             let probing = probe.as_ref().is_some_and(|probe| !probe.is_finished());
             if quiet >= heartbeat.probe_after && !probing {
@@ -254,21 +266,22 @@ mod tests {
                 let pulse = Arc::new(Pulse::new());
                 let mut stream = Monitored::new(near, Arc::clone(&pulse));
                 let heard = || pulse.last.load(Ordering::Relaxed);
-                // Past the first millisecond, so a write heard says so.
+                let opened = heard();
+                // Past its first millisecond, so a write heard says so.
                 tokio::time::sleep(Duration::from_millis(5)).await;
                 stream
                     .write_all(&[0; 64])
                     .await
                     .expect("room for one write");
-                assert_eq!(heard(), 0, "a write into room");
+                assert_eq!(heard(), opened, "a write into room");
 
                 let mut writing = Box::pin(stream.write_all(&[0; 64]));
                 assert!(futures::poll!(writing.as_mut()).is_pending(), "no room");
-                assert_eq!(heard(), 0, "still waiting");
+                assert_eq!(heard(), opened, "still waiting");
                 let mut read = [0; 64];
                 far.read_exact(&mut read).await.expect("the first write");
                 writing.await.expect("room once read");
-                assert_ne!(heard(), 0, "it went on");
+                assert_ne!(heard(), opened, "it went on");
             });
     }
 }

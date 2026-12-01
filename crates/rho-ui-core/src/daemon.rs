@@ -553,7 +553,11 @@ pub enum DaemonEvent {
     /// asked to answer: what the daemon sends is held up, maybe for long.
     /// Connecting again opens a fresh link beside this one, which
     /// [`Daemon::close`] then lets go of.
-    Stalled,
+    Stalled {
+        /// How long nothing had come over it, in wall time, so a laptop's
+        /// sleep counts.
+        quiet: Duration,
+    },
     /// Something came over a stalled link again.
     Flowing,
 }
@@ -566,7 +570,7 @@ pub struct DaemonEvents {
     job_changes: mpsc::UnboundedSender<JobChangedParams>,
     /// Whether the ssh link stalled, for a daemon reached over ssh, until
     /// the link is gone.
-    stalls: Option<watch::Receiver<bool>>,
+    stalls: Option<watch::Receiver<Option<Duration>>>,
 }
 
 impl std::fmt::Debug for DaemonEvents {
@@ -578,8 +582,8 @@ impl std::fmt::Debug for DaemonEvents {
 /// What [`DaemonEvents::recv`] waited for.
 enum Next {
     Notification(Option<DaemonNotification>),
-    /// The ssh link stalled, or flows again.
-    Stalled(bool),
+    /// The ssh link stalled after this long quiet, or (`None`) flows again.
+    Stalled(Option<Duration>),
     /// The ssh link is gone; the notifications say the rest.
     LinkGone,
 }
@@ -606,8 +610,8 @@ impl DaemonEvents {
                     self.job_changes.close_channel();
                     return None;
                 }
-                Next::Stalled(true) => return Some(DaemonEvent::Stalled),
-                Next::Stalled(false) => return Some(DaemonEvent::Flowing),
+                Next::Stalled(Some(quiet)) => return Some(DaemonEvent::Stalled { quiet }),
+                Next::Stalled(None) => return Some(DaemonEvent::Flowing),
                 Next::LinkGone => {
                     self.stalls = None;
                     continue;
