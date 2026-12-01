@@ -13,8 +13,9 @@ use rho_protocol::{
         SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
         SessionDeleteResponse, SessionId, SessionListParams, SessionListResponse,
         SessionObserveParams, SessionRenameParams, SessionRenameResponse, SessionReportParams,
-        SessionReportResponse, SessionSummary, SessionUnsteerParams, SessionUnsteerResponse,
-        SteerId, StreamId,
+        SessionReportResponse, SessionRewindParams, SessionRewindPreviewParams,
+        SessionRewindPreviewResponse, SessionRewindResponse, SessionSummary, SessionTreeParams,
+        SessionTreeResponse, SessionUnsteerParams, SessionUnsteerResponse, SteerId, StreamId,
     },
     ApprovalAsk, ApprovalSource, Ask, AuthChooseStoreParams, AuthChooseStoreResponse,
     AuthKeyParams, AuthKeyResponse, AuthListParams, AuthListResponse, AuthLoginCancelParams,
@@ -683,6 +684,14 @@ impl FakeSession {
             SessionChange::AddDirectory { path } => {
                 self.settings.add_directory(path)?;
                 self.saved = true;
+            }
+            // Moving the conversation changes no option, so clients get
+            // none: the detach says it moved.
+            SessionChange::SelectNode { node } => {
+                self.select_node(&node)?;
+                return Ok(SessionConfigureResponse {
+                    options: self.settings.options(),
+                });
             }
             _ => {
                 return Err(RpcError::new(
@@ -1491,6 +1500,27 @@ impl Service for Fake {
         };
         hold::released(wait).await?;
         answer
+    }
+
+    async fn session_tree(
+        &self,
+        params: SessionTreeParams,
+    ) -> Result<SessionTreeResponse, RpcError> {
+        self.lock().session_tree(&params)
+    }
+
+    async fn preview_session_rewind(
+        &self,
+        params: SessionRewindPreviewParams,
+    ) -> Result<SessionRewindPreviewResponse, RpcError> {
+        self.lock().rewind_preview(&params)
+    }
+
+    async fn rewind_session(
+        &self,
+        params: SessionRewindParams,
+    ) -> Result<SessionRewindResponse, RpcError> {
+        self.lock().rewind(params)
     }
 
     async fn reload_session_hooks(
