@@ -663,8 +663,8 @@ impl Harness {
     /// Clicks New session and waits until its draft's session is followed,
     /// so the turn of a message sent from it arrives live. Sent sooner, the
     /// turn can run before the attach does and arrive in the attach's
-    /// replay instead, which differs: in the fake's, a `/compact` turn keeps
-    /// its reply, and a card has no time.
+    /// replay instead, which differs: as in rho's, a `/compact` turn replays
+    /// as its compaction alone, and a card has no time.
     fn open_draft(&mut self) {
         self.click("new-session");
         self.wait_until("the draft's session followed", |_, cx, app| {
