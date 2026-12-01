@@ -29,12 +29,14 @@ If `rho` isn't on the `PATH` of an ssh command there, set the machine's rho path
 
 rho-ui keeps two ssh connections to each machine: one for its daemon and reads, one for terminals. Each stays open for 10 minutes after rho-ui last used it, so a reconnect doesn't ask your agent again. With 1Password's agent, you approve the key once for each.
 
-A dead link, as when a laptop sleeps, shows within about 45 seconds. Open sessions stay open while their machine's connection comes and goes:
+Open sessions stay open while their machine's connection comes and goes:
+
+- **When the link stalls or drops**, as on a plane's wifi or when a laptop sleeps, rho-ui notices within about 5 seconds of nothing arriving, and connects again by itself for as long as the network is down, with no **Retry**. A link that only stalled stays meanwhile: whichever comes back first carries on. Open sessions say they are reconnecting; a message you send then waits, and goes once the machine is back. It runs once. A session picks up where it left off only if the daemon still holds it, which rho does for a minute or two after the last client lets it go; one away longer replays whole. Over emulated plane wifi, a link dark for a few seconds carried on 1 to 4 seconds after it came back; one dark for longer took 9 to 17 seconds, most of it ssh signing in again.
 
 - **When the daemon restarts in place**, as it does to upgrade, rho-ui reconnects by itself, and open sessions with it. What you typed stays, and a message sent as it went is sent again once it's back. It runs once. If the daemon hasn't answered after 15 seconds, **Updates** says it didn't come back, with **Retry**.
 - **When another rho takes the daemon's place**, as `rho update` does when it installs rho somewhere else, rho-ui waits 10 seconds for the new daemon, then starts one.
 - **When the daemon stops**, as with `rho daemon stop` in a terminal, the machine shows as stopped, with **Start**. rho-ui never starts it by itself.
-- **When the daemon exits unexpectedly**, as when it crashes, or the link dies, open sessions keep what they showed and wait for **Retry** in the sidebar.
+- **When the daemon exits unexpectedly**, as when it crashes, open sessions keep what they showed and wait for **Retry** in the sidebar.
 - **A daemon older than rho 3.8** doesn't say how it ends. rho-ui reconnects to it by itself only when it knows of the restart: an open session heard of it, an upgrade was waiting, or rho-ui is updating rho there. Otherwise it waits for **Retry**, since it can't tell a restart from a stop.
 
 ## Syncing settings

@@ -129,10 +129,14 @@ impl SshLink {
                     )));
                 }
                 // Held while the shell runs, so the connection is.
-                let lease =
-                    connection::shared(daemon.host(), Some(daemon.resolved()), Purpose::Terminals)
-                        .await
-                        .map_err(|error| ShellError::NotStarted(error.to_string()))?;
+                let lease = connection::shared(
+                    daemon.host(),
+                    Some(daemon.resolved()),
+                    Purpose::Terminals,
+                    None,
+                )
+                .await
+                .map_err(|error| ShellError::NotStarted(error.to_string()))?;
                 drop(daemon);
                 run(lease.connection(), start, &printed, &mut requests).await
             };

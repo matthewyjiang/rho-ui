@@ -4,11 +4,19 @@
 //! such as 1Password's asks the user to approve, so rho-ui makes one of
 //! each per host, keeps it while anything uses it, and for [`LINGER`]
 //! after, for the next user to take.
+//!
+//! The daemon's connection has a heartbeat ([`heartbeat`]): a connection
+//! nothing has moved over for a while is stalled, as on a plane's wifi,
+//! and the next lease opens a fresh connection beside it rather than wait
+//! out TCP's backoff on the old one.
 
 use std::{
     borrow::Cow,
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, OnceLock, Weak,
+    },
     time::Duration,
 };
 
@@ -24,6 +32,7 @@ use tokio::{
 use super::{
     auth::{self, Identities},
     config::{self, Resolved},
+    heartbeat::{self, Heartbeat, Monitored, Pulse},
     host_key::{self, KnownKey, Refusal, Verifier},
     read_files,
 };
@@ -56,6 +65,15 @@ const COMPRESSION: &[compression::Name] = &[
     compression::ZLIB,
     compression::NONE,
 ];
+
+/// How long one TCP connect may wait for the host's answer before it is
+/// dialed again, within [`CONNECT_TIMEOUT`]. A dial into a link that is
+/// down retries its SYN after 1, 3 and 7 s, so a link that comes back
+/// would wait for the next of those; dialing afresh every 3 s puts a SYN
+/// on the link within about a second of its return. 3 s covers one lost
+/// SYN (Linux's first retry is at 1 s) and a plane's round trip (764 ms
+/// at the median, 820 ms at p99 of 150 on emulated GEO wifi).
+const SYN_WAIT: Duration = Duration::from_secs(3);
 
 /// How long a connection stays open after its last user lets it go, so a
 /// reconnect or retry soon after signs in no more: parity with the
@@ -114,6 +132,10 @@ pub(super) struct Connection {
     /// A permit for each script's session open on it, of
     /// [`SCRIPTS_AT_ONCE`].
     scripts: Arc<Semaphore>,
+    /// What moves over its TCP stream.
+    pulse: Arc<Pulse>,
+    /// How many [`Lease`]s hold it.
+    leases: AtomicUsize,
 }
 
 impl std::fmt::Debug for Connection {
@@ -132,6 +154,11 @@ pub(super) struct Lease {
 }
 
 impl Lease {
+    fn new(connection: Arc<Connection>) -> Self {
+        connection.leases.fetch_add(1, Ordering::Relaxed);
+        Self { connection }
+    }
+
     pub(super) fn connection(&self) -> &Arc<Connection> {
         &self.connection
     }
@@ -139,6 +166,7 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
+        self.connection.leases.fetch_sub(1, Ordering::Relaxed);
         if self.connection.is_closed() {
             return;
         }
@@ -157,7 +185,9 @@ impl Drop for Lease {
 /// none is: with `route`, else as `ssh -G` resolves the host. Callers for
 /// one host and purpose wait on one another, so they share one
 /// connection, and the user approves one signature; others don't wait.
-/// Runs on the I/O runtime.
+/// A stalled connection isn't shared: the next lease opens a fresh one
+/// beside it. A connection with a `heartbeat`, as the daemon's, can
+/// stall. Runs on the I/O runtime.
 ///
 /// # Errors
 ///
@@ -167,11 +197,15 @@ pub(super) async fn shared(
     host: &str,
     route: Option<&Resolved>,
     purpose: Purpose,
+    heartbeat: Option<Heartbeat>,
 ) -> Result<Lease, DaemonError> {
     let slot = slot(host, purpose);
     let mut held = slot.lock().await;
-    if let Some(open) = held.upgrade().filter(|connection| !connection.is_closed()) {
-        return Ok(Lease { connection: open });
+    if let Some(open) = held
+        .upgrade()
+        .filter(|connection| !connection.is_closed() && !connection.pulse.is_stalled())
+    {
+        return Ok(Lease::new(open));
     }
     let resolved = match route {
         Some(route) => route.clone(),
@@ -184,8 +218,11 @@ pub(super) async fn shared(
             .map_err(DaemonError::Unreachable)?
     };
     let connection = Arc::new(Connection::open(host, &resolved, credentials).await?);
+    if let Some(heartbeat) = heartbeat {
+        heartbeat::beat(&connection, heartbeat);
+    }
     *held = Arc::downgrade(&connection);
-    Ok(Lease { connection })
+    Ok(Lease::new(connection))
 }
 
 /// Where one host's connection for one purpose is found while anything
@@ -247,42 +284,85 @@ impl Connection {
             ..client::Config::default()
         };
         let verifier = Verifier::new(host, resolved, known);
+        let pulse = Arc::new(Pulse::new());
         let (hostname, port) = (resolved.hostname.as_str(), resolved.port);
         let reach = async {
-            let stream = TcpStream::connect((hostname, port))
-                .await
-                .map_err(|error| {
-                    DaemonError::Unreachable(format!(
-                        "couldn't reach {host} ({hostname} port {port}): {error}"
-                    ))
-                })?;
+            let stream = loop {
+                match tokio::time::timeout(SYN_WAIT, TcpStream::connect((hostname, port))).await {
+                    Ok(Ok(stream)) => break stream,
+                    Ok(Err(error)) => {
+                        return Err(DaemonError::Offline(format!(
+                            "couldn't reach {host} ({hostname} port {port}): {error}"
+                        )))
+                    }
+                    // Dial again, rather than wait out the SYN's backoff.
+                    Err(_) => {}
+                }
+            };
             // Small writes, such as a keystroke's or a request's, go at once.
             let _ = stream.set_nodelay(true);
+            let stream = Monitored::new(stream, Arc::clone(&pulse));
             client::connect_stream(Arc::new(config), stream, verifier)
                 .await
                 .map_err(|refusal| match refusal {
                     Refusal::HostKey(why) => DaemonError::Unreachable(why),
-                    Refusal::Ssh(error) => DaemonError::Unreachable(format!(
-                        "couldn't open an ssh connection to {host}: {error}"
-                    )),
+                    Refusal::Ssh(error) => {
+                        let why = format!("couldn't open an ssh connection to {host}: {error}");
+                        if is_link_failure(&error) {
+                            DaemonError::Offline(why)
+                        } else {
+                            DaemonError::Unreachable(why)
+                        }
+                    }
                 })
         };
         let mut handle = tokio::time::timeout(CONNECT_TIMEOUT, reach)
             .await
             .map_err(|_| {
-                DaemonError::Unreachable(format!(
+                DaemonError::Offline(format!(
                     "{host} ({hostname} port {port}) didn't answer within {} s",
                     CONNECT_TIMEOUT.as_secs()
                 ))
             })??;
-        auth::sign_in(&mut handle, host, resolved, &identities).await?;
+        auth::sign_in(&mut handle, host, resolved, &identities)
+            .await
+            .map_err(|error| match error {
+                // The link failed under the sign-in.
+                DaemonError::Unreachable(why) if handle.is_closed() => DaemonError::Offline(why),
+                other => other,
+            })?;
         Ok(Self {
             host: host.to_owned(),
             resolved: resolved.clone(),
             handle,
             shells: Arc::new(Semaphore::new(MAX_SHELLS)),
             scripts: Arc::new(Semaphore::new(SCRIPTS_AT_ONCE)),
+            pulse,
+            leases: AtomicUsize::new(0),
         })
+    }
+
+    /// What moves over it, and whether it stalled.
+    pub(super) fn pulse(&self) -> &Pulse {
+        &self.pulse
+    }
+
+    /// Whether anything leases it, rather than it lingering for the next.
+    pub(super) fn is_leased(&self) -> bool {
+        self.leases.load(Ordering::Relaxed) > 0
+    }
+
+    /// Asks the host for a keepalive answer, which an OpenSSH sshd sends
+    /// as a refusal; either ends the wait.
+    pub(super) async fn ping(&self) -> Result<(), russh::Error> {
+        self.handle.send_ping().await
+    }
+
+    /// Closes the connection, as one a fresh connection replaced, at once
+    /// and under ssh, whatever it was sending: its channels end, and
+    /// requests waiting on them fail.
+    pub(super) fn close(&self) {
+        self.pulse.cut();
     }
 
     /// The destination the user named.
@@ -427,6 +507,21 @@ impl Connection {
                 })
             })
     }
+}
+
+/// Whether `error` is the link failing, which connecting again may get
+/// past, rather than the host refusing.
+fn is_link_failure(error: &russh::Error) -> bool {
+    matches!(
+        error,
+        russh::Error::IO(_)
+            | russh::Error::Disconnect
+            | russh::Error::HUP
+            | russh::Error::ConnectionTimeout
+            | russh::Error::KeepaliveTimeout
+            | russh::Error::InactivityTimeout
+            | russh::Error::Elapsed(_)
+    )
 }
 
 /// A channel's writing half that closes the channel when dropped, as when

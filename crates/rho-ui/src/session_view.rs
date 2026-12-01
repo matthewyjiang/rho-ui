@@ -186,8 +186,8 @@ enum Role {
 pub(crate) enum Link {
     /// A connection follows the session, or is attaching to it.
     Following,
-    /// The connection ended as the daemon restarted in place, and the app
-    /// connects again by itself.
+    /// The connection ended as the daemon restarted in place, or its ssh
+    /// link stalled or dropped, and the app connects again by itself.
     Reconnecting,
     /// The connection ended, and rho-ui can't tell a restart from a stop:
     /// the app connects again only when the user asks.
@@ -1050,6 +1050,25 @@ impl SessionView {
         })
     }
 
+    /// The ssh link under the session stalled or dropped, and the app dials
+    /// its machine again: a session it follows waits, and a prompt sent
+    /// meanwhile goes once one follows it again.
+    pub(crate) fn stalled(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.link == Link::Following {
+            self.set_link(Link::Reconnecting, window, cx);
+        }
+    }
+
+    /// The stalled link under the session moves again, with no connection
+    /// in its place: it follows the session as before, and a prompt that
+    /// waited for it goes.
+    pub(crate) fn flowing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.link == Link::Reconnecting {
+            self.set_link(Link::Following, window, cx);
+            self.send_waiting(window, cx);
+        }
+    }
+
     /// Records how the session's connection is doing, from the app. A
     /// prompt waiting for a connection goes back in the composer once none
     /// will come by itself.
@@ -1289,17 +1308,24 @@ impl SessionView {
     /// for the turn to end, and so does any message after one waiting.
     fn send(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // Until a connection follows the session, the message stays in the
-        // composer.
+        // composer; while one is on its way back, only a prompt goes, and
+        // waits for it (see `send_prompt`): a steer or a side question
+        // would go now.
+        let prompt_only = match self.link {
+            Link::Following => false,
+            Link::Reconnecting => true,
+            Link::Lost | Link::Refused(_) => return,
+        };
         if self.outgoing.is_some()
             || !matches!(self.loading, Loading::Ready)
-            || self.link != Link::Following
+            || !self.composer.read(cx).can_send(cx)
         {
             return;
         }
-        if !self.composer.read(cx).can_send(cx) {
+        let side = side_question(self.composer.read(cx).prompt(cx).text()).map(str::to_owned);
+        if prompt_only && (side.is_some() || self.session.state().is_busy()) {
             return;
         }
-        let side = side_question(self.composer.read(cx).prompt(cx).text()).map(str::to_owned);
         if let Some(question) = side {
             self.send_side_question(question, window, cx);
             return;
@@ -1348,6 +1374,13 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // No connection follows the session now, or the one that did
+        // stalled: it goes once one follows it again.
+        if self.link == Link::Reconnecting {
+            self.outgoing = Some(Outgoing::Waiting { prompt, key });
+            self.after_change(window, cx);
+            return;
+        }
         self.outgoing = Some(Outgoing::Sent);
         self.error = None;
         self.handoff_prompted();

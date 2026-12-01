@@ -991,6 +991,16 @@ impl FakeDaemon {
             .map_or(0, |session| session.attaches)
     }
 
+    /// How many times a client following session `id` again got only the
+    /// events after its cursor ([`Replay::Tail`]), not the whole session.
+    pub fn tails(&self, id: &str) -> usize {
+        self.service
+            .lock()
+            .sessions
+            .get(id)
+            .map_or(0, |session| session.tails)
+    }
+
     /// How many clients follow session `id` now, attached or observing:
     /// a detach, or a client that leaves, ends its following.
     pub fn followers(&self, id: &str) -> usize {
@@ -1959,6 +1969,8 @@ struct FakeSession {
     publishers: Vec<Publisher>,
     /// How many times clients attached to it.
     attaches: usize,
+    /// How many of those got only the events after their cursor.
+    tails: usize,
     /// How many prompts started a turn.
     prompts: usize,
     /// The idempotency key of the prompt that started the latest turn, and
@@ -2039,6 +2051,7 @@ impl FakeSession {
             unreplayed: Vec::new(),
             publishers: Vec::new(),
             attaches: 0,
+            tails: 0,
             prompts: 0,
             last_prompt: None,
             live_seq: 0,
@@ -2104,7 +2117,10 @@ impl FakeSession {
             .filter(|after| after.stream == stream && after.seq.0 <= self.live_seq)
             .map(|after| after.seq.0);
         let (replay, mut replayed) = match tail {
-            Some(after) => (Replay::Tail, self.tail(after)),
+            Some(after) => {
+                self.tails += 1;
+                (Replay::Tail, self.tail(after))
+            }
             None => (Replay::Reset, self.transcript()),
         };
         // A replay ends with the session's activity, under the stream's

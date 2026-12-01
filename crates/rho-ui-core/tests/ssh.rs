@@ -95,16 +95,88 @@ fn a_daemon_over_ssh_runs_sessions_in_the_machines_login_environment() {
 
 /// Gives the machine whose home is `home` a `rho` where the setup script
 /// looks for a plain `rho` not on PATH, `~/.local/bin`, whose
-/// `daemon status --json` reports `fake`'s socket.
+/// `daemon status --json` reports `fake`'s socket. Each run adds a line to
+/// `~/rho-runs`.
 #[cfg(unix)]
 fn install_rho(home: &std::path::Path, fake: &rho_ui_core::fake_daemon::FakeDaemon) {
     std::fs::create_dir_all(home.join(".local/bin")).expect("home");
     rho_ui_core::fake_daemon::write_program(
         &home.join(".local/bin/rho"),
         &format!(
-            "#!/bin/sh\ncase \"$*\" in\n  'daemon status --json') printf '{{\\n  \"pid\": 7,\\n  \"socket\": \"%s\"\\n}}\\n' '{}' ;;\nesac\n",
+            "#!/bin/sh\necho \"$*\" >> \"$HOME/rho-runs\"\ncase \"$*\" in\n  'daemon status --json') printf '{{\\n  \"pid\": 7,\\n  \"socket\": \"%s\"\\n}}\\n' '{}' ;;\nesac\n",
             fake.socket().display()
         ),
+    );
+}
+
+/// An ssh link nothing comes over says it stalled, and that it flows again
+/// once something does. Connecting again while it is stalled opens a fresh
+/// link beside it, one more sign-in, and reaches the daemon at the socket
+/// learned before, without the setup script; closing the stalled link
+/// then ends a request stuck on it as `Closed`, which is safe to send
+/// again. A host the network can't reach is `Offline`, for trying again.
+#[cfg(unix)]
+#[test]
+fn a_stalled_link_is_replaced_by_a_fresh_one_beside_it() {
+    use rho_ui_core::{
+        fake_daemon::{FakeDaemon, Script},
+        DaemonEvent,
+    };
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let fake = FakeDaemon::start(Script::default());
+    install_rho(&home, &fake);
+    let sshd = FakeSshd::start(&home);
+    let target = DaemonTarget::Ssh(sshd.quick_target());
+    let rho_runs = || {
+        std::fs::read_to_string(home.join("rho-runs"))
+            .expect("rho ran")
+            .lines()
+            .count()
+    };
+    block_on(async {
+        let (daemon, mut events) = Daemon::connect(target.clone())
+            .await
+            .expect("the fake daemon answers over the fake sshd");
+        let runs = rho_runs();
+
+        sshd.stall();
+        let stalled = within("a stall", events.recv()).await;
+        assert!(matches!(stalled, Some(DaemonEvent::Stalled)), "{stalled:?}");
+        sshd.resume();
+        let flowing = within("the link back", events.recv()).await;
+        assert!(matches!(flowing, Some(DaemonEvent::Flowing)), "{flowing:?}");
+
+        sshd.stall();
+        let stuck = smol::spawn({
+            let daemon = daemon.clone();
+            async move { daemon.list_sessions().await }
+        });
+        let stalled = within("a stall", events.recv()).await;
+        assert!(matches!(stalled, Some(DaemonEvent::Stalled)), "{stalled:?}");
+        let (fresh, _fresh_events) =
+            within("a fresh link", Box::pin(Daemon::connect_running(target)))
+                .await
+                .expect("a fresh link reaches the daemon");
+        assert_ne!(fresh.link(), daemon.link(), "a link of its own");
+        assert_eq!(sshd.sign_ins(), 2);
+        assert_eq!(rho_runs(), runs, "no setup script the second time");
+        fresh
+            .list_sessions()
+            .await
+            .expect("the fresh link carries requests");
+
+        daemon.close();
+        let stuck = within("the stuck request", stuck).await;
+        assert_eq!(stuck.err(), Some(DaemonError::Closed));
+    });
+
+    sshd.unreachable();
+    let offline = block_on(Daemon::connect_running(DaemonTarget::Ssh(sshd.target())));
+    assert!(
+        matches!(offline, Err(DaemonError::Offline(_))),
+        "{offline:?}"
     );
 }
 

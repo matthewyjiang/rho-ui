@@ -20,6 +20,9 @@
 //! or rho-ui is updating rho there (see [`RhoApp::expect_restart`]), and
 //! otherwise waits for the user's Retry.
 //!
+//! An ssh link that stalls or drops by itself is dialed again, with no
+//! Retry (see [`link`]).
+//!
 //! The view stays, too, while the session is off screen with nothing under
 //! way and the app stops following it, so the daemon can unload it; showing
 //! it follows it again ([`RhoApp::sync_following`]).
@@ -42,20 +45,25 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, EntityId, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StyleRefinement, Styled as _, Subscription, Task, Window,
+    div, AnyElement, App, AppContext as _, AsyncWindowContext, Context, DragMoveEvent, Entity,
+    EntityId, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Attached, Daemon, DaemonEnding, DaemonError, DaemonEvent, Detached, Job, Jobs, NewSessionMark,
-    PendingUpgrade, Prompt, Session, SessionId, Start, VersionFix, VersionMismatch, LEAD_AGENT,
+    Attached, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, Detached,
+    Job, Jobs, NewSessionMark, PendingUpgrade, Prompt, Session, SessionId, Start, VersionFix,
+    VersionMismatch, LEAD_AGENT,
 };
 
 mod attention;
 mod daemon_control;
 mod jobs;
+mod link;
 mod opening;
 mod side_chat;
+
+#[cfg(test)]
+pub(crate) use link::REDIAL_WAIT;
 
 use attention::Attention;
 
@@ -217,6 +225,9 @@ struct Connection {
     /// Connects to the daemon, then pumps its events. Dropping or replacing
     /// it stops both.
     task: Task<()>,
+    /// Dials the machine again while its ssh link stalled or dropped, for
+    /// the connection that gets through to take over ([`link`]).
+    redial: Option<Task<()>>,
     /// Follows the daemon's jobs while connected; see [`jobs`].
     jobs_task: Task<()>,
     /// The jobs as last listed, to tell when they change; `None` until
@@ -289,6 +300,8 @@ enum AfterClose {
         start: Start,
         then: Unanswered,
     },
+    /// The ssh link dropped: dial again ([`RhoApp::link_dropped`]).
+    Redial,
     /// The daemon exited without a word: [`EXITED`], with Retry.
     Exited,
     /// The connection closed, with Retry, or Start if it stopped.
@@ -306,9 +319,21 @@ struct Closing {
     says: bool,
     /// Whether rho-ui is updating rho there ([`Installs::updating`]).
     updating: bool,
-    /// Whether the connection was direct
+    /// What the connection went over.
+    route: Route,
+}
+
+/// What a machine's connection goes over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    /// This machine's own socket or pipe
     /// ([`rho_ui_core::DaemonTarget::is_direct`]).
-    direct: bool,
+    Direct,
+    /// An ssh link, which drops by itself, as when a laptop sleeps or a
+    /// plane's wifi goes.
+    Ssh,
+    /// A `rho-ui serve` WebSocket.
+    Server,
 }
 
 /// What follows a connection `closing`. Never starts a daemon that may be
@@ -318,7 +343,7 @@ fn after_close(closing: Closing) -> AfterClose {
         ending,
         says,
         updating,
-        direct,
+        route,
     } = closing;
     let wait = |wait, start, then| AfterClose::Await { wait, start, then };
     let earlier = if says { Start::Never } else { Start::IfNone };
@@ -332,8 +357,9 @@ fn after_close(closing: Closing) -> AfterClose {
         Ending::Unexpected if !says && updating => {
             wait(RESTART_DEADLINE, Start::IfNone, Unanswered::NotBack)
         }
-        // An ssh connection or a WebSocket may drop by itself.
-        Ending::Unexpected if says && direct => AfterClose::Exited,
+        Ending::Unexpected if route == Route::Ssh => AfterClose::Redial,
+        // A WebSocket may drop by itself too.
+        Ending::Unexpected if says && route == Route::Direct => AfterClose::Exited,
         Ending::Unexpected | Ending::Stop => AfterClose::Closed,
     }
 }
@@ -348,6 +374,7 @@ impl Connection {
             awaited: None,
             restarted_older: false,
             task: Task::ready(()),
+            redial: None,
             jobs_task: Task::ready(()),
             jobs: None,
             sessions_task: Task::ready(()),
@@ -365,6 +392,31 @@ impl Connection {
         let at = self.starting.iter().position(|held| held.id() == id)?;
         Some(self.starting.swap_remove(at))
     }
+}
+
+/// The event pump of `machine`'s connection `epoch`: every push from its
+/// daemon is routed from here, until the connection ends.
+async fn pump(
+    this: &WeakEntity<RhoApp>,
+    machine: &MachineId,
+    epoch: u64,
+    mut events: DaemonEvents,
+    cx: &mut AsyncWindowContext,
+) {
+    while let Some(event) = events.recv().await {
+        let routed = this.update_in(cx, |this, window, cx| match event {
+            // Of this connection's link, which another may have replaced.
+            DaemonEvent::Stalled => this.stalled(machine, epoch, window, cx),
+            DaemonEvent::Flowing => this.flowing(machine, epoch, window, cx),
+            event => this.route_event(machine, event, window, cx),
+        });
+        if routed.is_err() {
+            return;
+        }
+    }
+    let _ = this.update_in(cx, |this, window, cx| {
+        this.disconnected(machine, epoch, window, cx);
+    });
 }
 
 /// What the main pane shows.
@@ -733,43 +785,20 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let Some(target) = self.target(machine, cx) else {
+            return;
+        };
         self.set_link(machine, &Link::Reconnecting, window, cx);
-        self.rho_settings
-            .update(cx, |settings, cx| settings.forget(machine, cx));
-        self.auths.update(cx, |auths, cx| auths.forget(machine, cx));
-        self.worktrees
-            .update(cx, |worktrees, cx| worktrees.forget(machine, cx));
-        self.configured
-            .update(cx, |configured, cx| configured.forget(machine, cx));
-        self.prs.update(cx, |prs, cx| prs.forget(machine, cx));
-        self.installs
-            .update(cx, |installs, cx| installs.set_upgrade(machine, None, cx));
-        self.unprime_attention(machine);
-        self.next_epoch += 1;
-        let epoch = self.next_epoch;
-        let Some(target) = self
-            .machines
-            .read(cx)
-            .get(machine)
-            .map(|known| known.target.clone())
-        else {
+        let Some(epoch) = self.renew(machine, cx) else {
             return;
         };
-        let Some(connection) = self.connection_mut(machine) else {
-            return;
-        };
-        connection.epoch = epoch;
-        connection.ending = Ending::Unexpected;
-        connection.jobs_task = Task::ready(());
-        connection.jobs = None;
-        connection.daemon = None;
         let id = machine.clone();
-        connection.task = cx.spawn_in(window, async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let connected = match start {
                 Start::IfNone => Daemon::connect(target).await,
                 Start::Never => Daemon::connect_running(target).await,
             };
-            let mut events = match connected {
+            let events = match connected {
                 Ok((daemon, events)) => {
                     let stored = this.update_in(cx, |this, window, cx| {
                         this.connected(&id, daemon, window, cx);
@@ -786,23 +815,49 @@ impl RhoApp {
                     return;
                 }
             };
-            // The machine's one event pump: every push from its daemon is
-            // routed from here.
-            while let Some(event) = events.recv().await {
-                let routed = this.update_in(cx, |this, window, cx| {
-                    this.route_event(&id, event, window, cx);
-                });
-                if routed.is_err() {
-                    return;
-                }
-            }
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.disconnected(&id, epoch, window, cx);
-            });
+            pump(&this, &id, epoch, events, cx).await;
         });
+        if let Some(connection) = self.connection_mut(machine) {
+            connection.task = task;
+        }
         self.set_status(machine, MachineStatus::Connecting, cx);
         self.restart_drafts(machine, window, cx);
         cx.notify();
+    }
+
+    /// How `machine` is reached, while the settings name it.
+    fn target(&self, machine: &MachineId, cx: &App) -> Option<DaemonTarget> {
+        self.machines
+            .read(cx)
+            .get(machine)
+            .map(|known| known.target.clone())
+    }
+
+    /// Forgets what `machine`'s connection told rho-ui, for the next one,
+    /// and numbers that one: its epoch, or `None` for a machine gone from
+    /// the settings.
+    fn renew(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) -> Option<u64> {
+        self.rho_settings
+            .update(cx, |settings, cx| settings.forget(machine, cx));
+        self.auths.update(cx, |auths, cx| auths.forget(machine, cx));
+        self.worktrees
+            .update(cx, |worktrees, cx| worktrees.forget(machine, cx));
+        self.configured
+            .update(cx, |configured, cx| configured.forget(machine, cx));
+        self.prs.update(cx, |prs, cx| prs.forget(machine, cx));
+        self.installs
+            .update(cx, |installs, cx| installs.set_upgrade(machine, None, cx));
+        self.unprime_attention(machine);
+        self.next_epoch += 1;
+        let epoch = self.next_epoch;
+        let connection = self.connection_mut(machine)?;
+        connection.epoch = epoch;
+        connection.ending = Ending::Unexpected;
+        connection.redial = None;
+        connection.jobs_task = Task::ready(());
+        connection.jobs = None;
+        connection.daemon = None;
+        Some(epoch)
     }
 
     fn connected(
@@ -1179,6 +1234,8 @@ impl RhoApp {
                 });
             }
             DaemonEvent::Stopping(ending) => self.daemon_ending(machine, &ending),
+            // The pump takes them, with its connection's epoch.
+            DaemonEvent::Stalled | DaemonEvent::Flowing => {}
         }
     }
 
@@ -1315,16 +1372,16 @@ impl RhoApp {
             .as_ref()
             .is_some_and(|daemon| daemon.info().says_how_it_ends());
         let updating = self.installs.read(cx).updating(machine);
-        let direct = self
-            .machines
-            .read(cx)
-            .get(machine)
-            .is_some_and(|known| known.target.is_direct());
+        let route = match self.target(machine, cx) {
+            Some(target) if target.is_direct() => Route::Direct,
+            Some(target) if target.is_ssh() => Route::Ssh,
+            _ => Route::Server,
+        };
         let closing = Closing {
             ending: connection.ending,
             says,
             updating,
-            direct,
+            route,
         };
         match after_close(closing) {
             AfterClose::Await { wait, start, then } => {
@@ -1334,6 +1391,7 @@ impl RhoApp {
                 }
                 self.reconnect(machine, window, cx);
             }
+            AfterClose::Redial => self.link_dropped(machine, window, cx),
             AfterClose::Exited => {
                 let exited = DaemonError::Unreachable(EXITED.to_owned());
                 self.failed(machine, &exited, window, cx);
@@ -1400,6 +1458,15 @@ impl RhoApp {
     }
 
     /// Tells each of `machine`'s open sessions how its connection is doing.
+    /// The views of `machine`'s open sessions.
+    fn sessions_on(&self, machine: &MachineId) -> Vec<Entity<SessionView>> {
+        self.sessions
+            .iter()
+            .filter(|open| open.id.machine == *machine)
+            .map(|open| open.view.clone())
+            .collect()
+    }
+
     fn set_link(&self, machine: &MachineId, link: &Link, window: &mut Window, cx: &mut App) {
         for open in self
             .sessions
@@ -2933,39 +3000,43 @@ mod tests {
 
     /// Each way a connection closes, from a daemon that says how it ends
     /// and an earlier one: nothing that may be coming back, or that the
-    /// user stopped, is started, and only a direct connection's silent
-    /// close is taken for a crash.
+    /// user stopped, is started, only a direct connection's silent close
+    /// is taken for a crash, and an ssh link's for the link dropping.
     #[test]
     fn a_closed_connection_starts_a_daemon_only_when_none_may_answer() {
-        use AfterClose::{Closed, Exited};
+        use AfterClose::{Closed, Exited, Redial};
+        use Route::{Direct, Server, Ssh};
         let wait = |wait, start, then| AfterClose::Await { wait, start, then };
         let restart = wait(RESTART_DEADLINE, Start::Never, Unanswered::NotBack);
         let restart_starting = wait(RESTART_DEADLINE, Start::IfNone, Unanswered::NotBack);
         let replace = wait(REPLACE_WAIT, Start::Never, Unanswered::Start);
         let unknown = wait(REPLACE_WAIT, Start::Never, Unanswered::Stopped);
-        // (ending, says, updating, direct) -> what follows
+        // (ending, says, updating, route) -> what follows
         let cases = [
-            ((Ending::Restart, true, false, true), restart),
-            ((Ending::Restart, true, true, false), restart),
+            ((Ending::Restart, true, false, Direct), restart),
+            ((Ending::Restart, true, true, Ssh), restart),
             // An earlier daemon's socket may be gone across its restart.
-            ((Ending::Restart, false, false, true), restart_starting),
-            ((Ending::Replace, true, true, true), replace),
-            ((Ending::Unknown, true, false, true), unknown),
-            ((Ending::Stop, true, true, true), Closed),
-            ((Ending::Stop, false, true, true), Closed),
-            ((Ending::Unexpected, true, false, true), Exited),
-            ((Ending::Unexpected, true, true, true), Exited),
-            ((Ending::Unexpected, true, false, false), Closed),
+            ((Ending::Restart, false, false, Direct), restart_starting),
+            ((Ending::Replace, true, true, Direct), replace),
+            ((Ending::Unknown, true, false, Direct), unknown),
+            ((Ending::Stop, true, true, Direct), Closed),
+            ((Ending::Stop, false, true, Direct), Closed),
+            ((Ending::Stop, true, false, Ssh), Closed),
+            ((Ending::Unexpected, true, false, Direct), Exited),
+            ((Ending::Unexpected, true, true, Direct), Exited),
+            ((Ending::Unexpected, true, false, Ssh), Redial),
+            ((Ending::Unexpected, false, false, Ssh), Redial),
+            ((Ending::Unexpected, true, false, Server), Closed),
             // An earlier daemon closes without a word for any reason.
-            ((Ending::Unexpected, false, false, true), Closed),
-            ((Ending::Unexpected, false, true, false), restart_starting),
+            ((Ending::Unexpected, false, false, Direct), Closed),
+            ((Ending::Unexpected, false, true, Ssh), restart_starting),
         ];
-        for ((ending, says, updating, direct), then) in cases {
+        for ((ending, says, updating, route), then) in cases {
             let closing = Closing {
                 ending,
                 says,
                 updating,
-                direct,
+                route,
             };
             assert_eq!(after_close(closing), then, "{closing:?}");
         }
