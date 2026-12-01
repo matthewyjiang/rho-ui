@@ -68,13 +68,13 @@ gethostname = "1"
 ring = "0.17"
 # The ssh client that reaches a daemon on another machine (`ssh.rs`), in this
 # process, so Windows reaches Unix machines as Linux and macOS do. Defaults
-# off: they pick aws-lc-rs, which needs cmake and NASM to build on Windows,
-# and zlib compression, which nothing here asks for. `ring` is the crypto
-# backend (russh needs one of the two); `rsa` signs with and checks RSA keys.
+# off: they pick aws-lc-rs, which needs cmake and NASM to build on Windows.
+# `ring` is the crypto backend (russh needs one of the two); `rsa` signs with
+# and checks RSA keys; `flate2` brings zlib compression (`ssh/connection.rs`).
 # Ed25519 and ECDSA keys, and the key agent client (OpenSSH's named pipe on
 # Windows), come without a feature. russh brings a Pageant client too, which
 # rho-ui doesn't use (`ssh/auth.rs` says why).
-russh = { version = "0.65.1", default-features = false, features = ["ring", "rsa"] }
+russh = { version = "0.65.1", default-features = false, features = ["flate2", "ring", "rsa"] }
 # The runtime rho-protocol's `Client` and russh need, for the daemon socket
 # and the ssh connection that carries a remote one; see `daemon.rs`.
 # `process` runs `ssh -G` to read the user's ssh config (`ssh/config.rs`).

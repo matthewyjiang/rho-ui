@@ -14,7 +14,7 @@ use std::{
 
 use russh::{
     client::{self, Handle, Msg},
-    ChannelOpenFailure, ChannelReadHalf, ChannelStream, ChannelWriteHalf, Preferred,
+    compression, ChannelOpenFailure, ChannelReadHalf, ChannelStream, ChannelWriteHalf, Preferred,
 };
 use tokio::{
     net::TcpStream,
@@ -44,6 +44,18 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// TCP retrying for many minutes.
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const KEEPALIVE_MAX: usize = 3;
+
+/// The compression to ask for, most wanted first. On a slow link, such as
+/// a plane's wifi, a session's replay takes as long as its bytes do, and
+/// OpenSSH's sshd sends a transcript's JSON in two thirds of them.
+/// `zlib@openssh.com`, OpenSSH's default, starts only once signed in, so
+/// nothing a host sends before then is decompressed; `none` last, for a
+/// host that has neither.
+const COMPRESSION: &[compression::Name] = &[
+    compression::ZLIB_LEGACY,
+    compression::ZLIB,
+    compression::NONE,
+];
 
 /// How long a connection stays open after its last user lets it go, so a
 /// reconnect or retry soon after signs in no more: parity with the
@@ -227,6 +239,7 @@ impl Connection {
         let config = client::Config {
             preferred: Preferred {
                 key: Cow::Owned(host_key::preferred(&known)),
+                compression: Cow::Borrowed(COMPRESSION),
                 ..Preferred::DEFAULT
             },
             keepalive_interval: Some(KEEPALIVE_INTERVAL),
