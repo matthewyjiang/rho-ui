@@ -36,6 +36,12 @@ pub(crate) mod space {
 /// text edge, 16 px in, and makes the rail 8 + 32 + 8 px wide.
 pub(crate) const PANE_INSET: Rems = space::SIBLING;
 
+/// A one-line row in a list of mixed rows, all as tall, whatever they
+/// hold: the lead's Work surface. 32 px: its small title's line is 22.5 px
+/// (measured) and a PR's pill [`pill::HEIGHT`], so the line keeps more
+/// than [`space::PART`] above and below it.
+pub(crate) const LIST_ROW: Rems = Rems(2.);
+
 /// The window's bands of controls: the sidebar's header, rail and footer,
 /// the title bar, the panel's header, and the composer's controls. Status
 /// marks among them (a pull request's pill, the MCP servers' mark) keep

@@ -74,6 +74,7 @@ mod filter;
 mod folder_chooser;
 mod handoff;
 mod lead_draft;
+mod lead_work;
 mod live;
 mod machines;
 mod mcp;
