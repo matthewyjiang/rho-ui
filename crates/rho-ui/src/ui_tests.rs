@@ -8691,10 +8691,9 @@ fn attached_files_go_with_the_message() {
     ui.shot("sent");
 }
 
-/// One copy offered in several forms attaches once. Windows' clipboard
-/// reads a screenshot that the tool also saved as both the image and the
-/// saved file; the file is the one that goes. The two differ in colour here
-/// to show which went.
+/// One copy offered in several forms attaches once, as the file: Windows'
+/// clipboard reads an image with a file drop of it as both. The two differ
+/// in colour here to show which went.
 #[test]
 fn a_copy_offered_as_image_and_file_attaches_once() {
     let dir = tempfile::tempdir().expect("a temporary directory");

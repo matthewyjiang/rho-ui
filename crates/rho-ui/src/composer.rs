@@ -590,16 +590,14 @@ impl ComposerState {
     /// did: a paste of images or copied files inserts no text. One that
     /// can't go is refused, saying why.
     ///
-    /// An item is one copy, which may offer several forms of it. GPUI's
-    /// Windows clipboard returns its text, image and copied files each as an
-    /// entry, where the macOS and Linux ones return one: a screenshot the
-    /// tool also saved to a file arrives as the image and that file. So a
-    /// paste attaches one form: the files when there are any, as the macOS
-    /// clipboard picks them over the icon Finder offers too, else the image.
+    /// An item is one copy. GPUI's Windows clipboard returns each form it
+    /// offers (text, image, copied files) as an entry, where macOS and Linux
+    /// return at most one to attach, so a paste attaches one form: the files
+    /// when there are any, as macOS prefers them, else the image.
     fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<'_, Self>) -> bool {
         let entries = item.entries();
         let files = entries.iter().find_map(|entry| match entry {
-            ClipboardEntry::ExternalPaths(paths) => Some(paths),
+            ClipboardEntry::ExternalPaths(paths) => (!paths.paths().is_empty()).then_some(paths),
             ClipboardEntry::Image(_) | ClipboardEntry::String(_) => None,
         });
         if let Some(files) = files {
