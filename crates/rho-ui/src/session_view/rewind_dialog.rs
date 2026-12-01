@@ -97,6 +97,8 @@ pub(super) fn open(
         dialog
             .title(title(&shown))
             .w(window.rem_size() * WIDTH_REMS)
+            // In the middle of the window, as Settings is.
+            .centered()
             .content(move |body, _, cx| body.child(self::body(&content, cx)))
     });
 }
