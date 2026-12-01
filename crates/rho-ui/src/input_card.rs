@@ -63,6 +63,11 @@ const TICK: Duration = Duration::from_secs(1);
 /// so the answers under it stay on screen.
 const DETAIL_MAX_REMS: f32 = 12.;
 
+/// The narrowest a card's text box gets beside its buttons, in rems: 192
+/// px at 100%, room for a short reason or a pasted key's first characters.
+/// An approval's row wraps the box under its buttons sooner.
+const TEXT_BOX_MIN_REMS: f32 = 12.;
+
 /// A questionnaire's text size, in rems: the app's small text. Kit's own
 /// sizes are in pixels, so they stay put when the UI scale changes; this
 /// one goes to Kit as [`Size::Size`], which sizes the choices' text,
@@ -208,7 +213,6 @@ impl InputCard {
                 name,
                 reason,
                 decline,
-                ..
             } => {
                 let value = sign_in::key_box(name.clone(), window, cx);
                 subscriptions.push(cx.subscribe_in(
@@ -264,6 +268,17 @@ impl InputCard {
         self.queue = queue;
         self.sync_tick(cx);
         cx.notify();
+    }
+
+    /// Whether the card asks for a secret. Its box keeps the keyboard while
+    /// an answer goes, so a refused one leaves the user typing there again.
+    pub(crate) fn asks_secret(&self) -> bool {
+        matches!(self.body, Body::Secret { .. })
+    }
+
+    /// Whether an answer from this card is on its way to the daemon.
+    pub(crate) fn is_sending(&self) -> bool {
+        self.sending
     }
 
     /// The answer didn't reach the daemon: the card takes one again, with
@@ -374,19 +389,13 @@ impl InputCard {
         self.send(answer, cx);
     }
 
-    /// Declines the secret, emptying the box of anything typed. Esc in the
-    /// card does this too: it would otherwise stop the turn, which
-    /// withdraws the ask without an answer.
-    fn decline_secret(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Body::Secret { value, decline, .. } = &self.body else {
-            return;
-        };
-        if self.sending {
-            return;
+    /// Declines the secret, as Esc in its card does: Esc would otherwise
+    /// stop the turn, which withdraws the ask without an answer.
+    fn decline_secret(&mut self, cx: &mut Context<'_, Self>) {
+        if let Body::Secret { decline, .. } = &self.body {
+            let decline = decline.clone();
+            self.choose(&decline, cx);
         }
-        let answer = decline.answer("");
-        value.update(cx, |value, cx| value.set_value("", window, cx));
-        self.send(answer, cx);
     }
 
     /// Enter in the text box answers with what was typed, as a denial's
@@ -452,23 +461,22 @@ impl InputCard {
                 })
                 .test_support()
         });
-        let questions = match &self.body {
-            Body::Questions { state, .. } => Some(state),
-            Body::Choices { .. } | Body::Secret { .. } | Body::Unsupported => None,
-        };
         let muted = cx.theme().muted_foreground;
-        let (icon, title) = match &self.body {
-            Body::Questions { .. } => (
+        let (icon, title, questions) = match &self.body {
+            Body::Questions { state, .. } => (
                 Icon::new(Lucide::MessageCircleQuestionMark).text_color(muted),
                 muted,
+                Some(state),
             ),
             Body::Secret { .. } => (
                 Icon::new(Lucide::KeyRound).text_color(cx.theme().warning),
                 cx.theme().foreground,
+                None,
             ),
             Body::Choices { .. } | Body::Unsupported => (
                 Icon::new(IconName::TriangleAlert).text_color(cx.theme().warning),
                 cx.theme().foreground,
+                None,
             ),
         };
         let progress = questions
@@ -559,6 +567,7 @@ impl InputCard {
         Some(
             div()
                 .id("approval-detail")
+                .test_support()
                 .max_h(rems(DETAIL_MAX_REMS))
                 .overflow_y_scroll()
                 .text_xs()
@@ -820,7 +829,7 @@ impl Render for InputCard {
                     this.child(
                         div()
                             .flex_1()
-                            .min_w(rems(12.))
+                            .min_w(rems(TEXT_BOX_MIN_REMS))
                             .child(Input::new(text).id("input-text").small()),
                     )
                 })
@@ -832,29 +841,17 @@ impl Render for InputCard {
                     .label("Save")
                     .disabled(self.sending)
                     .on_click(cx.listener(|this, _, window, cx| this.save_secret(window, cx)));
-                // Not `buttons`: declining empties the box, which takes the
-                // window.
-                let decline = Button::new(SharedString::from(format!("approval-{}", decline.id())))
-                    .small()
-                    .outline()
-                    .label(decline.label().to_owned())
-                    .disabled(self.sending)
-                    .on_click(cx.listener(|this, _, window, cx| this.decline_secret(window, cx)));
+                let decline = self.buttons(std::slice::from_ref(decline), Emphasis::None, cx);
                 h_flex()
                     .gap_2()
-                    // Esc anywhere in the row declines, before the session
-                    // view takes it to stop the turn.
-                    .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
-                        this.decline_secret(window, cx);
-                    }))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(rems(12.))
+                            .min_w(rems(TEXT_BOX_MIN_REMS))
                             .child(Input::new(value).id("secret-value").small().mask_toggle()),
                     )
                     .child(save)
-                    .child(decline)
+                    .children(decline)
                     .into_any_element()
             }
             Body::Unsupported => gpui_kit::Empty.into_any_element(),
@@ -863,6 +860,11 @@ impl Render for InputCard {
             .id("input-card")
             .test_support()
             .track_focus(&self.focus_handle)
+            // Esc anywhere in a secret's card declines, before the session
+            // view takes it to stop the turn.
+            .when(self.asks_secret(), |this| {
+                this.on_action(cx.listener(|this, _: &StopTurn, _, cx| this.decline_secret(cx)))
+            })
             .w_full()
             .gap_2()
             .p_3()

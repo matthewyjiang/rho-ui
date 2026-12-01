@@ -560,8 +560,8 @@ fn lang_timeout() -> InputTimeout {
 }
 
 /// Why rho would refuse `answer` to `ask`: a secret takes only a value that
-/// isn't empty, or a decline. The fake also refuses the value "refuse", so
-/// a test can make an answer fail.
+/// isn't empty, or a decline, and only a secret ask takes a secret. The
+/// fake also refuses the value "refuse", so a test can make an answer fail.
 fn refusal(ask: &Ask, answer: &InputAnswer) -> Option<&'static str> {
     match (ask, answer) {
         (Ask::Secret(_), InputAnswer::Secret { value }) if value.expose().is_empty() => {
@@ -572,6 +572,7 @@ fn refusal(ask: &Ask, answer: &InputAnswer) -> Option<&'static str> {
         }
         (Ask::Secret(_), InputAnswer::Secret { .. } | InputAnswer::Decline) => None,
         (Ask::Secret(_), _) => Some("a secret takes a value or a decline"),
+        (_, InputAnswer::Secret { .. }) => Some("only a secret ask takes a secret"),
         _ => None,
     }
 }

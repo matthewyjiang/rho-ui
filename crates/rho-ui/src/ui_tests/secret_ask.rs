@@ -11,7 +11,9 @@ use super::*;
 /// as it goes: a refused value is not left there to send again, and the
 /// keyboard comes back to the box, so the next one the user types reaches
 /// the daemon alone rather than the composer. Esc declines, rather than
-/// stopping the turn, and the turn goes on.
+/// stopping the turn, and the turn goes on. A request that closes
+/// elsewhere while the user types takes the keyboard nowhere, so the rest
+/// of the secret can't reach the composer and the agent.
 #[test]
 fn a_secret_is_typed_masked_saved_once_and_declined_with_esc() {
     let mut ui = Harness::start("secret", Script::default());
@@ -73,4 +75,22 @@ fn a_secret_is_typed_masked_saved_once_and_declined_with_esc() {
         session.state() == &RunState::Idle && session.inputs().is_empty()
     });
     assert_eq!(last_reply(&mut ui), "you declined");
+
+    ui.send("secret");
+    ui.wait_until("the secret card a third time", |window, _, _| {
+        is_visible(window, "secret-value")
+    });
+    ui.click("secret-value");
+    ui.act(|window, cx| window.input("ghp_", cx));
+    let id = ui.session().id().as_str().to_owned();
+    ui.fake().decline_elsewhere(&id);
+    ui.wait_until("the card gone, saying so", |window, _, _| {
+        !is_visible(window, "secret-value") && is_visible(window, "session-error")
+    });
+    ui.act(|window, cx| window.input("rest_of_it", cx));
+    assert_eq!(
+        ui.composer_text(),
+        "",
+        "the rest of the secret went nowhere"
+    );
 }

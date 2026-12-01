@@ -775,6 +775,22 @@ impl FakeDaemon {
         state.asked_secrets.get(&slot).cloned()
     }
 
+    /// Declines session `id`'s open request as another client would, and
+    /// the turn goes on.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the session has no open request.
+    pub fn decline_elsewhere(&self, id: &str) {
+        let mut state = self.service.lock();
+        let session = state.sessions.get_mut(id).expect("the session is open");
+        let turn = session.turn.as_mut().expect("a turn waits on a request");
+        let request = turn.input.take().expect("a request is open");
+        let (tool, turn_id) = (turn.tool.clone(), turn.id.clone());
+        let declined = rho_protocol::InputAnswer::Decline;
+        session.go_on((&request, Resolution::Answered, &declined), &tool, &turn_id);
+    }
+
     /// Has the daemon find rho `version` installed over its program,
     /// waiting for `waiting_for` things to end before it upgrades.
     pub fn replace_program(&self, version: &str, waiting_for: u64) {

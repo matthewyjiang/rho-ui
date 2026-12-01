@@ -146,12 +146,11 @@ pub enum Form {
     },
     /// A questionnaire.
     Questions(Questions),
-    /// A secret MCP server `server` reads as `name`, typed in a masked box
-    /// and saved with [`Answer::secret`], or declined. Only a person
-    /// answers it, and it never times out.
+    /// A secret an MCP server reads as `name`, typed in a masked box and
+    /// saved with [`Answer::secret`], or declined. The request's title
+    /// names the server, and its description what receives the secret.
+    /// Only a person answers it, and it never times out.
     Secret {
-        /// The server's identity in rho's config.
-        server: String,
         /// The environment variable or header the server reads it as.
         name: String,
         /// Why the agent asks, as Markdown, if it said.
@@ -459,15 +458,9 @@ impl InputRequest {
                 format!("Secret {name} for {server}"),
                 Some(secret_destination(&name, &destination)),
                 Form::Secret {
-                    server,
                     name,
                     reason: reason.filter(|reason| !reason.trim().is_empty()),
-                    decline: InputChoice::new(
-                        "decline",
-                        "Decline",
-                        ChoiceKind::Reject,
-                        Reply::Fixed(InputAnswer::Decline),
-                    ),
+                    decline: decline(),
                 },
             ),
             // A kind a newer daemon added: nothing here can answer it.
@@ -515,12 +508,7 @@ fn questions(ask: QuestionAsk, timeout: Option<InputTimeout>) -> (String, Option
         let why = format!("Two of its questions, or two choices of one, are the same. {ELSEWHERE}");
         return (title, Some(why), Form::Unsupported);
     }
-    let decline = InputChoice::new(
-        "decline",
-        "Decline",
-        ChoiceKind::Reject,
-        Reply::Fixed(InputAnswer::Decline),
-    );
+    let decline = decline();
     let timeout = timeout.map(|timeout| {
         Timeout {
             deadline: timeout.running_deadline_ms().map(unix_ms),
@@ -671,6 +659,16 @@ fn fallback(answer: &InputAnswer, questions: &[Question]) -> String {
             .collect::<Vec<_>>()
             .join("; "),
     }
+}
+
+/// Turning down questions or a secret ask.
+fn decline() -> InputChoice {
+    InputChoice::new(
+        "decline",
+        "Decline",
+        ChoiceKind::Reject,
+        Reply::Fixed(InputAnswer::Decline),
+    )
 }
 
 /// What receives secret `name`, which a secret ask shows as its
