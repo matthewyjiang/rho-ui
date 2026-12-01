@@ -196,7 +196,10 @@ pub enum DaemonError {
     /// The daemon refused the handshake: it speaks another protocol
     /// version. Which side must change, and with
     /// [`VersionFix::RestartDaemon`] what restarting the daemon would cost;
-    /// its `Display` is rho's message for people.
+    /// its `Display` is rho's message for people. A remote machine's daemon
+    /// that refused the rho installed there, which rho-ui's setup started
+    /// it with, fails so too, when restarting it into that rho helps: then
+    /// the mismatch's `client` is that rho's protocol, not rho-ui's.
     #[error("{0}")]
     Incompatible(VersionMismatch),
 }

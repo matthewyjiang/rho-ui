@@ -348,7 +348,7 @@ impl Harness {
                 {
                     return Reach {
                         daemon: DaemonTarget::Ssh(target.clone()),
-                        rho: rho.clone(),
+                        rho: rho.as_ref().map(|_| RhoInstall::Ssh(target.clone())),
                     };
                 }
                 let socket = remote_sockets
@@ -877,7 +877,8 @@ struct Machines {
     /// when `None`.
     workspace: Option<PathBuf>,
     /// The `rho` every machine runs to check for updates, install or
-    /// update; with `None`, rho-ui leaves rho alone, as for any daemon
+    /// update, but one reached over ssh, which runs its own there, as the
+    /// app does; with `None`, rho-ui leaves rho alone, as for any daemon
     /// reached at a socket.
     rho: Option<PathBuf>,
     /// This machine's rho home, where leads keep their folders; one that

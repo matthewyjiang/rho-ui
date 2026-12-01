@@ -4,7 +4,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use rho_protocol::ClientEnvironment;
+use rho_protocol::{ClientEnvironment, VersionFix, VersionMismatch, PROTOCOL_VERSION};
 use serde::Deserialize;
 
 use crate::{
@@ -49,7 +49,11 @@ pub(crate) struct Setup {
 /// # Errors
 ///
 /// Fails, in the script's words, if rho isn't there or its daemon doesn't
-/// start, the login shell hangs, or the output is cut short.
+/// start, the login shell hangs, or the output is cut short. A daemon older
+/// than the rho installed there that someone uses, which rho leaves
+/// running, fails as [`DaemonError::Incompatible`], saying what restarting
+/// it would cost, as a refusal of rho-ui's own handshake does (see
+/// [`failed`]).
 pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, DaemonError> {
     let host = link.name();
     let script = setup_script(rho, start);
@@ -74,9 +78,7 @@ pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, D
                 ScriptError::Refused => {
                     format!("couldn't start the Rho daemon on {host}: sshd refused to run sh")
                 }
-                ScriptError::Failed(why) => {
-                    format!("couldn't start the Rho daemon on {host}: {why}")
-                }
+                ScriptError::Failed(why) => return failed(host, &why),
             };
             DaemonError::Unreachable(why)
         })?;
@@ -93,11 +95,23 @@ pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, D
 /// `HOME`, `rho daemon status --json` on one line (JSON keeps newlines
 /// only between tokens), and after [`ENV_MARKER`], the login shell's
 /// `env`. `env -0` would be easier to read, but macOS and the BSDs lack it.
+///
+/// It starts the daemon with `rho daemon start --json`, which from rho 3.9
+/// on reports a daemon that refused it. When that fails, it fails with all
+/// that said on stderr, the refusal and rho's words. A rho before 3.9 has
+/// no `--json` and exits 2, as clap does for an unknown flag; then it
+/// starts the daemon without it and fails with rho's words alone.
 fn setup_script(rho: &str, start: Start) -> String {
     let rho = quote(rho);
     let (starting, no_status) = match start {
         Start::IfNone => (
-            r#""$rho" daemon start </dev/null >/dev/null || exit
+            r#"said=$("$rho" daemon start --json </dev/null 2>&1)
+code=$?
+case $code in
+  0) ;;
+  2) "$rho" daemon start </dev/null >/dev/null || exit ;;
+  *) printf '%s\n' "$said" >&2; exit "$code" ;;
+esac
 "#,
             "\\`$rho daemon status --json\\` failed; rho-ui reads the daemon's socket from \
              it, so update rho there",
@@ -127,6 +141,46 @@ exec "${{SHELL:-/bin/sh}}" -l -c 'printf "\n%s\n" {ENV_MARKER}; env'
 #[derive(Deserialize)]
 struct DaemonStatus {
     socket: String,
+}
+
+/// The line `rho daemon start --json` prints for a daemon that refused it
+/// over its protocol version, which rho leaves running. Of what it prints,
+/// rho-ui reads only this.
+#[derive(Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+enum StartReport {
+    Refused { mismatch: VersionMismatch },
+}
+
+/// Why the setup script on `host` failed, from what it said on stderr,
+/// `why`. `rho daemon start --json` prints there the refusal of a daemon
+/// that speaks an older protocol than the rho installed there. If
+/// restarting it into that rho lets rho-ui connect, or at least leaves a
+/// daemon only as old as that rho, as restarting this machine's does, that
+/// is [`DaemonError::Incompatible`], with its cost. Anything else is rho's
+/// words: a daemon newer than that rho, or a rho newer than rho-ui, whose
+/// daemon rho-ui couldn't connect to.
+fn failed(host: &str, why: &str) -> DaemonError {
+    let (mut refusal, mut words) = (None, Vec::new());
+    for line in why.lines() {
+        match serde_json::from_str(line) {
+            Ok(StartReport::Refused { mismatch }) => refusal = Some(mismatch),
+            Err(_) => words.push(line),
+        }
+    }
+    match refusal {
+        Some(mismatch)
+            if mismatch.fix == VersionFix::RestartDaemon
+                && VersionMismatch::between(mismatch.client, PROTOCOL_VERSION)
+                    .is_none_or(|rho_ui| rho_ui.fix == VersionFix::RestartDaemon) =>
+        {
+            DaemonError::Incompatible(mismatch)
+        }
+        _ => DaemonError::Unreachable(format!(
+            "couldn't start the Rho daemon on {host}: {}",
+            words.join("\n").trim()
+        )),
+    }
 }
 
 /// Reads [`setup_script`]'s output.
@@ -209,7 +263,8 @@ mod tests {
     }
 
     /// Runs the setup script's first lines, up to starting rho, in `sh` with
-    /// a stub `rho` that prints the path it ran as.
+    /// a stub `rho` that prints the path it ran as and fails as a rho before
+    /// 3.9 does for `--json`, so only the start without it speaks.
     #[cfg(unix)]
     #[test]
     fn the_script_quotes_the_rho_program_and_expands_a_leading_tilde() {
@@ -222,7 +277,7 @@ mod tests {
         let odd = "it's rho";
         for path in [home.join(odd), home.join("bin/rho")] {
             std::fs::create_dir_all(path.parent().expect("a parent")).expect("the parent");
-            write_program(&path, "#!/bin/sh\necho \"ran $0\" >&2\nexit 3\n");
+            write_program(&path, "#!/bin/sh\necho \"ran $0\" >&2\nexit 2\n");
         }
         for (rho, ran) in [
             (home.join(odd).display().to_string(), home.join(odd)),
@@ -234,7 +289,7 @@ mod tests {
                 .env("HOME", home)
                 .output()
                 .expect("sh runs");
-            assert_eq!(output.status.code(), Some(3), "rho {rho:?}");
+            assert_eq!(output.status.code(), Some(2), "rho {rho:?}");
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(
                 stderr.trim(),
@@ -283,8 +338,52 @@ exit 0
             assert!(!status.success(), "no daemon answers");
             std::fs::read_to_string(dir.path().join("ran")).unwrap_or_default()
         };
-        assert_eq!(ran(Start::IfNone), "daemon start\ndaemon status --json\n");
+        assert_eq!(
+            ran(Start::IfNone),
+            "daemon start --json\ndaemon status --json\n"
+        );
         assert_eq!(ran(Start::Never), "daemon status --json\n");
+    }
+
+    /// A start that fails offers to restart the daemon only where the
+    /// refusal rho printed says a restart into the rho there fixes it and
+    /// that rho isn't newer than rho-ui. Else it fails in rho's words,
+    /// without the refusal.
+    #[test]
+    fn a_failed_start_offers_a_restart_only_where_it_helps() {
+        use rho_protocol::{ProtocolVersion, RestartCost};
+
+        let older = ProtocolVersion::new(PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor - 1);
+        let newer = ProtocolVersion::new(PROTOCOL_VERSION.major, PROTOCOL_VERSION.minor + 1);
+        let refusal = |daemon, rho| {
+            let mismatch = VersionMismatch {
+                restart: Some(RestartCost {
+                    in_progress: 2,
+                    clients: 1,
+                }),
+                ..VersionMismatch::between(daemon, rho).expect("incompatible")
+            };
+            let report = serde_json::json!({"outcome": "refused", "mismatch": mismatch});
+            (mismatch, format!("{report}\nError: refused there"))
+        };
+        let words = DaemonError::Unreachable(
+            "couldn't start the Rho daemon on box: Error: refused there".to_owned(),
+        );
+        let (fixed, said) = refusal(older, PROTOCOL_VERSION);
+        assert_eq!(failed("box", &said), DaemonError::Incompatible(fixed));
+        for (case, said) in [
+            (
+                "a rho newer than rho-ui",
+                refusal(PROTOCOL_VERSION, newer).1,
+            ),
+            (
+                "a daemon newer than the rho",
+                refusal(newer, PROTOCOL_VERSION).1,
+            ),
+            ("no refusal", "Error: refused there\n".to_owned()),
+        ] {
+            assert_eq!(failed("box", &said), words, "{case}");
+        }
     }
 
     #[test]
