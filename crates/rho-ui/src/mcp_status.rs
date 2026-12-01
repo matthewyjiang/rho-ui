@@ -8,7 +8,8 @@
 //!
 //! The list's Reload servers reconciles the session's servers with the
 //! daemon's config and stored secrets (`rho/session/mcp/reload`), between
-//! turns only, and says what it did.
+//! turns only, and says what it did. A server that waits for stored secrets
+//! gets a key field for each ([`keys`]).
 //!
 //! The daemon pushes no changes to the servers (`rho/session/mcp`), so the
 //! view reads them once its session is loaded, again after a reconnect
@@ -16,7 +17,6 @@
 //! While they are still starting it reads again every [`STARTUP_POLL`]
 //! until they settle.
 
-use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -31,16 +31,19 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, Anchor, AnyElement, App, AsyncApp, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    WeakEntity, Window,
+    div, rems, Anchor, AnyElement, App, AsyncApp, Context, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Daemon, DaemonError, SessionId, SessionMcpInventory, SessionMcpReloadOutcome,
-    SessionMcpReloadResponse, SessionMcpServer, SessionMcpStatus,
+    Daemon, DaemonError, SessionId, SessionMcpInventoryAnswer, SessionMcpReloadAnswer,
+    SessionMcpReloadOutcome, SessionMcpServerAnswer, SessionMcpStatus,
 };
 
 use crate::design::Pill as _;
+use keys::KeyField;
+
+mod keys;
 
 /// How long to wait to read again while a server connects or tool sources
 /// load. rho starts a session's servers in seconds, and the read is one
@@ -60,7 +63,7 @@ pub(crate) struct McpStatus {
     /// The servers as last read, those that need the user first; a failed
     /// read keeps them, as the mark is about the servers, not the
     /// connection.
-    servers: Rc<[SessionMcpServer]>,
+    servers: Vec<SessionMcpServerAnswer>,
     /// How many of them failed, and how many still connect.
     failed: usize,
     connecting: usize,
@@ -72,6 +75,11 @@ pub(crate) struct McpStatus {
     /// Whether the list is open: what a reload did shows only there.
     open: bool,
     reload: Reload,
+    /// A field for each stored secret the servers wait for, in their order.
+    key_fields: Vec<KeyField>,
+    /// The list's, which takes the keyboard back from a key field once it
+    /// saves, so Escape still closes the list once the field goes.
+    focus: FocusHandle,
     /// The read or reload under way, and the reads after it while servers
     /// start; a newer one replaces it.
     load: Task<()>,
@@ -80,11 +88,11 @@ pub(crate) struct McpStatus {
 impl McpStatus {
     /// The mark of `session`, on `daemon`, read once the session is loaded
     /// ([`Self::refresh`]).
-    pub(crate) fn new(daemon: Daemon, session: SessionId) -> Self {
+    pub(crate) fn new(daemon: Daemon, session: SessionId, cx: &mut Context<'_, Self>) -> Self {
         Self {
             daemon,
             session,
-            servers: Rc::from([]),
+            servers: Vec::new(),
             failed: 0,
             connecting: 0,
             tool_sources_loading: false,
@@ -92,6 +100,8 @@ impl McpStatus {
             turn_running: false,
             open: false,
             reload: Reload::Idle,
+            key_fields: Vec::new(),
+            focus: cx.focus_handle(),
             load: Task::ready(()),
         }
     }
@@ -139,7 +149,7 @@ impl McpStatus {
     /// starting.
     fn reloaded(
         &mut self,
-        result: Result<SessionMcpReloadResponse, DaemonError>,
+        result: Result<SessionMcpReloadAnswer, DaemonError>,
         cx: &mut Context<'_, Self>,
     ) -> bool {
         let (said, starting) = match result {
@@ -174,31 +184,33 @@ impl McpStatus {
         self.open = true;
     }
 
-    /// The list closed: what a reload did goes with it.
-    fn closed(&mut self, cx: &mut Context<'_, Self>) {
+    /// The list closed: what a reload did, and what was typed in its key
+    /// fields, go with it.
+    fn closed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.open = false;
         if let Reload::Did(_) = self.reload {
             self.reload = Reload::Idle;
-            cx.notify();
         }
+        self.clear_key_fields(window, cx);
+        cx.notify();
     }
 
     /// Takes in what was read; says whether servers are still starting, so
     /// a read soon will say more.
-    fn read(&mut self, inventory: SessionMcpInventory, cx: &mut Context<'_, Self>) -> bool {
+    fn read(&mut self, inventory: SessionMcpInventoryAnswer, cx: &mut Context<'_, Self>) -> bool {
         let mut servers = inventory.servers;
         // Each kind in the daemon's order.
-        servers.sort_by_key(|server| need(server.status).1);
+        servers.sort_by_key(|server| need(server.server.status).1);
         let count = |of: Need| {
             servers
                 .iter()
-                .filter(|server| need(server.status).1 == of)
+                .filter(|server| need(server.server.status).1 == of)
                 .count()
         };
         self.failed = count(Need::Fix);
         self.connecting = count(Need::Wait);
         self.keys = count(Need::Key);
-        self.servers = servers.into();
+        self.servers = servers;
         self.tool_sources_loading = inventory.tool_sources_loading;
         cx.notify();
         self.connecting > 0 || self.tool_sources_loading
@@ -313,11 +325,18 @@ fn reload_said(outcome: &SessionMcpReloadOutcome) -> SharedString {
 }
 
 /// One server: its name, tool count and status, and for one that failed
-/// or needs a key, why: the daemon's error, or from a daemon that sends
-/// none, the start of its lines on the server. All the lines show on hover.
-/// Labelled "name: status" for UI tests, and the why by what it says.
-fn render_server(ix: usize, server: &SessionMcpServer, cx: &App) -> AnyElement {
+/// or needs a key, why: a field for each secret it waits for, or the
+/// daemon's error, or from a daemon that sends none, the start of its lines
+/// on the server. All the lines show on hover. Labelled "name: status" for
+/// UI tests, and the why by what it says.
+fn render_server(
+    ix: usize,
+    server: &SessionMcpServerAnswer,
+    keys: Vec<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
+    let server = &server.server;
     let ((label, tag), need) = need(server.status);
     let tools = match server.tool_count {
         0 => None,
@@ -325,15 +344,27 @@ fn render_server(ix: usize, server: &SessionMcpServer, cx: &App) -> AnyElement {
         count => Some(format!("{count} tools")),
     };
     let detail = SharedString::from(server.detail.clone());
+    let why = (keys.is_empty() && matches!(need, Need::Fix | Need::Key)).then(|| {
+        // The detail is for showing, not parsing: without the error, it
+        // says why wherever the daemon put it (rho puts it second).
+        let why = server
+            .error
+            .clone()
+            .map_or(detail.clone(), SharedString::from);
+        div()
+            .id(SharedString::from(format!("mcp-server-{ix}-why")))
+            .test_support()
+            .aria_label(why.clone())
+            .text_color(theme.muted_foreground)
+            .line_clamp(2)
+            .child(why)
+    });
     v_flex()
         .id(SharedString::from(format!("mcp-server-{ix}")))
         .test_support()
         .aria_label(format!("{}: {label}", server.identity))
-        .tooltip({
-            let detail = detail.clone();
-            move |window, cx| Tooltip::new(detail.clone()).build(window, cx)
-        })
-        .gap_0p5()
+        .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+        .gap_1()
         .child(
             h_flex()
                 .gap_2()
@@ -353,30 +384,88 @@ fn render_server(ix: usize, server: &SessionMcpServer, cx: &App) -> AnyElement {
                 }))
                 .child(tag.pill(theme).child(label)),
         )
-        .children(matches!(need, Need::Fix | Need::Key).then(|| {
-            // The detail is for showing, not parsing: without the error, it
-            // says why wherever the daemon put it (rho puts it second).
-            let why = server.error.clone().map_or(detail, SharedString::from);
+        .children(why)
+        .children(keys)
+        .into_any_element()
+}
+
+/// The list the mark opens: Reload servers, what it last did, and each
+/// server, with the key fields of those that wait for secrets.
+fn render_list(this: &WeakEntity<McpStatus>, cx: &App) -> AnyElement {
+    let Some(status) = this.upgrade() else {
+        return gpui_kit::Empty.into_any_element();
+    };
+    let status = status.read(cx);
+    let muted = cx.theme().muted_foreground;
+    let reloading = matches!(status.reload, Reload::Running);
+    let reload = {
+        let this = this.clone();
+        Button::new("mcp-reload")
+            .ghost()
+            .xsmall()
+            .icon(Lucide::RotateCw)
+            .label("Reload servers")
+            .loading(reloading)
+            .disabled(reloading || status.turn_running)
+            .when(status.turn_running, |button| button.tooltip(RELOAD_WAITS))
+            .on_click(move |_, _, cx| {
+                let _ = this.update(cx, McpStatus::reload_servers);
+            })
+    };
+    let reloaded = match &status.reload {
+        Reload::Did(said) => Some(said.clone()),
+        Reload::Idle | Reload::Running => None,
+    };
+    v_flex()
+        .id("mcp-status-servers")
+        .test_support()
+        .track_focus(&status.focus)
+        .w(rems(22.))
+        .max_h(rems(24.))
+        .overflow_y_scroll()
+        .gap_2()
+        .text_xs()
+        .child(
+            h_flex()
+                .justify_between()
+                .child(div().font_semibold().text_color(muted).child("MCP servers"))
+                .child(reload),
+        )
+        .children(reloaded.map(|said| {
             div()
-                .id(SharedString::from(format!("mcp-server-{ix}-why")))
+                .id("mcp-reloaded")
                 .test_support()
-                .aria_label(why.clone())
-                .text_color(theme.muted_foreground)
-                .line_clamp(2)
-                .child(why)
+                .aria_label(said.clone())
+                .text_color(muted)
+                .child(said)
         }))
+        .children(status.servers.iter().enumerate().map(|(ix, server)| {
+            let keys = keys::render_key_fields(this, status, &server.server.identity, cx);
+            render_server(ix, server, keys, cx)
+        }))
+        // Tool sources other than MCP servers load too.
+        .children(
+            status
+                .tool_sources_loading
+                .then(|| div().text_color(muted).child("Loading tool sources…")),
+        )
         .into_any_element()
 }
 
 impl Render for McpStatus {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        // Before anything hides: a field no server waits for any more goes,
+        // and what was typed in it with it.
+        self.sync_key_fields(window, cx);
         // What a reload did keeps the list open until it closes, though
         // the reload set every server right.
         let summary = self
             .summary()
             .or_else(|| matches!(self.reload, Reload::Did(_)).then(|| "MCP servers".to_owned()));
         let Some(summary) = summary else {
-            // Hidden, so the footer keeps no gap for it.
+            // Hidden, so the footer keeps no gap for it. The list goes with
+            // the mark, without a word of its closing.
+            self.open = false;
             return div().hidden().into_any_element();
         };
         let color = if self.failed > 0 {
@@ -387,22 +476,15 @@ impl Render for McpStatus {
             cx.theme().muted_foreground
         };
         let this: WeakEntity<Self> = cx.entity().downgrade();
-        let (servers, loading) = (Rc::clone(&self.servers), self.tool_sources_loading);
-        let reloading = matches!(self.reload, Reload::Running);
-        let reloaded = match &self.reload {
-            Reload::Did(said) => Some(said.clone()),
-            Reload::Idle | Reload::Running => None,
-        };
-        let turn_running = self.turn_running;
-        let closed = this.clone();
+        let changed = this.clone();
         Popover::new("mcp-status")
             .anchor(Anchor::BottomRight)
-            .on_open_change(move |&open, _, cx| {
-                let _ = closed.update(cx, |this, cx| {
+            .on_open_change(move |&open, window, cx| {
+                let _ = changed.update(cx, |this, cx| {
                     if open {
                         this.opened();
                     } else {
-                        this.closed(cx);
+                        this.closed(window, cx);
                     }
                 });
             })
@@ -413,53 +495,7 @@ impl Render for McpStatus {
                     .icon(Icon::new(Lucide::Plug).text_color(color))
                     .tooltip(summary),
             )
-            .content(move |_, _, cx| {
-                let muted = cx.theme().muted_foreground;
-                let this = this.clone();
-                let reload = Button::new("mcp-reload")
-                    .ghost()
-                    .xsmall()
-                    .icon(Lucide::RotateCw)
-                    .label("Reload servers")
-                    .loading(reloading)
-                    .disabled(reloading || turn_running)
-                    .when(turn_running, |button| button.tooltip(RELOAD_WAITS))
-                    .on_click(move |_, _, cx| {
-                        let _ = this.update(cx, McpStatus::reload_servers);
-                    });
-                v_flex()
-                    .id("mcp-status-servers")
-                    .test_support()
-                    .w(rems(22.))
-                    .max_h(rems(20.))
-                    .overflow_y_scroll()
-                    .gap_2()
-                    .text_xs()
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .child(div().font_semibold().text_color(muted).child("MCP servers"))
-                            .child(reload),
-                    )
-                    .children(reloaded.clone().map(|said| {
-                        div()
-                            .id("mcp-reloaded")
-                            .test_support()
-                            .aria_label(said.clone())
-                            .text_color(muted)
-                            .child(said)
-                    }))
-                    .children(
-                        servers
-                            .iter()
-                            .enumerate()
-                            .map(|(ix, server)| render_server(ix, server, cx)),
-                    )
-                    // Tool sources other than MCP servers load too.
-                    .children(
-                        loading.then(|| div().text_color(muted).child("Loading tool sources…")),
-                    )
-            })
+            .content(move |_, _, cx| render_list(&this, cx))
             .into_any_element()
     }
 }

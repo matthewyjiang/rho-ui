@@ -3,7 +3,10 @@
 //! prompt arguments. The fake daemon gives every session three servers, and
 //! its docs server offers prompts and resources (`fake_daemon/mcp.rs`).
 
-use rho_ui_core::fake_daemon::{McpStartup, MCP_DOCS, MCP_GITHUB, MCP_INTRO, MCP_INTRO_TEXT};
+use rho_ui_core::fake_daemon::{
+    McpStartup, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_INTRO, MCP_INTRO_TEXT,
+    MCP_REFUSED_SECRET,
+};
 use rho_ui_core::Prompt;
 
 use super::*;
@@ -89,14 +92,17 @@ fn a_mark_shows_while_mcp_servers_are_in_trouble() {
     );
 }
 
-/// A server that needs a stored key shows in the mark, with the daemon's
-/// words on it. Reload servers waits while a turn runs, and once the key is
-/// stored, reloading starts the server: the list says what the reload did
-/// and shows it connected, and the mark goes once the list closes.
+/// A server that waits for a stored key shows in the mark, with a masked
+/// field for the key, named as the daemon names it. While a turn runs, Save
+/// and Reload servers wait, and closing the list empties the box. A value
+/// the daemon refuses says why and leaves the box empty. Saving one it
+/// takes stores the key on the daemon and reloads the servers, which starts the
+/// server: the list says what the reload did and shows it connected, and
+/// the mark goes once the list closes.
 #[test]
-fn reload_servers_starts_one_whose_key_was_stored() {
+fn a_key_saved_in_the_mcp_mark_starts_its_server() {
     let mut ui = Harness::start(
-        "mcp-reload",
+        "mcp-key",
         Script {
             mcp: McpStartup::NeedsKey,
             ..Script::default()
@@ -110,44 +116,54 @@ fn reload_servers_starts_one_whose_key_was_stored() {
         is_visible(window, "mcp-status-button")
     });
     ui.shot("mark");
-    ui.click("mcp-status-button");
-    ui.wait_until("the servers", |window, _, _| {
-        is_visible(window, "mcp-status-servers")
-    });
-    assert_eq!(
-        ui.label("mcp-server-0").as_deref(),
-        Some("github: Needs a key"),
-        "the server that needs a key first"
-    );
-    ui.act(|window, _| {
-        assert!(
-            is_visible(window, "mcp-server-0-why"),
-            "the daemon's words on it"
-        );
-    });
-    ui.shot("needs-key");
-    ui.act(|window, cx| window.press("escape", cx));
 
-    // Mid-turn the daemon refuses a reload, so Reload waits.
+    // Mid-turn the daemon refuses a reload, so Save and Reload wait.
     ui.send("hi");
     ui.wait_until("the approval card", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
     ui.click("mcp-status-button");
-    ui.wait_until("Reload waiting", |window, _, _| {
-        window.find("mcp-reload").disabled() == Some(true)
+    assert_eq!(
+        ui.label("mcp-server-0").as_deref(),
+        Some("github: Needs a key"),
+        "the server that needs a key first"
+    );
+    ui.wait_until("Save and Reload waiting", |window, _, _| {
+        window.find(KEY_SAVE).disabled() == Some(true)
+            && window.find("mcp-reload").disabled() == Some(true)
     });
+    ui.click(KEY);
+    ui.act(|window, cx| window.input("ghp_left", cx));
     ui.shot("turn");
     ui.act(|window, cx| window.press("escape", cx));
     ui.click("approval-allow-once");
     ui.wait_for_session("the turn's end", |session| !session.state().is_busy());
 
-    ui.fake().store_mcp_secret();
     ui.click("mcp-status-button");
-    ui.click("mcp-reload");
+    ui.wait_until("the key field", |window, _, _| is_visible(window, KEY));
+    // A value the daemon refuses: the field says why, and stores nothing.
+    ui.click(KEY);
+    ui.act(|window, cx| window.input(MCP_REFUSED_SECRET, cx));
+    ui.click(KEY_SAVE);
+    ui.wait_until("the refusal", |window, _, _| {
+        is_visible(window, KEY_REFUSED)
+    });
+    assert_eq!(ui.fake().asked_secret(MCP_GITHUB, MCP_GITHUB_SECRET), None);
+    ui.shot("refused");
+    ui.click(KEY);
+    ui.act(|window, cx| window.input("ghp_typed", cx));
+    ui.shot("typed");
+    ui.click(KEY_SAVE);
     ui.wait_until("what the reload did", |window, _, _| {
         is_visible(window, "mcp-reloaded")
     });
+    assert_eq!(
+        ui.fake()
+            .asked_secret(MCP_GITHUB, MCP_GITHUB_SECRET)
+            .as_deref(),
+        Some("ghp_typed"),
+        "the key stored on the daemon, not what was left in the box before"
+    );
     let rows: Vec<_> = (0..2)
         .map(|ix| ui.label(SharedString::from(format!("mcp-server-{ix}"))))
         .collect();
@@ -164,12 +180,18 @@ fn reload_servers_starts_one_whose_key_was_stored() {
         Some(format!("Reloaded: started {MCP_GITHUB}; kept {MCP_DOCS}").as_str()),
         "what the reload did"
     );
+    ui.act(|window, _| assert!(!is_visible(window, KEY), "the field goes with the need"));
     ui.shot("reloaded");
     ui.act(|window, cx| window.press("escape", cx));
     ui.wait_until("the mark to go", |window, _, _| {
         !is_visible(window, "mcp-status-button")
     });
 }
+
+/// The key field of the GitHub server's secret, and its Save.
+const KEY: &str = "mcp-key-github-Authorization";
+const KEY_SAVE: &str = "mcp-key-github-Authorization-save";
+const KEY_REFUSED: &str = "mcp-key-github-Authorization-refused";
 
 /// The message in the active session's composer.
 fn composer_prompt(cx: &App, app: &RhoApp) -> Prompt {

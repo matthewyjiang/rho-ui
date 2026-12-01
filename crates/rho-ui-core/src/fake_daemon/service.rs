@@ -29,25 +29,25 @@ use rho_protocol::{
     HooksListParams, HooksListResponse, InputAnswer, InputAsker, InputRequest, InputRequestId,
     InputTimeout, JobWatch, ListedBackgroundWork, ListedSessionBackground, LoginStream,
     McpConfigGetParams, McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse,
-    McpListParams, McpListResponse, ModelListParams, ModelWatch, Operation, PermissionMode,
-    PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse, PluginsListParams,
-    PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse, PluginsSetEnabledParams,
-    PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse, ProtocolVersion,
-    QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError, SecretAsk, Service,
-    SessionAnswerParams, SessionAnswerResponse, SessionAttachParams, SessionAttachResponse,
-    SessionBackgroundListAnswer, SessionBackgroundStopParams, SessionBackgroundStopResponse,
-    SessionCancelParams, SessionCancelResponse, SessionChange, SessionEvent, SessionForkParams,
-    SessionForkResponse, SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams,
-    SessionHooksReloadResponse, SessionListDetailedResponse, SessionMarkParams,
-    SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
-    SessionMcpCompleteResponse, SessionMcpInventory, SessionMcpParams, SessionMcpReloadParams,
-    SessionMcpReloadResponse, SessionMcpResourceParams, SessionMcpResourceResponse,
-    SessionNewParams, SessionNewResponse, SessionProcessesParams, SessionProcessesResponse,
-    SessionPromptParams, SessionPromptResponse, SessionPullRequestLinkParams,
-    SessionPullRequestLinkResponse, SessionPullRequestListParams, SessionPullRequestListResponse,
-    SessionPullRequestShowParams, SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
-    SessionPullRequestUnlinkResponse, SessionSearchParams, SessionSearchResponse,
-    SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams,
+    McpListParams, McpListResponse, McpSecretSetParams, McpSecretSetResponse, ModelListParams,
+    ModelWatch, Operation, PermissionMode, PlanApprovalAsk, PluginsInstallParams,
+    PluginsInstallResponse, PluginsListParams, PluginsListResponse, PluginsRemoveParams,
+    PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams,
+    PluginsUpdateResponse, ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse,
+    RestartCost, RpcError, SecretAsk, Service, SessionAnswerParams, SessionAnswerResponse,
+    SessionAttachParams, SessionAttachResponse, SessionBackgroundListAnswer,
+    SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams,
+    SessionCancelResponse, SessionChange, SessionEvent, SessionForkParams, SessionForkResponse,
+    SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams, SessionHooksReloadResponse,
+    SessionListDetailedResponse, SessionMarkParams, SessionMarkResponse, SessionMcpCatalog,
+    SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse,
+    SessionMcpInventoryAnswer, SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams,
+    SessionMcpResourceParams, SessionMcpResourceResponse, SessionNewParams, SessionNewResponse,
+    SessionProcessesParams, SessionProcessesResponse, SessionPromptParams, SessionPromptResponse,
+    SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
+    SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
+    SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
+    SessionSearchResponse, SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams,
     SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, Subscription,
     SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
     SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
@@ -1551,14 +1551,17 @@ impl Service for Fake {
         self.lock().reload_hooks(&params)
     }
 
-    async fn session_mcp(&self, params: SessionMcpParams) -> Result<SessionMcpInventory, RpcError> {
+    async fn answer_session_mcp(
+        &self,
+        params: SessionMcpParams,
+    ) -> Result<SessionMcpInventoryAnswer, RpcError> {
         self.lock().mcp_inventory(&params)
     }
 
-    async fn session_mcp_reload(
+    async fn answer_session_mcp_reload(
         &self,
         params: SessionMcpReloadParams,
-    ) -> Result<SessionMcpReloadResponse, RpcError> {
+    ) -> Result<SessionMcpReloadAnswer, RpcError> {
         self.lock().mcp_reload(&params)
     }
 
@@ -1878,6 +1881,14 @@ impl SettingsService for Fake {
     ) -> Result<SyncDiscardResponse, RpcError> {
         self.lock().secrets.discard(&params.sync)?;
         Ok(SyncDiscardResponse::default())
+    }
+
+    async fn mcp_secret_set(
+        &self,
+        params: McpSecretSetParams,
+    ) -> Result<McpSecretSetResponse, RpcError> {
+        self.lock().set_mcp_secret(params)?;
+        Ok(McpSecretSetResponse::default())
     }
 
     async fn mcp_config_get(

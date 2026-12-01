@@ -5,9 +5,9 @@
 
 use base64::Engine as _;
 use rho_protocol::{
-    methods, ErrorCode, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
-    SessionMcpInventory, SessionMcpParams, SessionMcpReloadParams, SessionMcpReloadResponse,
-    SessionMcpResourceContent, SessionMcpResourceParams,
+    methods, ErrorCode, McpSecretSetParams, SessionMcpCatalog, SessionMcpCatalogParams,
+    SessionMcpCompleteParams, SessionMcpInventoryAnswer, SessionMcpParams, SessionMcpReloadAnswer,
+    SessionMcpReloadParams, SessionMcpResourceContent, SessionMcpResourceParams,
 };
 
 use super::{Daemon, DaemonError, SessionId};
@@ -32,18 +32,47 @@ pub struct ResourceAttachment {
 
 impl Daemon {
     /// The MCP servers session `id` was configured with, each with its
-    /// status, as they are now. Nothing pushes changes to it; ask again to
-    /// refresh.
+    /// status and the stored secrets it waits for, as they are now. Nothing
+    /// pushes changes to it; ask again to refresh.
     ///
     /// # Errors
     ///
     /// Fails if the daemon has not loaded the session, is older than the
     /// inventory (`MethodNotFound`), or the connection is gone.
-    pub async fn mcp_servers(&self, id: &SessionId) -> Result<SessionMcpInventory, DaemonError> {
+    pub async fn mcp_servers(
+        &self,
+        id: &SessionId,
+    ) -> Result<SessionMcpInventoryAnswer, DaemonError> {
         let params = SessionMcpParams {
             session: id.to_wire(),
         };
-        Ok(self.client.request::<methods::SessionMcp>(&params).await?)
+        Ok(self
+            .client
+            .request::<methods::SessionMcpAnswered>(&params)
+            .await?)
+    }
+
+    /// Stores `value` as the secret `name` that MCP server `server` reads,
+    /// in the daemon's credential store, replacing any. The server reads it
+    /// when it next starts, as a reload ([`Self::reload_mcp_servers`])
+    /// starts it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon can't reach its credential store, refuses the
+    /// name or an empty value, is older than stored secrets
+    /// (`MethodNotFound`), or the connection is gone.
+    pub async fn set_mcp_secret(
+        &self,
+        server: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), DaemonError> {
+        let params = McpSecretSetParams::new(server, name, value);
+        self.client
+            .request::<methods::McpSecretSet>(&params)
+            .await?;
+        Ok(())
     }
 
     /// The prompts and resources session `id`'s MCP servers offer now: what
@@ -86,11 +115,11 @@ impl Daemon {
     pub async fn reload_mcp_servers(
         &self,
         id: &SessionId,
-    ) -> Result<SessionMcpReloadResponse, DaemonError> {
+    ) -> Result<SessionMcpReloadAnswer, DaemonError> {
         let params = SessionMcpReloadParams::new(id.to_wire());
         Ok(self
             .client
-            .request::<methods::SessionMcpReload>(&params)
+            .request::<methods::SessionMcpReloadAnswered>(&params)
             .await?)
     }
 
