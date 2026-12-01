@@ -12,8 +12,9 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{AccordionTrigger, TestSupportExt as _};
 use gpui_kit::component::{
-    collapsible::Collapsible, h_flex, list::ListItem, tooltip::Tooltip, v_flex, ActiveTheme as _,
-    GlobalState, Icon, IconName, Sizable as _, StyledExt as _, ThemeStyled as _,
+    collapsible::Collapsible, h_flex, list::ListItem, scroll::ScrollableElement as _,
+    tooltip::Tooltip, v_flex, ActiveTheme as _, GlobalState, Icon, IconName, Sizable as _,
+    StyledExt as _, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -559,11 +560,11 @@ impl Render for WorkSurface {
         if sections.is_empty() {
             return message("No sessions or pull requests yet.", None);
         }
-        v_flex()
+        // Kit's scrollbar takes the scrolled element's ID: the list's, which
+        // UI tests find, goes inside it.
+        let list = v_flex()
             .id("lead-work")
             .test_support()
-            .size_full()
-            .overflow_y_scroll()
             .gap_4()
             .px_4()
             .py_3()
@@ -571,7 +572,11 @@ impl Render for WorkSurface {
                 sections
                     .into_iter()
                     .map(|section| self.render_section(section, window, cx)),
-            )
+            );
+        div()
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(list)
             .into_any_element()
     }
 }

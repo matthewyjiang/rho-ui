@@ -30,6 +30,7 @@ use gpui_kit::component::{
     empty::{Empty, EmptyDescription, EmptyHeader},
     h_flex,
     popover::Popover,
+    scroll::ScrollableElement as _,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -635,11 +636,9 @@ impl RenderOnce for BackgroundSurface {
                 .text_color(muted)
                 .child(text)
         };
-        v_flex()
+        let lists = v_flex()
             .id("panel-background-surface")
             .test_support()
-            .size_full()
-            .overflow_y_scroll()
             .py_3()
             .gap_4()
             .when_some(running, |this, running| {
@@ -661,7 +660,13 @@ impl RenderOnce for BackgroundSurface {
                             })),
                     ),
                 )
-            })
+            });
+        // Kit's scrollbar takes the scrolled element's ID: the surface's,
+        // which UI tests find, goes inside it.
+        div()
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(lists)
             .into_any_element()
     }
 }

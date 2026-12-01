@@ -344,6 +344,24 @@ impl FakeDaemon {
         self.open_detail(session, detail);
     }
 
+    /// [`Self::open_pull_request`], with a description many screens long:
+    /// [`PULL_REQUEST_BODY`] and 40 headed paragraphs after it.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `session`: the test has a bug.
+    pub fn open_long_pull_request(&self, session: &UiSessionId, pictures: &str) {
+        let mut detail = widgets(pictures);
+        let parts = (1..=40).map(|part| {
+            format!(
+                "\n## Part {part}\n\nWhat part {part} of the widgets changes, and why it \
+                 changes, at enough length to wrap in a narrow panel.\n"
+            )
+        });
+        detail.body.extend(parts);
+        self.open_detail(session, detail);
+    }
+
     /// Gives `session`'s branch the PR `detail` is of, with `detail`.
     fn open_detail(&self, session: &UiSessionId, detail: PullRequestDetail) {
         let summary = detail.summary.clone();

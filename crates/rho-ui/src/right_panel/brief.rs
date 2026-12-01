@@ -8,14 +8,14 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
+    scroll::ScrollableElement as _,
     spinner::Spinner,
     text::{TextView, TextViewState},
     v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    Window,
+    ParentElement as _, Render, SharedString, Styled as _, Task, Window,
 };
 
 use super::message;
@@ -179,15 +179,16 @@ fn render_text(
                 .child(Alert::warning("brief-failed", why.clone()).small())
         }))
         .child(
-            v_flex()
-                .id("brief-text")
-                .test_support()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px_4()
-                .py_3()
-                .child(div().text_sm().child(TextView::new(view).selectable(true))),
+            // Kit's scrollbar takes the scrolled element's ID: the text's,
+            // which UI tests find, goes inside it.
+            div().flex_1().overflow_y_scrollbar().child(
+                v_flex()
+                    .id("brief-text")
+                    .test_support()
+                    .px_4()
+                    .py_3()
+                    .child(div().text_sm().child(TextView::new(view).selectable(true))),
+            ),
         )
         .into_any_element()
 }

@@ -73,6 +73,7 @@ use self::history::HistorySurface;
 pub(crate) use self::hooks::HooksRead;
 use self::hooks::{HooksSurface, Why};
 use self::lead_work::WorkSurface;
+pub(crate) use self::pull_request::bind_pull_request_keys;
 use self::pull_request::PullRequestSurface;
 use self::tabs::{Tab, TabKey, TabSet};
 #[cfg(not(target_family = "wasm"))]

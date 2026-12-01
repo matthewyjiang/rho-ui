@@ -16,12 +16,11 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     accordion::Accordion, button::Button, h_flex, hover_card::HoverCard, progress::Progress,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    scroll::ScrollableElement as _, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::{
     div, px, relative, rems, Anchor, AnyElement, App, Context, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{
     ContextMessageKind, Daemon, PromptSourceKind, ReportError, SessionCompactionReport,
@@ -292,11 +291,11 @@ impl Render for ContextSurface {
                 .child(body)
                 .into_any_element();
         };
-        v_flex()
+        // Kit's scrollbar takes the scrolled element's ID: the page's, which
+        // UI tests find, goes inside it.
+        let page = v_flex()
             .id("context-page")
-            .overflow_y_scroll()
             .test_support()
-            .size_full()
             .px_4()
             .py_3()
             .gap_4()
@@ -309,7 +308,11 @@ impl Render for ContextSurface {
                     .children(compact_first(&reports.native, &self.view, cx))
                     .children(compacted(&reports.compaction, cx)),
             )
-            .child(self.render_sources(reports, cx))
+            .child(self.render_sources(reports, cx));
+        div()
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(page)
             .into_any_element()
     }
 }
