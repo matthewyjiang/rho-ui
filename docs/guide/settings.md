@@ -99,6 +99,6 @@ Agent plugins bring sessions skills, MCP servers and agent files. Each machine's
 
 ## Updating rho
 
-rho-ui checks each machine for a newer rho when it connects, at most once an hour, because GitHub allows 60 unauthenticated requests an hour. **Updates**, in the sidebar and in **Settings → About**, runs `rho update` on each machine you leave checked, so rho updates itself the way it was installed. When that needs a terminal, as pacman's `sudo` does, rho-ui shows the command to copy instead.
+rho-ui checks each machine for a newer rho when it connects, at most once an hour, because GitHub allows 60 unauthenticated requests an hour. **Updates**, in the sidebar and in **Settings → About**, runs `rho update` on each machine you leave checked, so rho updates itself the way it was installed. When that needs a terminal, as pacman's `sudo` does, rho-ui shows the command to copy instead. So does rho on Windows before 3.10, which only prints its update, and a Scoop, Cargo or mise install of rho there.
 
 After an update, the daemon keeps running the old rho until nothing would be cut short, and rho-ui connects again by itself once it restarts. **Restart now** in its row doesn't wait. A rho too old for `rho update --check` gets no offer: update it once by hand.

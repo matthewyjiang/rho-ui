@@ -147,8 +147,9 @@ impl Installs {
     /// before `rho update` ends: rho's update waits for a daemon with
     /// nothing in progress to run the new program. One installed to
     /// another path (mise) stops it instead, or from rho 3.8 replaces it,
-    /// for the next client to start.
-    /// Never on Windows, whose update needs a terminal.
+    /// for the next client to start. On Windows rho moves the program the
+    /// daemon runs aside to update it, from rho 3.10, and the daemon
+    /// restarts as on Unix.
     pub(crate) fn updating(&self, machine: &MachineId) -> bool {
         self.states.get(machine) == Some(&State::Changing(Change::Update))
     }

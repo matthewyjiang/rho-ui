@@ -1,7 +1,8 @@
 //! The Updates entry and dialog (`updates.rs`): rho-ui's own update and
 //! each machine's Rho installed as one run, rho-ui restarting into its own
-//! last, and a failure kept to its row. Each machine's rho is a fake
-//! written as a POSIX sh script, so these run on Unix only.
+//! last, and a failure kept to its row. Each machine's rho is a fake: a
+//! POSIX sh script, or on Windows, where only the tests whose fake rho
+//! [`write_updatable_rho`] writes run, a batch file.
 
 use futures::channel::mpsc::{self, UnboundedSender};
 
@@ -31,11 +32,41 @@ fn offer_app_update(
     (outcomes, restarts)
 }
 
-/// Writes a fake rho 3.1.0 at `rho` that offers 3.2.0 until it updated,
-/// and fails to while a file `fail` sits next to it.
-fn write_updatable_rho(rho: &Path) {
+/// Writes a fake rho 3.1.0 in `dir` that offers 3.2.0 as `rho update`
+/// installs it, as rho on Windows from 3.10 does too, until it updated,
+/// and fails to while a file `fail` sits next to it. Returns the program.
+fn write_updatable_rho(dir: &Path) -> PathBuf {
+    let rho = dir.join(if cfg!(windows) { "rho.cmd" } else { "rho" });
+    if cfg!(windows) {
+        let script = [
+            "@echo off",
+            "set \"dir=%~dp0\"",
+            "if \"%1\"==\"--version\" goto version",
+            "if \"%1\"==\"update\" goto update",
+            "exit /b 0",
+            ":version",
+            "echo rho 3.1.0",
+            "exit /b 0",
+            ":update",
+            "if \"%2\"==\"--check\" goto check",
+            "if exist \"%dir%fail\" goto fail",
+            "type nul > \"%dir%updated\"",
+            "exit /b 0",
+            ":fail",
+            ">&2 echo downloading rho 3.2.0",
+            ">&2 echo curl: (22) The requested URL returned error: 503",
+            "exit /b 1",
+            ":check",
+            "set \"a=true\"",
+            "if exist \"%dir%updated\" set \"a=false\"",
+            "echo {\"current\":\"3.1.0\",\"latest\":\"3.2.0\",\"update_available\":%a%,\"method\":\"script\",\"command\":\"rho update\",\"needs_terminal\":false}",
+            "exit /b 0",
+        ];
+        std::fs::write(&rho, script.join("\r\n")).expect("the fake rho");
+        return rho;
+    }
     write_program(
-        rho,
+        &rho,
         r#"#!/bin/sh
 dir=$(dirname "$0")
 case $1 in
@@ -54,6 +85,7 @@ case $1 in
 esac
 "#,
     );
+    rho
 }
 
 /// rho-ui and the Rho on two machines update as one run: one entry and
@@ -157,11 +189,9 @@ fn updates_install_together_and_rho_ui_restarts_last() {
 /// Details, and stops rho-ui's own restart; Try again updates that Rho
 /// alone. Not now puts off the restart, which the footer then offers.
 #[test]
-#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn a_failed_update_stays_in_its_row_and_tries_again_alone() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
-    let rho = dir.path().join("rho");
-    write_updatable_rho(&rho);
+    let rho = write_updatable_rho(dir.path());
     std::fs::write(dir.path().join("fail"), "").expect("the failure");
     let daemon = FakeDaemon::start(Script::default());
     let machines = Machines {
@@ -222,11 +252,9 @@ fn a_failed_update_stays_in_its_row_and_tries_again_alone() {
 /// rho-ui updated alone, with a Rho left out, and its restart put off:
 /// the dialog, back on choosing for that Rho, still restarts rho-ui.
 #[test]
-#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn a_put_off_restart_stays_in_reach_beside_a_left_out_rho() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
-    let rho = dir.path().join("rho");
-    write_updatable_rho(&rho);
+    let rho = write_updatable_rho(dir.path());
     let daemon = FakeDaemon::start(Script::default());
     let machines = Machines {
         rho: Some(rho),
@@ -263,11 +291,9 @@ fn a_put_off_restart_stays_in_reach_beside_a_left_out_rho() {
 /// leaving that Rho out says what it costs, in its row, and a need no Rho
 /// out meets yet is said in rho-ui's row.
 #[test]
-#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn a_rho_older_than_rho_ui_needs_goes_with_it() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
-    let rho = dir.path().join("rho");
-    write_updatable_rho(&rho);
+    let rho = write_updatable_rho(dir.path());
     let daemon = FakeDaemon::start(Script::default());
     let machines = Machines {
         rho: Some(rho),
