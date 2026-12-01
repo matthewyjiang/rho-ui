@@ -26,6 +26,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{AuthKind, AuthStatus, AuthSummary, LoginPrompt};
 
+use crate::design::{ghost_on_secondary, space, TOOL};
 use crate::{
     auths::{login_page, opens_in_browser, Auths, Note},
     machines::MachineId,
@@ -174,7 +175,7 @@ fn login_page_row(ids: &str, prompt: &LoginPrompt, size: Size) -> impl IntoEleme
             .into_any_element()
     };
     h_flex()
-        .gap(crate::design::space::PART)
+        .gap(space::PART)
         .min_w_0()
         .child(div().min_w_0().overflow_hidden().child(link))
         .child(
@@ -200,7 +201,7 @@ fn login_progress(
     let cancel = {
         let (auths, machine) = (auths.clone(), machine.clone());
         Button::new(SharedString::from(format!("{ids}-cancel")))
-            .custom(crate::design::ghost_on_secondary(cx))
+            .custom(ghost_on_secondary(cx))
             .with_size(size)
             .label("Cancel")
             .on_click(move |_, _, cx| {
@@ -209,7 +210,7 @@ fn login_progress(
     };
     let waiting = |text: &'static str| {
         h_flex()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .text_sm()
             .text_color(muted)
             .child(Spinner::new().small())
@@ -217,7 +218,7 @@ fn login_progress(
     };
     let Some(prompt) = prompt else {
         return h_flex()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .justify_between()
             .child(waiting("Starting the sign-in…"))
             .child(cancel)
@@ -229,7 +230,7 @@ fn login_progress(
     v_flex()
         .id(SharedString::from(format!("{ids}-prompt")))
         .test_support()
-        .gap(crate::design::space::SIBLING)
+        .gap(space::SIBLING)
         .child(
             div()
                 .text_sm()
@@ -241,7 +242,7 @@ fn login_progress(
             let code = SharedString::from(code);
             this.child(
                 h_flex()
-                    .gap(crate::design::space::SIBLING)
+                    .gap(space::SIBLING)
                     .child(
                         div()
                             .id(SharedString::from(format!("{ids}-code")))
@@ -263,7 +264,7 @@ fn login_progress(
         })
         .child(
             h_flex()
-                .gap(crate::design::space::SIBLING)
+                .gap(space::SIBLING)
                 .justify_between()
                 .child(waiting("Waiting for you to finish in the browser…"))
                 .child(cancel),
@@ -369,7 +370,7 @@ impl SignInSlot {
                 profile.auth.clone(),
             );
             Button::new("sign-in-dismiss")
-                .custom(crate::design::ghost_on_secondary(cx))
+                .custom(ghost_on_secondary(cx))
                 .xsmall()
                 .label("Dismiss")
                 .on_click(move |_, _, cx| {
@@ -382,7 +383,7 @@ impl SignInSlot {
                 .id("sign-in-card")
                 .test_support()
                 .w_full()
-                .gap(crate::design::space::SIBLING)
+                .gap(space::SIBLING)
                 .p_3()
                 .rounded(theme.radius_lg)
                 .border_1()
@@ -390,12 +391,12 @@ impl SignInSlot {
                 .bg(theme.secondary)
                 .child(
                     h_flex()
-                        .gap(crate::design::space::SIBLING)
+                        .gap(space::SIBLING)
                         .justify_between()
                         .child(
                             h_flex()
                                 .min_w_0()
-                                .gap(crate::design::space::SIBLING)
+                                .gap(space::SIBLING)
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(
@@ -421,7 +422,7 @@ impl SignInSlot {
                     profile,
                     Some(&self.key),
                     // A card above the composer keeps its controls small.
-                    crate::design::TOOL,
+                    TOOL,
                     cx,
                 ))
                 .when_some(note, |this, note| {

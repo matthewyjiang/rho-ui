@@ -20,6 +20,7 @@ use rho_ui_core::{
 };
 
 use super::PullRequestSurface;
+use crate::design::space;
 use crate::{
     design::{pill, IconLine, OnIconLine, Pill as _, TOOL},
     pictures::Pictures,
@@ -74,14 +75,14 @@ pub(super) fn toolbar(
     };
     let tools = h_flex()
         .flex_shrink_0()
-        .gap(crate::design::space::PART)
+        .gap(space::PART)
         .when_some(url, |this, url| {
             this.child(
                 Button::new("pull-request-open")
                     .ghost()
                     .with_size(TOOL)
                     .icon(IconName::ExternalLink)
-                    .accessibility_label("Open in browser")
+                    .accessibility_label("Open on GitHub")
                     .tooltip("Open on GitHub")
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             )
@@ -113,9 +114,10 @@ pub(super) fn toolbar(
     h_flex()
         .flex_shrink_0()
         .h_8()
-        .gap(crate::design::space::SIBLING)
-        .when(others, gpui_kit::Styled::pl_2)
-        .when(!others, gpui_kit::Styled::pl_4)
+        .gap(space::SIBLING)
+        // The menu's small button pads its label by `px_2`, which with
+        // `pl_2` puts it on the surface's `pl_4` text edge.
+        .map(|bar| if others { bar.pl_2() } else { bar.pl_4() })
         .pr_3()
         .border_b_1()
         .border_color(theme.border)
@@ -125,7 +127,7 @@ pub(super) fn toolbar(
             h_flex()
                 .flex_1()
                 .min_w_0()
-                .gap(crate::design::space::PART)
+                .gap(space::PART)
                 .children(name)
                 .when(linked.is_some(), |this| {
                     this.child(suffix("· linked", raised))
@@ -318,7 +320,7 @@ pub(super) fn size_and_review(
         .when_some(review, |this, (review, icon, color)| {
             this.child("·").child(
                 h_flex()
-                    .gap(crate::design::space::PART)
+                    .gap(space::PART)
                     .text_color(color)
                     .child(Icon::new(icon).xsmall().flex_shrink_0())
                     .child(review),

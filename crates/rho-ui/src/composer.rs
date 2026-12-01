@@ -55,6 +55,7 @@ use rho_ui_core::{
     Mention, Prompt, SessionMcpResource,
 };
 
+use crate::design::ghost_on_secondary;
 use crate::{
     attachments::{self, Preview},
     design::{space, CHROME},
@@ -824,7 +825,7 @@ impl Composer {
                 )
                 .child(
                     Button::new(SharedString::from(format!("composer-quote-{id}-remove")))
-                        .custom(crate::design::ghost_on_secondary(cx))
+                        .custom(ghost_on_secondary(cx))
                         .xsmall()
                         .icon(IconName::Close)
                         .accessibility_label("Remove quote")
@@ -842,7 +843,7 @@ impl Composer {
     fn render_attach(&self, cx: &App) -> Button {
         let state = self.state.clone();
         Button::new("composer-attach")
-            .custom(crate::design::ghost_on_secondary(cx))
+            .custom(ghost_on_secondary(cx))
             .with_size(CHROME)
             .icon(Lucide::Paperclip)
             .accessibility_label("Attach files…")

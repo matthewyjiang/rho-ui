@@ -9,13 +9,14 @@ use std::{collections::BTreeMap, time::Duration};
 
 use web_time::Instant;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
     clipboard::Clipboard,
     h_flex,
     spinner::Spinner,
-    v_flex, ActiveTheme as _, IconName, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, IconName, Sizable as _, Size, StyledExt as _,
 };
 use gpui_kit::{
     div, AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -24,6 +25,7 @@ use gpui_kit::{
 use rho_ui_core::{platform, DaemonError, PendingUpgrade, RhoCheck, RhoInstall, Update};
 
 use crate::{
+    design::space,
     machines::{MachineId, MachineStatus, Machines},
     workspaces::tilde,
 };
@@ -391,30 +393,20 @@ fn offer(
 /// What an install `offer` says, and the button that acts on it, for
 /// `machine`, named `tag` where machines need telling apart, as are its
 /// buttons' accessible names: the sidebar's footer and the About page draw
-/// it. `None` for an update, which the Updates dialog shows.
+/// it, its controls `size` and its text the size where it's drawn. `None`
+/// for an update, which the Updates dialog shows.
 pub(crate) fn render_install(
     installs: &Entity<Installs>,
     machine: &MachineId,
     tag: Option<&str>,
     offer: &Offer,
-    size: gpui_kit::component::Size,
+    size: Size,
     cx: &App,
 ) -> Option<AnyElement> {
-    use crate::design::space;
-    use gpui_kit::base::TestSupportExt as _;
-    use gpui_kit::component::Size;
     let muted = cx.theme().muted_foreground;
     // " on box", or nothing with no tag.
     let on = tag.map_or_default(|tag| format!(" on {tag}"));
-    let compact = size == Size::XSmall;
-    let line = |text: String| {
-        let el = div().text_color(muted).child(text);
-        if compact {
-            el.text_xs()
-        } else {
-            el.text_sm()
-        }
-    };
+    let line = |text: String| div().text_color(muted).child(text);
     let named = |label: &str| control_name(installs, machine, tag, label, cx);
     let button = |action: &str, label: &'static str| {
         Button::new(SharedString::from(format!("{action}-rho-{machine}")))
@@ -445,18 +437,11 @@ pub(crate) fn render_install(
                     .on_click(install),
             )
             .into_any_element(),
-        Offer::Changing(Change::Install) => {
-            let spinner = if compact {
-                Spinner::new().xsmall()
-            } else {
-                Spinner::new().small()
-            };
-            h_flex()
-                .gap(if compact { space::PART } else { space::SIBLING })
-                .child(spinner)
-                .child(line(format!("Installing Rho{on}…")))
-                .into_any_element()
-        }
+        Offer::Changing(Change::Install) => h_flex()
+            .gap(space::PART)
+            .child(Spinner::new().with_size(size))
+            .child(line(format!("Installing Rho{on}…")))
+            .into_any_element(),
         Offer::Failed {
             change: Change::Install,
             why,

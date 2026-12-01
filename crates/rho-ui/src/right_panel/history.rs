@@ -20,6 +20,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     list::ListItem,
+    spinner::Spinner,
     tag::Tag,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
@@ -200,7 +201,10 @@ impl Render for HistorySurface {
                  history to go back along.",
                 icon(),
             )),
-            HistoryShown::Reading => empty(message("Reading the session's history…", None)),
+            HistoryShown::Reading => empty(message(
+                "Reading the session's history…",
+                Some(Spinner::new().into_any_element()),
+            )),
             HistoryShown::Waiting => empty(message(
                 "The history shows once the session has loaded and no turn runs.",
                 icon(),
@@ -211,12 +215,12 @@ impl Render for HistorySurface {
                 icon(),
             )),
             HistoryShown::Unserved => empty(message(
-                "This machine's rho is too old for a session's history. Update rho to 3.9 or \
+                "This machine's Rho is too old for a session's history. Update Rho to 3.9 or \
                  newer.",
                 icon(),
             )),
             HistoryShown::Refused(why) => empty(message(
-                format!("rho can't show this session's history: {why}"),
+                format!("Rho can't show this session's history: {why}"),
                 icon(),
             )),
             HistoryShown::Read { .. } => self.render_tree(cx),

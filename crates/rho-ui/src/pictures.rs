@@ -35,6 +35,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
+use crate::design::{space, HOVER_OPACITY};
 use crate::{
     attachments::ImagePreview,
     folders::{FileRead, Reader},
@@ -469,9 +470,9 @@ fn web_address(src: &str) -> Result<String, String> {
             Ok(src.to_owned())
         }
         Some(scheme) => Err(format!(
-            "Rho shows images from web links here, not {scheme}: links."
+            "rho-ui shows images from web links here, not {scheme}: links."
         )),
-        None => Err("Rho shows images from web links here, not from paths.".to_owned()),
+        None => Err("rho-ui shows images from web links here, not from paths.".to_owned()),
     }
 }
 
@@ -833,7 +834,7 @@ impl Plugin {
                         .id("picture-loading")
                         .test_support()
                         .w_full()
-                        .gap(crate::design::space::SIBLING)
+                        .gap(space::SIBLING)
                         .p_3()
                         .text_sm()
                         .text_color(theme.muted_foreground)
@@ -857,7 +858,7 @@ impl Plugin {
                         .test_support()
                         .w_full()
                         .cursor_pointer()
-                        .hover(|style| style.opacity(0.8))
+                        .hover(|style| style.opacity(HOVER_OPACITY))
                         .on_click(move |_, _, cx| {
                             pictures.update(cx, |pictures, cx| pictures.retry_one(entry, &src, cx));
                         })

@@ -29,6 +29,12 @@ use crate::{
 
 /// The dialog's width: the mockup's 600 px at a 16 px rem.
 const WIDTH_REMS: f32 = 37.5;
+/// The most of the window's height the lists take before they scroll. At
+/// the 480 px minimum window, the title, a two-line description, the
+/// footer and the dialog's padding measured 142 px, and Kit keeps 16 px
+/// clear above and below the dialog: 306 px (0.64) remain, and 0.6 leaves
+/// room for one more line of description.
+const LISTS_SHARE: f32 = 0.6;
 
 /// Opens the dialog over whatever is open, as Settings → About is.
 pub(crate) fn open(
@@ -151,7 +157,7 @@ impl Render for UpdatesDialog {
                 this.child(
                     v_flex()
                         .gap_3()
-                        .max_h(window.viewport_size().height * 0.6)
+                        .max_h(window.viewport_size().height * LISTS_SHARE)
                         .overflow_y_scrollbar()
                         .children(lists),
                 )

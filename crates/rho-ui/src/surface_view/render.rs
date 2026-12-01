@@ -35,6 +35,7 @@ use super::{
     icons::lucide,
     Handle, Part, SurfaceEvent, SurfacePanel,
 };
+use crate::design::space;
 
 /// The widest a card grows, in rems: a form reads badly stretched over
 /// the transcript's whole measure.
@@ -476,7 +477,7 @@ fn labelled(label: &str, control: AnyElement, cx: &App) -> AnyElement {
     }
     v_flex()
         .w_full()
-        .gap(crate::design::space::PART)
+        .gap(space::PART)
         .child(
             div()
                 .text_sm()

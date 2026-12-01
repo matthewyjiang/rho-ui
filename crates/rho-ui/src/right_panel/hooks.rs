@@ -31,6 +31,7 @@ use rho_ui_core::{
 
 use super::report_read::{Placeholder, ReportRead};
 use super::{context::status_line, message};
+use crate::design::space;
 use crate::{
     configured::{event_name, trust_hint, warning_line},
     design::{Pill as _, TOOL},
@@ -213,10 +214,10 @@ impl HooksSurface {
             )
         });
         v_flex()
-            .gap(crate::design::space::PART)
+            .gap(space::PART)
             .child(
                 h_flex()
-                    .gap(crate::design::space::SIBLING)
+                    .gap(space::SIBLING)
                     .child(
                         div()
                             .id("hooks-figure")
@@ -535,7 +536,7 @@ fn note(id: &'static str, icon: Lucide, text: &str, color: gpui_kit::Hsla) -> An
         .id(id)
         .test_support()
         .items_start()
-        .gap(crate::design::space::PART)
+        .gap(space::PART)
         .text_xs()
         .text_color(color)
         .child(Icon::new(icon).xsmall().flex_shrink_0().mt_0p5())
@@ -632,7 +633,7 @@ fn contract(hook: &HookContract, home: Option<&std::path::Path>, cx: &App) -> An
     }
     let warnings = hook.warnings.iter().filter_map(warning_line);
     v_flex()
-        .gap(crate::design::space::PART)
+        .gap(space::PART)
         .children(status_note(hook.status).map(|note| {
             let color = match hook.status {
                 HookStatus::Untrusted => theme.muted_foreground,
@@ -684,7 +685,7 @@ fn recent_runs(activity: &[HookActivityRecord], cx: &App) -> Option<AnyElement> 
         };
         let took = record.duration_ms.map(|ms| took(Duration::from_millis(ms)));
         let head = h_flex()
-            .gap(crate::design::space::PART)
+            .gap(space::PART)
             .child(hook.min_w_0().truncate())
             .child(
                 div()
@@ -712,7 +713,7 @@ fn recent_runs(activity: &[HookActivityRecord], cx: &App) -> Option<AnyElement> 
             .id(SharedString::from(format!("hooks-run-{ix}")))
             .test_support()
             .items_start()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .child(
                 Icon::new(icon)
                     .small()
@@ -735,7 +736,7 @@ fn recent_runs(activity: &[HookActivityRecord], cx: &App) -> Option<AnyElement> 
     });
     Some(
         v_flex()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .child(
                 div()
                     .text_xs()

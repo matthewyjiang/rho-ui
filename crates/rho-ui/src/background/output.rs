@@ -29,6 +29,7 @@ use super::{
     processes::{Done, Processes},
     stop_button, Listed, OpensOutput, Row, Stop, StopHandler,
 };
+use crate::design::{space, IconLine};
 
 /// Goes back to the Background surface's lists.
 pub(crate) type BackHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -86,14 +87,14 @@ impl RenderOnce for OutputView {
         let error = processes.error().cloned();
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let line = crate::design::IconLine::of(gpui_kit::rems(0.75), window, cx);
+        let line = IconLine::of(gpui_kit::rems(0.75), window, cx);
         let on_back = self.on_back;
         // Laid out as the Files surface's header over an open file.
         let header = h_flex()
             .id("process-output-header")
             .test_support()
             .flex_shrink_0()
-            .gap(crate::design::space::PART)
+            .gap(space::PART)
             .pl_2()
             .pr_3()
             .py_1()
@@ -112,7 +113,7 @@ impl RenderOnce for OutputView {
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(crate::design::space::SIBLING)
+                    .gap(space::SIBLING)
                     .child(
                         div()
                             .flex_1()

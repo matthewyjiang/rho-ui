@@ -19,6 +19,7 @@ use gpui_kit::{
 use std::rc::Rc;
 
 use super::{Check, Import};
+use crate::design::{ghost_on_secondary, space, TOOL};
 use crate::settings_view::appearance::{thumbnail, THUMB_ASPECT};
 use crate::themes::{CustomText, Look};
 
@@ -51,7 +52,7 @@ impl Render for Import {
             .on_drop(on_drop)
             .child(source);
         v_flex()
-            .gap(crate::design::space::GROUP)
+            .gap(space::GROUP)
             .child(
                 div()
                     .text_sm()
@@ -91,7 +92,7 @@ impl Import {
         let theme = cx.theme();
         v_flex()
             .items_center()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .py_5()
             .rounded(theme.radius_lg)
             .border_1()
@@ -104,7 +105,7 @@ impl Import {
             .child(
                 Button::new("choose-theme-file")
                     .outline()
-                    .with_size(crate::design::TOOL)
+                    .with_size(TOOL)
                     .label("Choose file…")
                     .on_click(cx.listener(|_, _, _, cx| Self::choose(cx))),
             )
@@ -119,7 +120,7 @@ impl Import {
         match &self.check {
             Check::Reads { first, more } => h_flex()
                 .items_start()
-                .gap(crate::design::space::SIBLING)
+                .gap(space::SIBLING)
                 .p_2()
                 .rounded(theme.radius_lg)
                 .bg(theme.secondary)
@@ -131,8 +132,8 @@ impl Import {
                 )
                 .child(
                     Button::new("clear-theme-file")
-                        .custom(crate::design::ghost_on_secondary(cx))
-                        .with_size(crate::design::TOOL)
+                        .custom(ghost_on_secondary(cx))
+                        .with_size(TOOL)
                         .icon(gpui_kit::component::IconName::Close)
                         .accessibility_label("Choose another")
                         .tooltip("Choose another")
@@ -141,7 +142,7 @@ impl Import {
                 .into_any_element(),
             Check::Fails(why) => v_flex()
                 .items_start()
-                .gap(crate::design::space::SIBLING)
+                .gap(space::SIBLING)
                 .child(
                     div().id("theme-file-problem-notice").test_support().child(
                         Alert::error(
@@ -155,7 +156,7 @@ impl Import {
                 .child(
                     Button::new("clear-theme-file")
                         .ghost()
-                        .with_size(crate::design::TOOL)
+                        .with_size(TOOL)
                         .label("Choose another, or paste it")
                         .on_click(clear),
                 )
@@ -169,7 +170,7 @@ impl Import {
         let theme = cx.theme();
         let toggle = Button::new("paste-theme")
             .ghost()
-            .with_size(crate::design::TOOL)
+            .with_size(TOOL)
             .icon(if self.pasting {
                 Lucide::ChevronDown
             } else {
@@ -180,7 +181,7 @@ impl Import {
         let status = match &self.check {
             Check::Reads { first, more } => Some(
                 h_flex()
-                    .gap(crate::design::space::PART)
+                    .gap(space::PART)
                     .child(Icon::new(Lucide::Check).small().text_color(theme.success))
                     .child(described(first, *more))
                     .into_any_element(),

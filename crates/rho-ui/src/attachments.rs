@@ -222,7 +222,7 @@ impl ImagePreview {
             .ok_or_else(|| format!("Its {} data doesn't read.", format.name()))?;
         if width.max(height) > MAX_SIDE {
             return Err(format!(
-                "It's {width} × {height} px, and Rho shows up to {MAX_SIDE} px a side."
+                "It's {width} × {height} px, and rho-ui shows up to {MAX_SIDE} px a side."
             ));
         }
         Ok(Self::drawn(format, bytes, width, height))

@@ -46,7 +46,7 @@ use rho_ui_core::{
 pub(crate) use self::output::BackHandler;
 use self::output::OutputView;
 use self::processes::Processes;
-use crate::design::{CHROME, TOOL};
+use crate::design::{space, CHROME, TOOL};
 use crate::time;
 
 /// How long a running process must have written nothing before its status
@@ -54,6 +54,16 @@ use crate::time;
 /// (`QUIET_LABEL_AFTER` in rho's `tui/process_panel.rs`), since a pause of
 /// seconds is ordinary.
 const QUIET_AFTER_SECONDS: u64 = 60;
+
+/// A top-level row's left edge: the surface's `px_4`.
+const INSET_REMS: f32 = 1.;
+/// How far each level of nesting steps in, and an error line under a row:
+/// the row's xsmall icon (0.75 rem) and the gap after it, so it starts
+/// under its parent's title.
+const STEP_REMS: f32 = 0.75 + space::SIBLING.0;
+/// Every row as tall as one with a Stop button: Kit's small button (1.5
+/// rem) and the row's `py_0p5` above and below it.
+const ROW_REMS: f32 = 1.5 + 0.25;
 
 /// Asks the daemon to stop one piece of work.
 pub(crate) type StopHandler = Rc<dyn Fn(&BackgroundId, &mut Window, &mut App)>;
@@ -185,7 +195,7 @@ impl Row {
         open: &OpenHandler,
         cx: &App,
     ) -> Vec<AnyElement> {
-        let indent = rems(1.0 + 1.0 * f32::from(depth));
+        let indent = rems(INSET_REMS + STEP_REMS * f32::from(depth));
         let mut rows = vec![self
             .render(id.to_owned().into(), open, cx)
             .pl(indent)
@@ -200,7 +210,7 @@ impl Row {
                     .aria_label(error.clone())
                     // In line with the title, past the icon and the gap.
                     .ml(indent)
-                    .pl(rems(1.25))
+                    .pl(rems(STEP_REMS))
                     .pr_4()
                     .text_xs()
                     .text_color(cx.theme().danger)
@@ -233,9 +243,9 @@ impl Row {
             .id(id)
             .test_support()
             .aria_label(format!("{}: {}", self.title, self.status))
-            .min_h(rems(1.75))
+            .min_h(rems(ROW_REMS))
             .py_0p5()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .rounded(theme.radius)
             .text_sm()
             .text_color(theme.foreground)
@@ -635,22 +645,21 @@ impl RenderOnce for BackgroundSurface {
             .when_some(running, |this, running| {
                 this.child(
                     v_flex()
-                        .gap(crate::design::space::SIBLING)
+                        .gap(space::SIBLING)
                         .child(heading("Running"))
                         .child(running),
                 )
             })
             .when(!ended.is_empty(), |this| {
                 this.child(
-                    v_flex()
-                        .gap(crate::design::space::SIBLING)
-                        .child(heading("Ended"))
-                        .child(v_flex().gap(crate::design::space::PART).children(
-                            ended.iter().enumerate().flat_map(|(ix, row)| {
+                    v_flex().gap(space::SIBLING).child(heading("Ended")).child(
+                        v_flex()
+                            .gap(space::PART)
+                            .children(ended.iter().enumerate().flat_map(|(ix, row)| {
                                 let id = format!("panel-ended-{ix}");
                                 row.render_tree(&id, 0, None, Nest::Runs, &on_open, cx)
-                            }),
-                        )),
+                            })),
+                    ),
                 )
             })
             .into_any_element()

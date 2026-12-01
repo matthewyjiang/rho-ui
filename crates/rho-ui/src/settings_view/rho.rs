@@ -522,7 +522,7 @@ fn file_notes(
 fn rho_page() -> SettingPage {
     SettingPage::new("Rho")
         .icon(Lucide::Bot)
-        .resettable(true)
+        .default_open(true)
         .header_style(&page_header())
 }
 

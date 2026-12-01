@@ -70,6 +70,7 @@ use rho_ui_core::Checkout;
 use crate::{
     badge::Badge,
     cloning::{self, Source},
+    design::{pill, Pill as _},
     folder_chooser,
     folders::{self, PathStyle, Reader, Typed},
     leads::Kind,
@@ -83,6 +84,7 @@ use crate::{
     workspaces::{self, Workspace, Workspaces},
 };
 
+use crate::design::{space, TOOL};
 use lead::{Landing, LeadPicks};
 
 /// The search field's height: Kit's medium input is `h_8`, 2 rem, over
@@ -344,7 +346,7 @@ impl ProjectPicker {
         let view = cx.entity().downgrade();
         Button::new("project-checkout")
             .ghost()
-            .with_size(crate::design::TOOL)
+            .with_size(TOOL)
             .flex_shrink_0()
             .icon(
                 Icon::new(gpui_kit::assets::IconName::GitBranch)
@@ -413,7 +415,7 @@ impl ProjectPicker {
         Some(
             Button::new("project-machine")
                 .ghost()
-                .with_size(crate::design::TOOL)
+                .with_size(TOOL)
                 .flex_shrink_0()
                 .icon(Icon::new(machines.icon(&current)).text_color(cx.theme().muted_foreground))
                 .label(machines.label(&current))
@@ -719,7 +721,7 @@ impl ProjectPicker {
         let Some(source) = self.typed_source(cx) else {
             return Button::new("project-add")
                 .ghost()
-                .with_size(crate::design::TOOL)
+                .with_size(TOOL)
                 .icon(Icon::new(IconName::Plus).text_color(muted))
                 .label("Add project…")
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -734,7 +736,7 @@ impl ProjectPicker {
         };
         Button::new("project-clone")
             .primary()
-            .with_size(crate::design::TOOL)
+            .with_size(TOOL)
             .icon(Icon::new(gpui_kit::assets::IconName::Download))
             .label(label)
             .loading(cloning)
@@ -970,10 +972,10 @@ impl Render for ProjectPicker {
             .child(
                 h_flex()
                     .justify_between()
-                    .gap(crate::design::space::SIBLING)
+                    .gap(space::SIBLING)
                     .child(
                         h_flex()
-                            .gap(crate::design::space::SIBLING)
+                            .gap(space::SIBLING)
                             .min_w_0()
                             .children(self.render_machine(cx))
                             .child(self.render_add(cx)),
@@ -1181,7 +1183,6 @@ impl ProjectList {
     /// What a row that clones `url` shows on its right: Clone to the
     /// draft's machine, or while it clones, a spinner.
     fn clone_tag(&self, url: &str, cx: &App) -> Tag {
-        use crate::design::{pill, Pill as _};
         let tag = Tag::secondary().pill(cx.theme()).flex_shrink_0();
         let content = if self.cloning.as_deref() == Some(url) {
             h_flex()
@@ -1389,7 +1390,7 @@ impl ProjectList {
                 .child(
                     Button::new("project-remove")
                         .ghost()
-                        .with_size(crate::design::TOOL)
+                        .with_size(TOOL)
                         .icon(IconName::Close)
                         .accessibility_label("Remove from list")
                         .tooltip("Remove from list")
@@ -1669,7 +1670,7 @@ impl ListDelegate for ProjectList {
 }
 
 /// Tile side shared by project badges and folder tiles in picker rows.
-pub(crate) const TILE_REMS: f32 = 1.75;
+const TILE_REMS: f32 = 1.75;
 
 /// A project's row: its badge, its name, and under it its path, with the
 /// home directory as `~`. Callers add what goes on the right. Both lists
@@ -1689,7 +1690,7 @@ fn row(tile: gpui_kit::AnyElement, name: SharedString, path: impl IntoElement, c
     let muted = cx.theme().muted_foreground;
     h_flex()
         .w_full()
-        .gap(crate::design::space::SIBLING)
+        .gap(space::SIBLING)
         .py_0p5()
         .child(tile)
         .child(

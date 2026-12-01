@@ -30,6 +30,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{IfExists, PluginConflict, PluginError, PluginInstallSource, PluginScope};
 
+use crate::design::space;
 use crate::{configured::Configured, machines::MachineId, workspaces::tilde};
 
 /// The dialog's width, in rems so it follows the UI scale: room for a
@@ -370,7 +371,7 @@ impl AddPlugin {
         h_flex()
             .id("plugin-add-note")
             .test_support()
-            .gap(crate::design::space::PART)
+            .gap(space::PART)
             .text_xs()
             .text_color(color)
             .when(spinning, |this| this.child(Spinner::new().xsmall()))
@@ -440,7 +441,7 @@ impl Render for AddPlugin {
             .gap_3()
             .child(
                 v_flex()
-                    .gap(crate::design::space::PART)
+                    .gap(space::PART)
                     .child(
                         Input::new(&self.source)
                             .id("plugin-source")

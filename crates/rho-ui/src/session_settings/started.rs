@@ -18,7 +18,8 @@ use rho_ui_core::{
     Choices, SessionOptions, StartedMode, StartedSessionChange, StartedSessionDefaults,
 };
 
-use super::{choice_menu, footer_button, Availability, Change, MenuChoice, SessionSettings};
+use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
+use crate::design::{ghost_on_secondary, space, TOOL};
 
 /// The first entry of each menu: no choice, so the sessions take the
 /// config's.
@@ -54,7 +55,7 @@ pub(super) fn render(
             .child(control)
     };
     v_flex()
-        .gap(crate::design::space::PART)
+        .gap(space::PART)
         .child(
             div()
                 .text_xs()
@@ -70,7 +71,7 @@ pub(super) fn render(
         .when(started.mode() == StartedMode::Unknown, |this| {
             this.child(note(
                 "config-started-unreadable",
-                "Rho can't read the saved mode. If sessions don't start, choose one.",
+                "rho-ui can't read the saved mode. If sessions don't start, choose one.",
                 cx.theme().warning,
             ))
         })
@@ -128,8 +129,8 @@ fn mode_menu(
     );
     choice_menu(
         Button::new("config-started-mode")
-            .custom(footer_button(cx))
-            .with_size(crate::design::TOOL)
+            .custom(ghost_on_secondary(cx))
+            .with_size(TOOL)
             .label(label),
         availability,
         Anchor::BottomRight,
@@ -173,8 +174,8 @@ fn model_menu(
     );
     choice_menu(
         Button::new("config-started-model")
-            .custom(footer_button(cx))
-            .with_size(crate::design::TOOL)
+            .custom(ghost_on_secondary(cx))
+            .with_size(TOOL)
             .label(label),
         availability,
         Anchor::BottomRight,

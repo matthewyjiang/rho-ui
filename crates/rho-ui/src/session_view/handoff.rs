@@ -37,6 +37,7 @@ use rho_ui_core::{
 
 use super::{Link, Loading, Outgoing, SessionEvent, SessionView};
 use crate::design::TOOL;
+use crate::design::{ghost_on_secondary, space};
 
 /// The command that compacts the conversation.
 const COMPACT: &str = "compact";
@@ -674,7 +675,7 @@ impl SessionView {
             border: cx.theme().warning,
             close: Some(close_button(cx)),
             actions: h_flex()
-                .gap(crate::design::space::SIBLING)
+                .gap(space::SIBLING)
                 .children(compact)
                 .child(back)
                 .into_any_element(),
@@ -782,7 +783,7 @@ enum Switching {
 /// Closes the card, continuing without the blocks.
 fn close_button(cx: &mut Context<'_, SessionView>) -> Button {
     Button::new("handoff-close")
-        .custom(crate::design::ghost_on_secondary(cx))
+        .custom(ghost_on_secondary(cx))
         .xsmall()
         .icon(gpui_kit::component::IconName::Close)
         .accessibility_label("Continue without them")
@@ -809,7 +810,7 @@ impl Card {
             .id(self.id)
             .test_support()
             .w_full()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .p_3()
             .rounded(theme.radius_lg)
             .border_1()
@@ -817,11 +818,11 @@ impl Card {
             .bg(theme.secondary)
             .child(
                 h_flex()
-                    .gap(crate::design::space::SIBLING)
+                    .gap(space::SIBLING)
                     .justify_between()
                     .child(
                         h_flex()
-                            .gap(crate::design::space::SIBLING)
+                            .gap(space::SIBLING)
                             .min_w_0()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)

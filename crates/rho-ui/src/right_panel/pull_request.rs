@@ -23,7 +23,6 @@ use std::collections::{HashMap, HashSet};
 use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{
     alert::Alert,
-    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
     input::TextareaState,
     skeleton::Skeleton,
@@ -47,7 +46,8 @@ use self::{
     header::{identity, toolbar, web_url},
     link::{link_button, LinkForm, Unlinking},
 };
-use super::Visibility;
+use super::{message_with_action, Visibility};
+use crate::design::space;
 use crate::{
     design::IconLine,
     machines::SessionKey,
@@ -367,7 +367,7 @@ impl PullRequestSurface {
             return content
                 .child(
                     v_flex()
-                        .gap(crate::design::space::SIBLING)
+                        .gap(space::SIBLING)
                         .child(Skeleton::new().h_4().w(relative(0.35)))
                         .child(Skeleton::new().h_4().w(relative(0.8)))
                         .child(Skeleton::new().h_4().w(relative(0.6))),
@@ -419,7 +419,7 @@ fn row(id: impl Into<SharedString>, cx: &App) -> ObservedElement<Stateful<Div>> 
         .h_7()
         .mx_neg_2()
         .px_2()
-        .gap(crate::design::space::SIBLING)
+        .gap(space::SIBLING)
         .rounded(theme.radius)
 }
 
@@ -441,12 +441,12 @@ fn section(
 ) -> impl IntoElement {
     let theme = cx.theme();
     v_flex()
-        .gap(crate::design::space::SIBLING)
+        .gap(space::SIBLING)
         .child(
             h_flex()
                 .justify_between()
                 .items_center()
-                .gap(crate::design::space::SIBLING)
+                .gap(space::SIBLING)
                 .text_xs()
                 .child(
                     div()
@@ -457,25 +457,6 @@ fn section(
                 .children(aside),
         )
         .child(body)
-}
-
-/// A message in place of the PR, with `action` under it.
-fn message(
-    text: impl Into<SharedString>,
-    media: Option<AnyElement>,
-    action: Option<AnyElement>,
-) -> AnyElement {
-    let mut header = EmptyHeader::new().description(EmptyDescription::new().child(text.into()));
-    if let Some(media) = media {
-        header = header.media(EmptyMedia::new().child(media));
-    }
-    Empty::new()
-        .h_full()
-        .header(header)
-        .when_some(action, |this, action| {
-            this.content(EmptyContent::new().child(action))
-        })
-        .into_any_element()
 }
 
 impl Render for PullRequestSurface {
@@ -496,24 +477,28 @@ impl Render for PullRequestSurface {
                 .or_else(|| reading.trouble.clone()),
         };
         let content = match &reading.seen {
-            Seen::Disconnected(text) => Some(message(text.clone(), None, None)),
+            Seen::Disconnected(text) => Some(message_with_action(text.clone(), None, None)),
             Seen::Unserved(text) => Some(
                 div()
                     .id("pull-request-unserved")
                     .test_support()
                     .aria_label(text.clone())
                     .h_full()
-                    .child(message(text.clone(), None, None))
+                    .child(message_with_action(text.clone(), None, None))
                     .into_any_element(),
             ),
             // The trouble says why there is nothing yet.
             Seen::Looking if trouble.is_some() => None,
-            Seen::Looking => Some(message(
+            Seen::Looking => Some(message_with_action(
                 "Looking for a pull request…",
                 Some(Spinner::new().into_any_element()),
                 None,
             )),
-            Seen::Nothing(why) => Some(message(why.clone(), None, Some(link_button(cx)))),
+            Seen::Nothing(why) => Some(message_with_action(
+                why.clone(),
+                None,
+                Some(link_button(cx)),
+            )),
             Seen::Pr(summary) => {
                 Some(self.render_pr(summary, prs.detail(&self.session.machine, &summary.id), cx))
             }

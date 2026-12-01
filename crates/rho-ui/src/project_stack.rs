@@ -18,6 +18,7 @@ use gpui_kit::{
     Window,
 };
 
+use crate::design::space;
 use crate::{
     badge::{Badge, Mark},
     leads::Kind,
@@ -241,7 +242,7 @@ impl RenderOnce for ProjectStack {
         let target = if *hovered.read(cx) { 1. } else { 0. };
         let policy = cx.theme().motion_tokens().spring_control;
         let fanned: f32 = spring((self.id.clone(), "fan"), target, policy, window, cx);
-        let step = stack_step(side, crate::design::space::PART.to_pixels(rem), fanned);
+        let step = stack_step(side, space::PART.to_pixels(rem), fanned);
         let corner = Badge::corner(self.side).to_pixels(rem) + ring;
         let mut left = Pixels::ZERO;
         let mut tiles = Vec::with_capacity(self.marks.len());

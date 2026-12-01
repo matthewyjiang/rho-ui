@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 
 use super::theme_picker;
+use crate::design::space;
 use crate::{
     settings::{update, Appearance, Settings},
     themes::{default_name, Look, Themes},
@@ -115,7 +116,7 @@ fn column(
         .w_full()
         .max_w(rems(THUMB_WIDTH_REMS))
         .items_center()
-        .gap(crate::design::space::PART)
+        .gap(space::PART)
         .child(
             Button::new(SharedString::from(format!("appearance-{}", choice.name())))
                 .ghost()

@@ -27,6 +27,7 @@ use gpui_kit::{
 };
 use web_time::Instant;
 
+use crate::design::{space, IconLine, TOOL};
 use crate::{
     app_update::{AppUpdate, OfferState},
     design::{OnIconLine as _, Pill as _},
@@ -209,7 +210,7 @@ pub(crate) fn render_entry(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let line = crate::design::IconLine::of(gpui_kit::rems(0.75), window, cx);
+    let line = IconLine::of(gpui_kit::rems(0.75), window, cx);
     let color = match entry {
         Entry::NeedYou { .. } => theme.warning,
         Entry::UpToDate => theme.success,
@@ -239,14 +240,14 @@ pub(crate) fn render_entry(
     let (updates, machines) = (updates.clone(), machines.clone());
     Button::new("updates-entry")
         .ghost()
-        .with_size(crate::design::TOOL)
+        .with_size(TOOL)
         .w_full()
         .justify_start()
         .accessibility_label(entry.text())
         .child(
             h_flex()
                 .w_full()
-                .gap(crate::design::space::SIBLING)
+                .gap(space::SIBLING)
                 .text_color(color)
                 .child(icon)
                 .child(

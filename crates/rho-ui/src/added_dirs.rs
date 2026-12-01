@@ -25,6 +25,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     list::ListItem,
     popover::Popover,
+    scroll::ScrollableElement as _,
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -390,11 +391,9 @@ impl AddedDirs {
     /// The directories listed, each as the projects offered under them
     /// are. rho can't take one out of a session, so they take no click.
     fn render_listed(&self, cx: &App) -> impl IntoElement {
-        use gpui_kit::component::scroll::ScrollableElement as _;
         let workspaces = self.workspaces.read(cx);
         div().id("added-dirs-list").test_support().child(
             v_flex()
-                .id("added-dirs-list-scroll")
                 .max_h(rems(ROW_REMS * MAX_ROWS))
                 .overflow_y_scrollbar()
                 .when(self.indices.is_empty(), |list| {
@@ -427,7 +426,6 @@ impl AddedDirs {
         form: &AddForm,
         cx: &App,
     ) -> Option<impl IntoElement> {
-        use gpui_kit::component::scroll::ScrollableElement as _;
         if form.offered.is_empty() {
             return None;
         }
@@ -453,7 +451,6 @@ impl AddedDirs {
             "Your projects",
             div().id("add-projects-list").test_support().child(
                 v_flex()
-                    .id("add-projects-list-scroll")
                     .max_h(rems(ROW_REMS * MAX_ROWS))
                     .overflow_y_scrollbar()
                     .children(rows),
@@ -579,8 +576,12 @@ impl Render for AddedDirs {
             .with_size(CHROME)
             .icon(Lucide::FolderPlus);
         let button = match (self.kind, button_label(self.kind, count)) {
+            // Named for what its count counts, which its tooltip says.
             (Kind::Session, label) => button
-                .accessibility_label(heading(Kind::Session))
+                .accessibility_label(match count {
+                    0 => heading(Kind::Session).to_owned(),
+                    n => format!("{n} {}", heading(Kind::Session).to_lowercase()),
+                })
                 .tooltip(heading(Kind::Session))
                 .when_some(label, Button::label),
             // A lead's label says what it holds, unless the bar left it

@@ -24,6 +24,7 @@ use rho_ui_core::{
 };
 
 use super::{header::web_url, quiet, row, PullRequestSurface};
+use crate::design::{space, TOOL};
 use crate::{forge::PrAction, pull_requests, time};
 
 /// Where the comment being written stands.
@@ -128,7 +129,7 @@ impl PullRequestSurface {
             "Comment (Ctrl+Enter)"
         };
         let form = v_flex()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .pt_2()
             .child(
                 div()
@@ -138,7 +139,7 @@ impl PullRequestSurface {
             )
             .child(
                 h_flex()
-                    .gap(crate::design::space::SIBLING)
+                    .gap(space::SIBLING)
                     .child(
                         div()
                             .id("pull-request-comment-note")
@@ -152,7 +153,7 @@ impl PullRequestSurface {
                     .child(
                         Button::new("pull-request-comment")
                             .primary()
-                            .with_size(crate::design::TOOL)
+                            .with_size(TOOL)
                             .label("Comment")
                             .tooltip(shortcut)
                             .loading(sending)
@@ -376,7 +377,7 @@ impl PullRequestSurface {
                         this.child(
                             h_flex()
                                 .flex_shrink_0()
-                                .gap(crate::design::space::PART)
+                                .gap(space::PART)
                                 .text_color(muted)
                                 .child(Icon::new(Lucide::MessageSquare).xsmall().flex_shrink_0())
                                 .child(count.to_string()),

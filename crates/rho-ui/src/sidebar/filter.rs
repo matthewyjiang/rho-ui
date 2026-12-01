@@ -15,7 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Anchor, AnyElement, App, ClickEvent, Context, Focusable as _, Hsla, IntoElement,
+    div, Anchor, AnyElement, App, ClickEvent, Context, Focusable as _, IntoElement,
     ParentElement as _, ScrollStrategy, SharedString, Styled as _, WeakEntity, Window,
 };
 
@@ -26,7 +26,7 @@ use crate::{
     badge::Mark,
     design::FIELD,
     machine_icon::MachineIcon,
-    machines::{MachineId, MachineStatus, MachineTag, Machines, Place},
+    machines::{Connection, MachineId, MachineTag, Machines, Place},
     repo,
     session_list::Filter,
     store::StateDb,
@@ -230,60 +230,6 @@ impl MachineChoice {
         self.icon
             .with_status(Size::Small, self.connection.color(cx))
             .into_any_element()
-    }
-}
-
-/// How a machine's connection is doing, as its status dot and the words
-/// beside it say.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Connection {
-    Connected,
-    Connecting,
-    /// Its daemon stopped.
-    Stopped,
-    /// Its daemon or its rho is of another protocol than rho-ui.
-    Outdated,
-    Unreachable,
-}
-
-impl Connection {
-    /// Of a machine whose connection is doing as `status` says; `None` for
-    /// one gone from the settings.
-    fn of(status: Option<&MachineStatus>) -> Self {
-        match status {
-            Some(MachineStatus::Ready { .. }) => Self::Connected,
-            Some(MachineStatus::Connecting) => Self::Connecting,
-            Some(MachineStatus::Stopped) => Self::Stopped,
-            Some(
-                MachineStatus::OlderDaemon { .. }
-                | MachineStatus::OlderRho
-                | MachineStatus::NewerDaemon,
-            ) => Self::Outdated,
-            Some(MachineStatus::Failed(_) | MachineStatus::NotBack(_)) | None => Self::Unreachable,
-        }
-    }
-
-    /// What its row says beside the label of `machine`.
-    fn words(self, machine: &MachineId) -> &'static str {
-        match self {
-            Self::Connected if machine.is_local() => "this machine",
-            Self::Connected => "ssh",
-            Self::Connecting => "connecting",
-            Self::Stopped => "stopped",
-            Self::Outdated => "needs update",
-            Self::Unreachable => "can't reach",
-        }
-    }
-
-    /// The colour of its status dot.
-    fn color(self, cx: &App) -> Hsla {
-        let theme = cx.theme();
-        match self {
-            Self::Connected => theme.success,
-            Self::Connecting | Self::Stopped => theme.muted_foreground,
-            Self::Outdated => theme.warning,
-            Self::Unreachable => theme.danger,
-        }
     }
 }
 

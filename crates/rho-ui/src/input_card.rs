@@ -53,7 +53,10 @@ use rho_ui_core::{
     Timeout,
 };
 
-use crate::{sign_in, StopTurn};
+use crate::{
+    design::{space, Pill as _, TOOL},
+    sign_in, StopTurn,
+};
 
 /// How often the countdown redraws.
 const TICK: Duration = Duration::from_secs(1);
@@ -489,7 +492,7 @@ impl InputCard {
                     .line_height(rems(1.))
             });
         h_flex()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .child(icon.small().flex_shrink_0())
             .child(
                 div()
@@ -643,7 +646,7 @@ impl InputCard {
             .map(|(ix, choice)| {
                 let kind = choice.kind();
                 Button::new(SharedString::from(format!("approval-{}", choice.id())))
-                    .with_size(crate::design::TOOL)
+                    .with_size(TOOL)
                     .label(choice.label().to_owned())
                     .disabled(self.sending)
                     .map(|button| {
@@ -687,25 +690,24 @@ impl InputCard {
             .children(items)
             .child(
                 QuestionnaireActions::new(state)
-                    .gap(crate::design::space::SIBLING)
+                    .gap(space::SIBLING)
                     .children(self.buttons(std::slice::from_ref(decline), Emphasis::None, cx))
                     .child(div().flex_1())
                     .when(navigation.is_previous_visible(), |this| {
-                        let previous =
-                            QuestionnairePrevious::new(state).with_size(crate::design::TOOL);
+                        let previous = QuestionnairePrevious::new(state).with_size(TOOL);
                         this.child(action("questions-previous", previous))
                     })
                     .when(navigation.is_skip_visible(), |this| {
-                        let skip = QuestionnaireSkip::new(state).with_size(crate::design::TOOL);
+                        let skip = QuestionnaireSkip::new(state).with_size(TOOL);
                         this.child(action("questions-skip", skip))
                     })
                     .when(navigation.is_next_visible(), |this| {
-                        let next = QuestionnaireNext::new(state).with_size(crate::design::TOOL);
+                        let next = QuestionnaireNext::new(state).with_size(TOOL);
                         this.child(action("questions-next", next))
                     })
                     // Submitting answers everything: it keeps its word.
                     .when(navigation.is_submit_visible(), |this| {
-                        let submit = QuestionnaireSubmit::new(state).with_size(crate::design::TOOL);
+                        let submit = QuestionnaireSubmit::new(state).with_size(TOOL);
                         this.child(action("questions-submit", submit))
                     }),
             )
@@ -747,7 +749,6 @@ fn render_question(
             .when(
                 suggested.is_some_and(|it| it.names(&choice.value)),
                 |this| {
-                    use crate::design::Pill as _;
                     let tag = Tag::secondary().outline().pill(cx.theme());
                     this.child(tag.flex_shrink_0().child("Suggested"))
                 },
@@ -791,11 +792,11 @@ fn render_question(
         )
         .child(QuestionnaireDescription::new(state, item.clone()).text_size(text));
     QuestionnaireItem::new(state, item.clone())
-        .gap(crate::design::space::PART)
+        .gap(space::PART)
         .child(heading)
         .child(
             QuestionnaireChoices::new(state, item.clone())
-                .gap(crate::design::space::PART)
+                .gap(space::PART)
                 .children(choices),
         )
         // Only where there is a box: an empty wrapper would still take a gap.
@@ -828,33 +829,32 @@ impl Render for InputCard {
             // for it.
             Body::Choices { choices, text } => h_flex()
                 .flex_wrap()
-                .gap(crate::design::space::SIBLING)
+                .gap(space::SIBLING)
                 .children(self.buttons(choices, Emphasis::Default, cx))
                 .when_some(text.as_ref(), |this, (text, _)| {
                     this.child(
-                        div().flex_1().min_w(rems(TEXT_BOX_MIN_REMS)).child(
-                            Input::new(text)
-                                .id("input-text")
-                                .with_size(crate::design::TOOL),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w(rems(TEXT_BOX_MIN_REMS))
+                            .child(Input::new(text).id("input-text").with_size(TOOL)),
                     )
                 })
                 .into_any_element(),
             Body::Secret { value, decline, .. } => {
                 let save = Button::new("secret-save")
-                    .with_size(crate::design::TOOL)
+                    .with_size(TOOL)
                     .primary()
                     .label("Save")
                     .disabled(self.sending)
                     .on_click(cx.listener(|this, _, window, cx| this.save_secret(window, cx)));
                 let decline = self.buttons(std::slice::from_ref(decline), Emphasis::None, cx);
                 h_flex()
-                    .gap(crate::design::space::SIBLING)
+                    .gap(space::SIBLING)
                     .child(
                         div().flex_1().min_w(rems(TEXT_BOX_MIN_REMS)).child(
                             Input::new(value)
                                 .id("secret-value")
-                                .with_size(crate::design::TOOL)
+                                .with_size(TOOL)
                                 .mask_toggle(),
                         ),
                     )
@@ -874,7 +874,7 @@ impl Render for InputCard {
                 this.on_action(cx.listener(|this, _: &StopTurn, _, cx| this.decline_secret(cx)))
             })
             .w_full()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .p_3()
             .rounded(cx.theme().radius_lg)
             .border_1()

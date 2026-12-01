@@ -82,6 +82,7 @@ pub(crate) use self::symbols::SYMBOLS_FONT;
 use self::symbols::{IconFont, Symbol};
 pub(crate) use self::tab::{Direction, PaneCommand};
 pub(super) use self::tab::{Emptied, TerminalTab};
+use crate::design::TOOL;
 use crate::{folders::Reader, machines::Place, workspaces::Workspaces};
 
 /// The program a terminal on this machine runs: the user's shell in the
@@ -278,7 +279,7 @@ fn restart(text: SharedString, cx: &Context<'_, TerminalPane>) -> AnyElement {
                     EmptyContent::new().child(
                         Button::new("terminal-restart")
                             .outline()
-                            .with_size(crate::design::TOOL)
+                            .with_size(TOOL)
                             .icon(IconName::RotateCw)
                             .label("Restart")
                             .on_click(cx.listener(|this, _, _, cx| {

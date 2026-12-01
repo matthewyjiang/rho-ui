@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{div, Div, ElementId, ParentElement as _, Styled as _};
 use rho_ui_core::{PullRequestRollup, PullRequestState, PullRequestSummary};
 
-use crate::design::Pill as _;
+use crate::design::{pill, Pill as _};
 use crate::pull_requests::Mark;
 
 /// How a PR's state reads, on the Pull request surface and in its mark:
@@ -87,7 +87,6 @@ pub(crate) fn mark_label(mark: &Mark<'_>) -> String {
 /// `mark` in a line: its PR's state as an icon, its number, a dot for its
 /// checks while it is open, and "+2" when the session links two more.
 pub(crate) fn pr_mark(mark: &Mark<'_>, theme: &Theme) -> Div {
-    use crate::design::pill;
     let (_, icon, color) = state_look(mark.pr.state);
     // As the surface's tag colors its text.
     let color = color.scale(if theme.is_dark() { 300 } else { 600 });

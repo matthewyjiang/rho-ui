@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 
 use crate::attachments::ImagePreview;
+use crate::design::{space, TOOL};
 
 /// How much of the window the picture's stage takes: 1080 x 576 px in the
 /// default 1200 x 800 window, leaving room for the bar above and the
@@ -314,14 +315,14 @@ impl Lightbox {
         let button = |id: &'static str, icon: Lucide, label: &'static str| {
             Button::new(id)
                 .ghost()
-                .with_size(crate::design::TOOL)
+                .with_size(TOOL)
                 .icon(Icon::new(icon))
                 .accessibility_label(label)
                 .tooltip(label)
         };
         h_flex()
             .w_full()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .pr(gpui_kit::rems(CLOSE_ROOM_REMS))
             .text_sm()
             .child(
@@ -335,7 +336,7 @@ impl Lightbox {
             .child(
                 h_flex()
                     .flex_shrink_0()
-                    .gap(crate::design::space::PART)
+                    .gap(space::PART)
                     .child(
                         button("lightbox-zoom-out", Lucide::ZoomOut, "Zoom out").on_click(
                             cx.listener(|this, _, _, cx| this.zoom_by(1. / STEP, None, cx)),
@@ -362,7 +363,7 @@ impl Lightbox {
             .child(
                 Button::new("lightbox-full-size")
                     .ghost()
-                    .with_size(crate::design::TOOL)
+                    .with_size(TOOL)
                     .flex_shrink_0()
                     .label("1:1")
                     .accessibility_label("Full size")

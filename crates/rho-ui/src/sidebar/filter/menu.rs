@@ -24,9 +24,10 @@ use gpui_kit::{
 
 use std::rc::Rc;
 
-use super::{on_click, Connection, Filter, MachineChoice, Offer, Part, ProjectChoice, SidebarView};
+use super::{on_click, Filter, MachineChoice, Offer, Part, ProjectChoice, SidebarView};
+use crate::design::{FIELD, TOOL};
 use crate::machine_icon::MachineIcon;
-use crate::machines::MachineId;
+use crate::machines::{Connection, MachineId};
 use crate::session_list::contains_ignore_case;
 use crate::sidebar::badge;
 
@@ -108,7 +109,7 @@ pub(super) fn render(
             menu.child(
                 div().px_2().child(
                     Input::new(search)
-                        .with_size(crate::design::FIELD)
+                        .with_size(FIELD)
                         .prefix(Icon::new(IconName::Search).small().text_color(muted))
                         .cleanable(true),
                 ),
@@ -126,7 +127,7 @@ fn header(filter: &Filter, view: &WeakEntity<SidebarView>) -> impl IntoElement {
         .child(
             Button::new("sidebar-filter-clear")
                 .ghost()
-                .with_size(crate::design::TOOL)
+                .with_size(TOOL)
                 .label("Clear")
                 .disabled(filter.is_empty())
                 .on_click(on_click(view, Filter::clear)),

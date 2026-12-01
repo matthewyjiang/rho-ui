@@ -22,6 +22,7 @@ use gpui_kit::{
 use rho_ui_core::LinkedPullRequest;
 
 use super::PullRequestSurface;
+use crate::design::TOOL;
 use crate::design::{space, FIELD};
 
 /// The form to link a PR, while it is open.
@@ -248,7 +249,7 @@ impl PullRequestSurface {
 pub(super) fn link_button(cx: &Context<'_, PullRequestSurface>) -> AnyElement {
     Button::new("pull-request-link-here")
         .outline()
-        .with_size(crate::design::TOOL)
+        .with_size(TOOL)
         .icon(Lucide::Link)
         .label("Link a pull request")
         .on_click(cx.listener(|this, _, window, cx| this.start_linking(window, cx)))

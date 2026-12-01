@@ -40,7 +40,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     actions, div, px, rems, App, AppContext as _, ClickEvent, Context, Entity, Focusable as _,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels,
+    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels,
     Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, Window,
 };
@@ -52,7 +52,7 @@ use list::{message, Contents, FolderList, Mark};
 use crate::{
     design::{self, pill, space, Pill as _},
     folders::{self, PathStyle, Subfolder},
-    machines::{self, DaemonAction, MachineId, MachineStatus, Machines, Place},
+    machines::{self, Connection, DaemonAction, MachineId, MachineStatus, Machines, Place},
     repo,
     workspaces::{self, Workspaces},
 };
@@ -223,15 +223,21 @@ pub(crate) fn open(
         // line: Kit's sits at a fixed offset from the corner.
         dialog
             .entrance(DialogEntrance::Fade)
-            .w(dialog_width(window))
+            .w(dialog_width(window, cx))
             .close_button(false)
             .content(move |content, _, _| content.child(view.clone()))
     });
 }
 
-/// The dialog's width, clamped to a small window.
-fn dialog_width(window: &Window) -> Pixels {
-    (window.rem_size() * WIDTH_REMS).min(window.viewport_size().width * 0.92)
+/// The dialog's width, as Kit's dialog lays it out: no wider than the
+/// window's frame less the dialog's margin on each side.
+fn dialog_width(window: &Window, cx: &App) -> Pixels {
+    let frame = gpui_kit::component::window_paddings(window);
+    let room = window.viewport_size().width
+        - frame.left
+        - frame.right
+        - cx.theme().spacing_tokens().lg * 2.;
+    (window.rem_size() * WIDTH_REMS).min(room.max(Pixels::ZERO))
 }
 
 /// The chooser: one machine's folders, one at a time.
@@ -594,17 +600,7 @@ impl FolderChooser {
     /// center line: "Add a project on", then the machine's tag.
     fn render_title(&self, cx: &App) -> impl IntoElement {
         let machines = self.machines.read(cx);
-        let theme = cx.theme();
-        let color: Hsla = match machines.status(&self.machine) {
-            Some(MachineStatus::Ready { .. }) => theme.success,
-            Some(MachineStatus::Connecting | MachineStatus::Stopped) => theme.muted_foreground,
-            Some(
-                MachineStatus::OlderDaemon { .. }
-                | MachineStatus::OlderRho
-                | MachineStatus::NewerDaemon,
-            ) => theme.warning,
-            Some(MachineStatus::Failed(_) | MachineStatus::NotBack(_)) | None => theme.danger,
-        };
+        let color = Connection::of(machines.status(&self.machine)).color(cx);
         h_flex()
             .h(rems(1.5))
             .gap(space::SIBLING)
@@ -757,7 +753,7 @@ impl FolderChooser {
         let prefix = self.render_crumbs(&folder, cx);
         // The path takes what the input leaves after the room to type.
         let input =
-            dialog_width(window) - DIALOG_INSET * 2. - INPUT_PAD - window.rem_size() * NAV_REMS;
+            dialog_width(window, cx) - DIALOG_INSET * 2. - INPUT_PAD - window.rem_size() * NAV_REMS;
         let room = (input - window.rem_size() * TYPING_REMS).max(Pixels::ZERO);
         let nav = |id: &'static str,
                    icon: IconName,

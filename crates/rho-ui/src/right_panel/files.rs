@@ -23,7 +23,7 @@ use gpui_kit::component::{
     list::ListItem,
     spinner::Spinner,
     tree::{tree, TreeEntry, TreeEvent, TreeItem, TreeState},
-    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -34,7 +34,8 @@ use gpui_kit::{
 
 use rho_ui_core::platform;
 
-use super::message;
+use super::{message, RefreshAt};
+use crate::design::space;
 use crate::{
     design::{IconLine, OnIconLine as _, TOOL},
     folders::{find, Deadline, FileRead, Reader},
@@ -379,7 +380,7 @@ impl FilesSurface {
             .test_support()
             .aria_label(text.clone())
             .flex_shrink_0()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .pl_4()
             .pr_3()
             .py_1()
@@ -401,7 +402,7 @@ impl FilesSurface {
                     .on_icon_line(line)
                     .child(text),
             )
-            .child(refresh_button(cx))
+            .child(refresh_button(RefreshAt::Toolbar, cx))
     }
 
     /// The tree of files; a click on a file opens it.
@@ -500,7 +501,7 @@ impl FilesSurface {
                         folder.text_color(theme.muted_foreground)
                     })),
             )
-            .child(refresh_button(cx));
+            .child(refresh_button(RefreshAt::Toolbar, cx));
         Some(
             v_flex()
                 .size_full()
@@ -563,24 +564,9 @@ fn render_entry(
     })
 }
 
-fn refresh_button(cx: &Context<'_, FilesSurface>) -> Button {
-    Button::new("files-refresh")
-        .ghost()
-        .with_size(TOOL)
-        .icon(IconName::RotateCw)
-        .accessibility_label("Refresh")
-        .tooltip("Refresh")
+fn refresh_button(at: RefreshAt, cx: &Context<'_, FilesSurface>) -> Button {
+    super::refresh_button("files-refresh", at)
         .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
-}
-
-fn empty_refresh(cx: &Context<'_, FilesSurface>) -> AnyElement {
-    Button::new("files-refresh")
-        .outline()
-        .with_size(TOOL)
-        .icon(IconName::RotateCw)
-        .label("Refresh")
-        .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
-        .into_any_element()
 }
 
 impl Render for FilesSurface {
@@ -593,13 +579,15 @@ impl Render for FilesSurface {
                 "Reading the files…",
                 Some(Spinner::new().into_any_element()),
             ),
-            Status::Failed(why) => {
-                super::message_with_action(why.clone(), None, Some(empty_refresh(cx)))
-            }
+            Status::Failed(why) => super::message_with_action(
+                why.clone(),
+                None,
+                Some(refresh_button(RefreshAt::Message, cx).into_any_element()),
+            ),
             Status::Ready if self.listing.paths.is_empty() => super::message_with_action(
                 "This folder has no files.",
                 None,
-                Some(empty_refresh(cx)),
+                Some(refresh_button(RefreshAt::Message, cx).into_any_element()),
             ),
             Status::Ready => v_flex()
                 .size_full()

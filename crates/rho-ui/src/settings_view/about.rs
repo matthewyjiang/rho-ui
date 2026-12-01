@@ -19,6 +19,7 @@ use gpui_kit::{
 };
 
 use super::{page_header, value, Tone};
+use crate::design::space;
 use crate::{
     machine_icon::MachineIcon,
     machines::{self, DaemonAction, MachineId, MachineStatus, Machines},
@@ -162,7 +163,10 @@ fn install_item(
             options.size(),
             cx,
         )
-        .unwrap_or_else(|| div().into_any_element())
+        .map_or_else(
+            || div().into_any_element(),
+            |offer| div().text_sm().child(offer).into_any_element(),
+        )
     }))
 }
 
@@ -225,7 +229,7 @@ fn machine_row(
     SettingItem::render(move |options, _, cx| {
         let muted = cx.theme().muted_foreground;
         let title = h_flex()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .items_start()
             .child(Icon::new(icon).small().mt_0p5())
             .child(
@@ -243,9 +247,7 @@ fn machine_row(
         } else {
             h_flex().justify_between().child(title.flex_1().max_w_3_5())
         };
-        row.w_full()
-            .gap(crate::design::space::GROUP)
-            .child(end(options, cx))
+        row.w_full().gap(space::GROUP).child(end(options, cx))
     })
     .keywords(keywords)
 }

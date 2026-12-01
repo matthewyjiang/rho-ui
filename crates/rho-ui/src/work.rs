@@ -36,6 +36,7 @@ use rho_ui_core::{
     ToolFact, ToolKind, ToolStatus,
 };
 
+use crate::design::space;
 use crate::{
     attachments::Preview,
     lightbox,
@@ -63,7 +64,7 @@ const MAX_DETAILS_REMS: f32 = 24.;
 const ICON_REMS: f32 = 1.5;
 
 /// The gap between a line's icon column and its label: `space::PART`.
-const LABEL_GAP_REMS: f32 = crate::design::space::PART.0;
+const LABEL_GAP_REMS: f32 = space::PART.0;
 
 /// A search hit's line-number column: five digits of `text_xs` monospace
 /// (0.75rem, a digit about 0.6em wide, so 2.25rem) and `pr_2`'s 0.5rem.
@@ -669,7 +670,7 @@ fn details_body(step: Step<'_>, state: StepState<'_>, cx: &App) -> AnyElement {
             part("output", ix, output_height, text).into_any_element()
         }
         Step::Tool(tool) => v_flex()
-            .gap(crate::design::space::PART)
+            .gap(space::PART)
             // The command as written, then what it printed, dimmer.
             .when_some(full_title(tool), |this, title| {
                 let command = div().text_color(cx.theme().foreground).child(monospace(
@@ -830,7 +831,7 @@ fn line(
     h_flex()
         .w_full()
         .min_h(rems(ICON_REMS))
-        .gap(crate::design::space::PART)
+        .gap(space::PART)
         .text_sm()
         .text_color(theme.muted_foreground)
         .when(chevron.is_some(), |this| {

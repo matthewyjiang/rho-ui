@@ -7,18 +7,17 @@
 use std::collections::BTreeSet;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
     setting::{SettingField, SettingGroup, SettingItem},
-    v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
+    v_flex, Disableable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, Axis, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    App, Axis, Context, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _,
+    Subscription,
 };
 use rho_ui_core::sync::{
     Action, Group, Offer, RevertRow, RevertState, Row, RowKey, RowState, Snapshot,
@@ -26,6 +25,7 @@ use rho_ui_core::sync::{
 use rho_ui_core::{AuthStatus, AuthSummary};
 
 use super::{described, machine_dropdown, status_mark, value, Mark, SettingsView, Tone};
+use crate::design::space;
 use crate::{
     auths::Auths,
     machines::{self, DaemonAction, MachineId, Machines},
@@ -495,20 +495,13 @@ fn sign_in_item(row: &Row, profile: &AuthSummary, target: &Target<'_>, cx: &App)
     let field = SettingField::render(move |options, _, cx| {
         let controls = if profile.status == AuthStatus::SignedIn {
             let label = format!("{}: signed in", profile.label);
-            div()
-                .id(SharedString::from(ids.clone()))
-                .test_support()
-                .aria_label(label)
-                .text_sm()
-                .text_color(cx.theme().success)
-                .child("Signed in")
-                .into_any_element()
+            status_mark(ids.clone().into(), label, Mark::Good, "Signed in", cx).into_any_element()
         } else {
             sign_in::controls(&ids, &auths, &machine, &profile, None, options.size(), cx)
         };
         let note = auths.read(cx).note(&machine, &profile.auth).cloned();
         v_flex()
-            .gap(crate::design::space::PART)
+            .gap(space::PART)
             .child(controls)
             .when_some(note.as_ref(), |this, note| {
                 this.child(sign_in::note_line(&ids, note, cx))

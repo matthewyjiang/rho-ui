@@ -24,15 +24,22 @@ use gpui_kit::{
 };
 
 use super::{newest_checkout, row, Candidate, ProjectList, ProjectPicker, Row};
+use crate::design::{space, TOOL};
 use crate::{
     badge::Badge,
     cloning::Source,
+    design::{pill, Pill as _},
     machines::{MachineId, Place},
     workspaces::Workspaces,
 };
 
 /// The element ID of the row that says a lead's machine has no projects.
 pub(super) const NONE_HERE_ID: &str = "project-none-here";
+
+/// The warning tint of what the lead won't get: the note above the list,
+/// and each missing project's row in it, alike.
+const MISSING_FILL: f32 = 0.07;
+const MISSING_BORDER: f32 = 0.3;
 
 /// The element ID of a lead's pick that the draft's machine lacks, named
 /// for the checkout `place` it was picked as:
@@ -244,7 +251,7 @@ impl ProjectPicker {
         let clear = (!parts.is_empty()).then(|| {
             Button::new("lead-picks-clear")
                 .ghost()
-                .with_size(crate::design::TOOL)
+                .with_size(TOOL)
                 .label("Clear")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.change_picks(window, cx, |picks, _, _| picks.clear());
@@ -296,7 +303,7 @@ impl ProjectPicker {
             let view = picker.downgrade();
             Button::new("lead-missing-clone")
                 .secondary()
-                .with_size(crate::design::TOOL)
+                .with_size(TOOL)
                 .icon(Icon::new(gpui_kit::assets::IconName::Download))
                 .label(format!("Clone {}", names[0]))
                 .on_click(move |_, window, cx| {
@@ -307,7 +314,7 @@ impl ProjectPicker {
         let view = picker.downgrade();
         let uncheck = Button::new("lead-missing-uncheck")
             .ghost()
-            .with_size(crate::design::TOOL)
+            .with_size(TOOL)
             .label("Uncheck")
             .on_click(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| {
@@ -323,13 +330,13 @@ impl ProjectPicker {
                 .test_support()
                 .w_full()
                 .items_start()
-                .gap(crate::design::space::PART)
+                .gap(space::PART)
                 .px_3()
                 .py_2()
                 .rounded(theme.radius)
                 .border_1()
-                .border_color(warning.opacity(0.3))
-                .bg(warning.opacity(0.07))
+                .border_color(warning.opacity(MISSING_BORDER))
+                .bg(warning.opacity(MISSING_FILL))
                 .text_sm()
                 .text_color(warning)
                 .child(
@@ -449,7 +456,6 @@ impl ProjectList {
         let theme = cx.theme();
         let warning = theme.warning;
         let clone = workspace.origin().and_then(Source::new).map(|source| {
-            use crate::design::{pill, Pill as _};
             let cloning = self.cloning.as_deref() == Some(source.url.as_str());
             let picker = self.picker.clone();
             let button = Button::new("project-missing-clone")
@@ -476,7 +482,7 @@ impl ProjectList {
             }
         });
         let why = h_flex()
-            .gap(crate::design::space::PART)
+            .gap(space::PART)
             .min_w_0()
             .text_color(warning)
             .child(Icon::new(IconName::TriangleAlert).xsmall().flex_shrink_0())
@@ -489,9 +495,9 @@ impl ProjectList {
         ListItem::new(missing_id(workspace.place()))
             .accessibility_label(workspace.name.clone())
             .aria_toggled(Toggled::True)
-            .bg(warning.opacity(0.07))
+            .bg(warning.opacity(MISSING_FILL))
             .border_1()
-            .border_color(warning.opacity(0.3))
+            .border_color(warning.opacity(MISSING_BORDER))
             .child(
                 row(
                     Badge::new(workspace.mark(), rems(super::TILE_REMS))
@@ -504,7 +510,7 @@ impl ProjectList {
                 .child(
                     h_flex()
                         .flex_shrink_0()
-                        .gap(crate::design::space::SIBLING)
+                        .gap(space::SIBLING)
                         .children(clone)
                         .child(checkbox(Toggled::True, Tone::Warning, cx)),
                 ),

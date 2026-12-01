@@ -28,6 +28,7 @@ use rho_ui_core::{
 };
 
 use super::SessionView;
+use crate::design::{space, Pill as _};
 
 /// The dialog's width: the file list's paths read best on a wide line,
 /// as wide as the Add plugin dialog's.
@@ -203,8 +204,7 @@ fn body(shown: &Rc<Shown>, cx: &App) -> AnyElement {
         .child(DialogDescription::new().child(what))
         .child(
             v_flex()
-                .id("rewind-files")
-                .gap_1()
+                .gap(space::PART)
                 .max_h_64()
                 .overflow_y_scrollbar()
                 .children(rows),
@@ -282,9 +282,9 @@ fn file_row(n: usize, file: &RewindFile, cwd: &Path, cx: &App) -> AnyElement {
     h_flex()
         .id(SharedString::from(format!("rewind-file-{n}")))
         .test_support()
-        .gap_2()
+        .gap(space::SIBLING)
         .text_sm()
-        .child(tag.small().flex_none().child(label))
+        .child(tag.pill(cx.theme()).flex_none().child(label))
         .child(
             div()
                 .min_w_0()

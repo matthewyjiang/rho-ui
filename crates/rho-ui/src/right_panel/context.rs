@@ -29,6 +29,7 @@ use rho_ui_core::{
 };
 
 use super::report_read::{Placeholder, ReportRead};
+use crate::design::{space, TOOL};
 use crate::session_view::SessionView;
 use crate::{time::took, usage::tokens, workspaces::tilde};
 
@@ -234,7 +235,7 @@ impl ContextSurface {
                         h_flex()
                             .id(SharedString::from(format!("context-part-{id}-{ix}")))
                             .test_support()
-                            .gap(crate::design::space::SIBLING)
+                            .gap(space::SIBLING)
                             .text_color(muted)
                             .child(div().flex_1().min_w_0().truncate().child(part.0))
                             .child(div().flex_shrink_0().child(tokens(part.1)))
@@ -246,7 +247,7 @@ impl ContextSurface {
                                     .id(SharedString::from(format!("context-source-{id}")))
                                     .test_support()
                                     .w_full()
-                                    .gap(crate::design::space::SIBLING)
+                                    .gap(space::SIBLING)
                                     .child(
                                         div()
                                             .flex_1()
@@ -256,7 +257,7 @@ impl ContextSurface {
                                     )
                                     .child(div().flex_shrink_0().child(tokens(category.tokens))),
                             )
-                            .child(v_flex().gap(crate::design::space::PART).children(parts))
+                            .child(v_flex().gap(space::PART).children(parts))
                     })
                 },
             )
@@ -302,7 +303,7 @@ impl Render for ContextSurface {
             .text_sm()
             .child(
                 v_flex()
-                    .gap(crate::design::space::PART)
+                    .gap(space::PART)
                     .child(render_fill(reports, cx))
                     .children(left_out(&reports.native, cx))
                     .children(compact_first(&reports.native, &self.view, cx))
@@ -399,7 +400,7 @@ pub(super) fn status_line(
     let line = h_flex()
         .id(id.clone())
         .test_support()
-        .gap(crate::design::space::PART)
+        .gap(space::PART)
         .text_xs()
         .text_color(color)
         .child(Icon::new(icon).xsmall().flex_shrink_0())
@@ -477,7 +478,7 @@ fn compact_first(
     let (native, view) = (native.clone(), view.clone());
     let button = Button::new("context-compact-first")
         .outline()
-        .with_size(crate::design::TOOL)
+        .with_size(TOOL)
         .icon(Lucide::FoldVertical)
         .label(format!("Compact on {writer} first"))
         .disabled(!session.can_compact_on_writer())

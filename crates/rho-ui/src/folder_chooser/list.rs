@@ -22,6 +22,7 @@ use gpui_kit::{
 };
 
 use super::{row_item, Choose, FolderChooser, Up, CONTEXT, ROW_REMS};
+use crate::design::TOOL;
 use crate::{
     design::Pill as _,
     folders::{self, PathStyle, Subfolder},
@@ -371,7 +372,7 @@ impl ListDelegate for FolderList {
                     Some(
                         Button::new("folder-go-up")
                             .outline()
-                            .with_size(crate::design::TOOL)
+                            .with_size(TOOL)
                             .icon(IconName::ArrowUp)
                             .label("Go up")
                             .disabled(!up)

@@ -245,9 +245,11 @@ fn the_gallery_draws_and_survives_falling_behind() {
     ui.wait_until("the modal", |window, _, _| {
         is_visible(window, modal.clone())
     });
+    // Past the dialog's fade in, so the shot shows it whole.
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("modal");
     ui.act(|window, cx| window.press("escape", cx));
+    // Past its fade out, so the clicks below reach the transcript.
     ui.cx.advance_clock(Duration::from_secs(1));
 
     scroll_to_top(&mut ui);

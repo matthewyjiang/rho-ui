@@ -68,12 +68,20 @@ pub(crate) const TOOL: Size = Size::Small;
 /// A borderless button on a `secondary` surface (the composer, cards above
 /// it). Kit's `.ghost()` hovers with `accent`, which in dark themes can
 /// match `secondary`; tinting with `foreground` stays visible on any surface.
+/// On rho Dark's `secondary` (#1f1f23) the 0.08 hover comes to #2f2f33 and
+/// the 0.12 press to #37373b, as far apart as its list hover (#313136) is
+/// from the background; on rho Light's, #e3e3e5 and #dadadc.
 pub(crate) fn ghost_on_secondary(cx: &App) -> ButtonCustomVariant {
     let foreground = cx.theme().foreground;
     ButtonCustomVariant::new(cx)
         .hover(foreground.alpha(0.08))
         .active(foreground.alpha(0.12))
 }
+
+/// What a clickable that isn't a button (a chip in a line, a placeholder
+/// to retry) fades to under the pointer: enough to see it answers, while
+/// its text still reads at full contrast's 80%.
+pub(crate) const HOVER_OPACITY: f32 = 0.8;
 
 /// A pill: a tag, chip or mark that names something in a line (a
 /// machine, a pull request and its state, a filter, a status). Every pill

@@ -3,8 +3,8 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::Button, dialog::DialogEntrance, scroll::ScrollableElement as _, v_flex,
-    Disableable as _, Icon, Sizable as _, WindowExt as _,
+    button::Button, dialog::DialogEntrance, v_flex, Disableable as _, Icon, Sizable as _,
+    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -68,23 +68,16 @@ struct ModalBody {
 }
 
 impl Render for ModalBody {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let content = self
             .panel
             .upgrade()
             .and_then(|panel| panel.read(cx).modal_content(&self.target, &self.panel, cx));
-        gpui_kit::div()
+        v_flex()
             .id(self.id.clone())
             .test_support()
             .w_full()
-            .child(
-                v_flex()
-                    .id(SharedString::from(format!("{}-scroll", self.id)))
-                    .w_full()
-                    .max_h(window.viewport_size().height * 0.7)
-                    .overflow_y_scrollbar()
-                    .children(content),
-            )
+            .children(content)
     }
 }
 
@@ -106,10 +99,11 @@ fn open_modal(
         id,
     });
     window.open_dialog(cx, move |dialog, _, _| {
-        let body = body.clone();
         dialog
             .entrance(DialogEntrance::Fade)
             .title(title.clone())
-            .content(move |content, _, _| content.child(body.clone()))
+            // As a child, not content: Kit scrolls a dialog's children
+            // once they outgrow the window.
+            .child(body.clone())
     });
 }

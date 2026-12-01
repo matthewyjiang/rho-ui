@@ -28,7 +28,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     rems, Anchor, App, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Window,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{Plugin, PluginScope, PluginSource, PluginStatus, PluginTarget};
 
@@ -509,7 +509,8 @@ fn row_field(
             h_flex()
                 .id(status_id.clone())
                 .test_support()
-                .gap(crate::design::space::PART)
+                .aria_label(label)
+                .gap(space::PART)
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child(Spinner::new().small())

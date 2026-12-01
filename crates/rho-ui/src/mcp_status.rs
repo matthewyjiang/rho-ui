@@ -41,6 +41,7 @@ use rho_ui_core::{
     SessionMcpReloadOutcome, SessionMcpServerAnswer, SessionMcpStatus,
 };
 
+use crate::design::ghost_on_secondary;
 use crate::design::{space, Pill as _, TOOL};
 use keys::KeyField;
 
@@ -418,7 +419,6 @@ fn render_list(this: &WeakEntity<McpStatus>, cx: &App) -> AnyElement {
         Reload::Idle | Reload::Running => None,
     };
     let list = v_flex()
-        .id("mcp-status-servers-scroll")
         .max_h(rems(24.))
         .overflow_y_scrollbar()
         .gap(space::SIBLING)
@@ -495,7 +495,7 @@ impl Render for McpStatus {
             })
             .trigger(
                 Button::new("mcp-status-button")
-                    .custom(crate::design::ghost_on_secondary(cx))
+                    .custom(ghost_on_secondary(cx))
                     .xsmall()
                     .icon(Icon::new(Lucide::Plug).text_color(color))
                     .accessibility_label(summary.clone())

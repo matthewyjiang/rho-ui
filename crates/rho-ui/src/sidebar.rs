@@ -53,7 +53,7 @@ use gpui_kit::component::{
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
     v_flex, v_virtual_list, ActiveTheme as _, Icon, IconName, InteractiveElementExt as _,
-    Sizable as _, StyledExt, Theme, VirtualListScrollHandle, WindowExt as _,
+    Sizable as _, Size, StyledExt, Theme, VirtualListScrollHandle, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -1688,10 +1688,16 @@ impl SidebarView {
                     &machine.id,
                     label.as_deref(),
                     &offer,
-                    gpui_kit::component::Size::XSmall,
+                    Size::XSmall,
                     cx,
                 )?;
-                Some(div().px(PANE_INSET).child(offer).into_any_element())
+                Some(
+                    div()
+                        .px(PANE_INSET)
+                        .text_xs()
+                        .child(offer)
+                        .into_any_element(),
+                )
             })
             .collect()
     }

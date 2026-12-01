@@ -48,7 +48,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia},
+    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
     list::ListItem,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
@@ -84,7 +84,7 @@ pub(crate) use self::terminal::{TerminalView, PROGRAM_POLL, SYMBOLS_FONT};
 #[cfg(unix)]
 pub(crate) use self::terminal::{TERM_PROGRAM, TERM_PROGRAM_VERSION};
 use crate::{
-    design::{space, CHROME, PANE_INSET},
+    design::{space, CHROME, PANE_INSET, TOOL},
     leads::Kind,
     machines::{Place, SessionKey},
     path_links::Located,
@@ -1484,9 +1484,30 @@ fn message_with_action(
         .h_full()
         .header(header)
         .when_some(action, |this, action| {
-            this.content(gpui_kit::component::empty::EmptyContent::new().child(action))
+            this.content(EmptyContent::new().child(action))
         })
         .into_any_element()
+}
+
+/// Where a surface's Refresh sits.
+#[derive(Clone, Copy)]
+enum RefreshAt {
+    /// In its toolbar, an icon among icons.
+    Toolbar,
+    /// Labelled, under the message in place of what it couldn't show.
+    Message,
+}
+
+/// A surface's Refresh button, `id`, as it looks `at` its place.
+fn refresh_button(id: &'static str, at: RefreshAt) -> Button {
+    let button = Button::new(id).with_size(TOOL).icon(IconName::RotateCw);
+    match at {
+        RefreshAt::Toolbar => button
+            .ghost()
+            .accessibility_label("Refresh")
+            .tooltip("Refresh"),
+        RefreshAt::Message => button.outline().label("Refresh"),
+    }
 }
 
 impl Render for RightPanel {

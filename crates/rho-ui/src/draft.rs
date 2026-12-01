@@ -52,6 +52,7 @@ use rho_ui_core::{
     StartedSessionDefaults,
 };
 
+use crate::design::{space, CONTENT_WIDTH};
 use crate::{
     auths::Auths,
     composer::{Composer, ComposerMode, ComposerState},
@@ -801,7 +802,7 @@ impl Render for DraftView {
                     .child(
                         v_flex()
                             .w_full()
-                            .max_w(crate::design::CONTENT_WIDTH)
+                            .max_w(CONTENT_WIDTH)
                             .mx_auto()
                             .child(self.picker.clone()),
                     ),
@@ -810,9 +811,9 @@ impl Render for DraftView {
                 v_flex().flex_shrink_0().w_full().px_4().pb_3().child(
                     v_flex()
                         .w_full()
-                        .max_w(crate::design::CONTENT_WIDTH)
+                        .max_w(CONTENT_WIDTH)
                         .mx_auto()
-                        .gap(crate::design::space::SIBLING)
+                        .gap(space::SIBLING)
                         .when_some(self.error.clone(), |this, error| {
                             this.child(
                                 div().id("draft-error-notice").test_support().child(

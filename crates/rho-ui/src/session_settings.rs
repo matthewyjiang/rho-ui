@@ -22,7 +22,7 @@ mod started;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
     list::{List, ListDelegate, ListEvent, ListItem, ListState},
@@ -45,7 +45,7 @@ use rho_ui_core::{
     StartedSessionChange, StartedSessionDefaults,
 };
 
-use crate::design::{space, CHROME, TOOL};
+use crate::design::{ghost_on_secondary, space, CHROME, TOOL};
 use crate::model_refresh::{sentence, ModelRefresh};
 use crate::session_list::contains_ignore_case;
 use started::Applies;
@@ -369,7 +369,7 @@ impl SessionSettings {
                 .track_focus(&focus)
                 .trigger(
                     Button::new("config-panel")
-                        .custom(footer_button(cx))
+                        .custom(ghost_on_secondary(cx))
                         .with_size(CHROME)
                         .when(options.fast_mode() == Some(true), |this| {
                             this.icon(Lucide::Zap).tooltip("Fast mode")
@@ -442,15 +442,6 @@ fn reasoning_id(level: ReasoningLevel) -> &'static str {
     }
 }
 
-/// A borderless button for the composer footer. Kit's ghost button hovers
-/// with `accent`, which the dark theme makes the same color as the
-/// composer's `secondary` background, so its hover can't be seen there. This
-/// one tints the background with the foreground color instead, which shows
-/// on any surface.
-fn footer_button(cx: &App) -> ButtonCustomVariant {
-    crate::design::ghost_on_secondary(cx)
-}
-
 /// One entry of a [`choice_menu`].
 struct MenuChoice {
     label: SharedString,
@@ -517,7 +508,7 @@ fn mode_menu(
         .collect();
     choice_menu(
         Button::new("config-mode")
-            .custom(footer_button(cx))
+            .custom(ghost_on_secondary(cx))
             .with_size(CHROME)
             .icon(Lucide::Shield)
             .label(current.label())

@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     diff::{Diff, DiffFile, DiffFileStatus, DiffState},
     h_flex,
     spinner::Spinner,
-    v_flex, ActiveTheme as _, IconName, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -26,9 +26,10 @@ use gpui_kit::{
 
 use rho_ui_core::platform;
 
-use super::{message, message_with_action};
+use super::{message, message_with_action, RefreshAt};
+use crate::design::{space, IconLine};
 use crate::{
-    design::{OnIconLine as _, TOOL},
+    design::OnIconLine as _,
     folders::{find, Deadline, Reader},
     local,
     machines::Place,
@@ -199,14 +200,14 @@ impl DiffSurface {
                 PATCH_LIMIT >> 20
             );
         }
-        let line = crate::design::IconLine::of(gpui_kit::rems(0.75), window, cx);
+        let line = IconLine::of(gpui_kit::rems(0.75), window, cx);
         let theme = cx.theme();
         h_flex()
             .id("diff-summary")
             .test_support()
             .aria_label(count.clone())
             .flex_shrink_0()
-            .gap(crate::design::space::SIBLING)
+            .gap(space::SIBLING)
             .pl_4()
             .pr_3()
             .py_1()
@@ -217,7 +218,7 @@ impl DiffSurface {
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(crate::design::space::SIBLING)
+                    .gap(space::SIBLING)
                     .child(div().min_w_0().truncate().on_icon_line(line).child(count))
                     .child(
                         div()
@@ -234,17 +235,12 @@ impl DiffSurface {
                             .child(format!("−{deleted}")),
                     ),
             )
-            .child(refresh_button(cx))
+            .child(refresh_button(RefreshAt::Toolbar, cx))
     }
 }
 
-fn refresh_button(cx: &Context<'_, DiffSurface>) -> Button {
-    Button::new("diff-refresh")
-        .ghost()
-        .with_size(TOOL)
-        .icon(IconName::RotateCw)
-        .accessibility_label("Refresh")
-        .tooltip("Refresh")
+fn refresh_button(at: RefreshAt, cx: &Context<'_, DiffSurface>) -> Button {
+    super::refresh_button("diff-refresh", at)
         .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
 }
 
@@ -305,16 +301,6 @@ fn file_header(file: &DiffFile, _: &mut Window, cx: &mut App) -> impl IntoElemen
         }))
 }
 
-fn empty_refresh(cx: &Context<'_, DiffSurface>) -> gpui_kit::AnyElement {
-    Button::new("diff-refresh")
-        .outline()
-        .with_size(TOOL)
-        .icon(IconName::RotateCw)
-        .label("Refresh")
-        .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
-        .into_any_element()
-}
-
 impl Render for DiffSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         match &self.status {
@@ -323,7 +309,11 @@ impl Render for DiffSurface {
                 Some(Spinner::new().into_any_element()),
             ),
             Status::NotGit => message("This session's folder isn't in a git repository.", None),
-            Status::Failed(why) => message_with_action(why.clone(), None, Some(empty_refresh(cx))),
+            Status::Failed(why) => message_with_action(
+                why.clone(),
+                None,
+                Some(refresh_button(RefreshAt::Message, cx).into_any_element()),
+            ),
             Status::Ready if self.state.read(cx).files().is_empty() => {
                 let text = if self.patch.cut {
                     format!(
@@ -333,7 +323,11 @@ impl Render for DiffSurface {
                 } else {
                     "No uncommitted changes.".to_owned()
                 };
-                message_with_action(text, None, Some(empty_refresh(cx)))
+                message_with_action(
+                    text,
+                    None,
+                    Some(refresh_button(RefreshAt::Message, cx).into_any_element()),
+                )
             }
             Status::Ready => v_flex()
                 .size_full()

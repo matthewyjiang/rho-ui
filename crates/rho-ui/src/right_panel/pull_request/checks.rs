@@ -14,6 +14,7 @@ use gpui_kit::{
 use rho_ui_core::{PullRequestCheck, PullRequestCheckStatus, PullRequestDetail};
 
 use super::{header::web_url, row, PullRequestSurface};
+use crate::design::space;
 
 /// A row per check, those that need a look first; each opens its log.
 /// Says how many more there are past those read.
@@ -130,7 +131,7 @@ pub(super) fn check_counts(checks: &[PullRequestCheck], cx: &App) -> AnyElement 
         _ => "unknown",
     };
     h_flex()
-        .gap(crate::design::space::SIBLING)
+        .gap(space::SIBLING)
         .children(counts.into_iter().map(|(status, count)| {
             let (_, color) = status_look(status, cx);
             div()

@@ -57,6 +57,7 @@ use rho_ui_core::{
     ToolContent, UserMessage,
 };
 
+use crate::design::CONTENT_WIDTH;
 use crate::{
     attachments::Preview,
     figures,
@@ -1165,7 +1166,7 @@ impl Transcript {
         content: &ItemContent,
         cx: &App,
     ) -> AnyElement {
-        let measure = div().w_full().max_w(crate::design::CONTENT_WIDTH).mx_auto();
+        let measure = div().w_full().max_w(CONTENT_WIDTH).mx_auto();
         let Some(place) = self.items.borrow().locate(item) else {
             return measure.into_any_element();
         };
