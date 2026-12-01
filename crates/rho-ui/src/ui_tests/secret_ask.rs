@@ -88,6 +88,7 @@ fn a_secret_is_typed_masked_saved_once_and_declined_with_esc() {
         !is_visible(window, "secret-value") && is_visible(window, "session-error")
     });
     ui.act(|window, cx| window.input("rest_of_it", cx));
+    ui.shot("closed-elsewhere");
     assert_eq!(
         ui.composer_text(),
         "",
