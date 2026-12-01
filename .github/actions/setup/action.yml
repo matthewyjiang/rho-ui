@@ -24,8 +24,14 @@ runs:
         if [ "$LAVAPIPE" = true ]; then
           packages+=(libvulkan1 mesa-vulkan-drivers)
         fi
-        sudo apt-get update
-        sudo apt-get install -y --no-install-recommends "${packages[@]}"
+        # Bounded, as apt isn't: a mirror that stopped answering held one
+        # `apt-get update` with no output until GitHub ended the job at 6 h
+        # (run 46698837168). Each fetch gives up after 30 s without data and
+        # tries 3 times more; `timeout` ends whatever still hangs. The step
+        # takes 11 to 35 s (16 runs before #183).
+        apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+        sudo timeout 10m apt-get "${apt_options[@]}" update
+        sudo timeout 10m apt-get "${apt_options[@]}" install -y --no-install-recommends "${packages[@]}"
 
     # GPUI has no offscreen renderer for Windows, so there the UI tests
     # draw with its wgpu one on Mesa lavapipe, as on Linux. Windows has no
