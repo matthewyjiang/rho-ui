@@ -70,7 +70,8 @@ pub enum Update {
         latest: String,
     },
     /// A newer release is out, but installing it needs a terminal, as when
-    /// the package manager asks for a password.
+    /// the package manager asks for a password, or rho only prints the
+    /// command, as on Windows before rho 3.10.
     InTerminal {
         /// Its version.
         latest: String,
