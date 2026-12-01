@@ -4601,6 +4601,7 @@ fn a_stopped_daemon_stays_stopped_until_started() {
     });
     ui.fake().replace_program("3.2.0", 1);
     ui.fake().set_in_progress(1);
+    ui.fake().set_clients(Some(2));
     advance_until(&mut ui, UPGRADE_STEP, "the upgrade it waits on", |ui| {
         let app = ui.app.clone();
         ui.cx.update(|cx| {

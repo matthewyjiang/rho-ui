@@ -23,8 +23,8 @@ use rho_protocol::{
     AuthLogoutResponse, BackgroundStatus, BuildId, CardTone, ClientInfo, ConfigGetParams,
     ConfigSchema, ConfigSetParams, ConfigSetResponse, ConfigTableGetParams, ConfigTableGetResponse,
     ConfigTableSetParams, ConfigTableSetResponse, ConfigWatch, ContentBlock, DaemonEnding,
-    DaemonFeature, DaemonStatus, DetachReason, DetailedSessionSummary, ErrorCode,
-    HooksFileGetParams, HooksFileGetResponse, HooksFileSetParams, HooksFileSetResponse,
+    DaemonFeature, DaemonStatus, DaemonStatusAnswer, DetachReason, DetailedSessionSummary,
+    ErrorCode, HooksFileGetParams, HooksFileGetResponse, HooksFileSetParams, HooksFileSetResponse,
     HooksListParams, HooksListResponse, InputAnswer, InputAsker, InputRequest, InputRequestId,
     InputTimeout, ListedBackgroundWork, ListedSessionBackground, LoginStream, McpConfigGetParams,
     McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse,
@@ -809,6 +809,11 @@ impl Service for Fake {
             credential_store: state.auth.store(),
             upgrade: state.upgrade.clone(),
         }
+    }
+
+    async fn answer_status(&self) -> DaemonStatusAnswer {
+        let clients = self.lock().clients;
+        DaemonStatusAnswer::new(self.status().await, clients)
     }
 
     async fn stop(&self) {

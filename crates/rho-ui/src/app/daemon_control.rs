@@ -38,8 +38,8 @@ struct CutShort {
     /// Turns under way or waiting for a person, logins, and sessions with
     /// background work.
     in_progress: Option<u64>,
-    /// Other clients connected, which only a refusal or a build skew
-    /// counts: `rho/daemon/status` doesn't.
+    /// Other clients connected: a refusal, a build skew and the status of
+    /// a daemon from rho 3.9 on count them.
     clients: Option<u64>,
 }
 
@@ -118,13 +118,12 @@ impl RhoApp {
             let machine = machine.clone();
             cx.spawn_in(window, async move |this, cx| {
                 let deadline = cx.background_executor().timer(STATUS_DEADLINE);
-                let in_progress = match future::select(pin!(daemon.status()), deadline).await {
-                    Either::Left((Ok(status), _)) => Some(status.in_progress),
-                    Either::Left((Err(_), _)) | Either::Right(_) => None,
-                };
-                let cut = CutShort {
-                    in_progress,
-                    clients: None,
+                let cut = match future::select(pin!(daemon.status()), deadline).await {
+                    Either::Left((Ok(status), _)) => CutShort {
+                        in_progress: Some(status.in_progress),
+                        clients: status.clients,
+                    },
+                    Either::Left((Err(_), _)) | Either::Right(_) => CutShort::of(None),
                 };
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.asking = false;

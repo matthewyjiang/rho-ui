@@ -225,7 +225,8 @@
 //!   as they are now. [`Script::configured`] makes it a daemon from before
 //!   them too.
 //! - `rho/daemon/status` reports the upgrade [`FakeDaemon::replace_program`]
-//!   set, if any, and what [`FakeDaemon::set_in_progress`] set.
+//!   set, if any, and what [`FakeDaemon::set_in_progress`] and
+//!   [`FakeDaemon::set_clients`] set.
 //!   `rho/daemon/restart` restarts in place, as rho does: it counts
 //!   ([`FakeDaemon::restarts`]), drops the upgrade, as the restarted daemon
 //!   runs the new program, detaches every attached session as restarting,
@@ -816,6 +817,13 @@ impl FakeDaemon {
     /// the daemon would cut short.
     pub fn set_in_progress(&self, in_progress: u64) {
         self.service.lock().in_progress = in_progress;
+    }
+
+    /// How many other clients `rho/daemon/status` says stopping or
+    /// restarting the daemon would disconnect; `None`, as at first, leaves
+    /// them out, as a daemon older than rho 3.9 does.
+    pub fn set_clients(&self, clients: Option<u64>) {
+        self.service.lock().clients = clients;
     }
 
     /// Has the daemon answer each hello as another build than the
@@ -2952,6 +2960,8 @@ struct State {
     upgrade: Option<PendingUpgrade>,
     /// What `rho/daemon/status` says stopping or restarting would cut short.
     in_progress: u64,
+    /// The other clients `rho/daemon/status` counts, if it counts them.
+    clients: Option<u64>,
     /// While the daemon answers hellos as another build, what it says a
     /// restart costs.
     skew: Option<RestartCost>,
@@ -3134,6 +3144,7 @@ impl State {
             asked_secrets: BTreeMap::new(),
             upgrade: None,
             in_progress: 0,
+            clients: None,
             skew: None,
             older: None,
             newer: false,
