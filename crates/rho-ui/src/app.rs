@@ -62,7 +62,7 @@ mod link;
 mod opening;
 mod side_chat;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use link::REDIAL_WAIT;
 
 use attention::Attention;

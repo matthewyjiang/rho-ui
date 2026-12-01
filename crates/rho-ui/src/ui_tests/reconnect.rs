@@ -1,4 +1,7 @@
 //! A remote machine's ssh link that stalls or drops, as on a plane's wifi.
+//! Unix only: the fake sshd runs the machine's `rho`, a shell script.
+
+#![cfg(unix)]
 
 use super::*;
 use crate::{
@@ -13,7 +16,6 @@ use rho_ui_core::fake_sshd::FakeSshd;
 /// network fails. Each time the session follows again from where its
 /// events left off rather than replaying whole. A message sent while the
 /// link is down waits, and runs once when it is back.
-#[cfg(unix)]
 #[test]
 fn a_remote_session_carries_on_across_a_stalled_and_a_dropped_link() {
     let (_dir, remote, sshd, mut ui) = open_old_on_box("reconnect");
@@ -103,7 +105,6 @@ fn a_remote_session_carries_on_across_a_stalled_and_a_dropped_link() {
 /// A stall that clears by itself before a fresh link gets through leaves
 /// the session on its link, and a message sent during it goes once, on
 /// that link, once it moves again.
-#[cfg(unix)]
 #[test]
 fn a_message_sent_during_a_stall_goes_once_the_link_moves_again() {
     let (_dir, remote, sshd, mut ui) = open_old_on_box("reconnect-stall");
@@ -147,7 +148,6 @@ fn a_message_sent_during_a_stall_goes_once_the_link_moves_again() {
 /// over from a stalled one: a turn that ends after the take-over leaves
 /// its row, where a feed left on the stalled connection would keep it
 /// working.
-#[cfg(unix)]
 #[test]
 fn a_fresh_link_follows_the_machines_jobs() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -240,7 +240,6 @@ fn open_old_on_box(name: &'static str) -> (tempfile::TempDir, FakeDaemon, FakeSs
 
 /// Gives the machine whose home is `home` a `rho` whose
 /// `daemon status --json` reports `fake`'s socket.
-#[cfg(unix)]
 fn install_rho(home: &std::path::Path, fake: &FakeDaemon) {
     std::fs::create_dir_all(home.join(".local/bin")).expect("a home");
     rho_ui_core::fake_daemon::write_program(

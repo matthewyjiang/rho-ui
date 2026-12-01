@@ -5,11 +5,7 @@
 //! the sessions of all of them side by side, each labelled with its
 //! machine.
 
-use std::{
-    fmt,
-    path::PathBuf,
-    time::{Duration, Instant, SystemTime},
-};
+use std::{fmt, path::PathBuf, time::Duration};
 
 use gpui_kit::{App, Entity, EventEmitter, SharedString};
 #[cfg(target_family = "wasm")]
@@ -17,6 +13,7 @@ use rho_ui_core::ServerTarget;
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::SshTarget;
 use rho_ui_core::{DaemonTarget, RestartCost, RhoInstall, SessionId};
+use web_time::{Instant, SystemTime};
 
 use crate::{forge::CliPaths, machine_icon::MachineIcon, time};
 
