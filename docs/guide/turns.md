@@ -6,7 +6,7 @@ Pressing <kbd>Enter</kbd> while a turn runs doesn't queue your message: it steer
 
 ## Going back
 
-A session's conversation is a tree. Asking a message again, or continuing from an earlier reply, starts a new branch and keeps the old one, so a message asked more than once switches between its versions. These moves need rho 3.9; with an older rho, messages don't offer them. They aren't offered while a turn runs.
+A session's conversation is a tree. Asking a message again, or continuing from an earlier reply, starts a new branch and keeps the old one, so a message asked more than once switches between its versions. These moves need rho 3.9; with an older rho, messages don't offer them. They aren't offered while a turn runs. The panel's History tab shows the whole tree, the branches you left included (see [History](./panel#history)).
 
 - **Moving the conversation changes no files.** Editing a message, continuing from a reply, or switching versions leaves your files as the later turns left them.
 - **Rewind puts files back too**, from the checkpoints rho takes each turn: what the message's turn and every turn after it changed. It can't undo what commands, subagents or other tools did; the dialog names those. Rewound files can't be brought back.

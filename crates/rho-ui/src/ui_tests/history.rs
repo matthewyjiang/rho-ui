@@ -9,10 +9,10 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     fake_daemon::{tree_start, tree_turn, Script, TreeChange},
-    Entry, RunState, SessionId, TreeNodeId,
+    Entry, RunState, SessionId, TreeNodeId, TreeRowContent,
 };
 
-use super::{is_usable, is_visible, Harness};
+use super::{bounds, is_usable, is_visible, Harness};
 
 /// Opens the saved session "old", which replays two turns, prompts `u0`
 /// and `u1`, with the tree `rows` and its conversation at `current`, and
@@ -240,4 +240,88 @@ fn a_rewind_asks_with_its_plan_then_says_what_it_did() {
         (kept, ui.composer_text()),
         (String::new(), "Question 0: what does this do?".to_owned())
     );
+}
+
+/// The History tab lists the current path down the left and each branch it
+/// left under the row it split from. An open row off the path switches to
+/// its branch, from the branch's newest turn; one on the path continues
+/// from its turn, but the current turn offers no Continue. Each selects
+/// the row the user means, by the tree as it then is.
+#[test]
+fn the_history_tab_lists_the_tree_and_moves_along_it() {
+    // start ─ u0 ─┬─ u1b ─ u2b   (a branch left behind)
+    //             └─ u1          (current)
+    // The tree's prompts, as the transcript's fake replay doesn't say them.
+    let asked = |mut row: rho_ui_core::SessionTreeRow, text: &str| {
+        if let TreeRowContent::Turn(turn) = &mut row.content {
+            if let Some(prompt) = &mut turn.prompt {
+                text.clone_into(&mut prompt.text);
+            }
+        }
+        row
+    };
+    let rows = vec![
+        tree_start("start"),
+        asked(
+            tree_turn("u0", "start", Some("cp0")),
+            "Question 0: what does this do?",
+        ),
+        asked(
+            tree_turn("u1b", "u0", None),
+            "Walk me through the tree it returns, one level at a time, with an example",
+        ),
+        asked(tree_turn("u2b", "u1b", None), "Now draw it"),
+        asked(
+            tree_turn("u1", "u0", Some("cp1")),
+            "Question 1: what does this do?",
+        ),
+    ];
+    let (mut ui, _) = open_with_tree("session-tree-history", rows, "u1");
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.click("open-surface-history");
+    ui.wait_until("the outline", |window, _, _| {
+        is_visible(window, "history-row-u1")
+    });
+    let order = ui
+        .cx
+        .update_window(ui.window, |_, window, _| {
+            let mut rows = ["u1", "u0", "u2b", "u1b"].map(|row| {
+                let id = SharedString::from(format!("history-row-{row}"));
+                (window.find(id).bounds().top(), row)
+            });
+            rows.sort_by_key(|(top, _)| *top);
+            rows.map(|(_, row)| row)
+        })
+        .expect("window is open");
+    assert_eq!(order, ["u0", "u1b", "u2b", "u1"]);
+    ui.shot("history");
+    // The current turn has nothing after it to continue past.
+    ui.click("history-row-u1");
+    ui.wait_until("u1's moves", |window, _, _| {
+        is_visible(window, "history-edit-u1")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "history-continue-u1")));
+    ui.click("history-row-u0");
+    ui.wait_until("u0's moves", |window, _, _| {
+        is_visible(window, "history-rewind-u0")
+    });
+    // An open row's moves wrap inside the panel rather than run past it.
+    ui.act(|window, _| {
+        let panel = bounds(window, "right-panel").expect("the panel is drawn");
+        let rewind = bounds(window, "history-rewind-u0").expect("u0 offers a rewind");
+        assert!(rewind.right() <= panel.right(), "{rewind:?} past {panel:?}");
+    });
+    ui.shot("history-open");
+
+    ui.click("history-row-u1b");
+    ui.shot("history-branch");
+    click(&mut ui, "history-switch-u1b".into());
+    wait_for_changes(&mut ui, &[select("u2b")]);
+    ui.wait_until("the notice of the switch", |window, _, _| {
+        is_visible(window, "history-notice")
+    });
+
+    ui.click("history-row-u0");
+    click(&mut ui, "history-continue-u0".into());
+    wait_for_changes(&mut ui, &[select("u2b"), select("u0")]);
 }

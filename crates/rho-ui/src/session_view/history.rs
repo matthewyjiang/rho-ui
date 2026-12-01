@@ -28,6 +28,7 @@
 //! turn ended, is previewed and asked about again.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -41,7 +42,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     Entry, RewindPreview, RewoundConversation, RewoundFileResult, SessionRewindResponse,
-    SessionTree, TreeError, TreeNodeId, TreeRow, TreeRowContent,
+    SessionTree, TreeError, TreeNodeId, TreeRow,
 };
 
 use super::rewind_dialog::{self, files, snippet, Asked};
@@ -58,24 +59,32 @@ pub(super) struct History {
     phase: Phase,
     /// What the last move left to say, above the composer.
     notice: Option<Notice>,
+    /// What each prompt's message on the current path can do, by the
+    /// message's ID, as the tree last read says ([`marks_of`]).
+    marks: Rc<HashMap<String, Marks>>,
 }
 
 /// The session's tree, as far as the view knows it.
 enum Tree {
     /// Not read yet.
     Unread,
-    Read(SessionTree),
-    /// The daemon serves no tree, as rho older than 3.9, or refuses this
-    /// session's: asked again only once attached again, as after an
-    /// upgrade.
+    /// Not read yet: the last read failed, as while another job held the
+    /// session, and it is read again at the session's next change.
+    Failed,
+    Read(Rc<SessionTree>),
+    /// The daemon serves no tree, as rho older than 3.9: asked again only
+    /// once attached again, as after an upgrade.
     Unserved,
+    /// The daemon refuses this session's tree, saying why: asked again only
+    /// once attached again.
+    Refused(String),
 }
 
 impl Tree {
     fn read(&self) -> Option<&SessionTree> {
         match self {
             Self::Read(tree) => Some(tree),
-            Self::Unread | Self::Unserved => None,
+            Self::Unread | Self::Failed | Self::Unserved | Self::Refused(_) => None,
         }
     }
 }
@@ -99,15 +108,72 @@ impl Default for History {
             stale: true,
             phase: Phase::Idle,
             notice: None,
+            marks: Rc::default(),
         }
     }
 }
 
-impl History {
-    /// A turn began: what the last move said is behind it.
-    pub(super) fn turn_began(&mut self) {
-        self.notice = None;
+/// What the History surface shows of the session's tree
+/// ([`SessionView::history_shown`]): a copy it keeps, so it draws from its
+/// own state and only when this changes ([`HistoryShown::same`]).
+#[derive(Clone)]
+pub(crate) enum HistoryShown {
+    /// A subagent's session, whose conversation the view only watches.
+    Subagent,
+    /// Being read.
+    Reading,
+    /// Not read yet, and not being read: it is read once the session has
+    /// loaded and rests.
+    Waiting,
+    /// The last read failed; it is read again at the session's next change.
+    Failed,
+    /// This machine's rho serves no tree.
+    Unserved,
+    /// The daemon refuses this session's tree, saying why.
+    Refused(SharedString),
+    Read {
+        tree: Rc<SessionTree>,
+        /// What each prompt's message on the current path can do, by the
+        /// message's ID, as the transcript offers it.
+        marks: Rc<HashMap<String, Marks>>,
+        moves: Moves,
+    },
+}
+
+impl HistoryShown {
+    /// Whether it shows what `other` does: the same tree and marks as read,
+    /// compared by address, as a read makes new ones.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Read { tree, marks, moves },
+                Self::Read {
+                    tree: other_tree,
+                    marks: other_marks,
+                    moves: other_moves,
+                },
+            ) => {
+                Rc::ptr_eq(tree, other_tree)
+                    && Rc::ptr_eq(marks, other_marks)
+                    && moves == other_moves
+            }
+            (Self::Refused(why), Self::Refused(other)) => why == other,
+            (Self::Subagent, Self::Subagent)
+            | (Self::Reading, Self::Reading)
+            | (Self::Waiting, Self::Waiting)
+            | (Self::Failed, Self::Failed)
+            | (Self::Unserved, Self::Unserved) => true,
+            _ => false,
+        }
     }
+}
+
+/// Whether a move may go now ([`SessionView::can_move`]): the moves show
+/// either way, and take clicks only then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Moves {
+    Go,
+    Wait,
 }
 
 /// What a move said it did, above the composer.
@@ -155,6 +221,9 @@ enum Then {
     /// Say the conversation continues from the reply to `prompt`, offering
     /// to undo back to `undo`.
     Continue { prompt: String, undo: TreeNodeId },
+    /// Say the conversation continues on another branch, offering to undo
+    /// back to `undo`.
+    Branch { undo: TreeNodeId },
     /// Nothing more: another version shows, which its switcher goes back
     /// from.
     Version,
@@ -168,17 +237,14 @@ fn marks_of(tree: &SessionTree) -> HashMap<String, Marks> {
     let turns: Vec<TreeRow<'_>> = tree
         .rows()
         .filter(TreeRow::on_current_path)
-        .filter(|row| matches!(row.wire().content, TreeRowContent::Turn(_)))
+        .filter(TreeRow::is_turn)
         .collect();
     // The current path, oldest first, runs deeper with each row.
     let last_depth = turns.iter().map(TreeRow::depth).max();
     turns
         .iter()
         .filter_map(|row| {
-            let TreeRowContent::Turn(turn) = &row.wire().content else {
-                return None;
-            };
-            let prompt = turn.prompt.as_ref()?;
+            let prompt = row.prompt()?;
             let marks = Marks {
                 version: row
                     .versions()
@@ -206,6 +272,42 @@ impl SessionView {
         !self.history.stale && matches!(self.history.phase, Phase::Idle) && self.rests()
     }
 
+    fn moves(&self) -> Moves {
+        if self.can_move() {
+            Moves::Go
+        } else {
+            Moves::Wait
+        }
+    }
+
+    /// What the History surface shows of the session's tree. It asks again
+    /// each time the view changes.
+    pub(crate) fn history_shown(&self) -> HistoryShown {
+        if self.is_subagent() {
+            return HistoryShown::Subagent;
+        }
+        match &self.history.tree {
+            Tree::Unread | Tree::Failed if matches!(self.history.phase, Phase::Reading { .. }) => {
+                HistoryShown::Reading
+            }
+            Tree::Unread => HistoryShown::Waiting,
+            Tree::Failed => HistoryShown::Failed,
+            Tree::Unserved => HistoryShown::Unserved,
+            Tree::Refused(why) => HistoryShown::Refused(why.clone().into()),
+            Tree::Read(tree) => HistoryShown::Read {
+                tree: Rc::clone(tree),
+                marks: Rc::clone(&self.history.marks),
+                moves: self.moves(),
+            },
+        }
+    }
+
+    /// A turn began: what the last move said is behind it, and no move may
+    /// go until it ends.
+    pub(super) fn history_turn_began(&mut self) {
+        self.history.notice = None;
+    }
+
     /// The tree may have changed: its moves take no clicks until it is read
     /// again, once the session rests.
     pub(super) fn history_stale(&mut self, cx: &mut Context<'_, Self>) {
@@ -219,7 +321,7 @@ impl SessionView {
     /// The view attached to the session again, perhaps to a daemon that
     /// now serves its tree.
     pub(super) fn history_attached(&mut self, cx: &mut Context<'_, Self>) {
-        if matches!(self.history.tree, Tree::Unserved) {
+        if matches!(self.history.tree, Tree::Unserved | Tree::Refused(_)) {
             self.history.tree = Tree::Unread;
         }
         self.history_stale(cx);
@@ -229,7 +331,7 @@ impl SessionView {
     /// rests, for the messages' moves.
     pub(super) fn read_history(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let idle = matches!(self.history.phase, Phase::Idle);
-        let unserved = matches!(self.history.tree, Tree::Unserved);
+        let unserved = matches!(self.history.tree, Tree::Unserved | Tree::Refused(_));
         if self.is_subagent() || unserved || !self.history.stale || !idle || !self.rests() {
             return;
         }
@@ -242,28 +344,39 @@ impl SessionView {
                 match tree {
                     Ok(tree) => {
                         history.stale = false;
-                        history.tree = Tree::Read(tree);
+                        history.tree = Tree::Read(Rc::new(tree));
                     }
-                    Err(TreeError::Unserved | TreeError::Refused(_)) => {
+                    Err(TreeError::Unserved) => {
                         history.stale = false;
                         history.tree = Tree::Unserved;
                     }
+                    Err(TreeError::Refused(why)) => {
+                        history.stale = false;
+                        history.tree = Tree::Refused(why);
+                    }
                     // Busy, as while another job holds the session, not
                     // loaded, or the connection went: it stays stale, and is
-                    // read again at the session's next change.
-                    Err(_) => {}
+                    // read again at the session's next change. A tree read
+                    // before still shows meanwhile.
+                    Err(_) => {
+                        if matches!(history.tree, Tree::Unread) {
+                            history.tree = Tree::Failed;
+                        }
+                    }
                 }
                 this.show_marks(cx);
                 cx.notify();
             });
         });
         self.history.phase = Phase::Reading { _read: read };
+        cx.notify();
     }
 
     /// Gives the transcript the moves the tree offers, taking clicks only
     /// while a move may go.
     fn show_marks(&mut self, cx: &mut Context<'_, Self>) {
         let marks = self.history.tree.read().map(marks_of).unwrap_or_default();
+        self.history.marks = Rc::new(marks.clone());
         let read = if !self.history.stale && matches!(self.history.phase, Phase::Idle) {
             TreeRead::Current
         } else {
@@ -271,10 +384,13 @@ impl SessionView {
         };
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.set_marks(marks, read, entries, cx);
+        // What the History surface shows changed too.
+        cx.notify();
     }
 
-    /// Carries out the move a message's action asked for.
-    pub(super) fn take_move(
+    /// Carries out the move a message's action asked for, from the
+    /// transcript or the History surface.
+    pub(crate) fn take_move(
         &mut self,
         action: &Move,
         window: &mut Window,
@@ -323,7 +439,7 @@ impl SessionView {
                 let next = tree
                     .rows()
                     .filter(TreeRow::on_current_path)
-                    .filter(|next| matches!(next.wire().content, TreeRowContent::Turn(_)))
+                    .filter(TreeRow::is_turn)
                     .find(|next| next.depth() > row.depth())?;
                 let undo = current;
                 (next.parent()?.id().clone(), Then::Continue { prompt, undo })
@@ -347,6 +463,44 @@ impl SessionView {
             }
         };
         Some(Resolved::Select { node, then })
+    }
+
+    /// Continues the conversation on the branch of `row`, a row off the
+    /// current path, from the end of its newest branch, as the History
+    /// surface asks.
+    pub(crate) fn switch_branch(
+        &mut self,
+        row: &TreeNodeId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.can_move() {
+            return;
+        }
+        let Some(tree) = self.history.tree.read() else {
+            return;
+        };
+        let (Some(row), Some(current)) = (tree.row(row), tree.current()) else {
+            return;
+        };
+        if row.on_current_path() {
+            return;
+        }
+        let (node, undo) = (row.tip().id().clone(), current.id().clone());
+        self.select(node, Then::Branch { undo }, window, cx);
+    }
+
+    /// Scrolls the transcript to the user message `message`, if it shows.
+    pub(crate) fn reveal_message(&mut self, message: &str, cx: &mut Context<'_, Self>) {
+        let Some(entries) = self.loading.drawn(&self.session) else {
+            return;
+        };
+        let at = entries
+            .iter()
+            .position(|entry| matches!(entry, Entry::User(shown) if shown.id() == message));
+        if let Some(at) = at {
+            self.transcript.scroll_to_entry(at, cx);
+        }
     }
 
     /// A move is on its way: the messages' moves take no clicks meanwhile.
@@ -403,12 +557,25 @@ impl SessionView {
             Then::Edit { prompt, undo } => {
                 // Over an empty composer only, so Undo can tell it apart.
                 let given = self.composer.read(cx).is_empty(cx).then(|| prompt.clone());
-                let text = format!("Continuing from before “{}”.", snippet(&prompt));
+                let text = format!(
+                    "Continuing from before “{}”. The later turns stay as another version.",
+                    snippet(&prompt)
+                );
                 self.give_back(prompt.into(), window, cx);
                 (text, Undo { to: undo, given })
             }
             Then::Continue { prompt, undo } => (
-                format!("Continuing from the reply to “{}”.", snippet(&prompt)),
+                format!(
+                    "Continuing from the reply to “{}”. The later turns stay as another version.",
+                    snippet(&prompt)
+                ),
+                Undo {
+                    to: undo,
+                    given: None,
+                },
+            ),
+            Then::Branch { undo } => (
+                "Continuing on another branch. The turns you left stay in History.".to_owned(),
                 Undo {
                     to: undo,
                     given: None,
@@ -426,7 +593,7 @@ impl SessionView {
         };
         self.history.notice = Some(Notice {
             tone: Tone::Moved,
-            text: format!("{text} The later turns stay as another version."),
+            text,
             undo: Some(undo),
         });
     }

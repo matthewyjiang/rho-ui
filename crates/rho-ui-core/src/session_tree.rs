@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use rho_protocol::{
-    SessionTreeResponse, SessionTreeRow, TreeNodeId, TreeRowContent, TurnCheckpoint,
+    SessionTreeResponse, SessionTreeRow, TreeNodeId, TreePrompt, TreeRowContent, TurnCheckpoint,
 };
 
 /// A session's tree with each row's place in it. [`TreeRow`]s borrow it, so a
@@ -45,6 +45,18 @@ impl PartialEq for TreeRow<'_> {
 }
 
 impl Eq for TreeRow<'_> {}
+
+/// A row as [`SessionTree::outline`] lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outlined<'tree> {
+    /// The row.
+    pub row: TreeRow<'tree>,
+    /// How many branches in from the current path's line it is.
+    pub indent: usize,
+    /// Whether a branch starts at it: it is one of the rows that follow a
+    /// row, but not the one that row's line goes on with.
+    pub branches: bool,
+}
 
 /// The versions of a prompt: the turn rows that follow the same row, oldest
 /// first, and which of them was asked about.
@@ -116,12 +128,56 @@ impl SessionTree {
         self.current.map(|at| self.at(at))
     }
 
+    /// Every row, as a list of the tree lists them: the current path down
+    /// the left, and each branch it left after the row it split from, one
+    /// further in. A row's line goes on with the row that follows it on the
+    /// current path, or off it, with the newest; the others start branches,
+    /// oldest first.
+    pub fn outline(&self) -> Vec<Outlined<'_>> {
+        // The row each row's line goes on with.
+        let main = |children: &[usize]| {
+            children
+                .iter()
+                .copied()
+                .find(|&child| self.nodes[child].on_current_path)
+                .or_else(|| children.last().copied())
+        };
+        // Each row to list, by index, with its indent and whether it starts
+        // a branch; popped from the end, so pushed in reverse.
+        let push = |stack: &mut Vec<(usize, usize, bool)>, children: &[usize], indent: usize| {
+            let main = main(children);
+            stack.extend(main.map(|at| (at, indent, false)));
+            stack.extend(
+                children
+                    .iter()
+                    .rev()
+                    .filter(|&&child| Some(child) != main)
+                    .map(|&child| (child, indent + 1, true)),
+            );
+        };
+        let roots: Vec<usize> = (0..self.nodes.len())
+            .filter(|&at| self.nodes[at].parent.is_none())
+            .collect();
+        let mut stack = Vec::with_capacity(self.nodes.len());
+        push(&mut stack, &roots, 0);
+        let mut outline = Vec::with_capacity(self.nodes.len());
+        while let Some((at, indent, branches)) = stack.pop() {
+            outline.push(Outlined {
+                row: self.at(at),
+                indent,
+                branches,
+            });
+            push(&mut stack, &self.nodes[at].children, indent);
+        }
+        outline
+    }
+
     /// The row of the prompt a transcript shows as the user message of id
     /// `message` ([`crate::UserMessage::id`]).
     pub fn row_of_message(&self, message: &str) -> Option<TreeRow<'_>> {
         self.rows().find(|row| {
-            matches!(&row.wire().content, TreeRowContent::Turn(turn)
-                if turn.prompt.as_ref().is_some_and(|prompt| prompt.message.as_str() == message))
+            row.prompt()
+                .is_some_and(|prompt| prompt.message.as_str() == message)
         })
     }
 }
@@ -164,8 +220,18 @@ impl<'tree> TreeRow<'tree> {
         self.node().parent.map(|at| self.tree.at(at))
     }
 
-    fn is_turn(&self) -> bool {
+    /// Whether it is a turn: a prompt and what followed it, not the
+    /// session's start or a compaction.
+    pub fn is_turn(&self) -> bool {
         matches!(self.node().row.content, TreeRowContent::Turn(_))
+    }
+
+    /// The prompt its turn started with, if it is a turn that has one.
+    pub fn prompt(&self) -> Option<&'tree TreePrompt> {
+        match &self.node().row.content {
+            TreeRowContent::Turn(turn) => turn.prompt.as_ref(),
+            _ => None,
+        }
     }
 
     /// The versions of its prompt: the turn rows that follow the row it
@@ -211,6 +277,87 @@ mod tests {
 
     use super::{SessionTree, TreeRow};
     use crate::fake_daemon::{tree_start, tree_turn};
+
+    /// The outline lists the current path down the left, and each branch
+    /// it left after the row it split from, one further in, so the History
+    /// tab draws each row in the place the user expects. A branch off a
+    /// branch goes further in; off the current path, a row's line goes on
+    /// with its newest branch.
+    #[test]
+    fn an_outline_lists_the_current_path_left_and_each_branch_under_its_row() {
+        // start ─ a ─┬─ b ─ c          (current: c)
+        //            └─ b2 ─┬─ d
+        //                   └─ d2
+        let tree = SessionTree::from_wire(SessionTreeResponse::new(
+            vec![
+                tree_start("start"),
+                tree_turn("a", "start", None),
+                tree_turn("b2", "a", None),
+                tree_turn("d", "b2", None),
+                tree_turn("d2", "b2", None),
+                tree_turn("b", "a", None),
+                tree_turn("c", "b", None),
+            ],
+            Some(TreeNodeId::new("c")),
+        ));
+        let outline: Vec<(&str, usize, bool)> = tree
+            .outline()
+            .iter()
+            .map(|outlined| {
+                (
+                    outlined.row.id().as_str(),
+                    outlined.indent,
+                    outlined.branches,
+                )
+            })
+            .collect();
+        assert_eq!(
+            outline,
+            [
+                ("start", 0, false),
+                ("a", 0, false),
+                ("b2", 1, true),
+                ("d", 2, true),
+                ("d2", 1, false),
+                ("b", 0, false),
+                ("c", 0, false),
+            ]
+        );
+
+        // With no current row, each line goes on with its newest row, the
+        // newest root's included.
+        let tree = SessionTree::from_wire(SessionTreeResponse::new(
+            vec![
+                tree_start("old"),
+                tree_turn("x", "old", None),
+                tree_start("new"),
+                tree_turn("y", "new", None),
+                tree_turn("y2", "new", None),
+            ],
+            None,
+        ));
+        let outline: Vec<(&str, usize, bool)> = tree
+            .outline()
+            .iter()
+            .map(|outlined| {
+                (
+                    outlined.row.id().as_str(),
+                    outlined.indent,
+                    outlined.branches,
+                )
+            })
+            .collect();
+        assert_eq!(
+            outline,
+            [
+                ("old", 1, true),
+                ("x", 1, false),
+                ("new", 0, false),
+                ("y", 1, true),
+                ("y2", 0, false),
+            ]
+        );
+    }
 
     /// The versions of a prompt are the turns that follow the same row, a
     /// version shows through the end of its newest branch, and the current
