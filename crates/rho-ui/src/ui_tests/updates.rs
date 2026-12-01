@@ -308,3 +308,87 @@ fn a_rho_older_than_rho_ui_needs_goes_with_it() {
     });
     ui.shot("short");
 }
+
+/// A remote daemon that refused the Rho installed there for its older
+/// protocol, as `rho daemon start --json` reports a busy one, is offered a
+/// restart that asks first, saying what it costs, as this machine's is. The
+/// restart runs `rho daemon restart` there over ssh, and rho-ui connects to
+/// the daemon it starts.
+#[cfg(unix)]
+#[test]
+fn a_busy_older_daemon_over_ssh_restarts_once_confirmed() {
+    use rho_ui_core::{fake_daemon::refused_start, fake_sshd::FakeSshd};
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&bin).expect("~/.local/bin");
+    let daemon = FakeDaemon::start(Script::default());
+    let cost = RestartCost {
+        in_progress: 2,
+        clients: 1,
+    };
+    // Refuses until `rho daemon restart` has run, then starts the daemon.
+    write_program(
+        &bin.join("rho"),
+        &format!(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$*" in
+  'daemon start --json')
+    [ -e "$dir/restarted" ] && exit 0
+    echo '{}'
+    echo 'Error: the daemon is older and in use' >&2
+    exit 1 ;;
+  'daemon restart') touch "$dir/restarted" ;;
+  'daemon status --json') printf '{{"pid": 7, "socket": "%s"}}\n' '{}' ;;
+esac
+"#,
+            refused_start(cost),
+            daemon.socket().display()
+        ),
+    );
+    let sshd = FakeSshd::start(&home);
+    let there = MachineId::remote("box");
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("box")];
+    // Has rho-ui manage each machine's rho: box's own, over ssh.
+    let rho = dir.path().join("rho");
+    write_fake_rho(&rho, "false");
+    let local = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open_with(
+        "older-remote",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_ssh: vec![("box".to_owned(), sshd.target())],
+            rho: Some(rho),
+            ..Machines::default()
+        },
+    );
+    let refused = there.clone();
+    ui.wait_until("box's older daemon", move |window, cx, app| {
+        is_visible(window, "updates-entry")
+            && app.machine_status(&refused, cx)
+                == Some(MachineStatus::OlderDaemon { cost: Some(cost) })
+    });
+    open_updates(&mut ui);
+    ui.wait_until("the restart offered", |window, _, _| {
+        is_visible(window, "update-restart-older-box")
+    });
+    ui.shot("offer");
+    ui.click("update-restart-older-box");
+    shot_dialog(&mut ui, "Restart", "confirm");
+    click_label(&mut ui, "Restart");
+    ui.wait_until("box connected after the restart", move |_, cx, app| {
+        matches!(
+            app.machine_status(&there, cx),
+            Some(MachineStatus::Ready { .. })
+        )
+    });
+    assert!(
+        bin.join("restarted").exists(),
+        "rho daemon restart ran there"
+    );
+}

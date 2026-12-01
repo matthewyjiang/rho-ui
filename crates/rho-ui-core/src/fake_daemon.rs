@@ -479,6 +479,25 @@ pub const QUESTION_REASON_AT_LENGTH: &str = "## Where things stand\n\n\
      Format and Clippy take under a minute together. Tests take about eight, so \
      running them on every push doubles the queue on a busy day.";
 
+/// The line `rho daemon start --json` prints, from rho 3.9 on, for a
+/// daemon someone uses that speaks an older protocol than the rho that
+/// started it, which speaks the client's, saying a restart costs `cost`:
+/// for a fake `rho` on a remote machine to print, as [`FakeDaemon`] refuses
+/// a hello from [`FakeDaemon::speak_older_protocol`] on.
+///
+/// # Panics
+///
+/// If the client's protocol were 0.0, which no older one precedes.
+#[must_use]
+pub fn refused_start(cost: RestartCost) -> String {
+    let mismatch = VersionMismatch {
+        restart: Some(cost),
+        ..VersionMismatch::between(OLDER_PROTOCOL, PROTOCOL_VERSION)
+            .expect("rho-ui speaks a protocol newer than 0.0")
+    };
+    json!({"outcome": "refused", "mismatch": mismatch}).to_string()
+}
+
 /// Writes the program `text` to `path`, runnable, from a child process,
 /// for tests that stand in a fake `rho` or the like. A handle written through
 /// this process would leak into the processes other tests spawn meanwhile,

@@ -93,7 +93,7 @@ Agent plugins bring sessions skills, MCP servers and agent files. Each machine's
 - **Restart** cuts running turns short. They carry on afterwards, but background processes stop.
 - **Stop** sticks: rho-ui won't start that daemon again by itself until you press **Start** or rho-ui restarts.
 - **Both disconnect every other client** of that daemon, such as rho's terminal UI or another rho-ui. Before you confirm, they say how many, if the daemon runs rho 3.9 or later.
-- **A daemon too old for rho-ui** refuses to connect. **Updates** offers to update rho there, or to restart the daemon into the newer rho installed there. On a remote machine where the daemon is busy and older than the rho installed there, rho-ui can only show rho's message with **Retry**.
+- **A daemon too old for rho-ui** refuses to connect. **Updates** offers to update rho there, or to restart the daemon into the newer rho installed there. On a remote machine, that takes rho 3.9 or later installed there when the daemon is busy: with an older rho, rho-ui can only show rho's message with **Retry**.
 - **A daemon newer than rho-ui** refuses to connect too, and **Updates** says to update rho-ui.
 - **A daemon of another build**, such as one built from source, speaks the same protocol, but some requests may fail. The sidebar warns until you close the warning or turn off **Warn about other builds** in About.
 
