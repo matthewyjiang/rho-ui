@@ -102,18 +102,41 @@ pub(crate) fn pr_mark(mark: &Mark<'_>, theme: &Theme) -> Div {
         .when(mark.more > 0, |this| this.child(format!("+{}", mark.more)))
 }
 
+/// How a pill says the agent watches its PR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Watched {
+    /// "| watched", as the Pull request surface says it.
+    Words,
+    /// An eye, as the Work list marks it, where the title bar is short of
+    /// room.
+    Eye,
+}
+
 /// `mark` as the title bar's button `id`: [`pr_mark`] in a pill that says
 /// "watched" while the agent watches the PR, as the Pull request surface
 /// does, with the PR's state and title for a tooltip.
 pub(crate) fn pr_pill(id: impl Into<ElementId>, mark: &Mark<'_>, theme: &Theme) -> Button {
+    pr_pill_as(id, mark, Watched::Words, theme)
+}
+
+/// [`pr_pill`], saying a watched PR is as `watched` says.
+pub(crate) fn pr_pill_as(
+    id: impl Into<ElementId>,
+    mark: &Mark<'_>,
+    watched: Watched,
+    theme: &Theme,
+) -> Button {
     let (state, ..) = state_look(mark.pr.state);
     let mut label = mark_label(mark);
     if mark.watched {
         label.push_str(", watched by the agent");
     }
-    let line = pr_mark(mark, theme).when(mark.watched, |this| {
-        this.child(Separator::vertical().h_3())
-            .child(div().text_color(theme.muted_foreground).child("watched"))
+    let muted = theme.muted_foreground;
+    let line = pr_mark(mark, theme).when(mark.watched, |this| match watched {
+        Watched::Words => this
+            .child(Separator::vertical().h_3())
+            .child(div().text_color(muted).child("watched")),
+        Watched::Eye => this.child(Icon::new(Lucide::Eye).xsmall().text_color(muted)),
     });
     Button::new(id)
         .outline()

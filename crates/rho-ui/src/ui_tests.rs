@@ -90,6 +90,7 @@ mod sessions_steps;
 mod surfaces;
 mod sync;
 mod themes;
+mod title_bar;
 mod tool_steps;
 mod updates;
 

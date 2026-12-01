@@ -1076,9 +1076,26 @@ impl FakeDaemon {
     /// Saves session `id` in workspace `cwd`, titled `title`, with one
     /// message and its reply: a saved session in a folder of the test's.
     pub fn save_session(&self, id: &str, cwd: &Path, title: &str) {
+        self.save_as(id, cwd, title, |_| {});
+    }
+
+    /// Saves lead `id` as [`Self::save_session`] does, running as
+    /// [`crate::LEAD_AGENT`] and working in `projects`, its added
+    /// directories, which rho keeps sorted.
+    pub fn save_lead(&self, id: &str, cwd: &Path, title: &str, projects: &[PathBuf]) {
+        self.save_as(id, cwd, title, |lead| {
+            crate::LEAD_AGENT.clone_into(&mut lead.agent);
+            lead.settings.added_dirs = projects.to_vec();
+            lead.settings.added_dirs.sort();
+        });
+    }
+
+    /// [`Self::save_session`], with the session changed by `edit` first.
+    fn save_as(&self, id: &str, cwd: &Path, title: &str, edit: impl FnOnce(&mut FakeSession)) {
         let mut state = self.service.lock();
         let date = state.next_date();
         let mut session = FakeSession::new(&cwd.to_string_lossy(), Some(title), date);
+        edit(&mut session);
         session.publish(user_message(&format!("{id}-u1"), title));
         session.say(&format!("{id}-m1"), "Done.");
         state.sessions.insert(id.to_owned(), session);
