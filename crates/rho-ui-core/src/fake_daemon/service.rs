@@ -38,13 +38,13 @@ use rho_protocol::{
     SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams, SessionHooksReloadResponse,
     SessionListDetailedResponse, SessionMarkParams, SessionMarkResponse, SessionMcpCatalog,
     SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse,
-    SessionMcpInventory, SessionMcpParams, SessionMcpResourceParams, SessionMcpResourceResponse,
-    SessionNewParams, SessionNewResponse, SessionProcessesParams, SessionProcessesResponse,
-    SessionPromptParams, SessionPromptResponse, SessionPullRequestLinkParams,
-    SessionPullRequestLinkResponse, SessionPullRequestListParams, SessionPullRequestListResponse,
-    SessionPullRequestShowParams, SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
-    SessionPullRequestUnlinkResponse, SessionSearchParams, SessionSearchResponse,
-    SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams,
+    SessionMcpInventory, SessionMcpParams, SessionMcpReloadParams, SessionMcpReloadResponse,
+    SessionMcpResourceParams, SessionMcpResourceResponse, SessionNewParams, SessionNewResponse,
+    SessionProcessesParams, SessionProcessesResponse, SessionPromptParams, SessionPromptResponse,
+    SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
+    SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
+    SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
+    SessionSearchResponse, SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams,
     SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, Subscription,
     SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
     SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
@@ -1502,6 +1502,13 @@ impl Service for Fake {
 
     async fn session_mcp(&self, params: SessionMcpParams) -> Result<SessionMcpInventory, RpcError> {
         self.lock().mcp_inventory(&params)
+    }
+
+    async fn session_mcp_reload(
+        &self,
+        params: SessionMcpReloadParams,
+    ) -> Result<SessionMcpReloadResponse, RpcError> {
+        self.lock().mcp_reload(&params)
     }
 
     async fn session_mcp_catalog(

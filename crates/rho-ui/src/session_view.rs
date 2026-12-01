@@ -1082,7 +1082,7 @@ impl SessionView {
             let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
             let mcp = cx.new(|cx| {
                 let mut mcp = McpStatus::new(daemon, id);
-                mcp.reload(cx);
+                mcp.refresh(cx);
                 mcp
             });
             self.mcp = Some(mcp);
@@ -1194,10 +1194,6 @@ impl SessionView {
             (false, Some(_), _) => {
                 self.busy_since = None;
                 self.transcript.end_turn(self.session.entries(), cx);
-                // A turn can start a server, or see one fail.
-                if let Some(mcp) = &self.mcp {
-                    mcp.update(cx, McpStatus::reload);
-                }
                 // A sign-out elsewhere fails the next turn: read whether
                 // the model's profile is still signed in.
                 if matches!(self.session.state(), RunState::Failed(_)) {
@@ -1208,6 +1204,13 @@ impl SessionView {
                 cx.emit(SessionEvent::Saved);
             }
             _ => {}
+        }
+        if let Some(mcp) = &self.mcp {
+            if busy {
+                mcp.update(cx, McpStatus::turn_began);
+            } else {
+                mcp.update(cx, McpStatus::turn_ended);
+            }
         }
         self.waiting_since = match (self.session.inputs().is_empty(), self.waiting_since) {
             (true, _) => None,
