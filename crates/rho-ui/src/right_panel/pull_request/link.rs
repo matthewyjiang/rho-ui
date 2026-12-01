@@ -22,6 +22,7 @@ use gpui_kit::{
 use rho_ui_core::LinkedPullRequest;
 
 use super::PullRequestSurface;
+use crate::design::{space, FIELD};
 
 /// The form to link a PR, while it is open.
 pub(super) struct LinkForm {
@@ -191,19 +192,19 @@ impl PullRequestSurface {
         let form = self.link_form.as_ref()?;
         let theme = cx.theme();
         let row = h_flex()
-            .gap_2()
+            .gap(space::SIBLING)
             .child(
                 div()
                     .id("pull-request-link-input")
                     .test_support()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&form.input).small()),
+                    .child(Input::new(&form.input).with_size(FIELD)),
             )
             .child(
                 Button::new("pull-request-link-submit")
                     .primary()
-                    .small()
+                    .with_size(FIELD)
                     .label("Link")
                     .loading(form.linking.is_some())
                     .disabled(form.linking.is_some())
@@ -212,7 +213,7 @@ impl PullRequestSurface {
             .child(
                 Button::new("pull-request-link-cancel")
                     .ghost()
-                    .small()
+                    .with_size(FIELD)
                     .icon(IconName::Close)
                     .tooltip("Cancel")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -222,7 +223,7 @@ impl PullRequestSurface {
             );
         let form = v_flex()
             .flex_shrink_0()
-            .gap_1()
+            .gap(space::PART)
             .px_4()
             .py_2()
             .border_b_1()

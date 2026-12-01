@@ -50,7 +50,8 @@ fn focus_composer(ui: &mut Harness) {
 /// and unchecks one; its title bar names the checks as they change. The
 /// picks stay off the draft's own session, which is not the lead's. The
 /// lead the first message starts reaches them from its first turn, and
-/// its title bar and sidebar row name them, badges stacked.
+/// its title bar and sidebar row name them, badges stacked; its title
+/// bar's popover lists them by name, as the picker does.
 #[test]
 fn a_leads_draft_checks_its_projects_in_its_list() {
     let rho_home = tempfile::tempdir().expect("a rho home");
@@ -137,6 +138,16 @@ fn a_leads_draft_checks_its_projects_in_its_list() {
     ui.click("toggle-settled");
     ui.shot("projects");
     badges_fan_apart(&mut ui);
+
+    ui.click("added-dirs-button");
+    ui.wait_until("the popover lists them", |window, _, _| {
+        is_visible(window, "added-dir-1")
+    });
+    ui.shot("popover");
+    let name =
+        |label: Option<String>| label.and_then(|label| Some(label.split_once(", ")?.0.to_owned()));
+    let listed = [ui.label("added-dir-0"), ui.label("added-dir-1")].map(name);
+    assert_eq!(listed, [Some("rho".into()), Some("rho-ui".into())]);
 }
 
 /// What [`check_by_search`] searches for. The search matches paths too,
