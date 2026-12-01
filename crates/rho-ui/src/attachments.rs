@@ -319,12 +319,17 @@ fn sniff(bytes: &[u8]) -> Sniffed {
 }
 
 /// The image a clipboard entry holds, in the format its bytes are, which
-/// may not be the one the copying app named.
+/// may not be the one the copying app named. A BMP goes as a PNG of its
+/// pixels: GPUI's Windows clipboard gives a copy offered only as a bitmap
+/// (`CF_DIB`) as one, and rho takes no BMP.
 ///
 /// # Errors
 ///
 /// Says why when the bytes are not an image rho takes.
 pub(crate) fn from_clipboard(image: &gpui_kit::Image) -> Result<Image, String> {
+    if image::guess_format(&image.bytes).is_ok_and(|format| format == image::ImageFormat::Bmp) {
+        return bmp_as_png(&image.bytes);
+    }
     match sniff(&image.bytes) {
         Sniffed::Image(format) => Ok(Image::new(format, image.bytes.as_slice())),
         Sniffed::OtherImage(mime_type) => Err(format!(
@@ -332,6 +337,18 @@ pub(crate) fn from_clipboard(image: &gpui_kit::Image) -> Result<Image, String> {
         )),
         Sniffed::NotImage => Err("the clipboard's image data isn't an image".to_owned()),
     }
+}
+
+/// `bmp` re-encoded as a PNG. A 32-bit bitmap's fourth byte, which
+/// screenshots leave 0, is read as padding, so the PNG is opaque.
+fn bmp_as_png(bmp: &[u8]) -> Result<Image, String> {
+    let pixels = image::load_from_memory_with_format(bmp, image::ImageFormat::Bmp)
+        .map_err(|_| "its BMP data doesn't read".to_owned())?;
+    let mut png = Vec::new();
+    pixels
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|error| format!("it didn't convert to PNG: {error}"))?;
+    Ok(Image::new(ImageFormat::Png, png))
 }
 
 /// A file read to attach: the attachment, and for a file that goes by its

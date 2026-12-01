@@ -8233,6 +8233,29 @@ fn pasted_png(width: u32, height: u32, rgba: [u8; 4]) -> gpui_kit::Image {
     )
 }
 
+/// A 32-bit bitmap of one colour, as GPUI's Windows clipboard reads a
+/// copied one: `CF_DIB` behind a file header, its alpha bytes 0 as
+/// screenshots leave them.
+fn pasted_bitmap(width: u32, height: u32, [r, g, b, _]: [u8; 4]) -> gpui_kit::Image {
+    const HEADERS: u32 = 14 + 40;
+    let mut bmp = Vec::new();
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&(HEADERS + width * height * 4).to_le_bytes());
+    bmp.extend_from_slice(&[0; 4]);
+    bmp.extend_from_slice(&HEADERS.to_le_bytes());
+    // BITMAPINFOHEADER: one plane, 32 bits a pixel, uncompressed (BI_RGB).
+    bmp.extend_from_slice(&40_u32.to_le_bytes());
+    bmp.extend_from_slice(&width.to_le_bytes());
+    bmp.extend_from_slice(&height.to_le_bytes());
+    bmp.extend_from_slice(&1_u16.to_le_bytes());
+    bmp.extend_from_slice(&32_u16.to_le_bytes());
+    bmp.extend_from_slice(&[0; 24]);
+    for _ in 0..width * height {
+        bmp.extend_from_slice(&[b, g, r, 0]);
+    }
+    gpui_kit::Image::from_bytes(ImageFormat::Bmp, bmp)
+}
+
 /// The bytes of each image in `attachments`.
 fn image_bytes(attachments: &[Attachment]) -> Vec<&[u8]> {
     let images = attachments
@@ -8357,7 +8380,26 @@ fn pasted_images_show_as_removable_tiles() {
         "the wide image is the one left"
     );
 
-    // rho takes no BMP; only the start of one is read.
+    // A bitmap, as Windows offers a copy, goes as a PNG of its pixels:
+    // opaque, though the copy leaves its alpha bytes 0.
+    ui.paste(pasted_bitmap(48, 32, BLUE));
+    ui.wait_until("the bitmap's tile", |window, _, _| {
+        composer_attachments(window) == [1, 4]
+    });
+    let prompt = held(&mut ui);
+    let [_, Attachment::Image(converted)] = prompt.attachments() else {
+        panic!("the wide image and the bitmap: {:?}", prompt.attachments());
+    };
+    assert_eq!(converted.format(), rho_ui_core::ImageFormat::Png);
+    let pixels = image::load_from_memory_with_format(converted.bytes(), image::ImageFormat::Png)
+        .expect("a PNG that reads")
+        .to_rgba8();
+    assert_eq!(
+        pixels,
+        image::RgbaImage::from_pixel(48, 32, image::Rgba(BLUE))
+    );
+
+    // A bitmap that doesn't read is refused; only the start of one is here.
     ui.paste(gpui_kit::Image::from_bytes(
         ImageFormat::Bmp,
         b"BM\0\0".to_vec(),
@@ -8365,7 +8407,7 @@ fn pasted_images_show_as_removable_tiles() {
     ui.wait_until("the refusal", |window, _, _| {
         is_visible(window, "composer-refusal")
     });
-    ui.act(|window, _| assert_eq!(composer_attachments(window), [1], "the rest stay"));
+    ui.act(|window, _| assert_eq!(composer_attachments(window), [1, 4], "the rest stay"));
     assert_eq!(held(&mut ui), prompt);
     ui.shot("refused");
 }
