@@ -156,7 +156,7 @@ pub use session::{
     SessionUpdate, SteerId, ToolCall, ToolContent, ToolKind, ToolStatus, TurnId, Urgency, Usage,
     UserMessage, Worktree,
 };
-pub use session_tree::{SessionTree, TreeRow, Versions};
+pub use session_tree::{Outlined, SessionTree, TreeRow, Versions};
 #[cfg(not(target_family = "wasm"))]
 pub use ssh::{SshLink, SshTarget, MAX_SHELLS};
 pub use timeline::{

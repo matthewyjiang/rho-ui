@@ -6,8 +6,8 @@ use gpui_kit::{App, Entity, ScrollHandle, SharedString, Subscription, WeakEntity
 
 use super::{
     brief::BriefSurface, context::ContextSurface, diff::DiffSurface, files::FilesSurface,
-    hooks::HooksSurface, lead_work::WorkSurface, pull_request::PullRequestSurface,
-    terminal::TerminalTab, Surface,
+    history::HistorySurface, hooks::HooksSurface, lead_work::WorkSurface,
+    pull_request::PullRequestSurface, terminal::TerminalTab, Surface,
 };
 use crate::{leads::Kind, machines::Place, session_view::SessionView};
 
@@ -45,6 +45,8 @@ pub(super) enum Tab {
     Context(Entity<ContextSurface>),
     /// The hooks the session runs, and their latest runs.
     Hooks(Entity<HooksSurface>),
+    /// The session's conversation tree, and the moves along it.
+    History(Entity<HistorySurface>),
     /// The session's PRs, one at a time, with the subscription that
     /// redraws the panel as its label changes.
     PullRequest {
@@ -77,6 +79,7 @@ impl Tab {
             Tab::Brief(_) => (Surface::Brief, 1),
             Tab::Context(_) => (Surface::Context, 1),
             Tab::Hooks(_) => (Surface::Hooks, 1),
+            Tab::History(_) => (Surface::History, 1),
             Tab::PullRequest { .. } => (Surface::PullRequest, 1),
             Tab::Terminal { number, .. } => (Surface::Terminal, *number),
             Tab::SideChat { number, .. } => (Surface::SideChat, *number),
@@ -104,7 +107,8 @@ impl Tab {
             | Tab::Work(_)
             | Tab::Brief(_)
             | Tab::Context(_)
-            | Tab::Hooks(_) => self.key().surface.label().into(),
+            | Tab::Hooks(_)
+            | Tab::History(_) => self.key().surface.label().into(),
         }
     }
 }
@@ -218,7 +222,8 @@ impl TabSet {
             | Surface::Work
             | Surface::Brief
             | Surface::Context
-            | Surface::Hooks => 1,
+            | Surface::Hooks
+            | Surface::History => 1,
         };
         TabKey { surface, number }
     }

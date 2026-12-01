@@ -64,3 +64,13 @@ The hooks the session runs, what each one runs, and their latest runs. Settings 
 - **An edited hooks file doesn't apply by itself.** The session keeps running the hooks it loaded, and the tab marks those the file added (**Not loaded**) and dropped (**Dropped on reload**) until you reload. A reload during a turn is refused; reload once it ends.
 - **rho refuses a reload** while a hooks file doesn't validate, keeping the hooks the session ran, and when the file adds a blocking hook to a session that started without one, or an observing hook to one without those: such a hook loads once the session is opened again.
 - **Project hooks need trust.** rho skips a project's `.rho/hooks.toml` unless `RHO_TRUST_PROJECT_HOOKS=1` is set where the session's machine gets its environment.
+
+## History
+
+The session's conversation as a tree: each prompt down the current path, and the branches you left, each under the turn it split from. Open a row for what you can do from it: the moves its message offers in the transcript (see [Going back](./turns#going-back)), or, off the current path, switching to that branch.
+
+- **It needs rho 3.9 or newer** on the session's machine; an older one says to update rho.
+- **It reads between turns**: when the session is opened, when a turn ends, and after each move. The moves wait while a turn runs.
+- **Switching to a branch continues from its newest turn**, not from the row you opened, and, like the other moves, changes no files.
+- **A row counts the file changes rho checkpointed** in its turn, and in the turns that carried it on, such as one that delivered background results: a file changed in two of them counts twice. Its "also ran" names the tools whose effects a rewind can't undo. Rewinding goes back past every later turn too (see [Going back](./turns#going-back)).
+- **A row shows the start of its prompt**: rho keeps a row's first 200 characters.

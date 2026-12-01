@@ -50,6 +50,7 @@
 mod find_bar;
 mod handoff;
 mod history;
+pub(crate) use history::{HistoryShown, Moves};
 mod rewind_dialog;
 mod side_chat;
 
@@ -1225,7 +1226,7 @@ impl SessionView {
             (true, None, None) => {
                 self.busy_since = Some(now);
                 self.transcript.expect_turn(now);
-                self.history.turn_began();
+                self.history_turn_began();
             }
             (false, Some(_), _) => {
                 self.busy_since = None;

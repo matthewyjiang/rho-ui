@@ -198,6 +198,7 @@ gpui_kit::assets::icon_assets!(
         Columns2,
         Rows2,
         ClipboardPaste,
+        ListTree,
         Pencil,
         Pin,
         PinOff,

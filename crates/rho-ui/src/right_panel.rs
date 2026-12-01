@@ -15,7 +15,8 @@
 //! started, and its `brief.md`. Context shows how full the session's
 //! context window is and what fills it, and opens from the context ring in
 //! its composer too ([`RightPanel::show_context`]). Hooks shows the hooks
-//! the session runs and reloads them. With none open, the panel lists the
+//! the session runs and reloads them. History shows the session's
+//! conversation tree, and moves along it. With none open, the panel lists the
 //! surfaces to open; + in the header opens a menu of the rest. Each
 //! session has its own tabs ([`TabSet`]): switching sessions switches
 //! tabs, and a session's first time on screen it has none, but a lead's
@@ -33,6 +34,7 @@ mod brief;
 mod context;
 mod diff;
 mod files;
+mod history;
 mod hooks;
 mod lead_work;
 mod pull_request;
@@ -66,6 +68,7 @@ use self::brief::BriefSurface;
 use self::context::ContextSurface;
 use self::diff::DiffSurface;
 use self::files::FilesSurface;
+use self::history::HistorySurface;
 #[cfg(test)]
 pub(crate) use self::hooks::HooksRead;
 use self::hooks::{HooksSurface, Why};
@@ -136,12 +139,15 @@ pub(crate) enum Surface {
     Context,
     /// The hooks the session runs, and their latest runs.
     Hooks,
+    /// The session's conversation tree: each prompt, the branches left
+    /// behind, and the moves along it.
+    History,
 }
 
 impl Surface {
     /// Every surface, in the order the panel lists them: a lead's own
     /// first.
-    const ALL: [Surface; 10] = [
+    const ALL: [Surface; 11] = [
         Surface::Work,
         Surface::Brief,
         Surface::Files,
@@ -152,6 +158,7 @@ impl Surface {
         Surface::Background,
         Surface::Context,
         Surface::Hooks,
+        Surface::History,
     ];
 
     /// A lead's own surfaces, which no other session offers, in the order
@@ -171,6 +178,7 @@ impl Surface {
             Surface::Brief => "brief",
             Surface::Context => "context",
             Surface::Hooks => "hooks",
+            Surface::History => "history",
         }
     }
 
@@ -186,6 +194,7 @@ impl Surface {
             Surface::Brief => "Brief",
             Surface::Context => "Context",
             Surface::Hooks => "Hooks",
+            Surface::History => "History",
         }
     }
 
@@ -201,6 +210,7 @@ impl Surface {
             Surface::Brief => Lucide::NotebookText,
             Surface::Context => Lucide::Gauge,
             Surface::Hooks => Lucide::Webhook,
+            Surface::History => Lucide::ListTree,
         }
     }
 
@@ -493,7 +503,8 @@ impl RightPanel {
             | Tab::Work(_)
             | Tab::Brief(_)
             | Tab::Context(_)
-            | Tab::Hooks(_) => false,
+            | Tab::Hooks(_)
+            | Tab::History(_) => false,
         })
     }
 
@@ -669,6 +680,10 @@ impl RightPanel {
                 Tab::Hooks(hooks) => read_hooks(&set.view, hooks, Why::Again, cx),
                 Tab::PullRequest { view, .. } if why == Reload::TurnEnded => {
                     view.update(cx, PullRequestSurface::turn_ended);
+                }
+                // It follows the view the set follows now.
+                Tab::History(history) => {
+                    history.update(cx, |history, cx| history.follow(&set.view, cx));
                 }
                 Tab::Background
                 | Tab::Work(_)
@@ -855,6 +870,15 @@ impl RightPanel {
                 }
                 Tab::Hooks(hooks)
             }
+            Surface::History => {
+                // A tab opens only in a session's set; past one, it shows
+                // nothing.
+                let view = self
+                    .sets
+                    .get(session)
+                    .map_or_else(WeakEntity::new_invalid, |set| set.view.clone());
+                Tab::History(cx.new(|cx| HistorySurface::new(&view, cx)))
+            }
             Surface::Work | Surface::Brief => {
                 let sources = LeadSources {
                     workspaces: &self.workspaces,
@@ -893,7 +917,8 @@ impl RightPanel {
             | Surface::Terminal
             | Surface::SideChat
             | Surface::Context
-            | Surface::Hooks => unreachable!("{surface:?} is not a lead's own"),
+            | Surface::Hooks
+            | Surface::History => unreachable!("{surface:?} is not a lead's own"),
         }
     }
 
@@ -1400,6 +1425,7 @@ impl RightPanel {
             Tab::Brief(brief) => brief.clone().into_any_element(),
             Tab::Context(context) => context.clone().into_any_element(),
             Tab::Hooks(hooks) => hooks.clone().into_any_element(),
+            Tab::History(history) => history.clone().into_any_element(),
             Tab::PullRequest { view, .. } => view.clone().into_any_element(),
             Tab::Terminal { view, .. } => view.clone().into_any_element(),
             Tab::SideChat { view, .. } => view.clone().into_any_element(),

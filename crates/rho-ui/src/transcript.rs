@@ -501,6 +501,15 @@ impl Transcript {
             })
     }
 
+    /// Scrolls to entry `ix`'s row.
+    pub(crate) fn scroll_to_entry(&self, ix: usize, cx: &mut App) {
+        if let Some(row) = self.timeline.row_of(ix) {
+            let item = self.items.borrow().of(row..row + 1).start;
+            self.scroller
+                .update(cx, |scroller, cx| scroller.scroll_to_item(item, cx));
+        }
+    }
+
     pub(crate) fn scroller(&self) -> &Entity<MessageScrollerState> {
         &self.scroller
     }
