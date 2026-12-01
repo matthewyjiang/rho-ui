@@ -5,12 +5,15 @@
 //! finished part starts folded under a header that counts it, and stays as
 //! the user leaves it while the tab is open. A session's row opens it, as its
 //! row in the sidebar does; a PR linked to the lead shows in the lead's Pull
-//! request surface. It redraws as the sidebar's list and the PRs change.
+//! request surface. Every row is one line, as tall as the others: its
+//! title, then its state at its right end. It redraws as the sidebar's list
+//! and the PRs change.
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{AccordionTrigger, TestSupportExt as _};
 use gpui_kit::component::{
-    collapsible::Collapsible, h_flex, list::ListItem, v_flex, ActiveTheme as _, GlobalState, Icon,
-    IconName, Sizable as _, StyledExt as _, ThemeStyled as _,
+    collapsible::Collapsible, h_flex, list::ListItem, tooltip::Tooltip, v_flex, ActiveTheme as _,
+    GlobalState, Icon, IconName, Sizable as _, StyledExt as _, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -22,16 +25,20 @@ use rho_ui_core::{LinkedPullRequest, PullRequestId, PullRequestState};
 
 use super::{message, RightPanel};
 use crate::{
+    design::{self, space},
     machines::SessionKey,
     pr_mark::{pr_mark, pr_pill},
     pull_requests::{Mark, PullRequests},
     session_list::Status,
-    sidebar::SidebarView,
+    sidebar::{self, SidebarView},
     work::Disclosure,
 };
 
-/// What a session's row says while it has no PR.
-const NO_PULL_REQUEST: &str = "No pull request yet";
+/// What a session's row says while it has no PR, nor a status.
+const NO_PULL_REQUEST: &str = "No PR yet";
+
+/// What a row's eye says, while the agent watches its PR.
+const WATCHED: &str = "Watched by the agent";
 
 /// What the row of a linked PR the daemon couldn't read says. Its Pull
 /// request surface says why.
@@ -77,7 +84,7 @@ struct Worker {
     status: Option<Status>,
 }
 
-/// Whose a started session's PR is.
+/// Whose a row's PR is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
     /// The lead links it too, so the lead's Pull request surface can show
@@ -87,7 +94,7 @@ enum Link {
     Session,
 }
 
-/// A started session's PR, as its sidebar row marks it.
+/// A row's PR, as a session's sidebar row marks it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pr<'a> {
     mark: Mark<'a>,
@@ -254,8 +261,13 @@ impl WorkSurface {
     }
 
     /// `mark` as a button that shows its PR in the lead's Pull request
-    /// surface.
+    /// surface. It leaves "watched" to the row's eye, so a pill is as wide
+    /// as its number and checks make it.
     fn pill(mark: Mark<'_>, cx: &Context<'_, Self>) -> AnyElement {
+        let mark = Mark {
+            watched: false,
+            ..mark
+        };
         let id = mark.pr.id.clone();
         pr_pill(
             SharedString::from(format!("lead-work-pr-{id}")),
@@ -271,59 +283,74 @@ impl WorkSurface {
         .into_any_element()
     }
 
-    /// `item`'s row: its PR's mark and its title over what its session is
-    /// doing, as the sidebar words it, or why its PR can't be read. A
-    /// session's opens it; a PR's alone shows it.
+    /// The right end of row `row_id`, whose PR is `pr`: what its session is
+    /// doing, as an icon; an eye while the agent watches the PR; and its
+    /// mark, a pill when the lead links it. A session at rest watching this
+    /// PR shows the eye alone, as its status would be a second eye.
+    fn pr_state(
+        row_id: &str,
+        Pr { mark, link }: Pr<'_>,
+        status: Option<Status>,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let status = status.filter(|status| !(mark.watched && *status == Status::Watching));
+        h_flex()
+            .flex_shrink_0()
+            .gap(space::SIBLING)
+            .children(status.map(|status| status_mark(row_id, status, Word::InTooltip, cx)))
+            .when(mark.watched, |this| this.child(watched_mark(row_id, cx)))
+            .child(match link {
+                Link::Lead => Self::pill(mark, cx),
+                Link::Session => div()
+                    .text_xs()
+                    .child(pr_mark(&mark, cx.theme()))
+                    .into_any_element(),
+            })
+            .into_any_element()
+    }
+
+    /// `item`'s row: its title, then its state: its PR's, else what its
+    /// session is doing, as the sidebar shows it, or that it has no PR yet;
+    /// or that its PR can't be read. A session's opens it; a PR's alone
+    /// shows it.
     fn render_item(item: Item<'_>, cx: &Context<'_, Self>) -> AnyElement {
         let title = item.title();
         match item {
             Item::Session(worker, pr) => {
-                let mark = pr.map(|pr| match pr.link {
-                    Link::Lead => Self::pill(pr.mark, cx),
-                    Link::Session => div()
-                        .text_xs()
-                        .child(pr_mark(&pr.mark, cx.theme()))
-                        .into_any_element(),
-                });
-                let detail: Option<SharedString> = match (worker.status.map(Status::word), pr) {
-                    (Some(word), Some(_)) => Some(word.into()),
-                    (Some(word), None) => Some(format!("{word} · {NO_PULL_REQUEST}").into()),
-                    (None, Some(_)) => None,
-                    (None, None) => Some(NO_PULL_REQUEST.into()),
+                let row_id = format!("lead-work-item-{}", worker.id);
+                let state = match (pr, worker.status) {
+                    (Some(pr), status) => Self::pr_state(&row_id, pr, status, cx),
+                    (None, Some(status)) => status_mark(&row_id, status, Word::Shown, cx),
+                    (None, None) => note(NO_PULL_REQUEST, cx),
                 };
                 let id = worker.id.clone();
-                row(
-                    format!("lead-work-item-{}", worker.id),
-                    title,
-                    mark,
-                    detail,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
-                .into_any_element()
+                row(&row_id, title, state, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
+                    .into_any_element()
             }
             Item::PullRequest(mark) => {
+                let row_id = format!("lead-work-item-{}", mark.pr.id);
+                let pr = Pr {
+                    mark,
+                    link: Link::Lead,
+                };
+                let state = Self::pr_state(&row_id, pr, None, cx);
                 let id = mark.pr.id.clone();
-                let pill = Self::pill(mark, cx);
-                row(format!("lead-work-item-{id}"), title, Some(pill), None, cx)
+                row(&row_id, title, state, cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_pull_request(&id, window, cx);
                     }))
                     .into_any_element()
             }
             Item::Unreadable(id) => {
+                let row_id = format!("lead-work-item-{id}");
+                let state = note(UNREADABLE, cx);
                 let id = id.clone();
-                row(
-                    format!("lead-work-item-{id}"),
-                    title,
-                    None,
-                    Some(UNREADABLE.into()),
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.show_pull_request(&id, window, cx);
-                }))
-                .into_any_element()
+                row(&row_id, title, state, cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_pull_request(&id, window, cx);
+                    }))
+                    .into_any_element()
             }
         }
     }
@@ -428,39 +455,83 @@ fn header_type<E: Styled>(header: E, cx: &App) -> E {
         .text_color(cx.theme().muted_foreground)
 }
 
-/// A row with element ID `id`: `mark` and `title` on its first line, and
-/// `detail`, muted and small, under them.
-fn row(
-    id: String,
-    title: SharedString,
-    mark: Option<AnyElement>,
-    detail: Option<SharedString>,
-    cx: &App,
-) -> ListItem {
-    let theme = cx.theme();
-    ListItem::new(SharedString::from(id))
+/// Whether [`status_mark`] spells out what a session is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Word {
+    Shown,
+    /// Beside a PR's mark, where the row has no room for it.
+    InTooltip,
+}
+
+/// What a session is doing, in row `row_id`, with the icon and color of
+/// its row in the sidebar.
+fn status_mark(row_id: &str, status: Status, word: Word, cx: &App) -> AnyElement {
+    let (icon, color) = sidebar::status_icon(status, cx.theme());
+    let label = status.word();
+    h_flex()
+        .id(SharedString::from(format!("{row_id}-status")))
+        .test_support()
+        .aria_label(label)
+        .flex_shrink_0()
+        .gap_1()
+        .text_xs()
+        .text_color(color)
+        .child(icon.xsmall())
+        .map(|this| match word {
+            Word::Shown => this.child(label),
+            Word::InTooltip => {
+                this.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            }
+        })
+        .into_any_element()
+}
+
+/// The eye that says the agent watches row `row_id`'s PR.
+fn watched_mark(row_id: &str, cx: &App) -> AnyElement {
+    div()
+        .id(SharedString::from(format!("{row_id}-watched")))
+        .test_support()
+        .aria_label(WATCHED)
+        .tooltip(|window, cx| Tooltip::new(WATCHED).build(window, cx))
+        .flex_shrink_0()
+        .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(Lucide::Eye).xsmall())
+        .into_any_element()
+}
+
+/// `text`, small and muted, at a row's right end.
+fn note(text: &'static str, cx: &App) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+        .into_any_element()
+}
+
+/// Row `id`, [`design::LIST_ROW`] tall whatever it holds: `title`, cut to
+/// fit, then `state` at its right end, so every title starts at one edge.
+fn row(id: &str, title: SharedString, state: AnyElement, cx: &App) -> ListItem {
+    ListItem::new(SharedString::from(id.to_owned()))
         .accessibility_label(title.clone())
+        .h(design::LIST_ROW)
         .px_2()
-        .py_1()
-        .rounded(theme.radius)
+        .rounded(cx.theme().radius)
         .child(
-            v_flex()
+            h_flex()
                 .min_w_0()
-                .gap_0p5()
+                .gap(space::GROUP)
+                .text_sm()
                 .child(
-                    h_flex()
-                        .min_w_0()
-                        .gap_2()
-                        .text_sm()
-                        .children(mark)
-                        .child(div().min_w_0().truncate().child(title)),
-                )
-                .children(detail.map(|detail| {
                     div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(detail)
-                })),
+                        .id(SharedString::from(format!("{id}-title")))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(title),
+                )
+                .child(state),
         )
 }
 
