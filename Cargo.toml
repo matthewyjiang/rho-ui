@@ -37,8 +37,10 @@ rust-version = "1.98"
 # question's clock only once it is the session's oldest open request
 # (`InputTimeout::queued`, `SessionEvent::InputTimeoutStarted`), and says
 # how the daemon ends before it closes each connection
-# (`rho/daemon/stopping`, the `stopping_notice` hello feature).
-rho-protocol = "1.8.0"
+# (`rho/daemon/stopping`, the `stopping_notice` hello feature). 1.9 counts
+# the other connected clients in `rho/daemon/status`, and says which
+# background work a session waits on (`awaited`).
+rho-protocol = "1.9.0"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.11.0", features = ["syntect"] }
 
