@@ -924,10 +924,11 @@ fn a_prompt_past_the_message_limit_is_refused_and_the_connection_lives() {
     });
 }
 
-/// What a restart would cost reaches the app both ways rho says it: in the
-/// refusal of a daemon older than rho-ui, which a restart fixes, and in the
+/// What a restart would cost reaches the app every way rho says it: in the
+/// refusal of a daemon older than rho-ui, which a restart fixes, in the
 /// answer of one of another build, which a restart replaces with the
-/// client's.
+/// client's, and in the status of a connected one, whose other clients only
+/// a daemon from rho 3.9 on counts.
 #[test]
 fn a_daemon_that_needs_a_restart_says_what_it_costs() {
     let fake = FakeDaemon::start(Script::default());
@@ -956,6 +957,11 @@ fn a_daemon_that_needs_a_restart_says_what_it_costs() {
         daemon.restart().await.expect("the restart");
         let (daemon, _events) = connect(&fake).await;
         assert_eq!(daemon.info().skew(), None, "the restart ran this build");
+
+        let clients = || async { daemon.status().await.expect("the status").clients };
+        assert_eq!(clients().await, None, "an older daemon counts none");
+        fake.set_clients(Some(2));
+        assert_eq!(clients().await, Some(2));
     });
 }
 

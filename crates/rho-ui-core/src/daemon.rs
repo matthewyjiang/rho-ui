@@ -439,6 +439,10 @@ pub struct DaemonStatus {
     /// under way or waiting for a person, logins, and sessions with
     /// background work.
     pub in_progress: u64,
+    /// How many other clients are connected, which stopping or restarting
+    /// it would disconnect; `None` from a daemon older than rho 3.9, which
+    /// doesn't count them.
+    pub clients: Option<u64>,
     /// The upgrade it waits to run, if its program was replaced.
     pub upgrade: Option<PendingUpgrade>,
 }
@@ -941,10 +945,12 @@ impl Daemon {
     pub async fn status(&self) -> Result<DaemonStatus, DaemonError> {
         let status = self
             .client
-            .request::<methods::Status>(&StatusParams {})
+            .request::<methods::StatusAnswered>(&StatusParams {})
             .await?;
+        let (clients, status) = (status.clients, status.status);
         Ok(DaemonStatus {
             in_progress: status.in_progress,
+            clients,
             upgrade: status.upgrade.map(|upgrade| PendingUpgrade {
                 version: upgrade.version,
                 waiting_for: upgrade.waiting_for,
