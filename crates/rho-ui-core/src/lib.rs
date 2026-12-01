@@ -41,8 +41,8 @@ pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundW
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
 pub use daemon::{
     Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus,
-    DaemonTarget, Detached, Enablement, Excerpt, ExcerptRole, HooksFileRead, IfExists, Location,
-    PendingUpgrade, PluginError, PromptKey, PullRequestError, Report, ReportError,
+    DaemonTarget, Detached, Enablement, Excerpt, ExcerptRole, HooksFileRead, IfExists, JobFeed,
+    Location, PendingUpgrade, PluginError, PromptKey, PullRequestError, Report, ReportError,
     ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview, SearchHit, SearchPage,
     SessionId, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError,
     Unsteered, VersionFix, VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,

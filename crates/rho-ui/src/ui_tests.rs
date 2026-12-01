@@ -28,8 +28,8 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
-        report, write_program, Answers, FakeDaemon, ProjectHooks, PullRequestMethods, Script,
-        SessionLists, Started, TuiJob, COMPACTED, KEY_AUTH, LOGIN_AUTH, PULL_REQUEST_BODY,
+        report, write_program, Answers, FakeDaemon, JobLists, ProjectHooks, PullRequestMethods,
+        Script, SessionLists, Started, TuiJob, COMPACTED, KEY_AUTH, LOGIN_AUTH, PULL_REQUEST_BODY,
         QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY, SUBAGENT_AGENT, SUBAGENT_MODEL,
         SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WORKFLOW_ERROR,
     },
@@ -4721,6 +4721,53 @@ fn a_job_started_elsewhere_is_listed_attached_and_steered() {
     ui.shot("steered");
 }
 
+/// A daemon that pushes its job list tells the sidebar the moment a turn
+/// started elsewhere ends, with the clock still, and the app asks it for
+/// the list once however long it then sits idle.
+#[test]
+fn the_sidebar_follows_pushed_jobs_without_asking_again() {
+    let script = Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    };
+    let mut ui = Harness::start_with("jobs-pushed", script, &[]);
+    ui.wait_until("the running job", |window, _, _| {
+        is_visible(window, "session-local-tui-1-busy")
+    });
+    ui.send_from_elsewhere(TUI_SESSION, "wrap up", Send::Steer);
+    ui.wait_until(
+        "the turn over, on a clock that hasn't moved",
+        |window, _, _| is_visible(window, "session-local-tui-1-done"),
+    );
+    ui.cx.advance_clock(crate::app::UPGRADE_POLL * 2);
+    ui.frame();
+    assert_eq!(
+        ui.fake().job_lists(),
+        1,
+        "the list followed, never asked again"
+    );
+}
+
+/// A daemon from before rho 3.10 pushes nothing, so the sidebar asks it
+/// again on a timer.
+#[test]
+fn the_sidebar_polls_a_daemon_that_pushes_no_jobs() {
+    let script = Script {
+        tui_job: TuiJob::Running,
+        jobs: JobLists::Polled,
+        ..Script::default()
+    };
+    let mut ui = Harness::start_with("jobs-polled", script, &[]);
+    ui.wait_until("the running job", |window, _, _| {
+        is_visible(window, "session-local-tui-1-busy")
+    });
+    ui.send_from_elsewhere(TUI_SESSION, "wrap up", Send::Steer);
+    advance_until(&mut ui, crate::app::JOB_POLL, "the turn over", |ui| {
+        ui.label("session-local-tui-1-done").is_some()
+    });
+    assert!(ui.fake().job_lists() > 1, "the list asked for again");
+}
+
 /// A steer the provider has already taken waits above the box like any
 /// other, but offers no way to take it back: it applies whatever happens.
 #[test]
@@ -4837,6 +4884,32 @@ fn a_turn_finished_off_screen_is_done_until_opened() {
     ui.click("session-local-tui-1");
     ui.wait_until("the session open and the row seen", |window, _, app| {
         app.active_session().is_some() && !is_visible(window, "session-local-tui-1-done")
+    });
+}
+
+/// Background work a session waits on that ends with no turn to say so,
+/// as when the session holds its results, keeps the row waiting only until
+/// the sidebar next reads the sessions' background work: no job changes,
+/// so nothing is pushed.
+#[test]
+fn awaited_work_that_ends_with_no_turn_ends_the_wait() {
+    let script = Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("background-held", script);
+    ui.wait_until("the running job", |window, _, _| {
+        is_visible(window, "session-local-tui-1-busy")
+    });
+    ui.send_from_elsewhere(TUI_SESSION, "background", Send::Steer);
+    ui.wait_for_label(
+        "session-local-tui-1-background",
+        "Waiting on background work",
+    );
+    ui.fake()
+        .finish_background_held(&SessionId::from(TUI_SESSION), 0);
+    advance_until(&mut ui, crate::app::JOB_POLL, "the wait over", |ui| {
+        ui.label("session-local-tui-1-done").is_some()
     });
 }
 

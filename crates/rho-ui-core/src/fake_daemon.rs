@@ -18,6 +18,12 @@
 //!   before `list_detailed`, which answers `MethodNotFound`, as
 //!   `rho/session/background/list` does.
 //!   [`FakeDaemon::detailed_lists`] counts the `list_detailed` requests.
+//! - `rho/job/list` lists a job for each session, then the runs no session
+//!   writes. A `follow` gets `rho/job/changed` as the list changes, as from
+//!   rho 3.10, which names `job_changes`, but none for a turn's time alone,
+//!   which rho sends every half second; with [`Script::jobs`]
+//!   [`JobLists::Polled`] the daemon is from before that, and answers every
+//!   list once. [`FakeDaemon::job_lists`] counts the job lists asked for.
 //! - `rho/session/search` finds the saved sessions with a user or agent
 //!   message that holds every word of the query (see `search.rs`).
 //! - `rho/session/mark` saves a session's mark, stamped with the time,
@@ -567,6 +573,22 @@ pub struct Script {
     /// Whether "old"'s replay ends with [`CARDS`] and a reply, as rho saved
     /// them.
     pub old_cards: bool,
+    /// Whether the daemon pushes what changes in its job list, or is from
+    /// before that.
+    pub jobs: JobLists,
+}
+
+/// Whether the fake daemon follows its job list for a client that asks
+/// (`job_changes`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JobLists {
+    /// It names `job_changes`, and pushes changes to a list a client
+    /// follows.
+    #[default]
+    Pushed,
+    /// As a daemon from before rho 3.10: it answers every list once, so a
+    /// client polls.
+    Polled,
 }
 
 /// Whether the fake daemon serves `rho/session/list_detailed`, and with it
@@ -643,6 +665,7 @@ impl FakeDaemon {
             Listener::bind(&socket).expect("the fake daemon binds its socket")
         };
         let service = Arc::new(Fake {
+            jobs: tokio::sync::watch::Sender::new(Arc::new(service::job_list(&state))),
             state: Mutex::new(state),
             restarted: tokio::sync::watch::Sender::new(0),
             closed: tokio::sync::watch::Sender::new(()),
@@ -923,6 +946,12 @@ impl FakeDaemon {
     /// page and each refusal one.
     pub fn detailed_lists(&self) -> usize {
         self.service.lock().detailed_lists
+    }
+
+    /// How many job lists the daemon answered (`rho/job/list`), followed
+    /// or not.
+    pub fn job_lists(&self) -> usize {
+        self.service.lock().job_lists
     }
 
     /// Restarts the daemon in place, as rho does by itself once the
@@ -1273,27 +1302,25 @@ impl FakeDaemon {
     pub fn finish_background(&self, session: &UiSessionId, code: i32) {
         let mut state = self.service.lock();
         let turn = state.next_turn();
-        let session = state
-            .sessions
-            .get_mut(session.as_str())
-            .unwrap_or_else(|| panic!("the fake daemon has no session {session}"));
-        let process = session
-            .background
-            .iter_mut()
-            .find(|work| work.status == BackgroundStatus::Running)
-            .unwrap_or_else(|| panic!("session runs no background process to finish"));
-        process.status = BackgroundStatus::Completed;
-        process.exit_code = Some(code);
-        let told = format!("`{}` exited with {code}.", process.title);
-        let result = Card::new(
-            &format!("Completed · {}", process.title),
-            &told,
-            CardTone::Success,
-        );
-        session.report_background();
+        let session = state.session_mut(session);
+        let (result, told) = session.end_background(code);
         if session.turn.is_none() {
             session.wake(turn, &result, &told);
         }
+    }
+
+    /// Has `session`'s oldest running background process exit with exit
+    /// code `code`, as [`Self::finish_background`] does, but starts no
+    /// turn, as when the session holds its results: no job changes.
+    ///
+    /// # Panics
+    ///
+    /// If the session runs no background process: the test has a bug.
+    pub fn finish_background_held(&self, session: &UiSessionId, code: i32) {
+        self.service
+            .lock()
+            .session_mut(session)
+            .end_background(code);
     }
 
     /// Has `session`'s oldest running background process write `text` to
@@ -2388,6 +2415,30 @@ impl FakeSession {
     }
 
     /// Starts a background process `sleep 30` with ID `id`.
+    /// Ends the oldest running background process with exit code `code`,
+    /// and says so: the card that tells the model, and what it says.
+    ///
+    /// # Panics
+    ///
+    /// If the session runs no background process: the test has a bug.
+    fn end_background(&mut self, code: i32) -> (Card, String) {
+        let process = self
+            .background
+            .iter_mut()
+            .find(|work| work.status == BackgroundStatus::Running)
+            .unwrap_or_else(|| panic!("session runs no background process to finish"));
+        process.status = BackgroundStatus::Completed;
+        process.exit_code = Some(code);
+        let told = format!("`{}` exited with {code}.", process.title);
+        let result = Card::new(
+            &format!("Completed · {}", process.title),
+            &told,
+            CardTone::Success,
+        );
+        self.report_background();
+        (result, told)
+    }
+
     fn start_background(&mut self, id: String) {
         self.start_process(id, "sleep 30");
     }
@@ -2964,6 +3015,10 @@ struct State {
     detailed_lists: usize,
     /// How many `rho/session/processes` requests it got.
     process_reads: usize,
+    /// Whether it follows its job list for a client that asks.
+    job_pushes: JobLists,
+    /// How many job lists it answered, followed or not.
+    job_lists: usize,
     /// How many of each the daemon has made, for their IDs.
     new_sessions: u64,
     forks: u64,
@@ -3085,6 +3140,17 @@ async fn refuse(stream: impl AsyncRead + AsyncWrite, mismatch: VersionMismatch, 
 }
 
 impl State {
+    /// Session `id`.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no such session: the test has a bug.
+    fn session_mut(&mut self, id: &UiSessionId) -> &mut FakeSession {
+        self.sessions
+            .get_mut(id.as_str())
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"))
+    }
+
     /// Whether a new connection is closed unanswered, counting it off
     /// [`Self::turn_away`].
     fn turned_away(&mut self) -> bool {
@@ -3155,6 +3221,8 @@ impl State {
             session_lists: script.session_lists,
             detailed_lists: 0,
             process_reads: 0,
+            job_pushes: script.jobs,
+            job_lists: 0,
             new_sessions: 0,
             forks: 0,
             worktrees: 0,
