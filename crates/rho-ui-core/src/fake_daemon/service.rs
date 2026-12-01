@@ -2,8 +2,9 @@
 
 use std::{
     collections::BTreeSet,
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -26,26 +27,27 @@ use rho_protocol::{
     DaemonFeature, DaemonStatus, DaemonStatusAnswer, DetachReason, DetailedSessionSummary,
     ErrorCode, HooksFileGetParams, HooksFileGetResponse, HooksFileSetParams, HooksFileSetResponse,
     HooksListParams, HooksListResponse, InputAnswer, InputAsker, InputRequest, InputRequestId,
-    InputTimeout, ListedBackgroundWork, ListedSessionBackground, LoginStream, McpConfigGetParams,
-    McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse,
-    ModelListParams, ModelWatch, Operation, PermissionMode, PlanApprovalAsk, PluginsInstallParams,
-    PluginsInstallResponse, PluginsListParams, PluginsListResponse, PluginsRemoveParams,
-    PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams,
-    PluginsUpdateResponse, ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse,
-    RestartCost, RpcError, SecretAsk, Service, SessionAnswerParams, SessionAnswerResponse,
-    SessionAttachParams, SessionAttachResponse, SessionBackgroundListAnswer,
-    SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams,
-    SessionCancelResponse, SessionChange, SessionEvent, SessionForkParams, SessionForkResponse,
-    SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams, SessionHooksReloadResponse,
-    SessionListDetailedResponse, SessionMarkParams, SessionMarkResponse, SessionMcpCatalog,
-    SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse,
-    SessionMcpInventory, SessionMcpParams, SessionMcpReloadParams, SessionMcpReloadResponse,
-    SessionMcpResourceParams, SessionMcpResourceResponse, SessionNewParams, SessionNewResponse,
-    SessionProcessesParams, SessionProcessesResponse, SessionPromptParams, SessionPromptResponse,
-    SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
-    SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
-    SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
-    SessionSearchResponse, SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams,
+    InputTimeout, JobWatch, ListedBackgroundWork, ListedSessionBackground, LoginStream,
+    McpConfigGetParams, McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse,
+    McpListParams, McpListResponse, ModelListParams, ModelWatch, Operation, PermissionMode,
+    PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse, PluginsListParams,
+    PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse, PluginsSetEnabledParams,
+    PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse, ProtocolVersion,
+    QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError, SecretAsk, Service,
+    SessionAnswerParams, SessionAnswerResponse, SessionAttachParams, SessionAttachResponse,
+    SessionBackgroundListAnswer, SessionBackgroundStopParams, SessionBackgroundStopResponse,
+    SessionCancelParams, SessionCancelResponse, SessionChange, SessionEvent, SessionForkParams,
+    SessionForkResponse, SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams,
+    SessionHooksReloadResponse, SessionListDetailedResponse, SessionMarkParams,
+    SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
+    SessionMcpCompleteResponse, SessionMcpInventory, SessionMcpParams, SessionMcpReloadParams,
+    SessionMcpReloadResponse, SessionMcpResourceParams, SessionMcpResourceResponse,
+    SessionNewParams, SessionNewResponse, SessionProcessesParams, SessionProcessesResponse,
+    SessionPromptParams, SessionPromptResponse, SessionPullRequestLinkParams,
+    SessionPullRequestLinkResponse, SessionPullRequestListParams, SessionPullRequestListResponse,
+    SessionPullRequestShowParams, SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
+    SessionPullRequestUnlinkResponse, SessionSearchParams, SessionSearchResponse,
+    SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams,
     SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, Subscription,
     SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
     SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
@@ -58,7 +60,8 @@ use super::{
     hold::{self, Answers},
     report, shell_card, shell_output,
     started::StartedChange,
-    surface, Card, FakeSession, SessionLists, Settings, State, Turn, KEY_AUTH, TOOL_IMAGE,
+    surface, Card, FakeSession, JobLists, SessionLists, Settings, State, Turn, KEY_AUTH,
+    TOOL_IMAGE,
 };
 
 #[derive(Debug)]
@@ -69,13 +72,20 @@ pub(super) struct Fake {
     /// Changes at each restart and stop; every connection ends then, as
     /// a daemon restarting or stopping closes them.
     pub(super) closed: tokio::sync::watch::Sender<()>,
+    /// The job list, published again whenever a change to the state
+    /// changes it, for the clients that follow it.
+    pub(super) jobs: tokio::sync::watch::Sender<Arc<JobListResponse>>,
 }
 
 impl Fake {
-    pub(super) fn lock(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .expect("no test panics holding the fake daemon's state")
+    pub(super) fn lock(&self) -> Locked<'_> {
+        Locked {
+            state: self
+                .state
+                .lock()
+                .expect("no test panics holding the fake daemon's state"),
+            jobs: &self.jobs,
+        }
     }
 
     /// Restarts in place, as rho does: the restarted daemon runs the new
@@ -826,11 +836,15 @@ impl Service for Fake {
     }
 
     fn features(&self) -> BTreeSet<DaemonFeature> {
-        if self.lock().says_how_it_ends {
-            BTreeSet::from([DaemonFeature::StoppingNotice])
-        } else {
-            BTreeSet::new()
+        let state = self.lock();
+        let mut features = BTreeSet::new();
+        if state.says_how_it_ends {
+            features.insert(DaemonFeature::StoppingNotice);
         }
+        if state.job_pushes == JobLists::Pushed {
+            features.insert(DaemonFeature::JobChanges);
+        }
+        features
     }
 
     fn ending(&self) -> Option<DaemonEnding> {
@@ -1588,49 +1602,113 @@ impl Service for Fake {
     }
 
     async fn list_jobs(&self) -> JobListResponse {
-        let state = self.lock();
-        let jobs = state.sessions.iter().map(|(id, session)| JobSummary {
-            id: JobId::new(format!("job-{id}")),
-            kind: if session.subagent {
-                JobKind::Subagent
-            } else {
-                JobKind::Session
-            },
-            state: session.state,
-            workspace: session.cwd.clone(),
-            // A session another started runs under that session's job.
-            parent: session
-                .parent
-                .as_ref()
-                .map(|p| JobId::new(format!("job-{p}"))),
-            grant: None,
-            grant_limit: None,
-            session: Some(SessionId::new(id.as_str())),
-            run: None,
-            workflow_run: None,
-            result_pending: false,
-            created_at: 0,
-            updated_at: session.updated_at,
-            error: None,
-            queue: None,
-            worktree: None,
-            worktree_stale: false,
-            live: Some(JobLive {
-                title: session.title.clone(),
-                model: session.settings.model.clone(),
-                turn_elapsed_ms: session.turn.as_ref().map(Turn::elapsed_ms),
-                usage: None,
-                inputs: session
-                    .turn
-                    .iter()
-                    .filter_map(|turn| turn.input.clone())
-                    .collect(),
-            }),
-        });
-        JobListResponse {
-            jobs: jobs.chain(state.extra_jobs.iter().cloned()).collect(),
-        }
+        let mut state = self.lock();
+        state.job_lists += 1;
+        job_list(&state)
     }
+
+    async fn watch_jobs(&self) -> Option<JobWatch> {
+        let mut state = self.lock();
+        if state.job_pushes == JobLists::Polled {
+            return None;
+        }
+        state.job_lists += 1;
+        Some(JobWatch::new(self.jobs.subscribe()))
+    }
+}
+
+/// The job list `state` makes: a job for each session, then the runs no
+/// session writes.
+pub(super) fn job_list(state: &State) -> JobListResponse {
+    let jobs = state.sessions.iter().map(|(id, session)| JobSummary {
+        id: JobId::new(format!("job-{id}")),
+        kind: if session.subagent {
+            JobKind::Subagent
+        } else {
+            JobKind::Session
+        },
+        state: session.state,
+        workspace: session.cwd.clone(),
+        // A session another started runs under that session's job.
+        parent: session
+            .parent
+            .as_ref()
+            .map(|p| JobId::new(format!("job-{p}"))),
+        grant: None,
+        grant_limit: None,
+        session: Some(SessionId::new(id.as_str())),
+        run: None,
+        workflow_run: None,
+        result_pending: false,
+        created_at: 0,
+        updated_at: session.updated_at,
+        error: None,
+        queue: None,
+        worktree: None,
+        worktree_stale: false,
+        live: Some(JobLive {
+            title: session.title.clone(),
+            model: session.settings.model.clone(),
+            turn_elapsed_ms: session.turn.as_ref().map(Turn::elapsed_ms),
+            usage: None,
+            inputs: session
+                .turn
+                .iter()
+                .filter_map(|turn| turn.input.clone())
+                .collect(),
+        }),
+    });
+    JobListResponse {
+        jobs: jobs.chain(state.extra_jobs.iter().cloned()).collect(),
+    }
+}
+
+/// The fake daemon's state, locked. Unlocking it publishes the job list
+/// again when the change made it another, as rho does, though not for a
+/// turn's time alone, which rho sends every half second.
+pub(super) struct Locked<'a> {
+    state: MutexGuard<'a, State>,
+    jobs: &'a tokio::sync::watch::Sender<Arc<JobListResponse>>,
+}
+
+impl Deref for Locked<'_> {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+
+impl DerefMut for Locked<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.state
+    }
+}
+
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        let list = job_list(&self.state);
+        // A list whose time alone moved is kept for the next follower's
+        // answer, and wakes none of those following.
+        self.jobs.send_if_modified(|published| {
+            let moved = !same_but_time(published, &list);
+            *published = Arc::new(list);
+            moved
+        });
+    }
+}
+
+/// Whether job lists `a` and `b` differ in no more than how long each turn
+/// under way has run.
+fn same_but_time(a: &JobListResponse, b: &JobListResponse) -> bool {
+    let timeless = |list: &JobListResponse| {
+        let mut list = list.clone();
+        for live in list.jobs.iter_mut().filter_map(|job| job.live.as_mut()) {
+            live.turn_elapsed_ms = live.turn_elapsed_ms.map(|_| 0);
+        }
+        list
+    };
+    timeless(a) == timeless(b)
 }
 
 /// No settings: every `rho/config/*` method answers rho-protocol's default,

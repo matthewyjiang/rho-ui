@@ -18,6 +18,12 @@
 //!   before `list_detailed`, which answers `MethodNotFound`, as
 //!   `rho/session/background/list` does.
 //!   [`FakeDaemon::detailed_lists`] counts the `list_detailed` requests.
+//! - `rho/job/list` lists a job for each session, then the runs no session
+//!   writes. A `follow` gets `rho/job/changed` as the list changes, as from
+//!   rho 3.10, which names `job_changes`, but none for a turn's time alone,
+//!   which rho sends every half second; with [`Script::jobs`]
+//!   [`JobLists::Polled`] the daemon is from before that, and answers every
+//!   list once. [`FakeDaemon::job_lists`] counts the job lists asked for.
 //! - `rho/session/search` finds the saved sessions with a user or agent
 //!   message that holds every word of the query (see `search.rs`).
 //! - `rho/session/mark` saves a session's mark, stamped with the time,
@@ -567,6 +573,22 @@ pub struct Script {
     /// Whether "old"'s replay ends with [`CARDS`] and a reply, as rho saved
     /// them.
     pub old_cards: bool,
+    /// Whether the daemon pushes what changes in its job list, or is from
+    /// before that.
+    pub jobs: JobLists,
+}
+
+/// Whether the fake daemon follows its job list for a client that asks
+/// (`job_changes`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JobLists {
+    /// It names `job_changes`, and pushes changes to a list a client
+    /// follows.
+    #[default]
+    Pushed,
+    /// As a daemon from before rho 3.10: it answers every list once, so a
+    /// client polls.
+    Polled,
 }
 
 /// Whether the fake daemon serves `rho/session/list_detailed`, and with it
@@ -643,6 +665,7 @@ impl FakeDaemon {
             Listener::bind(&socket).expect("the fake daemon binds its socket")
         };
         let service = Arc::new(Fake {
+            jobs: tokio::sync::watch::Sender::new(Arc::new(service::job_list(&state))),
             state: Mutex::new(state),
             restarted: tokio::sync::watch::Sender::new(0),
             closed: tokio::sync::watch::Sender::new(()),
@@ -923,6 +946,12 @@ impl FakeDaemon {
     /// page and each refusal one.
     pub fn detailed_lists(&self) -> usize {
         self.service.lock().detailed_lists
+    }
+
+    /// How many job lists the daemon answered (`rho/job/list`), followed
+    /// or not.
+    pub fn job_lists(&self) -> usize {
+        self.service.lock().job_lists
     }
 
     /// Restarts the daemon in place, as rho does by itself once the
@@ -2964,6 +2993,10 @@ struct State {
     detailed_lists: usize,
     /// How many `rho/session/processes` requests it got.
     process_reads: usize,
+    /// Whether it follows its job list for a client that asks.
+    job_pushes: JobLists,
+    /// How many job lists it answered, followed or not.
+    job_lists: usize,
     /// How many of each the daemon has made, for their IDs.
     new_sessions: u64,
     forks: u64,
@@ -3155,6 +3188,8 @@ impl State {
             session_lists: script.session_lists,
             detailed_lists: 0,
             process_reads: 0,
+            job_pushes: script.jobs,
+            job_lists: 0,
             new_sessions: 0,
             forks: 0,
             worktrees: 0,

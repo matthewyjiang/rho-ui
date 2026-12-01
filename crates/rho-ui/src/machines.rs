@@ -238,7 +238,8 @@ pub(crate) enum DaemonAction {
 pub(crate) enum Listing {
     /// The saved sessions.
     Sessions,
-    /// The sessions with work under way, polled every second.
+    /// The sessions with work under way, as the daemon pushes or the app
+    /// polls them.
     Jobs,
 }
 

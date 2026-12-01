@@ -34,14 +34,13 @@ use rho_protocol::{
     methods, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo, ConfigGetParams,
     ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams, ConfigSetParams,
     ConfigWriter, DaemonFeature, DaemonNotification, DeleteWork, DetachReason, ErrorCode,
-    FrameError, HelloResponse, IdempotencyKey, IdleWake, JobListParams, LoginId, LoginOutcome,
-    LoginPrompt, ModelListParams, Notifications, RestartParams, SessionAnswerParams,
-    SessionAttachParams, SessionBackgroundListParams, SessionBackgroundStopParams,
-    SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
-    SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
-    SessionObserveParams, SessionPromptParams, SessionRenameParams, SessionSteerParams,
-    SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SignIn, StatusParams,
-    StopParams, TurnOutcome, UnsteerOutcome,
+    FrameError, HelloResponse, IdempotencyKey, IdleWake, LoginId, LoginOutcome, LoginPrompt,
+    ModelListParams, Notifications, RestartParams, SessionAnswerParams, SessionAttachParams,
+    SessionBackgroundStopParams, SessionCancelParams, SessionChange, SessionConfigureParams,
+    SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionHoldParams,
+    SessionListParams, SessionNewParams, SessionObserveParams, SessionPromptParams,
+    SessionRenameParams, SessionSteerParams, SessionSurfaceActionParams, SessionUnsteerParams,
+    SettingChange, SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -51,7 +50,6 @@ use crate::{
     background::BackgroundId,
     exec,
     input::{Answer, InputId},
-    jobs::Jobs,
     link::Link,
     options::{
         ModelRef, OptionChange, SessionOptions, StartedMode, StartedSessionChange,
@@ -71,6 +69,7 @@ use crate::{
 mod auth;
 mod config_files;
 mod configured;
+mod jobs;
 mod marks;
 mod mcp;
 mod models;
@@ -84,6 +83,8 @@ mod tree;
 mod worktrees;
 
 pub use config_files::{HooksFileRead, TableRead};
+pub use jobs::JobFeed;
+use jobs::JobsRoute;
 pub use marks::SessionMark;
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
 pub use plugins::{Enablement, IfExists, PluginError};
@@ -295,6 +296,8 @@ pub struct DaemonInfo {
     skew: Option<RestartCost>,
     home: Option<PathBuf>,
     says_how_it_ends: bool,
+    /// Whether it pushes what changes in its job list (`job_changes`).
+    pushes_jobs: bool,
 }
 
 impl DaemonInfo {
@@ -531,6 +534,14 @@ pub enum DaemonEvent {
 /// The daemon's event stream. It ends when the connection does.
 pub struct DaemonEvents {
     notifications: Notifications,
+    /// Where the job list's changes go: they are no event of their own.
+    jobs: JobsRoute,
+}
+
+impl Drop for DaemonEvents {
+    fn drop(&mut self) {
+        self.jobs.close();
+    }
 }
 
 impl std::fmt::Debug for DaemonEvents {
@@ -543,7 +554,11 @@ impl DaemonEvents {
     /// Waits for the next event; `None` once the connection has closed.
     pub async fn recv(&mut self) -> Option<DaemonEvent> {
         loop {
-            match self.notifications.recv().await? {
+            let Some(notification) = self.notifications.recv().await else {
+                self.jobs.close();
+                return None;
+            };
+            match notification {
                 DaemonNotification::SessionEventEnvelope(envelope) => {
                     let (session, update) = SessionUpdate::from_wire(envelope);
                     return Some(DaemonEvent::Update { session, update });
@@ -590,6 +605,7 @@ impl DaemonEvents {
                 DaemonNotification::DaemonStopping(stopping) => {
                     return Some(DaemonEvent::Stopping(stopping.ending));
                 }
+                DaemonNotification::JobChanged(changed) => self.jobs.send(changed),
                 // Other clients' settings, which this client does not use.
                 _ => {}
             }
@@ -611,6 +627,8 @@ pub struct Daemon {
     /// `MethodNotFound`: this connection lists with `rho/session/list`
     /// alone from then on, and a new one asks again.
     plain_lists: Arc<AtomicBool>,
+    /// Where `rho/job/changed` goes, for [`Self::follow_jobs`].
+    jobs_route: JobsRoute,
 }
 
 /// The machine the daemon runs on, as the sessions this client opens see it.
@@ -743,10 +761,10 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         DaemonTarget::Ssh(target) => ssh::connect(&target, hello, start).await?,
         DaemonTarget::Server(target) => server::connect(&target, hello, start).await?,
     };
+    let features = client.daemon_features();
     let info = DaemonInfo {
-        says_how_it_ends: client
-            .daemon_features()
-            .contains(&DaemonFeature::StoppingNotice),
+        says_how_it_ends: features.contains(&DaemonFeature::StoppingNotice),
+        pushes_jobs: features.contains(&DaemonFeature::JobChanges),
         version: hello.daemon.version,
         pid: hello.daemon.pid,
         skew: hello.skew.map(|skew| skew.restart),
@@ -758,10 +776,12 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         environment: Arc::new(machine.environment),
         link: machine.link,
         plain_lists: Arc::default(),
+        jobs_route: JobsRoute::default(),
     };
     // Each event with when it happened, and a card with what it is about.
     let events = DaemonEvents {
         notifications: notifications.with_session_event_envelopes(),
+        jobs: daemon.jobs_route.clone(),
     };
     Ok((daemon, events))
 }
@@ -988,37 +1008,6 @@ impl Daemon {
             .request::<methods::Restart>(&RestartParams {})
             .await?;
         Ok(())
-    }
-
-    /// Lists the daemon's jobs: the sessions with work under way,
-    /// whichever client started them (a turn running or queued, a request
-    /// waiting for a person, or background work still under way after the
-    /// turn that started it), and the runs each session started. Nothing
-    /// pushes changes to this list; ask again to refresh.
-    ///
-    /// The job list says nothing of the processes a session's turn left
-    /// running, so this reads every session's background work too, and
-    /// counts what the session waits on (`awaited`), not a server it keeps
-    /// running. A daemon from before that list (`MethodNotFound`), or one
-    /// that doesn't say what is awaited, shows only the subagent and
-    /// workflow runs.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the daemon rejects either request or the connection is gone.
-    pub async fn jobs(&self) -> Result<Jobs, DaemonError> {
-        let (list, background) = futures::future::join(
-            self.client.request::<methods::JobList>(&JobListParams {}),
-            self.client
-                .request::<methods::SessionBackgroundListAnswered>(&SessionBackgroundListParams {}),
-        )
-        .await;
-        let background = match background {
-            Ok(background) => background.sessions,
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Vec::new(),
-            Err(error) => return Err(error.into()),
-        };
-        Ok(Jobs::from_list(list?.jobs, &background))
     }
 
     /// Opens a new session in `cwd`, or in a new worktree of the

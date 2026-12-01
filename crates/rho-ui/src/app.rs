@@ -53,6 +53,7 @@ use rho_ui_core::{
 
 mod attention;
 mod daemon_control;
+mod jobs;
 mod opening;
 mod side_chat;
 
@@ -96,9 +97,10 @@ use crate::{
     ToggleSidebar,
 };
 
-/// How often the sidebar asks each daemon which sessions have work under
-/// way. The daemon pushes no such list, so rho's terminal UI polls too, at
-/// 500 ms while it shows jobs. Against a daemon built from rho's
+/// How often the sidebar asks a daemon that doesn't push its job list
+/// (`job_changes`, rho 3.10 on) which sessions have work under way, as
+/// rho's terminal UI polled at 500 ms before it; and how soon a daemon that
+/// does is asked again after it refused a read. Against a daemon built from rho's
 /// `daemon-v3` (bf3af5b) holding one job, a `rho/job/list` round trip
 /// took 0.18 ms at the median and 0.22 ms at the 99th percentile (n = 200),
 /// so once a second is under a thousandth of the connection's time, and a
@@ -215,7 +217,7 @@ struct Connection {
     /// Connects to the daemon, then pumps its events. Dropping or replacing
     /// it stops both.
     task: Task<()>,
-    /// Polls the daemon's jobs while connected; see [`JOB_POLL`].
+    /// Follows the daemon's jobs while connected; see [`jobs`].
     jobs_task: Task<()>,
     /// The jobs as last polled, to tell when they change; `None` until
     /// the connection's first listing, which always reaches the sidebar.
@@ -844,56 +846,7 @@ impl RhoApp {
         self.installs.update(cx, |installs, cx| {
             installs.check(machine, Some(info.version()), cx);
         });
-        let jobs_task = cx.spawn({
-            let (daemon, machine) = (daemon.clone(), machine.clone());
-            async move |this, cx| {
-                let mut asked_upgrade: Option<Instant> = None;
-                loop {
-                    let changed = match daemon.jobs().await {
-                        Ok(jobs) => {
-                            let set = this.update(cx, |this, cx| {
-                                let changed = this.set_jobs(&machine, &jobs, cx);
-                                this.prime_attention(&machine, cx);
-                                changed
-                            });
-                            match set {
-                                Ok(changed) => changed,
-                                Err(_) => return,
-                            }
-                        }
-                        // The event pump reports the connection's end.
-                        Err(DaemonError::Closed) => return,
-                        // One refused listing is no reason to stop asking, but
-                        // the sidebar says why its activity is stale.
-                        Err(error) => {
-                            let shown =
-                                this.update(cx, |this, cx| this.jobs_failed(&machine, &error, cx));
-                            if shown.is_err() {
-                                return;
-                            }
-                            false
-                        }
-                    };
-                    // What an upgrade waits on is the jobs, so it is asked
-                    // after when they change, and now and then besides.
-                    // On the executor's clock, which tests move.
-                    let now = cx.background_executor().now();
-                    let due = asked_upgrade.is_none_or(|at| now - at >= UPGRADE_POLL);
-                    if changed || due {
-                        asked_upgrade = Some(now);
-                        if let Ok(status) = daemon.status().await {
-                            let set = this.update(cx, |this, cx| {
-                                this.set_upgrade(&machine, status.upgrade, cx);
-                            });
-                            if set.is_err() {
-                                return;
-                            }
-                        }
-                    }
-                    cx.background_executor().timer(JOB_POLL).await;
-                }
-            }
-        });
+        let jobs_task = Self::follow_jobs(machine, &daemon, cx);
         if let Some(connection) = self.connection_mut(machine) {
             connection.jobs_task = jobs_task;
             connection.daemon = Some(daemon);

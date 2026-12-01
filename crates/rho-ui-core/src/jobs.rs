@@ -22,8 +22,8 @@ use crate::{
     daemon::SessionId,
 };
 
-/// One listing of the daemon's jobs. Nothing pushes changes to it; list
-/// again with [`crate::Daemon::jobs`] to refresh.
+/// The daemon's jobs at one moment: read once with [`crate::Daemon::jobs`],
+/// or as a [`crate::JobFeed`] keeps them current.
 #[derive(Clone, Debug, Default)]
 pub struct Jobs {
     /// The sessions with work under way, whichever client started them.
@@ -41,21 +41,26 @@ impl Jobs {
     /// that gives the model its result yet: a listing between the two can
     /// show the session at rest until the next one shows that turn.
     pub(crate) fn from_list(jobs: Vec<JobSummary>, background: &[ListedSessionBackground]) -> Self {
-        let awaiting: HashSet<&WireSessionId> = background
-            .iter()
-            .filter(|session| {
-                session
-                    .work
-                    .iter()
-                    .any(|listed| listed.work.status.is_running() && listed.awaited == Some(true))
-            })
-            .map(|session| &session.session)
-            .collect();
         Self {
-            active: Job::from_list(&jobs, &awaiting),
+            active: Job::from_list(&jobs, &awaiting(background)),
             runs: Runs::from_list(jobs),
         }
     }
+}
+
+/// The sessions in `background`, every loaded session's background work,
+/// that wait on some of it still running.
+pub(crate) fn awaiting(background: &[ListedSessionBackground]) -> HashSet<&WireSessionId> {
+    background
+        .iter()
+        .filter(|session| {
+            session
+                .work
+                .iter()
+                .any(|listed| listed.work.status.is_running() && listed.awaited == Some(true))
+        })
+        .map(|session| &session.session)
+        .collect()
 }
 
 /// What a session's job is doing, from `rho/job/list` and its background list.
