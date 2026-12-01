@@ -25,13 +25,14 @@ use rho_protocol::{
     DaemonFeature, DaemonStatus, DetachReason, DetailedSessionSummary, ErrorCode,
     HooksFileGetParams, HooksFileGetResponse, HooksFileSetParams, HooksFileSetResponse,
     HooksListParams, HooksListResponse, InputAnswer, InputAsker, InputRequest, InputRequestId,
-    InputTimeout, LoginStream, McpConfigGetParams, McpConfigGetResponse, McpConfigSetParams,
-    McpConfigSetResponse, McpListParams, McpListResponse, ModelListParams, ModelWatch, Operation,
-    PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse,
-    PluginsListParams, PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse,
-    PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse,
-    ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError, Service,
-    SessionAnswerParams, SessionAnswerResponse, SessionAttachParams, SessionAttachResponse,
+    InputTimeout, ListedBackgroundWork, ListedSessionBackground, LoginStream, McpConfigGetParams,
+    McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse,
+    ModelListParams, ModelWatch, Operation, PermissionMode, PlanApprovalAsk, PluginsInstallParams,
+    PluginsInstallResponse, PluginsListParams, PluginsListResponse, PluginsRemoveParams,
+    PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams,
+    PluginsUpdateResponse, ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse,
+    RestartCost, RpcError, Service, SessionAnswerParams, SessionAnswerResponse,
+    SessionAttachParams, SessionAttachResponse, SessionBackgroundListAnswer,
     SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams,
     SessionCancelResponse, SessionChange, SessionEvent, SessionForkParams, SessionForkResponse,
     SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams, SessionHooksReloadResponse,
@@ -245,12 +246,12 @@ fn start_prompt(
     if prompt == "subagent" {
         return subagent_turn(state, params, turn);
     }
-    if prompt == "background" {
+    if let Some((start, reply)) = starts_process(&prompt) {
         session.turn = Some(turn);
         session.state(JobState::Running);
         session.publish(echo(&turn_id, params));
-        session.start_background(format!("p-{turn_id}"));
-        session.answer(&format!("m-{turn_id}"), "Started `sleep 30`.");
+        start(session, format!("p-{turn_id}"));
+        session.answer(&format!("m-{turn_id}"), reply);
         return Ok(SessionPromptResponse { turn: turn_id });
     }
     if prompt == "/compact" {
@@ -310,6 +311,20 @@ fn start_prompt(
     let (ask, timeout) = other_ask(&prompt).unwrap_or_else(|| (ls_approval(&session.cwd), None));
     session.ask(params, turn, ask, timeout);
     Ok(SessionPromptResponse { turn: turn_id })
+}
+
+/// Starts a background process of a session with the ID it is given.
+type StartProcess = fn(&mut FakeSession, String);
+
+/// How a prompt whose turn starts a background process starts it, and its
+/// reply: "background" starts a task, `sleep 30`, and "service" a service,
+/// `npm run dev`.
+fn starts_process(prompt: &str) -> Option<(StartProcess, &'static str)> {
+    match prompt {
+        "background" => Some((FakeSession::start_background, "Started `sleep 30`.")),
+        "service" => Some((FakeSession::start_service, "Started `npm run dev`.")),
+        _ => None,
+    }
 }
 
 /// Tool calls that publish call `id` of a session's turn, or calls `id-0`,
@@ -947,6 +962,9 @@ impl Service for Fake {
         if params.text == "keep going" {
             return Ok(SessionSteerResponse { id });
         }
+        if let Some((start, _)) = starts_process(&params.text) {
+            start(session, format!("p-{id}"));
+        }
         session.answer(&format!("m-{id}"), &format!("steered: {}", params.text));
         Ok(SessionSteerResponse { id })
     }
@@ -1161,6 +1179,31 @@ impl Service for Fake {
             session.wake(turn, &result, &told);
         }
         Ok(SessionBackgroundStopResponse {})
+    }
+
+    async fn answer_session_background_list(
+        &self,
+    ) -> Result<SessionBackgroundListAnswer, RpcError> {
+        let state = self.lock();
+        if state.session_lists == SessionLists::Plain {
+            return Err(RpcError::new(
+                ErrorCode::MethodNotFound,
+                "this rho daemon does not serve rho/session/background/list",
+            ));
+        }
+        let sessions = state
+            .sessions
+            .iter()
+            .filter(|(_, session)| !session.background.is_empty())
+            .map(|(id, session)| {
+                let work = session.background.iter().map(|work| {
+                    let awaited = session.awaits(&work.item);
+                    ListedBackgroundWork::new(work.clone(), Some(awaited))
+                });
+                ListedSessionBackground::new(SessionId::new(id.as_str()), work.collect())
+            })
+            .collect();
+        Ok(SessionBackgroundListAnswer::new(sessions))
     }
 
     async fn session_processes(

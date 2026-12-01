@@ -4821,6 +4821,81 @@ fn a_turn_finished_off_screen_is_done_until_opened() {
     });
 }
 
+/// A turn that ends off screen while the background process it started
+/// still runs leaves the row waiting on that work, not Done: neither the
+/// title nor a notification calls the user until the work ends and the
+/// turn that reads its result ends too.
+#[test]
+fn a_turn_that_leaves_a_process_running_waits_on_it_off_screen() {
+    let script = Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("background-off-screen", script);
+    ui.wait_until("the job at work", |window, _, _| {
+        window
+            .try_find("session-local-tui-1-busy")
+            .and_then(|status| status.label().map(|label| label.starts_with("Working")))
+            .unwrap_or(false)
+    });
+    ui.blur();
+    ui.send_from_elsewhere(TUI_SESSION, "background", Send::Steer);
+    ui.wait_for_label(
+        "session-local-tui-1-background",
+        "Waiting on background work",
+    );
+    // The burst's wait, on the test's clock.
+    ui.cx.advance_clock(Duration::from_secs(2));
+    ui.frame();
+    let count = |ui: &mut Harness| ui.cx.update(|cx| ui.app.read(cx).attention_count());
+    assert_eq!(count(&mut ui), 0, "the title counts nothing");
+    let posted = Rc::clone(&ui.notifications);
+    assert!(posted.borrow().is_empty(), "nothing is sent");
+    ui.shot("waiting");
+
+    // The process exits; the daemon's turn that tells the model runs, then
+    // ends.
+    ui.fake()
+        .finish_background(&SessionId::from(TUI_SESSION), 0);
+    advance_until(
+        &mut ui,
+        crate::app::JOB_POLL,
+        "the turn that reads the result",
+        |ui| ui.label("session-local-tui-1-busy").is_some(),
+    );
+    ui.send_from_elsewhere(TUI_SESSION, "That's all.", Send::Steer);
+    ui.wait_for_label("session-local-tui-1-done", "Done");
+    ui.cx.advance_clock(Duration::from_secs(2));
+    ui.wait_until("one notification", |_, _, _| posted.borrow().len() == 1);
+}
+
+/// A turn that leaves only a server running, a process started as a
+/// service, settles its session: the row doesn't wait on the server, which
+/// may run for hours.
+#[test]
+fn a_turn_that_leaves_only_a_service_running_does_not_wait_on_it() {
+    let mut ui = Harness::start("service", Script::default());
+    ui.click("new-session");
+    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
+    ui.send("service");
+    ui.wait_until("the turn over, its row at rest", |window, cx, app| {
+        let Some(view) = app.active_session() else {
+            return false;
+        };
+        let session = view.read(cx).session();
+        let serves = session
+            .background()
+            .iter()
+            .any(|work| work.status() == BackgroundStatus::Running);
+        serves
+            && session.state() == &RunState::Idle
+            && is_visible(window, "session-local-new-1")
+            && !is_visible(window, "session-local-new-1-busy")
+            && !is_visible(window, "session-local-new-1-background")
+    });
+    ui.shot("serving");
+}
+
 /// A turn that ends on a remote machine while rho-ui is in the background
 /// counts in the window's title and, a burst's wait later, sends one
 /// notification naming its session; a click on it brings the window back

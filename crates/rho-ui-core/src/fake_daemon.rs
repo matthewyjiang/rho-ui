@@ -15,7 +15,8 @@
 //!   the session that started it, which [`FakeDaemon::start_session`]
 //!   records, as does that session's job in `rho/job/list`. With
 //!   [`Script::session_lists`] [`SessionLists::Plain`], the daemon is from
-//!   before `list_detailed`, which answers `MethodNotFound`.
+//!   before `list_detailed`, which answers `MethodNotFound`, as
+//!   `rho/session/background/list` does.
 //!   [`FakeDaemon::detailed_lists`] counts the `list_detailed` requests.
 //! - `rho/session/search` finds the saved sessions with a user or agent
 //!   message that holds every word of the query (see `search.rs`).
@@ -67,6 +68,12 @@
 //!   [`event_time`], which a reset replays to the second, as rho does.
 //! - The prompt "report" answers with [`report`], a long reply that
 //!   streams in over several events.
+//! - The session's activity turns active before the state that starts a
+//!   turn, and after the state that ends one says whether work it waits on
+//!   still runs: active, or settled. A replay ends with it, as rho's does,
+//!   and a reset replays none of the earlier ones, as rho saves none.
+//! - The prompt "service" starts a background process `npm run dev` as a
+//!   service, which the session doesn't wait on, and answers at once.
 //! - The prompt "background" starts a background process, `sleep 30`, and
 //!   answers at once, leaving it running. Stopping it, or
 //!   [`FakeDaemon::finish_background`], ends it, and the daemon starts a
@@ -142,7 +149,12 @@
 //!   never read: it stays queued until withdrawn or the turn is cancelled.
 //!   The steer "taken" is too, but the provider has taken it
 //!   (`steering_delivered`), so it can't be withdrawn.
-//!   The steer "keep going" is read, and the turn runs on unanswered.
+//!   The steer "keep going" is read, and the turn runs on unanswered. The
+//!   steers "background" and "service" start the background process the
+//!   prompt of that name does, before the answer ends the turn.
+//! - `rho/session/background/list` lists each session's background work as
+//!   its `background` event last said, each item awaited unless it is a
+//!   service.
 //! - Settings are shaped like rho's: four permission modes, three models,
 //!   three reasoning levels, and fast mode. Every session offers the slash
 //!   commands `compact` and `prompt:review` and the skills `pstack` and
@@ -276,8 +288,8 @@ use rho_protocol::{
     DefaultAnswer, DefaultStyle, DetachReason, ErrorCode, InputRequest, McpSecretKind,
     McpSecretSlot, ModelList, PermissionMode, PlanEntry, PlanStatus, ProcessStream,
     ProtocolVersion, Published, Publisher, Question, Resolution, RestartCost, RetryReason,
-    RpcError, Selection, SessionAttachResponse, SessionEvent, StreamEvent, Subscription,
-    ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionMismatch, WorktreeReport,
+    RpcError, Selection, SessionActivity, SessionAttachResponse, SessionEvent, StreamEvent,
+    Subscription, ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionMismatch, WorktreeReport,
     WorktreeVerdict, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
@@ -1842,6 +1854,9 @@ struct FakeSession {
     unloads: u64,
     /// Background work, as the last background event listed it.
     background: Vec<BackgroundWork>,
+    /// The processes of [`Self::background`] started as services, which
+    /// the session doesn't wait on.
+    services: Vec<String>,
     /// What its background processes wrote.
     processes: FakeProcesses,
     /// Whether a prompt "busy" was already refused.
@@ -1883,6 +1898,7 @@ impl FakeSession {
             live_seq: 0,
             unloads: 0,
             background: Vec::new(),
+            services: Vec::new(),
             processes: FakeProcesses::default(),
             refused_busy: false,
             subagent: false,
@@ -1939,10 +1955,25 @@ impl FakeSession {
         let tail = after
             .filter(|after| after.stream == stream && after.seq.0 <= self.live_seq)
             .map(|after| after.seq.0);
-        let (replay, replayed) = match tail {
+        let (replay, mut replayed) = match tail {
             Some(after) => (Replay::Tail, self.tail(after)),
             None => (Replay::Reset, self.transcript()),
         };
+        // A replay ends with the session's activity, under the stream's
+        // last seq, as rho's does; a subagent's stream sends none.
+        let ends_with_activity = matches!(
+            replayed.last(),
+            Some(StreamEvent {
+                event: SessionEvent::Activity { .. },
+                ..
+            })
+        );
+        if !self.subagent && !ends_with_activity {
+            let activity = SessionEvent::Activity {
+                state: self.activity(),
+            };
+            replayed.push(StreamEvent::new(Seq(self.live_seq), activity));
+        }
         let response = SessionAttachResponse {
             stream,
             workspace: self.cwd.clone(),
@@ -2012,6 +2043,7 @@ impl FakeSession {
                     | SessionEvent::ResponseDiscarded
                     | SessionEvent::ProviderRetry { .. } => unsaved,
                     SessionEvent::Background { .. }
+                    | SessionEvent::Activity { .. }
                     | SessionEvent::PullRequests { .. }
                     | SessionEvent::StartedSessionDefaults(_)
                     | SessionEvent::MarkChanged { .. } => false,
@@ -2110,7 +2142,14 @@ impl FakeSession {
         self.history.push(sent);
     }
 
+    /// Publishes the job's `state`; one that starts a turn comes after the
+    /// session's activity turns active, as rho sends them.
     fn state(&mut self, state: JobState) {
+        if state.in_progress() && !self.state.in_progress() {
+            self.publish(SessionEvent::Activity {
+                state: SessionActivity::Active,
+            });
+        }
         let turn = self.turn.as_ref().map(|turn| turn.id.clone());
         self.publish(SessionEvent::State { state, turn });
     }
@@ -2252,14 +2291,45 @@ impl FakeSession {
 
     /// Starts a background process `sleep 30` with ID `id`.
     fn start_background(&mut self, id: String) {
-        self.processes.start(&id, "sleep 30");
+        self.start_process(id, "sleep 30");
+    }
+
+    /// Starts a background process `npm run dev` with ID `id` as a
+    /// service, which the session doesn't wait on.
+    fn start_service(&mut self, id: String) {
+        self.services.push(id.clone());
+        self.start_process(id, "npm run dev");
+    }
+
+    /// Starts background process `command` with ID `id`.
+    fn start_process(&mut self, id: String, command: &str) {
+        self.processes.start(&id, command);
         self.background.push(BackgroundWork {
             item: BackgroundItem::Process { id },
-            title: "sleep 30".to_owned(),
+            title: command.to_owned(),
             status: BackgroundStatus::Running,
             exit_code: None,
         });
         self.report_background();
+    }
+
+    /// Whether the session waits on `item`: all of its work but a service.
+    fn awaits(&self, item: &BackgroundItem) -> bool {
+        !matches!(item, BackgroundItem::Process { id } if self.services.contains(id))
+    }
+
+    /// Whether the session is settled: no turn runs, and no work it waits
+    /// on does.
+    fn activity(&self) -> SessionActivity {
+        let waits = self
+            .background
+            .iter()
+            .any(|work| work.status.is_running() && self.awaits(&work.item));
+        if self.turn.is_some() || waits {
+            SessionActivity::Active
+        } else {
+            SessionActivity::Settled
+        }
     }
 
     /// Starts subagent run `run`, [`SUBAGENT_TASK`], writing session `child`.
@@ -2349,6 +2419,9 @@ impl FakeSession {
         self.publish(SessionEvent::State {
             state,
             turn: Some(turn.id),
+        });
+        self.publish(SessionEvent::Activity {
+            state: self.activity(),
         });
         self.apply_held_started();
         self.apply_held_handoffs();

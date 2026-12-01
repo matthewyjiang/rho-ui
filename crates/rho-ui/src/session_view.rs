@@ -77,10 +77,9 @@ use gpui_kit::{
     Window,
 };
 use rho_ui_core::{
-    surface::SurfaceAction, Answer, Attached, Attachment, BackgroundId, BackgroundStatus,
-    Continuity, Cursor, Daemon, DaemonError, Entry, InputId, JobActivity, Location, Prompt,
-    PromptKey, PullRequestId, Run, RunState, Session, SessionId, SessionUpdate, SteerId,
-    SurfaceActionError, TurnId, Unsteered,
+    surface::SurfaceAction, Answer, Attached, Attachment, BackgroundId, Continuity, Cursor, Daemon,
+    DaemonError, Entry, InputId, JobActivity, Location, Prompt, PromptKey, PullRequestId, Run,
+    RunState, Session, SessionId, SessionUpdate, SteerId, SurfaceActionError, TurnId, Unsteered,
 };
 
 use self::find_bar::FindBar;
@@ -888,16 +887,10 @@ impl SessionView {
         if matches!(self.link, Link::Lost | Link::Refused(_)) {
             return Activity::Idle;
         }
-        let running = || {
-            self.session
-                .background()
-                .iter()
-                .any(|work| work.status() == BackgroundStatus::Running)
-        };
         match (self.waiting_since, self.busy_since) {
             (Some(since), _) => Activity::Waiting(since),
             (None, Some(since)) => Activity::Working(since),
-            (None, None) if running() => Activity::Background,
+            (None, None) if self.session.waits_on_background() => Activity::Background,
             (None, None) => Activity::Idle,
         }
     }

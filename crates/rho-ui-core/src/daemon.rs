@@ -36,12 +36,12 @@ use rho_protocol::{
     ConfigWriter, DaemonFeature, DaemonNotification, DeleteWork, DetachReason, ErrorCode,
     FrameError, HelloResponse, IdempotencyKey, IdleWake, JobListParams, LoginId, LoginOutcome,
     LoginPrompt, ModelListParams, Notifications, RestartParams, SessionAnswerParams,
-    SessionAttachParams, SessionBackgroundStopParams, SessionCancelParams, SessionChange,
-    SessionConfigureParams, SessionDeleteParams, SessionDetachParams, SessionForkParams,
-    SessionHoldParams, SessionListParams, SessionNewParams, SessionObserveParams,
-    SessionPromptParams, SessionRenameParams, SessionSteerParams, SessionSurfaceActionParams,
-    SessionUnsteerParams, SettingChange, SignIn, StatusParams, StopParams, TurnOutcome,
-    UnsteerOutcome,
+    SessionAttachParams, SessionBackgroundListParams, SessionBackgroundStopParams,
+    SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
+    SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
+    SessionObserveParams, SessionPromptParams, SessionRenameParams, SessionSteerParams,
+    SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SignIn, StatusParams,
+    StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -977,19 +977,33 @@ impl Daemon {
 
     /// Lists the daemon's jobs: the sessions with work under way,
     /// whichever client started them (a turn running or queued, a request
-    /// waiting for a person, or subagents or workflow runs still under way
-    /// after the turn that started them), and the runs each session
-    /// started. Nothing pushes changes to this list; ask again to refresh.
+    /// waiting for a person, or background work still under way after the
+    /// turn that started it), and the runs each session started. Nothing
+    /// pushes changes to this list; ask again to refresh.
+    ///
+    /// The job list says nothing of the processes a session's turn left
+    /// running, so this reads every session's background work too, and
+    /// counts what the session waits on (`awaited`), not a server it keeps
+    /// running. A daemon from before that list (`MethodNotFound`), or one
+    /// that doesn't say what is awaited, shows only the subagent and
+    /// workflow runs.
     ///
     /// # Errors
     ///
-    /// Fails if the daemon rejects the request or the connection is gone.
+    /// Fails if the daemon rejects either request or the connection is gone.
     pub async fn jobs(&self) -> Result<Jobs, DaemonError> {
-        let list = self
-            .client
-            .request::<methods::JobList>(&JobListParams {})
-            .await?;
-        Ok(Jobs::from_list(list.jobs))
+        let (list, background) = futures::future::join(
+            self.client.request::<methods::JobList>(&JobListParams {}),
+            self.client
+                .request::<methods::SessionBackgroundListAnswered>(&SessionBackgroundListParams {}),
+        )
+        .await;
+        let background = match background {
+            Ok(background) => background.sessions,
+            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Vec::new(),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Jobs::from_list(list?.jobs, &background))
     }
 
     /// Opens a new session in `cwd`, or in a new worktree of the

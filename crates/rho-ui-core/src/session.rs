@@ -31,8 +31,8 @@ use rho_protocol::display::{
 };
 use rho_protocol::{
     AnswerStop, CardTone, CompactionStatus, CompactionTrigger, JobState, Replay, Resolution, Seq,
-    SessionAttachResponse, SessionEvent, SessionEventEnvelope, SessionOptions as WireOptions,
-    SessionPullRequests, StreamId, ToolCallUpdate, TurnOutcome,
+    SessionActivity, SessionAttachResponse, SessionEvent, SessionEventEnvelope,
+    SessionOptions as WireOptions, SessionPullRequests, StreamId, ToolCallUpdate, TurnOutcome,
 };
 
 use crate::{
@@ -885,6 +885,9 @@ pub struct Session {
     steers: Vec<PendingSteer>,
     /// Background work, as the daemon last listed it.
     background: Vec<BackgroundWork>,
+    /// Whether the session is settled, as its `activity` event last said;
+    /// unknown until it says, as from a daemon that doesn't.
+    activity: SessionActivity,
     /// Background work seen to end, in the order it ended; only ever
     /// appended to. See [`Self::ended_background`].
     ended_background: Vec<BackgroundWork>,
@@ -976,6 +979,7 @@ impl Session {
             inputs: Vec::new(),
             steers: Vec::new(),
             background: Vec::new(),
+            activity: SessionActivity::Unknown,
             ended_background: Vec::new(),
             remembered_running: Vec::new(),
             held: None,
@@ -1036,6 +1040,9 @@ impl Session {
             self.title = response.title;
         }
         self.apply_options(response.options);
+        // The replay ends with the session's activity, from a daemon that
+        // reports it.
+        self.activity = SessionActivity::Unknown;
         // The attach's state is no turn starting or ending: the replay
         // after it marks its own, from the conversation's beginning or from
         // where the session left off.
@@ -1306,6 +1313,18 @@ impl Session {
     /// whose result the model has yet to be given, with how it ended.
     pub fn background(&self) -> &[BackgroundWork] {
         &self.background
+    }
+
+    /// Whether background work the session waits on runs: some of its
+    /// work runs and the daemon doesn't say the session settled, as it
+    /// does when all that runs is a service it keeps running, such as a dev
+    /// server. From a daemon that doesn't say, all running work counts.
+    pub fn waits_on_background(&self) -> bool {
+        !self.activity.is_settled()
+            && self
+                .background
+                .iter()
+                .any(|work| work.status() == BackgroundStatus::Running)
     }
 
     /// Background work this session has seen end, with how it ended, in
@@ -1597,6 +1616,7 @@ impl Session {
             | SessionEvent::OptionsChanged { .. }
             | SessionEvent::TitleChanged { .. }
             | SessionEvent::Agent { .. }
+            | SessionEvent::Activity { .. }
             | SessionEvent::StartedSessionDefaults(_)) => {
                 self.track_settings(event);
                 None
@@ -1635,8 +1655,8 @@ impl Session {
     }
 
     /// Keeps what the session says of itself beside its transcript: its
-    /// plan, options, title, agent, and the choice for the sessions it
-    /// starts.
+    /// plan, options, title, agent, activity, and the choice for the
+    /// sessions it starts.
     fn track_settings(&mut self, event: SessionEvent) {
         match event {
             SessionEvent::Plan { entries } => {
@@ -1645,6 +1665,7 @@ impl Session {
             SessionEvent::OptionsChanged { options } => self.apply_options(*options),
             SessionEvent::TitleChanged { title } => self.title = Some(title),
             SessionEvent::Agent { id } => self.agent = Some(id),
+            SessionEvent::Activity { state } => self.activity = state,
             SessionEvent::StartedSessionDefaults(defaults) => {
                 self.started_defaults = Some(StartedSessionDefaults::from_wire(&defaults));
             }

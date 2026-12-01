@@ -1,4 +1,5 @@
-//! What the daemon's job list (`rho/job/list`) says: which sessions have
+//! What the daemon's job list (`rho/job/list`) says, with every session's
+//! background work (`rho/session/background/list`): which sessions have
 //! work under way, for the sidebar, and the subagent and workflow runs each
 //! session started. A session's own background list names its runs; the
 //! job list adds what that lacks: where a queued run waits, why a failed
@@ -11,7 +12,10 @@ use std::{
     time::Duration,
 };
 
-use rho_protocol::{BackgroundItem, JobId, JobKind, JobState, JobSummary};
+use rho_protocol::{
+    BackgroundItem, JobId, JobKind, JobState, JobSummary, ListedSessionBackground,
+    SessionId as WireSessionId,
+};
 
 use crate::{
     background::{BackgroundId, BackgroundKind},
@@ -29,24 +33,41 @@ pub struct Jobs {
 }
 
 impl Jobs {
-    pub(crate) fn from_list(jobs: Vec<JobSummary>) -> Self {
+    /// `jobs` is the whole job listing, and `background` each loaded
+    /// session's background work, empty from a daemon that can't list it.
+    /// Only work the session waits on counts: a service it keeps running
+    /// doesn't, nor work from a daemon that doesn't say. Work that ended
+    /// doesn't either, though the daemon may not have started the turn
+    /// that gives the model its result yet: a listing between the two can
+    /// show the session at rest until the next one shows that turn.
+    pub(crate) fn from_list(jobs: Vec<JobSummary>, background: &[ListedSessionBackground]) -> Self {
+        let awaiting: HashSet<&WireSessionId> = background
+            .iter()
+            .filter(|session| {
+                session
+                    .work
+                    .iter()
+                    .any(|listed| listed.work.status.is_running() && listed.awaited == Some(true))
+            })
+            .map(|session| &session.session)
+            .collect();
         Self {
-            active: Job::from_list(&jobs),
+            active: Job::from_list(&jobs, &awaiting),
             runs: Runs::from_list(jobs),
         }
     }
 }
 
-/// What a session's job is doing, from `rho/job/list`.
+/// What a session's job is doing, from `rho/job/list` and its background list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobActivity {
     /// A turn runs, or waits for a slot.
     Working,
     /// The session waits for a person: an approval or a question.
     Waiting,
-    /// No turn runs, but subagents or workflow runs a turn started still
-    /// do. The daemon's job list doesn't show background processes, so a
-    /// session with only those has no job.
+    /// No turn runs, but background work a turn started still does: a
+    /// subagent or workflow run the job list shows, or work the session's
+    /// background list says it waits on, such as a task process.
     Background,
 }
 
@@ -110,12 +131,21 @@ impl Job {
     }
 
     /// The sessions with work under way among `jobs`, a whole listing.
-    fn from_list(jobs: &[JobSummary]) -> Vec<Self> {
-        // A subagent or workflow run names the job that started it.
+    /// `awaiting` holds the sessions whose background list says work they
+    /// wait on runs.
+    fn from_list(jobs: &[JobSummary], awaiting: &HashSet<&WireSessionId>) -> Vec<Self> {
+        // The jobs with background work: a subagent or workflow run names
+        // the job that started it, and the background list names a session
+        // that waits on work still running.
         let started: HashSet<&JobId> = jobs
             .iter()
             .filter(|job| job.kind != JobKind::Session && job.state.in_progress())
             .filter_map(|job| job.parent.as_ref())
+            .chain(
+                jobs.iter()
+                    .filter(|job| job.session.as_ref().is_some_and(|id| awaiting.contains(id)))
+                    .map(|job| &job.id),
+            )
             .collect();
         let by_id: HashMap<&JobId, &JobSummary> = jobs.iter().map(|job| (&job.id, job)).collect();
         jobs.iter()
@@ -125,8 +155,8 @@ impl Job {
 
     /// The job as the sidebar needs it, or `None` for one that is not a
     /// session with work under way. `started` holds the jobs whose
-    /// subagent or workflow runs are under way; `by_id` is the whole
-    /// listing, for the job's parents.
+    /// background work runs; `by_id` is the whole listing, for the job's
+    /// parents.
     fn from_wire(
         job: &JobSummary,
         started: &HashSet<&JobId>,
@@ -383,7 +413,7 @@ mod tests {
     }
 
     fn job(kind: &str, state: &str, live: &serde_json::Value) -> Option<Job> {
-        Job::from_list(&[summary("j1", kind, state, None, live)]).pop()
+        Job::from_list(&[summary("j1", kind, state, None, live)], &HashSet::new()).pop()
     }
 
     fn live(elapsed_ms: u64, inputs: &serde_json::Value) -> serde_json::Value {
@@ -439,8 +469,45 @@ mod tests {
                 summary("j1", "session", "completed", None, &live(5, &json!([]))),
                 summary("j2", kind, state, Some("j1"), &serde_json::Value::Null),
             ];
-            let activities: Vec<_> = Job::from_list(&jobs).iter().map(Job::activity).collect();
+            let activities: Vec<_> = Job::from_list(&jobs, &HashSet::new())
+                .iter()
+                .map(Job::activity)
+                .collect();
             assert_eq!(activities, Vec::from_iter(want), "a {state} {kind}");
+        }
+    }
+
+    /// A session whose turn ended while a task process it started runs
+    /// waits on it, as its background list says. A service it keeps
+    /// running, work that ended whose result the model has yet to read,
+    /// and work from a daemon that doesn't say what is awaited keep it
+    /// waiting no longer.
+    #[test]
+    fn a_session_waits_on_the_tasks_its_turn_left_running() {
+        let cases = [
+            ("running", json!(true), Some(JobActivity::Background)),
+            ("completed", json!(true), None),
+            ("running", json!(false), None),
+            ("running", json!(null), None),
+        ];
+        for (status, awaited, want) in cases {
+            let background: ListedSessionBackground = serde_json::from_value(json!({
+                "session": "s-j1",
+                "work": [{"item": {"kind": "process", "id": "p1"}, "title": "sleep 30",
+                    "status": status, "awaited": awaited}],
+            }))
+            .expect("a valid background list");
+            let jobs = vec![summary("j1", "session", "completed", None, &json!(null))];
+            let activities: Vec<_> = Jobs::from_list(jobs, &[background])
+                .active
+                .iter()
+                .map(Job::activity)
+                .collect();
+            assert_eq!(
+                activities,
+                Vec::from_iter(want),
+                "a {status} process, awaited {awaited}"
+            );
         }
     }
 
@@ -461,7 +528,7 @@ mod tests {
             summary("orphan", "session", "running", Some("gone"), &running()),
             summary("looped", "session", "running", Some("x"), &running()),
         ];
-        let parents: Vec<_> = Job::from_list(&jobs)
+        let parents: Vec<_> = Job::from_list(&jobs, &HashSet::new())
             .iter()
             .map(|job| (job.session().as_str().to_owned(), job.parent().cloned()))
             .collect();
@@ -530,7 +597,7 @@ mod tests {
             run("c", "subagent", "running", "j1", json!({"run": "rc"})),
             run("x", "subagent", "running", "gone", json!({"run": "rx"})),
         ];
-        let runs = Jobs::from_list(jobs).runs;
+        let runs = Jobs::from_list(jobs, &[]).runs;
         let of_j1 = runs.of(&SessionId::from("s-j1"));
         let ids: Vec<_> = of_j1
             .iter()

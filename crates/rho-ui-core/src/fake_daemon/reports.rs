@@ -32,7 +32,7 @@ use rho_protocol::methods::{
     SessionReportResponse, SkippedHooksFile, SummaryRequestPath, ToolSchemaOrigin,
     SESSION_HOOKS_RELOAD, SESSION_REPORT,
 };
-use rho_protocol::{ErrorCode, ModelRef, RpcError};
+use rho_protocol::{ErrorCode, ModelRef, RpcError, SessionEvent};
 
 use super::{FakeDaemon, FakeSession, State, UiSessionId};
 
@@ -270,9 +270,12 @@ impl FakeDaemon {
     }
 }
 
-/// The tokens `session`'s conversation takes.
+/// The tokens `session`'s conversation takes. Its activity is not part of
+/// the conversation: rho reports it live only.
 fn conversation_tokens(session: &FakeSession) -> u64 {
-    let events = u64::try_from(session.history.len()).unwrap_or(u64::MAX);
+    let events = session.history.iter();
+    let events = events.filter(|event| !matches!(event.event, SessionEvent::Activity { .. }));
+    let events = u64::try_from(events.count()).unwrap_or(u64::MAX);
     events.saturating_mul(EVENT_TOKENS)
 }
 

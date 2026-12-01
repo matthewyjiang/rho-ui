@@ -1111,6 +1111,23 @@ fn a_held_message_is_due_once_a_later_turn_ended() {
     assert_eq!(session.take_held(), Some("four".into()));
 }
 
+/// A session waits on its running background work until the daemon says
+/// it settled, as it does when all that runs is a service; a daemon that
+/// never says leaves all running work counted.
+#[test]
+fn a_session_waits_on_running_work_until_it_settles() {
+    let mut session = session();
+    let activity = |state: &str| update(json!({"type": "activity", "state": state}));
+    session.apply(update(json!({"type": "background", "work": [{"item":
+        {"kind": "process", "id": "p1"}, "title": "npm run dev", "status": "running"}]})));
+    let mut waits = vec![session.waits_on_background()];
+    for state in ["active", "settled"] {
+        session.apply(activity(state));
+        waits.push(session.waits_on_background());
+    }
+    assert_eq!(waits, [true, true, false], "unknown, active, settled");
+}
+
 /// Work that ended stays in the session's record of ended work after the
 /// daemon drops it from its list, once, in the order it ended.
 #[test]
