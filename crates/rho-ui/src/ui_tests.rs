@@ -1068,11 +1068,25 @@ fn last_reply(ui: &mut Harness) -> String {
 /// for how long, and the agent's plan shows above the composer, folded
 /// until its heading is clicked. A response the provider discarded leaves
 /// the transcript; the retry's answer shows in its place, and the finished
-/// plan goes.
+/// plan goes. A message sent before the daemon answers the attach that
+/// follows the draft's session waits for it, so its turn comes live, not
+/// in the attach's replay.
 #[test]
 fn a_retried_response_replaces_the_discarded_one_and_the_plan_shows() {
     let mut ui = Harness::start("retry", Script::default());
+    ui.fake().hold(Answers::Attaches);
     new_session_with(&mut ui, "flaky");
+    ui.wait_until("the message waiting for the attach", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.waits_to_send() && draft.session_key().is_some()
+        })
+    });
+    ui.wait_for_daemon("the attach waiting", |fake| {
+        fake.waiting(Answers::Attaches) == 1
+    });
+    assert_eq!(ui.fake().prompts("new-1"), 0, "the message waits");
+    ui.fake().release(Answers::Attaches);
     ui.wait_for_session("the turn waiting to retry", |session| {
         matches!(
             session.delay(),

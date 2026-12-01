@@ -1230,6 +1230,11 @@ impl Session {
         &self.state
     }
 
+    /// Whether the attach that follows the session has yet to answer.
+    pub fn is_attaching(&self) -> bool {
+        matches!(self.sync, Sync::Attaching(_))
+    }
+
     /// Whether the attachment is still catching up: its response or part of
     /// its replay has yet to arrive. State changes until then are history,
     /// not something happening now.
@@ -1499,7 +1504,10 @@ impl Session {
         // leaves now, if it came live, and none for one from a replay, or
         // from the events a reattach caught up on: now would be when the
         // conversation was read again, not when it happened.
-        let arrived = at.or_else(|| matches!(self.sync, Sync::Live).then(now));
+        let arrival = match self.sync {
+            Sync::Live => Arrival::Live(at.unwrap_or_else(now)),
+            Sync::Attaching(_) | Sync::Replaying(_) => Arrival::Replayed(at),
+        };
         let mut caught_up = false;
         if let Sync::Replaying(left) = &mut self.sync {
             *left -= 1;
@@ -1508,7 +1516,7 @@ impl Session {
                 caught_up = true;
             }
         }
-        let changed = self.apply_change(event, arrived, notification);
+        let changed = self.apply_change(event, arrival, notification);
         if caught_up {
             self.settle_remembered();
         }
@@ -1538,18 +1546,18 @@ impl Session {
     }
 
     /// [`Self::apply_event`] once the attachment's place in the replay is
-    /// counted, with when the event happened and, for a notification card,
-    /// what it is about.
+    /// counted, with how it arrived and, for a notification card, what it
+    /// is about.
     fn apply_change(
         &mut self,
         event: SessionEvent,
-        arrived: Option<DateTime<Utc>>,
+        arrival: Arrival,
         notification: Option<Box<NotificationInfo>>,
     ) -> Option<usize> {
+        let arrived = arrival.time();
         self.open_turn(&event);
         let missing = self.reply.observe(&event);
-        // A retry says what the turn does until the turn's next event.
-        if matches!(self.turn.delay, Some(Delay::Retrying { .. })) && !reports_session(&event) {
+        if matches!(self.turn.delay, Some(Delay::Retrying { .. })) && ends_retry(&event) {
             self.turn.delay = None;
         }
         match event {
@@ -1646,7 +1654,7 @@ impl Session {
             event @ (SessionEvent::ProviderRequest
             | SessionEvent::ResponseDiscarded
             | SessionEvent::ProviderRetry { .. }) => {
-                self.track_provider(&event, arrived);
+                self.track_provider(&event, arrival);
                 None
             }
             // Cache warming, and what a newer daemon adds, is not shown.
@@ -1675,10 +1683,9 @@ impl Session {
 
     /// Follows the turn's requests to the provider: where each response
     /// begins, a response the provider discarded, and a retry that holds
-    /// the turn up. rho replays a retry only for the turn under way, which
-    /// still waits on it unless a later event of the replay says otherwise;
-    /// its wait runs from when it was `sent`.
-    fn track_provider(&mut self, event: &SessionEvent, sent: Option<DateTime<Utc>>) {
+    /// the turn up. A replayed retry holds the turn up too, unless a later
+    /// event of the replay ends it; its wait runs from when it was sent.
+    fn track_provider(&mut self, event: &SessionEvent, sent: Arrival) {
         match *event {
             SessionEvent::ProviderRequest => self.turn.attempt = Some(self.entries.len()),
             SessionEvent::ResponseDiscarded => self.discard_attempt(),
@@ -1686,13 +1693,7 @@ impl Session {
                 reason,
                 retry_after_ms,
             } => {
-                let until = retry_after_ms.and_then(|ms| {
-                    if self.is_replaying() {
-                        retry_at(sent, ms)
-                    } else {
-                        Some(Instant::now() + Duration::from_millis(ms))
-                    }
-                });
+                let until = retry_after_ms.and_then(|ms| retry_at(sent, ms));
                 self.turn.delay = Some(Delay::Retrying {
                     reason: retry_reason(reason),
                     until,
@@ -2203,26 +2204,54 @@ impl TurnId {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SteerId(pub(crate) String);
 
-/// Whether `event` reports the session around its turn rather than the
-/// turn itself: its activity, which also ends every replay, and its
-/// background work, which starts and ends on its own. Neither ends a wait
-/// to retry.
-fn reports_session(event: &SessionEvent) -> bool {
+/// Whether `event` is the next step of a turn waiting to retry, which ends
+/// the wait: the request going again, what it streams, or the turn's state
+/// changing. What the session reports around the turn, such as its
+/// activity, which ends every replay, leaves the wait alone.
+fn ends_retry(event: &SessionEvent) -> bool {
     matches!(
         event,
-        SessionEvent::Activity { .. } | SessionEvent::Background { .. }
+        SessionEvent::ProviderRequest
+            | SessionEvent::AgentMessageChunk { .. }
+            | SessionEvent::ThoughtChunk { .. }
+            | SessionEvent::ToolCall(_)
+            | SessionEvent::State { .. }
+            | SessionEvent::TurnEnded { .. }
     )
 }
 
-/// When a retry `sent` then, to go `wait_ms` later, goes, on this
-/// machine's clock: now, if its wait has passed, and unknown when the
-/// replay doesn't say when it was sent.
-fn retry_at(sent: Option<DateTime<Utc>>, wait_ms: u64) -> Option<Instant> {
-    let wait = chrono::TimeDelta::try_milliseconds(i64::try_from(wait_ms).ok()?)?;
-    let left = (sent?.checked_add_signed(wait)? - now())
-        .to_std()
-        .unwrap_or_default();
-    Some(Instant::now() + left)
+/// How an event reached the session, live or in a replay, with when it
+/// happened (see [`Session::apply_event`]).
+#[derive(Clone, Copy)]
+enum Arrival {
+    Live(DateTime<Utc>),
+    Replayed(Option<DateTime<Utc>>),
+}
+
+impl Arrival {
+    /// When the event happened, for the transcript to show.
+    fn time(self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Live(at) => Some(at),
+            Self::Replayed(at) => at,
+        }
+    }
+}
+
+/// When a retry `sent` with a wait of `wait_ms` goes, on this machine's
+/// clock: unknown for a replayed one that doesn't say when it was sent.
+/// A replayed one's wait is counted on the daemon's clock, so a remote
+/// machine's skew moves it, never past the whole wait.
+fn retry_at(sent: Arrival, wait_ms: u64) -> Option<Instant> {
+    let wait = Duration::from_millis(wait_ms);
+    let left = match sent {
+        Arrival::Live(_) => wait,
+        Arrival::Replayed(at) => {
+            let goes = at?.checked_add_signed(chrono::TimeDelta::from_std(wait).ok()?)?;
+            (goes - now()).to_std().unwrap_or_default().min(wait)
+        }
+    };
+    Instant::now().checked_add(left)
 }
 
 fn retry_reason(reason: rho_protocol::RetryReason) -> RetryReason {

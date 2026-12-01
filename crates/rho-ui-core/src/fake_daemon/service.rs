@@ -1172,6 +1172,8 @@ impl Service for Fake {
         &self,
         params: SessionAttachParams,
     ) -> Result<(SessionAttachResponse, Subscription), RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::Attaches).arrive();
+        hold::released(wait).await?;
         let mut state = self.lock();
         let session = state.session(&params.session)?;
         if session.subagent {

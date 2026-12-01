@@ -264,9 +264,9 @@ fn a_discarded_response_leaves_only_its_retry() {
 }
 
 /// A reattach to a turn waiting to retry shows the wait, counted from when
-/// the retry was sent. Neither the activity that ends every replay nor a
-/// change to the session's background work ends it; the turn's next event
-/// does.
+/// the retry was sent. What the session reports around the turn, such as
+/// the activity that ends every replay, doesn't end it; the turn's next
+/// request does.
 #[test]
 fn a_replayed_retry_waits_out_the_rest_of_its_wait() {
     let mut session = session();
@@ -294,14 +294,20 @@ fn a_replayed_retry_waits_out_the_rest_of_its_wait() {
         "{left:?} of the wait is left"
     );
 
-    session.apply(update(json!({"type": "background", "work": []})));
-    assert_eq!(
-        session.delay(),
-        Some(Delay::Retrying {
-            reason: RetryReason::RateLimit,
-            until: Some(until)
-        })
-    );
+    for report in [
+        json!({"type": "background", "work": []}),
+        json!({"type": "title_changed", "title": "Parser"}),
+    ] {
+        session.apply(update(report.clone()));
+        assert_eq!(
+            session.delay(),
+            Some(Delay::Retrying {
+                reason: RetryReason::RateLimit,
+                until: Some(until)
+            }),
+            "{report}"
+        );
+    }
     session.apply(update(json!({"type": "provider_request"})));
     assert_eq!(session.delay(), None);
 }

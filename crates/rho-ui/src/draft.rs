@@ -112,10 +112,6 @@ enum SessionState {
         /// The sign-in its model's auth profile needs, while it is signed
         /// out.
         sign_in: Box<SignInSlot>,
-        /// Whether the daemon answered the attach that follows it. A message
-        /// waits for that, so its turn reaches the session live, not in the
-        /// attach's replay.
-        followed: bool,
         _subscription: Subscription,
     },
     /// Opening failed; `DraftView::error` says why.
@@ -557,7 +553,6 @@ impl DraftView {
             session: Box::new(session),
             settings,
             sign_in,
-            followed: false,
             _subscription: subscription,
         };
         self.error = None;
@@ -588,14 +583,10 @@ impl DraftView {
             (
                 Ok(attached),
                 SessionState::Open {
-                    session,
-                    settings,
-                    followed,
-                    ..
+                    session, settings, ..
                 },
             ) => {
                 session.attached(attached);
-                *followed = true;
                 settings.update(cx, |settings, cx| {
                     settings.sync(session.options(), window, cx);
                     settings.sync_started(session.started_session_defaults(), cx);
@@ -664,16 +655,15 @@ impl DraftView {
         // In the project's checkout, the draft's own session takes it; in a
         // new worktree, or in no project, a session of its own.
         let own = !self.in_no_project(cx) && self.picker.read(cx).checkout(cx) == Checkout::Local;
+        let attaching =
+            matches!(&self.state, SessionState::Open { session, .. } if session.is_attaching());
         match (
             std::mem::replace(&mut self.state, SessionState::Started),
             own,
         ) {
-            (
-                state @ SessionState::Open {
-                    followed: false, ..
-                },
-                true,
-            ) => {
+            // Its turn must reach the session live, not in the replay of an
+            // attach the daemon answers after it: it waits for the answer.
+            (state @ SessionState::Open { .. }, true) if attaching => {
                 self.state = state;
                 self.queued = true;
             }
@@ -719,6 +709,11 @@ impl DraftView {
 
 #[cfg(test)]
 impl DraftView {
+    /// Whether a message the user sent waits for the session, for UI tests.
+    pub(crate) fn waits_to_send(&self) -> bool {
+        self.queued
+    }
+
     /// The message the composer holds, attachments and all, for UI tests.
     pub(crate) fn composer_prompt(&self, cx: &App) -> Prompt {
         self.composer.read(cx).prompt(cx)
