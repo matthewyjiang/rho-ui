@@ -114,7 +114,7 @@ use crate::{
     sidebar::SidebarView,
     sign_in::SignInSlot,
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
-    title_bar::{Step, TitleBar, TitleFit},
+    title_bar::{TitleBar, TitleFit},
     transcript::{find::Direction, ActionHandler, Handlers, ItemContent, MoveHandler, Transcript},
     usage::UsageRing,
     work::Disclosure,
@@ -420,7 +420,8 @@ impl SessionView {
                 cx,
             )
         });
-        let (added_dirs, title_fit) = Self::listed_dirs(&daemon, &session, &workspace, window, cx);
+        let title_fit = cx.new(|_| TitleFit::new());
+        let added_dirs = Self::listed_dirs(&daemon, &session, &workspace, &title_fit, window, cx);
         let processes = cx.new(|_| Processes::new(daemon.clone(), session.id().clone()));
         let mut subscriptions =
             vec![
@@ -503,28 +504,27 @@ impl SessionView {
     }
 
     /// The session's added directories, listed only until
-    /// [`Self::with_projects`] lets the user add, and the title bar's fit,
-    /// which their button follows.
+    /// [`Self::with_projects`] lets the user add, their button following
+    /// the title bar's `fit`.
     fn listed_dirs(
         daemon: &Daemon,
         session: &Session,
         workspace: &WorkspaceRef,
+        fit: &Entity<TitleFit>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> (Entity<AddedDirs>, Entity<TitleFit>) {
-        let access = DirsAccess::ListOnly;
+    ) -> Entity<AddedDirs> {
         let dirs = AddedDirs::of_session(
             daemon,
             session,
             workspace,
-            access,
+            DirsAccess::ListOnly,
             Kind::Session,
             window,
             cx,
         );
-        let fit = cx.new(|_| TitleFit::new());
-        dirs.update(cx, |dirs, cx| dirs.set_title_fit(fit.clone(), cx));
-        (dirs, fit)
+        dirs.update(cx, |dirs, _| dirs.set_title_fit(fit.clone()));
+        dirs
     }
 
     /// Redraws "Working for" every [`TICK`] while a turn runs.
@@ -644,7 +644,7 @@ impl SessionView {
             cx,
         );
         let fit = self.title_fit.clone();
-        added_dirs.update(cx, |dirs, cx| dirs.set_title_fit(fit, cx));
+        added_dirs.update(cx, |dirs, _| dirs.set_title_fit(fit));
         Self {
             added_dirs,
             title_bar: TitleBarSources {
@@ -2421,7 +2421,7 @@ impl SessionView {
 
     /// How much of the title bar shows.
     #[cfg(test)]
-    pub(crate) fn title_step(&self, cx: &App) -> Step {
+    pub(crate) fn title_step(&self, cx: &App) -> crate::title_bar::Step {
         self.title_fit.read(cx).step()
     }
 
@@ -2431,9 +2431,10 @@ impl SessionView {
         let (prs, _) = self.prs.as_ref()?;
         let mark = prs.read(cx).mark(&self.key())?;
         let id = mark.pr.id.clone();
-        let watched = match self.title_fit.read(cx).step() {
-            Step::Whole | Step::Counted => Watched::Words,
-            Step::Marked | Step::Bare => Watched::Eye,
+        let watched = if self.title_fit.read(cx).step().eyes_watch() {
+            Watched::Eye
+        } else {
+            Watched::Words
         };
         Some(
             pr_pill_as("title-pr", &mark, watched, cx.theme()).on_click(cx.listener(

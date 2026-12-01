@@ -43,7 +43,7 @@ use crate::{
     project_picker::{project_row, ROW_REMS},
     project_stack::session_projects,
     projects::Projects,
-    title_bar::{Step, TitleFit},
+    title_bar::TitleFit,
     workspaces::{Workspace, WorkspaceRef, Workspaces},
 };
 
@@ -95,9 +95,9 @@ pub(crate) struct AddedDirs {
     /// `None` in a view that only lists them; see [`DirsAccess`].
     form: Option<AddForm>,
     /// The title bar the button sits in, whose step says whether a lead's
-    /// button counts its projects ([`Step::Counted`]), and what redraws
-    /// it as the step changes.
-    title_fit: Option<(Entity<TitleFit>, Subscription)>,
+    /// button counts its projects. The view the bar is in redraws this as
+    /// the step changes.
+    title_fit: Option<Entity<TitleFit>>,
 }
 
 /// The projects and the box that add a directory.
@@ -215,9 +215,8 @@ impl AddedDirs {
 
     /// Sits in the title bar `fit` measures: a lead's button counts its
     /// projects once the bar is short of room.
-    pub(crate) fn set_title_fit(&mut self, fit: Entity<TitleFit>, cx: &mut Context<'_, Self>) {
-        let redraw = cx.observe(&fit, |_, _, cx| cx.notify());
-        self.title_fit = Some((fit, redraw));
+    pub(crate) fn set_title_fit(&mut self, fit: Entity<TitleFit>) {
+        self.title_fit = Some(fit);
     }
 
     /// The projects the session works in, by [`session_projects`], with
@@ -567,30 +566,25 @@ impl Render for AddedDirs {
         let counted = self
             .title_fit
             .as_ref()
-            .is_some_and(|(fit, _)| fit.read(cx).step() >= Step::Counted);
-        let label = button_label(self.kind, self.dirs.len());
-        // A lead's label says what it holds, unless the bar left it only
-        // the count, as a session's shows: then its tooltip and its name
-        // say it.
-        let (label, said) = match self.kind {
-            Kind::Session => (label, Some(heading(Kind::Session).to_owned())),
-            Kind::Lead if counted => (
-                Some(self.dirs.len())
-                    .filter(|&n| n > 0)
-                    .map(|n| n.to_string()),
-                label,
-            ),
-            Kind::Lead => (label, None),
-        };
+            .is_some_and(|fit| fit.read(cx).step().counts_projects());
+        let count = self.dirs.len();
         let button = Button::new("added-dirs-button")
             .ghost()
             .with_size(CHROME)
-            .icon(Lucide::FolderPlus)
-            .when_some(label, Button::label)
-            .when_some(said, |button, said| match self.kind {
-                Kind::Session => button.tooltip(said),
-                Kind::Lead => button.accessibility_label(said.clone()).tooltip(said),
-            });
+            .icon(Lucide::FolderPlus);
+        let button = match (self.kind, button_label(self.kind, count)) {
+            (Kind::Session, label) => button
+                .tooltip(heading(Kind::Session))
+                .when_some(label, Button::label),
+            // A lead's label says what it holds, unless the bar left it
+            // only the count, as a session's shows: then its tooltip and
+            // its name say it.
+            (Kind::Lead, Some(said)) if counted => button
+                .when_some(button_label(Kind::Session, count), Button::label)
+                .accessibility_label(said.clone())
+                .tooltip(said),
+            (Kind::Lead, label) => button.when_some(label, Button::label),
+        };
         Popover::new("added-dirs")
             .anchor(Anchor::TopRight)
             .when_some(focus, |popover, focus| popover.track_focus(&focus))

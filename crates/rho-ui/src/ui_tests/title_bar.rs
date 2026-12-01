@@ -58,18 +58,34 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
 }
 
 /// Makes the window `width` wide, and waits for the title bar to settle at
-/// `step` and be drawn so.
+/// `step` and be drawn so. It draws as a live frame does, redrawing only
+/// what was notified, so a step that redraws nothing never settles.
 fn resize_to(ui: &mut Harness, width: f32, step: Step) {
     ui.act(|window, cx| {
         window.resize(size(px(width), px(800.)));
         window.bounds_changed(cx);
     });
-    ui.wait_until("the title bar's step", move |_, cx, app| {
-        app.active_session()
-            .is_some_and(|view| view.read(cx).title_step(cx) == step)
-    });
-    // The frame that took the last step measured; the next shows it.
-    ui.frame();
+    let app = ui.app.clone();
+    let mut drawn_at = None;
+    for _ in 0..20 {
+        ui.cx.run_until_parked();
+        ui.cx
+            .update_window(ui.window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let view = app.read(cx).active_session().expect("the lead is open");
+                drawn_at = Some(view.read(cx).title_step(cx));
+            })
+            .expect("window is open");
+        if drawn_at == Some(step) {
+            // The frame that took the last step measured; the next shows it.
+            ui.cx.run_until_parked();
+            ui.cx
+                .update_window(ui.window, |_, window, cx| window.draw(cx).clear(cx))
+                .expect("window is open");
+            return;
+        }
+    }
+    panic!("the title bar settled at {drawn_at:?}, not {step:?}");
 }
 
 /// Opens the app on this machine and the workstation, whose lead works in

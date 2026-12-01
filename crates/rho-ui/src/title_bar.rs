@@ -28,7 +28,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, rems, AnyElement, App, Div, Entity, InteractiveElement as _, IntoElement,
+    canvas, div, rems, AnyElement, App, Bounds, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
@@ -76,6 +76,20 @@ type Go = Box<dyn Fn(&mut Window, &mut App)>;
 /// steps above the title with [`TitleBar::parent`], outermost first.
 #[derive(IntoElement)]
 pub(crate) struct TitleBar {
+    path: Path,
+    /// A status mark at the right, before the tools.
+    mark: Option<AnyElement>,
+    /// Ghost buttons at the right end, before the panel's toggle: one
+    /// cluster with it.
+    tools: Vec<AnyElement>,
+    /// How much of the bar shows, which it measures; all of it, its text
+    /// cut, without.
+    fit: Option<Entity<TitleFit>>,
+}
+
+/// The bar's left part: the projects, the steps above the title, and the
+/// title with its machine.
+struct Path {
     /// The projects' badges and names; `None` while the pane names none,
     /// as a lead's before it has any.
     project: Option<Project>,
@@ -90,14 +104,6 @@ pub(crate) struct TitleBar {
     /// The machine the session runs on, after the title, when it isn't
     /// this one.
     machine: Option<MachineTag>,
-    /// A status mark at the right, before the tools.
-    mark: Option<AnyElement>,
-    /// Ghost buttons at the right end, before the panel's toggle: one
-    /// cluster with it.
-    tools: Vec<AnyElement>,
-    /// How much of the bar shows, which it measures; all of it, its text
-    /// cut, without.
-    fit: Option<Entity<TitleFit>>,
 }
 
 /// The projects at the head of the bar.
@@ -114,18 +120,20 @@ impl TitleBar {
     pub(crate) fn new(projects: &[&Workspace], title: impl Into<SharedString>) -> Self {
         let first = projects.first();
         Self {
-            project: first.map(|first| Project {
-                stack: ProjectStack::new("title-projects", projects, rems(BADGE_REMS)),
-                names: project_stack::names(projects, Naming::Short),
-                first: first.short_name.clone(),
-            }),
-            repo_page: first
-                .and_then(|first| first.origin())
-                .and_then(repo::web_url),
-            on_project: None,
-            parents: Vec::new(),
-            title: title.into(),
-            machine: None,
+            path: Path {
+                project: first.map(|first| Project {
+                    stack: ProjectStack::new("title-projects", projects, rems(BADGE_REMS)),
+                    names: project_stack::names(projects, Naming::Short),
+                    first: first.short_name.clone(),
+                }),
+                repo_page: first
+                    .and_then(|first| first.origin())
+                    .and_then(repo::web_url),
+                on_project: None,
+                parents: Vec::new(),
+                title: title.into(),
+                machine: None,
+            },
             mark: None,
             tools: Vec::new(),
             fit: None,
@@ -135,7 +143,7 @@ impl TitleBar {
     /// Makes the project a link that starts a new session in it, which `go`
     /// does.
     pub(crate) fn on_project(mut self, go: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_project = Some(Box::new(go));
+        self.path.on_project = Some(Box::new(go));
         self
     }
 
@@ -146,13 +154,13 @@ impl TitleBar {
         label: impl Into<SharedString>,
         go: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        self.parents.push((label.into(), Box::new(go)));
+        self.path.parents.push((label.into(), Box::new(go)));
         self
     }
 
     /// Names the machine the session runs on after the title.
     pub(crate) fn machine(mut self, machine: Option<MachineTag>) -> Self {
-        self.machine = machine;
+        self.path.machine = machine;
         self
     }
 
@@ -178,21 +186,34 @@ impl TitleBar {
 }
 
 impl RenderOnce for TitleBar {
-    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let step = self
-            .fit
-            .as_ref()
-            .map_or(Step::Whole, |fit| fit.read(cx).step());
-        let bare = step == Step::Bare;
-        let (room_probe, bar_probe) = match self.fit.take() {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            path,
+            mark,
+            tools,
+            fit,
+        } = self;
+        let step = fit.as_ref().map_or(Step::Whole, |fit| fit.read(cx).step());
+        let (path_probe, right_probe, bar_probe) = match fit {
             Some(fit) => {
-                let least = rems(PATH_LEAST_REMS).to_pixels(window.rem_size());
-                let (room_probe, bar_probe) = probes(fit, least);
-                ((!bare).then_some(room_probe), Some(bar_probe))
+                let (path, right, bar) = Probes::new(fit, window).canvases();
+                (Some(path), Some(right), Some(bar))
             }
-            None => (None, None),
+            None => (None, None, None),
         };
-        let path = self.render_path(step, window, cx).children(room_probe);
+        // The parts that never shrink: they keep their width past the
+        // bar's edge, so the probe reads what they need.
+        let right = h_flex()
+            .relative()
+            .flex_shrink_0()
+            .gap(space::SIBLING)
+            .children(mark)
+            .children(tool_cluster(tools, cx))
+            .map(|right| match window_chrome::caption_room(window, cx) {
+                Some(room) if !PanelLayout::get(cx) => right.child(room),
+                _ => right.pr(PANE_INSET),
+            })
+            .children(right_probe);
         h_flex()
             .id("title-bar")
             .test_support()
@@ -206,24 +227,26 @@ impl RenderOnce for TitleBar {
             .pl_4()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(path)
-            .children(self.mark)
-            .children(tool_cluster(self.tools, cx))
-            .map(|bar| match window_chrome::caption_room(window, cx) {
-                Some(room) if !PanelLayout::get(cx) => bar.child(room),
-                _ => bar.pr(PANE_INSET),
-            })
-            // Last, so it reads the room the path's probe measured first.
+            .child(path.render(step, window, cx).children(path_probe))
+            .child(right)
+            // Last, so it reads what the other probes measured first.
             .children(bar_probe)
     }
 }
 
-impl TitleBar {
-    /// The projects, the steps above the title, and the title with its
-    /// machine, taking the bar's room up to the mark: only the room, to
-    /// move the window by, at [`Step::Bare`].
-    fn render_path(&mut self, step: Step, window: &mut Window, cx: &mut App) -> Div {
-        let bare = step == Step::Bare;
+impl Path {
+    /// The path, taking the bar's room up to the mark: only the room, to
+    /// move the window by, where `step` doesn't show it.
+    fn render(self, step: Step, window: &mut Window, cx: &mut App) -> Div {
+        let shown = step.shows_path();
+        let Self {
+            project,
+            repo_page,
+            on_project,
+            parents,
+            title,
+            machine,
+        } = self;
         let theme = cx.theme();
         let (muted, foreground) = (theme.muted_foreground, theme.foreground);
         let line = IconLine::of(rems(1.), window, cx);
@@ -234,7 +257,7 @@ impl TitleBar {
                 .on_icon_line(line)
                 .child("/")
         };
-        let parents = std::mem::take(&mut self.parents)
+        let parents = parents
             .into_iter()
             .enumerate()
             .flat_map(|(ix, (label, go))| {
@@ -252,13 +275,9 @@ impl TitleBar {
                     .child(shorten(&label));
                 [step.into_any_element(), slash().into_any_element()]
             });
-        let on_project = self.on_project.take();
-        let project = self
-            .project
-            .take()
-            .map(|project| project_step(project, on_project, line, cx));
+        let project = project.map(|project| project_step(project, on_project, line, cx));
         let has_project = project.is_some();
-        let repo_page = self.repo_page.take().map(|url| {
+        let repo_page = repo_page.map(|url| {
             Button::new("title-repo")
                 .ghost()
                 .with_size(TOOL)
@@ -266,8 +285,6 @@ impl TitleBar {
                 .tooltip(format!("Open {url}"))
                 .on_click(move |_, _, cx| cx.open_url(&url))
         });
-        let title = self.title.clone();
-        let machine = self.machine.take();
         h_flex()
             .relative()
             .flex_1()
@@ -275,7 +292,7 @@ impl TitleBar {
             .overflow_hidden()
             .h_full()
             .gap_3()
-            .when(has_project && !bare, |bar| {
+            .when(has_project && shown, |bar| {
                 bar.child(
                     h_flex()
                         .min_w_0()
@@ -285,7 +302,7 @@ impl TitleBar {
                 )
                 .child(slash())
             })
-            .when(!bare, |bar| bar.children(parents))
+            .when(shown, |bar| bar.children(parents))
             // Takes the bar's room up to the controls, so all of it moves
             // the window where the app draws the title bar. Short of room,
             // it gives way with the project names, each by its share of
@@ -303,7 +320,7 @@ impl TitleBar {
                     .gap_2()
                     .font_medium()
                     .moves_window(DragArea::SessionTitle, window, cx)
-                    .when(!bare, |row| {
+                    .when(shown, |row| {
                         let text = div().id("title-text").on_icon_line(line);
                         row.child(whole_on_hover(text, title).test_support())
                             .children(machine.map(|tag| machine_tag(tag, cx.theme())))
@@ -312,33 +329,61 @@ impl TitleBar {
     }
 }
 
-/// Canvases that measure the bar into `fit` as it is laid out: the first
-/// fills the path and notes its room, the second fills the bar and hands
-/// `fit` its width with that room, which needs `least`. Without the
-/// first, as at [`Step::Bare`], the path has no room to note. A step taken
-/// draws the bar again.
-fn probes(fit: Entity<TitleFit>, least: Pixels) -> (impl IntoElement, impl IntoElement) {
-    let room = Rc::new(Cell::new(None));
-    let noted = Rc::clone(&room);
-    let room_probe = canvas(
-        move |bounds, _, _| noted.set(Some(bounds.size.width)),
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .size_full();
-    let bar_probe = canvas(
-        move |bounds, _, cx| {
-            fit.update(cx, |fit, cx| {
-                if fit.measured(bounds.size.width, room.take(), least) {
-                    cx.notify();
+/// What measures the bar into its [`TitleFit`] each frame, as it is laid
+/// out: where the path starts, how wide the parts right of it are, and
+/// how wide the bar is.
+struct Probes {
+    fit: Entity<TitleFit>,
+    /// The path's least room and the gap after it.
+    least: Pixels,
+    path_left: Rc<Cell<Pixels>>,
+    right_width: Rc<Cell<Pixels>>,
+}
+
+impl Probes {
+    fn new(fit: Entity<TitleFit>, window: &Window) -> Self {
+        let rem = window.rem_size();
+        Self {
+            fit,
+            least: rems(PATH_LEAST_REMS).to_pixels(rem) + space::SIBLING.to_pixels(rem),
+            path_left: Rc::default(),
+            right_width: Rc::default(),
+        }
+    }
+
+    /// Canvases filling the path, the parts right of it, and the bar, which
+    /// prepaint in that order: the last hands the fit the bar's width and
+    /// what its step needs. A step taken notifies once the draw is done,
+    /// as a notify while it runs schedules no frame.
+    fn canvases(self) -> (impl IntoElement, impl IntoElement, impl IntoElement) {
+        let Self {
+            fit,
+            least,
+            path_left,
+            right_width,
+        } = self;
+        let note = |cell: &Rc<Cell<Pixels>>, read: fn(Bounds<Pixels>) -> Pixels| {
+            let cell = Rc::clone(cell);
+            canvas(move |bounds, _, _| cell.set(read(bounds)), |_, (), _, _| {})
+                .absolute()
+                .size_full()
+        };
+        let path = note(&path_left, |bounds| bounds.left());
+        let right = note(&right_width, |bounds| bounds.size.width);
+        let bar = canvas(
+            move |bounds, _, cx| {
+                let need = path_left.get() - bounds.left() + least + right_width.get();
+                let stepped = fit.update(cx, |fit, _| fit.measured(bounds.size.width, need));
+                if stepped {
+                    cx.defer(move |cx| fit.update(cx, |_, cx| cx.notify()));
                 }
-            });
-        },
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .size_full();
-    (room_probe, bar_probe)
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full();
+        (path, right, bar)
+    }
 }
 
 /// The ghost buttons at the bar's right end, `tools` and, while the panel is
