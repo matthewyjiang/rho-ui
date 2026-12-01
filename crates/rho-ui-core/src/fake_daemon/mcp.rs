@@ -4,9 +4,10 @@
 //! disabled. With [`Script::mcp`] [`McpStartup::Connecting`] they are
 //! still starting until [`FakeDaemon::finish_mcp_startup`]: the docs server
 //! connects, the GitHub server has timed out, and the session's tool
-//! sources load. With [`McpStartup::NeedsKey`] the GitHub server needs a
-//! stored secret instead, until one is stored
-//! ([`FakeDaemon::store_mcp_secret`]) and a reload
+//! sources load. With [`McpStartup::NeedsKey`] the GitHub server waits for
+//! its stored secret [`MCP_GITHUB_SECRET`] instead, which it names in
+//! `missing_secrets`, until one is stored (`rho/mcp/secret/set`, kept
+//! where [`FakeDaemon::asked_secret`] reads) and a reload
 //! (`rho/session/mcp/reload`) starts it again.
 //!
 //! The docs server offers two prompts: [`MCP_SEARCH`], one argument whose
@@ -18,11 +19,13 @@
 use std::path::PathBuf;
 
 use rho_protocol::{
-    ErrorCode, RpcError, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
-    SessionMcpCompleteResponse, SessionMcpInventory, SessionMcpMode, SessionMcpParams,
-    SessionMcpPrompt, SessionMcpPromptArgument, SessionMcpReloadOutcome, SessionMcpReloadParams,
-    SessionMcpReloadResponse, SessionMcpResource, SessionMcpResourceContent,
-    SessionMcpResourceParams, SessionMcpResourceResponse, SessionMcpServer, SessionMcpStatus,
+    ErrorCode, McpSecretKind, McpSecretSetParams, McpSecretSlot, RpcError, SessionMcpCatalog,
+    SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse,
+    SessionMcpInventoryAnswer, SessionMcpMode, SessionMcpParams, SessionMcpPrompt,
+    SessionMcpPromptArgument, SessionMcpReloadAnswer, SessionMcpReloadOutcome,
+    SessionMcpReloadParams, SessionMcpResource, SessionMcpResourceContent,
+    SessionMcpResourceParams, SessionMcpResourceResponse, SessionMcpServer, SessionMcpServerAnswer,
+    SessionMcpStatus,
 };
 
 use super::{FakeDaemon, Script, State};
@@ -58,12 +61,16 @@ pub enum McpStartup {
     /// session's tool sources load.
     Connecting,
     /// [`MCP_DOCS`] is connected, and [`MCP_GITHUB`] reads the stored
-    /// secret `GITHUB_TOKEN`, which holds no value, so it was not started.
+    /// secret [`MCP_GITHUB_SECRET`], which holds no value, so it was not
+    /// started.
     NeedsKey,
 }
 
-/// The stored secret [`McpStartup::NeedsKey`]'s GitHub server reads.
-const MCP_GITHUB_SECRET: &str = "GITHUB_TOKEN";
+/// The stored secret [`McpStartup::NeedsKey`]'s GitHub server reads, and
+/// sends as the header of that name.
+pub const MCP_GITHUB_SECRET: &str = "Authorization";
+/// A secret's value `rho/mcp/secret/set` refuses.
+pub const MCP_REFUSED_SECRET: &str = "refuse";
 
 /// What the fake's MCP servers are doing.
 #[derive(Debug)]
@@ -73,9 +80,6 @@ pub(super) struct FakeMcp {
     catalog_fails: bool,
     /// How many times the catalog was asked for.
     catalog_reads: usize,
-    /// Whether [`MCP_GITHUB_SECRET`] holds a value, which the GitHub server
-    /// reads when it next starts.
-    secret_stored: bool,
 }
 
 impl FakeMcp {
@@ -84,17 +88,44 @@ impl FakeMcp {
             startup: script.mcp,
             catalog_fails: false,
             catalog_reads: 0,
-            secret_stored: false,
         }
     }
 }
 
 impl State {
+    /// Whether [`MCP_GITHUB_SECRET`] holds a value, which the GitHub server
+    /// reads when it next starts.
+    fn github_secret_stored(&self) -> bool {
+        let slot = (MCP_GITHUB.to_owned(), MCP_GITHUB_SECRET.to_owned());
+        self.asked_secrets.contains_key(&slot)
+    }
+
+    /// `rho/mcp/secret/set`: stores the secret with those secret asks
+    /// answer. It refuses an empty value, as rho does, and the value
+    /// [`MCP_REFUSED_SECRET`], as a credential store that fails would.
+    pub(super) fn set_mcp_secret(&mut self, params: McpSecretSetParams) -> Result<(), RpcError> {
+        if params.value.is_empty() {
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                "a secret's value must not be empty",
+            ));
+        }
+        if params.value == MCP_REFUSED_SECRET {
+            return Err(RpcError::new(
+                ErrorCode::CredentialStoreUnavailable,
+                "the credential store is locked",
+            ));
+        }
+        self.asked_secrets
+            .insert((params.server, params.name), params.value);
+        Ok(())
+    }
+
     /// `rho/session/mcp`: the inventory of a session the daemon holds.
     pub(super) fn mcp_inventory(
         &mut self,
         params: &SessionMcpParams,
-    ) -> Result<SessionMcpInventory, RpcError> {
+    ) -> Result<SessionMcpInventoryAnswer, RpcError> {
         self.session(&params.session)?;
         let connecting = self.mcp.startup == McpStartup::Connecting;
         // As rho words them: a failed server's error is in its detail too,
@@ -169,23 +200,29 @@ impl State {
                 ),
             ),
         };
-        Ok(SessionMcpInventory {
-            config_path: PathBuf::from("/home/me/.rho/config.toml"),
-            mode: SessionMcpMode::Native,
-            servers: vec![
-                docs,
-                github,
-                SessionMcpServer {
-                    identity: MCP_NOTES.to_owned(),
-                    enabled: false,
-                    status: SessionMcpStatus::Disabled,
-                    tool_count: 0,
-                    detail: "stdio · notes-mcp\nenabled = false".to_owned(),
-                    error: None,
-                },
+        let missing = if self.mcp.startup == McpStartup::NeedsKey {
+            vec![McpSecretSlot::new(McpSecretKind::Header, MCP_GITHUB_SECRET)]
+        } else {
+            Vec::new()
+        };
+        let notes = SessionMcpServer {
+            identity: MCP_NOTES.to_owned(),
+            enabled: false,
+            status: SessionMcpStatus::Disabled,
+            tool_count: 0,
+            detail: "stdio · notes-mcp\nenabled = false".to_owned(),
+            error: None,
+        };
+        Ok(SessionMcpInventoryAnswer::new(
+            PathBuf::from("/home/me/.rho/config.toml"),
+            SessionMcpMode::Native,
+            vec![
+                docs.into(),
+                SessionMcpServerAnswer::new(github, missing),
+                notes.into(),
             ],
-            tool_sources_loading: connecting,
-        })
+            connecting,
+        ))
     }
 }
 
@@ -196,7 +233,7 @@ impl State {
     pub(super) fn mcp_reload(
         &mut self,
         params: &SessionMcpReloadParams,
-    ) -> Result<SessionMcpReloadResponse, RpcError> {
+    ) -> Result<SessionMcpReloadAnswer, RpcError> {
         if self.session(&params.session)?.turn.is_some() {
             return Err(RpcError::new(
                 ErrorCode::SessionBusy,
@@ -208,7 +245,7 @@ impl State {
                 reason: "MCP servers are still connecting".to_owned(),
             },
             McpStartup::NeedsKey => {
-                if self.mcp.secret_stored {
+                if self.github_secret_stored() {
                     self.mcp.startup = McpStartup::Done;
                 }
                 SessionMcpReloadOutcome::Reloaded {
@@ -226,7 +263,7 @@ impl State {
         let inventory = self.mcp_inventory(&SessionMcpParams {
             session: params.session.clone(),
         })?;
-        Ok(SessionMcpReloadResponse::new(outcome, inventory))
+        Ok(SessionMcpReloadAnswer::new(outcome, inventory))
     }
 
     /// `rho/session/mcp/catalog`: what the docs server offers.
@@ -324,12 +361,6 @@ impl FakeDaemon {
     /// have loaded.
     pub fn finish_mcp_startup(&self) {
         self.service.lock().mcp.startup = McpStartup::Done;
-    }
-
-    /// Stores the GitHub server's secret, as `rho mcp secret set` does: the
-    /// GitHub server reads it when a reload next starts it.
-    pub fn store_mcp_secret(&self) {
-        self.service.lock().mcp.secret_stored = true;
     }
 
     /// Makes `rho/session/mcp/catalog` fail, as a server's listing that

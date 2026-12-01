@@ -351,8 +351,8 @@ use hold::Holds;
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
-    McpStartup, MCP_CHANGELOG, MCP_DOCS, MCP_GITHUB, MCP_INTRO, MCP_INTRO_TEXT, MCP_NOTES,
-    MCP_QUERIES, MCP_SEARCH, MCP_USER,
+    McpStartup, MCP_CHANGELOG, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_INTRO, MCP_INTRO_TEXT,
+    MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
 };
 use plugins::FakePlugins;
 pub use plugins::TRUSTED_PLUGINS_WORKSPACE;
@@ -811,9 +811,9 @@ impl FakeDaemon {
         self.service.lock().session_holds
     }
 
-    /// The secret the user gave MCP server `server` as `name`, answering a
-    /// secret ask; the daemon stores it, as rho does in its credential
-    /// store.
+    /// The secret MCP server `server` reads as `name`, as the daemon
+    /// stored it, the way rho does in its credential store: given in answer
+    /// to a secret ask, or with `rho/mcp/secret/set`.
     pub fn asked_secret(&self, server: &str, name: &str) -> Option<String> {
         let state = self.service.lock();
         let slot = (server.to_owned(), name.to_owned());
@@ -3045,7 +3045,8 @@ struct State {
     session_worktrees: Vec<WorktreeReport>,
     /// How many requests clients held.
     session_holds: usize,
-    /// The secrets users gave in answer to secret asks, by server and name.
+    /// The MCP servers' stored secrets, from secret asks and
+    /// `rho/mcp/secret/set`, by server and name.
     asked_secrets: BTreeMap<(String, String), String>,
     /// The upgrade `rho/daemon/status` reports.
     upgrade: Option<PendingUpgrade>,

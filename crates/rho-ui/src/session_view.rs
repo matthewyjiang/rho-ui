@@ -1117,7 +1117,7 @@ impl SessionView {
         if self.mcp.is_none() && !self.is_subagent() {
             let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
             let mcp = cx.new(|cx| {
-                let mut mcp = McpStatus::new(daemon, id);
+                let mut mcp = McpStatus::new(daemon, id, cx);
                 mcp.refresh(cx);
                 mcp
             });
