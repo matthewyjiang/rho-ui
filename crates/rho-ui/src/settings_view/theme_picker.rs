@@ -190,10 +190,10 @@ impl ThemePicker {
                 .gap_2()
                 .child(swatches(look))
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                .children(
-                    file.clone()
-                        .map(|file| Tag::secondary().outline().xsmall().child(file)),
-                )
+                .children(file.clone().map(|file| {
+                    use crate::design::Pill as _;
+                    Tag::secondary().outline().pill(cx.theme()).child(file)
+                }))
                 .children(in_use.then(|| div().text_xs().text_color(muted).child("In use")))
         })
     }

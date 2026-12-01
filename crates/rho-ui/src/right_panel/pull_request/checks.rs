@@ -24,7 +24,7 @@ pub(super) fn checks(
     let theme = cx.theme();
     if detail.checks.is_empty() {
         return div()
-            .text_sm()
+            .text_xs()
             .text_color(theme.muted_foreground)
             .child("No checks.")
             .into_any_element();
@@ -58,11 +58,11 @@ pub(super) fn checks(
 pub(super) fn status_look(status: PullRequestCheckStatus, cx: &App) -> (Lucide, Hsla) {
     let theme = cx.theme();
     match status {
-        PullRequestCheckStatus::Failed => (Lucide::CircleX, theme.red),
-        PullRequestCheckStatus::Running => (Lucide::LoaderCircle, theme.yellow),
+        PullRequestCheckStatus::Failed => (Lucide::CircleX, theme.danger),
+        PullRequestCheckStatus::Running => (Lucide::LoaderCircle, theme.warning),
         PullRequestCheckStatus::Pending => (Lucide::CircleDashed, theme.muted_foreground),
         PullRequestCheckStatus::Cancelled => (Lucide::CircleSlash, theme.muted_foreground),
-        PullRequestCheckStatus::Passed => (Lucide::CircleCheck, theme.green),
+        PullRequestCheckStatus::Passed => (Lucide::CircleCheck, theme.success),
         PullRequestCheckStatus::Neutral | PullRequestCheckStatus::Skipped => {
             (Lucide::CircleMinus, theme.muted_foreground)
         }
@@ -84,10 +84,10 @@ pub(super) fn check_row(
         .text_sm()
         .when_some(url, |this, url| {
             this.cursor_pointer()
-                .hover(|style| style.bg(theme.secondary))
+                .hover(|style| style.bg(theme.list_hover))
                 .on_click(move |_, _, cx| cx.open_url(&url))
         })
-        .child(Icon::new(icon).small().text_color(color))
+        .child(Icon::new(icon).small().flex_shrink_0().text_color(color))
         .child(
             div()
                 .flex_1()
@@ -130,7 +130,7 @@ pub(super) fn check_counts(checks: &[PullRequestCheck], cx: &App) -> AnyElement 
         _ => "unknown",
     };
     h_flex()
-        .gap_2()
+        .gap(crate::design::space::SIBLING)
         .children(counts.into_iter().map(|(status, count)| {
             let (_, color) = status_look(status, cx);
             div()

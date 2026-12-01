@@ -245,8 +245,10 @@ fn the_gallery_draws_and_survives_falling_behind() {
     ui.wait_until("the modal", |window, _, _| {
         is_visible(window, modal.clone())
     });
+    ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("modal");
     ui.act(|window, cx| window.press("escape", cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
 
     scroll_to_top(&mut ui);
     ui.act(|window, cx| window.within(control("gallery", "tabs")).click(1usize, cx));

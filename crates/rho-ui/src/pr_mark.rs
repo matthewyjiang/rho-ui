@@ -64,9 +64,9 @@ impl Checks {
     fn dot(self, theme: &Theme) -> Div {
         let dot = div().flex_shrink_0().size_1p5().rounded_full();
         match self {
-            Self::Running => dot.border_1().border_color(theme.yellow),
-            Self::Passing => dot.bg(theme.green),
-            Self::Failing => dot.bg(theme.red),
+            Self::Running => dot.border_1().border_color(theme.warning),
+            Self::Passing => dot.bg(theme.success),
+            Self::Failing => dot.bg(theme.danger),
         }
     }
 }
@@ -87,15 +87,16 @@ pub(crate) fn mark_label(mark: &Mark<'_>) -> String {
 /// `mark` in a line: its PR's state as an icon, its number, a dot for its
 /// checks while it is open, and "+2" when the session links two more.
 pub(crate) fn pr_mark(mark: &Mark<'_>, theme: &Theme) -> Div {
+    use crate::design::pill;
     let (_, icon, color) = state_look(mark.pr.state);
     // As the surface's tag colors its text.
     let color = color.scale(if theme.is_dark() { 300 } else { 600 });
     h_flex()
-        .gap_1()
+        .gap(pill::GAP)
         .child(
             h_flex()
                 .gap_0p5()
-                .child(Icon::new(icon).xsmall().text_color(color))
+                .child(Icon::new(icon).with_size(pill::ICON).text_color(color))
                 .child(format!("#{}", mark.pr.id.number)),
         )
         .children(Checks::of(mark.pr).map(|checks| checks.dot(theme)))

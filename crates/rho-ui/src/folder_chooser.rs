@@ -25,7 +25,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     breadcrumb::{Breadcrumb, BreadcrumbItem},
     button::{Button, ButtonVariants as _},
-    dialog::{DialogFooter, DialogTitle},
+    dialog::{DialogEntrance, DialogFooter, DialogTitle},
     h_flex,
     input::{Input, InputEvent, InputState},
     kbd::Kbd,
@@ -50,7 +50,7 @@ mod list;
 use list::{message, Contents, FolderList, Mark};
 
 use crate::{
-    design::{pill, Pill as _},
+    design::{self, pill, space, Pill as _},
     folders::{self, PathStyle, Subfolder},
     machines::{self, DaemonAction, MachineId, MachineStatus, Machines, Place},
     repo,
@@ -125,8 +125,9 @@ const ADDS_PARENT_REMS: f32 = 10.;
 /// The room the path bar keeps to type in, however long the path.
 const TYPING_REMS: f32 = 8.;
 /// The nav buttons and their gaps before the path bar: three 2 rem
-/// buttons, 0.125 rem apart, then the 0.5 rem gap to the input.
-const NAV_REMS: f32 = 6.75;
+/// buttons, `space::PART` (0.25 rem) apart, then `space::SIBLING` (0.5 rem)
+/// to the input.
+const NAV_REMS: f32 = 7.;
 /// Kit's medium input's border and padding on each side and the gap after
 /// its prefix, fixed sizes: 1 + 10, 10 + 1 and 6 px (`border_1`,
 /// `Size::input_px` and `gap_x` in gpui-component).
@@ -221,6 +222,7 @@ pub(crate) fn open(
         // The chooser draws its own close button, on its title's center
         // line: Kit's sits at a fixed offset from the corner.
         dialog
+            .entrance(DialogEntrance::Fade)
             .w(dialog_width(window))
             .close_button(false)
             .content(move |content, _, _| content.child(view.clone()))
@@ -595,29 +597,40 @@ impl FolderChooser {
         let theme = cx.theme();
         let color: Hsla = match machines.status(&self.machine) {
             Some(MachineStatus::Ready { .. }) => theme.success,
-            Some(MachineStatus::Connecting) => theme.warning,
-            Some(_) => theme.danger,
-            None => theme.muted_foreground,
+            Some(MachineStatus::Connecting | MachineStatus::Stopped) => theme.muted_foreground,
+            Some(
+                MachineStatus::OlderDaemon { .. }
+                | MachineStatus::OlderRho
+                | MachineStatus::NewerDaemon,
+            ) => theme.warning,
+            Some(MachineStatus::Failed(_) | MachineStatus::NotBack(_)) | None => theme.danger,
         };
         h_flex()
             .h(rems(1.5))
-            .gap_2()
+            .gap(space::SIBLING)
             .child(DialogTitle::new().child("Add a project on"))
             .child(
                 // The machine's icon, its dot saying how its connection is
                 // doing, beside its label.
                 Tag::secondary()
                     .pill(cx.theme())
+                    .min_w_0()
                     .child(machines.icon(&self.machine).with_status(pill::ICON, color))
-                    .child(machines.label(&self.machine)),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(machines.label(&self.machine)),
+                    ),
             )
             .child(div().flex_1())
             .child(
                 Button::new("folder-close")
                     .ghost()
-                    .small()
+                    .with_size(design::TOOL)
                     .icon(IconName::Close)
                     .accessibility_label("Close")
+                    .tooltip("Close")
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )
     }
@@ -650,13 +663,13 @@ impl FolderChooser {
         let separator = || {
             Icon::new(IconName::ChevronRight)
                 .text_color(muted)
-                .size_3p5()
+                .xsmall()
                 .flex_shrink_0()
         };
         // A press here that no segment takes would focus the input's frame,
         // not its text, so typing would go nowhere.
         let mut prefix = h_flex()
-            .gap_1p5()
+            .gap(space::PART)
             .min_w_0()
             .overflow_hidden()
             .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| {
@@ -759,10 +772,10 @@ impl FolderChooser {
                 .disabled(!enabled)
         };
         h_flex()
-            .gap_2()
+            .gap(space::SIBLING)
             .child(
                 h_flex()
-                    .gap_0p5()
+                    .gap(space::PART)
                     .child(
                         nav(
                             "folder-back",
@@ -838,17 +851,17 @@ impl FolderChooser {
                     .child(
                         h_flex()
                             .id(SharedString::from(format!("{id}:label")))
-                            .gap_2()
+                            .gap(space::SIBLING)
                             .min_w_0()
                             .tooltip(move |window, cx| {
                                 Tooltip::new(whole.clone()).build(window, cx)
                             })
-                            .child(icon.small().text_color(if here {
+                            .child(icon.small().flex_shrink_0().text_color(if here {
                                 theme.foreground
                             } else {
                                 theme.muted_foreground
                             }))
-                            .child(div().truncate().child(label)),
+                            .child(div().flex_1().min_w_0().truncate().child(label)),
                     )
             };
         let mut column = v_flex().child(heading("Places", cx));
@@ -911,15 +924,19 @@ impl FolderChooser {
         let count = div()
             .id("folder-count")
             .test_support()
+            .min_w_0()
+            .truncate()
             .child(count.unwrap_or_default())
             .when(delegate.hides_folders(), |count| {
                 count.tooltip(|window, cx| Tooltip::new("Type . to show them").build(window, cx))
             });
         heading(count, cx)
             .mr(rems(GUTTER_REMS))
+            .gap(space::SIBLING)
             .justify_between()
             .children((delegate.folder_rows() > 0).then(|| {
                 h_flex()
+                    .flex_shrink_0()
                     .gap_3()
                     .child(hint(&Open, "Open"))
                     .child(hint(&Complete, "Complete"))
@@ -938,7 +955,7 @@ impl FolderChooser {
             ))
             .flex_1()
             .min_w_0()
-            .gap_1p5()
+            .gap(space::PART)
             .text_sm()
             .whitespace_nowrap();
         let Some(path) = target else {
@@ -1044,7 +1061,7 @@ impl FolderChooser {
             (!connecting).then(|| {
                 Button::new("folder-retry")
                     .outline()
-                    .small()
+                    .with_size(design::TOOL)
                     .icon(icon)
                     .label(verb)
                     .on_click(move |_, _, cx| machines::ask(&entity, action.clone(), cx))

@@ -11,7 +11,7 @@ use gpui_kit::component::{
     h_flex,
     label::Label,
     setting::{RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage},
-    v_flex, AxisExt as _, Icon, IconName, Sizable as _,
+    v_flex, ActiveTheme as _, AxisExt as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
     div, prelude::FluentBuilder as _, AnyElement, App, Entity, IntoElement as _,
@@ -153,9 +153,16 @@ fn install_item(
         .offer(machine, cx)
         .filter(Offer::installs)?;
     let (installs, machine, label) = (installs.clone(), machine.clone(), label.clone());
-    Some(SettingItem::render(move |_, _, cx| {
-        render_install(&installs, &machine, Some(&label), &offer, cx)
-            .unwrap_or_else(|| div().into_any_element())
+    Some(SettingItem::render(move |options, _, cx| {
+        render_install(
+            &installs,
+            &machine,
+            Some(&label),
+            &offer,
+            options.size(),
+            cx,
+        )
+        .unwrap_or_else(|| div().into_any_element())
     }))
 }
 
@@ -216,8 +223,9 @@ fn machine_row(
         .collect();
     let label = label.clone();
     SettingItem::render(move |options, _, cx| {
+        let muted = cx.theme().muted_foreground;
         let title = h_flex()
-            .gap_2()
+            .gap(crate::design::space::SIBLING)
             .items_start()
             .child(Icon::new(icon).small().mt_0p5())
             .child(
@@ -227,7 +235,7 @@ fn machine_row(
                     .min_w_0()
                     .child(Label::new(label.clone()).text_sm())
                     .when_some(description.clone(), |this, description| {
-                        this.child(Tone::Muted.text(description, cx))
+                        this.child(div().text_xs().text_color(muted).child(description))
                     }),
             );
         let row = if options.layout().is_vertical() {
@@ -235,7 +243,9 @@ fn machine_row(
         } else {
             h_flex().justify_between().child(title.flex_1().max_w_3_5())
         };
-        row.w_full().gap_3().child(end(options, cx))
+        row.w_full()
+            .gap(crate::design::space::GROUP)
+            .child(end(options, cx))
     })
     .keywords(keywords)
 }

@@ -528,6 +528,8 @@ fn signed_in(
         .justify_between()
         .child(
             div()
+                .id(SharedString::from(format!("{ids}-signed-in")))
+                .test_support()
                 .text_sm()
                 .text_color(cx.theme().success)
                 .child("Signed in"),
@@ -538,6 +540,7 @@ fn signed_in(
                 .with_size(size)
                 .label("Sign out")
                 .loading(busy)
+                .disabled(busy)
                 .on_click(move |_, _, cx| {
                     auths.update(cx, |auths, cx| auths.logout(&machine, &auth, cx));
                 }),

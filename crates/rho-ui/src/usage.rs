@@ -7,6 +7,7 @@
 
 use std::rc::Rc;
 
+use crate::design;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -91,10 +92,11 @@ impl RenderOnce for UsageRing {
         let cost = self.cost();
         let Some(percent) = self.percent() else {
             let Some(cost) = cost else {
-                return div().into_any_element();
+                // Hidden so a flex row with a gap reserves nothing for it.
+                return div().hidden().into_any_element();
             };
             let text = div().text_xs().text_color(muted).child(cost.clone());
-            return trigger(self.on_click, cost, text.into_any_element());
+            return trigger(self.on_click, cost, text.into_any_element(), cx);
         };
         let label = match &cost {
             Some(cost) => format!("Context {percent}% · {cost}"),
@@ -107,7 +109,7 @@ impl RenderOnce for UsageRing {
             .value(f32::from(shown))
             .color(muted)
             .size_4();
-        let ring = trigger(self.on_click, label, ring.into_any_element());
+        let ring = trigger(self.on_click, label, ring.into_any_element(), cx);
         let usage = self.usage;
         HoverCard::new("usage-card")
             .anchor(Anchor::BottomRight)
@@ -120,10 +122,10 @@ impl RenderOnce for UsageRing {
 
 /// The ring or cost as drawn, labelled `label`: a button when a click
 /// opens something, else plain, so it doesn't look pressable.
-fn trigger(on_click: Option<OnClick>, label: String, shows: AnyElement) -> AnyElement {
+fn trigger(on_click: Option<OnClick>, label: String, shows: AnyElement, cx: &App) -> AnyElement {
     match on_click {
         Some(on_click) => Button::new("composer-usage")
-            .ghost()
+            .custom(design::ghost_on_secondary(cx))
             .xsmall()
             .compact()
             .flex_shrink_0()
@@ -131,12 +133,13 @@ fn trigger(on_click: Option<OnClick>, label: String, shows: AnyElement) -> AnyEl
             .child(shows)
             .on_click(move |_, window, cx| on_click(window, cx))
             .into_any_element(),
-        None => div()
+        None => h_flex()
             .id("composer-usage")
             .test_support()
+            .h(design::pill::HEIGHT)
+            .px_1()
             .flex_shrink_0()
             .aria_label(label)
-            .p_1()
             .child(shows)
             .into_any_element(),
     }

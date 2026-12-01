@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 use super::SessionView;
-use crate::design::{space, FIELD};
+use crate::design::{space, IconLine, OnIconLine as _, CONTENT_WIDTH, FIELD};
 use crate::transcript::find::{Count, Direction};
 
 /// The find bar of a session view, while open.
@@ -84,9 +84,11 @@ impl FindBar {
     pub(super) fn render(
         &self,
         count: Count,
+        window: &Window,
         cx: &mut Context<'_, SessionView>,
     ) -> impl IntoElement {
         let theme = cx.theme();
+        let line = IconLine::of(rems(0.75), window, cx);
         let label: SharedString = match count {
             Count::NoQuery => SharedString::default(),
             Count::NoMatches => "No results".into(),
@@ -98,6 +100,7 @@ impl FindBar {
                 .with_size(FIELD)
                 .ghost()
                 .icon(icon)
+                .accessibility_label(tooltip)
                 .tooltip(tooltip)
                 .disabled(none)
                 .on_click(cx.listener(move |this, _, _, cx| this.find_step(direction, cx)))
@@ -129,7 +132,7 @@ impl FindBar {
                 // At the transcript's measure, over its text.
                 h_flex()
                     .w_full()
-                    .max_w(rems(48.))
+                    .max_w(CONTENT_WIDTH)
                     .mx_auto()
                     .gap(space::SIBLING)
                     .child(
@@ -145,9 +148,10 @@ impl FindBar {
                             .id("find-count")
                             .aria_label(label.clone())
                             .test_support()
+                            .flex_shrink_0()
                             .min_w_16()
-                            .text_xs()
                             .text_color(theme.muted_foreground)
+                            .on_icon_line(line)
                             .child(label),
                     )
                     // One cluster of icon buttons.
@@ -162,6 +166,7 @@ impl FindBar {
                                     .with_size(FIELD)
                                     .ghost()
                                     .icon(IconName::Close)
+                                    .accessibility_label("Close")
                                     .tooltip("Close")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.close_find(window, cx);

@@ -266,7 +266,7 @@ impl RenderOnce for TitleBar {
             .gap(space::SIBLING)
             .pl_4()
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.theme().title_bar_border)
             .child(path.render(step, window, cx).children(path_probe))
             .child(right)
             // Last, so it reads what the other probes measured first.
@@ -351,6 +351,7 @@ impl Path {
                 .ghost()
                 .with_size(TOOL)
                 .icon(IconName::ExternalLink)
+                .accessibility_label(format!("Open {url}"))
                 .tooltip(format!("Open {url}"))
                 .on_click(move |_, _, cx| cx.open_url(&url))
         });
@@ -392,7 +393,7 @@ impl Path {
                     .when(shown, |row| {
                         let text = div().id("title-text").on_icon_line(line);
                         row.child(keeps.apply(whole_on_hover(text, title)).test_support())
-                            .children(machine.map(|tag| machine_tag(tag, cx.theme())))
+                            .children(machine.map(|tag| machine_tag(tag, line, cx.theme())))
                     }),
             )
     }
@@ -521,7 +522,11 @@ fn project_step(project: Project, go: Option<Go>, line: IconLine, cx: &App) -> A
 const MACHINE_LABEL_REMS: f32 = 10.;
 
 /// The tag after the title naming the session's machine, by icon and label.
-fn machine_tag(MachineTag { label, icon }: MachineTag, theme: &Theme) -> impl IntoElement {
+fn machine_tag(
+    MachineTag { label, icon }: MachineTag,
+    line: IconLine,
+    theme: &Theme,
+) -> impl IntoElement {
     gives_way_harder(Tag::secondary().pill(theme))
         .min_w(rems(MACHINE_LEAST_REMS - 0.5))
         .overflow_hidden()
@@ -542,6 +547,7 @@ fn machine_tag(MachineTag { label, icon }: MachineTag, theme: &Theme) -> impl In
                         .min_w_0()
                         .max_w(rems(MACHINE_LABEL_REMS))
                         .truncate()
+                        .on_icon_line(line)
                         .child(label),
                 ),
         )

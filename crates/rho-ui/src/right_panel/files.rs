@@ -355,7 +355,7 @@ impl FilesSurface {
     }
 
     /// The folder's name and how many files it holds, and Refresh.
-    fn render_summary(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn render_summary(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let count = self.listing.paths.len();
         let mut text = match count {
             1 => "1 file".to_owned(),
@@ -372,25 +372,35 @@ impl FilesSurface {
             .path
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned());
+        let line = IconLine::of(rems(0.75), window, cx);
         let theme = cx.theme();
         h_flex()
             .id("files-summary")
             .test_support()
             .aria_label(text.clone())
             .flex_shrink_0()
-            .gap_2()
+            .gap(crate::design::space::SIBLING)
             .pl_4()
             .pr_3()
             .py_1()
-            .text_xs()
+            .border_b_1()
+            .border_color(theme.border)
             .text_color(theme.muted_foreground)
             .child(
                 div()
                     .flex_shrink_0()
                     .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .on_icon_line(line)
                     .child(folder),
             )
-            .child(div().flex_1().min_w_0().truncate().child(text))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .on_icon_line(line)
+                    .child(text),
+            )
             .child(refresh_button(cx))
     }
 
@@ -558,8 +568,19 @@ fn refresh_button(cx: &Context<'_, FilesSurface>) -> Button {
         .ghost()
         .with_size(TOOL)
         .icon(IconName::RotateCw)
+        .accessibility_label("Refresh")
         .tooltip("Refresh")
         .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
+}
+
+fn empty_refresh(cx: &Context<'_, FilesSurface>) -> AnyElement {
+    Button::new("files-refresh")
+        .outline()
+        .with_size(TOOL)
+        .icon(IconName::RotateCw)
+        .label("Refresh")
+        .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
+        .into_any_element()
 }
 
 impl Render for FilesSurface {
@@ -572,19 +593,17 @@ impl Render for FilesSurface {
                 "Reading the files…",
                 Some(Spinner::new().into_any_element()),
             ),
-            Status::Failed(why) => v_flex()
-                .size_full()
-                .child(message(why.clone(), None))
-                .child(h_flex().justify_center().pb_4().child(refresh_button(cx)))
-                .into_any_element(),
-            Status::Ready if self.listing.paths.is_empty() => v_flex()
-                .size_full()
-                .child(message("This folder has no files.", None))
-                .child(h_flex().justify_center().pb_4().child(refresh_button(cx)))
-                .into_any_element(),
+            Status::Failed(why) => {
+                super::message_with_action(why.clone(), None, Some(empty_refresh(cx)))
+            }
+            Status::Ready if self.listing.paths.is_empty() => super::message_with_action(
+                "This folder has no files.",
+                None,
+                Some(empty_refresh(cx)),
+            ),
             Status::Ready => v_flex()
                 .size_full()
-                .child(self.render_summary(cx))
+                .child(self.render_summary(window, cx))
                 .child(self.render_tree(cx))
                 .into_any_element(),
         }

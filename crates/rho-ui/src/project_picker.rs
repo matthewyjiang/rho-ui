@@ -344,7 +344,7 @@ impl ProjectPicker {
         let view = cx.entity().downgrade();
         Button::new("project-checkout")
             .ghost()
-            .small()
+            .with_size(crate::design::TOOL)
             .flex_shrink_0()
             .icon(
                 Icon::new(gpui_kit::assets::IconName::GitBranch)
@@ -413,7 +413,7 @@ impl ProjectPicker {
         Some(
             Button::new("project-machine")
                 .ghost()
-                .small()
+                .with_size(crate::design::TOOL)
                 .flex_shrink_0()
                 .icon(Icon::new(machines.icon(&current)).text_color(cx.theme().muted_foreground))
                 .label(machines.label(&current))
@@ -719,7 +719,7 @@ impl ProjectPicker {
         let Some(source) = self.typed_source(cx) else {
             return Button::new("project-add")
                 .ghost()
-                .small()
+                .with_size(crate::design::TOOL)
                 .icon(Icon::new(IconName::Plus).text_color(muted))
                 .label("Add project…")
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -734,7 +734,7 @@ impl ProjectPicker {
         };
         Button::new("project-clone")
             .primary()
-            .small()
+            .with_size(crate::design::TOOL)
             .icon(Icon::new(gpui_kit::assets::IconName::Download))
             .label(label)
             .loading(cloning)
@@ -970,10 +970,10 @@ impl Render for ProjectPicker {
             .child(
                 h_flex()
                     .justify_between()
-                    .gap_1()
+                    .gap(crate::design::space::SIBLING)
                     .child(
                         h_flex()
-                            .gap_1()
+                            .gap(crate::design::space::SIBLING)
                             .min_w_0()
                             .children(self.render_machine(cx))
                             .child(self.render_add(cx)),
@@ -1181,17 +1181,18 @@ impl ProjectList {
     /// What a row that clones `url` shows on its right: Clone to the
     /// draft's machine, or while it clones, a spinner.
     fn clone_tag(&self, url: &str, cx: &App) -> Tag {
-        let tag = Tag::secondary().small().flex_shrink_0();
+        use crate::design::{pill, Pill as _};
+        let tag = Tag::secondary().pill(cx.theme()).flex_shrink_0();
         let content = if self.cloning.as_deref() == Some(url) {
             h_flex()
-                .gap_1()
-                .child(Spinner::new().xsmall())
+                .gap(pill::GAP)
+                .child(Spinner::new().with_size(pill::ICON))
                 .child("Cloning…")
         } else {
             let machine = self.machines.read(cx).label(self.machine());
             h_flex()
-                .gap_1()
-                .child(Icon::new(gpui_kit::assets::IconName::Download).xsmall())
+                .gap(pill::GAP)
+                .child(Icon::new(gpui_kit::assets::IconName::Download).with_size(pill::ICON))
                 .child(format!("Clone to {machine}"))
         };
         tag.child(content)
@@ -1388,8 +1389,9 @@ impl ProjectList {
                 .child(
                     Button::new("project-remove")
                         .ghost()
-                        .xsmall()
+                        .with_size(crate::design::TOOL)
                         .icon(IconName::Close)
+                        .accessibility_label("Remove from list")
                         .tooltip("Remove from list")
                         .on_click(move |_, _, cx| remove(&projects, &root, cx)),
                 )
@@ -1590,7 +1592,7 @@ impl ListDelegate for ProjectList {
                 .child(row(
                     folder_tile(Icon::new(IconName::Plus), cx).into_any_element(),
                     format!("Add {}", repo::folder_name(&folder.root.path)).into(),
-                    div().child(folder.shown.clone()),
+                    div().truncate().child(folder.shown.clone()),
                     cx,
                 )),
             Row::Next(folder) => ListItem::new(next_id(&folder.root))
@@ -1598,7 +1600,7 @@ impl ListDelegate for ProjectList {
                 .child(row(
                     folder_tile(Icon::new(IconName::Folder), cx).into_any_element(),
                     format!("{}/", repo::folder_name(&folder.root.path)).into(),
-                    div().child(folder.shown.clone()),
+                    div().truncate().child(folder.shown.clone()),
                     cx,
                 )),
             Row::Project(project) => self.project_item(*project, cx),
@@ -1666,12 +1668,15 @@ impl ListDelegate for ProjectList {
     }
 }
 
+/// Tile side shared by project badges and folder tiles in picker rows.
+pub(crate) const TILE_REMS: f32 = 1.75;
+
 /// A project's row: its badge, its name, and under it its path, with the
 /// home directory as `~`. Callers add what goes on the right. Both lists
 /// of the added directories' popover draw the same.
 pub(crate) fn project_row(workspace: &Workspace, cx: &App) -> Div {
     row(
-        Badge::new(workspace.mark(), rems(1.75)).into_any_element(),
+        Badge::new(workspace.mark(), rems(TILE_REMS)).into_any_element(),
         workspace.name.clone(),
         div().truncate().child(workspace.path.clone()),
         cx,
@@ -1682,13 +1687,18 @@ pub(crate) fn project_row(workspace: &Workspace, cx: &App) -> Div {
 /// what goes on the right.
 fn row(tile: gpui_kit::AnyElement, name: SharedString, path: impl IntoElement, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
-    h_flex().w_full().gap_2p5().py_0p5().child(tile).child(
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .child(Label::new(name).text_sm().truncate())
-            .child(div().text_xs().text_color(muted).child(path)),
-    )
+    h_flex()
+        .w_full()
+        .gap(crate::design::space::SIBLING)
+        .py_0p5()
+        .child(tile)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(Label::new(name).text_sm().truncate())
+                .child(div().text_xs().text_color(muted).child(path)),
+        )
 }
 
 /// The check of the row the draft starts in, or the space it takes. Kit's
@@ -1706,13 +1716,17 @@ fn check(toggled: Toggled, cx: &App) -> impl IntoElement {
         })
 }
 
-/// `icon` in a tile the size of a project badge.
+/// `icon` in a tile matching the size, corner radius, and border of a project badge.
 fn folder_tile(icon: Icon, cx: &App) -> impl IntoElement {
+    let side = rems(TILE_REMS);
+    let theme = cx.theme();
     h_flex()
         .flex_shrink_0()
-        .size(rems(1.75))
+        .size(side)
         .justify_center()
-        .rounded(rems(0.25))
-        .bg(cx.theme().secondary)
-        .child(icon.small())
+        .rounded(Badge::corner(side))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .child(icon.small().text_color(theme.muted_foreground))
 }

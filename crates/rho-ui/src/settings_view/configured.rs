@@ -321,6 +321,7 @@ pub(super) fn refresh_button(
             .ghost()
             .small()
             .icon(IconName::RotateCw)
+            .accessibility_label("Read again")
             .tooltip("Read again")
             .loading(asking)
             .disabled(asking)

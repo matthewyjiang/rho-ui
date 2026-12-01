@@ -3,7 +3,8 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::Button, v_flex, Disableable as _, Icon, Sizable as _, WindowExt as _,
+    button::Button, dialog::DialogEntrance, scroll::ScrollableElement as _, v_flex,
+    Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -67,16 +68,23 @@ struct ModalBody {
 }
 
 impl Render for ModalBody {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let content = self
             .panel
             .upgrade()
             .and_then(|panel| panel.read(cx).modal_content(&self.target, &self.panel, cx));
-        v_flex()
+        gpui_kit::div()
             .id(self.id.clone())
             .test_support()
             .w_full()
-            .children(content)
+            .child(
+                v_flex()
+                    .id(SharedString::from(format!("{}-scroll", self.id)))
+                    .w_full()
+                    .max_h(window.viewport_size().height * 0.7)
+                    .overflow_y_scrollbar()
+                    .children(content),
+            )
     }
 }
 
@@ -97,9 +105,11 @@ fn open_modal(
         target,
         id,
     });
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, window, _| {
         let body = body.clone();
         dialog
+            .entrance(DialogEntrance::Fade)
+            .max_w(window.viewport_size().width * 0.92)
             .title(title.clone())
             .content(move |content, _, _| content.child(body.clone()))
     });

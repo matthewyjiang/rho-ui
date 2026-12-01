@@ -215,6 +215,7 @@ impl PullRequestSurface {
                     .ghost()
                     .with_size(FIELD)
                     .icon(IconName::Close)
+                    .accessibility_label("Cancel")
                     .tooltip("Cancel")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.link_form = None;
@@ -235,7 +236,7 @@ impl PullRequestSurface {
                         .id("pull-request-link-error")
                         .test_support()
                         .text_xs()
-                        .text_color(theme.red)
+                        .text_color(theme.danger)
                         .child(why),
                 )
             });
@@ -247,7 +248,7 @@ impl PullRequestSurface {
 pub(super) fn link_button(cx: &Context<'_, PullRequestSurface>) -> AnyElement {
     Button::new("pull-request-link-here")
         .outline()
-        .small()
+        .with_size(crate::design::TOOL)
         .icon(Lucide::Link)
         .label("Link a pull request")
         .on_click(cx.listener(|this, _, window, cx| this.start_linking(window, cx)))

@@ -96,8 +96,6 @@ use crate::{
 const LINE_REMS: f32 = 1.;
 /// The title line, a little taller for its larger text.
 const TITLE_REMS: f32 = 1.375;
-/// Between the lines.
-const GAP_REMS: f32 = 0.25;
 /// Inside the highlight, above and below the lines.
 const PAD_REMS: f32 = 0.625;
 /// Outside the highlight, so neighbours' highlights don't touch.
@@ -106,7 +104,7 @@ const GUTTER_REMS: f32 = 0.0625;
 /// An active row's height. Every active row has it, so a row without a
 /// branch keeps the space.
 const ROW_REMS: f32 =
-    2. * LINE_REMS + TITLE_REMS + 2. * GAP_REMS + 2. * PAD_REMS + 2. * GUTTER_REMS;
+    2. * LINE_REMS + TITLE_REMS + 2. * space::PART.0 + 2. * PAD_REMS + 2. * GUTTER_REMS;
 
 /// Inside a one-line shelved row's highlight, above and below its title.
 const SHELVED_PAD_REMS: f32 = 0.5;
@@ -124,7 +122,7 @@ const HEADER_REMS: f32 = 2.5;
 
 /// The line under a session that started others: one line of text, padded
 /// as the lines of a row are apart.
-const FOLD_REMS: f32 = LINE_REMS + 2. * GAP_REMS + 2. * GUTTER_REMS;
+const FOLD_REMS: f32 = LINE_REMS + 2. * space::PART.0 + 2. * GUTTER_REMS;
 
 /// How far the sessions a session started, and the line over them, sit in
 /// from its row: about a badge's width.
@@ -945,6 +943,7 @@ impl SidebarView {
                     .ghost()
                     .with_size(TOOL)
                     .icon(Icon::new(Lucide::PinOff))
+                    .accessibility_label("Unpin")
                     .tooltip("Unpin")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -986,6 +985,7 @@ impl SidebarView {
                         .ghost()
                         .with_size(TOOL)
                         .icon(Icon::new(Lucide::AlarmClock))
+                        .accessibility_label("Snooze")
                         .tooltip("Snooze")
                         .on_click(cx.listener(|this, _, _, cx| this.start_snoozing(cx)))
                         .into_any_element(),
@@ -1100,7 +1100,7 @@ impl SidebarView {
         let inner = v_flex()
             .id(row.element_id.clone())
             .test_support()
-            .gap(rems(GAP_REMS))
+            .gap(space::PART)
             .py(rems(PAD_REMS))
             .child(
                 project_line(&row.element_id, projects, surface(state, theme), theme).child(right),
@@ -1154,6 +1154,7 @@ impl SidebarView {
                 .ghost()
                 .with_size(TOOL)
                 .icon(Icon::new(Lucide::Trash))
+                .accessibility_label("Discard draft")
                 .tooltip("Discard draft")
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::DiscardDraft(id))))
@@ -1171,7 +1172,7 @@ impl SidebarView {
             .id(draft.element_id.clone())
             .test_support()
             .aria_label(title.clone())
-            .gap(rems(GAP_REMS))
+            .gap(space::PART)
             .py(rems(PAD_REMS))
             .child(
                 project_line(&draft.element_id, projects, surface(state, theme), theme)
@@ -1322,6 +1323,7 @@ impl SidebarView {
                             .ghost()
                             .with_size(TOOL)
                             .icon(action.icon())
+                            .accessibility_label(action.label())
                             .tooltip(action.label())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.shelve(&row_id, action, cx);
@@ -1376,6 +1378,7 @@ impl SidebarView {
                     .h(rems(TITLE_REMS))
                     .truncate()
                     .text_sm()
+                    .when(state.active, StyledExt::font_medium)
                     .child(card.title.clone())
                     .into_any_element()
             }))
@@ -1547,7 +1550,7 @@ impl SidebarView {
             .child(
                 Button::new(id)
                     .ghost()
-                    .small()
+                    .with_size(TOOL)
                     .size_full()
                     .text_color(cx.theme().muted_foreground)
                     .label(format!("Show {more} more"))
@@ -1679,8 +1682,14 @@ impl SidebarView {
                     return None;
                 }
                 let label = machines.tag(&machine.id).map(|tag| tag.label);
-                let offer =
-                    render_install(&self.installs, &machine.id, label.as_deref(), &offer, cx)?;
+                let offer = render_install(
+                    &self.installs,
+                    &machine.id,
+                    label.as_deref(),
+                    &offer,
+                    gpui_kit::component::Size::XSmall,
+                    cx,
+                )?;
                 Some(div().px(PANE_INSET).child(offer).into_any_element())
             })
             .collect()
@@ -1754,20 +1763,25 @@ impl SidebarView {
             ),
             MachineStatus::Stopped => h_flex()
                 .px(PANE_INSET)
-                .gap_2()
+                .gap(space::SIBLING)
                 .justify_between()
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_xs()
                         .text_color(muted)
                         .child(format!("Rho{on} is stopped")),
                 )
-                .child(ask(
-                    "start-daemon",
-                    "Start",
-                    Lucide::Play,
-                    DaemonAction::Connect(machine.clone()),
-                ))
+                .child(
+                    ask(
+                        "start-daemon",
+                        "Start",
+                        Lucide::Play,
+                        DaemonAction::Connect(machine.clone()),
+                    )
+                    .flex_shrink_0(),
+                )
                 .into_any_element(),
         };
         Some(shown)
@@ -1844,13 +1858,13 @@ impl SidebarView {
             ));
         }
         let entry = self.updates.read(cx).entry(cx).map(|entry| {
-            let entry = updates::render_entry(&self.updates, &self.machines, &entry, cx);
-            div().px_1().child(entry)
+            let entry = updates::render_entry(&self.updates, &self.machines, &entry, window, cx);
+            div().px(PANE_INSET).child(entry)
         });
         v_flex()
             .flex_shrink_0()
             .py_2()
-            .gap_1()
+            .gap(space::PART)
             .children(troubles)
             .children(offers)
             .children(entry)
@@ -1862,7 +1876,8 @@ impl SidebarView {
                     .child(settings_button(cx))
                     .children(version.map(|version| {
                         div()
-                            .text_xs()
+                            .min_w_0()
+                            .truncate()
                             .text_color(muted)
                             .on_icon_line(line)
                             .child(version)
@@ -1881,10 +1896,12 @@ fn machine_alert(
 ) -> AnyElement {
     let id = SharedString::from(format!("{kind}-{machine}"));
     v_flex()
-        .px_2()
-        .gap_1()
+        .px(PANE_INSET)
+        .gap(space::PART)
         .child(div().id(id).test_support().child(alert.small()))
-        .child(h_flex().justify_end().gap_1().children(buttons))
+        .when(!buttons.is_empty(), |this| {
+            this.child(h_flex().justify_end().gap(space::PART).children(buttons))
+        })
         .into_any_element()
 }
 
@@ -1922,21 +1939,24 @@ fn connecting_line(machine: &MachineId, text: String, muted: Hsla) -> AnyElement
         .test_support()
         .aria_label(text.clone())
         .px(PANE_INSET)
-        .gap_1()
+        .gap(space::PART)
         .text_xs()
         .text_color(muted)
-        .child(Icon::new(Lucide::CircleDashed).xsmall())
-        .child(text)
+        .child(Icon::new(Lucide::CircleDashed).xsmall().flex_shrink_0())
+        .child(div().min_w_0().truncate().child(text))
         .into_any_element()
 }
 
 fn footer_alert(id: String, title: String, why: SharedString) -> AnyElement {
+    let id = SharedString::from(id);
     div()
-        .px_2()
+        .px(PANE_INSET)
         .child(
-            Alert::error(SharedString::from(id), why)
-                .title(title)
-                .small(),
+            div().id(id.clone()).test_support().child(
+                Alert::error(SharedString::from(format!("{id}-alert")), why)
+                    .title(title)
+                    .small(),
+            ),
         )
         .into_any_element()
 }
@@ -2021,7 +2041,7 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
     let query = SharedString::from(query.to_owned());
     Button::new("search-sessions")
         .ghost()
-        .small()
+        .with_size(TOOL)
         .w_full()
         .icon(IconName::Search)
         .label(format!("Search conversations for “{query}”"))
@@ -2216,7 +2236,7 @@ impl Card {
             .id("session-card")
             .test_support()
             .w(rems(20.))
-            .gap_1p5()
+            .gap(space::PART)
             .text_sm()
             .child(div().text_sm().font_medium().child(self.title.clone()))
             .child(details)
@@ -2239,8 +2259,8 @@ fn branch_line(
         .text_xs()
         .text_color(theme.muted_foreground)
         .when_some(branch, |this, branch| {
-            this.child(Icon::new(Lucide::GitBranch).xsmall())
-                .child(div().truncate().child(branch))
+            this.child(Icon::new(Lucide::GitBranch).xsmall().flex_shrink_0())
+                .child(div().min_w_0().truncate().child(branch))
         })
         .children(pr)
         .child(div().flex_1())
@@ -2528,7 +2548,7 @@ fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow) -> PopupMenuItem {
                 let (view, id) = (view.clone(), id.clone());
                 alert
                     .icon(Icon::new(Lucide::Trash).text_color(cx.theme().danger))
-                    .title(format!("Delete \"{title}\"?"))
+                    .title(format!("Delete “{title}”?"))
                     .description("Rho deletes the saved session. This can't be undone.")
                     .confirm()
                     .ok_text("Delete")

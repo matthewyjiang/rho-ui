@@ -379,7 +379,7 @@ impl AddedDirs {
                                 .id("added-dirs-error")
                                 .test_support()
                                 .text_xs()
-                                .text_color(cx.theme().red)
+                                .text_color(cx.theme().danger)
                                 .child(why),
                         )
                     })
@@ -390,30 +390,33 @@ impl AddedDirs {
     /// The directories listed, each as the projects offered under them
     /// are. rho can't take one out of a session, so they take no click.
     fn render_listed(&self, cx: &App) -> impl IntoElement {
+        use gpui_kit::component::scroll::ScrollableElement as _;
         let workspaces = self.workspaces.read(cx);
-        v_flex()
-            .id("added-dirs-list")
-            .max_h(rems(ROW_REMS * MAX_ROWS))
-            .overflow_y_scroll()
-            .when(self.indices.is_empty(), |list| {
-                list.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(empty_text(self.kind)),
-                )
-            })
-            .children(self.indices.iter().enumerate().map(|(n, &ix)| {
-                let workspace = workspaces.get(ix);
-                row_inset(
-                    div()
-                        .id(SharedString::from(format!("added-dir-{n}")))
-                        // Two folders of one repository share its name.
-                        .aria_label(format!("{}, {}", workspace.name, workspace.path))
-                        .test_support(),
-                )
-                .child(project_row(workspace, cx))
-            }))
+        div().id("added-dirs-list").test_support().child(
+            v_flex()
+                .id("added-dirs-list-scroll")
+                .max_h(rems(ROW_REMS * MAX_ROWS))
+                .overflow_y_scrollbar()
+                .when(self.indices.is_empty(), |list| {
+                    list.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(empty_text(self.kind)),
+                    )
+                })
+                .children(self.indices.iter().enumerate().map(|(n, &ix)| {
+                    let workspace = workspaces.get(ix);
+                    row_inset(
+                        div()
+                            .id(SharedString::from(format!("added-dir-{n}")))
+                            // Two folders of one repository share its name.
+                            .aria_label(format!("{}, {}", workspace.name, workspace.path))
+                            .test_support(),
+                    )
+                    .child(project_row(workspace, cx))
+                })),
+        )
     }
 
     /// The projects `form` offers, each added with a click, as the project
@@ -424,6 +427,7 @@ impl AddedDirs {
         form: &AddForm,
         cx: &App,
     ) -> Option<impl IntoElement> {
+        use gpui_kit::component::scroll::ScrollableElement as _;
         if form.offered.is_empty() {
             return None;
         }
@@ -447,11 +451,13 @@ impl AddedDirs {
         });
         Some(section(
             "Your projects",
-            v_flex()
-                .id("add-projects-list")
-                .max_h(rems(ROW_REMS * MAX_ROWS))
-                .overflow_y_scroll()
-                .children(rows),
+            div().id("add-projects-list").test_support().child(
+                v_flex()
+                    .id("add-projects-list-scroll")
+                    .max_h(rems(ROW_REMS * MAX_ROWS))
+                    .overflow_y_scrollbar()
+                    .children(rows),
+            ),
             cx,
         ))
     }
@@ -574,6 +580,7 @@ impl Render for AddedDirs {
             .icon(Lucide::FolderPlus);
         let button = match (self.kind, button_label(self.kind, count)) {
             (Kind::Session, label) => button
+                .accessibility_label(heading(Kind::Session))
                 .tooltip(heading(Kind::Session))
                 .when_some(label, Button::label),
             // A lead's label says what it holds, unless the bar left it

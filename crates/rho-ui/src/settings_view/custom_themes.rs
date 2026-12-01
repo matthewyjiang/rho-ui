@@ -55,7 +55,7 @@ fn section(size: Size, cx: &App) -> GroupBox {
         .content_style(StyleRefinement::default().p(space::PART))
         .title(title)
         .footer(about(cx))
-        .child(rows(cx))
+        .child(rows(size, cx))
 }
 
 /// Where the files are: the folder being watched.
@@ -108,7 +108,7 @@ fn buttons(_: Size, _: &App) -> Option<gpui_kit::Div> {
     None
 }
 
-fn rows(cx: &App) -> AnyElement {
+fn rows(size: Size, cx: &App) -> AnyElement {
     let files = cx.global::<Themes>().custom();
     if files.is_empty() {
         let muted = cx.theme().muted_foreground;
@@ -118,15 +118,15 @@ fn rows(cx: &App) -> AnyElement {
             .test_support()
             .px_3()
             .py_1()
-            .gap_2()
+            .gap(space::SIBLING)
             .text_sm()
             .text_color(muted)
-            .child(Icon::new(Lucide::File).small())
+            .child(Icon::new(Lucide::File).small().flex_shrink_0())
             .child("No custom themes yet. Import a GPUI Kit theme file, or put one in the folder.")
             .into_any_element();
     }
     let rows = files.iter().flat_map(|file| match &file.problem {
-        Some(problem) => vec![problem_row(file, problem, cx)],
+        Some(problem) => vec![problem_row(file, problem, size, cx)],
         None => file
             .themes
             .iter()
@@ -138,7 +138,7 @@ fn rows(cx: &App) -> AnyElement {
                 } else {
                     &[]
                 };
-                theme_row(file, theme, warnings, cx)
+                theme_row(file, theme, warnings, size, cx)
             })
             .collect(),
     });
@@ -147,7 +147,13 @@ fn rows(cx: &App) -> AnyElement {
 
 /// A theme's row: swatches, its name, its file; whether it's in use; and
 /// `warnings`, what in the file was passed over.
-fn theme_row(file: &CustomFile, theme: &Offered, warnings: &[String], cx: &App) -> ListItem {
+fn theme_row(
+    file: &CustomFile,
+    theme: &Offered,
+    warnings: &[String],
+    size: Size,
+    cx: &App,
+) -> ListItem {
     let in_use = cx.global::<Settings>().theme(theme.mode()) == theme.name().as_ref();
     let skipped = (!warnings.is_empty()).then(|| {
         beside_swatches(
@@ -156,7 +162,7 @@ fn theme_row(file: &CustomFile, theme: &Offered, warnings: &[String], cx: &App) 
         )
     });
     let line = h_flex()
-        .gap_2()
+        .gap(space::SIBLING)
         .child(swatches(theme.look))
         .child(div().text_sm().truncate().child(theme.name().clone()))
         .child(file_name(file, cx));
@@ -165,13 +171,14 @@ fn theme_row(file: &CustomFile, theme: &Offered, warnings: &[String], cx: &App) 
         v_flex().gap_0p5().child(line).children(skipped),
         file,
         in_use.then_some("In use"),
+        size,
         cx,
     )
 }
 
 /// A file that doesn't read: the themes it still offers, or its name, and
 /// `problem` in plain words.
-fn problem_row(file: &CustomFile, problem: &Problem, cx: &App) -> ListItem {
+fn problem_row(file: &CustomFile, problem: &Problem, size: Size, cx: &App) -> ListItem {
     let names: Vec<&str> = file
         .themes
         .iter()
@@ -181,7 +188,7 @@ fn problem_row(file: &CustomFile, problem: &Problem, cx: &App) -> ListItem {
         div().text_sm().child(file.name.clone())
     } else {
         h_flex()
-            .gap_2()
+            .gap(space::SIBLING)
             .child(div().text_sm().child(names.join(", ")))
             .child(file_name(file, cx))
     };
@@ -195,7 +202,14 @@ fn problem_row(file: &CustomFile, problem: &Problem, cx: &App) -> ListItem {
         .mt_0p5()
         .text_color(cx.theme().warning);
     let body = beside_swatches(icon, v_flex().gap_0p5().child(title).child(detail(why, cx)));
-    row(format!("theme-problem-{}", file.name), body, file, None, cx)
+    row(
+        format!("theme-problem-{}", file.name),
+        body,
+        file,
+        None,
+        size,
+        cx,
+    )
 }
 
 /// `body` after `slot`, which takes the swatches' place, so `body` lines up
@@ -207,7 +221,7 @@ fn problem_row(file: &CustomFile, problem: &Problem, cx: &App) -> ListItem {
 fn beside_swatches(slot: impl IntoElement, body: impl IntoElement) -> Div {
     h_flex()
         .items_start()
-        .gap_2()
+        .gap(space::SIBLING)
         .child(div().w(px(SWATCHES_PX)).flex_none().child(slot))
         .child(div().min_w_0().child(body))
 }
@@ -220,6 +234,7 @@ fn row(
     body: impl IntoElement,
     file: &CustomFile,
     status: Option<&'static str>,
+    size: Size,
     cx: &App,
 ) -> ListItem {
     let muted = cx.theme().muted_foreground;
@@ -243,8 +258,9 @@ fn row(
                 .children(path.clone().map(|path| {
                     Button::new(button.clone())
                         .ghost()
-                        .small()
+                        .with_size(size)
                         .icon(Lucide::ExternalLink)
+                        .accessibility_label("Open in your editor")
                         .tooltip("Open in your editor")
                         .on_click(move |_, _, cx| {
                             // The row opens the file too.

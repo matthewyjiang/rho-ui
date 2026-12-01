@@ -43,7 +43,7 @@ pub(super) fn lucide(name: &str) -> Lucide {
         "photo" => Lucide::Image,
         "play" => Lucide::Play,
         "print" => Lucide::Printer,
-        "refresh" => Lucide::RefreshCw,
+        "refresh" => Lucide::RotateCw,
         "rewind" => Lucide::Rewind,
         "search" => Lucide::Search,
         "send" => Lucide::Send,

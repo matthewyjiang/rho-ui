@@ -43,7 +43,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{alert::Alert, input::InputEvent, v_flex, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    rems, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    div, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Window,
 };
@@ -797,32 +797,35 @@ impl Render for DraftView {
                     .min_h_0()
                     .justify_center()
                     .w_full()
-                    .max_w(rems(48.))
-                    .mx_auto()
-                    .px_4()
-                    .pt_4()
-                    .pb_4()
-                    .child(self.picker.clone()),
+                    .p_4()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(crate::design::CONTENT_WIDTH)
+                            .mx_auto()
+                            .child(self.picker.clone()),
+                    ),
             )
             .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .w_full()
-                    .max_w(rems(48.))
-                    .mx_auto()
-                    .gap_2()
-                    .px_4()
-                    .pb_3()
-                    .when_some(self.error.clone(), |this, error| {
-                        this.child(
-                            Alert::error("draft-error", SharedString::from(error))
-                                .title("Couldn't start the session")
-                                .small(),
-                        )
-                    })
-                    .children(ProjectPicker::missing_warning(&self.picker, cx))
-                    .children(sign_in)
-                    .child(composer),
+                v_flex().flex_shrink_0().w_full().px_4().pb_3().child(
+                    v_flex()
+                        .w_full()
+                        .max_w(crate::design::CONTENT_WIDTH)
+                        .mx_auto()
+                        .gap(crate::design::space::SIBLING)
+                        .when_some(self.error.clone(), |this, error| {
+                            this.child(
+                                div().id("draft-error-notice").test_support().child(
+                                    Alert::error("draft-error", SharedString::from(error))
+                                        .title("Couldn't start the session")
+                                        .small(),
+                                ),
+                            )
+                        })
+                        .children(ProjectPicker::missing_warning(&self.picker, cx))
+                        .children(sign_in)
+                        .child(composer),
+                ),
             )
     }
 }

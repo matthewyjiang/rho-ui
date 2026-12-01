@@ -18,8 +18,8 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, IconName, Sizable as _, StyledExt as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
-    SharedString, Styled as _, Task,
+    div, AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Styled as _, Task,
 };
 use rho_ui_core::{platform, DaemonError, PendingUpgrade, RhoCheck, RhoInstall, Update};
 
@@ -397,17 +397,29 @@ pub(crate) fn render_install(
     machine: &MachineId,
     tag: Option<&str>,
     offer: &Offer,
+    size: gpui_kit::component::Size,
     cx: &App,
 ) -> Option<AnyElement> {
+    use crate::design::space;
+    use gpui_kit::base::TestSupportExt as _;
+    use gpui_kit::component::Size;
     let muted = cx.theme().muted_foreground;
     // " on box", or nothing with no tag.
     let on = tag.map_or_default(|tag| format!(" on {tag}"));
-    let line = |text: String| div().text_xs().text_color(muted).child(text);
+    let compact = size == Size::XSmall;
+    let line = |text: String| {
+        let el = div().text_color(muted).child(text);
+        if compact {
+            el.text_xs()
+        } else {
+            el.text_sm()
+        }
+    };
     let named = |label: &str| control_name(installs, machine, tag, label, cx);
     let button = |action: &str, label: &'static str| {
         Button::new(SharedString::from(format!("{action}-rho-{machine}")))
             .outline()
-            .xsmall()
+            .with_size(size)
             .label(label)
             .accessibility_label(named(label))
     };
@@ -419,7 +431,7 @@ pub(crate) fn render_install(
     };
     let shown = match offer {
         Offer::Install => h_flex()
-            .gap_2()
+            .gap(space::SIBLING)
             .justify_between()
             .child(
                 div()
@@ -433,23 +445,35 @@ pub(crate) fn render_install(
                     .on_click(install),
             )
             .into_any_element(),
-        Offer::Changing(Change::Install) => h_flex()
-            .gap_1()
-            .child(Spinner::new().xsmall())
-            .child(line(format!("Installing Rho{on}…")))
-            .into_any_element(),
+        Offer::Changing(Change::Install) => {
+            let spinner = if compact {
+                Spinner::new().xsmall()
+            } else {
+                Spinner::new().small()
+            };
+            h_flex()
+                .gap(if compact { space::PART } else { space::SIBLING })
+                .child(spinner)
+                .child(line(format!("Installing Rho{on}…")))
+                .into_any_element()
+        }
         Offer::Failed {
             change: Change::Install,
             why,
         } => v_flex()
-            .gap_1()
+            .gap(space::PART)
             .child(
-                Alert::error(
-                    SharedString::from(format!("rho-failed-{machine}")),
-                    last_lines(why),
-                )
-                .title(format!("Couldn't install Rho{on}"))
-                .small(),
+                div()
+                    .id(SharedString::from(format!("rho-failed-notice-{machine}")))
+                    .test_support()
+                    .child(
+                        Alert::error(
+                            SharedString::from(format!("rho-failed-{machine}")),
+                            last_lines(why),
+                        )
+                        .title(format!("Couldn't install Rho{on}"))
+                        .small(),
+                    ),
             )
             .child(
                 h_flex().justify_end().child(

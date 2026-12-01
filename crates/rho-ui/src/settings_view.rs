@@ -569,11 +569,11 @@ fn status_mark(
         .id(id)
         .test_support()
         .aria_label(label.into())
-        .gap_1p5()
+        .gap(crate::design::space::PART)
         .text_sm()
         .text_color(color)
         .when_some(mark.icon(), |this, icon| {
-            this.child(Icon::new(icon).small().text_color(color))
+            this.child(Icon::new(icon).small().flex_shrink_0().text_color(color))
         })
         .child(text.into())
 }

@@ -234,10 +234,10 @@ impl ContextSurface {
                         h_flex()
                             .id(SharedString::from(format!("context-part-{id}-{ix}")))
                             .test_support()
-                            .gap_2()
+                            .gap(crate::design::space::SIBLING)
                             .text_color(muted)
                             .child(div().flex_1().min_w_0().truncate().child(part.0))
-                            .child(tokens(part.1))
+                            .child(div().flex_shrink_0().child(tokens(part.1)))
                     });
                     accordion.item(|item| {
                         item.open(open)
@@ -246,11 +246,17 @@ impl ContextSurface {
                                     .id(SharedString::from(format!("context-source-{id}")))
                                     .test_support()
                                     .w_full()
-                                    .gap_2()
-                                    .child(div().flex_1().child(category.source.label()))
-                                    .child(tokens(category.tokens)),
+                                    .gap(crate::design::space::SIBLING)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(category.source.label()),
+                                    )
+                                    .child(div().flex_shrink_0().child(tokens(category.tokens))),
                             )
-                            .child(v_flex().gap_1().children(parts))
+                            .child(v_flex().gap(crate::design::space::PART).children(parts))
                     })
                 },
             )
@@ -296,7 +302,7 @@ impl Render for ContextSurface {
             .text_sm()
             .child(
                 v_flex()
-                    .gap_1p5()
+                    .gap(crate::design::space::PART)
                     .child(render_fill(reports, cx))
                     .children(left_out(&reports.native, cx))
                     .children(compact_first(&reports.native, &self.view, cx))
@@ -393,10 +399,10 @@ pub(super) fn status_line(
     let line = h_flex()
         .id(id.clone())
         .test_support()
-        .gap_1p5()
+        .gap(crate::design::space::PART)
         .text_xs()
         .text_color(color)
-        .child(Icon::new(icon).xsmall())
+        .child(Icon::new(icon).xsmall().flex_shrink_0())
         .child(div().min_w_0().truncate().child(text));
     let Some(details) = details else {
         return line.into_any_element();
@@ -471,16 +477,16 @@ fn compact_first(
     let (native, view) = (native.clone(), view.clone());
     let button = Button::new("context-compact-first")
         .outline()
-        .xsmall()
+        .with_size(crate::design::TOOL)
         .icon(Lucide::FoldVertical)
         .label(format!("Compact on {writer} first"))
         .disabled(!session.can_compact_on_writer())
         .on_click(move |_, window, cx| {
             let _ = view.update(cx, |view, cx| view.compact_on_writer(&native, window, cx));
         });
-    // Under the line's text: past its xsmall mark (0.75 rem) and gap
-    // (0.375 rem), as `status_line` lays them out.
-    Some(h_flex().pl(rems(1.125)).child(button).into_any_element())
+    // Under the line's text: past its xsmall mark (0.75 rem) and PART gap
+    // (0.25 rem), as `status_line` lays them out.
+    Some(h_flex().pl(rems(1.)).child(button).into_any_element())
 }
 
 /// How often the session has compacted, once it has, and the latest

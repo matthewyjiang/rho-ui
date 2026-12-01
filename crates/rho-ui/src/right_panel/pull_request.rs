@@ -361,13 +361,13 @@ impl PullRequestSurface {
         detail: Option<&PullRequestDetail>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let content = v_flex().gap_6().child(identity(summary, detail, cx));
+        let content = v_flex().gap_4().child(identity(summary, detail, cx));
         let Some(detail) = detail else {
             // Where the checks and description go, while they are read.
             return content
                 .child(
                     v_flex()
-                        .gap_2()
+                        .gap(crate::design::space::SIBLING)
                         .child(Skeleton::new().h_4().w(relative(0.35)))
                         .child(Skeleton::new().h_4().w(relative(0.8)))
                         .child(Skeleton::new().h_4().w(relative(0.6))),
@@ -419,7 +419,7 @@ fn row(id: impl Into<SharedString>, cx: &App) -> ObservedElement<Stateful<Div>> 
         .h_7()
         .mx_neg_2()
         .px_2()
-        .gap_2()
+        .gap(crate::design::space::SIBLING)
         .rounded(theme.radius)
 }
 
@@ -441,12 +441,12 @@ fn section(
 ) -> impl IntoElement {
     let theme = cx.theme();
     v_flex()
-        .gap_2()
+        .gap(crate::design::space::SIBLING)
         .child(
             h_flex()
                 .justify_between()
                 .items_center()
-                .gap_2()
+                .gap(crate::design::space::SIBLING)
                 .text_xs()
                 .child(
                     div()
@@ -539,7 +539,7 @@ impl Render for PullRequestSurface {
                     .overflow_y_scroll()
                     .gap_4()
                     .px_4()
-                    .py_4()
+                    .py_3()
                     .when_some(trouble, |this, why| {
                         this.child(
                             div()

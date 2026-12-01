@@ -15,7 +15,7 @@ use gpui_kit::component::{
     h_flex,
     list::{ListItem, ListState},
     menu::PopupMenuItem,
-    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -244,7 +244,7 @@ impl ProjectPicker {
         let clear = (!parts.is_empty()).then(|| {
             Button::new("lead-picks-clear")
                 .ghost()
-                .xsmall()
+                .with_size(crate::design::TOOL)
                 .label("Clear")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.change_picks(window, cx, |picks, _, _| picks.clear());
@@ -296,7 +296,7 @@ impl ProjectPicker {
             let view = picker.downgrade();
             Button::new("lead-missing-clone")
                 .secondary()
-                .xsmall()
+                .with_size(crate::design::TOOL)
                 .icon(Icon::new(gpui_kit::assets::IconName::Download))
                 .label(format!("Clone {}", names[0]))
                 .on_click(move |_, window, cx| {
@@ -307,7 +307,7 @@ impl ProjectPicker {
         let view = picker.downgrade();
         let uncheck = Button::new("lead-missing-uncheck")
             .ghost()
-            .xsmall()
+            .with_size(crate::design::TOOL)
             .label("Uncheck")
             .on_click(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| {
@@ -323,7 +323,7 @@ impl ProjectPicker {
                 .test_support()
                 .w_full()
                 .items_start()
-                .gap_1p5()
+                .gap(crate::design::space::PART)
                 .px_3()
                 .py_2()
                 .rounded(theme.radius)
@@ -448,48 +448,53 @@ impl ProjectList {
         let here = self.machines.read(cx).label(self.machine());
         let theme = cx.theme();
         let warning = theme.warning;
-        // The tag the other rows that clone show, here clickable on its own:
-        // a Kit button is larger, and the row's own click unchecks it.
         let clone = workspace.origin().and_then(Source::new).map(|source| {
+            use crate::design::{pill, Pill as _};
             let cloning = self.cloning.as_deref() == Some(source.url.as_str());
             let picker = self.picker.clone();
-            let tag = self.clone_tag(&source.url, cx);
-            div()
-                .id("project-missing-clone")
-                .test_support()
-                .aria_label(SharedString::from(format!("Clone to {here}")))
-                .when(!cloning, Styled::cursor_pointer)
+            let button = Button::new("project-missing-clone")
+                .secondary()
+                .xsmall()
+                .pill(theme)
+                .flex_shrink_0()
+                .disabled(cloning)
+                .loading(cloning)
+                .accessibility_label(SharedString::from(format!("Clone to {here}")))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| {
-                    if cloning {
-                        return;
-                    }
                     let source = source.clone();
                     let _ = picker.update(cx, |picker, cx| {
                         picker.clone_repo(source, window, cx);
                     });
-                })
-                .child(tag)
+                });
+            if cloning {
+                button.label("Cloning…")
+            } else {
+                button
+                    .icon(Icon::new(gpui_kit::assets::IconName::Download).with_size(pill::ICON))
+                    .label(format!("Clone to {here}"))
+            }
         });
         let why = h_flex()
-            .gap_1()
+            .gap(crate::design::space::PART)
             .min_w_0()
             .text_color(warning)
             .child(Icon::new(IconName::TriangleAlert).xsmall().flex_shrink_0())
             .child(
                 div()
+                    .min_w_0()
                     .truncate()
                     .child(format!("Not on {here}: the lead won't get it")),
             );
         ListItem::new(missing_id(workspace.place()))
             .accessibility_label(workspace.name.clone())
             .aria_toggled(Toggled::True)
-            .bg(warning.opacity(0.06))
+            .bg(warning.opacity(0.07))
             .border_1()
-            .border_color(warning.opacity(0.25))
+            .border_color(warning.opacity(0.3))
             .child(
                 row(
-                    Badge::new(workspace.mark(), rems(1.75))
+                    Badge::new(workspace.mark(), rems(super::TILE_REMS))
                         .opacity(0.6)
                         .into_any_element(),
                     workspace.name.clone(),
@@ -499,7 +504,7 @@ impl ProjectList {
                 .child(
                     h_flex()
                         .flex_shrink_0()
-                        .gap_2()
+                        .gap(crate::design::space::SIBLING)
                         .children(clone)
                         .child(checkbox(Toggled::True, Tone::Warning, cx)),
                 ),

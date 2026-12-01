@@ -93,9 +93,13 @@ impl SurfacePanel {
         let frame = div().flex_shrink_0().overflow_hidden();
         let frame = match media.size {
             ImageSize::Avatar => {
-                return Avatar::new().name(name).src(picture).into_any_element();
+                return div()
+                    .id(id)
+                    .test_support()
+                    .child(Avatar::new().small().name(name).src(picture))
+                    .into_any_element();
             }
-            ImageSize::Icon => frame.size_5(),
+            ImageSize::Icon => frame.size_5().rounded(radius),
             ImageSize::SmallFeature => frame.w(rems(8.)).h(rems(5.)).rounded(radius),
             ImageSize::MediumFeature => frame.w(rems(16.)).h(rems(10.)).rounded(radius),
             ImageSize::LargeFeature => frame.w(rems(28.)).h(rems(16.)).rounded(radius),
@@ -121,7 +125,7 @@ impl SurfacePanel {
 fn chip(id: SharedString, icon: Lucide, name: String, url: &str, cx: &App) -> AnyElement {
     let tag = Tag::secondary()
         .pill(cx.theme())
-        .child(Icon::new(icon).with_size(pill::ICON))
+        .child(Icon::new(icon).with_size(pill::ICON).flex_shrink_0())
         .child(name);
     let opens = url.starts_with("https://") || url.starts_with("http://");
     let chip = if opens {

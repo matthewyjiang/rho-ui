@@ -469,9 +469,9 @@ fn web_address(src: &str) -> Result<String, String> {
             Ok(src.to_owned())
         }
         Some(scheme) => Err(format!(
-            "rho-ui shows images from web links here, not {scheme}: links."
+            "Rho shows images from web links here, not {scheme}: links."
         )),
-        None => Err("rho-ui shows images from web links here, not from paths.".to_owned()),
+        None => Err("Rho shows images from web links here, not from paths.".to_owned()),
     }
 }
 
@@ -833,12 +833,18 @@ impl Plugin {
                         .id("picture-loading")
                         .test_support()
                         .w_full()
-                        .gap_2()
-                        .p_2()
+                        .gap(crate::design::space::SIBLING)
+                        .p_3()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child(Spinner::new().xsmall())
-                        .child(SharedString::from(wanted.src.clone())),
+                        .child(div().flex_shrink_0().child(Spinner::new().xsmall()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(SharedString::from(wanted.src.clone())),
+                        ),
                 )
                 .into_any_element(),
             Load::Failed(why) => row.child(failed(wanted, why, cx)).into_any_element(),
@@ -851,6 +857,7 @@ impl Plugin {
                         .test_support()
                         .w_full()
                         .cursor_pointer()
+                        .hover(|style| style.opacity(0.8))
                         .on_click(move |_, _, cx| {
                             pictures.update(cx, |pictures, cx| pictures.retry_one(entry, &src, cx));
                         })

@@ -7,8 +7,9 @@ use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    dialog::{DialogDescription, DialogFooter, DialogTitle},
+    dialog::{DialogDescription, DialogEntrance, DialogFooter, DialogTitle},
     h_flex,
+    scroll::ScrollableElement as _,
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
@@ -21,6 +22,7 @@ use gpui_kit::{
 use super::{Chosen, Item, OlderFix, Phase, Row, RowState, Together, Updates};
 use crate::{
     app::RESTART_DEADLINE,
+    design,
     machines::{self, DaemonAction, MachineId, Machines},
     rho_install::{last_lines, render_command},
 };
@@ -38,8 +40,10 @@ pub(crate) fn open(
     let view = cx.new(|cx| UpdatesDialog::new(updates.clone(), machines.clone(), cx));
     window.open_dialog(cx, move |dialog, window, _| {
         let view = view.clone();
+        let width = (window.rem_size() * WIDTH_REMS).min(window.viewport_size().width * 0.92);
         dialog
-            .w(window.rem_size() * WIDTH_REMS)
+            .entrance(DialogEntrance::Fade)
+            .w(width)
             .content(move |content, _, _| content.child(view.clone()))
     });
 }
@@ -84,7 +88,7 @@ fn tasks(n: u64) -> String {
 }
 
 impl Render for UpdatesDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let updates = self.updates.read(cx);
         let rows = updates.rows(cx);
         let phase = updates.phase(&rows, cx);
@@ -123,17 +127,20 @@ impl Render for UpdatesDialog {
                 .test_support()
                 .px_3()
                 .pt_2()
-                .gap_1p5()
+                .gap(design::space::PART)
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(Icon::new(Lucide::Link).xsmall())
+                .child(Icon::new(Lucide::Link).xsmall().flex_shrink_0())
                 .child(format!(
                     "Update together: rho-ui {} needs Rho {}",
                     together.app, together.needs
                 ))
                 .into_any_element()
         });
-        let lists = [list(&group, header), list(&rest, None)];
+        let lists: Vec<_> = [list(&group, header), list(&rest, None)]
+            .into_iter()
+            .flatten()
+            .collect();
         let footer = self.render_footer(phase, &rows, chosen);
         v_flex()
             .id("updates-dialog")
@@ -141,7 +148,15 @@ impl Render for UpdatesDialog {
             .gap_3()
             .child(DialogTitle::new().child(title))
             .children(description.map(|text| DialogDescription::new().child(text)))
-            .children(lists.into_iter().flatten())
+            .when(!lists.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .gap_3()
+                        .max_h(window.viewport_size().height * 0.6)
+                        .overflow_y_scrollbar()
+                        .children(lists),
+                )
+            })
             .child(
                 h_flex()
                     .gap_3()
@@ -254,7 +269,7 @@ impl UpdatesDialog {
             Item::Rho(machine) => machines.icon(machine).lucide(),
         };
         let name = h_flex()
-            .gap_1p5()
+            .gap(design::space::PART)
             .text_sm()
             .child(updates.name(&row.item, cx))
             .when(row.item == Item::App, |name| {
@@ -300,7 +315,12 @@ impl UpdatesDialog {
                     .gap_3()
                     .when(left_out, |line| line.opacity(0.6))
                     .children(checkbox)
-                    .child(Icon::new(icon).small().text_color(theme.muted_foreground))
+                    .child(
+                        Icon::new(icon)
+                            .small()
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground),
+                    )
                     .child(v_flex().flex_1().min_w_0().child(name).child(versions))
                     .child(state),
             )
@@ -336,11 +356,11 @@ impl UpdatesDialog {
             RowState::InTerminal { .. } => said(None, "In a terminal", muted),
             RowState::Installing => Said {
                 spinning: true,
-                ..said(Some(Lucide::LoaderCircle), "Installing", muted)
+                ..said(Some(Lucide::LoaderCircle), "Installing…", muted)
             },
             RowState::Restarting => Said {
                 spinning: true,
-                ..said(Some(Lucide::LoaderCircle), "Restarting", muted)
+                ..said(Some(Lucide::LoaderCircle), "Restarting…", muted)
             },
             RowState::Installed if phase == Phase::Running => {
                 said(Some(Lucide::CircleCheck), "Installed · restarts last", ok)
@@ -391,7 +411,7 @@ impl Need {
 /// The button `{action}` of the row `id`: `update-{action}-{id}`.
 fn row_button(action: &str, id: &str, label: &str) -> Button {
     Button::new(SharedString::from(format!("update-{action}-{id}")))
-        .xsmall()
+        .with_size(design::TOOL)
         .label(label.to_owned())
 }
 
@@ -612,7 +632,7 @@ impl UpdatesDialog {
         );
         let buttons = vec![
             row_button("restart-cancel", &id, "Cancel")
-                .ghost()
+                .outline()
                 .on_click(cancel),
             row_button("restart-confirm", &id, &format!("Restart {label}"))
                 .danger()

@@ -34,10 +34,6 @@ const MAX_TILES: usize = 3;
 /// share of a badge's side: enough of each shows for its color to read.
 const STACKED_STEP: f32 = 0.55;
 
-/// The gap between fanned badges, in rems: 4px at the default scale, the
-/// gap the app keeps between a badge and its name.
-const FANNED_GAP_REMS: f32 = 0.25;
-
 /// The ring around each stacked badge, in the color of the surface under
 /// it, that cuts one badge from the next, in rems: about 1.5px at the
 /// default scale, which reads as a cut rather than a border.
@@ -245,7 +241,7 @@ impl RenderOnce for ProjectStack {
         let target = if *hovered.read(cx) { 1. } else { 0. };
         let policy = cx.theme().motion_tokens().spring_control;
         let fanned: f32 = spring((self.id.clone(), "fan"), target, policy, window, cx);
-        let step = stack_step(side, rems(FANNED_GAP_REMS).to_pixels(rem), fanned);
+        let step = stack_step(side, crate::design::space::PART.to_pixels(rem), fanned);
         let corner = Badge::corner(self.side).to_pixels(rem) + ring;
         let mut left = Pixels::ZERO;
         let mut tiles = Vec::with_capacity(self.marks.len());

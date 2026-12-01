@@ -96,7 +96,7 @@ use crate::{
     },
     background_log::{BackgroundLog, Recorded},
     composer::{Composer, ComposerMode, ComposerState, McpLink},
-    design::TOOL,
+    design::{space, CONTENT_WIDTH, TOOL},
     input_card::{InputCard, InputCardEvent, Queue},
     leads::Kind,
     machines::{Hold, Machines, Notice, Place, SessionKey},
@@ -1995,7 +1995,7 @@ impl SessionView {
         let selected = self.selected.as_ref()?;
         let text = selected.text.clone();
         let button = Button::new("add-to-prompt")
-            .small()
+            .with_size(TOOL)
             .icon(Lucide::TextQuote)
             .label("Add to prompt")
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2022,6 +2022,7 @@ impl SessionView {
                 .child(
                     div()
                         .id("add-to-prompt-popover")
+                        .test_support()
                         .popover_style(cx)
                         .p_0p5()
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_quote(cx)))
@@ -2046,8 +2047,11 @@ impl SessionView {
                 ),
                 Loading::Failed(message) => placeholder.content(
                     EmptyContent::new().max_w(rems(36.)).child(
-                        Alert::error("attach-error", SharedString::from(message.clone()))
-                            .title("Couldn't open this session"),
+                        div().id("attach-error-notice").test_support().child(
+                            Alert::error("attach-error", SharedString::from(message.clone()))
+                                .title("Couldn't open this session")
+                                .small(),
+                        ),
                     ),
                 ),
                 Loading::Ready => placeholder.header(
@@ -2190,14 +2194,11 @@ impl SessionView {
             RunState::Failed(message) => Some(message.clone()),
             _ => None,
         };
-        let footer = v_flex()
-            .flex_shrink_0()
+        let inner = v_flex()
             .w_full()
-            .max_w(rems(48.))
+            .max_w(CONTENT_WIDTH)
             .mx_auto()
-            .gap_2()
-            .px_4()
-            .pb_3()
+            .gap(space::SIBLING)
             // Each alert is wrapped so UI tests can find it: Kit's Alert
             // does not register its ID with them.
             .children(self.render_link(cx))
@@ -2210,71 +2211,82 @@ impl SessionView {
                     ),
                 )
             });
+        let wrap = |content: gpui_kit::Div| {
+            v_flex()
+                .flex_shrink_0()
+                .w_full()
+                .px_4()
+                .pb_3()
+                .child(content)
+                .into_any_element()
+        };
         if self.is_subagent() {
-            return footer
-                .children(self.render_background(cx))
-                .child(self.render_subagent_status(cx))
-                .into_any_element();
+            return wrap(
+                inner
+                    .children(self.render_background(cx))
+                    .child(self.render_subagent_status(cx)),
+            );
         }
         let busy = self.is_busy();
         let send_view = cx.entity().downgrade();
         let stop_view = send_view.clone();
-        footer
-            .when_some(self.error.clone(), |this, message| {
-                this.child(
-                    div().id("session-error").test_support().child(
-                        Alert::warning("session-error-alert", SharedString::from(message))
-                            .small()
-                            .on_close(cx.listener(|this, _, _, cx| {
-                                this.error = None;
-                                cx.notify();
-                            })),
-                    ),
+        wrap(
+            inner
+                .when_some(self.error.clone(), |this, message| {
+                    this.child(
+                        div().id("session-error").test_support().child(
+                            Alert::warning("session-error-alert", SharedString::from(message))
+                                .small()
+                                .on_close(cx.listener(|this, _, _, cx| {
+                                    this.error = None;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                })
+                .children(self.render_history_notice(cx))
+                .children(
+                    self.sign_in
+                        .as_ref()
+                        .and_then(|slot| slot.card(self.session.auth(), cx)),
                 )
-            })
-            .children(self.render_history_notice(cx))
-            .children(
-                self.sign_in
-                    .as_ref()
-                    .and_then(|slot| slot.card(self.session.auth(), cx)),
-            )
-            .children(self.render_handoff(cx))
-            .when_some(self.card.as_ref(), |this, (card, _)| {
-                this.child(card.clone())
-            })
-            .children(self.render_background(cx))
-            .children(PlanList::new(self.session.plan(), self.plan, {
-                let view = cx.entity().downgrade();
-                move |_, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.plan.toggle();
-                        cx.notify();
-                    });
-                }
-            }))
-            .children(self.render_steers(cx))
-            .children(self.render_held(cx))
-            .child(
-                Composer::new(
-                    &self.composer,
-                    if busy {
-                        ComposerMode::Stop
-                    } else {
-                        ComposerMode::Send
-                    },
-                    move |window, cx| {
-                        let _ = send_view.update(cx, |this, cx| this.send(window, cx));
-                    },
-                    move |window, cx| {
-                        let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
-                    },
-                )
-                .leading(SessionSettings::render_mode(&self.settings, cx))
-                .trailing(SessionSettings::render_panel_button(&self.settings, cx))
-                .status(self.mcp.clone())
-                .usage(self.usage_ring(cx)),
-            )
-            .into_any_element()
+                .children(self.render_handoff(cx))
+                .when_some(self.card.as_ref(), |this, (card, _)| {
+                    this.child(card.clone())
+                })
+                .children(self.render_background(cx))
+                .children(PlanList::new(self.session.plan(), self.plan, {
+                    let view = cx.entity().downgrade();
+                    move |_, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.plan.toggle();
+                            cx.notify();
+                        });
+                    }
+                }))
+                .children(self.render_steers(cx))
+                .children(self.render_held(cx))
+                .child(
+                    Composer::new(
+                        &self.composer,
+                        if busy {
+                            ComposerMode::Stop
+                        } else {
+                            ComposerMode::Send
+                        },
+                        move |window, cx| {
+                            let _ = send_view.update(cx, |this, cx| this.send(window, cx));
+                        },
+                        move |window, cx| {
+                            let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
+                        },
+                    )
+                    .leading(SessionSettings::render_mode(&self.settings, cx))
+                    .trailing(SessionSettings::render_panel_button(&self.settings, cx))
+                    .status(self.mcp.clone())
+                    .usage(self.usage_ring(cx)),
+                ),
+        )
     }
 
     /// Where a subagent's session would have its composer: the agent and
@@ -2288,11 +2300,11 @@ impl SessionView {
         h_flex()
             .id("subagent-status")
             .test_support()
-            .gap_2()
+            .gap(space::SIBLING)
             .px_3()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(Lucide::Bot).xsmall())
+            .child(Icon::new(Lucide::Bot).xsmall().flex_shrink_0())
             .child(
                 div()
                     .id("subagent-runs-as")
@@ -2331,11 +2343,11 @@ impl SessionView {
                     .id(SharedString::from(format!("steer-{ix}")))
                     .test_support()
                     .aria_label(format!("Queued: {text}"))
-                    .gap_2()
+                    .gap(space::SIBLING)
                     .px_3()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(Icon::new(Lucide::CornerDownRight).xsmall())
+                    .child(Icon::new(Lucide::CornerDownRight).xsmall().flex_shrink_0())
                     .child(div().flex_1().min_w_0().truncate().child(text.to_owned()))
                     .when(pending.can_withdraw(), |row| {
                         row.child(
@@ -2343,6 +2355,7 @@ impl SessionView {
                                 .ghost()
                                 .with_size(TOOL)
                                 .icon(IconName::Close)
+                                .accessibility_label("Take it back")
                                 .tooltip("Take it back")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.unsteer(steer.clone(), window, cx);
@@ -2573,18 +2586,19 @@ impl SessionView {
             .id("held")
             .test_support()
             .aria_label(format!("Sends after this turn: {text}"))
-            .gap_2()
+            .gap(space::SIBLING)
             .px_3()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(Lucide::Clock).xsmall())
+            .child(Icon::new(Lucide::Clock).xsmall().flex_shrink_0())
             .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(div().text_xs().child("After this turn"))
+            .child(div().flex_shrink_0().text_xs().child("After this turn"))
             .child(
                 Button::new("take-back-held")
                     .ghost()
                     .with_size(TOOL)
                     .icon(IconName::Close)
+                    .accessibility_label("Take it back")
                     .tooltip("Take it back")
                     .on_click(cx.listener(|this, _, window, cx| this.take_back_held(window, cx))),
             );
@@ -2734,9 +2748,10 @@ impl SessionView {
 }
 
 impl Render for SessionView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         v_flex()
             .id("session-view")
+            .test_support()
             .key_context("SessionView")
             .track_focus(&self.focus_handle)
             // Escape closes the find bar first, wherever the keyboard is.
@@ -2761,7 +2776,7 @@ impl Render for SessionView {
             .children(
                 self.find
                     .as_ref()
-                    .map(|bar| bar.render(self.transcript.find_count(), cx)),
+                    .map(|bar| bar.render(self.transcript.find_count(), window, cx)),
             )
             .child(self.render_transcript(cx))
             .child(self.render_footer(cx))

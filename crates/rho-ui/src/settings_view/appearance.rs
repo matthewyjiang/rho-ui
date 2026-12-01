@@ -115,7 +115,7 @@ fn column(
         .w_full()
         .max_w(rems(THUMB_WIDTH_REMS))
         .items_center()
-        .gap_1p5()
+        .gap(crate::design::space::PART)
         .child(
             Button::new(SharedString::from(format!("appearance-{}", choice.name())))
                 .ghost()

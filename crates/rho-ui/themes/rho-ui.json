@@ -65,6 +65,11 @@
         "table.background": "#161618",
         "table.head.foreground": "#8d8d97",
         "table.row.border": "#2a2a2fb3",
+        "table.active.background": "#b8caf233",
+        "table.active.border": "#6b8fe0",
+        "table.even.background": "#1c1c2066",
+        "table.head.background": "#1c1c2066",
+        "table.hover.background": "#313136",
         "skeleton.background": "#222226",
         "switch.background": "#3a3a41",
         "slider.background": "#e6e6ea",
@@ -183,6 +188,9 @@
           "property": {
             "color": "#BCC4E0"
           },
+          "variable": {
+            "color": "#CACCCA"
+          },
           "variable.special": {
             "color": "#419CFF"
           }
@@ -210,6 +218,7 @@
         "secondary.hover.background": "#ececf0",
         "secondary.active.background": "#e4e4e9",
         "secondary.foreground": "#1b1b1f",
+        "button.active.background": "#e4e4e9",
         "primary.background": "#1b1b1f",
         "primary.hover.background": "#2e2e34",
         "primary.active.background": "#3c3c43",
@@ -247,7 +256,7 @@
         "tab.foreground": "#55555e",
         "tab.active.background": "#ffffff",
         "tab.active.foreground": "#1b1b1f",
-        "tab_bar.background": "#f1f1f4",
+        "tab_bar.background": "#f5f5f7",
         "tab_bar.segmented.background": "#f1f1f4",
         "table.background": "#fcfcfd",
         "table.head.foreground": "#6a6a74",

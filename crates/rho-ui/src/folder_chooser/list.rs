@@ -319,7 +319,11 @@ impl ListDelegate for FolderList {
                 h_flex()
                     .gap_2()
                     .min_w_0()
-                    .child(icon.small().text_color(theme.muted_foreground))
+                    .child(
+                        icon.small()
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground),
+                    )
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .children(head.map(|head| {
                         h_flex()
@@ -329,7 +333,7 @@ impl ListDelegate for FolderList {
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.muted_foreground)
-                            .child(Icon::new(Lucide::GitBranch).xsmall())
+                            .child(Icon::new(Lucide::GitBranch).xsmall().flex_shrink_0())
                             .child(div().min_w_0().truncate().child(head))
                     }))
                     .child(
@@ -367,7 +371,7 @@ impl ListDelegate for FolderList {
                     Some(
                         Button::new("folder-go-up")
                             .outline()
-                            .small()
+                            .with_size(crate::design::TOOL)
                             .icon(IconName::ArrowUp)
                             .label("Go up")
                             .disabled(!up)
@@ -451,13 +455,13 @@ pub(super) fn message(
 ) -> gpui_kit::Div {
     let theme = cx.theme();
     let mark = match mark {
-        Mark::Busy => Spinner::new().into_any_element(),
+        Mark::Busy => Spinner::new().large().into_any_element(),
         Mark::Note(icon) => Icon::new(icon)
-            .size_5()
+            .large()
             .text_color(theme.muted_foreground)
             .into_any_element(),
         Mark::Error(icon) => Icon::new(icon)
-            .size_5()
+            .large()
             .text_color(theme.danger)
             .into_any_element(),
     };
@@ -471,7 +475,7 @@ pub(super) fn message(
         .px_6()
         .text_sm()
         .text_center()
-        .child(div().mb_1p5().child(mark))
+        .child(div().mb_1().child(mark))
         .child(
             div()
                 .max_w_full()

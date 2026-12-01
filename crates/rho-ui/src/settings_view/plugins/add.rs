@@ -172,9 +172,11 @@ pub(super) fn open(
             input.focus_handle(cx).focus(window, cx);
         }
         let (content, closing, entered) = (view.clone(), view.downgrade(), view.downgrade());
+        let width = (window.rem_size() * WIDTH_REMS).min(window.viewport_size().width * 0.92);
         dialog
+            .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
             .title("Add plugin")
-            .w(window.rem_size() * WIDTH_REMS)
+            .w(width)
             // Enter confirms the dialog: it sends what was typed, and the
             // dialog stays to say how that went. Replacing takes a click
             // on Replace, not a second Enter.
@@ -368,7 +370,8 @@ impl AddPlugin {
         };
         h_flex()
             .id("plugin-add-note")
-            .gap_1p5()
+            .test_support()
+            .gap(crate::design::space::PART)
             .text_xs()
             .text_color(color)
             .when(spinning, |this| this.child(Spinner::new().xsmall()))
@@ -409,7 +412,7 @@ impl Render for AddPlugin {
             }
         };
         let cancel = Button::new("plugin-add-cancel")
-            .ghost()
+            .outline()
             .label("Cancel")
             .on_click(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| this.cancel(window, cx));
@@ -420,24 +423,25 @@ impl Render for AddPlugin {
                 _ => "you",
             };
             // Kit's Alert doesn't register for tests; its wrapper does.
-            div()
-                .id("plugin-exists")
-                .test_support()
-                .child(Alert::warning(
+            div().id("plugin-exists").test_support().child(
+                Alert::warning(
                     "plugin-exists-alert",
                     format!(
                         "{} is already installed for {scope}, at {}. Replace it with this one?",
                         conflict.name,
                         tilde(&conflict.path, self.target.home.as_deref())
                     ),
-                ))
+                )
+                .small(),
+            )
         });
         v_flex()
             .id("plugin-add")
+            .test_support()
             .gap_3()
             .child(
                 v_flex()
-                    .gap_1p5()
+                    .gap(crate::design::space::PART)
                     .child(
                         Input::new(&self.source)
                             .id("plugin-source")

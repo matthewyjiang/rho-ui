@@ -31,6 +31,7 @@ use gpui_kit::component::{
     separator::Separator,
     switch::Switch,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _,
+    StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -447,10 +448,7 @@ fn reasoning_id(level: ReasoningLevel) -> &'static str {
 /// one tints the background with the foreground color instead, which shows
 /// on any surface.
 fn footer_button(cx: &App) -> ButtonCustomVariant {
-    let foreground = cx.theme().foreground;
-    ButtonCustomVariant::new(cx)
-        .hover(foreground.alpha(0.08))
-        .active(foreground.alpha(0.12))
+    crate::design::ghost_on_secondary(cx)
 }
 
 /// One entry of a [`choice_menu`].
@@ -572,7 +570,7 @@ fn render_own(
     let disabled = availability == Availability::Disabled;
     h_flex()
         .items_stretch()
-        .gap_3()
+        .gap(space::GROUP)
         // Ten rows of about two rem each, under the search field.
         .child(
             v_flex().w(rems(18.)).h(rems(22.)).child(
@@ -586,7 +584,7 @@ fn render_own(
             this.child(
                 v_flex()
                     .w(rems(13.))
-                    .gap_2()
+                    .gap(space::SIBLING)
                     .when_some(reasoning, |this, reasoning| {
                         this.child(render_reasoning(reasoning, availability, settings, cx))
                     })
@@ -597,10 +595,11 @@ fn render_own(
                                 .px_3()
                                 .py_1()
                                 .justify_between()
+                                .text_sm()
                                 .child(
                                     h_flex()
-                                        .gap_2()
-                                        .child(Icon::new(Lucide::Zap).small())
+                                        .gap(space::SIBLING)
+                                        .child(Icon::new(Lucide::Zap).small().flex_shrink_0())
                                         .child("Fast mode"),
                                 )
                                 .child(
@@ -636,11 +635,13 @@ fn render_reasoning(
     let disabled = availability == Availability::Disabled;
     v_flex()
         .child(
-            Label::new("Reasoning")
+            div()
                 .text_xs()
+                .font_semibold()
                 .text_color(cx.theme().muted_foreground)
                 .px_3()
-                .pb_1(),
+                .pb_1()
+                .child("Reasoning"),
         )
         .children(reasoning.available().iter().copied().map(|level| {
             let settings = settings.clone();
@@ -648,6 +649,8 @@ fn render_reasoning(
                 "config-reasoning-{}",
                 reasoning_id(level)
             )))
+            .py_1()
+            .text_sm()
             .rounded(cx.theme().radius)
             .check_icon(IconName::Check)
             .confirmed(level == current)

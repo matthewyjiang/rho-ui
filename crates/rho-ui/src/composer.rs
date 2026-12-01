@@ -824,26 +824,28 @@ impl Composer {
                 )
                 .child(
                     Button::new(SharedString::from(format!("composer-quote-{id}-remove")))
-                        .ghost()
+                        .custom(crate::design::ghost_on_secondary(cx))
                         .xsmall()
                         .icon(IconName::Close)
+                        .accessibility_label("Remove quote")
                         .tooltip("Remove quote")
                         .on_click(move |_, _, cx| {
                             state.update(cx, |state, cx| state.remove_quote(id, cx));
                         }),
                 )
         });
-        Some(v_flex().gap_1p5().children(rows))
+        Some(v_flex().gap(space::PART).children(rows))
     }
 
     /// The button that opens the desktop's file chooser, off while the
     /// session is being created.
-    fn render_attach(&self) -> Button {
+    fn render_attach(&self, cx: &App) -> Button {
         let state = self.state.clone();
         Button::new("composer-attach")
-            .ghost()
+            .custom(crate::design::ghost_on_secondary(cx))
             .with_size(CHROME)
             .icon(Lucide::Paperclip)
+            .accessibility_label("Attach files…")
             .tooltip("Attach files…")
             .disabled(self.mode == ComposerMode::Starting)
             .on_click(move |_, _, cx| {
@@ -1038,7 +1040,7 @@ impl RenderOnce for Composer {
         let unsendable = !self.state.read(cx).can_send(cx);
         let starting = self.mode == ComposerMode::Starting;
         let text_box = self.render_text_box(cx);
-        let attach = self.render_attach();
+        let attach = self.render_attach(cx);
         let action = if self.mode == ComposerMode::Stop {
             let on_stop = self.on_stop;
             Button::new("composer-stop")
@@ -1046,6 +1048,7 @@ impl RenderOnce for Composer {
                 .with_size(CHROME)
                 .icon(IconName::Square)
                 .rounded(ButtonRounded::Large)
+                .accessibility_label("Stop")
                 .tooltip("Stop (Esc)")
                 .on_click(move |_, window, cx| on_stop(window, cx))
         } else {
@@ -1055,8 +1058,9 @@ impl RenderOnce for Composer {
                 .with_size(CHROME)
                 .icon(IconName::ArrowUp)
                 .rounded(ButtonRounded::Large)
+                .accessibility_label("Send")
                 .tooltip("Send (Enter)")
-                .disabled(unsendable)
+                .disabled(unsendable || starting)
                 .loading(starting)
                 .on_click(move |_, window, cx| on_send(window, cx))
         };
@@ -1072,8 +1076,9 @@ impl RenderOnce for Composer {
         };
         let input_box = v_flex()
             .id("composer")
+            .test_support()
             .w_full()
-            .gap_2()
+            .gap(space::SIBLING)
             .pt(top)
             .px_3()
             .pb_2()

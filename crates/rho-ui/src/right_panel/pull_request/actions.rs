@@ -95,7 +95,7 @@ impl PullRequestSurface {
         let buttons = match (detail.summary.state, &self.pr.acting) {
             (PullRequestState::Draft, _) => h_flex().child(
                 Button::new("pull-request-ready")
-                    .small()
+                    .with_size(crate::design::TOOL)
                     .primary()
                     .label("Ready for review")
                     .disabled(busy)
@@ -105,11 +105,11 @@ impl PullRequestSurface {
                 confirm(*method, head, detail, cx)
             }
             (PullRequestState::Open, _) => h_flex()
-                .gap_2()
+                .gap(crate::design::space::SIBLING)
                 .children(self.merge_button(detail, cx))
                 .child(
                     Button::new("pull-request-draft")
-                        .small()
+                        .with_size(crate::design::TOOL)
                         .ghost()
                         .label("Convert to draft")
                         .disabled(busy)
@@ -120,7 +120,7 @@ impl PullRequestSurface {
         };
         let theme = cx.theme();
         let note = match &self.pr.acting {
-            Acting::Failed(why) => Some((why.clone(), theme.red)),
+            Acting::Failed(why) => Some((why.clone(), theme.danger)),
             _ if detail.mergeable == PullRequestMergeable::Conflicting
                 && detail.summary.state == PullRequestState::Open =>
             {
@@ -131,7 +131,7 @@ impl PullRequestSurface {
         };
         Some(
             v_flex()
-                .gap_2()
+                .gap(crate::design::space::SIBLING)
                 .child(buttons)
                 .when_some(note, |this, (why, color)| {
                     this.child(
@@ -166,7 +166,7 @@ impl PullRequestSurface {
         let first = *first;
         let disabled = self.busy(cx) || detail.mergeable == PullRequestMergeable::Conflicting;
         let button = Button::new("pull-request-merge")
-            .small()
+            .with_size(crate::design::TOOL)
             .primary()
             .label(first_words.label)
             .disabled(disabled)
@@ -177,7 +177,7 @@ impl PullRequestSurface {
         let view = cx.weak_entity();
         let others = others.to_vec();
         let menu = DropdownButton::new("pull-request-merge-ways")
-            .small()
+            .with_size(crate::design::TOOL)
             .primary()
             .button(button)
             .menu_accessibility_label("Other ways to merge")
@@ -224,7 +224,7 @@ fn confirm(
 ) -> gpui_kit::Div {
     let verb = merge_words(method).map_or("Merge", |words| words.verb);
     h_flex()
-        .gap_2()
+        .gap(crate::design::space::SIBLING)
         .child(
             div()
                 .flex_1()
@@ -235,7 +235,7 @@ fn confirm(
         )
         .child(
             Button::new("pull-request-merge-confirm")
-                .small()
+                .with_size(crate::design::TOOL)
                 .primary()
                 .label("Confirm")
                 .on_click(cx.listener({
@@ -248,7 +248,7 @@ fn confirm(
         )
         .child(
             Button::new("pull-request-merge-cancel")
-                .small()
+                .with_size(crate::design::TOOL)
                 .ghost()
                 .label("Cancel")
                 .on_click(cx.listener(|this, _, _, cx| {

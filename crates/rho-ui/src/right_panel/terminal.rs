@@ -266,21 +266,27 @@ fn is_view(terminal: &Result<Entity<TerminalView>, SharedString>, view: EntityId
 
 /// Why the shell couldn't start, with a button to try again.
 fn restart(text: SharedString, cx: &Context<'_, TerminalPane>) -> AnyElement {
-    Empty::new()
-        .h_full()
-        .header(EmptyHeader::new().description(EmptyDescription::new().child(text)))
-        .content(
-            EmptyContent::new().child(
-                Button::new("terminal-restart")
-                    .outline()
-                    .small()
-                    .icon(IconName::RotateCw)
-                    .label("Restart")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.start(cx);
-                        cx.notify();
-                    })),
-            ),
+    div()
+        .id("terminal-error")
+        .test_support()
+        .size_full()
+        .child(
+            Empty::new()
+                .h_full()
+                .header(EmptyHeader::new().description(EmptyDescription::new().child(text)))
+                .content(
+                    EmptyContent::new().child(
+                        Button::new("terminal-restart")
+                            .outline()
+                            .with_size(crate::design::TOOL)
+                            .icon(IconName::RotateCw)
+                            .label("Restart")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.start(cx);
+                                cx.notify();
+                            })),
+                    ),
+                ),
         )
         .into_any_element()
 }

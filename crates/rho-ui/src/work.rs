@@ -45,7 +45,7 @@ use crate::{
     sidebar, time,
     transcript::{
         find::{Field, Find, Marks},
-        small_text, Phase, IMAGE_HEIGHT,
+        message_style, small_text, Phase, IMAGE_HEIGHT,
     },
 };
 
@@ -62,8 +62,8 @@ const MAX_DETAILS_REMS: f32 = 24.;
 /// The icon column every line starts with, so labels line up.
 const ICON_REMS: f32 = 1.5;
 
-/// The gap between a line's icon column and its label: `gap_1p5`.
-const LABEL_GAP_REMS: f32 = 0.375;
+/// The gap between a line's icon column and its label: `space::PART`.
+const LABEL_GAP_REMS: f32 = crate::design::space::PART.0;
 
 /// A search hit's line-number column: five digits of `text_xs` monospace
 /// (0.75rem, a digit about 0.6em wide, so 2.25rem) and `pr_2`'s 0.5rem.
@@ -382,10 +382,12 @@ impl BodyView {
         }
     }
 
-    fn render(&self) -> AnyElement {
+    fn render(&self, cx: &App) -> AnyElement {
         let view = TextView::new(&self.state).selectable(true);
         match self.kind {
-            BodyKind::Thought | BodyKind::Markdown => view.into_any_element(),
+            BodyKind::Thought | BodyKind::Markdown => {
+                view.style(message_style(small_text(cx))).into_any_element()
+            }
             BodyKind::Code { hidden, .. } => tailed(hidden, code_view(view)).into_any_element(),
         }
     }
@@ -663,11 +665,11 @@ fn details_body(step: Step<'_>, state: StepState<'_>, cx: &App) -> AnyElement {
         state.height(|field| matches!(field, Field::Output(_) | Field::Body | Field::Code));
     match step {
         Step::Thought(_) => {
-            let text = body.map_or_else(|| div().into_any_element(), BodyView::render);
+            let text = body.map_or_else(|| div().into_any_element(), |body| body.render(cx));
             part("output", ix, output_height, text).into_any_element()
         }
         Step::Tool(tool) => v_flex()
-            .gap_1p5()
+            .gap(crate::design::space::PART)
             // The command as written, then what it printed, dimmer.
             .when_some(full_title(tool), |this, title| {
                 let command = div().text_color(cx.theme().foreground).child(monospace(
@@ -828,7 +830,7 @@ fn line(
     h_flex()
         .w_full()
         .min_h(rems(ICON_REMS))
-        .gap_1p5()
+        .gap(crate::design::space::PART)
         .text_sm()
         .text_color(theme.muted_foreground)
         .when(chevron.is_some(), |this| {
@@ -889,16 +891,16 @@ fn linked_label(
     Some(
         h_flex()
             .min_w_0()
-            .child(label[..range.start].to_owned())
-            .child(path_links::link(
+            .child(div().flex_shrink_0().child(label[..range.start].to_owned()))
+            .child(div().min_w_0().truncate().child(path_links::link(
                 "path-link".into(),
                 &located,
                 &name,
                 style,
                 links,
                 cx,
-            ))
-            .child(label[range.end..].to_owned())
+            )))
+            .child(div().flex_shrink_0().child(label[range.end..].to_owned()))
             .into_any_element(),
     )
 }
@@ -996,7 +998,7 @@ fn step_label(step: Step<'_>) -> SharedString {
         // `truncate` cuts a line too wide, not a line break, so a label over
         // several lines (a heredoc) is cut here, marked the same way.
         Step::Tool(tool) => match tool.label().trim().split_once('\n') {
-            Some((first, _)) => format!("{} …", first.trim_end()).into(),
+            Some((first, _)) => format!("{}…", first.trim_end()).into(),
             None => tool.label().trim().to_owned().into(),
         },
     }
@@ -1051,7 +1053,7 @@ fn ended_icon(status: ToolStatus, cx: &App) -> Option<Icon> {
 fn status_icon(tool: &ToolCall, cx: &App) -> AnyElement {
     let (id, label) = match tool.status() {
         ToolStatus::Pending | ToolStatus::Running => {
-            return Spinner::new().xsmall().into_any_element()
+            return Spinner::new().small().into_any_element()
         }
         ToolStatus::Done => return lead_icon(Lead::of(tool), cx),
         ToolStatus::Failed => ("step-failed", "Failed"),
@@ -1229,7 +1231,7 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
             vec![monospace(text, marks, cx).into_any_element()]
         }
         Some(ToolBody::Markdown(_) | ToolBody::Code { .. }) => {
-            body.map(BodyView::render).into_iter().collect()
+            body.map(|body| body.render(cx)).into_iter().collect()
         }
         Some(ToolBody::Search(lines)) => vec![search_results(lines, ix, find, cx)],
         None => content_texts(tool)

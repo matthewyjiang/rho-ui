@@ -72,27 +72,16 @@ pub(super) fn toolbar(
     } else {
         id.map(|id| pr_name(id, line, cx))
     };
-    h_flex()
+    let tools = h_flex()
         .flex_shrink_0()
-        .h_8()
-        .gap_1()
-        .px_4()
-        .border_b_1()
-        .border_color(theme.border)
-        .text_xs()
-        .text_color(theme.muted_foreground)
-        .children(name)
-        .when(linked.is_some(), |this| {
-            this.child(suffix("· linked", raised))
-        })
-        .when(watched, |this| this.child(suffix("· watched", raised)))
-        .child(div().flex_1())
+        .gap(crate::design::space::PART)
         .when_some(url, |this, url| {
             this.child(
                 Button::new("pull-request-open")
                     .ghost()
                     .with_size(TOOL)
                     .icon(IconName::ExternalLink)
+                    .accessibility_label("Open in browser")
                     .tooltip("Open on GitHub")
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             )
@@ -103,21 +92,47 @@ pub(super) fn toolbar(
                     .ghost()
                     .with_size(TOOL)
                     .icon(Lucide::Link)
+                    .accessibility_label("Link another pull request")
                     .tooltip("Link another pull request")
                     .on_click(cx.listener(|this, _, window, cx| this.start_linking(window, cx))),
             )
         })
         .when(asks && linked.is_some(), |this| {
+            let label = unlink_tooltip(reading.link);
             this.child(
                 Button::new("pull-request-unlink")
                     .ghost()
                     .with_size(TOOL)
                     .icon(Lucide::Unlink)
-                    .tooltip(unlink_tooltip(reading.link))
+                    .accessibility_label(label)
+                    .tooltip(label)
                     .on_click(cx.listener(|this, _, _, cx| this.unlink(cx))),
             )
         })
-        .when(asks, |this| this.child(refresh_button(cx)))
+        .when(asks, |this| this.child(refresh_button(cx)));
+    h_flex()
+        .flex_shrink_0()
+        .h_8()
+        .gap(crate::design::space::SIBLING)
+        .when(others, gpui_kit::Styled::pl_2)
+        .when(!others, gpui_kit::Styled::pl_4)
+        .pr_3()
+        .border_b_1()
+        .border_color(theme.border)
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(crate::design::space::PART)
+                .children(name)
+                .when(linked.is_some(), |this| {
+                    this.child(suffix("· linked", raised))
+                })
+                .when(watched, |this| this.child(suffix("· watched", raised))),
+        )
+        .child(tools)
 }
 
 /// `text` after the PR's name, raised onto the icons' line when it has one.
@@ -269,12 +284,12 @@ pub(super) fn size_and_review(
     let theme = cx.theme();
     let review = match detail.review {
         PullRequestReview::Required => {
-            Some(("Review required", Lucide::CircleDashed, theme.yellow))
+            Some(("Review required", Lucide::CircleDashed, theme.warning))
         }
         PullRequestReview::ChangesRequested => {
-            Some(("Changes requested", Lucide::CircleX, theme.red))
+            Some(("Changes requested", Lucide::CircleX, theme.danger))
         }
-        PullRequestReview::Approved => Some(("Approved", Lucide::CircleCheck, theme.green)),
+        PullRequestReview::Approved => Some(("Approved", Lucide::CircleCheck, theme.success)),
         // None asked or given, or a review a newer rho sends.
         _ => None,
     };
@@ -303,9 +318,9 @@ pub(super) fn size_and_review(
         .when_some(review, |this, (review, icon, color)| {
             this.child("·").child(
                 h_flex()
-                    .gap_1()
+                    .gap(crate::design::space::PART)
                     .text_color(color)
-                    .child(Icon::new(icon).xsmall())
+                    .child(Icon::new(icon).xsmall().flex_shrink_0())
                     .child(review),
             )
         })
@@ -317,6 +332,7 @@ pub(super) fn refresh_button(cx: &Context<'_, PullRequestSurface>) -> Button {
         .ghost()
         .with_size(TOOL)
         .icon(IconName::RotateCw)
+        .accessibility_label("Refresh")
         .tooltip("Refresh")
         .on_click(cx.listener(|this, _, _, cx| {
             this.prs.update(cx, PullRequests::refresh);

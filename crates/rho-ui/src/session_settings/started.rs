@@ -7,11 +7,11 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
-    v_flex, ActiveTheme as _, Sizable as _,
+    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    div, Anchor, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, WeakEntity,
 };
 use rho_ui_core::{
@@ -46,16 +46,23 @@ pub(super) fn render(
     cx: &App,
 ) -> impl IntoElement {
     let row = |name: &'static str, control: AnyElement| {
-        h_flex().px_3().justify_between().child(name).child(control)
+        h_flex()
+            .px_3()
+            .justify_between()
+            .text_sm()
+            .child(name)
+            .child(control)
     };
     v_flex()
-        .gap_1()
+        .gap(crate::design::space::PART)
         .child(
-            Label::new("Sessions it starts")
+            div()
                 .text_xs()
+                .font_semibold()
                 .text_color(cx.theme().muted_foreground)
                 .px_3()
-                .pb_1(),
+                .pb_1()
+                .child("Sessions it starts"),
         )
         // The daemon says `unknown` for a saved choice it can't read, under
         // which it starts no session, and for a mode it or this client
@@ -63,7 +70,7 @@ pub(super) fn render(
         .when(started.mode() == StartedMode::Unknown, |this| {
             this.child(note(
                 "config-started-unreadable",
-                "rho-ui can't read the saved mode. If sessions don't start, choose one.",
+                "Rho can't read the saved mode. If sessions don't start, choose one.",
                 cx.theme().warning,
             ))
         })
@@ -122,7 +129,7 @@ fn mode_menu(
     choice_menu(
         Button::new("config-started-mode")
             .custom(footer_button(cx))
-            .small()
+            .with_size(crate::design::TOOL)
             .label(label),
         availability,
         Anchor::BottomRight,
@@ -167,7 +174,7 @@ fn model_menu(
     choice_menu(
         Button::new("config-started-model")
             .custom(footer_button(cx))
-            .small()
+            .with_size(crate::design::TOOL)
             .label(label),
         availability,
         Anchor::BottomRight,
