@@ -31,6 +31,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{Daemon, SessionId, SessionMcpInventory, SessionMcpServer, SessionMcpStatus};
 
+use crate::design::Pill as _;
+
 /// How long to wait to read again while a server connects or tool sources
 /// load. rho starts a session's servers in seconds, and the read is one
 /// small request, so the mark goes within a second of the last server
@@ -192,7 +194,7 @@ fn render_server(ix: usize, server: &SessionMcpServer, cx: &App) -> AnyElement {
                         .text_color(theme.muted_foreground)
                         .child(tools)
                 }))
-                .child(tag.xsmall().child(label)),
+                .child(tag.pill(theme).child(label)),
         )
         .children((need == Need::Fix).then(|| {
             // The detail is for showing, not parsing: without the error, it

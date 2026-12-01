@@ -34,7 +34,7 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     tag::Tag,
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, Size,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _,
     WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -50,6 +50,7 @@ mod list;
 use list::{message, Contents, FolderList, Mark};
 
 use crate::{
+    design::{pill, Pill as _},
     folders::{self, PathStyle, Subfolder},
     machines::{self, DaemonAction, MachineId, MachineStatus, Machines, Place},
     repo,
@@ -586,18 +587,12 @@ impl FolderChooser {
             .gap_2()
             .child(DialogTitle::new().child("Add a project on"))
             .child(
-                // Kit's Tag holds a label: the machine's icon, its dot
-                // saying how its connection is doing, goes beside it.
-                Tag::secondary().small().child(
-                    h_flex()
-                        .gap_1p5()
-                        .child(
-                            machines
-                                .icon(&self.machine)
-                                .with_status(Size::XSmall, color),
-                        )
-                        .child(machines.label(&self.machine)),
-                ),
+                // The machine's icon, its dot saying how its connection is
+                // doing, beside its label.
+                Tag::secondary()
+                    .pill(cx.theme())
+                    .child(machines.icon(&self.machine).with_status(pill::ICON, color))
+                    .child(machines.label(&self.machine)),
             )
             .child(div().flex_1())
             .child(

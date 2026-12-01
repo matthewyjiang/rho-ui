@@ -12,7 +12,7 @@
 //! The scale follows Kit's design guide ("Spatial grammar"); the pixels in
 //! the comments are at the default 16 px rem.
 
-use gpui_kit::component::{ActiveTheme as _, Size};
+use gpui_kit::component::{ActiveTheme as _, Size, Theme};
 use gpui_kit::{font, App, Pixels, Rems, Styled, Window};
 
 /// Space by the relationship it expresses.
@@ -52,6 +52,51 @@ pub(crate) const FIELD: Size = Size::Medium;
 /// Controls inside the content: a surface's own header, a row's actions, a
 /// control riding a line of text (the title's repo link).
 pub(crate) const TOOL: Size = Size::Small;
+
+/// A pill: a tag, chip or mark that names something in a line (a
+/// machine, a pull request and its state, a filter, a status). Every pill
+/// has one height, corner, text size, padding, gap and icon size, whether
+/// it is Kit's `Tag` or a `Button` that opens what it names; its variant
+/// (filled or outlined, its color) says the rest. [`Pill::pill`] applies it.
+pub(crate) mod pill {
+    use gpui_kit::component::Size;
+    use gpui_kit::Rems;
+
+    /// 20 px: Kit's xsmall control, so a pill that is a button and one that
+    /// is a tag stand as tall.
+    pub(crate) const HEIGHT: Rems = Rems(1.25);
+    /// 12 px, Kit's `text_xs`: the text of the rows and strips pills ride.
+    pub(crate) const TEXT: Rems = Rems(0.75);
+    /// 6 px, Kit's small `Tag`'s.
+    pub(crate) const PAD_X: Rems = Rems(0.375);
+    /// Between a pill's icon, mark and text.
+    pub(crate) const GAP: Rems = super::space::PART;
+    /// 12 px.
+    pub(crate) const ICON: Size = Size::XSmall;
+    /// 2 px: the end of a pill that holds a badge or a remover rather than
+    /// text, as close as a remover's glyph sits to its own frame (12 px in
+    /// 16 px).
+    pub(crate) const INSET: Rems = Rems(0.125);
+    /// 16 px: a remover inside a pill, [`INSET`] from its ends.
+    pub(crate) const REMOVER: Rems = Rems(HEIGHT.0 - 2. * INSET.0);
+}
+
+/// Gives an element the [`pill`] shape, with the theme's corner, as Kit's
+/// buttons have. On a Kit `Button`, which must be `xsmall`, only the
+/// height, padding and corner reach it: the button sets its content's text
+/// size, gap and icon size by its `Size`, which for xsmall are the pill's.
+pub(crate) trait Pill: Styled + Sized {
+    fn pill(self, theme: &Theme) -> Self {
+        self.h(pill::HEIGHT)
+            .px(pill::PAD_X)
+            .py_0()
+            .gap(pill::GAP)
+            .text_size(pill::TEXT)
+            .rounded(theme.radius)
+    }
+}
+
+impl<E: Styled> Pill for E {}
 
 /// The line that icons in a row centre on, for text of one size beside
 /// them: [`OnIconLine::on_icon_line`] raises the text so its capitals, not

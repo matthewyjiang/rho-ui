@@ -29,6 +29,7 @@ use web_time::Instant;
 
 use crate::{
     app_update::{AppUpdate, OfferState},
+    design::Pill as _,
     machines::{MachineId, MachineStatus, Machines},
     rho_install::{Change, Installs, Offer},
 };
@@ -219,8 +220,7 @@ pub(crate) fn render_entry(
     let end = match entry {
         Entry::Available { count } => Some(
             Tag::secondary()
-                .xsmall()
-                .rounded_full()
+                .pill(theme)
                 .child(count.to_string())
                 .into_any_element(),
         ),

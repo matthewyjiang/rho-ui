@@ -17,7 +17,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     accordion::Accordion, alert::Alert, button::Button, description_list::DescriptionList, h_flex,
-    tag::Tag, v_flex, ActiveTheme as _, Icon, Sizable as _,
+    tag::Tag, v_flex, ActiveTheme as _, Icon, Sizable as _, Theme,
 };
 use gpui_kit::{
     div, rems, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
@@ -33,7 +33,7 @@ use super::report_read::{Placeholder, ReportRead};
 use super::{context::status_line, message};
 use crate::{
     configured::{event_name, trust_hint, warning_line},
-    design::TOOL,
+    design::{Pill as _, TOOL},
     machines::MachineId,
     time::took,
     workspaces::tilde,
@@ -383,7 +383,7 @@ impl HooksSurface {
                         .w_full()
                         .gap_2()
                         .child(div().flex_1().min_w_0().truncate().child(hook.id.clone()))
-                        .children(status_tag(hook.status))
+                        .children(status_tag(hook.status, cx.theme()))
                         .child(
                             div()
                                 .flex_none()
@@ -551,7 +551,7 @@ fn status_suffix(status: HookStatus) -> &'static str {
 
 /// A hook's status as a tag, for one that doesn't run as its file has
 /// it. Every tag of the surface is made here, so it takes one shape.
-fn status_tag(status: HookStatus) -> Option<Tag> {
+fn status_tag(status: HookStatus, theme: &Theme) -> Option<Tag> {
     let (tag, label) = match status {
         HookStatus::Active => return None,
         HookStatus::Pending => (Tag::warning(), "Not loaded"),
@@ -561,7 +561,7 @@ fn status_tag(status: HookStatus) -> Option<Tag> {
         HookStatus::Disabled => (Tag::secondary(), "Disabled"),
         _ => (Tag::secondary(), "Unknown"),
     };
-    Some(tag.small().flex_none().child(label))
+    Some(tag.pill(theme).flex_none().child(label))
 }
 
 /// Why a hook doesn't run as its file has it.

@@ -19,16 +19,15 @@ use gpui_kit::{
 };
 
 use super::{on_click, Filter, MachineChoice, Part, ProjectChoice, SidebarView};
-use crate::design::PANE_INSET;
+use crate::design::{pill, Pill as _, PANE_INSET};
 use crate::machines::MachineTag;
 use crate::sidebar::badge;
 
 /// The chips' height at most before they scroll, so many chips can't push
-/// out the list: three lines of them, each a chip with an xsmall ×
-/// (`h_5`, 1.25rem) inside its 1px border, with `gap_1` (0.25rem) between,
-/// 4.25rem and 6px; at a 16px rem, 74px of 76px. The fourth line starts
-/// below it at any UI scale.
-const CHIPS_REMS: f32 = 4.75;
+/// out the list: three lines of them, each a pill ([`pill::HEIGHT`],
+/// 1.25rem), with `gap_1` (0.25rem) between, 4.25rem; at a 16px rem, 68px
+/// of 70px. The fourth line starts at 4.5rem, below it at any UI scale.
+const CHIPS_REMS: f32 = 4.375;
 
 /// The chips of the sidebar's filter, or nothing when it hides nothing.
 /// Projects come in the order the user's projects list them, and machines
@@ -68,7 +67,7 @@ pub(in crate::sidebar) fn chips(
         Button::new("sidebar-filter-chips-clear")
             .ghost()
             .xsmall()
-            .rounded_full()
+            .pill(cx.theme())
             .border_1()
             .border_dashed()
             .border_color(cx.theme().border)
@@ -107,14 +106,14 @@ fn project_chip(project: &ProjectChoice, view: &WeakEntity<SidebarView>, cx: &Ap
         badge(project.mark.clone()).into_any_element(),
         h_flex()
             .min_w_0()
-            .gap_1()
+            .gap(pill::GAP)
             .child(div().min_w_0().truncate().child(project.name.clone()))
             .children((project.machine.clone()).map(|MachineTag { label, icon }| {
                 h_flex()
                     .min_w_0()
-                    .gap_1()
+                    .gap(pill::GAP)
                     .text_color(cx.theme().muted_foreground)
-                    .child(Icon::new(icon).xsmall().flex_shrink_0())
+                    .child(Icon::new(icon).with_size(pill::ICON).flex_shrink_0())
                     .child(div().min_w_0().truncate().child(label))
             }))
             .into_any_element(),
@@ -144,17 +143,16 @@ fn machine_chip(machine: &MachineChoice, view: &WeakEntity<SidebarView>, cx: &Ap
     )
 }
 
-/// A chip of `mark` and `label`, ended by `remove`, drawn as ×. A label
-/// too long for the sidebar is cut short, so × stays in it.
+/// A chip of `mark` and `label`, ended by `remove`, drawn as ×: a pill
+/// whose ends hold the mark and the remover, so they sit
+/// [`pill::INSET`] in. A label too long for the sidebar is cut short, so
+/// × stays in it.
 fn chip(cx: &App, mark: AnyElement, label: AnyElement, remove: Button) -> AnyElement {
     Tag::secondary()
+        .pill(cx.theme())
         .max_w_full()
         .min_w_0()
-        .rounded_full()
-        .gap_1()
-        .py_0()
-        .pl_1()
-        .pr_0()
+        .px(pill::INSET)
         .text_color(cx.theme().foreground)
         .child(mark)
         .child(label)
@@ -163,7 +161,7 @@ fn chip(cx: &App, mark: AnyElement, label: AnyElement, remove: Button) -> AnyEle
                 .flex_shrink_0()
                 .ghost()
                 .xsmall()
-                .rounded_full()
+                .size(pill::REMOVER)
                 .icon(Icon::new(IconName::Close)),
         )
         .into_any_element()

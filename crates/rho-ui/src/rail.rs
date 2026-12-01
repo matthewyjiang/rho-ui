@@ -53,6 +53,7 @@ use rho_ui_core::{
 };
 
 use crate::{
+    design::Pill as _,
     time,
     transcript::find::Marks,
     work::{unless_selecting, Disclosure},
@@ -461,7 +462,7 @@ fn line_row(
     let chip_label = line.chip();
     let chip = chip_label.as_ref().map(|label| {
         let tag = Tag::secondary()
-            .small()
+            .pill(theme)
             .flex_none()
             .font_family(theme.mono_font_family.clone())
             .child(chip_marks.text(label.clone(), cx));

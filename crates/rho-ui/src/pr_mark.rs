@@ -10,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{div, Div, ElementId, ParentElement as _, Styled as _};
 use rho_ui_core::{PullRequestRollup, PullRequestState, PullRequestSummary};
 
+use crate::design::Pill as _;
 use crate::pull_requests::Mark;
 
 /// How a PR's state reads, on the Pull request surface and in its mark:
@@ -117,6 +118,7 @@ pub(crate) fn pr_pill(id: impl Into<ElementId>, mark: &Mark<'_>, theme: &Theme) 
     Button::new(id)
         .outline()
         .xsmall()
+        .pill(theme)
         .accessibility_label(label)
         .tooltip(format!("{state}: {}", mark.pr.title))
         .child(line)

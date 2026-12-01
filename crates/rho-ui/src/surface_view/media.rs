@@ -27,6 +27,7 @@ use rho_ui_core::{
 
 use super::{Part, SurfacePanel};
 use crate::attachments::Preview;
+use crate::design::{pill, Pill as _};
 
 /// The pictures a panel's images show from `data:` URLs, decoded once
 /// each, by URL; `None` for a URL that holds no picture this app draws.
@@ -119,8 +120,9 @@ impl SurfacePanel {
 /// browser when its URL is a web link.
 fn chip(id: SharedString, icon: Lucide, name: String, url: &str, cx: &App) -> AnyElement {
     let tag = Tag::secondary()
-        .small()
-        .child(h_flex().gap_1().child(Icon::new(icon).small()).child(name));
+        .pill(cx.theme())
+        .child(Icon::new(icon).with_size(pill::ICON))
+        .child(name);
     let opens = url.starts_with("https://") || url.starts_with("http://");
     let chip = if opens {
         Link::new(id)
