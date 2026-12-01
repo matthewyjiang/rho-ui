@@ -44,6 +44,12 @@
 //!   [`FakeDaemon::expire_input`] lets the deadline pass. "questions
 //!   queued" asks it with the clock queued, as if behind an older request,
 //!   until [`FakeDaemon::start_input_clock`] starts it.
+//! - The prompt "secret", in a session its opener set up with
+//!   `secret_asks: shown`, asks for [`SECRET_NAME`] of MCP server
+//!   [`SECRET_SERVER`], then answers "you gave the secret" or "you
+//!   declined". It refuses an empty value, as rho does, and "refuse";
+//!   [`FakeDaemon::asked_secret`] reads what it stored. In any other
+//!   session it asks to run `ls`, as any other prompt does.
 //! - The session's commands include `/agent:worker`, which only
 //!   orchestration tools list.
 //! - The prompt "pictures" reads an image, whose call carries it, and
@@ -1841,6 +1847,9 @@ struct FakeSession {
     /// The id of the agent it runs as, which a reset replay starts with.
     agent: String,
     settings: Settings,
+    /// Whether its opener shows secret asks: rho gives the agent its
+    /// `mcp_request_secret` tool only when it does.
+    secret_asks: rho_protocol::SecretAsks,
     /// What a client chose for the sessions it starts, kept apart from its
     /// own settings.
     started: StartedChoice,
@@ -1901,6 +1910,7 @@ impl FakeSession {
             saved: true,
             agent: "default".to_owned(),
             settings: Settings::new(),
+            secret_asks: rho_protocol::SecretAsks::Unsupported,
             started: StartedChoice::Chosen(StartedSessionDefaults::default()),
             held_started: Vec::new(),
             state: JobState::Idle,

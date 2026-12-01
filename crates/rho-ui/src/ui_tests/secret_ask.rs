@@ -16,8 +16,17 @@ use super::*;
 fn a_secret_is_typed_masked_saved_once_and_declined_with_esc() {
     let mut ui = Harness::start("secret", Script::default());
     new_session_with(&mut ui, "secret");
+    // Where the secret goes, and why the agent asks, show above the box:
+    // the agent may have written the server's config.
     ui.wait_until("the secret card", |window, _, _| {
-        is_visible(window, "secret-value") && is_visible(window, "secret-save")
+        [
+            "approval-detail",
+            "question-reason",
+            "secret-value",
+            "secret-save",
+        ]
+        .into_iter()
+        .all(|id| is_visible(window, id))
     });
     ui.click("secret-value");
     ui.act(|window, cx| window.input("refuse", cx));

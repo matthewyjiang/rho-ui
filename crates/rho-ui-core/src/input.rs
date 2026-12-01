@@ -154,6 +154,8 @@ pub enum Form {
         server: String,
         /// The environment variable or header the server reads it as.
         name: String,
+        /// Why the agent asks, as Markdown, if it said.
+        reason: Option<String>,
         /// Turns it down.
         decline: InputChoice,
     },
@@ -455,10 +457,11 @@ impl InputRequest {
                 destination,
             }) => (
                 format!("Secret {name} for {server}"),
-                Some(secret_description(&name, &destination, reason.as_deref())),
+                Some(secret_destination(&name, &destination)),
                 Form::Secret {
                     server,
                     name,
+                    reason: reason.filter(|reason| !reason.trim().is_empty()),
                     decline: InputChoice::new(
                         "decline",
                         "Decline",
@@ -670,25 +673,21 @@ fn fallback(answer: &InputAnswer, questions: &[Question]) -> String {
     }
 }
 
-/// What a secret ask says: what receives the secret, since the agent may
-/// have written the server's config, then the agent's reason, if it gave
-/// one.
-fn secret_description(name: &str, destination: &SecretDestination, reason: Option<&str>) -> String {
-    let destination = match destination {
+/// What receives secret `name`, which a secret ask shows as its
+/// description: the agent may have written the server's config. Plain
+/// text, as the card shows a description.
+fn secret_destination(name: &str, destination: &SecretDestination) -> String {
+    match destination {
         SecretDestination::Process { command, args } => {
             let line = std::iter::once(command.as_str())
                 .chain(args.iter().map(String::as_str))
                 .collect::<Vec<_>>()
                 .join(" ");
-            format!("`{name}` goes to the process `{line}`.")
+            format!("{name} goes to the process {line}")
         }
-        SecretDestination::Http { url } => format!("`{name}` goes as a header to {url}."),
+        SecretDestination::Http { url } => format!("{name} goes as a header to {url}"),
         // A destination a newer daemon names.
-        _ => format!("`{name}` goes where the server's config sends it."),
-    };
-    match reason.filter(|reason| !reason.trim().is_empty()) {
-        Some(reason) => format!("{destination}\n\n{reason}"),
-        None => destination,
+        _ => format!("{name} goes where the server's config sends it"),
     }
 }
 

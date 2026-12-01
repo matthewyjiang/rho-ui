@@ -105,6 +105,8 @@ enum Body {
         /// The masked box the user types the secret in.
         value: Entity<InputState>,
         decline: InputChoice,
+        /// Why the agent asks, parsed once as Markdown.
+        reason: Option<Entity<TextViewState>>,
     },
     Unsupported,
 }
@@ -202,7 +204,12 @@ impl InputCard {
                     reason: reason.map(|reason| cx.new(|cx| TextViewState::markdown(reason, cx))),
                 }
             }
-            Form::Secret { name, decline, .. } => {
+            Form::Secret {
+                name,
+                reason,
+                decline,
+                ..
+            } => {
                 let value = sign_in::key_box(name.clone(), window, cx);
                 subscriptions.push(cx.subscribe_in(
                     &value,
@@ -216,6 +223,9 @@ impl InputCard {
                 Body::Secret {
                     value,
                     decline: decline.clone(),
+                    reason: reason
+                        .as_deref()
+                        .map(|reason| cx.new(|cx| TextViewState::markdown(reason, cx))),
                 }
             }
             Form::Unsupported => Body::Unsupported,
@@ -368,7 +378,7 @@ impl InputCard {
     /// card does this too: it would otherwise stop the turn, which
     /// withdraws the ask without an answer.
     fn decline_secret(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Body::Secret { value, decline } = &self.body else {
+        let Body::Secret { value, decline, .. } = &self.body else {
             return;
         };
         if self.sending {
@@ -559,17 +569,14 @@ impl InputCard {
         )
     }
 
-    /// Why the agent asks, as body text: it carries what the user needs to
-    /// answer, sometimes a whole design. A long one scrolls inside the card,
-    /// so the questions stay on screen, and a hairline under it ends the
-    /// region that scrolls.
+    /// Why the agent asks questions or for a secret, as body text: it
+    /// carries what the user needs to answer, sometimes a whole design. A
+    /// long one scrolls inside the card, so the answers stay on screen, and
+    /// a hairline under it ends the region that scrolls.
     fn render_reason(&self, window: &Window, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let Body::Questions {
-            reason: Some(reason),
-            ..
-        } = &self.body
-        else {
-            return None;
+        let reason = match &self.body {
+            Body::Questions { reason, .. } | Body::Secret { reason, .. } => reason.as_ref()?,
+            Body::Choices { .. } | Body::Unsupported => return None,
         };
         // Its headings, bold at the questions' text size, stay under the
         // question they lead to; Kit's would set a `##` larger than it.
@@ -818,7 +825,7 @@ impl Render for InputCard {
                     )
                 })
                 .into_any_element(),
-            Body::Secret { value, decline } => {
+            Body::Secret { value, decline, .. } => {
                 let save = Button::new("secret-save")
                     .small()
                     .primary()

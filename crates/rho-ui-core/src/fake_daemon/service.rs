@@ -308,7 +308,8 @@ fn start_prompt(
         session.answer(&format!("m-{turn_id}"), reply);
         return Ok(SessionPromptResponse { turn: turn_id });
     }
-    let (ask, timeout) = other_ask(&prompt).unwrap_or_else(|| (ls_approval(&session.cwd), None));
+    let (ask, timeout) = other_ask(&prompt, session.secret_asks)
+        .unwrap_or_else(|| (ls_approval(&session.cwd), None));
     session.ask(params, turn, ask, timeout);
     Ok(SessionPromptResponse { turn: turn_id })
 }
@@ -473,9 +474,12 @@ fn reply(answer: &InputAnswer) -> String {
 /// why", [`super::QUESTION_REASON_AT_LENGTH`] for "questions why at length",
 /// a timeout for "questions timeout", and one whose clock waits, as if
 /// behind an older request, for "questions queued"; a plan approval; or,
-/// for "secret", [`super::SECRET_NAME`] of MCP server
-/// [`super::SECRET_SERVER`].
-fn other_ask(prompt: &str) -> Option<(Ask, Option<InputTimeout>)> {
+/// for "secret", where the session's opener shows `secret_asks`,
+/// [`super::SECRET_NAME`] of MCP server [`super::SECRET_SERVER`].
+fn other_ask(
+    prompt: &str,
+    secret_asks: rho_protocol::SecretAsks,
+) -> Option<(Ask, Option<InputTimeout>)> {
     let questions = |reason: Option<&str>| {
         Ask::Question(QuestionAsk {
             title: "Set up the tool".to_owned(),
@@ -508,7 +512,7 @@ fn other_ask(prompt: &str) -> Option<(Ask, Option<InputTimeout>)> {
             }),
             None,
         )),
-        "secret" => Some((
+        "secret" if secret_asks == rho_protocol::SecretAsks::Shown => Some((
             Ask::Secret(SecretAsk {
                 server: super::SECRET_SERVER.to_owned(),
                 name: super::SECRET_NAME.to_owned(),
@@ -856,6 +860,7 @@ impl Service for Fake {
         let mut session = FakeSession::new(&cwd.to_string_lossy(), None, 0);
         session.saved = false;
         session.settings = settings;
+        session.secret_asks = params.setup.secret_asks;
         if let Some(agent) = params.agent {
             session.agent = agent;
         }

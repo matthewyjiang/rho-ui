@@ -10,7 +10,11 @@ When the agent gives a question fallback answers, it continues with them after a
 
 ## Secrets for MCP servers
 
-The agent can ask you for a secret one of rho's MCP servers reads, such as an API key. The daemon saves what you type in its credential store, for that server; the value never reaches the agent, the conversation, or other windows. Such a request never times out, and only you can answer it. <kbd>Escape</kbd> in it declines, rather than stopping the turn. If the daemon refuses the value, type it again: rho-ui doesn't keep it.
+The agent can ask you for a secret one of rho's MCP servers reads, such as an API key. It needs rho 3.9 or newer on the session's machine; an older rho's agent can't ask.
+
+- **Check where it goes.** The request names the command rho starts with the secret, or the URL it's sent to as a header. The agent may have written that server's config itself.
+- **Where it's kept.** The daemon on the session's machine saves the value in rho's credential store there (the OS keyring, or `~/.rho/credentials/secrets.json`, as its `behavior.credential_store` says), as `rho mcp secret set` does. Change or remove it with `rho mcp secret set` and `rho mcp secret delete` on that machine. The value never reaches the agent, the conversation, or other windows.
+- **Answering.** The request never times out, and only you can answer it. <kbd>Escape</kbd> in it declines, rather than stopping the turn. If the daemon refuses the value, type it again: rho-ui doesn't keep it.
 
 ## Background work
 
