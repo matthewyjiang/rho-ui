@@ -141,7 +141,10 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
     git(&["init", "-q", "-b", "main", "app"]);
     git(&["init", "-q", "-b", "feat", "lib"]);
     let (app, lib, notes) = (code.join("app"), code.join("lib"), code.join("notes"));
-    let d = code.join("a/b/c/d");
+    // By name, as a Windows path joins `/` as typed.
+    let d = ["a", "b", "c", "d"]
+        .iter()
+        .fold(code.clone(), |at, name| at.join(name));
     for folder in [notes.join("deep"), code.join(".hidden"), d.clone()] {
         std::fs::create_dir_all(folder).expect("a folder");
     }
