@@ -797,6 +797,23 @@ fn a_daemon_from_before_marks_refuses_one() {
     });
 }
 
+/// A daemon from before `rho/session/background/list` still lists its
+/// jobs: only the processes a turn left running go unseen.
+#[test]
+fn a_daemon_from_before_background_lists_lists_its_jobs() {
+    let fake = FakeDaemon::start(Script {
+        session_lists: SessionLists::Plain,
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    });
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        let jobs = daemon.jobs().await.unwrap().active;
+        let activities: Vec<_> = jobs.iter().map(rho_ui_core::Job::activity).collect();
+        assert_eq!(activities, [JobActivity::Working]);
+    });
+}
+
 #[test]
 fn a_job_another_client_started_is_listed_attached_and_steered() {
     let fake = FakeDaemon::start(Script {
