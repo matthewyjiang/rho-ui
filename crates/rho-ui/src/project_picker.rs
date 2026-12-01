@@ -70,7 +70,7 @@ use rho_ui_core::Checkout;
 use crate::{
     badge::Badge,
     cloning::{self, Source},
-    folder_chooser::{self, Chosen},
+    folder_chooser,
     folders::{self, PathStyle, Reader, Typed},
     leads::Kind,
     machine_icon::MachineIcon,
@@ -191,8 +191,6 @@ impl LastCheckout {
 pub(crate) struct ProjectPicker {
     list: Entity<ListState<ProjectList>>,
     projects: Entity<Projects>,
-    /// What the folder chooser that Add project… opened chooses.
-    chooser: Option<Subscription>,
     _subscriptions: [Subscription; 5],
 }
 
@@ -285,7 +283,6 @@ impl ProjectPicker {
         Self {
             list,
             projects: projects.clone(),
-            chooser: None,
             _subscriptions: subscriptions,
         }
     }
@@ -765,18 +762,18 @@ impl ProjectPicker {
             .map(|ix| workspaces.get(ix).place().path.clone())
             .collect();
         let (workspaces, machines) = (list.workspaces.clone(), list.machines.clone());
-        let Some(chooser) =
-            folder_chooser::open(machine, projects, &workspaces, &machines, window, cx)
-        else {
-            return;
-        };
-        self.chooser = Some(cx.subscribe_in(
-            &chooser,
-            window,
-            |this, _, Chosen(folder): &Chosen, window, cx| {
-                this.add_folder(folder.clone(), window, cx);
+        let picker = cx.weak_entity();
+        folder_chooser::open(
+            machine,
+            projects,
+            &workspaces,
+            &machines,
+            move |folder, window, cx| {
+                let _ = picker.update(cx, |this, cx| this.add_folder(folder, window, cx));
             },
-        ));
+            window,
+            cx,
+        );
     }
 
     /// Adds the project of `folder`, as [`repo::inspect`] finds it, and

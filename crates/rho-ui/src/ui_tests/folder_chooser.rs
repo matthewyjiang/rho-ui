@@ -1,9 +1,10 @@
 //! Add project… opens rho-ui's folder chooser (`folder_chooser.rs`), on
 //! this machine and on a remote one, reached over the fake sshd, and adds
-//! the folder chosen's project. Unix only: the fake sshd runs this
-//! machine's `sh`, and Unix permissions make the unreadable folder.
-#![cfg(unix)]
+//! the folder chosen's project. The remote machine's tests and the
+//! unreadable folder are Unix only: the fake sshd runs this machine's
+//! `sh`, and Unix permissions make the folder.
 
+#[cfg(unix)]
 use rho_ui_core::fake_sshd::FakeSshd;
 
 use super::*;
@@ -35,8 +36,10 @@ fn row_label(window: &Window, path: &Path) -> Option<String> {
 
 /// A folder no one can read, until the test ends, so its temporary
 /// directory can be removed however the test ends.
+#[cfg(unix)]
 struct Locked(PathBuf);
 
+#[cfg(unix)]
 impl Locked {
     fn new(folder: PathBuf) -> Self {
         use std::os::unix::fs::PermissionsExt as _;
@@ -52,6 +55,7 @@ impl Locked {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Locked {
     fn drop(&mut self) {
         use std::os::unix::fs::PermissionsExt as _;
@@ -60,13 +64,33 @@ impl Drop for Locked {
     }
 }
 
+/// Goes into `denied` from the folder it is in, and out again by Go up:
+/// it says why it can't be read, and offers nothing to add.
+#[cfg(unix)]
+fn unreadable(ui: &mut Harness, denied: &Locked) {
+    ui.act(|window, cx| window.input("denied/", cx));
+    if !denied.unreadable() {
+        ui.act(|window, cx| window.press(key("alt-up", "cmd-up"), cx));
+        return;
+    }
+    ui.wait_until("why denied can't be read", |window, _, _| {
+        is_visible(window, "folder-unread") && adds(window).as_deref() == Some("")
+    });
+    ui.act(|window, _| {
+        let add = window.try_find("folder-add").expect("Add");
+        assert_eq!(add.disabled(), Some(true), "nothing to add");
+    });
+    ui.shot("unreadable");
+    ui.click("folder-go-up");
+}
+
 /// The app's projects' folders, on any machine.
 fn added(ui: &mut Harness) -> Vec<Place> {
     ui.cx.update(|cx| ui.app.read(cx).projects(cx))
 }
 
 /// Checks the chooser closed, once Kit's dialog has faded out on the
-/// harness's clock.
+/// harness's clock, or at once with reduced motion.
 fn assert_closed(ui: &mut Harness) {
     ui.frame();
     ui.cx.advance_clock(Duration::from_secs(1));
@@ -75,7 +99,7 @@ fn assert_closed(ui: &mut Harness) {
 }
 
 /// Opens the folder chooser from a new draft's Add project…, and lets
-/// Kit's dialog fade in on the harness's clock, past a remote read's
+/// Kit's dialog fade in, if it animates, on the harness's clock, past a remote read's
 /// debounce ([`crate::folders::REMOTE_PAUSE`]) too.
 fn open_chooser(ui: &mut Harness) {
     ui.click("project-add");
@@ -87,6 +111,7 @@ fn open_chooser(ui: &mut Harness) {
 
 /// Waits for `ready`, moving the app's clock on a remote read's pause
 /// ([`crate::folders::REMOTE_PAUSE`]) at a time.
+#[cfg(unix)]
 fn remote_until(ui: &mut Harness, what: &str, ready: impl Fn(&Window, &App, &RhoApp) -> bool) {
     super::advance_until(ui, crate::folders::REMOTE_PAUSE, what, |ui| {
         let app = ui.app.clone();
@@ -100,10 +125,12 @@ fn remote_until(ui: &mut Harness, what: &str, ready: impl Fn(&Window, &App, &Rho
 /// with hidden folders left out and git checkouts and projects marked. A
 /// name typed and Tab go into the one folder it starts, and Back and
 /// Forward go between the folders shown; a typed path goes where it
-/// leads, and the path bar's "…" menu to the folders it leaves out. A
-/// folder that can't be read says so, can't be added, and Go up leaves
-/// it. Enter goes into the selected folder, and with none selected,
-/// Ctrl+Enter adds the folder shown and moves the draft there.
+/// leads, and the path bar's "…" menu to the folders it leaves out. On
+/// Unix, a folder that can't be read says so, can't be added, and Go up
+/// leaves it. Enter goes into the selected folder, and with none selected,
+/// Ctrl+Enter adds the folder shown and moves the draft there. With
+/// reduced motion, as on Windows with its animation effects off, Kit drops
+/// the dialog, and the chooser with it, the moment it closes.
 #[test]
 fn the_folder_chooser_adds_a_project_on_this_machine() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -114,10 +141,14 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
     git(&["init", "-q", "-b", "main", "app"]);
     git(&["init", "-q", "-b", "feat", "lib"]);
     let (app, lib, notes) = (code.join("app"), code.join("lib"), code.join("notes"));
-    let d = code.join("a/b/c/d");
+    // By name, as a Windows path joins `/` as typed.
+    let d = ["a", "b", "c", "d"]
+        .iter()
+        .fold(code.clone(), |at, name| at.join(name));
     for folder in [notes.join("deep"), code.join(".hidden"), d.clone()] {
         std::fs::create_dir_all(folder).expect("a folder");
     }
+    #[cfg(unix)]
     let denied = Locked::new(code.join("denied"));
 
     let daemon = FakeDaemon::start(Script::default());
@@ -130,6 +161,7 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
     ui.wait_until("the sidebar", |window, _, _| {
         is_visible(window, "new-session")
     });
+    ui.cx.update(|cx| cx.set_reduce_motion(true));
     ui.act(|window, cx| window.press("secondary-shift-n", cx));
     open_chooser(&mut ui);
     let listed = [row(&app), row(&lib), row(&notes)];
@@ -180,21 +212,9 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
     let end = gpui_kit::point(crumbs.size.width - px(4.), px(8.));
     ui.act(|window, cx| window.click_at("folder-crumbs", end, cx));
 
-    // Into the unreadable folder, which Go up leaves.
-    ui.act(|window, cx| window.input("denied/", cx));
-    if denied.unreadable() {
-        ui.wait_until("why denied can't be read", |window, _, _| {
-            is_visible(window, "folder-unread") && adds(window).as_deref() == Some("")
-        });
-        ui.act(|window, _| {
-            let add = window.try_find("folder-add").expect("Add");
-            assert_eq!(add.disabled(), Some(true), "nothing to add");
-        });
-        ui.shot("unreadable");
-        ui.click("folder-go-up");
-    } else {
-        ui.act(|window, cx| window.press(key("alt-up", "cmd-up"), cx));
-    }
+    // On Unix, into the unreadable folder, which Go up leaves.
+    #[cfg(unix)]
+    unreadable(&mut ui, &denied);
 
     // Up in code, `l` selects lib, Enter goes into it, and with nothing
     // selected there, Ctrl+Enter adds it.
@@ -219,6 +239,7 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
 /// box, a remote machine reached over the fake sshd, with a new draft
 /// there, and the folders in `code` in its home: `api`, its project, and
 /// `web`, git checkouts on `main` and `dev`, `notes`, and `extra`.
+#[cfg(unix)]
 struct OnBox {
     ui: Harness,
     there: MachineId,
@@ -229,6 +250,7 @@ struct OnBox {
     _dir: tempfile::TempDir,
 }
 
+#[cfg(unix)]
 impl OnBox {
     fn open(name: &'static str, extra: &[&str]) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
@@ -300,6 +322,7 @@ impl OnBox {
 /// checkouts and their branches too, adds nothing while a folder is read,
 /// goes to a folder above a deep one by its segment after "…", and Add
 /// adds the selected folder's project there.
+#[cfg(unix)]
 #[test]
 fn the_folder_chooser_adds_a_project_on_a_remote_machine() {
     let mut on = OnBox::open("folder-chooser-remote", &["deep/one/two/three"]);
@@ -362,6 +385,7 @@ fn the_folder_chooser_adds_a_project_on_a_remote_machine() {
 /// folders, with Retry, and adds or opens nothing. Retry connects box
 /// again, and the chooser reads the folder it shows again, what was typed
 /// and the selected folder kept.
+#[cfg(unix)]
 #[test]
 fn the_folder_chooser_lists_again_when_its_machine_reconnects() {
     let mut on = OnBox::open("folder-chooser-reconnect", &["wiki"]);

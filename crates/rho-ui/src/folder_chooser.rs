@@ -1,6 +1,6 @@
 //! rho-ui's own folder chooser, the same for this machine and a remote
 //! one: a dialog that browses one machine's folders and tells its caller
-//! the folder the user chose ([`Chosen`]). The path bar goes back, forward
+//! the folder the user chose (`on_chosen` in [`open`]). The path bar goes back, forward
 //! and up, shows the folder as clickable segments, the ones too many to
 //! fit behind a "…" menu, and takes a typed path by its machine's rules
 //! ([`PathStyle`]); what follows the last separator filters the folders,
@@ -39,10 +39,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    actions, div, px, rems, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter,
-    Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    actions, div, px, rems, App, AppContext as _, ClickEvent, Context, Entity, Focusable as _,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _, Pixels,
+    Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window,
 };
 
 mod list;
@@ -174,28 +174,44 @@ pub(crate) fn init(cx: &mut App) {
     ]);
 }
 
-/// The folder the user chose, on the chooser's machine.
-pub(crate) struct Chosen(pub(crate) Place);
+/// What the chooser's caller does with the folder the user chose, on the
+/// chooser's machine. A call, not an event: with reduced motion (Windows
+/// with its animation effects off), Kit drops a closed dialog's content at
+/// once, the chooser with it, before an event it emitted would be handed
+/// out. It runs once the dialog has closed, while the chooser is still
+/// being updated, so it mustn't read the chooser.
+type OnChosen = Box<dyn Fn(Place, &mut Window, &mut App)>;
 
 /// Opens the chooser on `machine`, in the folder its most recently used
-/// project is in, else its home folder. `projects` are its
-/// projects' folders there, the most recently used first: the places list
-/// the folders they are in and the first few, and the folders they are
-/// show as added. `None` while another dialog is open.
+/// project is in, else its home folder, to hand the folder chosen to
+/// `on_chosen`. `projects` are its projects' folders there, the most
+/// recently used first: the places list the folders they are in and the
+/// first few, and the folders they are show as added. Does nothing while
+/// another dialog is open.
 pub(crate) fn open(
     machine: MachineId,
     projects: Vec<PathBuf>,
     workspaces: &Entity<Workspaces>,
     machines: &Entity<Machines>,
+    on_chosen: impl Fn(Place, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
-) -> Option<Entity<FolderChooser>> {
+) {
     if window.has_active_dialog(cx) {
-        return None;
+        return;
     }
-    let view = cx.new(|cx| FolderChooser::new(machine, projects, workspaces, machines, window, cx));
+    let view = cx.new(|cx| {
+        FolderChooser::new(
+            machine,
+            projects,
+            workspaces,
+            machines,
+            Box::new(on_chosen),
+            window,
+            cx,
+        )
+    });
     let first = std::cell::Cell::new(true);
-    let chooser = view.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
         if first.replace(false) {
             let path = view.read(cx).path.clone();
@@ -209,7 +225,6 @@ pub(crate) fn open(
             .close_button(false)
             .content(move |content, _, _| content.child(view.clone()))
     });
-    Some(chooser)
 }
 
 /// The dialog's width, clamped to a small window.
@@ -233,10 +248,10 @@ pub(crate) struct FolderChooser {
     list: Entity<ListState<FolderList>>,
     /// The read of the folder shown; dropped with the next.
     reading: Task<()>,
+    /// What the caller does with the folder chosen.
+    on_chosen: OnChosen,
     _subscriptions: [Subscription; 4],
 }
-
-impl EventEmitter<Chosen> for FolderChooser {}
 
 /// The places beside the folders.
 struct Places {
@@ -268,6 +283,7 @@ impl FolderChooser {
         projects: Vec<PathBuf>,
         workspaces: &Entity<Workspaces>,
         machines: &Entity<Machines>,
+        on_chosen: OnChosen,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -329,6 +345,7 @@ impl FolderChooser {
             path,
             list,
             reading: Task::ready(()),
+            on_chosen,
             _subscriptions: subscriptions,
         };
         chooser.read(None, window, cx);
@@ -490,8 +507,8 @@ impl FolderChooser {
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(folder) = self.target(cx) {
-            cx.emit(Chosen(Place::new(self.machine.clone(), folder)));
             window.close_dialog(cx);
+            (self.on_chosen)(Place::new(self.machine.clone(), folder), window, cx);
         }
     }
 
