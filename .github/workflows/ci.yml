@@ -1,9 +1,24 @@
 name: CI
 
+# A change to the docs site or the repository's prose alone builds the docs
+# (docs.yml) and nothing here: no test or build reads those files. No check
+# is required on main (it has no branch protection, and its ruleset only
+# blocks deletion and force pushes), so a skipped run holds up no PR. If a
+# check here becomes required, skip per job instead, as a skipped workflow
+# leaves a required check pending.
 on:
   pull_request:
+    paths-ignore: &docs
+      - "docs/**"
+      - "README.md"
+      - "AGENTS.md"
+      - "LICENSE"
+      - ".agents/**"
+      - "package.json"
+      - "package-lock.json"
   push:
     branches: [main]
+    paths-ignore: *docs
 
 # A new push to a PR replaces its running check; main keeps every run.
 concurrency:
@@ -23,15 +38,18 @@ env:
   # starts the cache over.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
+# One job per OS, sharing their steps (`steps: *steps`). The account runs
+# at most 5 macOS jobs at once, shared with rho, so macOS starts only once
+# Linux passes: a PR that fails, or that a new push replaces, before then
+# takes no macOS slot. Windows has no such limit and runs beside Linux.
 jobs:
-  check:
+  linux:
     name: ${{ matrix.os }}
     strategy:
-      fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &steps
       - uses: actions/checkout@v7
 
       # The install scripts run for real only once a release is published
@@ -80,15 +98,67 @@ jobs:
       # runs built some OS cold. A cancelled PR run also saved a half-built
       # cache that later runs restored as a hit. Main cancels no run, and a
       # failed test there still leaves a whole build to save.
+      #
+      # `shared-key` rather than `key` and the job's id, which differs per OS
+      # now: it spells the key those gave, `…-check-<OS>-…`, so the caches
+      # main saved stay its own.
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-          key: v2-profile-${{ steps.profile.outputs.hash }}
+          shared-key: v2-profile-${{ steps.profile.outputs.hash }}-check
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked --no-fail-fast
+      - name: Test
+        if: runner.os != 'macOS' || github.event_name != 'pull_request'
+        run: cargo test --locked --no-fail-fast
+      # A PR's macOS job runs what can behave differently on macOS; main
+      # runs the whole suite there, so what this misses turns main red, for
+      # a fix PR. That is every test outside the UI tests (paths, processes,
+      # pseudo-terminals, ssh, the platform module, a few seconds in all),
+      # and the UI tests that reach macOS's own code or keys:
+      # - the_menu_bar, macs_traffic_lights: the menu bar and title bar,
+      #   macOS's alone;
+      # - terminal, a_shell_that_exits, ctrl_shift_v_pastes: a shell under
+      #   a pseudo-terminal, the terminal's keys (Cmd+T, Cmd+C/V, Alt-drag),
+      #   and its Nerd Font and emoji through Apple's text system;
+      # - folder_chooser, path_links: macOS's paths (/var is /private/var)
+      #   and the chooser's Cmd+[ and Cmd+];
+      # - notifies: the Dock badge; conversation_takes_a_comment: Cmd+Enter;
+      #   find_: Find, which the Edit menu also offers.
+      # CI's macOS-only failures so far were in these (a shell under the
+      # server, an ssh pseudo-terminal, the menu bar), or timeouts and races
+      # that the slower macOS runner hit first; several of those failed on
+      # Linux or Windows too, and the full suite on main keeps running them.
+      - name: Test what differs on macOS
+        if: runner.os == 'macOS' && github.event_name == 'pull_request'
+        env:
+          UI_TESTS: >-
+            ui_tests::the_menu_bar ui_tests::macs_traffic_lights terminal
+            ui_tests::a_shell_that_exits ui_tests::ctrl_shift_v_pastes
+            ui_tests::folder_chooser:: ui_tests::path_links::
+            ui_tests::a_turn_finished_in_the_background_notifies
+            ui_tests::a_pull_request_conversation_takes_a_comment
+            ui_tests::find_
+        run: |
+          # Each command builds the whole workspace, as the plain `cargo
+          # test` does: one `-p rho-ui` unifies other features and rebuilt
+          # the dependencies, 6.5 min.
+          status=0
+          read -ra filters <<< "$UI_TESTS"
+          cargo test --locked --no-fail-fast -- --skip ui_tests:: || status=1
+          # A filter that matches no test, after a rename, would drop its
+          # tests without a word.
+          listed=$(cargo test --locked -- --list ui_tests::)
+          for filter in "${filters[@]}"; do
+            if ! printf '%s\n' "$listed" | grep -qF -- "$filter"; then
+              echo "::error::no UI test matches $filter: update UI_TESTS in ci.yml"
+              status=1
+            fi
+          done
+          cargo test --locked --no-fail-fast -- "${filters[@]}" || status=1
+          exit $status
       # The web build (docs/architecture.md, "In a browser"). One OS is
       # enough: the target is the same everywhere.
       - name: Clippy for the browser
@@ -103,3 +173,20 @@ jobs:
           path: target/ui-shots/
           retention-days: 14
           if-no-files-found: ignore
+
+  windows:
+    name: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps: *steps
+
+  macos:
+    name: ${{ matrix.os }}
+    needs: linux
+    strategy:
+      matrix:
+        os: [macos-15]
+    runs-on: ${{ matrix.os }}
+    steps: *steps

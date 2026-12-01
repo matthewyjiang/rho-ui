@@ -4,7 +4,7 @@
 cargo test
 ```
 
-CI (`.github/workflows/ci.yml`) runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` on Linux, macOS and Windows for every pull request and push to `main`, with the toolchain `mise.toml` pins. Each run uploads the UI tests' screenshots as `ui-shots-<os>` artifacts, and runs every test binary even when one fails (`--no-fail-fast`).
+CI (`.github/workflows/ci.yml`) runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` on Linux, macOS and Windows for every pull request and push to `main`, with the toolchain `mise.toml` pins. Each run uploads the UI tests' screenshots as `ui-shots-<os>` artifacts, and runs every test binary even when one fails (`--no-fail-fast`). macOS starts once Linux passes, and on a pull request it runs every test outside the UI tests and only the UI tests that reach macOS's own code or keys (listed in `ci.yml`); a push to `main` runs them all. A change only to `docs/` or the repository's prose runs the docs build alone.
 
 A test that can't run on Windows says so on the test itself. `#[cfg_attr(windows, ignore = "…")]` means it should run there once its reason is fixed: rho-ui still does the thing with a POSIX `sh` script, or the test scripts one. `#[cfg(unix)]` means it doesn't apply there: symlinks, a Unix socket, and the remote machine's scripts, which a test's fake ssh server runs with `sh`. Each feature that reads a machine is tested against one fixture through its local Rust path and, on Unix, through the `sh` script a remote machine runs, so the two can't drift apart. The local path runs on Windows too, except the check of an installed rho, whose fake `rho` is an `sh` script; that a missing rho checks as missing runs everywhere.
 
