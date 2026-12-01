@@ -159,6 +159,7 @@ gpui_kit::assets::icon_assets!(
         ArrowLeftRight,
         Webhook,
         GitBranch,
+        GitFork,
         FolderGit2,
         Download,
         AlarmClock,

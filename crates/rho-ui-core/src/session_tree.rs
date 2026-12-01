@@ -255,7 +255,7 @@ mod tests {
                 row("b2").tip().id().as_str(),
                 row("b").tip().id().as_str(),
                 path,
-                tree.row_of_message("m-d").map(|row| row.id().as_str()),
+                tree.row_of_message("d").map(|row| row.id().as_str()),
                 row("d2").depth(),
             ),
             (

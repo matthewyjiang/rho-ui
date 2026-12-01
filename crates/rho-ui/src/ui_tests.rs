@@ -73,6 +73,7 @@ mod endings;
 mod filter;
 mod folder_chooser;
 mod handoff;
+mod history;
 mod lead_draft;
 mod lead_work;
 mod live;

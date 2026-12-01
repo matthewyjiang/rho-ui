@@ -11,11 +11,17 @@
 //! the column the rail's times make, and a user message left of its
 //! bubble.
 //!
+//! A prompt's message also offers what the session's tree lets it do, to
+//! ask it again, rewind to before it, or show its other versions, and the
+//! last reply of a turn the conversation went past offers to continue from
+//! it ([`moves`]). They wait while a turn runs.
+//!
 //! A row is one of the scroller's items, but a long reply's row is one for
 //! each of its parts ([`crate::parts`]), so the scroller draws only the
 //! parts near the window.
 
 pub(crate) mod find;
+pub(crate) mod moves;
 
 use std::{
     cell::RefCell,
@@ -38,7 +44,7 @@ use gpui_kit::component::{
     message_scroller::MessageScrollerState,
     separator::Separator,
     text::{MarkdownExtensions, TextView, TextViewState, TextViewStyle},
-    ActiveTheme as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -68,6 +74,8 @@ use crate::{
     workspaces::Workspaces,
 };
 use find::{CardPart, Field, Find};
+use moves::Offer;
+pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
 
 /// [`figures::extensions`] and the plugins for images by path and links
 /// to files, for a `TextView` showing message `entry` of a session whose
@@ -234,11 +242,13 @@ pub(crate) enum Action {
 pub(crate) type ActionHandler = Rc<dyn Fn(Action, &mut Window, &mut App)>;
 
 /// What a click in the transcript calls: `act` for what changes the
-/// transcript, and `open` for what a card on the rail is about, which the
-/// session view opens.
+/// transcript, `open` for what a card on the rail is about, which the
+/// session view opens, and `moves` for a message's moves along the
+/// session's tree.
 pub(crate) struct Handlers {
     pub(crate) act: ActionHandler,
     pub(crate) open: rail::OpenHandler,
+    pub(crate) moves: MoveHandler,
 }
 
 /// Builds the content of the scroller's item at a [`Place`]:
@@ -246,6 +256,22 @@ pub(crate) struct Handlers {
 /// a fold builds its content only while it shows, after
 /// [`Transcript::render_item`] returned.
 pub(crate) type ItemContent = Rc<dyn Fn(Place, &mut Window, &mut App) -> AnyElement>;
+
+/// How a turn of the transcript stands to the rows of the session's tree,
+/// by what opens it. A steer starts a row of its own, as a prompt does,
+/// under the same message ID live and replayed; the tree keeps a turn a
+/// wake opens in the row before it, though the transcript times it on its
+/// own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opens {
+    /// A prompt or steer the tree has: it starts a row.
+    Row,
+    /// A wake: it goes on in the row before.
+    Within,
+    /// A prompt or steer the tree doesn't have, as one sent since it was
+    /// read: no row can be told.
+    Unknown,
+}
 
 /// The turn in progress.
 #[derive(Clone, Copy, Debug)]
@@ -321,6 +347,11 @@ pub(crate) struct Transcript {
     /// Per entry: a message's text, or a card's body, with one for each
     /// part of a reply; none for anything else.
     markdown: Vec<Vec<Markdown>>,
+    /// What the session's tree lets each prompt's message do, by the
+    /// message's ID ([`Self::set_marks`]).
+    marks: HashMap<String, Marks>,
+    /// Whether the marks are the tree as it is, so the moves take clicks.
+    read: TreeRead,
 }
 
 impl Transcript {
@@ -351,7 +382,123 @@ impl Transcript {
             find: Find::default(),
             attachments: Vec::new(),
             markdown: Vec::new(),
+            marks: HashMap::new(),
+            read: TreeRead::Stale,
         }
+    }
+
+    /// Takes what the session's tree lets each prompt's message do, by
+    /// the message's ID, and whether that is the tree as it is: marks of a
+    /// tree that may have changed stay drawn, but take no clicks. A message
+    /// whose switcher or Continue shows or goes is measured again.
+    pub(crate) fn set_marks(
+        &mut self,
+        marks: HashMap<String, Marks>,
+        read: TreeRead,
+        entries: &[Entry],
+        cx: &mut App,
+    ) {
+        self.read = read;
+        if self.marks == marks {
+            return;
+        }
+        let before = self.marked_rows(entries);
+        self.marks = marks;
+        let after = self.marked_rows(entries);
+        for &row in before.symmetric_difference(&after) {
+            self.remeasure(row..row + 1, cx);
+        }
+    }
+
+    /// The rows the marks give a line of their own: a prompt's switcher,
+    /// or a reply's Continue.
+    fn marked_rows(&self, entries: &[Entry]) -> HashSet<usize> {
+        (0..entries.len())
+            .filter(|&ix| {
+                self.offered(ix, entries).is_some_and(|(marks, _)| {
+                    matches!(entries[ix], Entry::Agent(_)) || marks.version.is_some()
+                })
+            })
+            .filter_map(|ix| self.timeline.row_of(ix))
+            .collect()
+    }
+
+    /// What message `ix` offers to do along the session's tree, and the ID
+    /// of the prompt it is of: a prompt's marks, or for the last reply of
+    /// the prompt's row of the tree, the marks that let it continue from
+    /// there.
+    fn offered(&self, ix: usize, entries: &[Entry]) -> Option<(Marks, SharedString)> {
+        if self.marks.is_empty() {
+            return None;
+        }
+        match entries.get(ix)? {
+            Entry::User(message) => {
+                let marks = *self.marks.get(message.id())?;
+                Some((marks, SharedString::from(message.id().to_owned())))
+            }
+            Entry::Agent(_) => {
+                let turn = self.timeline.turn_of(self.timeline.row_of(ix)?)?;
+                let (first, prompt) = self.row_prompt(turn, entries)?;
+                let marks = *self.marks.get(prompt.id())?;
+                // Only the row's last reply: continuing from it keeps the
+                // whole row.
+                (marks.continues && self.row_last_reply(first, entries) == Some(ix))
+                    .then(|| (marks, SharedString::from(prompt.id().to_owned())))
+            }
+            _ => None,
+        }
+    }
+
+    /// How `turn` stands to the rows of the session's tree, by what opens
+    /// it.
+    fn opens(&self, turn: usize, entries: &[Entry]) -> Opens {
+        match self.opener(turn, entries) {
+            Some(Entry::User(message)) if self.marks.contains_key(message.id()) => Opens::Row,
+            Some(Entry::Wake) => Opens::Within,
+            _ => Opens::Unknown,
+        }
+    }
+
+    /// The turn that opens the row of the tree `turn` is in, and its
+    /// prompt; `None` past a turn the tree can't place.
+    fn row_prompt<'a>(
+        &self,
+        turn: usize,
+        entries: &'a [Entry],
+    ) -> Option<(usize, &'a UserMessage)> {
+        for at in (0..=turn).rev() {
+            match self.opens(at, entries) {
+                Opens::Row => return Some((at, self.prompt(at, entries)?)),
+                Opens::Within => {}
+                Opens::Unknown => return None,
+            }
+        }
+        None
+    }
+
+    /// The last reply of the row of the tree turn `first` opens: its own
+    /// turn's, or a later one's up to the next row; `None` when a turn
+    /// before that is one the tree can't place.
+    fn row_last_reply(&self, first: usize, entries: &[Entry]) -> Option<usize> {
+        let turns = self.timeline.turns().len();
+        let mut end = turns;
+        for at in first + 1..turns {
+            match self.opens(at, entries) {
+                Opens::Row => {
+                    end = at;
+                    break;
+                }
+                Opens::Within => {}
+                Opens::Unknown => return None,
+            }
+        }
+        (first..end)
+            .rev()
+            .flat_map(|turn| self.timeline.turn_rows(turn).rev())
+            .find_map(|row| match self.timeline.rows().get(row)? {
+                Row::Message(entry) if matches!(entries[*entry], Entry::Agent(_)) => Some(*entry),
+                _ => None,
+            })
     }
 
     pub(crate) fn scroller(&self) -> &Entity<MessageScrollerState> {
@@ -1151,7 +1298,14 @@ impl Transcript {
                         links: &self.links,
                         phase,
                     };
-                    render_message(message, *entry, &shown, cx)
+                    let live = self.read == TreeRead::Current && self.running.is_none();
+                    let offer = self.offered(*entry, entries).map(|(marks, prompt)| Offer {
+                        marks,
+                        prompt,
+                        live,
+                        on_move: &handlers.moves,
+                    });
+                    render_message(message, *entry, &shown, offer.as_ref(), cx)
                 }
             },
             Row::Work(run) => {
@@ -1220,7 +1374,7 @@ impl Transcript {
         row: usize,
         ix: usize,
         entries: &[Entry],
-        Handlers { act, open }: &Handlers,
+        Handlers { act, open, .. }: &Handlers,
         cx: &App,
     ) -> AnyElement {
         let PlacedRun { start, places } = self.placed(row, entries);
@@ -1460,6 +1614,7 @@ fn reply_part(
     ix: usize,
     arrived: Option<chrono::DateTime<chrono::Utc>>,
     shown: &Shown<'_>,
+    offer: Option<&Offer<'_>>,
     cx: &App,
 ) -> AnyElement {
     let Shown {
@@ -1482,6 +1637,10 @@ fn reply_part(
     let time = arrived
         .filter(|_| part == 0)
         .map(|at| hover_time("reply", ix, at, cx));
+    // On the first part, under where the time shows.
+    let continues = offer
+        .filter(|_| part == 0)
+        .map(|offer| moves::continue_button(ix, offer));
     let text = text.map(|text| {
         TextView::new(text)
             .style(style)
@@ -1493,11 +1652,17 @@ fn reply_part(
     let text_id = SharedString::from(format!("{id}-text"));
     // Only the time's lane takes a line's height, so a blank part stays
     // as short as its text.
-    let lane = h_flex()
+    let lane = v_flex()
         .flex_none()
         .min_w(rems(TIME_LANE_REMS))
-        .when(time.is_some(), |lane| lane.h(first_line(cx)))
-        .children(time);
+        .items_end()
+        .child(
+            h_flex()
+                .w_full()
+                .when(time.is_some(), |lane| lane.h(first_line(cx)))
+                .children(time),
+        )
+        .children(continues);
     h_flex()
         .id(SharedString::from(id))
         .test_support()
@@ -1535,8 +1700,15 @@ fn hover_time(
 
 /// Builds the row for a user message, a reply, a wake no card explains
 /// ([`Transcript::is_explained_wake`]), or a compaction:
-/// entry `ix`, with what `shown` holds. Tool calls and thoughts are drawn by [`crate::work`].
-fn render_message(entry: &Entry, ix: usize, shown: &Shown<'_>, cx: &App) -> AnyElement {
+/// entry `ix`, with what `shown` holds, and the moves `offer` holds along the
+/// session's tree. Tool calls and thoughts are drawn by [`crate::work`].
+fn render_message(
+    entry: &Entry,
+    ix: usize,
+    shown: &Shown<'_>,
+    offer: Option<&Offer<'_>>,
+    cx: &App,
+) -> AnyElement {
     let Shown {
         text,
         part: _,
@@ -1576,9 +1748,10 @@ fn render_message(entry: &Entry, ix: usize, shown: &Shown<'_>, cx: &App) -> AnyE
                         ),
                 )
             });
-            // The time sits left of the bubble, where the row is empty: a
-            // bubble is at most 80% of it wide. (`MessageContent::bubble`
-            // only marks a ghost bubble; this one is muted.)
+            // The time, and the moves before it, sit left of the bubble,
+            // where the row is empty: a bubble is at most 80% of it wide.
+            // (`MessageContent::bubble` only marks a ghost bubble; this one
+            // is muted.)
             let text = text.map(|text| {
                 h_flex()
                     .group(MESSAGE_GROUP)
@@ -1586,20 +1759,35 @@ fn render_message(entry: &Entry, ix: usize, shown: &Shown<'_>, cx: &App) -> AnyE
                     .justify_end()
                     .items_center()
                     .gap_2()
-                    .children(message.arrived().map(|at| hover_time("user", ix, at, cx)))
+                    // Together, as the time pushes what is before it in
+                    // its row to the far side.
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .children(offer.and_then(|offer| moves::user_actions(ix, offer)))
+                            .children(message.arrived().map(|at| hover_time("user", ix, at, cx))),
+                    )
                     .child(text)
+            });
+            let switcher = offer.and_then(|offer| {
+                offer
+                    .marks
+                    .version
+                    .map(|version| moves::switcher(ix, version, offer, cx))
             });
             let content = MessageContent::new()
                 .children(images)
                 .children(files)
-                .children(text);
+                .children(text)
+                .children(switcher);
             Message::new()
                 .id(key)
                 .alignment(MessageAlignment::End)
                 .content(content)
                 .into_any_element()
         }
-        Entry::Agent(message) => reply_part(ix, message.arrived(), shown, cx),
+        Entry::Agent(message) => reply_part(ix, message.arrived(), shown, offer, cx),
         Entry::Wake => h_flex()
             .id(SharedString::from(format!("wake-{ix}")))
             .test_support()

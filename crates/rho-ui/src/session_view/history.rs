@@ -1,0 +1,620 @@
+//! The session's conversation tree, and the moves along it that a
+//! message's actions ask for ([`crate::transcript::moves`]).
+//!
+//! The view reads the tree (`rho/session/tree`) once the session rests
+//! after it may have changed: once attached and caught up, after each
+//! turn, and after a move. The daemon reads it between turns only. Each
+//! prompt's message on the conversation's current path gets its [`Marks`]
+//! from it; a daemon that serves no tree, as one older than rho 3.9, leaves
+//! the messages with none. Until the tree is read again, the marks stay
+//! drawn but take no clicks: a move worked out from a tree that changed
+//! would go somewhere the user didn't mean.
+//!
+//! Every move but a rewind selects a row (`select_node`): the daemon moves
+//! the conversation and detaches its clients, and the view, attached again,
+//! replays it from there, keeping what the composer holds. Edit selects the
+//! row before the prompt and puts the prompt's text in the composer;
+//! Continue selects the prompt's row; the switcher selects the end of the
+//! other version's newest branch. Edit and Continue leave a notice above
+//! the composer whose Undo selects the row the conversation was at, which
+//! nothing on disk depends on, and takes back the text Edit put in the
+//! composer while it is as Edit left it.
+//!
+//! A rewind asks first, in a dialog listing what its preview
+//! (`rho/session/rewind/preview`) says it would do ([`super::rewind_dialog`]).
+//! Confirmed, it rewinds as previewed (`rho/session/rewind`), and the view
+//! says what the daemon answers became of the files and the conversation. A
+//! conversation that moved on since the preview, as when another client's
+//! turn ended, is previewed and asked about again.
+
+use std::collections::HashMap;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    h_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+};
+use gpui_kit::{
+    div, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, Task, Window,
+};
+use rho_ui_core::{
+    Entry, RewindPreview, RewoundConversation, RewoundFileResult, SessionRewindResponse,
+    SessionTree, TreeError, TreeNodeId, TreeRow, TreeRowContent,
+};
+
+use super::rewind_dialog::{self, files, snippet, Asked};
+use super::{Loading, SessionView};
+use crate::transcript::{Marks, Move, MoveKind, TreeRead};
+
+/// What the view knows of the session's tree, and the read or move under
+/// way.
+pub(super) struct History {
+    tree: Tree,
+    /// The tree may have changed since it was read: read it again once the
+    /// session rests, and take no move from it meanwhile.
+    stale: bool,
+    phase: Phase,
+    /// What the last move left to say, above the composer.
+    notice: Option<Notice>,
+}
+
+/// The session's tree, as far as the view knows it.
+enum Tree {
+    /// Not read yet.
+    Unread,
+    Read(SessionTree),
+    /// The daemon serves no tree, as rho older than 3.9, or refuses this
+    /// session's: asked again only once attached again, as after an
+    /// upgrade.
+    Unserved,
+}
+
+impl Tree {
+    fn read(&self) -> Option<&SessionTree> {
+        match self {
+            Self::Read(tree) => Some(tree),
+            Self::Unread | Self::Unserved => None,
+        }
+    }
+}
+
+/// What the view is waiting on the daemon for.
+enum Phase {
+    /// Nothing: a stale tree is read once the session rests, and again at
+    /// the session's next change if the daemon couldn't read it.
+    Idle,
+    /// The tree; dropped, which cancels it, once what it would answer with
+    /// is stale.
+    Reading { _read: Task<()> },
+    /// A move, or a rewind's preview.
+    Moving,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            tree: Tree::Unread,
+            stale: true,
+            phase: Phase::Idle,
+            notice: None,
+        }
+    }
+}
+
+impl History {
+    /// A turn began: what the last move said is behind it.
+    pub(super) fn turn_began(&mut self) {
+        self.notice = None;
+    }
+}
+
+/// What a move said it did, above the composer.
+struct Notice {
+    tone: Tone,
+    text: String,
+    /// What Undo does, for a move that only moved the conversation.
+    undo: Option<Undo>,
+}
+
+/// Undoing a move: selecting `to`, where the conversation was before it,
+/// and taking `given` back out of the composer while it holds just that.
+#[derive(Clone)]
+struct Undo {
+    to: TreeNodeId,
+    given: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Tone {
+    /// The conversation continues from another point.
+    Moved,
+    /// Files were put back.
+    Rewound,
+    /// Some files stayed, so the conversation did too.
+    Kept,
+}
+
+/// A move the tree resolved, to send.
+enum Resolved {
+    /// Select `node`, then do what `then` says.
+    Select { node: TreeNodeId, then: Then },
+    /// Preview a rewind of `checkpoint`, then ask as `asked` says.
+    Rewind {
+        checkpoint: TreeNodeId,
+        asked: Asked,
+    },
+}
+
+/// What a select does once the daemon answers it.
+enum Then {
+    /// Put `prompt` in the composer, and say the conversation continues
+    /// from before it, offering to undo back to `undo`.
+    Edit { prompt: String, undo: TreeNodeId },
+    /// Say the conversation continues from the reply to `prompt`, offering
+    /// to undo back to `undo`.
+    Continue { prompt: String, undo: TreeNodeId },
+    /// Nothing more: another version shows, which its switcher goes back
+    /// from.
+    Version,
+    /// Take `given` back out of the composer while it holds just that.
+    Undo { given: Option<String> },
+}
+
+/// What each prompt's message on the conversation's current path can do
+/// along `tree`, by the message's ID.
+fn marks_of(tree: &SessionTree) -> HashMap<String, Marks> {
+    let turns: Vec<TreeRow<'_>> = tree
+        .rows()
+        .filter(TreeRow::on_current_path)
+        .filter(|row| matches!(row.wire().content, TreeRowContent::Turn(_)))
+        .collect();
+    // The current path, oldest first, runs deeper with each row.
+    let last_depth = turns.iter().map(TreeRow::depth).max();
+    turns
+        .iter()
+        .filter_map(|row| {
+            let TreeRowContent::Turn(turn) = &row.wire().content else {
+                return None;
+            };
+            let prompt = turn.prompt.as_ref()?;
+            let marks = Marks {
+                version: row
+                    .versions()
+                    .filter(|versions| versions.rows.len() > 1)
+                    .map(|versions| (versions.at, versions.rows.len())),
+                rewinds: !row.checkpoints().is_empty(),
+                // A later turn to drop; a compaction after the last one is
+                // no reason to offer it.
+                continues: Some(row.depth()) != last_depth,
+            };
+            Some((prompt.message.as_str().to_owned(), marks))
+        })
+        .collect()
+}
+
+impl SessionView {
+    /// Whether the session rests: caught up, and no turn runs.
+    fn rests(&self) -> bool {
+        matches!(self.loading, Loading::Ready) && !self.session.is_replaying() && !self.is_busy()
+    }
+
+    /// Whether a move may go now: the tree is as the daemon has it, nothing
+    /// else is under way, and the session rests.
+    fn can_move(&self) -> bool {
+        !self.history.stale && matches!(self.history.phase, Phase::Idle) && self.rests()
+    }
+
+    /// The tree may have changed: its moves take no clicks until it is read
+    /// again, once the session rests.
+    pub(super) fn history_stale(&mut self, cx: &mut Context<'_, Self>) {
+        self.history.stale = true;
+        if matches!(self.history.phase, Phase::Reading { .. }) {
+            self.history.phase = Phase::Idle;
+        }
+        self.show_marks(cx);
+    }
+
+    /// The view attached to the session again, perhaps to a daemon that
+    /// now serves its tree.
+    pub(super) fn history_attached(&mut self, cx: &mut Context<'_, Self>) {
+        if matches!(self.history.tree, Tree::Unserved) {
+            self.history.tree = Tree::Unread;
+        }
+        self.history_stale(cx);
+    }
+
+    /// Reads the session's tree if it may have changed and the session
+    /// rests, for the messages' moves.
+    pub(super) fn read_history(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let idle = matches!(self.history.phase, Phase::Idle);
+        let unserved = matches!(self.history.tree, Tree::Unserved);
+        if self.is_subagent() || unserved || !self.history.stale || !idle || !self.rests() {
+            return;
+        }
+        let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
+        let read = cx.spawn_in(window, async move |this, cx| {
+            let tree = daemon.session_tree(&id).await;
+            let _ = this.update(cx, |this, cx| {
+                let history = &mut this.history;
+                history.phase = Phase::Idle;
+                match tree {
+                    Ok(tree) => {
+                        history.stale = false;
+                        history.tree = Tree::Read(tree);
+                    }
+                    Err(TreeError::Unserved | TreeError::Refused(_)) => {
+                        history.stale = false;
+                        history.tree = Tree::Unserved;
+                    }
+                    // Busy, as while another job holds the session, not
+                    // loaded, or the connection went: it stays stale, and is
+                    // read again at the session's next change.
+                    Err(_) => {}
+                }
+                this.show_marks(cx);
+                cx.notify();
+            });
+        });
+        self.history.phase = Phase::Reading { _read: read };
+    }
+
+    /// Gives the transcript the moves the tree offers, taking clicks only
+    /// while a move may go.
+    fn show_marks(&mut self, cx: &mut Context<'_, Self>) {
+        let marks = self.history.tree.read().map(marks_of).unwrap_or_default();
+        let read = if !self.history.stale && matches!(self.history.phase, Phase::Idle) {
+            TreeRead::Current
+        } else {
+            TreeRead::Stale
+        };
+        let entries = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript.set_marks(marks, read, entries, cx);
+    }
+
+    /// Carries out the move a message's action asked for.
+    pub(super) fn take_move(
+        &mut self,
+        action: &Move,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.can_move() {
+            return;
+        }
+        match self.resolve(action) {
+            Some(Resolved::Select { node, then }) => self.select(node, then, window, cx),
+            Some(Resolved::Rewind { checkpoint, asked }) => {
+                self.preview_rewind(checkpoint, asked, window, cx);
+            }
+            None => {}
+        }
+    }
+
+    /// What `action` selects or rewinds, by the tree as last read; `None`
+    /// for a prompt it no longer has on the conversation's current path.
+    fn resolve(&self, action: &Move) -> Option<Resolved> {
+        let tree = self.history.tree.read()?;
+        let current = tree.current()?.id().clone();
+        let row = tree
+            .row_of_message(&action.prompt)
+            .filter(TreeRow::on_current_path)?;
+        // The tree keeps only the start of a long prompt.
+        let prompt = self
+            .loading
+            .drawn(&self.session)?
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::User(message) if message.id() == action.prompt.as_ref() => {
+                    Some(message.text().to_owned())
+                }
+                _ => None,
+            })?;
+        let (node, then) = match action.kind {
+            MoveKind::Edit => {
+                let undo = current;
+                (row.parent()?.id().clone(), Then::Edit { prompt, undo })
+            }
+            MoveKind::Continue => {
+                // The last row before the next prompt's: a turn that
+                // compacted part way ends on the compaction's row, after
+                // its own.
+                let next = tree
+                    .rows()
+                    .filter(TreeRow::on_current_path)
+                    .filter(|next| matches!(next.wire().content, TreeRowContent::Turn(_)))
+                    .find(|next| next.depth() > row.depth())?;
+                let undo = current;
+                (next.parent()?.id().clone(), Then::Continue { prompt, undo })
+            }
+            MoveKind::Older | MoveKind::Newer => {
+                let versions = row.versions()?;
+                let to = match action.kind {
+                    MoveKind::Newer => versions.at + 1,
+                    _ => versions.at.checked_sub(1)?,
+                };
+                (versions.rows.get(to)?.tip().id().clone(), Then::Version)
+            }
+            MoveKind::Rewind => {
+                let checkpoint = row.checkpoints().first()?.id.clone();
+                let asked = Asked {
+                    prompt,
+                    before: row.parent()?.id().clone(),
+                    moved: false,
+                };
+                return Some(Resolved::Rewind { checkpoint, asked });
+            }
+        };
+        Some(Resolved::Select { node, then })
+    }
+
+    /// A move is on its way: the messages' moves take no clicks meanwhile.
+    fn begin_move(&mut self, cx: &mut Context<'_, Self>) {
+        self.history.phase = Phase::Moving;
+        self.history.notice = None;
+        self.show_marks(cx);
+        cx.notify();
+    }
+
+    /// The move came back, and may have changed the tree.
+    fn end_move(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.history.phase = Phase::Idle;
+        self.history_stale(cx);
+        self.read_history(window, cx);
+        cx.notify();
+    }
+
+    /// A rewind's preview came back, which changed nothing.
+    fn end_preview(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.history.phase = Phase::Idle;
+        self.show_marks(cx);
+        self.read_history(window, cx);
+        cx.notify();
+    }
+
+    /// Continues the conversation from `node`, then does what `then` says.
+    fn select(
+        &mut self,
+        node: TreeNodeId,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.begin_move(cx);
+        let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let selected = daemon.select_node(&id, &node).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match selected {
+                    Ok(()) => this.selected(then, window, cx),
+                    Err(error) => {
+                        this.error = Some(format!("Couldn't continue from there: {error}"));
+                    }
+                }
+                this.end_move(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn selected(&mut self, then: Then, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let (text, undo) = match then {
+            Then::Edit { prompt, undo } => {
+                // Over an empty composer only, so Undo can tell it apart.
+                let given = self.composer.read(cx).is_empty(cx).then(|| prompt.clone());
+                let text = format!("Continuing from before “{}”.", snippet(&prompt));
+                self.give_back(prompt.into(), window, cx);
+                (text, Undo { to: undo, given })
+            }
+            Then::Continue { prompt, undo } => (
+                format!("Continuing from the reply to “{}”.", snippet(&prompt)),
+                Undo {
+                    to: undo,
+                    given: None,
+                },
+            ),
+            Then::Undo { given } => {
+                // The text only: what the user attached since stays.
+                if given.is_some_and(|given| self.composer_text(cx) == given) {
+                    let input = self.composer.read(cx).input().clone();
+                    input.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                return;
+            }
+            Then::Version => return,
+        };
+        self.history.notice = Some(Notice {
+            tone: Tone::Moved,
+            text: format!("{text} The later turns stay as another version."),
+            undo: Some(undo),
+        });
+    }
+
+    /// Asks the daemon what rewinding `checkpoint` would do, then asks the
+    /// user in a dialog, as `asked`.
+    fn preview_rewind(
+        &mut self,
+        checkpoint: TreeNodeId,
+        asked: Asked,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.begin_move(cx);
+        let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
+        let view = cx.entity().downgrade();
+        cx.spawn_in(window, async move |this, cx| {
+            let preview = daemon.rewind_preview(&id, &checkpoint).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.end_preview(window, cx);
+                match preview {
+                    Ok(preview) => {
+                        let cwd = this.cwd.path.clone();
+                        rewind_dialog::open(preview, asked, cwd, view, window, cx);
+                    }
+                    Err(error) => this.error = Some(format!("Couldn't plan the rewind: {error}")),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Rewinds as `preview` showed, once the user confirmed what `asked`
+    /// asked.
+    pub(super) fn rewind(
+        &mut self,
+        preview: RewindPreview,
+        asked: Asked,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // The daemon holds the rewind to the preview's tip, so a tree read
+        // under way need not end first.
+        if matches!(self.history.phase, Phase::Moving) {
+            return;
+        }
+        self.begin_move(cx);
+        let daemon = self.daemon.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = daemon.rewind_workspace(&preview).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match answer {
+                    Ok(answer) => {
+                        this.end_move(window, cx);
+                        this.rewound(&answer, asked, window, cx);
+                    }
+                    // Nothing changed but the conversation, elsewhere: ask
+                    // again, as it now stands.
+                    Err(TreeError::Moved) => {
+                        this.end_move(window, cx);
+                        let checkpoint = preview.checkpoint().clone();
+                        let asked = Asked {
+                            moved: true,
+                            ..asked
+                        };
+                        this.preview_rewind(checkpoint, asked, window, cx);
+                    }
+                    Err(error) => {
+                        this.end_move(window, cx);
+                        this.error = Some(format!("Couldn't rewind: {error}"));
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Says what the daemon answers a rewind did, and puts the prompt back
+    /// in the composer when the conversation went back to before it.
+    fn rewound(
+        &mut self,
+        answer: &SessionRewindResponse,
+        asked: Asked,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let written = answer
+            .files
+            .iter()
+            .filter(|file| matches!(file.result, RewoundFileResult::Written))
+            .count();
+        let put_back = format!("Put back {}.", files(written));
+        let (tone, text) = match &answer.conversation {
+            RewoundConversation::Moved { to } if *to == asked.before => {
+                let text = format!(
+                    "{put_back} Continuing from before “{}”.",
+                    snippet(&asked.prompt)
+                );
+                self.give_back(asked.prompt.into(), window, cx);
+                (Tone::Rewound, text)
+            }
+            // Part way along the prompt's row: its turn took no checkpoint,
+            // and a later turn of the row did.
+            RewoundConversation::Moved { .. } => (
+                Tone::Rewound,
+                format!("{put_back} Continuing from the first checkpoint after it."),
+            ),
+            RewoundConversation::Stayed => (
+                Tone::Kept,
+                format!(
+                    "Put back {written} of {}. Not every file could go back, so the conversation \
+                     stays where it was.",
+                    files(answer.files.len())
+                ),
+            ),
+            RewoundConversation::MoveFailed { error } => {
+                self.error = Some(format!(
+                    "{put_back} The conversation couldn't go back to before the message: {error}"
+                ));
+                return;
+            }
+            // A newer daemon's outcome: the files are all it can say.
+            _ => (Tone::Rewound, put_back),
+        };
+        self.history.notice = Some(Notice {
+            tone,
+            text,
+            undo: None,
+        });
+        cx.notify();
+    }
+
+    /// What the last move said it did, above the composer. Not Kit's
+    /// `Alert`, which has no place for an action such as Undo.
+    pub(super) fn render_history_notice(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+        let notice = self.history.notice.as_ref()?;
+        let theme = cx.theme();
+        let (icon, color): (Lucide, Hsla) = match notice.tone {
+            Tone::Moved => (Lucide::GitFork, theme.info),
+            Tone::Rewound => (Lucide::Undo2, theme.success),
+            Tone::Kept => (Lucide::TriangleAlert, theme.warning),
+        };
+        let (radius, border) = (theme.radius, theme.border);
+        let undo = notice.undo.clone().map(|undo| {
+            Button::new("history-undo")
+                .ghost()
+                .xsmall()
+                .label("Undo")
+                // Until the tree is read again after the move.
+                .disabled(!self.can_move())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.can_move() {
+                        let Undo { to, given } = undo.clone();
+                        this.select(to, Then::Undo { given }, window, cx);
+                    }
+                }))
+        });
+        let close = Button::new("history-notice-close")
+            .ghost()
+            .xsmall()
+            .icon(Lucide::X)
+            .accessibility_label("Close")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.history.notice = None;
+                cx.notify();
+            }));
+        Some(
+            h_flex()
+                .id("history-notice")
+                .test_support()
+                .w_full()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .rounded(radius)
+                .border_1()
+                .border_color(border)
+                .text_sm()
+                .child(Icon::new(icon).small().text_color(color))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(SharedString::from(notice.text.clone())),
+                )
+                .children(undo)
+                .child(close)
+                .into_any_element(),
+        )
+    }
+}
