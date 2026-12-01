@@ -263,6 +263,49 @@ fn a_discarded_response_leaves_only_its_retry() {
     );
 }
 
+/// A reattach to a turn waiting to retry shows the wait, counted from when
+/// the retry was sent. Neither the activity that ends every replay nor a
+/// change to the session's background work ends it; the turn's next event
+/// does.
+#[test]
+fn a_replayed_retry_waits_out_the_rest_of_its_wait() {
+    let mut session = session();
+    session.attached(attach_response(JobState::Running, 3));
+    let sent = now() - chrono::TimeDelta::seconds(10);
+    session.apply(update(json!({"type": "provider_request"})));
+    session.apply(SessionUpdate {
+        at: Some(sent),
+        ..update(
+            json!({"type": "provider_retry", "reason": "rate_limit", "retry_after_ms": 30_000}),
+        )
+    });
+    session.apply(update(json!({"type": "activity", "state": "active"})));
+    assert!(!session.is_replaying());
+    let Some(Delay::Retrying {
+        reason: RetryReason::RateLimit,
+        until: Some(until),
+    }) = session.delay()
+    else {
+        panic!("the turn waits to retry: {:?}", session.delay());
+    };
+    let left = until.saturating_duration_since(Instant::now());
+    assert!(
+        left > Duration::from_secs(15) && left <= Duration::from_secs(20),
+        "{left:?} of the wait is left"
+    );
+
+    session.apply(update(json!({"type": "background", "work": []})));
+    assert_eq!(
+        session.delay(),
+        Some(Delay::Retrying {
+            reason: RetryReason::RateLimit,
+            until: Some(until)
+        })
+    );
+    session.apply(update(json!({"type": "provider_request"})));
+    assert_eq!(session.delay(), None);
+}
+
 /// A turn's answer shows what its chunks didn't, as rho's terminal UI
 /// does: a provider may send a reply whole at its end, and the daemon
 /// streams only what the provider streamed.

@@ -112,6 +112,10 @@ enum SessionState {
         /// The sign-in its model's auth profile needs, while it is signed
         /// out.
         sign_in: Box<SignInSlot>,
+        /// Whether the daemon answered the attach that follows it. A message
+        /// waits for that, so its turn reaches the session live, not in the
+        /// attach's replay.
+        followed: bool,
         _subscription: Subscription,
     },
     /// Opening failed; `DraftView::error` says why.
@@ -139,7 +143,8 @@ pub(crate) struct DraftView {
     /// Counts the sessions the draft asked the app to open; only the
     /// latest is wanted.
     request: u64,
-    /// The user sent while the session was opening; it goes out once open.
+    /// The user sent while the session was opening; it goes out once open,
+    /// and, in the session's own checkout, followed.
     queued: bool,
     /// The first message went to the app to start in a session of its own
     /// ([`DraftEvent::StartIn`]).
@@ -514,8 +519,8 @@ impl DraftView {
     }
 
     /// Takes the session the app opened in `dir`, and sends a waiting
-    /// message. A draft in no project works in `dir`, its root, from then
-    /// on.
+    /// message, or, for the session's own, waits on for its attach. A
+    /// draft in no project works in `dir`, its root, from then on.
     pub(crate) fn open(
         &mut self,
         daemon: Daemon,
@@ -552,6 +557,7 @@ impl DraftView {
             session: Box::new(session),
             settings,
             sign_in,
+            followed: false,
             _subscription: subscription,
         };
         self.error = None;
@@ -569,8 +575,9 @@ impl DraftView {
         cx.notify();
     }
 
-    /// Records the answer to the open session's attach. A session nothing
-    /// follows would be discarded under the draft, so a failure fails it.
+    /// Records the answer to the open session's attach, and sends a waiting
+    /// message. A session nothing follows would be discarded under the
+    /// draft, so a failure fails it.
     pub(crate) fn attached(
         &mut self,
         attached: Result<Attached, DaemonError>,
@@ -581,10 +588,14 @@ impl DraftView {
             (
                 Ok(attached),
                 SessionState::Open {
-                    session, settings, ..
+                    session,
+                    settings,
+                    followed,
+                    ..
                 },
             ) => {
                 session.attached(attached);
+                *followed = true;
                 settings.update(cx, |settings, cx| {
                     settings.sync(session.options(), window, cx);
                     settings.sync_started(session.started_session_defaults(), cx);
@@ -592,6 +603,9 @@ impl DraftView {
                 self.composer.update(cx, |composer, cx| {
                     composer.set_commands(session.commands(), cx);
                 });
+                if std::mem::take(&mut self.queued) {
+                    self.send(cx);
+                }
             }
             (Err(error), _) => self.fail(error.to_string(), cx),
             (Ok(_), _) => {}
@@ -654,6 +668,15 @@ impl DraftView {
             std::mem::replace(&mut self.state, SessionState::Started),
             own,
         ) {
+            (
+                state @ SessionState::Open {
+                    followed: false, ..
+                },
+                true,
+            ) => {
+                self.state = state;
+                self.queued = true;
+            }
             (SessionState::Open { session, .. }, true) => {
                 cx.emit(DraftEvent::Start { session, prompt });
             }

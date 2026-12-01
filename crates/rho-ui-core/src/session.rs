@@ -1548,8 +1548,8 @@ impl Session {
     ) -> Option<usize> {
         self.open_turn(&event);
         let missing = self.reply.observe(&event);
-        // A retry says what the turn does until its next event.
-        if matches!(self.turn.delay, Some(Delay::Retrying { .. })) {
+        // A retry says what the turn does until the turn's next event.
+        if matches!(self.turn.delay, Some(Delay::Retrying { .. })) && !reports_session(&event) {
             self.turn.delay = None;
         }
         match event {
@@ -1646,7 +1646,7 @@ impl Session {
             event @ (SessionEvent::ProviderRequest
             | SessionEvent::ResponseDiscarded
             | SessionEvent::ProviderRetry { .. }) => {
-                self.track_provider(&event);
+                self.track_provider(&event, arrived);
                 None
             }
             // Cache warming, and what a newer daemon adds, is not shown.
@@ -1675,19 +1675,27 @@ impl Session {
 
     /// Follows the turn's requests to the provider: where each response
     /// begins, a response the provider discarded, and a retry that holds
-    /// the turn up.
-    fn track_provider(&mut self, event: &SessionEvent) {
+    /// the turn up. rho replays a retry only for the turn under way, which
+    /// still waits on it unless a later event of the replay says otherwise;
+    /// its wait runs from when it was `sent`.
+    fn track_provider(&mut self, event: &SessionEvent, sent: Option<DateTime<Utc>>) {
         match *event {
             SessionEvent::ProviderRequest => self.turn.attempt = Some(self.entries.len()),
             SessionEvent::ResponseDiscarded => self.discard_attempt(),
-            // A wait read from history has passed already.
             SessionEvent::ProviderRetry {
                 reason,
                 retry_after_ms,
-            } if !self.is_replaying() => {
+            } => {
+                let until = retry_after_ms.and_then(|ms| {
+                    if self.is_replaying() {
+                        retry_at(sent, ms)
+                    } else {
+                        Some(Instant::now() + Duration::from_millis(ms))
+                    }
+                });
                 self.turn.delay = Some(Delay::Retrying {
                     reason: retry_reason(reason),
-                    until: retry_after_ms.map(|ms| Instant::now() + Duration::from_millis(ms)),
+                    until,
                 });
             }
             _ => {}
@@ -2194,6 +2202,28 @@ impl TurnId {
 /// [`Session::steer_sent`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SteerId(pub(crate) String);
+
+/// Whether `event` reports the session around its turn rather than the
+/// turn itself: its activity, which also ends every replay, and its
+/// background work, which starts and ends on its own. Neither ends a wait
+/// to retry.
+fn reports_session(event: &SessionEvent) -> bool {
+    matches!(
+        event,
+        SessionEvent::Activity { .. } | SessionEvent::Background { .. }
+    )
+}
+
+/// When a retry `sent` then, to go `wait_ms` later, goes, on this
+/// machine's clock: now, if its wait has passed, and unknown when the
+/// replay doesn't say when it was sent.
+fn retry_at(sent: Option<DateTime<Utc>>, wait_ms: u64) -> Option<Instant> {
+    let wait = chrono::TimeDelta::try_milliseconds(i64::try_from(wait_ms).ok()?)?;
+    let left = (sent?.checked_add_signed(wait)? - now())
+        .to_std()
+        .unwrap_or_default();
+    Some(Instant::now() + left)
+}
 
 fn retry_reason(reason: rho_protocol::RetryReason) -> RetryReason {
     use rho_protocol::RetryReason as Wire;
