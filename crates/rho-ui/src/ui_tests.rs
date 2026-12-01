@@ -6942,11 +6942,17 @@ fn the_terminal_surface_runs_a_shell() {
         for key in ["e", "c", "h", "o", "space", "r", "h", "o", "enter"] {
             window.press(key, cx);
         }
-        // Readline's back-a-character, not the sidebar.
-        window.press("ctrl-b", cx);
     });
-    ui.wait_for_terminal("the shell's echo", |lines| {
-        lines.iter().any(|line| line == "rho")
+    // The pseudo-terminal echoes a key as it arrives, not when the shell
+    // reads it: a Ctrl+B typed before the echo's output and the next prompt
+    // would print its `^B` ahead of them.
+    ui.wait_for_terminal("the shell's echo and its next prompt", |lines| {
+        lines.windows(2).any(|pair| pair == ["rho", "$"])
+    });
+    // Readline's back-a-character, not the sidebar.
+    ui.act(|window, cx| window.press("ctrl-b", cx));
+    ui.wait_for_terminal("the shell's Ctrl+B", |lines| {
+        lines.iter().any(|line| line == "$ ^B")
     });
     assert_ne!(
         ui.state.get(Key::SidebarLayout).as_deref(),
