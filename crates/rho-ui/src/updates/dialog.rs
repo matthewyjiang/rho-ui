@@ -40,10 +40,9 @@ pub(crate) fn open(
     let view = cx.new(|cx| UpdatesDialog::new(updates.clone(), machines.clone(), cx));
     window.open_dialog(cx, move |dialog, window, _| {
         let view = view.clone();
-        let width = (window.rem_size() * WIDTH_REMS).min(window.viewport_size().width * 0.92);
         dialog
             .entrance(DialogEntrance::Fade)
-            .w(width)
+            .w(window.rem_size() * WIDTH_REMS)
             .content(move |content, _, _| content.child(view.clone()))
     });
 }

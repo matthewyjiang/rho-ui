@@ -18,6 +18,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariant, ButtonVariants as _},
+    dialog::DialogEntrance,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     setting::{SettingField, SettingGroup, SettingItem, SettingPage},
@@ -602,6 +603,7 @@ fn confirm_removal(
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let (configured, row) = (configured.clone(), row.clone());
         alert
+            .entrance(DialogEntrance::Fade)
             .icon(Icon::new(Lucide::Trash).text_color(cx.theme().danger))
             .title(format!("Remove {}?", removal.name))
             .description(format!(

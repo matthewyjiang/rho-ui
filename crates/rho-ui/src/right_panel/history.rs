@@ -34,6 +34,7 @@ use std::rc::Rc;
 use rho_ui_core::{SessionTree, TreeNodeId, TreeRow, TreeRowContent, UntrackedEffectKind};
 
 use super::message;
+use crate::design::{space, Pill as _, TOOL};
 use crate::session_view::{HistoryShown, Moves, SessionView};
 use crate::time::{now_unix, relative_age};
 use crate::transcript::{Marks, Move, MoveKind};
@@ -310,7 +311,11 @@ impl HistorySurface {
             .and_then(|millis| i64::try_from(millis / 1000).ok())
             .map(|at| relative_age(now - at));
         let marker = if current {
-            Tag::secondary().small().child("Current").into_any_element()
+            Tag::secondary()
+                .pill(theme)
+                .flex_none()
+                .child("Current")
+                .into_any_element()
         } else {
             div()
                 .flex_none()
@@ -336,7 +341,7 @@ impl HistorySurface {
                 h_flex()
                     .w_full()
                     .items_start()
-                    .gap_2()
+                    .gap(space::SIBLING)
                     .pl(inset(indent, 0.))
                     .child(dot(row, shown, cx))
                     .child(
@@ -346,7 +351,7 @@ impl HistorySurface {
                             .child(
                                 h_flex()
                                     .w_full()
-                                    .gap_2()
+                                    .gap(space::SIBLING)
                                     .child(
                                         div()
                                             .flex_1()
@@ -396,7 +401,7 @@ impl HistorySurface {
             buttons.push(
                 Button::new(SharedString::from(format!("history-switch-{id}")))
                     .outline()
-                    .small()
+                    .with_size(TOOL)
                     .icon(Lucide::GitFork)
                     .label("Switch to this branch")
                     .on_click(move |_, window, cx| {
@@ -418,7 +423,7 @@ impl HistorySurface {
                 buttons.push(
                     Button::new(SharedString::from(format!("history-continue-{id}")))
                         .outline()
-                        .small()
+                        .with_size(TOOL)
                         .icon(Lucide::GitFork)
                         .label("Continue from here")
                         .on_click(take(MoveKind::Continue)),
@@ -427,7 +432,7 @@ impl HistorySurface {
             buttons.push(
                 Button::new(SharedString::from(format!("history-edit-{id}")))
                     .ghost()
-                    .small()
+                    .with_size(TOOL)
                     .icon(Lucide::Pencil)
                     .label("Edit and resend")
                     .on_click(take(MoveKind::Edit)),
@@ -436,7 +441,7 @@ impl HistorySurface {
                 buttons.push(
                     Button::new(SharedString::from(format!("history-rewind-{id}")))
                         .ghost()
-                        .small()
+                        .with_size(TOOL)
                         .icon(Lucide::Undo2)
                         .label("Rewind to before…")
                         .on_click(take(MoveKind::Rewind)),
@@ -448,14 +453,19 @@ impl HistorySurface {
         h_flex()
             .px_3()
             .pb_2()
-            .gap_2()
+            .gap(space::SIBLING)
             .child(div().flex_none().w(inset(indent, DOT_REMS)))
             .child(
-                h_flex().flex_1().min_w_0().flex_wrap().gap_1().children(
-                    buttons
-                        .into_iter()
-                        .map(|button| button.disabled(shown.moves == Moves::Wait)),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap(space::PART)
+                    .children(
+                        buttons
+                            .into_iter()
+                            .map(|button| button.disabled(shown.moves == Moves::Wait)),
+                    ),
             )
             .into_any_element()
     }

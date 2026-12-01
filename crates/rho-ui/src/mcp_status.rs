@@ -41,7 +41,7 @@ use rho_ui_core::{
     SessionMcpReloadOutcome, SessionMcpServerAnswer, SessionMcpStatus,
 };
 
-use crate::design::Pill as _;
+use crate::design::{space, Pill as _, TOOL};
 use keys::KeyField;
 
 mod keys;
@@ -365,10 +365,10 @@ fn render_server(
         .test_support()
         .aria_label(format!("{}: {label}", server.identity))
         .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
-        .gap_1()
+        .gap(space::PART)
         .child(
             h_flex()
-                .gap_2()
+                .gap(space::SIBLING)
                 .child(
                     div()
                         .flex_1()
@@ -403,7 +403,7 @@ fn render_list(this: &WeakEntity<McpStatus>, cx: &App) -> AnyElement {
         let this = this.clone();
         Button::new("mcp-reload")
             .ghost()
-            .with_size(crate::design::TOOL)
+            .with_size(TOOL)
             .icon(Lucide::RotateCw)
             .label("Reload servers")
             .loading(reloading)
@@ -421,7 +421,7 @@ fn render_list(this: &WeakEntity<McpStatus>, cx: &App) -> AnyElement {
         .id("mcp-status-servers-scroll")
         .max_h(rems(24.))
         .overflow_y_scrollbar()
-        .gap(crate::design::space::SIBLING)
+        .gap(space::SIBLING)
         .text_xs()
         .child(
             h_flex()

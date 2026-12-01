@@ -47,6 +47,7 @@ use rho_ui_core::{
 
 use super::rewind_dialog::{self, files, snippet, Asked};
 use super::{Loading, SessionView};
+use crate::design::space;
 use crate::transcript::{Marks, Move, MoveKind, TreeRead};
 
 /// What the view knows of the session's tree, and the read or move under
@@ -765,14 +766,14 @@ impl SessionView {
                 .id("history-notice")
                 .test_support()
                 .w_full()
-                .gap_2()
+                .gap(space::SIBLING)
                 .px_3()
                 .py_1p5()
                 .rounded(radius)
                 .border_1()
                 .border_color(border)
                 .text_sm()
-                .child(Icon::new(icon).small().text_color(color))
+                .child(Icon::new(icon).small().flex_shrink_0().text_color(color))
                 .child(
                     div()
                         .flex_1()

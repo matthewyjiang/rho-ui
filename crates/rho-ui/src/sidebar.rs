@@ -45,6 +45,7 @@ use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariant, ButtonVariants as _},
     description_list::DescriptionList,
+    dialog::DialogEntrance,
     empty::{Empty, EmptyDescription, EmptyHeader},
     h_flex,
     hover_card::HoverCard,
@@ -2547,6 +2548,7 @@ fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow) -> PopupMenuItem {
             window.open_alert_dialog(cx, move |alert, _, cx| {
                 let (view, id) = (view.clone(), id.clone());
                 alert
+                    .entrance(DialogEntrance::Fade)
                     .icon(Icon::new(Lucide::Trash).text_color(cx.theme().danger))
                     .title(format!("Delete “{title}”?"))
                     .description("Rho deletes the saved session. This can't be undone.")

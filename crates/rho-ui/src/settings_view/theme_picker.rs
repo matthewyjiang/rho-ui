@@ -14,7 +14,7 @@ use gpui_kit::component::{
     h_flex,
     kbd::Kbd,
     tag::Tag,
-    v_flex, ActiveTheme as _, IndexPath, Sizable as _, ThemeMode, WindowExt as _,
+    v_flex, ActiveTheme as _, IndexPath, ThemeMode, WindowExt as _,
 };
 use gpui_kit::{
     div, rems, App, AppContext as _, Context, Div, Entity, IntoElement, Keystroke,
@@ -23,6 +23,7 @@ use gpui_kit::{
 
 use super::appearance::swatches;
 use crate::{
+    design::Pill as _,
     settings::{update, Appearance, Settings},
     themes::{self, Offered, RecentThemes, Themes},
 };
@@ -190,10 +191,10 @@ impl ThemePicker {
                 .gap_2()
                 .child(swatches(look))
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                .children(file.clone().map(|file| {
-                    use crate::design::Pill as _;
-                    Tag::secondary().outline().pill(cx.theme()).child(file)
-                }))
+                .children(
+                    file.clone()
+                        .map(|file| Tag::secondary().outline().pill(cx.theme()).child(file)),
+                )
                 .children(in_use.then(|| div().text_xs().text_color(muted).child("In use")))
         })
     }
@@ -307,7 +308,10 @@ fn use_theme(theme: &Offered, window: &mut Window, cx: &mut App) {
 /// The footer's Customize button, where there's a folder to write to.
 #[cfg(not(target_family = "wasm"))]
 fn customize_button(view: &WeakEntity<ThemePicker>, cx: &App) -> Option<Button> {
-    use gpui_kit::{assets::IconName as Lucide, component::button::ButtonVariants as _};
+    use gpui_kit::{
+        assets::IconName as Lucide,
+        component::{button::ButtonVariants as _, Sizable as _},
+    };
 
     let view = view.clone();
     themes::watched(cx).is_some().then(|| {

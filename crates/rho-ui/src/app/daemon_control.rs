@@ -5,7 +5,8 @@
 //! request, so `rho daemon restart` restarts it, as rho says to.
 
 use gpui_kit::component::{
-    button::ButtonVariant, notification::Notification, ActiveTheme as _, Icon, WindowExt as _,
+    button::ButtonVariant, dialog::DialogEntrance, notification::Notification, ActiveTheme as _,
+    Icon, WindowExt as _,
 };
 use std::{pin::pin, time::Duration};
 
@@ -171,6 +172,7 @@ impl RhoApp {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (view, machine, target) = (view.clone(), machine.clone(), target.clone());
             alert
+                .entrance(DialogEntrance::Fade)
                 .icon(Icon::new(icon).text_color(cx.theme().danger))
                 .title(title.clone())
                 .description(description.clone())

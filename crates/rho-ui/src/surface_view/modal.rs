@@ -105,11 +105,10 @@ fn open_modal(
         target,
         id,
     });
-    window.open_dialog(cx, move |dialog, window, _| {
+    window.open_dialog(cx, move |dialog, _, _| {
         let body = body.clone();
         dialog
             .entrance(DialogEntrance::Fade)
-            .max_w(window.viewport_size().width * 0.92)
             .title(title.clone())
             .content(move |content, _, _| content.child(body.clone()))
     });

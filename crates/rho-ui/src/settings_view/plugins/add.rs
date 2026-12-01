@@ -172,11 +172,10 @@ pub(super) fn open(
             input.focus_handle(cx).focus(window, cx);
         }
         let (content, closing, entered) = (view.clone(), view.downgrade(), view.downgrade());
-        let width = (window.rem_size() * WIDTH_REMS).min(window.viewport_size().width * 0.92);
         dialog
             .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
             .title("Add plugin")
-            .w(width)
+            .w(window.rem_size() * WIDTH_REMS)
             // Enter confirms the dialog: it sends what was typed, and the
             // dialog stays to say how that went. Replacing takes a click
             // on Replace, not a second Enter.
