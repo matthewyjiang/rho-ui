@@ -341,6 +341,12 @@ impl DraftView {
             .map(|line| SharedString::from(line.to_owned()))
     }
 
+    /// The view's own focus, in none of its fields: keys typed there reach
+    /// nothing, while the app's shortcuts work.
+    pub(crate) fn view_focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
     pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.focus_handle(cx)
     }

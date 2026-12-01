@@ -59,8 +59,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, Axis, BorrowAppContext as _, Context, Entity,
-    Global, InteractiveElement as _, IntoElement, ParentElement as _, Rems, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    FocusHandle, Global, InteractiveElement as _, IntoElement, ParentElement as _, Rems, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window,
 };
 use rho_ui_core::{Daemon, PullRequestId, SessionId};
 
@@ -407,7 +408,9 @@ impl Render for DragTab {
 
 /// Shows the panel, or hides it. Where it sits, at the window's right edge
 /// in the title bar or in the panel's header, it stays put, so a second
-/// click undoes the first.
+/// click undoes the first. It sends `ToggleRightPanel` from what has the
+/// keyboard, so `RhoApp` can take the keyboard out of the panel first; with
+/// nothing focused, which only an open dialog leaves, it toggles itself.
 pub(crate) fn toggle_button(cx: &App) -> Button {
     let (icon, label) = if PanelLayout::get(cx) {
         (IconName::PanelRightClose, "Hide panel")
@@ -420,7 +423,13 @@ pub(crate) fn toggle_button(cx: &App) -> Button {
         .icon(icon)
         .accessibility_label(label)
         .tooltip_with_action(label, &crate::ToggleRightPanel, Some("RhoApp"))
-        .on_click(|_, _, cx| PanelLayout::toggle(cx))
+        .on_click(|_, window, cx| {
+            if window.focused(cx).is_some() {
+                window.dispatch_action(Box::new(crate::ToggleRightPanel), cx);
+            } else {
+                PanelLayout::toggle(cx);
+            }
+        })
 }
 
 /// The panel's tabs and what it shows. [`crate::app::RhoApp`] lays it out
@@ -444,6 +453,9 @@ pub(crate) struct RightPanel {
     /// What the Work surface reads a lead's sessions through, and opens
     /// them with.
     sidebar: Entity<SidebarView>,
+    /// The panel's, around every surface: whether it holds the keyboard
+    /// says whether something in the panel does.
+    focus: FocusHandle,
     /// Tells the Pull request surface when the panel shows or hides.
     _layout: Subscription,
 }
@@ -473,7 +485,62 @@ impl RightPanel {
             hovered: None,
             prs,
             sidebar,
+            focus: cx.focus_handle(),
             _layout: layout,
+        }
+    }
+
+    /// Whether something in the panel has the keyboard. Asked before the
+    /// panel changes, while the last frame still shows what had it.
+    pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
+
+    /// Makes the user's `change` to the tabs, which returns the tab they
+    /// picked, if they picked one. When the tab on screen changes, the
+    /// keyboard follows: into the new tab's own field, a terminal's or a
+    /// side chat's composer, if they picked it or the panel had the
+    /// keyboard; else, if the panel had it, into the session's composer.
+    /// A change that leaves the tab on screen, as closing another, leaves
+    /// the keyboard where it is.
+    fn change_tabs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        change: impl FnOnce(&mut Self, &mut Window, &mut Context<'_, Self>) -> Option<TabKey>,
+    ) {
+        let Some((was, view)) = self.set().map(|set| (set.active, set.view.clone())) else {
+            return;
+        };
+        let had_keyboard = self.has_keyboard(window, cx);
+        let picked = change(self, window, cx);
+        let active = self.set().and_then(|set| set.active);
+        if active == was {
+            return;
+        }
+        let took = active
+            .filter(|&key| had_keyboard || picked == Some(key))
+            .is_some_and(|key| self.focus_own_field(key, window, cx));
+        if let Some(view) = view.upgrade().filter(|_| had_keyboard && !took) {
+            window.focus(&view.read(cx).focus_target(cx), cx);
+        }
+    }
+
+    /// Gives the keyboard to tab `key`'s own field, if it has one: a
+    /// running terminal's, or a side chat's composer. Says whether it did.
+    fn focus_own_field(
+        &self,
+        key: TabKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        match self.tab(key) {
+            Some(Tab::Terminal { .. }) => self.focus_terminal(key, window, cx),
+            Some(Tab::SideChat { view, .. }) => {
+                window.focus(&view.read(cx).focus_target(cx), cx);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -489,24 +556,6 @@ impl RightPanel {
 
     fn set_mut(&mut self) -> Option<&mut TabSet> {
         self.sets.get_mut(&self.session.as_ref()?.0)
-    }
-
-    /// Whether something in the panel has the keyboard.
-    pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
-        let mut tabs = self.sets.values().flat_map(|set| &set.tabs);
-        tabs.any(|tab| match tab {
-            Tab::PullRequest { view, .. } => view.read(cx).has_keyboard(window, cx),
-            Tab::Terminal { view, .. } => view.read(cx).has_keyboard_anywhere(window, cx),
-            Tab::SideChat { view, .. } => view.read(cx).has_keyboard(window, cx),
-            Tab::Background
-            | Tab::Diff(_)
-            | Tab::Files(_)
-            | Tab::Work(_)
-            | Tab::Brief(_)
-            | Tab::Context(_)
-            | Tab::Hooks(_)
-            | Tab::History(_) => false,
-        })
     }
 
     /// Tells each Pull request surface, and each session of a Background
@@ -1079,11 +1128,13 @@ impl RightPanel {
     }
 
     /// Puts the keyboard in the pane that last had it in terminal tab `key`.
-    fn focus_terminal(&self, key: TabKey, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Some(Tab::Terminal { view, .. }) = self.tab(key) {
-            let view = view.clone();
-            view.update(cx, |tab, cx| tab.focus(window, cx));
-        }
+    /// Says whether it took it.
+    fn focus_terminal(&self, key: TabKey, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        let Some(Tab::Terminal { view, .. }) = self.tab(key) else {
+            return false;
+        };
+        let view = view.clone();
+        view.update(cx, |tab, cx| tab.focus(window, cx))
     }
 
     /// The files the Diff surface shows, for UI tests.
@@ -1224,7 +1275,11 @@ impl RightPanel {
                 PopupMenuItem::new(surface.label())
                     .icon(Icon::new(surface.icon()))
                     .on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |this, cx| this.open(surface, window, cx));
+                        let _ = view.update(cx, |this, cx| {
+                            this.change_tabs(window, cx, |this, window, cx| {
+                                this.open(surface, window, cx)
+                            });
+                        });
                     }),
             );
         }
@@ -1253,11 +1308,14 @@ impl RightPanel {
                 .icon(IconName::Close)
                 .accessibility_label("Close")
                 .tooltip("Close")
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     // Kit's Button passes the click on, and the tab's own
                     // click would open the surface again.
                     cx.stop_propagation();
-                    this.close(&session, key, cx);
+                    this.change_tabs(window, cx, |this, _, cx| {
+                        this.close(&session, key, cx);
+                        None
+                    });
                 }))
                 .into_any_element()
         } else {
@@ -1289,7 +1347,12 @@ impl RightPanel {
                     }
                 });
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.show(key, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.change_tabs(window, cx, |this, _, cx| {
+                    this.show(key, cx);
+                    Some(key)
+                });
+            }));
         // Kit's Button takes no drag, so a div around it carries one.
         div()
             .id(SharedString::from(format!("panel-tab-slot-{id}")))
@@ -1400,7 +1463,9 @@ impl RightPanel {
                 surface.label(),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.open(surface, window, cx);
+                this.change_tabs(window, cx, |this, window, cx| {
+                    this.open(surface, window, cx)
+                });
             }))
         });
         v_flex()
@@ -1523,6 +1588,7 @@ impl Render for RightPanel {
         v_flex()
             .id("right-panel")
             .test_support()
+            .track_focus(&self.focus)
             .relative()
             .size_full()
             .border_l_1()

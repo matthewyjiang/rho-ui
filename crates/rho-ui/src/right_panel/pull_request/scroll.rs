@@ -80,11 +80,6 @@ impl PageScroll {
         }
     }
 
-    /// Whether the page itself has the keyboard, not a field on it.
-    pub(super) fn has_keyboard(&self, window: &Window) -> bool {
-        self.focus.is_focused(window)
-    }
-
     /// The button back to the top, while the page is scrolled down: Kit's
     /// Jump to latest, turned over. It fades and slides in and out as that
     /// one does. Built apart from [`Self::page`], while the caller's

@@ -81,6 +81,7 @@ mod machines;
 mod mcp;
 mod message_times;
 mod models;
+mod panel_focus;
 mod path_links;
 mod plugins;
 mod pr_scroll;
@@ -6855,15 +6856,6 @@ fn a_pull_request_conversation_takes_a_comment() {
     );
     ui.wait_for_daemon("a fresh show after the comment", |fake| {
         fresh_shows(fake, &key) > fresh
-    });
-
-    // Hidden with the keyboard in the comment box, the panel gives it
-    // back to the pane, where the shortcut that shows it again works.
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
-    ui.act(|window, _| assert!(!is_visible(window, "pull-request-body")));
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
-    ui.wait_until("the panel again", |window, _, _| {
-        is_visible(window, "pull-request-body")
     });
 }
 

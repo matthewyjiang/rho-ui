@@ -506,7 +506,7 @@ pub(crate) struct RhoApp {
     /// want the user while the window is in the background.
     attention: Attention,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 9],
+    _subscriptions: [Subscription; 10],
 }
 
 impl RhoApp {
@@ -624,6 +624,17 @@ impl RhoApp {
                 }),
                 attention_subscription,
                 cx.observe_global_in::<PanelLayout>(window, Self::panel_toggled),
+                // Whatever had the keyboard left the screen: with nothing
+                // focused, keys go to the window's root and the app's
+                // shortcuts stop. The pane takes it, but not its composer:
+                // nothing says the user moved, and the field may have gone
+                // by itself, as the PR comment box when the daemon finds
+                // another PR, so what they go on typing reaches nothing
+                // rather than a box whose Enter sends. What the user closes
+                // or switches away from hands the composer the keyboard
+                // itself (`toggle_panel`, `toggle_sidebar`, the panel's
+                // tabs).
+                cx.on_focus_lost(window, |this, window, cx| this.focus_pane_view(window, cx)),
             ],
         };
         Self::answer_notifications(window, cx);
@@ -2414,14 +2425,19 @@ impl RhoApp {
         cx.notify();
     }
 
-    /// The right panel shown or hidden: lays it out, and redraws the pane's
-    /// title bar, which offers the toggle while it is hidden.
-    fn panel_toggled(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // Hidden with the keyboard in it, the panel would take the keyboard
-        // away, and the app's shortcuts with it: give it to the pane.
-        if !PanelLayout::get(cx) && self.panel.read(cx).has_keyboard(window, cx) {
+    /// Shows the panel, or hides it. Hidden with the keyboard in it, it
+    /// gives the keyboard to the pane's composer first, while the frame on
+    /// screen still says what had it.
+    fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if PanelLayout::get(cx) && self.panel.read(cx).has_keyboard(window, cx) {
             self.focus_pane(window, cx);
         }
+        PanelLayout::toggle(cx);
+    }
+
+    /// The right panel shown or hidden: lays it out, and redraws the pane's
+    /// title bar, which offers the toggle while it is hidden.
+    fn panel_toggled(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
         match &self.pane {
             Pane::Session(view) => view.update(cx, |_, cx| cx.notify()),
             Pane::Draft(view) => view.update(cx, |_, cx| cx.notify()),
@@ -2439,6 +2455,21 @@ impl RhoApp {
         let handle = match &self.pane {
             Pane::Draft(view) => view.read(cx).composer_focus_handle(cx),
             Pane::Session(view) => view.read(cx).focus_target(cx),
+            Pane::Empty => self.focus_handle.clone(),
+        };
+        window.focus(&handle, cx);
+    }
+
+    /// Puts the keyboard on the main pane's view but in none of its fields,
+    /// so the app's shortcuts work and what is typed reaches nothing,
+    /// unless a dialog is open.
+    fn focus_pane_view(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let handle = match &self.pane {
+            Pane::Draft(view) => view.read(cx).view_focus_handle(),
+            Pane::Session(view) => view.read(cx).view_focus_handle(),
             Pane::Empty => self.focus_handle.clone(),
         };
         window.focus(&handle, cx);
@@ -2909,7 +2940,9 @@ impl Render for RhoApp {
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);
             }))
-            .on_action(|_: &ToggleRightPanel, _, cx| PanelLayout::toggle(cx))
+            .on_action(cx.listener(|this, _: &ToggleRightPanel, window, cx| {
+                this.toggle_panel(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &FindInTranscript, window, cx| this.find(window, cx)))
             .on_action(cx.listener(|this, _: &SearchSessions, window, cx| {
                 this.search_sessions("", window, cx);
