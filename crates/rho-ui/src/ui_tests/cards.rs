@@ -200,8 +200,7 @@ fn an_older_rhos_cards_sit_on_the_rail_by_their_tone() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
-    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
+    ui.open_draft();
     ui.send("older cards");
     ui.wait_for_session("the answer after the cards", |session| {
         session.state() == &RunState::Idle

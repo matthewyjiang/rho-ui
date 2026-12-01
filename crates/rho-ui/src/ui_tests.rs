@@ -656,6 +656,21 @@ impl Harness {
         });
     }
 
+    /// Clicks New session and waits until its draft's session is followed,
+    /// so the turn of a message sent from it arrives live. Sent sooner, the
+    /// turn can run before the attach does and arrive in the attach's
+    /// replay instead, which differs: in the fake's, a `/compact` turn keeps
+    /// its reply, and a card has no time.
+    fn open_draft(&mut self) {
+        self.click("new-session");
+        self.wait_until("the draft's session followed", |_, cx, app| {
+            app.draft().is_some_and(|draft| {
+                let session = draft.read(cx).session();
+                session.is_some_and(|session| !session.is_replaying())
+            })
+        });
+    }
+
     /// Waits for the active session to satisfy `ready`.
     fn wait_for_session(&mut self, what: &str, ready: impl Fn(&Session) -> bool) {
         self.wait_until(what, |_, cx, app| {
@@ -9073,8 +9088,7 @@ fn a_compaction_shows_as_a_divider() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("new-session");
-    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
+    ui.open_draft();
     ui.send("/compact");
     // Entries: prompt, compaction; the reply says it again, so stays out.
     ui.wait_until("the divider", |window, _, _| {
