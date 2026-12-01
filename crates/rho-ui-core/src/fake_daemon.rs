@@ -114,7 +114,8 @@
 //!   in a session. Its two agent nodes are in the job list only: one
 //!   queued second in line, one failed with the error [`WORKFLOW_ERROR`].
 //! - The prompt "/compact" compacts the context from [`COMPACTED`]'s
-//!   before to its after, and answers saying so, as rho does. The prompt
+//!   before to its after, and answers saying so, as rho does; as with
+//!   rho, a reset after the turn replays the compaction alone. The prompt
 //!   "long" reads a file, compacts the same automatically, reads it again,
 //!   and answers. [`FakeDaemon::compact_without_shortening`] makes it
 //!   remove nothing, and [`FakeDaemon::hold_compaction`] makes the next
@@ -1952,6 +1953,9 @@ struct FakeSession {
     /// before it says the turn ended, or all of them once it reloaded. A
     /// reset replays the turn starts and ends after them alone.
     saved_events: usize,
+    /// The messages rho shows but saves no row for, as a `/compact` turn's
+    /// prompt and reply: a reset replays them only before their turn saves.
+    unreplayed: Vec<MessageId>,
     publishers: Vec<Publisher>,
     /// How many times clients attached to it.
     attaches: usize,
@@ -2032,6 +2036,7 @@ impl FakeSession {
             turn: None,
             history: Vec::new(),
             saved_events: 0,
+            unreplayed: Vec::new(),
             publishers: Vec::new(),
             attaches: 0,
             prompts: 0,
@@ -2062,6 +2067,7 @@ impl FakeSession {
         fork.history.clone_from(&self.history);
         // rho opens a fork from its file, which marks no turns.
         fork.saved_events = fork.history.len();
+        fork.unreplayed.clone_from(&self.unreplayed);
         fork.agent.clone_from(&self.agent);
         fork.settings.model = self.settings.model.clone();
         fork.settings.reasoning = self.settings.reasoning;
@@ -2160,9 +2166,10 @@ impl FakeSession {
     /// sessions. Nor does it mark steers, as rho's doesn't. Nor do they hold
     /// turn starts or ends, a compaction's start, or provider requests and
     /// retries: rho replays those only after its last save, which leaves
-    /// the latest turn's end, until a restart or an unload. A saved event
-    /// keeps its time to the second, as rho's file does, and the agent and
-    /// the choice have none.
+    /// the latest turn's end, until a restart or an unload. Nor, once saved,
+    /// does it hold the messages rho saves no row for ([`Self::unreplayed`]).
+    /// A saved event keeps its time to the second, as rho's file does, and
+    /// the agent and the choice have none.
     fn transcript(&self) -> Vec<StreamEvent> {
         let agent = SessionEvent::Agent {
             id: self.agent.clone(),
@@ -2184,6 +2191,12 @@ impl FakeSession {
                     | SessionEvent::ProviderRequest
                     | SessionEvent::ResponseDiscarded
                     | SessionEvent::ProviderRetry { .. } => unsaved,
+                    SessionEvent::UserMessage { message, .. }
+                    | SessionEvent::AgentMessageChunk { message, .. }
+                        if self.unreplayed.contains(message) =>
+                    {
+                        unsaved
+                    }
                     SessionEvent::Background { .. }
                     | SessionEvent::Activity { .. }
                     | SessionEvent::PullRequests { .. }
@@ -2342,10 +2355,15 @@ impl FakeSession {
     }
 
     /// Runs the turn of the prompt "/compact" as rho does: the compaction,
-    /// then a reply that says again what it did, a command's answer. Unlike
-    /// rho's, the fake's history keeps the prompt and reply for a replay.
+    /// then a reply that says again what it did, a command's answer. As
+    /// rho's, its prompt and reply are saved in no row, so once the turn
+    /// ends a reset replays the compaction alone.
     fn compact(&mut self, turn: Turn, echo: SessionEvent) {
         let compaction = CompactionId::new(format!("c-{}", turn.id));
+        let SessionEvent::UserMessage { message, .. } = &echo else {
+            unreachable!("a prompt's echo is its user message: {echo:?}");
+        };
+        self.unreplayed.push(message.clone());
         self.turn = Some(turn);
         self.state(JobState::Running);
         self.publish(echo);

@@ -685,6 +685,36 @@ fn list_follows_the_cursor_and_attach_replays_the_conversation() {
     });
 }
 
+/// A `/compact` turn shows its prompt and reply live, but rho saves no row
+/// for either: a client that attaches afresh once the turn ended replays
+/// the compaction alone.
+#[test]
+fn a_compact_turn_replays_as_its_compaction_alone() {
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, mut events) = connect(&fake).await;
+        let mut session = new_session(&daemon).await;
+        daemon
+            .prompt(session.id(), &"/compact".into(), &PromptKey::generate())
+            .await
+            .unwrap();
+        until(&mut events, &mut session, |s| {
+            s.state() == &RunState::Idle && s.entries().len() == 2
+        })
+        .await;
+
+        let (other, mut other_events) = connect(&fake).await;
+        let mut replayed = Session::new(session.id().clone());
+        replayed.attached(other.attach(replayed.id(), None).await.unwrap());
+        until(&mut other_events, &mut replayed, |s| !s.is_replaying()).await;
+        assert!(
+            matches!(replayed.entries(), [Entry::Compaction(_)]),
+            "{:?}",
+            replayed.entries()
+        );
+    });
+}
+
 /// The list and the job list name the session that started a session, so
 /// the sidebar can fold it under that one; a rho from before
 /// `list_detailed` still lists it, naming none, and is asked for

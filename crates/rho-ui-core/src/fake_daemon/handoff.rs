@@ -6,7 +6,7 @@
 //! shortened the conversation.
 
 use rho_protocol::{
-    methods::ModelRef, AnswerStop, CompactionCounts, CompactionId, CompactionStatus,
+    methods::ModelRef, AnswerStop, CompactionCounts, CompactionId, CompactionStatus, MessageId,
     ProviderContextBlockId, RpcError, SessionConfigureResponse, SessionEvent,
     SessionProviderContextReport,
 };
@@ -100,7 +100,9 @@ impl FakeSession {
             .as_ref()
             .map(|turn| turn.id.clone())
             .expect("a /compact compacts in its turn");
-        self.say(&format!("m-{turn}"), &reply);
+        let message = format!("m-{turn}");
+        self.unreplayed.push(MessageId::new(&message));
+        self.say(&message, &reply);
         self.answered(&reply, AnswerStop::Command);
     }
 
