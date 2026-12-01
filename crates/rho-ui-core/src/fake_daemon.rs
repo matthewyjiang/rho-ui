@@ -1055,6 +1055,18 @@ impl FakeDaemon {
         state.sessions.insert(id.to_owned(), session);
     }
 
+    /// Saves lead `id` as [`Self::save_session`] does, running as
+    /// [`crate::LEAD_AGENT`] and working in `projects`, its added
+    /// directories, which rho keeps sorted.
+    pub fn save_lead(&self, id: &str, cwd: &Path, title: &str, projects: &[PathBuf]) {
+        self.save_session(id, cwd, title);
+        let mut state = self.service.lock();
+        let lead = state.sessions.get_mut(id).expect("the lead was just saved");
+        crate::LEAD_AGENT.clone_into(&mut lead.agent);
+        lead.settings.added_dirs = projects.to_vec();
+        lead.settings.added_dirs.sort();
+    }
+
     /// Has session `parent` start session `id` through session control, as
     /// rho's `sessions` tool does: saved now in `parent`'s workspace,
     /// titled `title`, and doing what `started` says. The list and its job

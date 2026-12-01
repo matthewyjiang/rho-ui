@@ -17,12 +17,13 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     tag::Tag,
+    tooltip::Tooltip,
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, rems, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 use crate::{
@@ -195,7 +196,11 @@ impl RenderOnce for TitleBar {
         });
         h_flex()
             .id("title-bar")
+            .test_support()
             .flex_shrink_0()
+            // Its parts give way before they reach its edge, but never
+            // draw into the right panel beside it, whatever their sizes.
+            .overflow_hidden()
             .h(rems(TOP_ROW_REMS))
             .gap(space::SIBLING)
             .pl_4()
@@ -205,12 +210,13 @@ impl RenderOnce for TitleBar {
                 h_flex()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .h_full()
                     .gap_3()
                     .when(has_project, |bar| {
                         bar.child(
                             h_flex()
-                                .flex_shrink_0()
+                                .min_w_0()
                                 .gap_1()
                                 .children(project)
                                 .children(repo_page),
@@ -220,13 +226,15 @@ impl RenderOnce for TitleBar {
                     .children(parents)
                     // Takes the bar's room up to the controls, so all of
                     // it moves the window where the app draws the title
-                    // bar.
+                    // bar. Short of room, it gives way with the project
+                    // names, each by its share of their length, down to
+                    // the machine's icon.
                     .child(
                         div()
                             .id("session-title")
                             .test_support()
                             .aria_label(self.title.clone())
-                            .flex_1()
+                            .flex_auto()
                             .min_w_0()
                             .h_full()
                             .flex()
@@ -234,13 +242,10 @@ impl RenderOnce for TitleBar {
                             .gap_2()
                             .font_medium()
                             .moves_window(DragArea::SessionTitle, window, cx)
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .on_icon_line(line)
-                                    .child(self.title),
-                            )
+                            .child(whole_on_hover(
+                                div().id("title-text").on_icon_line(line),
+                                self.title,
+                            ))
                             .children(self.machine.map(|tag| machine_tag(tag, theme))),
                     ),
             )
@@ -285,17 +290,17 @@ fn project_step(project: Project, go: Option<Go>, line: IconLine, cx: &App) -> A
         first,
     } = project;
     let step = h_flex()
-        .flex_shrink_0()
+        .min_w_0()
         .gap_2()
         .text_color(muted)
         .child(stack)
         .child(
-            div()
-                .id("title-project-names")
-                .test_support()
-                .aria_label(names.clone())
-                .on_icon_line(line)
-                .child(names),
+            whole_on_hover(
+                div().id("title-project-names").on_icon_line(line),
+                names.clone(),
+            )
+            .test_support()
+            .aria_label(names),
         );
     match go {
         Some(go) => step
@@ -318,20 +323,40 @@ const MACHINE_LABEL_REMS: f32 = 10.;
 
 /// The tag after the title naming the session's machine, by icon and label.
 fn machine_tag(MachineTag { label, icon }: MachineTag, theme: &Theme) -> impl IntoElement {
-    Tag::secondary().pill(theme).flex_shrink_0().child(
-        h_flex()
-            .id("title-machine")
-            .test_support()
-            .aria_label(format!("On {label}"))
-            .gap(pill::GAP)
-            .child(Icon::new(icon).with_size(pill::ICON).flex_shrink_0())
-            .child(
-                div()
-                    .max_w(rems(MACHINE_LABEL_REMS))
-                    .truncate()
-                    .child(label),
-            ),
-    )
+    Tag::secondary()
+        .pill(theme)
+        .min_w_0()
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .id("title-machine")
+                .test_support()
+                .min_w_0()
+                .aria_label(format!("On {label}"))
+                .tooltip({
+                    let whole = SharedString::from(format!("On {label}"));
+                    move |window, cx| Tooltip::new(whole.clone()).build(window, cx)
+                })
+                .gap(pill::GAP)
+                .child(Icon::new(icon).with_size(pill::ICON).flex_shrink_0())
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w(rems(MACHINE_LABEL_REMS))
+                        .truncate()
+                        .child(label),
+                ),
+        )
+}
+
+/// `text` in `line`, cut with an ellipsis where the bar has no room for
+/// all of it, and whole in a tooltip.
+fn whole_on_hover(line: Stateful<Div>, text: SharedString) -> Stateful<Div> {
+    let whole = text.clone();
+    line.min_w_0()
+        .truncate()
+        .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
+        .child(text)
 }
 
 /// `label` cut to [`PARENT_CHARS`] characters, the last an ellipsis, at a
