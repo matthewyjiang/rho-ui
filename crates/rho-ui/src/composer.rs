@@ -589,30 +589,32 @@ impl ComposerState {
     /// Takes what `item` holds, if anything to attach, and says whether it
     /// did: a paste of images or copied files inserts no text. One that
     /// can't go is refused, saying why.
+    ///
+    /// An item is one copy. GPUI's Windows clipboard returns each form it
+    /// offers (text, image, copied files) as an entry, where macOS and Linux
+    /// return at most one to attach, so a paste attaches one form: the files
+    /// when there are any, as macOS prefers them, else the image.
     fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<'_, Self>) -> bool {
-        let mut took = false;
-        for entry in item.entries() {
-            match entry {
-                ClipboardEntry::Image(image) => {
-                    took = true;
-                    self.refusal = None;
-                    if let Err(why) = attachments::from_clipboard(image)
-                        .and_then(|image| self.add(Attachment::Image(image), None))
-                    {
-                        self.refusal = Some(format!("Couldn't attach the image: {why}.").into());
-                    }
-                }
-                ClipboardEntry::ExternalPaths(paths) => {
-                    took = true;
-                    Self::attach_paths(paths.paths().to_vec(), cx);
-                }
-                ClipboardEntry::String(_) => {}
-            }
+        let entries = item.entries();
+        let files = entries.iter().find_map(|entry| match entry {
+            ClipboardEntry::ExternalPaths(paths) => (!paths.paths().is_empty()).then_some(paths),
+            ClipboardEntry::Image(_) | ClipboardEntry::String(_) => None,
+        });
+        if let Some(files) = files {
+            Self::attach_paths(files.paths().to_vec(), cx);
+        } else if let Some(image) = entries.iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(image),
+            ClipboardEntry::ExternalPaths(_) | ClipboardEntry::String(_) => None,
+        }) {
+            self.refusal = attachments::from_clipboard(image)
+                .and_then(|image| self.add(Attachment::Image(image), None))
+                .err()
+                .map(|why| format!("Couldn't attach the image: {why}.").into());
+        } else {
+            return false;
         }
-        if took {
-            cx.notify();
-        }
-        took
+        cx.notify();
+        true
     }
 
     /// Adds `attachment` after the others, if one message can carry it with

@@ -824,15 +824,19 @@ impl Harness {
     /// Pastes `entry` in the composer with Ctrl+V (Cmd+V on macOS). In a session, it first
     /// moves the keyboard to the composer.
     fn paste_entry(&mut self, entry: ClipboardEntry) {
+        self.paste_entries(vec![entry]);
+    }
+
+    /// [`Self::paste_entry`] for a copy offered in several forms, as Windows'
+    /// clipboard reads one.
+    fn paste_entries(&mut self, entries: Vec<ClipboardEntry>) {
         let app = self.app.clone();
         self.act(|window, cx| {
             if let Some(view) = app.read(cx).active_session() {
                 let composer = view.read(cx).composer_focus_handle(cx);
                 window.focus(&composer, cx);
             }
-            cx.write_to_clipboard(ClipboardItem {
-                entries: vec![entry],
-            });
+            cx.write_to_clipboard(ClipboardItem { entries });
             window.press("secondary-v", cx);
         });
     }
@@ -8685,6 +8689,39 @@ fn attached_files_go_with_the_message() {
         assert_eq!(composer_attachments(window), Vec::<u64>::new());
     });
     ui.shot("sent");
+}
+
+/// One copy offered in several forms attaches once, as the file: Windows'
+/// clipboard reads an image with a file drop of it as both. The two differ
+/// in colour here to show which went.
+#[test]
+fn a_copy_offered_as_image_and_file_attaches_once() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let saved = crate::attachments::png(64, 36, GREEN);
+    let shot = dir.path().join("Screenshot 2026-12-01 000412.png");
+    std::fs::write(&shot, &saved).expect("write the saved screenshot");
+
+    let mut ui = Harness::start("paste-image-and-file", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("new-session");
+    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
+    ui.paste_entries(vec![
+        ClipboardEntry::Image(pasted_png(64, 36, BLUE)),
+        ClipboardEntry::ExternalPaths(ExternalPaths([shot].into_iter().collect())),
+    ]);
+    let held = |cx: &App, app: &RhoApp| {
+        let draft = app.draft().expect("the draft is open");
+        draft.read(cx).composer_prompt(cx)
+    };
+    ui.wait_until("the saved file attached", |_, cx, app| {
+        image_bytes(held(cx, app).attachments()).contains(&saved.as_slice())
+    });
+    let app = ui.app.clone();
+    let prompt = ui.cx.update(|cx| held(cx, app.read(cx)));
+    ui.act(|window, _| assert_eq!(composer_attachments(window), [1], "one tile"));
+    assert_eq!(image_bytes(prompt.attachments()), [saved.as_slice()]);
 }
 
 /// A running turn takes steers but not images, so a message with images
