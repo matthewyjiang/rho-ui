@@ -4,7 +4,10 @@
 //! disabled. With [`Script::mcp`] [`McpStartup::Connecting`] they are
 //! still starting until [`FakeDaemon::finish_mcp_startup`]: the docs server
 //! connects, the GitHub server has timed out, and the session's tool
-//! sources load.
+//! sources load. With [`McpStartup::NeedsKey`] the GitHub server needs a
+//! stored secret instead, until one is stored
+//! ([`FakeDaemon::store_mcp_secret`]) and a reload
+//! (`rho/session/mcp/reload`) starts it again.
 //!
 //! The docs server offers two prompts: [`MCP_SEARCH`], one argument whose
 //! values it suggests, and `outline`, which suggests none. It offers three
@@ -17,7 +20,8 @@ use std::path::PathBuf;
 use rho_protocol::{
     ErrorCode, RpcError, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
     SessionMcpCompleteResponse, SessionMcpInventory, SessionMcpMode, SessionMcpParams,
-    SessionMcpPrompt, SessionMcpPromptArgument, SessionMcpResource, SessionMcpResourceContent,
+    SessionMcpPrompt, SessionMcpPromptArgument, SessionMcpReloadOutcome, SessionMcpReloadParams,
+    SessionMcpReloadResponse, SessionMcpResource, SessionMcpResourceContent,
     SessionMcpResourceParams, SessionMcpResourceResponse, SessionMcpServer, SessionMcpStatus,
 };
 
@@ -44,7 +48,7 @@ pub const MCP_CHANGELOG: &str = "docs://changelog";
 /// The docs server's resource template.
 pub const MCP_USER: &str = "docs://users/{id}";
 
-/// Whether the fake's MCP servers have finished starting.
+/// What the fake's MCP servers are doing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum McpStartup {
     /// Every server has connected, or failed to.
@@ -53,7 +57,13 @@ pub enum McpStartup {
     /// [`MCP_DOCS`] is connecting, [`MCP_GITHUB`] has timed out, and the
     /// session's tool sources load.
     Connecting,
+    /// [`MCP_DOCS`] is connected, and [`MCP_GITHUB`] reads the stored
+    /// secret `GITHUB_TOKEN`, which holds no value, so it was not started.
+    NeedsKey,
 }
+
+/// The stored secret [`McpStartup::NeedsKey`]'s GitHub server reads.
+const MCP_GITHUB_SECRET: &str = "GITHUB_TOKEN";
 
 /// What the fake's MCP servers are doing.
 #[derive(Debug)]
@@ -63,6 +73,9 @@ pub(super) struct FakeMcp {
     catalog_fails: bool,
     /// How many times the catalog was asked for.
     catalog_reads: usize,
+    /// Whether [`MCP_GITHUB_SECRET`] holds a value, which the GitHub server
+    /// reads when it next starts.
+    secret_stored: bool,
 }
 
 impl FakeMcp {
@@ -71,6 +84,7 @@ impl FakeMcp {
             startup: script.mcp,
             catalog_fails: false,
             catalog_reads: 0,
+            secret_stored: false,
         }
     }
 }
@@ -100,8 +114,25 @@ impl State {
                 error: error.map(str::to_owned),
             }
         };
-        let (docs, github) = if connecting {
-            (
+        let docs_up = server(
+            MCP_DOCS,
+            SessionMcpStatus::Connected,
+            2,
+            &[
+                "stdio · docs-server --stdio",
+                "2 tool(s): mcp__docs__search, mcp__docs__read",
+            ],
+            None,
+        );
+        let github = |status, tool_count, lines: &[&str], error: Option<&str>| {
+            let lines: Vec<&str> = ["http · https://api.github.com/mcp"]
+                .into_iter()
+                .chain(lines.iter().copied())
+                .collect();
+            server(MCP_GITHUB, status, tool_count, &lines, error)
+        };
+        let (docs, github) = match self.mcp.startup {
+            McpStartup::Connecting => (
                 server(
                     MCP_DOCS,
                     SessionMcpStatus::Connecting,
@@ -109,37 +140,34 @@ impl State {
                     &["stdio · docs-server --stdio", "connecting"],
                     None,
                 ),
-                server(
-                    MCP_GITHUB,
+                github(
                     SessionMcpStatus::TimedOut,
                     0,
-                    &["http · https://api.github.com/mcp"],
+                    &[],
                     Some("no answer to initialize within 30s"),
                 ),
-            )
-        } else {
-            (
-                server(
-                    MCP_DOCS,
-                    SessionMcpStatus::Connected,
-                    2,
-                    &[
-                        "stdio · docs-server --stdio",
-                        "2 tool(s): mcp__docs__search, mcp__docs__read",
-                    ],
-                    None,
+            ),
+            McpStartup::NeedsKey => (
+                docs_up,
+                github(
+                    SessionMcpStatus::NeedsSecret,
+                    0,
+                    &[],
+                    Some(&format!(
+                        "needs stored secret `{MCP_GITHUB_SECRET}`; store each with \
+                         `rho mcp secret set {MCP_GITHUB} <name>`"
+                    )),
                 ),
-                server(
-                    MCP_GITHUB,
+            ),
+            McpStartup::Done => (
+                docs_up,
+                github(
                     SessionMcpStatus::Connected,
                     1,
-                    &[
-                        "http · https://api.github.com/mcp",
-                        "1 tool(s): mcp__github__issues",
-                    ],
+                    &["1 tool(s): mcp__github__issues"],
                     None,
                 ),
-            )
+            ),
         };
         Ok(SessionMcpInventory {
             config_path: PathBuf::from("/home/me/.rho/config.toml"),
@@ -162,6 +190,45 @@ impl State {
 }
 
 impl State {
+    /// `rho/session/mcp/reload`, as rho reloads: refused mid-turn and while
+    /// servers connect; else the running servers stay and the GitHub server
+    /// starts again, connecting if its secret is stored by now.
+    pub(super) fn mcp_reload(
+        &mut self,
+        params: &SessionMcpReloadParams,
+    ) -> Result<SessionMcpReloadResponse, RpcError> {
+        if self.session(&params.session)?.turn.is_some() {
+            return Err(RpcError::new(
+                ErrorCode::SessionBusy,
+                "the session is in a turn; reload once it ends",
+            ));
+        }
+        let outcome = match self.mcp.startup {
+            McpStartup::Connecting => SessionMcpReloadOutcome::Refused {
+                reason: "MCP servers are still connecting".to_owned(),
+            },
+            McpStartup::NeedsKey => {
+                if self.mcp.secret_stored {
+                    self.mcp.startup = McpStartup::Done;
+                }
+                SessionMcpReloadOutcome::Reloaded {
+                    kept: vec![MCP_DOCS.to_owned()],
+                    started: vec![MCP_GITHUB.to_owned()],
+                    stopped: Vec::new(),
+                }
+            }
+            McpStartup::Done => SessionMcpReloadOutcome::Reloaded {
+                kept: vec![MCP_DOCS.to_owned(), MCP_GITHUB.to_owned()],
+                started: Vec::new(),
+                stopped: Vec::new(),
+            },
+        };
+        let inventory = self.mcp_inventory(&SessionMcpParams {
+            session: params.session.clone(),
+        })?;
+        Ok(SessionMcpReloadResponse::new(outcome, inventory))
+    }
+
     /// `rho/session/mcp/catalog`: what the docs server offers.
     pub(super) fn mcp_catalog(
         &mut self,
@@ -257,6 +324,12 @@ impl FakeDaemon {
     /// have loaded.
     pub fn finish_mcp_startup(&self) {
         self.service.lock().mcp.startup = McpStartup::Done;
+    }
+
+    /// Stores the GitHub server's secret, as `rho mcp secret set` does: the
+    /// GitHub server reads it when a reload next starts it.
+    pub fn store_mcp_secret(&self) {
+        self.service.lock().mcp.secret_stored = true;
     }
 
     /// Makes `rho/session/mcp/catalog` fail, as a server's listing that

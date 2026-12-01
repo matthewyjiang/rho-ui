@@ -128,12 +128,13 @@ pub use rho_protocol::{
     ProcessChunk, ProcessOutput, ProcessOutputParams, ProcessState, ProcessStream, SessionProcess,
     SessionProcessesResponse,
 };
-/// A session's MCP servers, as [`Daemon::mcp_servers`] reports them, and
+/// A session's MCP servers, as [`Daemon::mcp_servers`] reports them and
+/// [`Daemon::reload_mcp_servers`] reloads them, and
 /// what they offer, as [`Daemon::mcp_catalog`] lists it, as rho-protocol
 /// has them.
 pub use rho_protocol::{
-    SessionMcpCatalog, SessionMcpInventory, SessionMcpPrompt, SessionMcpResource, SessionMcpServer,
-    SessionMcpStatus,
+    SessionMcpCatalog, SessionMcpInventory, SessionMcpPrompt, SessionMcpReloadOutcome,
+    SessionMcpReloadResponse, SessionMcpResource, SessionMcpServer, SessionMcpStatus,
 };
 /// What [`Daemon::check_worktrees`] and [`Daemon::prune_worktrees`] report
 /// of each session worktree, as rho-protocol has it.

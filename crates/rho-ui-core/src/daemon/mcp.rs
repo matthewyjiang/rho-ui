@@ -6,7 +6,8 @@
 use base64::Engine as _;
 use rho_protocol::{
     methods, ErrorCode, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
-    SessionMcpInventory, SessionMcpParams, SessionMcpResourceContent, SessionMcpResourceParams,
+    SessionMcpInventory, SessionMcpParams, SessionMcpReloadParams, SessionMcpReloadResponse,
+    SessionMcpResourceContent, SessionMcpResourceParams,
 };
 
 use super::{Daemon, DaemonError, SessionId};
@@ -70,6 +71,27 @@ impl Daemon {
             Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Reconciles session `id`'s MCP servers with the daemon's config as it
+    /// is now: what changed restarts, what config no longer enables stops,
+    /// the rest keeps running. Says what it did, or why it did nothing, with
+    /// the inventory afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a turn runs (`SessionBusy`), the daemon has not loaded the
+    /// session, is older than reload (`MethodNotFound`), or the connection
+    /// is gone.
+    pub async fn reload_mcp_servers(
+        &self,
+        id: &SessionId,
+    ) -> Result<SessionMcpReloadResponse, DaemonError> {
+        let params = SessionMcpReloadParams::new(id.to_wire());
+        Ok(self
+            .client
+            .request::<methods::SessionMcpReload>(&params)
+            .await?)
     }
 
     /// Reads resource `uri`, a concrete one, from session `id`'s MCP server

@@ -3,7 +3,7 @@
 //! prompt arguments. The fake daemon gives every session three servers, and
 //! its docs server offers prompts and resources (`fake_daemon/mcp.rs`).
 
-use rho_ui_core::fake_daemon::{McpStartup, MCP_INTRO, MCP_INTRO_TEXT};
+use rho_ui_core::fake_daemon::{McpStartup, MCP_DOCS, MCP_GITHUB, MCP_INTRO, MCP_INTRO_TEXT};
 use rho_ui_core::Prompt;
 
 use super::*;
@@ -87,6 +87,88 @@ fn a_mark_shows_while_mcp_servers_are_in_trouble() {
         },
         Harness::labels_seen,
     );
+}
+
+/// A server that needs a stored key shows in the mark, with the daemon's
+/// words on it. Reload servers waits while a turn runs, and once the key is
+/// stored, reloading starts the server: the list says what the reload did
+/// and shows it connected, and the mark goes once the list closes.
+#[test]
+fn reload_servers_starts_one_whose_key_was_stored() {
+    let mut ui = Harness::start(
+        "mcp-reload",
+        Script {
+            mcp: McpStartup::NeedsKey,
+            ..Script::default()
+        },
+    );
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_until("the mark", |window, _, _| {
+        is_visible(window, "mcp-status-button")
+    });
+    ui.shot("mark");
+    ui.click("mcp-status-button");
+    ui.wait_until("the servers", |window, _, _| {
+        is_visible(window, "mcp-status-servers")
+    });
+    assert_eq!(
+        ui.label("mcp-server-0").as_deref(),
+        Some("github: Needs a key"),
+        "the server that needs a key first"
+    );
+    ui.act(|window, _| {
+        assert!(
+            is_visible(window, "mcp-server-0-why"),
+            "the daemon's words on it"
+        );
+    });
+    ui.shot("needs-key");
+    ui.act(|window, cx| window.press("escape", cx));
+
+    // Mid-turn the daemon refuses a reload, so Reload waits.
+    ui.send("hi");
+    ui.wait_until("the approval card", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    ui.click("mcp-status-button");
+    ui.wait_until("Reload waiting", |window, _, _| {
+        window.find("mcp-reload").disabled() == Some(true)
+    });
+    ui.shot("turn");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the turn's end", |session| !session.state().is_busy());
+
+    ui.fake().store_mcp_secret();
+    ui.click("mcp-status-button");
+    ui.click("mcp-reload");
+    ui.wait_until("what the reload did", |window, _, _| {
+        is_visible(window, "mcp-reloaded")
+    });
+    let rows: Vec<_> = (0..2)
+        .map(|ix| ui.label(SharedString::from(format!("mcp-server-{ix}"))))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            Some(format!("{MCP_DOCS}: Connected")),
+            Some(format!("{MCP_GITHUB}: Connected")),
+        ],
+        "the servers as the reload left them"
+    );
+    assert_eq!(
+        ui.label("mcp-reloaded").as_deref(),
+        Some(format!("Reloaded: started {MCP_GITHUB}; kept {MCP_DOCS}").as_str()),
+        "what the reload did"
+    );
+    ui.shot("reloaded");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.wait_until("the mark to go", |window, _, _| {
+        !is_visible(window, "mcp-status-button")
+    });
 }
 
 /// The message in the active session's composer.
