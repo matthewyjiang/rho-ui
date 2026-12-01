@@ -104,7 +104,7 @@ use crate::{
     path_links::{LinksEvent, Located, PathLinks},
     pictures::PictureRead,
     plan::PlanList,
-    pr_mark::pr_pill,
+    pr_mark::{pr_pill_as, Watched},
     projects::Projects,
     pull_requests::PullRequests,
     rail,
@@ -114,7 +114,7 @@ use crate::{
     sidebar::SidebarView,
     sign_in::SignInSlot,
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
-    title_bar::TitleBar,
+    title_bar::{Step, TitleBar, TitleFit},
     transcript::{find::Direction, ActionHandler, Handlers, ItemContent, MoveHandler, Transcript},
     usage::UsageRing,
     work::Disclosure,
@@ -344,6 +344,9 @@ pub(crate) struct SessionView {
     _subscriptions: Vec<Subscription>,
     /// What the title bar reads besides the session.
     title_bar: TitleBarSources,
+    /// How much of the title bar shows, which its PR pill and its added
+    /// directories' button follow too.
+    title_fit: Entity<TitleFit>,
     /// The session's MCP servers, once it is loaded, for the mark in the
     /// composer's footer; a subagent's session, with no composer, has none.
     mcp: Option<Entity<McpStatus>>,
@@ -417,19 +420,11 @@ impl SessionView {
                 cx,
             )
         });
-        // Listed only, until [`Self::with_projects`] lets the user add.
-        let added_dirs = AddedDirs::of_session(
-            &daemon,
-            &session,
-            &workspace,
-            DirsAccess::ListOnly,
-            Kind::Session,
-            window,
-            cx,
-        );
+        let (added_dirs, title_fit) = Self::listed_dirs(&daemon, &session, &workspace, window, cx);
         let processes = cx.new(|_| Processes::new(daemon.clone(), session.id().clone()));
         let mut subscriptions =
             vec![
+                cx.observe(&title_fit, |_, _, cx| cx.notify()),
                 cx.subscribe_in(&settings, window, Self::on_settings_event),
                 // The rows say what the daemon read of each process.
                 cx.observe(&processes, |_, _, cx| cx.notify()),
@@ -490,6 +485,7 @@ impl SessionView {
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
             title_bar: TitleBarSources::default(),
+            title_fit,
             mcp: None,
             _tick: Self::tick(cx),
             handoff: handoff::Handoff::default(),
@@ -504,6 +500,31 @@ impl SessionView {
             .update(cx, |composer, _| composer.set_mcp(link));
         view.reported = Some(view.live());
         view
+    }
+
+    /// The session's added directories, listed only until
+    /// [`Self::with_projects`] lets the user add, and the title bar's fit,
+    /// which their button follows.
+    fn listed_dirs(
+        daemon: &Daemon,
+        session: &Session,
+        workspace: &WorkspaceRef,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> (Entity<AddedDirs>, Entity<TitleFit>) {
+        let access = DirsAccess::ListOnly;
+        let dirs = AddedDirs::of_session(
+            daemon,
+            session,
+            workspace,
+            access,
+            Kind::Session,
+            window,
+            cx,
+        );
+        let fit = cx.new(|_| TitleFit::new());
+        dirs.update(cx, |dirs, cx| dirs.set_title_fit(fit.clone(), cx));
+        (dirs, fit)
     }
 
     /// Redraws "Working for" every [`TICK`] while a turn runs.
@@ -622,6 +643,8 @@ impl SessionView {
             window,
             cx,
         );
+        let fit = self.title_fit.clone();
+        added_dirs.update(cx, |dirs, cx| dirs.set_title_fit(fit, cx));
         Self {
             added_dirs,
             title_bar: TitleBarSources {
@@ -2396,16 +2419,28 @@ impl SessionView {
         self.processes.update(cx, Processes::unfollow);
     }
 
+    /// How much of the title bar shows.
+    #[cfg(test)]
+    pub(crate) fn title_step(&self, cx: &App) -> Step {
+        self.title_fit.read(cx).step()
+    }
+
     /// The session's pull request, marked as its sidebar row marks it. A
     /// click shows it in the right panel.
     fn render_pr_mark(&self, cx: &Context<'_, Self>) -> Option<Button> {
         let (prs, _) = self.prs.as_ref()?;
         let mark = prs.read(cx).mark(&self.key())?;
         let id = mark.pr.id.clone();
+        let watched = match self.title_fit.read(cx).step() {
+            Step::Whole | Step::Counted => Watched::Words,
+            Step::Marked | Step::Bare => Watched::Eye,
+        };
         Some(
-            pr_pill("title-pr", &mark, cx.theme()).on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(SessionEvent::ShowPullRequest(id.clone()));
-            })),
+            pr_pill_as("title-pr", &mark, watched, cx.theme()).on_click(cx.listener(
+                move |_, _, _, cx| {
+                    cx.emit(SessionEvent::ShowPullRequest(id.clone()));
+                },
+            )),
         )
     }
 
@@ -2445,6 +2480,7 @@ impl SessionView {
         tools.extend(ended.map(IntoElement::into_any_element));
         bar.mark(self.render_pr_mark(cx).map(IntoElement::into_any_element))
             .tools(tools)
+            .fit(self.title_fit.clone())
     }
 
     /// The message held for when the turn ends, with a button to take it

@@ -2,45 +2,74 @@
 //! it draws over anything else, over its edge, or into the right panel.
 
 use super::*;
+use crate::title_bar::Step;
 
 /// The machine the lead runs on, by host, and its long label.
 const HOST: &str = "workstation";
 const MACHINE_LABEL: &str = "mjiang@workstation-lunar.cc.gatech.edu";
 
 /// The bar's parts, by element ID, as a person reads them left to right.
-const PARTS: [&str; 5] = [
+const PARTS: [&str; 6] = [
     "title-projects",
     "title-project-names",
+    "title-text",
     "title-machine",
     "title-pr",
     "added-dirs-button",
 ];
 
-/// The window widths the bar is checked at, the right panel open: wide,
-/// medium, and the narrowest window rho-ui allows (`window_min_size` in
-/// main.rs).
-const WIDTHS: [(f32, &str); 3] = [(1600., "wide"), (1200., "medium"), (720., "narrow")];
+/// The parts the bar keeps at every width.
+const KEPT: [&str; 2] = ["title-pr", "added-dirs-button"];
+
+/// The window widths the bar is checked at, the right panel open, and the
+/// step each leaves the bar at: wide, medium (the user's), and the
+/// narrowest window rho-ui allows (`window_min_size` in main.rs), whose
+/// pane is 176 px beside the open sidebar and panel.
+const WIDTHS: [(f32, &str, Step); 3] = [
+    (1600., "wide", Step::Whole),
+    (1200., "medium", Step::Whole),
+    (720., "narrow", Step::Bare),
+];
 
 /// A lead on a remote machine, in two long-named projects, its PR watched,
 /// with the right panel open: at each width, the title bar's parts keep
-/// apart, inside the bar, and the bar keeps out of the panel's tabs.
+/// apart, inside the bar, and the bar keeps out of the panel. At the
+/// narrowest, only the PR pill and the projects button stay, the button
+/// down to its count; widened again, the bar is whole.
 #[test]
 fn the_title_bar_gives_way_as_the_pane_narrows() {
     let (mut ui, _remote) = open_the_lead();
-    for (width, name) in WIDTHS {
-        ui.act(|window, cx| {
-            window.resize(size(px(width), px(800.)));
-            window.bounds_changed(cx);
-        });
-        ui.frame();
-        ui.frame();
+    let mut chip_widths = Vec::new();
+    for (width, name, step) in WIDTHS {
+        resize_to(&mut ui, width, step);
         ui.act(|window, _| {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                assert_parts_apart(window, name)
-            }));
+            assert_parts_apart(window, name, step);
+            chip_widths.push(window.find("added-dirs-button").bounds().size.width);
         });
         ui.shot(name);
     }
+    assert!(
+        chip_widths[2] < chip_widths[0],
+        "the narrow bar's button counts its projects: {chip_widths:?}"
+    );
+    assert_eq!(ui.label("added-dirs-button").as_deref(), Some("2 projects"));
+    resize_to(&mut ui, WIDTHS[0].0, Step::Whole);
+    ui.act(|window, _| assert_parts_apart(window, "wide again", Step::Whole));
+}
+
+/// Makes the window `width` wide, and waits for the title bar to settle at
+/// `step` and be drawn so.
+fn resize_to(ui: &mut Harness, width: f32, step: Step) {
+    ui.act(|window, cx| {
+        window.resize(size(px(width), px(800.)));
+        window.bounds_changed(cx);
+    });
+    ui.wait_until("the title bar's step", move |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| view.read(cx).title_step(cx) == step)
+    });
+    // The frame that took the last step measured; the next shows it.
+    ui.frame();
 }
 
 /// Opens the app on this machine and the workstation, whose lead works in
@@ -98,11 +127,6 @@ fn open_the_lead() -> (Harness, FakeDaemon) {
     ui.act(|window, cx| window.click(row, cx));
     ui.cx.update(PanelLayout::show);
     ui.wait_until("the lead's title bar, whole", |window, _, _| {
-        for part in PARTS {
-            if let Some(e) = window.try_find(part) {
-                eprintln!("PROBEW {part} {:?} {}", e.bounds(), e.visible());
-            }
-        }
         PARTS.iter().all(|&part| is_visible(window, part))
     });
     assert_eq!(
@@ -119,9 +143,10 @@ fn open_the_lead() -> (Harness, FakeDaemon) {
 /// The right panel's tabs for a lead.
 const TABS: [&str; 2] = ["panel-tab-work", "panel-tab-brief"];
 
-/// Every part of the title bar shows inside it, no two overlapping, and
-/// the bar ends where the right panel, and its tabs, begin.
-fn assert_parts_apart(window: &Window, width: &str) {
+/// The parts `step` shows, every one inside the title bar and no two
+/// overlapping, and those it gives up gone; the bar ends where the right
+/// panel, and its tabs, begin.
+fn assert_parts_apart(window: &Window, width: &str, step: Step) {
     let bar = window.find("title-bar").bounds();
     let panel = window.find("right-panel").bounds();
     assert!(
@@ -135,18 +160,18 @@ fn assert_parts_apart(window: &Window, width: &str) {
             "{width}: {tab} {tab_bounds:?} runs out of the panel {panel:?}"
         );
     }
-    let parts: Vec<_> = PARTS
-        .iter()
-        .map(|&part| (part, window.find(part).bounds()))
-        .collect();
-    eprintln!("PROBE {width}: bar {bar:?} panel {panel:?}");
-    for (p, b) in &parts {
-        eprintln!(
-            "PROBE   {p}: x {:.0}..{:.0}",
-            f32::from(b.left()),
-            f32::from(b.right())
-        );
+    let shown = |part: &&str| step != Step::Bare || KEPT.contains(part);
+    let (parts, gone): (Vec<&str>, Vec<&str>) = PARTS.into_iter().partition(shown);
+    for part in gone {
+        assert!(!is_visible(window, part), "{width}: {part} shows");
     }
+    let parts: Vec<_> = parts
+        .into_iter()
+        .map(|part| {
+            assert!(is_visible(window, part), "{width}: {part} is gone");
+            (part, window.find(part).bounds())
+        })
+        .collect();
     for &(part, bounds) in &parts {
         assert!(
             bounds.left() >= bar.left() && bounds.right() <= bar.right(),
