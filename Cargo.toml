@@ -42,8 +42,11 @@ rust-version = "1.98"
 # background work a session waits on (`awaited`), lists a session's tree
 # (`rho/session/tree`), previews a workspace rewind
 # (`rho/session/rewind/preview`) and rewinds as previewed
-# (`rho/session/rewind`).
-rho-protocol = "1.9.0"
+# (`rho/session/rewind`). 1.10 follows the job list by push
+# (`rho/job/list` `follow`, `rho/job/changed`, the `job_changes` hello
+# feature) and says which secrets an MCP server is missing
+# (`missing_secrets`).
+rho-protocol = "1.10.0"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.11.0", features = ["syntect"] }
 
@@ -123,3 +126,8 @@ enum_glob_use = "allow"                  # use Enum::* inside a function that ma
 [profile.dev.package."*"]
 opt-level = 3
 debug = "line-tables-only"
+
+# rho-protocol 1.10.0 from rho main (matthewyjiang/rho#2130 and #2126),
+# until rho 3.10.0 publishes it.
+[patch.crates-io]
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "30aa0732fe575c6fc71ea064470a529ba61df0a8" }
