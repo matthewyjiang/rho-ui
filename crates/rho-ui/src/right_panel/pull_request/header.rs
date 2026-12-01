@@ -12,8 +12,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Anchor, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _,
+    div, Anchor, AnyElement, Context, Div, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _,
 };
 use rho_ui_core::{
     LinkedPullRequest, PullRequestDetail, PullRequestId, PullRequestReview, PullRequestSummary,
@@ -21,7 +21,7 @@ use rho_ui_core::{
 
 use super::PullRequestSurface;
 use crate::{
-    design::TOOL,
+    design::{IconLine, OnIconLine, TOOL},
     pictures::Pictures,
     pr_mark::state_look,
     pull_requests::{PullRequests, Reading, Seen, Which},
@@ -46,6 +46,7 @@ pub(super) fn toolbar(
     reading: &Reading<'_>,
     which: &Which,
     choices: &[(&PullRequestId, Option<&str>)],
+    line: IconLine,
     cx: &Context<'_, PullRequestSurface>,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -63,10 +64,13 @@ pub(super) fn toolbar(
     let watched = reading.link.is_some_and(|link| link.watched);
     let asks = reading.seen.asks();
     let others = choices.iter().any(|(choice, _)| Some(*choice) != id);
+    // Beside the menu, whose label is Kit's and stays put, the text after
+    // it stays on the label's line.
+    let raised = (!others).then_some(line);
     let name = if others {
         Some(pr_menu(id, choices, cx))
     } else {
-        id.map(|id| pr_name(id, cx))
+        id.map(|id| pr_name(id, line, cx))
     };
     h_flex()
         .flex_shrink_0()
@@ -79,11 +83,9 @@ pub(super) fn toolbar(
         .text_color(theme.muted_foreground)
         .children(name)
         .when(linked.is_some(), |this| {
-            this.child(div().flex_shrink_0().child("· linked"))
+            this.child(suffix("· linked", raised))
         })
-        .when(watched, |this| {
-            this.child(div().flex_shrink_0().child("· watched"))
-        })
+        .when(watched, |this| this.child(suffix("· watched", raised)))
         .child(div().flex_1())
         .when_some(url, |this, url| {
             this.child(
@@ -118,11 +120,20 @@ pub(super) fn toolbar(
         .when(asks, |this| this.child(refresh_button(cx)))
 }
 
+/// `text` after the PR's name, raised onto the icons' line when it has one.
+fn suffix(text: &'static str, line: Option<IconLine>) -> Div {
+    div()
+        .flex_shrink_0()
+        .when_some(line, OnIconLine::on_icon_line)
+        .child(text)
+}
+
 /// The PR `id` names: its repository, then its number.
-fn pr_name(id: &PullRequestId, cx: &Context<'_, PullRequestSurface>) -> AnyElement {
+fn pr_name(id: &PullRequestId, line: IconLine, cx: &Context<'_, PullRequestSurface>) -> AnyElement {
     h_flex()
         .min_w_0()
         .gap_1()
+        .on_icon_line(line)
         .child(
             div()
                 .min_w_0()
