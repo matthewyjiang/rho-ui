@@ -139,7 +139,8 @@ pub(crate) struct DraftView {
     /// Counts the sessions the draft asked the app to open; only the
     /// latest is wanted.
     request: u64,
-    /// The user sent while the session was opening; it goes out once open.
+    /// The user sent while the session was opening; it goes out once open,
+    /// and, in the session's own checkout, followed.
     queued: bool,
     /// The first message went to the app to start in a session of its own
     /// ([`DraftEvent::StartIn`]).
@@ -514,8 +515,8 @@ impl DraftView {
     }
 
     /// Takes the session the app opened in `dir`, and sends a waiting
-    /// message. A draft in no project works in `dir`, its root, from then
-    /// on.
+    /// message, or, for the session's own, waits on for its attach. A
+    /// draft in no project works in `dir`, its root, from then on.
     pub(crate) fn open(
         &mut self,
         daemon: Daemon,
@@ -569,8 +570,9 @@ impl DraftView {
         cx.notify();
     }
 
-    /// Records the answer to the open session's attach. A session nothing
-    /// follows would be discarded under the draft, so a failure fails it.
+    /// Records the answer to the open session's attach, and sends a waiting
+    /// message. A session nothing follows would be discarded under the
+    /// draft, so a failure fails it.
     pub(crate) fn attached(
         &mut self,
         attached: Result<Attached, DaemonError>,
@@ -592,6 +594,9 @@ impl DraftView {
                 self.composer.update(cx, |composer, cx| {
                     composer.set_commands(session.commands(), cx);
                 });
+                if std::mem::take(&mut self.queued) {
+                    self.send(cx);
+                }
             }
             (Err(error), _) => self.fail(error.to_string(), cx),
             (Ok(_), _) => {}
@@ -650,10 +655,18 @@ impl DraftView {
         // In the project's checkout, the draft's own session takes it; in a
         // new worktree, or in no project, a session of its own.
         let own = !self.in_no_project(cx) && self.picker.read(cx).checkout(cx) == Checkout::Local;
+        let attaching =
+            matches!(&self.state, SessionState::Open { session, .. } if session.is_attaching());
         match (
             std::mem::replace(&mut self.state, SessionState::Started),
             own,
         ) {
+            // Its turn must reach the session live, not in the replay of an
+            // attach the daemon answers after it: it waits for the answer.
+            (state @ SessionState::Open { .. }, true) if attaching => {
+                self.state = state;
+                self.queued = true;
+            }
             (SessionState::Open { session, .. }, true) => {
                 cx.emit(DraftEvent::Start { session, prompt });
             }
@@ -696,6 +709,11 @@ impl DraftView {
 
 #[cfg(test)]
 impl DraftView {
+    /// Whether a message the user sent waits for the session, for UI tests.
+    pub(crate) fn waits_to_send(&self) -> bool {
+        self.queued
+    }
+
     /// The message the composer holds, attachments and all, for UI tests.
     pub(crate) fn composer_prompt(&self, cx: &App) -> Prompt {
         self.composer.read(cx).prompt(cx)
