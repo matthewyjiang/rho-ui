@@ -1302,27 +1302,25 @@ impl FakeDaemon {
     pub fn finish_background(&self, session: &UiSessionId, code: i32) {
         let mut state = self.service.lock();
         let turn = state.next_turn();
-        let session = state
-            .sessions
-            .get_mut(session.as_str())
-            .unwrap_or_else(|| panic!("the fake daemon has no session {session}"));
-        let process = session
-            .background
-            .iter_mut()
-            .find(|work| work.status == BackgroundStatus::Running)
-            .unwrap_or_else(|| panic!("session runs no background process to finish"));
-        process.status = BackgroundStatus::Completed;
-        process.exit_code = Some(code);
-        let told = format!("`{}` exited with {code}.", process.title);
-        let result = Card::new(
-            &format!("Completed · {}", process.title),
-            &told,
-            CardTone::Success,
-        );
-        session.report_background();
+        let session = state.session_mut(session);
+        let (result, told) = session.end_background(code);
         if session.turn.is_none() {
             session.wake(turn, &result, &told);
         }
+    }
+
+    /// Has `session`'s oldest running background process exit with exit
+    /// code `code`, as [`Self::finish_background`] does, but starts no
+    /// turn, as when the session holds its results: no job changes.
+    ///
+    /// # Panics
+    ///
+    /// If the session runs no background process: the test has a bug.
+    pub fn finish_background_held(&self, session: &UiSessionId, code: i32) {
+        self.service
+            .lock()
+            .session_mut(session)
+            .end_background(code);
     }
 
     /// Has `session`'s oldest running background process write `text` to
@@ -2417,6 +2415,30 @@ impl FakeSession {
     }
 
     /// Starts a background process `sleep 30` with ID `id`.
+    /// Ends the oldest running background process with exit code `code`,
+    /// and says so: the card that tells the model, and what it says.
+    ///
+    /// # Panics
+    ///
+    /// If the session runs no background process: the test has a bug.
+    fn end_background(&mut self, code: i32) -> (Card, String) {
+        let process = self
+            .background
+            .iter_mut()
+            .find(|work| work.status == BackgroundStatus::Running)
+            .unwrap_or_else(|| panic!("session runs no background process to finish"));
+        process.status = BackgroundStatus::Completed;
+        process.exit_code = Some(code);
+        let told = format!("`{}` exited with {code}.", process.title);
+        let result = Card::new(
+            &format!("Completed · {}", process.title),
+            &told,
+            CardTone::Success,
+        );
+        self.report_background();
+        (result, told)
+    }
+
     fn start_background(&mut self, id: String) {
         self.start_process(id, "sleep 30");
     }
@@ -3118,6 +3140,17 @@ async fn refuse(stream: impl AsyncRead + AsyncWrite, mismatch: VersionMismatch, 
 }
 
 impl State {
+    /// Session `id`.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no such session: the test has a bug.
+    fn session_mut(&mut self, id: &UiSessionId) -> &mut FakeSession {
+        self.sessions
+            .get_mut(id.as_str())
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"))
+    }
+
     /// Whether a new connection is closed unanswered, counting it off
     /// [`Self::turn_away`].
     fn turned_away(&mut self) -> bool {

@@ -4886,6 +4886,32 @@ fn a_turn_finished_off_screen_is_done_until_opened() {
     });
 }
 
+/// Background work a session waits on that ends with no turn to say so,
+/// as when the session holds its results, keeps the row waiting only until
+/// the sidebar next reads the sessions' background work: no job changes,
+/// so nothing is pushed.
+#[test]
+fn awaited_work_that_ends_with_no_turn_ends_the_wait() {
+    let script = Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("background-held", script);
+    ui.wait_until("the running job", |window, _, _| {
+        is_visible(window, "session-local-tui-1-busy")
+    });
+    ui.send_from_elsewhere(TUI_SESSION, "background", Send::Steer);
+    ui.wait_for_label(
+        "session-local-tui-1-background",
+        "Waiting on background work",
+    );
+    ui.fake()
+        .finish_background_held(&SessionId::from(TUI_SESSION), 0);
+    advance_until(&mut ui, crate::app::JOB_POLL, "the wait over", |ui| {
+        ui.label("session-local-tui-1-done").is_some()
+    });
+}
+
 /// A turn that ends off screen while the background process it started
 /// still runs leaves the row waiting on that work, not Done: neither the
 /// title nor a notification calls the user until the work ends and the

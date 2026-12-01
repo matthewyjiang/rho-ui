@@ -21,6 +21,11 @@ use rho_protocol::{
 use super::{Daemon, DaemonError};
 use crate::jobs::{awaiting, Jobs};
 
+/// The changes to the job list a connection receives, which
+/// [`super::DaemonEvents`] sends on as they arrive: kept for the
+/// connection's one [`Daemon::follow_jobs`], which takes them.
+pub(crate) type JobChanges = Arc<Mutex<Option<mpsc::UnboundedReceiver<JobChangedParams>>>>;
+
 impl Daemon {
     /// Lists the daemon's jobs once: the sessions with work under way,
     /// whichever client started them (a turn running or queued, a request
@@ -39,47 +44,69 @@ impl Daemon {
     ///
     /// Fails if the daemon rejects either request or the connection is gone.
     pub async fn jobs(&self) -> Result<Jobs, DaemonError> {
+        let (list, background) = self.list_jobs().await?;
+        Ok(Jobs::from_list(list.jobs, &background))
+    }
+
+    /// Follows the daemon's jobs on this connection, finished ones
+    /// included: the sidebar finds a job's starter among them, and the
+    /// background panel a run's end. The feed holds nothing until its first
+    /// [`JobFeed::refresh`]. A daemon without `job_changes` pushes nothing:
+    /// then each refresh lists its jobs again.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon rejects the request or the connection is gone,
+    /// and then it follows nothing; [`DaemonError::Refused`] once this
+    /// connection's jobs are followed already, since the changes of two
+    /// follows on one connection can't be told apart.
+    pub async fn follow_jobs(&self) -> Result<JobFeed, DaemonError> {
+        let source = if self.info.pushes_jobs {
+            let kept = || {
+                self.job_changes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+            };
+            let Some(changes) = kept().take() else {
+                return Err(DaemonError::Refused(
+                    "this connection follows the daemon's jobs already".to_owned(),
+                ));
+            };
+            // The changes arrive only after the answer, and wait for the
+            // feed in `changes` meanwhile.
+            let query = JobListQuery::following(FinishedJobs::Include);
+            match self.client.request::<methods::JobListQueried>(&query).await {
+                Ok(list) => Source::Pushed { list, changes },
+                // Refused, it follows nothing, so the next follow may.
+                Err(error) => {
+                    *kept() = Some(changes);
+                    return Err(error.into());
+                }
+            }
+        } else {
+            Source::Polled {
+                list: JobListResponse { jobs: Vec::new() },
+            }
+        };
+        Ok(JobFeed {
+            daemon: self.clone(),
+            source,
+            background: Vec::new(),
+            stale: true,
+        })
+    }
+
+    /// The whole job list, read once, and every loaded session's
+    /// background work.
+    async fn list_jobs(
+        &self,
+    ) -> Result<(JobListResponse, Vec<ListedSessionBackground>), DaemonError> {
         let (list, background) = futures::future::join(
             self.client.request::<methods::JobList>(&JobListParams {}),
             self.background(),
         )
         .await;
-        Ok(Jobs::from_list(list?.jobs, &background?))
-    }
-
-    /// Follows the daemon's jobs on this connection, finished ones
-    /// included: the sidebar finds a job's starter among them, and the
-    /// background panel a run's end. Follow once per connection: the
-    /// changes of an earlier follow on it could land in a later one.
-    ///
-    /// The feed holds nothing until its first [`JobFeed::refresh`]. A
-    /// daemon without `job_changes` pushes nothing: then each refresh lists
-    /// its jobs again.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the daemon rejects the request or the connection is gone;
-    /// then it follows nothing.
-    pub async fn follow_jobs(&self) -> Result<JobFeed, DaemonError> {
-        let mut feed = JobFeed {
-            daemon: self.clone(),
-            list: JobListResponse { jobs: Vec::new() },
-            background: Vec::new(),
-            changes: None,
-            stale: true,
-        };
-        if self.info.pushes_jobs {
-            // Routed before asking, so no change sent after the answer is
-            // lost.
-            let changes = self.jobs_route.follow();
-            let query = JobListQuery::following(FinishedJobs::Include);
-            feed.list = self
-                .client
-                .request::<methods::JobListQueried>(&query)
-                .await?;
-            feed.changes = Some(changes);
-        }
-        Ok(feed)
+        Ok((list?, background?))
     }
 
     /// Every loaded session's background work; none from a daemon that
@@ -104,21 +131,30 @@ impl Daemon {
 /// or its own timer, calling [`Self::elapsed`] when the timer wins.
 pub struct JobFeed {
     daemon: Daemon,
-    /// The jobs, as the last listing and the changes since left them.
-    list: JobListResponse,
+    source: Source,
     /// Each loaded session's background work, as last read.
     background: Vec<ListedSessionBackground>,
-    /// The changes the daemon pushes; `None` from one that pushes none.
-    changes: Option<mpsc::UnboundedReceiver<JobChangedParams>>,
     /// Whether the next [`Self::refresh`] has something to read: the
-    /// whole list from a daemon that pushes none, else the background work.
+    /// background work, and from a daemon that pushes nothing the list too.
     stale: bool,
+}
+
+/// How a [`JobFeed`] keeps its list current.
+enum Source {
+    /// By the changes the daemon pushes, applied to the list its follow
+    /// answered.
+    Pushed {
+        list: JobListResponse,
+        changes: mpsc::UnboundedReceiver<JobChangedParams>,
+    },
+    /// By listing again, from a daemon that pushes nothing.
+    Polled { list: JobListResponse },
 }
 
 impl std::fmt::Debug for JobFeed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JobFeed")
-            .field("jobs", &self.list.jobs.len())
+            .field("jobs", &self.list().jobs.len())
             .field("pushed", &self.is_pushed())
             .field("stale", &self.stale)
             .finish_non_exhaustive()
@@ -128,13 +164,20 @@ impl std::fmt::Debug for JobFeed {
 impl JobFeed {
     /// The jobs as they are now.
     pub fn jobs(&self) -> Jobs {
-        Jobs::from_list(self.list.jobs.clone(), &self.background)
+        Jobs::from_list(self.list().jobs.clone(), &self.background)
     }
 
     /// Whether the daemon pushes what changes. Without it, a caller lists
     /// again on a timer: [`Self::elapsed`], then [`Self::refresh`].
     pub fn is_pushed(&self) -> bool {
-        self.changes.is_some()
+        matches!(self.source, Source::Pushed { .. })
+    }
+
+    /// Whether a session waits on running background work that only a
+    /// read shows ends, such as a task process; [`Self::elapsed`] reads it
+    /// again then.
+    pub fn awaits_background(&self) -> bool {
+        !awaiting(&self.background).is_empty()
     }
 
     /// Waits for the daemon's next change and applies it, with every one
@@ -147,25 +190,25 @@ impl JobFeed {
     ///
     /// [`DaemonError::Closed`] once the connection has ended.
     pub async fn changed(&mut self) -> Result<(), DaemonError> {
-        let Some(changes) = self.changes.as_mut() else {
+        let Source::Pushed { list, changes } = &mut self.source else {
             return futures::future::pending().await;
         };
         let first = changes.next().await.ok_or(DaemonError::Closed)?;
         // A connection that ended after these says so at the next wait.
         let queued = std::iter::from_fn(|| changes.try_recv().ok());
         for changed in std::iter::once(first).chain(queued) {
-            self.stale |= moves_states(&self.list, &changed);
-            self.list.apply(changed);
+            self.stale |= moves_states(list, &changed);
+            list.apply(changed);
         }
         Ok(())
     }
 
     /// The caller's timer ran out with no change: from a daemon that
     /// pushes none, the list is due again; else the background work is,
-    /// while a session waits on some that only it shows, such as a task
-    /// process, in case that work ended with no turn to say so.
+    /// while [`Self::awaits_background`], in case that work ended with no
+    /// turn to say so, as when its results are held.
     pub fn elapsed(&mut self) {
-        self.stale |= !self.is_pushed() || !awaiting(&self.background).is_empty();
+        self.stale |= !self.is_pushed() || self.awaits_background();
     }
 
     /// Reads again what is due ([`Self::changed`], [`Self::elapsed`]); a
@@ -179,20 +222,18 @@ impl JobFeed {
         if !self.stale {
             return Ok(());
         }
-        if self.is_pushed() {
-            self.background = self.daemon.background().await?;
-        } else {
-            let (list, background) = futures::future::join(
-                self.daemon
-                    .client
-                    .request::<methods::JobList>(&JobListParams {}),
-                self.daemon.background(),
-            )
-            .await;
-            (self.list, self.background) = (list?, background?);
+        match &mut self.source {
+            Source::Pushed { .. } => self.background = self.daemon.background().await?,
+            Source::Polled { list } => (*list, self.background) = self.daemon.list_jobs().await?,
         }
         self.stale = false;
         Ok(())
+    }
+
+    fn list(&self) -> &JobListResponse {
+        match &self.source {
+            Source::Pushed { list, .. } | Source::Polled { list } => list,
+        }
     }
 }
 
@@ -206,43 +247,4 @@ fn moves_states(list: &JobListResponse, changed: &JobChangedParams) -> bool {
                 .find(|listed| listed.id == job.id)
                 .is_none_or(|listed| listed.state != job.state)
         })
-}
-
-/// Where this connection's `rho/job/changed` goes: to the feed that
-/// follows the job list, once one does. Shared by the [`Daemon`] that
-/// follows and the [`super::DaemonEvents`] that receives them.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct JobsRoute(Arc<Mutex<Option<mpsc::UnboundedSender<JobChangedParams>>>>);
-
-impl JobsRoute {
-    /// Sends the changes to the receiver this returns from now on, in
-    /// place of any earlier one.
-    fn follow(&self) -> mpsc::UnboundedReceiver<JobChangedParams> {
-        let (sender, receiver) = mpsc::unbounded();
-        *self.lock() = Some(sender);
-        receiver
-    }
-
-    /// Hands `changed` to the feed, if one follows the jobs.
-    pub(crate) fn send(&self, changed: JobChangedParams) {
-        let mut route = self.lock();
-        if route
-            .as_ref()
-            .is_some_and(|sender| sender.unbounded_send(changed).is_err())
-        {
-            // The feed is gone.
-            *route = None;
-        }
-    }
-
-    /// The connection ended: the feed's wait says so.
-    pub(crate) fn close(&self) {
-        *self.lock() = None;
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<mpsc::UnboundedSender<JobChangedParams>>> {
-        // Each use replaces or reads the sender whole, so a panic can't
-        // leave it half-written.
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
 }

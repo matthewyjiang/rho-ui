@@ -1701,14 +1701,18 @@ impl Drop for Locked<'_> {
 /// Whether job lists `a` and `b` differ in no more than how long each turn
 /// under way has run.
 fn same_but_time(a: &JobListResponse, b: &JobListResponse) -> bool {
-    let timeless = |list: &JobListResponse| {
-        let mut list = list.clone();
-        for live in list.jobs.iter_mut().filter_map(|job| job.live.as_mut()) {
-            live.turn_elapsed_ms = live.turn_elapsed_ms.map(|_| 0);
+    let timeless = |job: &JobSummary| {
+        let mut job = job.clone();
+        if let Some(live) = &mut job.live {
+            live.turn_elapsed_ms = None;
         }
-        list
+        job
     };
-    timeless(a) == timeless(b)
+    a.jobs.len() == b.jobs.len()
+        && a.jobs
+            .iter()
+            .zip(&b.jobs)
+            .all(|(a, b)| a == b || timeless(a) == timeless(b))
 }
 
 /// No settings: every `rho/config/*` method answers rho-protocol's default,

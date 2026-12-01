@@ -25,22 +25,24 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
     },
     time::Duration,
 };
 
+use futures::channel::mpsc;
 use rho_protocol::{
     methods, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo, ConfigGetParams,
     ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams, ConfigSetParams,
     ConfigWriter, DaemonFeature, DaemonNotification, DeleteWork, DetachReason, ErrorCode,
-    FrameError, HelloResponse, IdempotencyKey, IdleWake, LoginId, LoginOutcome, LoginPrompt,
-    ModelListParams, Notifications, RestartParams, SessionAnswerParams, SessionAttachParams,
-    SessionBackgroundStopParams, SessionCancelParams, SessionChange, SessionConfigureParams,
-    SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionHoldParams,
-    SessionListParams, SessionNewParams, SessionObserveParams, SessionPromptParams,
-    SessionRenameParams, SessionSteerParams, SessionSurfaceActionParams, SessionUnsteerParams,
-    SettingChange, SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    FrameError, HelloResponse, IdempotencyKey, IdleWake, JobChangedParams, LoginId, LoginOutcome,
+    LoginPrompt, ModelListParams, Notifications, RestartParams, SessionAnswerParams,
+    SessionAttachParams, SessionBackgroundStopParams, SessionCancelParams, SessionChange,
+    SessionConfigureParams, SessionDeleteParams, SessionDetachParams, SessionForkParams,
+    SessionHoldParams, SessionListParams, SessionNewParams, SessionObserveParams,
+    SessionPromptParams, SessionRenameParams, SessionSteerParams, SessionSurfaceActionParams,
+    SessionUnsteerParams, SettingChange, SignIn, StatusParams, StopParams, TurnOutcome,
+    UnsteerOutcome,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -83,8 +85,8 @@ mod tree;
 mod worktrees;
 
 pub use config_files::{HooksFileRead, TableRead};
+use jobs::JobChanges;
 pub use jobs::JobFeed;
-use jobs::JobsRoute;
 pub use marks::SessionMark;
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
 pub use plugins::{Enablement, IfExists, PluginError};
@@ -534,14 +536,9 @@ pub enum DaemonEvent {
 /// The daemon's event stream. It ends when the connection does.
 pub struct DaemonEvents {
     notifications: Notifications,
-    /// Where the job list's changes go: they are no event of their own.
-    jobs: JobsRoute,
-}
-
-impl Drop for DaemonEvents {
-    fn drop(&mut self) {
-        self.jobs.close();
-    }
+    /// Where the job list's changes go, to [`Daemon::follow_jobs`]'s feed:
+    /// they are no event of their own. Dropping it ends the feed.
+    job_changes: mpsc::UnboundedSender<JobChangedParams>,
 }
 
 impl std::fmt::Debug for DaemonEvents {
@@ -555,7 +552,7 @@ impl DaemonEvents {
     pub async fn recv(&mut self) -> Option<DaemonEvent> {
         loop {
             let Some(notification) = self.notifications.recv().await else {
-                self.jobs.close();
+                self.job_changes.close_channel();
                 return None;
             };
             match notification {
@@ -605,7 +602,10 @@ impl DaemonEvents {
                 DaemonNotification::DaemonStopping(stopping) => {
                     return Some(DaemonEvent::Stopping(stopping.ending));
                 }
-                DaemonNotification::JobChanged(changed) => self.jobs.send(changed),
+                // Only a feed follows them, which may have ended.
+                DaemonNotification::JobChanged(changed) => {
+                    let _ = self.job_changes.unbounded_send(changed);
+                }
                 // Other clients' settings, which this client does not use.
                 _ => {}
             }
@@ -627,8 +627,8 @@ pub struct Daemon {
     /// `MethodNotFound`: this connection lists with `rho/session/list`
     /// alone from then on, and a new one asks again.
     plain_lists: Arc<AtomicBool>,
-    /// Where `rho/job/changed` goes, for [`Self::follow_jobs`].
-    jobs_route: JobsRoute,
+    /// The job list's changes, for [`Self::follow_jobs`] to take.
+    job_changes: JobChanges,
 }
 
 /// The machine the daemon runs on, as the sessions this client opens see it.
@@ -770,18 +770,19 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         skew: hello.skew.map(|skew| skew.restart),
         home: machine.home,
     };
+    let (sender, changes) = mpsc::unbounded();
     let daemon = Daemon {
         client: Arc::new(client),
         info: Arc::new(info),
         environment: Arc::new(machine.environment),
         link: machine.link,
         plain_lists: Arc::default(),
-        jobs_route: JobsRoute::default(),
+        job_changes: Arc::new(Mutex::new(Some(changes))),
     };
     // Each event with when it happened, and a card with what it is about.
     let events = DaemonEvents {
         notifications: notifications.with_session_event_envelopes(),
-        jobs: daemon.jobs_route.clone(),
+        job_changes: sender,
     };
     Ok((daemon, events))
 }

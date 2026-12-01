@@ -577,7 +577,7 @@ impl Place {
 mod tests {
     use super::*;
 
-    /// The saved-session listing and the job poll each say why they were
+    /// The saved-session listing and the job listing each say why they were
     /// refused; one succeeding never clears or hides the other's reason,
     /// and a new connection starts both over.
     #[test]
@@ -619,7 +619,7 @@ mod tests {
                 (Listing::Jobs, "no jobs".to_owned())
             ]
         );
-        // The job poll recovers; the saved list still fails.
+        // The job listing recovers; the saved list still fails.
         assert!(machines.set_error(&id, Listing::Jobs, None));
         assert_eq!(
             refused(&machines),

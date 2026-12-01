@@ -184,7 +184,7 @@ impl DraftRow {
     }
 }
 
-/// A [`JobSession`] as last polled, with the moment its activity began.
+/// A [`JobSession`] as last listed, with the moment its activity began.
 struct JobClock {
     id: SessionKey,
     activity: Activity,
@@ -619,7 +619,7 @@ impl SessionList {
     /// here takes its activity from them, and one the saved list doesn't
     /// have gets a row while its job lasts, and after while unseen, until
     /// the daemon's next list. A job that goes on keeps the moment its
-    /// activity began, so its clock doesn't jump between polls.
+    /// activity began, so its clock doesn't jump between listings.
     pub(crate) fn set_jobs(
         &mut self,
         machine: &MachineId,
@@ -741,8 +741,8 @@ impl SessionList {
             .iter()
             .any(|open| open.live.id == *id && open.live.activity.is_idle());
         self.live.retain(|open| open.live.id != *id);
-        // The view saw the session settle, perhaps after the last poll of
-        // the jobs, which may still have it working: the next poll says.
+        // The view saw the session settle, perhaps after the last listing
+        // of the jobs, which may still have it working: the next one says.
         if settled {
             self.jobs.retain(|job| job.id != *id);
         }
@@ -1515,7 +1515,7 @@ mod tests {
 
     /// A running session the saved list lacks, such as one that has saved
     /// nothing yet, is listed while its job lasts. An open session's own
-    /// view outranks the poll. One the daemon never lists, as a fork, is
+    /// view outranks the job list. One the daemon never lists, as a fork, is
     /// never Done: it goes with the list that follows its turn.
     #[test]
     fn a_job_without_a_saved_session_gets_a_row_while_it_runs() {
@@ -1752,7 +1752,7 @@ mod tests {
         list.set_live(live("a", None, Activity::Idle), 0, None, 11);
         assert!(done(&mut list), "done once the background work ends");
 
-        // A view let go as its turn ends knows more than the last poll,
+        // A view let go as its turn ends knows more than the last listing,
         // which still had the turn running.
         list.set_live(live("a", None, Activity::Working(now)), 0, None, 12);
         list.set_jobs(&here(), vec![job("a", JobActivity::Working, None)], now, 12);

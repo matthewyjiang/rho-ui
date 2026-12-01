@@ -3,7 +3,17 @@
 //! ([`rho_ui_core::JobFeed`]), and asking now and then for the upgrade it
 //! waits to run ([`UPGRADE_POLL`]).
 
-use std::pin::pin;
+/// How often a daemon that pushes its job list is asked again for the
+/// sessions' background work while one waits on some, such as a task
+/// process: work that ends starts a turn, a pushed change that reads it
+/// again, but work whose results are held ends with none. One read of it
+/// was 83 bytes asked and 888 answered on a daemon with two sessions'
+/// work listed, so asking every 10 s is about 0.8 kbit/s while work runs,
+/// under the 1 kbit/s an idle connection may take, and nothing at all
+/// once it ends.
+const AWAITED_POLL: Duration = Duration::from_secs(10);
+
+use std::{pin::pin, time::Duration};
 
 use futures::future::{self, Either};
 use gpui_kit::{AsyncApp, Context, Task, WeakEntity};
@@ -72,17 +82,26 @@ impl RhoApp {
                     }
                 }
                 // A daemon that pushes its changes is asked again only for
-                // the upgrade, and for what a refused read missed.
-                let wait = match asked_upgrade {
-                    Some(at) if feed.is_pushed() && read.is_ok() => {
+                // the upgrade and the work it doesn't push; one that refused
+                // a read, or pushes nothing, every second, without the
+                // pushes hurrying a refused read.
+                let timer = |wait| cx.background_executor().timer(wait);
+                let woke = if read.is_err() || !feed.is_pushed() {
+                    timer(JOB_POLL).await;
+                    None
+                } else {
+                    let upgrade = asked_upgrade.map_or(Duration::ZERO, |at| {
                         UPGRADE_POLL.saturating_sub(now.saturating_duration_since(at))
+                    });
+                    let wait = if feed.awaits_background() {
+                        upgrade.min(AWAITED_POLL)
+                    } else {
+                        upgrade
+                    };
+                    match future::select(pin!(feed.changed()), timer(wait)).await {
+                        Either::Left((changed, _)) => Some(changed),
+                        Either::Right(_) => None,
                     }
-                    _ => JOB_POLL,
-                };
-                let timer = cx.background_executor().timer(wait);
-                let woke = match future::select(pin!(feed.changed()), timer).await {
-                    Either::Left((changed, _)) => Some(changed),
-                    Either::Right(_) => None,
                 };
                 match woke {
                     // The event pump reports the connection's end.

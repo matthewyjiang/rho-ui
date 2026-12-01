@@ -112,7 +112,7 @@ pub(crate) const JOB_POLL: Duration = Duration::from_secs(1);
 /// How often to ask a daemon for the upgrade it waits to run when its jobs
 /// stay the same. `rho/daemon/status` reads the daemon's settings and its
 /// credential store each time, a D-Bus call on Linux, so it isn't asked
-/// with every job poll. An upgrade appears when rho is replaced, which
+/// with every job listing. An upgrade appears when rho is replaced, which
 /// rho-ui asks after at once when it updates rho itself; one replaced from
 /// a terminal shows within this.
 pub(crate) const UPGRADE_POLL: Duration = Duration::from_secs(30);
@@ -219,7 +219,7 @@ struct Connection {
     task: Task<()>,
     /// Follows the daemon's jobs while connected; see [`jobs`].
     jobs_task: Task<()>,
-    /// The jobs as last polled, to tell when they change; `None` until
+    /// The jobs as last listed, to tell when they change; `None` until
     /// the connection's first listing, which always reaches the sidebar.
     jobs: Option<Vec<Job>>,
     /// The latest `list_sessions`; a newer refresh replaces it.
