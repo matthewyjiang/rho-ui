@@ -21,38 +21,71 @@ const PARTS: [&str; 6] = [
 /// The parts the bar keeps at every width.
 const KEPT: [&str; 2] = ["title-pr", "added-dirs-button"];
 
+/// The lead's title, 57 characters.
+const TITLE: &str = "Deploy the KUKA policy through the XR trajectory pipeline";
+
+/// The characters of a long title the bar keeps before it gives up a part
+/// (`TITLE_LEAST_CHARS` in `title_bar.rs`).
+const TITLE_KEEPS: f32 = 20.;
+
 /// The window widths the bar is checked at, the right panel open, and the
-/// step each leaves the bar at: wide, medium (the user's), and the
-/// narrowest window rho-ui allows (`window_min_size` in main.rs), whose
-/// pane is 176 px beside the open sidebar and panel.
+/// step each leaves the bar at: wide, medium (the user's, whose chips go
+/// compact so the title keeps its least), and the narrowest window rho-ui
+/// allows (`window_min_size` in main.rs), whose pane is 176 px beside the
+/// open sidebar and panel.
 const WIDTHS: [(f32, &str, Step); 3] = [
     (1600., "wide", Step::Whole),
-    (1200., "medium", Step::Whole),
+    (1200., "medium", Step::Compact),
     (720., "narrow", Step::Bare),
 ];
 
 /// A lead on a remote machine, in two long-named projects, its PR watched,
 /// with the right panel open: at each width, the title bar's parts keep
-/// apart, inside the bar, and the bar keeps out of the panel. At the
-/// narrowest, only the PR pill and the projects button stay, the button
-/// down to its count; widened again, the bar is whole.
+/// apart, inside the bar, and the bar keeps out of the panel. The project
+/// names give way harder than the title, and the chips go compact before
+/// the title is cut below 20 characters. At the narrowest, only the PR
+/// pill and the projects button stay; widened again, the bar is whole.
 #[test]
 fn the_title_bar_gives_way_as_the_pane_narrows() {
     let (mut ui, _remote) = open_the_lead();
-    let mut chip_widths = Vec::new();
-    for (width, name, step) in WIDTHS {
-        resize_to(&mut ui, width, step);
-        ui.act(|window, _| {
-            assert_parts_apart(window, name, step);
-            chip_widths.push(window.find("added-dirs-button").bounds().size.width);
-        });
+    // Wide enough for every part whole: their natural widths.
+    resize_to(&mut ui, 3600., Step::Whole);
+    let width = |ui: &mut Harness, id: &'static str| f32::from(ui.bounds_of(id).size.width);
+    let names_whole = width(&mut ui, "title-project-names");
+    let title_whole = width(&mut ui, "title-text");
+    let chip_whole = width(&mut ui, "added-dirs-button");
+    let pill_whole = width(&mut ui, "title-pr");
+    let chars = f32::from(u8::try_from(TITLE.chars().count()).expect("a short title"));
+    let title_least = title_whole * TITLE_KEEPS / chars;
+    for (window_width, name, step) in WIDTHS {
+        resize_to(&mut ui, window_width, step);
+        ui.act(|window, _| assert_parts_apart(window, name, step));
         ui.shot(name);
+        if step == Step::Bare {
+            continue;
+        }
+        let (names, title) = (
+            width(&mut ui, "title-project-names"),
+            width(&mut ui, "title-text"),
+        );
+        assert!(
+            2. * names / names_whole < title / title_whole,
+            "{name}: the names ({names} of {names_whole}) give way at least twice as hard as the title ({title} of {title_whole})"
+        );
+        assert!(
+            title >= title_least,
+            "{name}: the title keeps {TITLE_KEEPS} characters, {title_least} px: {title}"
+        );
     }
-    assert!(
-        chip_widths[2] < chip_widths[0],
-        "the narrow bar's button counts its projects: {chip_widths:?}"
-    );
+    // Compact at medium and narrow: the button counts, the pill has its eye.
+    resize_to(&mut ui, WIDTHS[1].0, Step::Compact);
+    assert!(width(&mut ui, "added-dirs-button") < chip_whole);
+    assert!(width(&mut ui, "title-pr") < pill_whole);
     assert_eq!(ui.label("added-dirs-button").as_deref(), Some("2 projects"));
+    assert_eq!(
+        ui.label("title-pr").as_deref(),
+        Some("#12, checks failing, watched by the agent")
+    );
     resize_to(&mut ui, WIDTHS[0].0, Step::Whole);
     ui.act(|window, _| assert_parts_apart(window, "wide again", Step::Whole));
 }
@@ -103,7 +136,7 @@ fn open_the_lead() -> (Harness, FakeDaemon) {
     remote.save_lead(
         "lead",
         Path::new("/home/mjiang/.rho/leads/deploy"),
-        "Deploy the KUKA policy through the XR trajectory pipeline",
+        TITLE,
         &projects,
     );
     keep(&remote, &["lead"]);

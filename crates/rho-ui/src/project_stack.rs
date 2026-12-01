@@ -285,6 +285,13 @@ impl RenderOnce for ProjectStack {
     }
 }
 
+/// How wide a stack of `count` projects' badges of side `side` stands,
+/// overlapped: what a line holding one keeps for it.
+pub(crate) fn stacked_width(count: usize, side: Rems) -> Rems {
+    let tiles = u8::try_from(count.clamp(1, MAX_TILES)).unwrap_or(1);
+    Rems(side.0 * (1. + STACKED_STEP * f32::from(tiles - 1)))
+}
+
 /// How far apart a stack's badges of side `side` start, `fanned` of the way
 /// from overlapped to `gap` apart.
 fn stack_step(side: Pixels, gap: Pixels, fanned: f32) -> Pixels {

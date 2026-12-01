@@ -10,8 +10,10 @@
 //! panel is hidden, the toggle that shows it.
 //!
 //! Short of room, the bar's text gives way first, each part cut with an
-//! ellipsis and whole in a tooltip; the PR pill and the controls keep
-//! whole. Narrower still, its parts give way in steps (see [`fit`]).
+//! ellipsis and whole in a tooltip, the project names and the machine's
+//! label harder than the title, which keeps about 20 characters. Narrower
+//! still, its parts give way in steps (see [`fit`]): the chips go compact,
+//! then the title gives up its least, then the path goes.
 //!
 //! Kit's `Breadcrumb` separates its items with chevrons and gives UI tests
 //! no way to find them; this bar uses slashes, and tests find each step.
@@ -29,8 +31,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, rems, AnyElement, App, Bounds, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    ParentElement as _, Pixels, Rems, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Window,
 };
 
 use crate::{
@@ -64,10 +66,44 @@ const BADGE_REMS: f32 = 1.375;
 /// as a gap before the next slash.
 const PARENT_CHARS: usize = 32;
 
-/// The least room the path keeps before the bar gives up a part: two
-/// stacked badges (34 px, measured), their gap and the first characters of
-/// the names ("kuka…", about 38 px). 80 px at the default scale.
-const PATH_LEAST_REMS: f32 = 5.;
+/// The characters of a long title the bar keeps before it gives up a
+/// part; the chips go compact first.
+const TITLE_LEAST_CHARS: usize = 20;
+
+/// The characters of a stub: the least of the project names, and what is
+/// left of the title just before the path goes.
+const STUB_CHARS: usize = 4;
+
+/// A character of the bar's text, on average: the title's averages 7.65
+/// px (measured: "Deploy the KUKA policy through the XR trajectory
+/// pipeline", 57 characters in 436 px at a 16 px rem), the names' 7.3
+/// (50 characters in 365 px). So [`TITLE_LEAST_CHARS`] and the ellipsis
+/// keep 170 px.
+const CHAR_REMS: f32 = 0.48;
+
+/// The ellipsis after a cut text, and the slack GPUI's cut keeps: it
+/// sums the characters' advances, which runs wider than the shaped text.
+/// Measured: a 38.7 px box kept only "ku…" of the names; 16 px keeps
+/// [`STUB_CHARS`] of them.
+const ELLIPSIS_REMS: f32 = 1.;
+
+/// A slash between two steps of the path, with the gaps either side
+/// (`gap_3`): 31 px measured, rounded up to 32.
+const SLASH_REMS: f32 = 2.;
+
+/// The repository button after the projects: Kit's small icon button (24
+/// px) and the gap before it (`gap_1`).
+const REPO_REMS: f32 = 1.75;
+
+/// The machine tag at its least, its icon alone, and the gap before it
+/// (`gap_2`): the pill's padding either side, Kit's extra-small icon (0.75
+/// rem) and its 1 px border; 34 px at a 16 px rem.
+const MACHINE_LEAST_REMS: f32 = 0.5 + 2. * pill::PAD_X.0 + 0.75 + 0.125;
+
+/// How much harder than the title the project names and the machine's
+/// label give way, each by its length: the badges stand for the names, as
+/// the tag's icon does for the label, each whole in a tooltip.
+const GIVES_WAY_HARDER: f32 = 4.;
 
 /// Shows what a step links to.
 type Go = Box<dyn Fn(&mut Window, &mut App)>;
@@ -109,6 +145,8 @@ struct Path {
 /// The projects at the head of the bar.
 struct Project {
     stack: ProjectStack,
+    /// How many there are, which the stack's width follows.
+    count: usize,
     names: SharedString,
     /// The first project's name: the one a new session starts in.
     first: SharedString,
@@ -123,6 +161,7 @@ impl TitleBar {
             path: Path {
                 project: first.map(|first| Project {
                     stack: ProjectStack::new("title-projects", projects, rems(BADGE_REMS)),
+                    count: projects.len(),
                     names: project_stack::names(projects, Naming::Short),
                     first: first.short_name.clone(),
                 }),
@@ -194,9 +233,10 @@ impl RenderOnce for TitleBar {
             fit,
         } = self;
         let step = fit.as_ref().map_or(Step::Whole, |fit| fit.read(cx).step());
+        let least = path.least(step);
         let (path_probe, right_probe, bar_probe) = match fit {
             Some(fit) => {
-                let (path, right, bar) = Probes::new(fit, window).canvases();
+                let (path, right, bar) = Probes::new(fit, least, window).canvases();
                 (Some(path), Some(right), Some(bar))
             }
             None => (None, None, None),
@@ -235,10 +275,39 @@ impl RenderOnce for TitleBar {
 }
 
 impl Path {
+    /// The least the path takes at `step`: its projects' badges, the stub
+    /// of their names and the repository button, a slash after each step,
+    /// the title as `step` keeps it, and the machine's icon.
+    fn least(&self, step: Step) -> Rems {
+        if !step.shows_path() {
+            return Rems(0.);
+        }
+        let project = self.project.as_ref().map_or(0., |project| {
+            let repo = self.repo_page.as_ref().map_or(0., |_| REPO_REMS);
+            project.least().0 + repo + SLASH_REMS
+        });
+        let parents: f32 = self.parents.iter().map(|_| SLASH_REMS).sum();
+        Rems(project + parents + self.title_least(step).0)
+    }
+
+    /// The least of the title and the machine's tag after it, at `step`.
+    fn title_least(&self, step: Step) -> Rems {
+        let machine = self.machine.as_ref().map_or(0., |_| MACHINE_LEAST_REMS);
+        Rems(title_keeps(&self.title, step).width().0 + machine)
+    }
+
     /// The path, taking the bar's room up to the mark: only the room, to
     /// move the window by, where `step` doesn't show it.
     fn render(self, step: Step, window: &mut Window, cx: &mut App) -> Div {
         let shown = step.shows_path();
+        let (project_least, title_least) = (
+            self.project.as_ref().map(|project| {
+                let repo = self.repo_page.as_ref().map_or(0., |_| REPO_REMS);
+                Rems(project.least().0 + repo)
+            }),
+            self.title_least(step),
+        );
+        let keeps = title_keeps(&self.title, step);
         let Self {
             project,
             repo_page,
@@ -294,8 +363,8 @@ impl Path {
             .gap_3()
             .when(has_project && shown, |bar| {
                 bar.child(
-                    h_flex()
-                        .min_w_0()
+                    gives_way_harder(h_flex())
+                        .when_some(project_least, Styled::min_w)
                         .gap_1()
                         .children(project)
                         .children(repo_page),
@@ -305,15 +374,15 @@ impl Path {
             .when(shown, |bar| bar.children(parents))
             // Takes the bar's room up to the controls, so all of it moves
             // the window where the app draws the title bar. Short of room,
-            // it gives way with the project names, each by its share of
-            // their length, down to the machine's icon.
+            // it gives way after the project names, down to what `step`
+            // keeps of the title and the machine's icon.
             .child(
                 div()
                     .id("session-title")
                     .test_support()
                     .aria_label(title.clone())
                     .flex_auto()
-                    .min_w_0()
+                    .min_w(title_least)
                     .h_full()
                     .flex()
                     .items_center()
@@ -322,7 +391,7 @@ impl Path {
                     .moves_window(DragArea::SessionTitle, window, cx)
                     .when(shown, |row| {
                         let text = div().id("title-text").on_icon_line(line);
-                        row.child(whole_on_hover(text, title).test_support())
+                        row.child(keeps.apply(whole_on_hover(text, title)).test_support())
                             .children(machine.map(|tag| machine_tag(tag, cx.theme())))
                     }),
             )
@@ -334,18 +403,18 @@ impl Path {
 /// how wide the bar is.
 struct Probes {
     fit: Entity<TitleFit>,
-    /// The path's least room and the gap after it.
+    /// The path's least at the bar's step, and the gap after it.
     least: Pixels,
     path_left: Rc<Cell<Pixels>>,
     right_width: Rc<Cell<Pixels>>,
 }
 
 impl Probes {
-    fn new(fit: Entity<TitleFit>, window: &Window) -> Self {
+    fn new(fit: Entity<TitleFit>, least: Rems, window: &Window) -> Self {
         let rem = window.rem_size();
         Self {
             fit,
-            least: rems(PATH_LEAST_REMS).to_pixels(rem) + space::SIBLING.to_pixels(rem),
+            least: least.to_pixels(rem) + space::SIBLING.to_pixels(rem),
             path_left: Rc::default(),
             right_width: Rc::default(),
         }
@@ -416,6 +485,7 @@ fn project_step(project: Project, go: Option<Go>, line: IconLine, cx: &App) -> A
         stack,
         names,
         first,
+        ..
     } = project;
     let step = h_flex()
         .min_w_0()
@@ -423,12 +493,13 @@ fn project_step(project: Project, go: Option<Go>, line: IconLine, cx: &App) -> A
         .text_color(muted)
         .child(stack)
         .child(
-            whole_on_hover(
-                div().id("title-project-names").on_icon_line(line),
-                names.clone(),
-            )
-            .test_support()
-            .aria_label(names),
+            Keeps::of(&names, STUB_CHARS)
+                .apply(whole_on_hover(
+                    div().id("title-project-names").on_icon_line(line),
+                    names.clone(),
+                ))
+                .test_support()
+                .aria_label(names),
         );
     match go {
         Some(go) => step
@@ -451,9 +522,8 @@ const MACHINE_LABEL_REMS: f32 = 10.;
 
 /// The tag after the title naming the session's machine, by icon and label.
 fn machine_tag(MachineTag { label, icon }: MachineTag, theme: &Theme) -> impl IntoElement {
-    Tag::secondary()
-        .pill(theme)
-        .min_w_0()
+    gives_way_harder(Tag::secondary().pill(theme))
+        .min_w(rems(MACHINE_LEAST_REMS - 0.5))
         .overflow_hidden()
         .child(
             h_flex()
@@ -485,6 +555,68 @@ fn whole_on_hover(line: Stateful<Div>, text: SharedString) -> Stateful<Div> {
         .truncate()
         .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
         .child(text)
+}
+
+impl Project {
+    /// Its badges overlapped, and the stub of its names after them
+    /// (`gap_2`).
+    fn least(&self) -> Rems {
+        let badges = project_stack::stacked_width(self.count, rems(BADGE_REMS));
+        Rems(badges.0 + 0.5 + Keeps::of(&self.names, STUB_CHARS).width().0)
+    }
+}
+
+/// What a line of the bar's text keeps when it gives way.
+#[derive(Clone, Copy)]
+enum Keeps {
+    /// All of it, as it is no longer than what it would keep; about this
+    /// wide.
+    Whole(Rems),
+    /// Its first characters and an ellipsis, this wide.
+    Cut(Rems),
+}
+
+impl Keeps {
+    /// What `text` keeps of itself: `chars` characters.
+    fn of(text: &str, chars: usize) -> Self {
+        let width = |chars: usize| CHAR_REMS * f32::from(u16::try_from(chars).unwrap_or(u16::MAX));
+        match text.chars().count() {
+            count if count <= chars => Self::Whole(Rems(width(count))),
+            _ => Self::Cut(Rems(width(chars) + ELLIPSIS_REMS)),
+        }
+    }
+
+    fn width(self) -> Rems {
+        match self {
+            Self::Whole(width) | Self::Cut(width) => width,
+        }
+    }
+
+    /// Holds `line` to what it keeps.
+    fn apply<E: Styled>(self, line: E) -> E {
+        match self {
+            Self::Whole(_) => line.flex_shrink_0(),
+            Self::Cut(width) => line.min_w(width),
+        }
+    }
+}
+
+/// What the title keeps at `step`: about [`TITLE_LEAST_CHARS`] characters
+/// while the step holds it, then a stub.
+fn title_keeps(title: &str, step: Step) -> Keeps {
+    let chars = if step.holds_title() {
+        TITLE_LEAST_CHARS
+    } else {
+        STUB_CHARS
+    };
+    Keeps::of(title, chars)
+}
+
+/// `part`, giving way [`GIVES_WAY_HARDER`] times as hard as the title.
+/// GPUI's `Styled` sets a shrink of 0 or 1 alone; the style takes any.
+fn gives_way_harder<E: Styled>(mut part: E) -> E {
+    part.style().flex_shrink = Some(GIVES_WAY_HARDER);
+    part
 }
 
 /// `label` cut to [`PARENT_CHARS`] characters, the last an ellipsis, at a

@@ -2431,7 +2431,7 @@ impl SessionView {
         let (prs, _) = self.prs.as_ref()?;
         let mark = prs.read(cx).mark(&self.key())?;
         let id = mark.pr.id.clone();
-        let watched = if self.title_fit.read(cx).step().eyes_watch() {
+        let watched = if self.title_fit.read(cx).step().compacts_chips() {
             Watched::Eye
         } else {
             Watched::Words

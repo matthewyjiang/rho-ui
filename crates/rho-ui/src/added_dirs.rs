@@ -566,7 +566,7 @@ impl Render for AddedDirs {
         let counted = self
             .title_fit
             .as_ref()
-            .is_some_and(|fit| fit.read(cx).step().counts_projects());
+            .is_some_and(|fit| fit.read(cx).step().compacts_chips());
         let count = self.dirs.len();
         let button = Button::new("added-dirs-button")
             .ghost()

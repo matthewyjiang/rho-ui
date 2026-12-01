@@ -1,7 +1,8 @@
 //! How much of the title bar shows. Its text gives way first, each part
-//! cut with an ellipsis; when even that leaves the path too little room,
-//! the bar's parts give way in [`Step`]s, one a frame. Each frame the bar
-//! measures the width its step needs: the path's least room beside the
+//! cut with an ellipsis, the project names harder than the title, which
+//! keeps about 20 characters; short of that, the bar's parts give way in
+//! [`Step`]s, one a frame, the chips first. Each frame the bar measures
+//! the width its step needs: the path's least at that step beside the
 //! parts that never shrink, which keep their width even past the bar's
 //! edge. Narrower than that, it steps on; as wide as the looser step
 //! needed when it was measured, it steps back. A step's need that changes
@@ -13,31 +14,33 @@ use gpui_kit::Pixels;
 /// before it did, and more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
-    /// Every part, its text cut to fit.
+    /// Every part, its text cut to fit, the title keeping its least.
     Whole,
-    /// A lead's projects button counts its projects, as a session's counts
-    /// its directories: "2" for "2 projects".
-    Counted,
-    /// The PR pill marks a watched PR with an eye, as the Work list does,
+    /// The chips go compact: a lead's projects button counts its projects,
+    /// as a session's counts its directories ("2" for "2 projects"), and
+    /// the PR pill marks a watched PR with an eye, as the Work list does,
     /// for "| watched".
-    Marked,
+    Compact,
+    /// The title gives up its least, down to a few characters.
+    Tight,
     /// The projects, the path and the title go; the PR pill and the
     /// controls stay.
     Bare,
 }
 
 /// The steps in order, loosest first.
-const LADDER: [Step; 4] = [Step::Whole, Step::Counted, Step::Marked, Step::Bare];
+const LADDER: [Step; 4] = [Step::Whole, Step::Compact, Step::Tight, Step::Bare];
 
 impl Step {
-    /// Whether a lead's projects button shows only their count.
-    pub(crate) fn counts_projects(self) -> bool {
+    /// Whether the chips are compact: a lead's projects button shows only
+    /// their count, and the PR pill marks a watched PR with an eye.
+    pub(crate) fn compacts_chips(self) -> bool {
         self != Self::Whole
     }
 
-    /// Whether the PR pill marks a watched PR with an eye.
-    pub(crate) fn eyes_watch(self) -> bool {
-        matches!(self, Self::Marked | Self::Bare)
+    /// Whether the title keeps its least, about 20 characters.
+    pub(crate) fn holds_title(self) -> bool {
+        matches!(self, Self::Whole | Self::Compact)
     }
 
     /// Whether the bar shows the projects, the path and the title.
@@ -141,11 +144,11 @@ mod tests {
             steps,
             [
                 Step::Whole,
-                Step::Counted,
-                Step::Marked,
+                Step::Compact,
+                Step::Tight,
                 Step::Bare,
-                Step::Marked,
-                Step::Counted,
+                Step::Tight,
+                Step::Compact,
                 Step::Whole,
                 Step::Whole,
             ]
@@ -160,7 +163,7 @@ mod tests {
         let mut fit = TitleFit::new();
         assert_eq!(
             settle(&mut fit, 300., [380., 320., 280., 230.]),
-            Step::Marked
+            Step::Tight
         );
         // The PR goes: every step needs 120 px less.
         assert_eq!(
@@ -170,7 +173,7 @@ mod tests {
         // It comes back.
         assert_eq!(
             settle(&mut fit, 300., [380., 320., 280., 230.]),
-            Step::Marked
+            Step::Tight
         );
     }
 }
