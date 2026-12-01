@@ -134,6 +134,10 @@ fn a_remote_shell_runs_under_a_pseudo_terminal_on_the_terminals_connection() {
     // As the login shell's `$PWD` has it, through any symlink in the
     // temporary directory's path, as macOS's has.
     let project = rho_ui_core::platform::canonicalize(&project).expect("the folder resolves");
+    // A prompt to wait for, the same from any `sh`: macOS's sets one that
+    // names the host.
+    let prompt = "ready> ";
+    std::fs::write(home.join(".profile"), format!("PS1='{prompt}'\n")).expect("a profile");
     let fake = FakeDaemon::start(Script::default());
     install_rho(&home, &fake);
     let sshd = FakeSshd::start(&home);
@@ -154,7 +158,13 @@ fn a_remote_shell_runs_under_a_pseudo_terminal_on_the_terminals_connection() {
         // doesn't hold.
         input.write(br#"printf '%s|' "$TERM" "$COLORTERM" "$PWD" "$((6*7))"; stty size"#.to_vec());
         input.write(b"\r".to_vec());
-        let want = format!("xterm-256color|truecolor|{}|42|24 80", project.display());
+        // Resized once the next prompt shows: readline 5.2, macOS's
+        // bash 3.2's, reads the size and writes it back before each prompt,
+        // and would undo a resize that lands in between.
+        let want = format!(
+            "xterm-256color|truecolor|{}|42|24 80\r\n{prompt}",
+            project.display()
+        );
         read_until(&mut output, &want).await;
 
         control.resize(100, 30);
