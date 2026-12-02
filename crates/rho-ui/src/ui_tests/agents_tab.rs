@@ -128,6 +128,9 @@ fn a_leads_agents_rows_share_one_height() {
         session.state() == &RunState::Idle
     });
     ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    // The session at rest is finished, and folds away until opened.
+    ui.wait_for_label("agents-finished", "Finished · 1");
+    ui.click("agents-finished");
     wait_for_rows(&mut ui, "the agents", &["w1", "w2", "w3"].map(agent_row));
     ui.wait_for_label("agents-item-local-w1-status", "Working");
     // A title wider than the row is cut, and its state stays in the row.

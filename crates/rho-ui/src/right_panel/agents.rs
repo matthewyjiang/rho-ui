@@ -34,7 +34,8 @@ enum Stage {
     /// It waits for the user, or can't go on without them.
     NeedsYou,
     InProgress,
-    /// A subagent's run is over, or a session's PR merged or closed.
+    /// A subagent's run is over, a session's PR merged or closed, or it is
+    /// at rest with no PR open.
     Finished,
 }
 
@@ -89,13 +90,15 @@ impl<'a> Agent<'a> {
     }
 
     /// Waiting for the user comes first; then a subagent whose run is
-    /// over, or a session whose PR merged or closed, is finished; anything
-    /// else is in progress.
+    /// over, a session whose PR merged or closed, or an agent at rest is
+    /// finished, unless its PR is still open; anything else is in progress.
     fn stage(&self) -> Stage {
+        let pr_ended = || self.pr.is_some_and(|mark| ended(mark.pr.state));
         match self.status {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Stage::NeedsYou,
             Some(Status::Ended(_)) => Stage::Finished,
-            _ if self.pr.is_some_and(|mark| ended(mark.pr.state)) => Stage::Finished,
+            _ if pr_ended() => Stage::Finished,
+            None | Some(Status::Done) if self.pr.is_none() => Stage::Finished,
             _ => Stage::InProgress,
         }
     }
