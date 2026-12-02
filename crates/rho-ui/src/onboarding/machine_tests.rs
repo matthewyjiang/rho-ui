@@ -109,9 +109,9 @@ fn prompted(auth: &str) -> Event {
     }
 }
 
-fn login_ended(ended: Result<(), String>) -> Event {
+fn login_ended(auth: &str, ended: Result<(), String>) -> Event {
     Event::LoginEnded {
-        auth: "openai-codex".to_owned(),
+        auth: auth.to_owned(),
         ended,
     }
 }
@@ -298,8 +298,8 @@ fn a_key_signs_in_and_a_model_is_saved() {
     walk.go(&Event::Continue, None, None);
 }
 
-/// A login starts only on Continue, shows its own prompt, not another
-/// profile's, and lands on its own provider's models; Cancel stops it,
+/// A login starts only on Continue, takes its own prompt and end, not
+/// another profile's, and lands on its own provider's models; Cancel stops it,
 /// and a failure keeps the step with why.
 #[test]
 fn a_login_signs_in_cancels_and_fails() {
@@ -325,7 +325,12 @@ fn a_login_signs_in_cancels_and_fails() {
 
     walk.go(&Event::Continue, Some(&start), Some(&starting));
     walk.go(
-        &login_ended(Err("expired".to_owned())),
+        &login_ended("openai", Err("other".to_owned())),
+        None,
+        Some(&starting),
+    );
+    walk.go(
+        &login_ended("openai-codex", Err("expired".to_owned())),
         None,
         Some(&idle(Some("expired".to_owned()))),
     );
@@ -335,7 +340,7 @@ fn a_login_signs_in_cancels_and_fails() {
     walk.facts.signed_in.insert("openai-codex".to_owned());
     walk.facts.models = models();
     walk.go(
-        &login_ended(Ok(())),
+        &login_ended("openai-codex", Ok(())),
         None,
         Some(&choosing(
             Scope::Provider("openai-codex".to_owned()),
@@ -346,10 +351,10 @@ fn a_login_signs_in_cancels_and_fails() {
 }
 
 /// What changes elsewhere do to each step: a model chosen elsewhere ends
-/// the onboarding, except over this one's own save, a sign-in to the
-/// provider elsewhere moves past signing in, rho installed by hand ends
-/// the install, and the model list arriving picks the first model in
-/// scope. Leaving a running login stops it.
+/// the onboarding, except over this one's own save or a running install;
+/// a sign-in to the provider elsewhere moves past signing in; rho
+/// installed by hand ends the install; and the model list arriving picks
+/// the first model in scope. Leaving a running login stops it.
 #[test]
 fn changes_elsewhere_move_the_step() {
     let chosen = Facts {
@@ -372,7 +377,9 @@ fn changes_elsewhere_move_the_step() {
     };
     let to_openai = openai_models("gpt-5.5", Save::Idle);
     let stop = Some(Effect::CancelLogin);
+    let running = Step::Install(Install::Running);
     let cases = [
+        (running.clone(), &chosen, Some(running), None),
         (providers(), &chosen, None, None),
         (keying(), &chosen, None, None),
         (

@@ -413,9 +413,11 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
     let to = |step| (Some(step), None);
     match (step, event) {
         // Set up elsewhere, as in the TUI: nothing is left to do, unless the
-        // model being saved or shown is this onboarding's own.
+        // model being saved or shown is this onboarding's own, or the
+        // installer is running, whose end the step waits for.
         (
             step @ (Step::Ready { .. }
+            | Step::Install(Install::Running)
             | Step::Model {
                 save: Save::Saving, ..
             }),
