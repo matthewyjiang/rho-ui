@@ -1433,3 +1433,37 @@ fn a_rewind_undoes_the_turns_its_preview_showed_or_nothing() {
         );
     });
 }
+
+/// Turning an MCP server off rewrites its whole entry, which drops any
+/// secret the write leaves out: its stored values stay as they were.
+#[test]
+fn turning_an_mcp_server_off_keeps_its_secrets() {
+    let fake = FakeDaemon::start(Script::default());
+    let secrets = [
+        (rho_ui_core::McpSecretKind::Env, "TOKEN", "t0ken"),
+        (
+            rho_ui_core::McpSecretKind::Header,
+            "Authorization",
+            "Bearer x",
+        ),
+    ];
+    fake.edit_mcp_server(
+        "docs",
+        Some((
+            serde_json::json!({"url": "https://docs.example/mcp"}),
+            &secrets,
+        )),
+    );
+    let (before_value, before) = fake.mcp_server("docs").expect("docs is configured");
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        daemon
+            .set_mcp_server_enabled("docs", rho_ui_core::Enablement::Disabled)
+            .await
+            .expect("the daemon turns it off");
+    });
+    let (value, after) = fake.mcp_server("docs").expect("docs stays");
+    assert_eq!(value["enabled"], false);
+    assert_eq!(value["url"], before_value["url"]);
+    assert_eq!(after, before, "every secret kept, value and all");
+}

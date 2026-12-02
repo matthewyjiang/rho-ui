@@ -139,6 +139,24 @@ pub(super) struct FakeSecrets {
 }
 
 impl FakeSecrets {
+    /// The fake's, its `[mcp.servers]` as `seed` starts them.
+    pub(super) fn new(seed: super::McpConfigSeed) -> Self {
+        let servers = super::configured::seeded_servers(seed)
+            .into_iter()
+            .map(|(identity, value)| {
+                let server = Server {
+                    value,
+                    secrets: Vec::new(),
+                };
+                (identity, server)
+            })
+            .collect();
+        Self {
+            servers,
+            ..Self::default()
+        }
+    }
+
     /// Answers `rho/sync/recipient`: a key no fake in the process issued
     /// before, live on this one until a bundle sealed to it is opened.
     pub(super) fn recipient(&mut self) -> SealRecipient {

@@ -97,8 +97,8 @@ pub enum IfExists {
     Replace,
 }
 
-/// Whether a plugin loads in the sessions opened afterwards, as its
-/// scope's `plugins.toml` saves it.
+/// Whether a plugin or an MCP server loads in the sessions opened
+/// afterwards, as its scope's `plugins.toml`, or `config.toml`, saves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Enablement {
     /// Sessions load it, if nothing else stops them.

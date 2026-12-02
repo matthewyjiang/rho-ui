@@ -3,9 +3,11 @@
 //! (`fake_daemon/configured.rs`).
 
 use rho_ui_core::fake_daemon::{
-    ConfiguredList, ConfiguredMethods, ConfiguredRead, INVALID_HOOKS_WORKSPACE,
+    ConfiguredList, ConfiguredMethods, ConfiguredRead, McpConfigSeed, McpStartup,
+    INVALID_HOOKS_WORKSPACE, MCP_NOTES_SECRET,
 };
 
+use super::plugins::reveal;
 use super::*;
 
 /// The accessibility label of row `id`, once it shows.
@@ -54,16 +56,17 @@ fn read_for(workspace: &str) -> [ConfiguredRead; 2] {
     })
 }
 
-/// The page reads for the project of the session on screen, and says of
-/// each MCP server and hooks file whether a session gets it; picking
-/// another project reads for that one, and Refresh reads again, each once.
-#[test]
-fn settings_list_the_configured_mcp_servers_and_hooks() {
-    let daemon = FakeDaemon::start(Script::default());
+/// Opens MCP & hooks with session s1, of /w/a, on screen, its servers as
+/// `script` starts them, and `config.toml` holding the seeded servers.
+fn open_with_s1(name: &'static str, script: Script) -> Harness {
+    let daemon = FakeDaemon::start(Script {
+        mcp_config: McpConfigSeed::Listed,
+        ..script
+    });
     keep(&daemon, &["s1"]);
     let target = daemon.target();
     let mut ui = Harness::open(
-        "configured",
+        name,
         target,
         Some(daemon),
         Projects::of(["/w/a", INVALID_HOOKS_WORKSPACE]),
@@ -76,19 +79,26 @@ fn settings_list_the_configured_mcp_servers_and_hooks() {
     ui.wait_for_session("s1 open", |session| session.id().as_str() == "s1");
     open_settings(&mut ui);
     open_settings_page(&mut ui, "MCP & hooks");
-    ui.wait_until("the MCP servers", |window, _, _| {
-        is_visible(window, "mcp-config-docs")
-    });
+    ui
+}
+
+/// The page reads for the project of the session on screen, and says of
+/// each MCP server, as that session sees it, and of each hooks file
+/// whether a session gets it; picking another project reads for that one,
+/// and Refresh reads again, each once.
+#[test]
+fn settings_list_the_configured_mcp_servers_and_hooks() {
+    let mut ui = open_with_s1("configured", Script::default());
+    ui.wait_for_label("mcp-config-docs", "docs: Connected · 2 tools");
     assert_eq!(
         reads(&mut ui),
         read_for("/w/a"),
         "one read, for s1's project"
     );
-    let servers =
-        ["docs", "notes", "broken"].map(|name| row(&mut ui, &format!("mcp-config-{name}")));
+    let servers = ["notes", "broken"].map(|name| row(&mut ui, &format!("mcp-config-{name}")));
     assert_eq!(
         servers,
-        ["docs: Enabled", "notes: Disabled", "broken: Invalid"].map(|label| Some(label.to_owned())),
+        ["notes: Disabled", "broken: Invalid"].map(|label| Some(label.to_owned())),
     );
     ui.shot("mcp");
     scroll_page(&mut ui, End::Bottom);
@@ -206,7 +216,7 @@ fn a_leads_draft_reads_for_no_project() {
     open_settings(&mut ui);
     open_settings_page(&mut ui, "MCP & hooks");
     ui.wait_until("the MCP servers", |window, _, _| {
-        is_visible(window, "mcp-config-docs")
+        is_visible(window, "mcp-config-review/lint")
     });
     let workspaces: Vec<_> = ui
         .fake()
@@ -215,4 +225,116 @@ fn a_leads_draft_reads_for_no_project() {
         .map(|read| read.workspace)
         .collect();
     assert_eq!(workspaces, [None, None], "one read, for no project");
+}
+
+/// A server's switch turns it off in `config.toml`, and its Remove…
+/// takes it out, with the key stored for it, only once the user confirms.
+#[test]
+fn a_server_row_turns_it_off_and_removes_it() {
+    let script = Script {
+        mcp: McpStartup::NeedsKey,
+        ..Script::default()
+    };
+    let mut ui = open_with_s1("configured-mcp-change", script);
+    ui.wait_for_label("mcp-config-github", "github: Needs a key");
+    ui.shot("mcp-live");
+
+    ui.click("mcp-enabled-docs");
+    ui.wait_for_label("mcp-config-docs", "docs: Disabled");
+    let (docs, _) = ui.fake().mcp_server("docs").expect("docs stays");
+    assert_eq!(docs["enabled"], false, "the daemon saved it off");
+    ui.wait_until("the notice", |window, _, _| {
+        is_visible(window, "mcp-notice")
+    });
+    ui.shot("mcp-changed");
+    // Its Reload reloads the session on screen, and the notice says what
+    // that did.
+    ui.click("mcp-notice-reload");
+    ui.wait_until("the reload's word", |window, _, _| {
+        window.try_find("mcp-notice-reload").is_none() && is_visible(window, "mcp-notice")
+    });
+    ui.shot("mcp-reloaded");
+
+    // Where the row lies depends on how the machine's fonts wrap the
+    // text above it: on Windows, below the page's fold.
+    reveal(&mut ui, "mcp-menu-notes");
+    ui.click("mcp-menu-notes");
+    assert!(
+        ui.fake().asked_secret("notes", MCP_NOTES_SECRET).is_some(),
+        "notes has a key stored"
+    );
+    click_menu_item(&mut ui, "Remove…");
+    shot_dialog(&mut ui, "Remove", "mcp-remove");
+    assert!(
+        ui.fake().mcp_server("notes").is_some(),
+        "nothing is removed before the user confirms"
+    );
+    click_label(&mut ui, "Remove");
+    ui.wait_until("the row gone", |window, _, _| {
+        window.try_find("mcp-menu-notes").is_none()
+    });
+    assert!(
+        ui.fake().mcp_server("notes").is_none(),
+        "the daemon removed it"
+    );
+    assert_eq!(
+        ui.fake().asked_secret("notes", MCP_NOTES_SECRET),
+        None,
+        "and its key"
+    );
+}
+
+/// With a second machine, the page has a Machine row: MCP servers are
+/// per machine, and the row picks whose the page lists. Rows count once
+/// rendered, scrolled to or not: where they fall depends on the fonts.
+#[test]
+fn the_machine_row_picks_whose_servers_the_page_lists() {
+    let seeded = Script {
+        mcp_config: McpConfigSeed::Listed,
+        ..Script::default()
+    };
+    let local = FakeDaemon::start(seeded);
+    let remote = FakeDaemon::start(seeded);
+    let DaemonTarget::Socket(remote_socket) = remote.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    let stdio = serde_json::json!({"transport": "stdio", "command": "gpu-mcp"});
+    remote.edit_mcp_server("gpu", Some((stdio, &[])));
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("workstation")];
+    let mut ui = Harness::open_with(
+        "configured-mcp-machine",
+        local.target(),
+        Some(local),
+        Machines {
+            projects: Projects::of(["/w/a"]),
+            settings,
+            remote_sockets: vec![("workstation".to_owned(), remote_socket)],
+            ..Machines::default()
+        },
+    );
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "MCP & hooks");
+    ui.wait_until("this machine's servers", |window, _, _| {
+        window.try_find("mcp-config-docs").is_some()
+    });
+    ui.shot("mcp-this-machine");
+    ui.act(|window, _| {
+        assert!(
+            window.try_find("mcp-config-gpu").is_none(),
+            "gpu is workstation's"
+        );
+    });
+
+    ui.click("machine-picker-machine");
+    click_menu_item(&mut ui, "workstation");
+    ui.wait_until("workstation's servers", |window, _, _| {
+        window.try_find("mcp-config-gpu").is_some()
+    });
+    assert_eq!(
+        ui.label("machine-picker-machine").as_deref(),
+        Some("Machine: workstation")
+    );
+    ui.shot("mcp-workstation");
+    drop(remote);
 }

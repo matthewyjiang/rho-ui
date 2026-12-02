@@ -11,10 +11,10 @@
 //! each change to a plugin, which it also sends. The latest read wins: an
 //! earlier one still on its way, for another project, answers for nothing.
 //!
-//! A plugin's change stays busy until a read sent after the daemon
-//! answered it answers in turn, so its row never shows the plugin as it
-//! was; then what it said, a failure or an update's outcome, stays until
-//! the plugin's next change.
+//! A plugin's change, or an MCP server's ([`mcp`]), stays busy until a
+//! read sent after the daemon answered it answers in turn, so its row
+//! never shows it as it was; then what it said, a failure or an update's
+//! outcome, stays until its next change.
 
 use std::path::PathBuf;
 
@@ -26,6 +26,10 @@ use rho_ui_core::{
 };
 
 use crate::machines::MachineId;
+
+mod mcp;
+
+pub(crate) use mcp::{McpChange, McpChangeState, McpOutcome, Notice as McpNotice};
 
 /// What one listing said.
 pub(crate) enum Answer<T> {
@@ -70,6 +74,10 @@ struct MachineConfig {
     changes: Vec<PluginChange>,
     /// The latest Update all, by the workspace it was asked for.
     update_all: Option<UpdateAll>,
+    /// The latest change to each MCP server of its `config.toml`.
+    mcp_changes: Vec<mcp::ServerChange>,
+    /// What the user did with the notice of a change, by its id.
+    mcp_notice: Option<(u64, McpNotice)>,
 }
 
 /// A change the Plugins page asks of a daemon for one plugin.
@@ -186,6 +194,8 @@ impl Configured {
             asking: None,
             changes: Vec::new(),
             update_all: None,
+            mcp_changes: Vec::new(),
+            mcp_notice: None,
         });
         cx.notify();
     }

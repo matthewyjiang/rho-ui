@@ -19,10 +19,10 @@
 use std::path::PathBuf;
 
 use rho_protocol::{
-    ErrorCode, McpSecretKind, McpSecretSetParams, McpSecretSlot, RpcError, SessionMcpCatalog,
-    SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse,
-    SessionMcpInventoryAnswer, SessionMcpMode, SessionMcpParams, SessionMcpPrompt,
-    SessionMcpPromptArgument, SessionMcpReloadAnswer, SessionMcpReloadOutcome,
+    ErrorCode, McpSecretDeleteParams, McpSecretKind, McpSecretSetParams, McpSecretSlot, RpcError,
+    SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
+    SessionMcpCompleteResponse, SessionMcpInventoryAnswer, SessionMcpMode, SessionMcpParams,
+    SessionMcpPrompt, SessionMcpPromptArgument, SessionMcpReloadAnswer, SessionMcpReloadOutcome,
     SessionMcpReloadParams, SessionMcpResource, SessionMcpResourceContent,
     SessionMcpResourceParams, SessionMcpResourceResponse, SessionMcpServer, SessionMcpServerAnswer,
     SessionMcpStatus,
@@ -119,6 +119,14 @@ impl State {
         self.asked_secrets
             .insert((params.server, params.name), params.value);
         Ok(())
+    }
+
+    /// `rho/mcp/secret/delete`: deletes the stored secret; says whether
+    /// one was stored.
+    pub(super) fn delete_mcp_secret(&mut self, params: McpSecretDeleteParams) -> bool {
+        self.asked_secrets
+            .remove(&(params.server, params.name))
+            .is_some()
     }
 
     /// `rho/session/mcp`: the inventory of a session the daemon holds.

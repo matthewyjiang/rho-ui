@@ -29,21 +29,22 @@ use rho_protocol::{
     HooksListParams, HooksListResponse, InputAnswer, InputAsker, InputRequest, InputRequestId,
     InputTimeout, JobWatch, ListedBackgroundWork, ListedSessionBackground, LoginStream,
     McpConfigGetParams, McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse,
-    McpListParams, McpListResponse, McpSecretSetParams, McpSecretSetResponse, ModelListParams,
-    ModelWatch, Operation, PermissionMode, PlanApprovalAsk, PluginsInstallParams,
-    PluginsInstallResponse, PluginsListParams, PluginsListResponse, PluginsRemoveParams,
-    PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams,
-    PluginsUpdateResponse, ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse,
-    RestartCost, RpcError, SecretAsk, Service, SessionAnswerParams, SessionAnswerResponse,
-    SessionAttachParams, SessionAttachResponse, SessionBackgroundListAnswer,
-    SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams,
-    SessionCancelResponse, SessionChange, SessionEvent, SessionForkParams, SessionForkResponse,
-    SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams, SessionHooksReloadResponse,
-    SessionListDetailedResponse, SessionMarkParams, SessionMarkResponse, SessionMcpCatalog,
-    SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse,
-    SessionMcpInventoryAnswer, SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams,
-    SessionMcpResourceParams, SessionMcpResourceResponse, SessionNewParams, SessionNewResponse,
-    SessionProcessesParams, SessionProcessesResponse, SessionPromptParams, SessionPromptResponse,
+    McpListParams, McpListResponse, McpSecretDeleteParams, McpSecretDeleteResponse,
+    McpSecretSetParams, McpSecretSetResponse, ModelListParams, ModelWatch, Operation,
+    PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse,
+    PluginsListParams, PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse,
+    PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse,
+    ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError, SecretAsk,
+    Service, SessionAnswerParams, SessionAnswerResponse, SessionAttachParams,
+    SessionAttachResponse, SessionBackgroundListAnswer, SessionBackgroundStopParams,
+    SessionBackgroundStopResponse, SessionCancelParams, SessionCancelResponse, SessionChange,
+    SessionEvent, SessionForkParams, SessionForkResponse, SessionHoldParams, SessionHoldResponse,
+    SessionHooksReloadParams, SessionHooksReloadResponse, SessionListDetailedResponse,
+    SessionMarkParams, SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams,
+    SessionMcpCompleteParams, SessionMcpCompleteResponse, SessionMcpInventoryAnswer,
+    SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams, SessionMcpResourceParams,
+    SessionMcpResourceResponse, SessionNewParams, SessionNewResponse, SessionProcessesParams,
+    SessionProcessesResponse, SessionPromptParams, SessionPromptResponse,
     SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
     SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
     SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
@@ -1889,6 +1890,15 @@ impl SettingsService for Fake {
     ) -> Result<McpSecretSetResponse, RpcError> {
         self.lock().set_mcp_secret(params)?;
         Ok(McpSecretSetResponse::default())
+    }
+
+    async fn mcp_secret_delete(
+        &self,
+        params: McpSecretDeleteParams,
+    ) -> Result<McpSecretDeleteResponse, RpcError> {
+        Ok(McpSecretDeleteResponse::new(
+            self.lock().delete_mcp_secret(params),
+        ))
     }
 
     async fn mcp_config_get(

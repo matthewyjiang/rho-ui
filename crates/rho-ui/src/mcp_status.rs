@@ -55,7 +55,7 @@ const STARTUP_POLL: Duration = Duration::from_secs(1);
 
 /// Why Reload waits: the daemon reloads a session's servers only between
 /// its turns.
-const RELOAD_WAITS: &str = "Reload once the turn ends";
+pub(crate) const RELOAD_WAITS: &str = "Reload once the turn ends";
 
 /// The MCP servers of one session, as last read, drawn as the mark. A
 /// reconnect brings a new one, read once the session is loaded again.
@@ -77,6 +77,9 @@ pub(crate) struct McpStatus {
     /// Whether the list is open: what a reload did shows only there.
     open: bool,
     reload: Reload,
+    /// What the last reload did, when the list was closed as it answered:
+    /// Settings asked it, and says it in its notice.
+    unseen: Option<SharedString>,
     /// A field for each stored secret the servers wait for, in their order.
     key_fields: Vec<KeyField>,
     /// The list's, which takes the keyboard back from a key field once it
@@ -102,6 +105,7 @@ impl McpStatus {
             turn_running: false,
             open: false,
             reload: Reload::Idle,
+            unseen: None,
             key_fields: Vec::new(),
             focus: cx.focus_handle(),
             load: Task::ready(()),
@@ -128,12 +132,35 @@ impl McpStatus {
         }
     }
 
+    /// The servers as last read, for Settings → MCP & hooks, which shows
+    /// how the session on screen sees each.
+    pub(crate) fn servers(&self) -> &[SessionMcpServerAnswer] {
+        &self.servers
+    }
+
+    /// Whether a turn runs, so the daemon would refuse a reload.
+    pub(crate) fn turn_running(&self) -> bool {
+        self.turn_running
+    }
+
+    /// Whether a reload is on its way.
+    pub(crate) fn reloading(&self) -> bool {
+        matches!(self.reload, Reload::Running)
+    }
+
+    /// What the last reload did, if it answered with the list closed and
+    /// no read or reload came since.
+    pub(crate) fn unseen_reload(&self) -> Option<&SharedString> {
+        self.unseen.as_ref()
+    }
+
     /// Reconciles the session's servers with the daemon's config, as
     /// `config.toml` and the stored secrets are now, says what that did,
     /// and takes in the servers it answers with.
-    fn reload_servers(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn reload_servers(&mut self, cx: &mut Context<'_, Self>) {
         let (daemon, session) = (self.daemon.clone(), self.session.clone());
         self.reload = Reload::Running;
+        self.unseen = None;
         cx.notify();
         self.load = cx.spawn(async move |this, cx| {
             let result = daemon.reload_mcp_servers(&session).await;
@@ -163,10 +190,11 @@ impl McpStatus {
             Err(DaemonError::Busy(_)) => (RELOAD_WAITS.into(), false),
             Err(error) => (format!("Not reloaded: {error}").into(), false),
         };
-        // Closed meanwhile, the list has no one to tell.
+        // Closed, the list has no one to tell; Settings may.
         self.reload = if self.open {
             Reload::Did(said)
         } else {
+            self.unseen = Some(said);
             Reload::Idle
         };
         cx.notify();
@@ -178,6 +206,7 @@ impl McpStatus {
     pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
         let (daemon, session) = (self.daemon.clone(), self.session.clone());
         self.reload = Reload::Idle;
+        self.unseen = None;
         self.load = cx.spawn(async move |this, cx| poll(&daemon, &session, &this, cx).await);
     }
 

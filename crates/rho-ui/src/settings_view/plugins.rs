@@ -176,15 +176,6 @@ impl SettingsView {
     }
 }
 
-/// The machine a sentence names, as `shown`.
-fn on(shown: &Shown<'_>) -> String {
-    if shown.machine.is_local() {
-        "this machine".to_owned()
-    } else {
-        shown.label.to_owned()
-    }
-}
-
 /// What the plugin rows are drawn from.
 struct Rows<'a> {
     configured: &'a Configured,
@@ -204,7 +195,7 @@ impl Rows<'_> {
             .filter(|plugin| matches!(plugin.source, PluginSource::Git { .. }))
             .map(|plugin| PluginTarget::new(plugin.name.clone(), plugin.scope))
             .collect();
-        let on = on(self.shown);
+        let on = self.shown.place();
         let update_all = self
             .configured
             .update_all_state(&self.spot.machine, self.spot.workspace.as_ref());
@@ -576,7 +567,7 @@ struct Removal {
 
 impl Removal {
     fn of(plugin: &Plugin, shown: &Shown<'_>) -> Self {
-        let (path, on) = (tilde(&plugin.path, shown.home), on(shown));
+        let (path, on) = (tilde(&plugin.path, shown.home), shown.place());
         let effect = match &plugin.source {
             PluginSource::Link { target } => format!(
                 "Rho removes the link at {path} on {on}. {} stays.",

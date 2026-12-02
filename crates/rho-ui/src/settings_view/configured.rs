@@ -1,10 +1,10 @@
 //! The MCP & hooks page: what the chosen machine's rho configuration sets
-//! up for a session in the chosen project, read-only (see
-//! [`crate::configured`]). Its MCP servers, from `config.toml` and the
-//! plugins that apply, each with where it comes from, how a session
-//! reaches it, and whether it starts; then its hooks files, the user's and
-//! the project's, each saying whether it loads and, when it doesn't, why
-//! and what to do, with the hooks it defines.
+//! up for a session in the chosen project (see [`crate::configured`]). Its
+//! MCP servers, from `config.toml` and the plugins that apply, each with
+//! how a session reaches it and how it stands, which `config.toml`'s can
+//! be turned on or off and removed ([`mcp`]); then its hooks files, the
+//! user's and the project's, each saying whether it loads and, when it
+//! doesn't, why and what to do, with the hooks it defines.
 //!
 //! A project's plugins and hooks file apply only to sessions in it, so the
 //! page reads them for one project: the one of the session or draft on
@@ -12,6 +12,8 @@
 //! first; else none, which lists the user's own alone. A picker offers the
 //! machine's other projects. Opening Settings, or picking a machine or a
 //! project, reads afresh; the refresh beside the title reads again.
+
+mod mcp;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -29,8 +31,8 @@ use gpui_kit::{
     Styled as _, Subscription, WeakEntity,
 };
 use rho_ui_core::{
-    ConfiguredMcpServer, HookContract, HookStatus, HookTools, HooksFile, HooksFileScope,
-    HooksFileStatus, HooksListResponse, McpListResponse, McpServerSource, McpTransport,
+    HookContract, HookStatus, HookTools, HooksFile, HooksFileScope, HooksFileStatus,
+    HooksListResponse,
 };
 
 use super::{
@@ -40,7 +42,9 @@ use super::{
 use crate::{
     configured::{event_name, warning_line, Answer, Configured, Reading},
     machines::{unreachable_note, MachineId, Machines, Place},
+    mcp_status::McpStatus,
     projects::Projects,
+    session_view::SessionView,
     workspaces::{tilde, Workspaces},
 };
 
@@ -50,6 +54,17 @@ pub(super) struct Shown<'a> {
     pub(super) label: &'a str,
     /// Its home, which paths show as `~`.
     pub(super) home: Option<&'a Path>,
+}
+
+impl Shown<'_> {
+    /// The machine, as a sentence names it.
+    pub(super) fn place(&self) -> String {
+        if self.machine.is_local() {
+            "this machine".to_owned()
+        } else {
+            self.label.to_owned()
+        }
+    }
 }
 
 /// The page's own state: which machine it shows, and which project on
@@ -64,7 +79,12 @@ pub(super) struct ConfiguredFields {
     shown: Option<Place>,
     /// The project picked on each machine; `None` picks none.
     picked: Vec<(MachineId, Option<PathBuf>)>,
-    _subscriptions: [Subscription; 3],
+    /// The MCP mark of the session on screen, in `shown`, which says how
+    /// that session sees each server. The session makes it once its replay
+    /// catches up, and anew after a reconnect, so this follows it, with
+    /// what redraws the page as it changes.
+    session_mcp: Option<(Entity<McpStatus>, Subscription)>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl ConfiguredFields {
@@ -74,6 +94,7 @@ impl ConfiguredFields {
         machines: &Entity<Machines>,
         configured: Entity<Configured>,
         shown: Option<Place>,
+        session: Option<Entity<SessionView>>,
         projects: Entity<Projects>,
         workspaces: Entity<Workspaces>,
         cx: &mut Context<'_, SettingsView>,
@@ -81,31 +102,53 @@ impl ConfiguredFields {
         let machine = shown.as_ref().map_or_else(PickedMachine::new, |place| {
             PickedMachine(place.machine.clone())
         });
-        let fields = Self {
-            _subscriptions: [
-                cx.observe(&configured, |_, _, cx| cx.notify()),
-                cx.observe(&projects, |_, _, cx| cx.notify()),
-                // A machine connecting: read it, if it is the one shown.
-                cx.observe(machines, |this, _, cx| {
-                    let (machine, workspace) = this.configured_target(cx);
-                    this.configured.configured.update(cx, |configured, cx| {
-                        configured.ensure_read(&machine, workspace, cx);
-                    });
-                    cx.notify();
-                }),
-            ],
+        let mut subscriptions = vec![
+            cx.observe(&configured, |_, _, cx| cx.notify()),
+            cx.observe(&projects, |_, _, cx| cx.notify()),
+            // A machine connecting: read it, if it is the one shown.
+            cx.observe(machines, |this, _, cx| {
+                let (machine, workspace) = this.configured_target(cx);
+                this.configured.configured.update(cx, |configured, cx| {
+                    configured.ensure_read(&machine, workspace, cx);
+                });
+                cx.notify();
+            }),
+        ];
+        subscriptions.extend(session.as_ref().map(|session| {
+            cx.observe(session, |this, session, cx| {
+                let mark = session.read(cx).mcp_status().cloned();
+                this.configured.follow_mark(mark, cx);
+            })
+        }));
+        let mark = session.and_then(|session| session.read(cx).mcp_status().cloned());
+        let mut fields = Self {
+            _subscriptions: subscriptions,
             configured,
             projects,
             workspaces,
             machine,
             shown,
             picked: Vec::new(),
+            session_mcp: None,
         };
+        fields.follow_mark(mark, cx);
         let (machine, workspace) = fields.target(machines.read(cx));
         fields.configured.update(cx, |configured, cx| {
             configured.read(&machine, workspace, cx);
         });
         fields
+    }
+
+    /// Shows how `mark` sees each server, and redraws as it changes.
+    fn follow_mark(&mut self, mark: Option<Entity<McpStatus>>, cx: &mut Context<'_, SettingsView>) {
+        if mark.as_ref() == self.session_mcp.as_ref().map(|(shown, _)| shown) {
+            return;
+        }
+        self.session_mcp = mark.map(|mark| {
+            let redraw = cx.observe(&mark, |_, _, cx| cx.notify());
+            (mark, redraw)
+        });
+        cx.notify();
     }
 
     /// The project `machine` shows: the one picked there, else the one on
@@ -224,8 +267,23 @@ impl SettingsView {
             label: &label,
             home,
         };
+        let session = fields
+            .shown
+            .as_ref()
+            .filter(|place| place.machine == machine)
+            .and(fields.session_mcp.as_ref().map(|(mark, _)| mark));
+        let mcp = mcp::mcp_group(
+            &reading.mcp,
+            &mcp::McpPage {
+                shown: &shown,
+                configured: &fields.configured,
+                session,
+                held: fields.configured.read(cx).mcp_busy(&machine),
+            },
+            cx,
+        );
         page.group(SettingGroup::new().items(pickers))
-            .group(mcp_group(&reading.mcp, &shown))
+            .group(mcp)
             .groups(hooks_groups(&reading.hooks, &shown))
     }
 }
@@ -358,68 +416,6 @@ pub(super) fn unlisted<T>(listed: &Answer<T>, what: &str, machine: &str) -> Opti
             vec![why.to_string()],
         )),
     }
-}
-
-/// The MCP servers, each with where it comes from and how a session
-/// reaches it.
-fn mcp_group(listed: &Answer<McpListResponse>, shown: &Shown<'_>) -> SettingGroup {
-    let group = SettingGroup::new().title("MCP servers");
-    if let Some(item) = unlisted(listed, "MCP servers", shown.label) {
-        return group.item(item);
-    }
-    let Answer::Listed(list) = listed else {
-        return group;
-    };
-    let config = tilde(&list.config_path, shown.home);
-    if list.servers.is_empty() {
-        return group.item(SettingItem::new(
-            "None configured",
-            value(
-                format!("Add them in {config}, or with a plugin."),
-                Tone::Muted,
-            ),
-        ));
-    }
-    group.items(list.servers.iter().map(|server| mcp_item(server, &config)))
-}
-
-fn mcp_item(server: &ConfiguredMcpServer, config: &str) -> SettingItem {
-    let source = match &server.source {
-        McpServerSource::Config => config.to_owned(),
-        McpServerSource::Plugin { plugin } => format!("Plugin {plugin}"),
-        _ => "Another source".to_owned(),
-    };
-    // An invalid server has no transport: its error stands in for it. A
-    // command line shows as written, as no rule tells a secret argument
-    // from another; a URL hides its credentials and query values. Should
-    // rho list a server's environment or headers, show their names only.
-    let (source, reach) = match &server.transport {
-        Some(McpTransport::Stdio { command, args }) => (
-            format!("{source} · stdio"),
-            Some(
-                std::iter::once(command.as_str())
-                    .chain(args.iter().map(String::as_str))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
-        ),
-        Some(McpTransport::StreamableHttp { url }) => {
-            (format!("{source} · HTTP"), Some(redacted_url(url)))
-        }
-        Some(_) => (source, Some("Another transport".to_owned())),
-        None => (source, server.error.clone()),
-    };
-    let status = match (&server.error, server.enabled) {
-        (Some(_), _) => (Mark::Bad, "Invalid"),
-        (None, true) => (Mark::On, "Enabled"),
-        (None, false) => (Mark::Off, "Disabled"),
-    };
-    status_item(
-        format!("mcp-config-{}", server.identity),
-        server.identity.clone(),
-        status,
-        std::iter::once(source).chain(reach),
-    )
 }
 
 /// A group per hooks file: its status, then the hooks it defines.

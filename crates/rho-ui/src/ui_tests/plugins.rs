@@ -23,7 +23,7 @@ const BELOW_HEADER: f32 = 70.;
 /// a row lies depends on how the machine's fonts wrap the text above it.
 /// Near the top, a row that grows, as one that says why it failed does,
 /// stays on screen.
-fn reveal(ui: &mut Harness, id: &str) {
+pub(super) fn reveal(ui: &mut Harness, id: &str) {
     let id = SharedString::from(id.to_owned());
     scroll_page(ui, End::Top);
     let place = |ui: &mut Harness| {
@@ -227,7 +227,7 @@ fn a_plugin_row_enables_updates_and_removes_it() {
 }
 
 /// A plugin's change reads its MCP servers again too: disabling a plugin
-/// takes its server off MCP & hooks without a Refresh.
+/// takes its server, here the only one, off MCP & hooks without a Refresh.
 #[test]
 fn a_plugin_change_reaches_mcp_and_hooks() {
     let mut ui = Harness::start("plugins-mcp", Script::default());
@@ -245,9 +245,10 @@ fn a_plugin_change_reaches_mcp_and_hooks() {
     ui.wait_for_label("plugin-user-review", "review: Disabled");
 
     open_settings_page(&mut ui, "MCP & hooks");
-    ui.wait_until("the servers without review's", |window, _, _| {
-        window.try_find("mcp-config-docs").is_some() && window.try_find(lint).is_none()
+    ui.wait_until("no servers left", |window, _, _| {
+        is_visible(window, "mcp-none") && window.try_find(lint).is_none()
     });
+    ui.shot("mcp-empty");
 }
 
 /// Add plugin… installs a folder, and one whose name is taken only once
