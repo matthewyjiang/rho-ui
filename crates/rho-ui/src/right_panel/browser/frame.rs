@@ -115,7 +115,7 @@ mod tests {
 
     use gpui_kit::{
         div, img, Context, ImageSource, IntoElement, ParentElement as _, Render, RenderImage,
-        Styled as _, TestAppContext, Window,
+        Styled as _, TestAppContext, TestDispatcher, Window,
     };
     use image::{Frame, RgbaImage};
 
@@ -141,8 +141,12 @@ mod tests {
     /// frame replaced would stay there.
     #[test]
     fn a_stream_of_frames_keeps_the_atlas_flat() {
-        // With no renderer, a test window's atlas tracks what it holds.
-        let mut cx = TestAppContext::single();
+        // With no renderer, a test window's atlas tracks what it holds. The
+        // real text system, as with GPUI's test one the terminal's font test
+        // in this process finds no font installed.
+        let text_system = crate::ui_tests::text_system();
+        let mut cx =
+            TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system);
         cx.update(gpui_kit::init);
         let (view, cx) = cx.add_window_view(|_, _| Shown::default());
         let mut drawn: Vec<Arc<RenderImage>> = Vec::new();
