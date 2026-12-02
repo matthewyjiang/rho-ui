@@ -682,7 +682,17 @@ impl Harness {
 
     /// Waits for the active session to satisfy `ready`.
     fn wait_for_session(&mut self, what: &str, ready: impl Fn(&Session) -> bool) {
-        self.wait_until(what, |_, cx, app| {
+        self.wait_for_session_within(WAIT, what, ready);
+    }
+
+    /// [`Self::wait_for_session`] with its own limit, for a real daemon.
+    fn wait_for_session_within(
+        &mut self,
+        limit: Duration,
+        what: &str,
+        ready: impl Fn(&Session) -> bool,
+    ) {
+        self.wait_within(limit, what, |_, cx, app| {
             app.active_session()
                 .is_some_and(|view| ready(view.read(cx).session()))
         });

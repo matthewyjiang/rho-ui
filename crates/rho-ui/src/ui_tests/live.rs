@@ -412,7 +412,7 @@ fn kinds(session: &Session, from: usize) -> Vec<&'static str> {
 #[ignore = "needs a rho with its fixture model; see docs/testing.md"]
 fn live_sessions() {
     let root = tempfile::tempdir().expect("a temporary directory");
-    let (target, rho) = fixture_daemon(root.path());
+    let (target, rho) = fixture_daemon(root.path(), "");
     let _stops = StopsDaemon(rho);
     let mut ui = Harness::open("live-sessions", target, None, Projects::default());
     let (prompted, worker) = run_sessions_batch(&mut ui);
@@ -447,16 +447,19 @@ const SESSIONS_TURN: Duration = Duration::from_secs(120);
 /// The daemon of a rho home under `root` whose model is rho's fixture, and
 /// the program that runs rho there: `RHO_UI_LIVE_RHO` with the fixture's
 /// variables, which the daemon `rho daemon start` leaves running keeps.
+/// `behavior`'s lines join the config's `[behavior]` table.
 #[cfg(unix)]
-fn fixture_daemon(root: &std::path::Path) -> (DaemonTarget, std::path::PathBuf) {
+fn fixture_daemon(root: &std::path::Path, behavior: &str) -> (DaemonTarget, std::path::PathBuf) {
     let rho = std::env::var("RHO_UI_LIVE_RHO").expect("RHO_UI_LIVE_RHO names a rho 3 program");
     let (home, workspace) = (root.join("home"), root.join("workspace"));
     std::fs::create_dir_all(&home).expect("the rho home");
     std::fs::create_dir_all(&workspace).expect("the workspace");
     std::fs::write(
         home.join("config.toml"),
-        "web_search.mode = \"off\"\n\n[model]\nprovider = \"openai\"\nmodel = \"gpt-5.5\"\n\
-         auth = \"api-key\"\n\n[behavior]\ncredential_store = \"file\"\n",
+        format!(
+            "web_search.mode = \"off\"\n\n[model]\nprovider = \"openai\"\nmodel = \"gpt-5.5\"\n\
+             auth = \"api-key\"\n\n[behavior]\ncredential_store = \"file\"\n{behavior}"
+        ),
     )
     .expect("the rho home's config");
     let wrapper = root.join("rho");
@@ -566,4 +569,170 @@ fn open_from_step(ui: &mut Harness, step: usize, worker: &rho_ui_core::SessionId
             .is_some_and(|view| prompts(view.read(cx).session()) == 2)
     });
     ui.shot("worker");
+}
+
+/// A session's agents against rho's fixture model, through the real `agent`
+/// and `sessions` tools, with an agent budget of one: two subagents in one
+/// turn, the second waiting for a slot, each waking its parent with its
+/// result in a turn that names it; a started session, finished once its
+/// turn ends; and a follow-up in a finished subagent. Needs what
+/// [`live_sessions`] does, from a rho newer than 3.9.0. docs/testing.md
+/// has the recipe.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a rho with its fixture model; see docs/testing.md"]
+fn live_agents() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let (target, rho) = fixture_daemon(root.path(), "agent_concurrency = 1\n");
+    let _stops = StopsDaemon(rho);
+    let mut ui = Harness::open("live-agents", target, None, Projects::default());
+    ui.wait_within(SESSIONS_TURN, "the daemon", |window, _, _| {
+        is_visible(window, "new-session")
+    });
+    ui.click("new-session");
+    ui.wait_within(SESSIONS_TURN, "the draft", |window, _, _| {
+        is_visible(window, "draft-view")
+    });
+    let (parent, first) = two_subagents(&mut ui);
+    started_session(&mut ui);
+    follow_up(&mut ui, &parent, &first);
+}
+
+/// A `fixture tools call` prompt that runs `sleep secs`, for a child's
+/// turn: its JSON escaped to sit inside another call's.
+#[cfg(unix)]
+fn sleeps(secs: u32) -> String {
+    format!(
+        r#"fixture tools call {{\"tool\":\"bash\",\"arguments\":{{\"command\":\"sleep {secs}\"}}}}"#
+    )
+}
+
+/// The cards in `session`, by entry, with their child's session.
+#[cfg(unix)]
+fn cards(session: &Session) -> Vec<(usize, rho_ui_core::SessionId)> {
+    let entries = session.entries().iter().enumerate();
+    entries
+        .filter_map(|(ix, entry)| match entry {
+            Entry::Child(child) => Some((ix, child.link().session()?.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Runs two subagents in one turn: one waits for the other's slot, and its
+/// card says what for; each result then wakes the parent in a turn of its
+/// own, which names whose result it reads. Returns the parent and the
+/// first subagent.
+#[cfg(unix)]
+fn two_subagents(ui: &mut Harness) -> (rho_ui_core::SessionId, rho_ui_core::SessionId) {
+    // A card says it waits 0.26-0.29s after the send (two probe runs
+    // against rho 0ec80b03), until the other's run ends.
+    const RUN: u32 = 6;
+    let agent = format!(
+        r#"{{"tool":"agent","arguments":{{"agent_id":"worker","prompt":"{}"}}}}"#,
+        sleeps(RUN)
+    );
+    ui.send(&format!("fixture tools call [{agent},{agent}]"));
+    // rho admits whichever launch reaches the budget first.
+    let run = Duration::from_secs(RUN.into());
+    ui.wait_within(run, "one card waiting", |window, cx, app| {
+        app.active_session().is_some_and(|view| {
+            let cards = cards(view.read(cx).session());
+            let waits = |ix: usize| is_visible(window, format!("child-{ix}-waits"));
+            cards.len() == 2 && cards.iter().filter(|&&(ix, _)| waits(ix)).count() == 1
+        })
+    });
+    ui.shot("queued");
+
+    ui.wait_for_session_within(SESSIONS_TURN, "both results back", |session| {
+        let ended = cards(session).iter().all(|&(ix, _)| {
+            matches!(&session.entries()[ix], Entry::Child(child) if child.result().is_some())
+        });
+        idle(session) && ended
+    });
+    let session = ui.session();
+    let entries = session.entries();
+    let woke: Vec<Vec<&rho_ui_core::SessionId>> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Wake(wake) => Some(
+                wake.children(entries)
+                    .filter_map(|child| child.link().session())
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect();
+    let cards = cards(&session);
+    let mut named: Vec<_> = woke.concat();
+    named.sort();
+    let mut want: Vec<_> = cards.iter().map(|(_, id)| id).collect();
+    want.sort();
+    assert_eq!(woke.len(), 2, "each result wakes the parent: {woke:?}");
+    assert_eq!(named, want, "each wake names its subagent");
+    ui.shot("returned");
+    (session.id().clone(), cards[0].1.clone())
+}
+
+/// Starts a session through `sessions`: once its turn ends, the Agents tab
+/// has it finished with both subagents, folded away until opened.
+#[cfg(unix)]
+fn started_session(ui: &mut Harness) {
+    ui.send(&format!(
+        r#"fixture sessions call {{"action":"new","workspace":"$WORKSPACE","prompt":"{}"}}"#,
+        sleeps(2)
+    ));
+    ui.wait_for_session_within(SESSIONS_TURN, "the started session's card", |session| {
+        idle(session) && cards(session).len() == 3
+    });
+    let rows: Vec<String> = cards(&ui.session())
+        .into_iter()
+        .map(|(_, id)| format!("agents-item-local-{id}"))
+        .collect();
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.wait_within(SESSIONS_TURN, "every agent finished", |window, _, _| {
+        let shown = rows.iter().any(|row| is_visible(window, row.clone()));
+        is_visible(window, "agents-finished") && !is_visible(window, "agents-in-progress") && !shown
+    });
+    ui.click("agents-finished");
+    ui.wait_within(
+        SESSIONS_TURN,
+        "the finished agents' rows",
+        |window, _, _| rows.iter().all(|row| is_visible(window, row.clone())),
+    );
+    ui.shot("finished");
+}
+
+/// Opens the first subagent from the parent's fold, and follows it up: its
+/// turn runs to the end.
+#[cfg(unix)]
+fn follow_up(ui: &mut Harness, parent: &rho_ui_core::SessionId, first: &rho_ui_core::SessionId) {
+    let leak = |id: String| -> &'static str { Box::leak(id.into_boxed_str()) };
+    ui.click(leak(format!("session-local-{parent}-fold")));
+    ui.click(leak(format!("session-local-{parent}-finished")));
+    ui.click(leak(format!("session-local-{first}")));
+    // It takes a message once its replay is in and its run's observe ends.
+    ui.wait_within(
+        SESSIONS_TURN,
+        "the subagent to take a message",
+        |window, cx, app| {
+            let ready = app.active_session().is_some_and(|view| {
+                let session = view.read(cx).session();
+                session.id() == first && !session.is_replaying() && prompts(session) == 1
+            });
+            ready && is_visible(window, "composer-attach")
+        },
+    );
+    // Its turn works 0.15-0.16s after the send (two probe runs against rho
+    // 0ec80b03), for three seconds.
+    ui.send(r#"fixture tools call {"tool":"bash","arguments":{"command":"sleep 3"}}"#);
+    assert_eq!(ui.composer_text(), "", "the follow-up is sent");
+    let run = Duration::from_secs(3);
+    ui.wait_for_session_within(run, "the follow-up working", |session| {
+        !idle(session) && prompts(session) == 2
+    });
+    ui.shot("following-up");
+    ui.wait_for_session_within(SESSIONS_TURN, "the follow-up's end", |session| {
+        idle(session) && prompts(session) == 2
+    });
 }
