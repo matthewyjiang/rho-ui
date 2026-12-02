@@ -1763,7 +1763,11 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         } else {
             ChildRole::Started
         };
-        Some(ChildInfo::new(role).running_as(session.agent.clone(), session.engine()))
+        let child = ChildInfo::new(role).running_as(session.agent.clone(), session.engine());
+        Some(match &session.title {
+            Some(title) => child.titled(title.clone()),
+            None => child,
+        })
     };
     let jobs = state.sessions.iter().map(|(id, session)| JobSummary {
         id: JobId::new(format!("job-{id}")),

@@ -34,19 +34,6 @@ pub(crate) struct Linked {
     pub(crate) child: Option<Child>,
 }
 
-/// Whether the transcript shows `call`'s card: always a subagent's; a
-/// session's only while the sidebar says this session started it, as a
-/// `sessions` call names any session it acts on, and the first need not
-/// have started it.
-pub(crate) fn shows(call: &ChildCall, linked: Option<&Linked>) -> bool {
-    match call.link() {
-        CallLink::Subagent { .. } => true,
-        CallLink::Session(_) => {
-            linked.is_some_and(|linked| linked.child.as_ref().is_some_and(|c| !c.is_delegated()))
-        }
-    }
-}
-
 /// The card of `call`, entry `ix`, with what the sidebar says of its
 /// session, if it lists it: titled by the call until it does. It shows
 /// [`excerpt`] of a result. `open` opens its session.
@@ -81,8 +68,6 @@ pub(crate) fn render(
             .text_color(theme.muted_foreground)
             .child(glyph()),
     };
-    // A session's card shows only once the sidebar says this one started
-    // it ([`shows`]).
     let (role, target) = match call.link() {
         CallLink::Subagent { session, .. } => (
             ChildRole::Delegated,
@@ -91,7 +76,9 @@ pub(crate) fn render(
                 title: title.clone(),
             }),
         ),
-        CallLink::Session(session) => (ChildRole::Started, Some(Link::Session(session.clone()))),
+        CallLink::Started(session) | CallLink::Named(session) => {
+            (ChildRole::Started, Some(Link::Session(session.clone())))
+        }
     };
     let (ends, ends_says) = sidebar::ends(role);
     let open_label = if asks { "Open to answer" } else { "Open" };

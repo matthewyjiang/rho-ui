@@ -247,7 +247,7 @@ impl Job {
             turn_elapsed: live
                 .and_then(|live| live.turn_elapsed_ms)
                 .map(Duration::from_millis),
-            title: live.and_then(|live| live.title.clone()),
+            title: title_of(job),
             activity,
             parent,
             runtime: job
@@ -360,7 +360,7 @@ impl Runs {
                 _ => continue,
             };
             let id = BackgroundId(id);
-            let title = job.live.as_ref().and_then(|live| live.title.clone());
+            let title = title_of(job);
             let status = RunStatus::of(job);
             match runs.iter_mut().find(|(run, _)| run.id == id) {
                 Some((run, drives)) => {
@@ -440,8 +440,7 @@ impl Run {
         self.id.session()
     }
 
-    /// A subagent session's title, once it has one, while the run is under
-    /// way: the daemon titles only the runs it follows.
+    /// A subagent session's title, once it has one ([`title_of`]).
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
     }
@@ -473,6 +472,13 @@ impl RunStatus {
             _ => Self::Running,
         }
     }
+}
+
+/// `job`'s title: its live one while it runs, else its child's task,
+/// which rho keeps once the child ends, as its live state is not.
+fn title_of(job: &JobSummary) -> Option<String> {
+    let live = job.live.as_ref().and_then(|live| live.title.clone());
+    live.or_else(|| job.child.as_ref()?.title.clone())
 }
 
 #[cfg(test)]
@@ -564,7 +570,7 @@ mod tests {
     /// is left to its workflow, as is a subagent from a daemon that names no
     /// role, and a subagent whose parent the listing lacks. A session a
     /// subagent started folds under the subagent's, and one at rest still
-    /// says what it is.
+    /// says what it is. A subagent whose run ended keeps its task's title.
     #[test]
     fn a_child_is_listed_by_its_role() {
         let child = |role: &str| json!({"role": role, "agent": "explorer", "engine": "rho"});
@@ -630,6 +636,19 @@ mod tests {
         assert!(resting.active.is_empty());
         let told = resting.children.get(&SessionId::from("s-j2"));
         assert!(told.is_some_and(Child::worktree), "{told:?}");
+
+        let mut ended = summary("j2", "subagent", "completed", Some("j1"), &json!(null));
+        ended.child = serde_json::from_value(
+            json!({"role": "delegated", "agent": "explorer", "title": "Map the lexer"}),
+        )
+        .expect("a valid child");
+        let jobs = vec![
+            summary("j1", "session", "completed", None, &json!(null)),
+            ended,
+        ];
+        let listed = Job::from_list(&jobs, &HashSet::new());
+        let ended = listed.iter().find(|job| job.session().as_str() == "s-j2");
+        assert_eq!(ended.and_then(Job::title), Some("Map the lexer"));
 
         let mut orphan = summary("j2", "subagent", "completed", Some("gone"), &json!(null));
         orphan.child = serde_json::from_value(child("delegated")).expect("a valid child");

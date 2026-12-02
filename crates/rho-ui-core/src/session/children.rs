@@ -1,13 +1,10 @@
 //! The children a session's calls start: a subagent an `agent` call runs,
-//! and a session a `sessions` call names first, as `new` starts one. Each
-//! shows as a card after its call ([`Entry::Child`]). A subagent's result,
-//! which rho delivers later as a card, joins its child's card instead of
-//! showing apart.
-//!
-//! rho's [`rho_protocol::SessionRef`] doesn't say whether the call started
-//! the session it names, so the first call naming any session places a
-//! card, and a view shows it only for a session it knows this one started.
-//! A `started` mark there would let only those be placed.
+//! and a session a `sessions` call starts, as rho's
+//! [`rho_protocol::SessionRef::call`] says (rho 3.10). Each shows as a card
+//! after its call ([`Entry::Child`]). A subagent's result, which rho
+//! delivers later as a card, joins its child's card instead of showing
+//! apart. A call that names a session there before it links to it, and
+//! starts nothing.
 
 use rho_protocol::display::{NotificationOutcome, NotificationSubject};
 
@@ -26,8 +23,11 @@ pub enum CallLink {
         /// Claude Code or Antigravity.
         session: Option<SessionId>,
     },
-    /// The one session a `sessions` call named or started.
-    Session(SessionId),
+    /// The session a `sessions` call started.
+    Started(SessionId),
+    /// The session a `sessions` call named, there before it; or one a
+    /// daemon before 3.10 named, which doesn't say how.
+    Named(SessionId),
 }
 
 impl CallLink {
@@ -35,8 +35,13 @@ impl CallLink {
     pub fn session(&self) -> Option<&SessionId> {
         match self {
             Self::Subagent { session, .. } => session.as_ref(),
-            Self::Session(session) => Some(session),
+            Self::Started(session) | Self::Named(session) => Some(session),
         }
+    }
+
+    /// Whether the call started a child, which gets a card.
+    fn starts_child(&self) -> bool {
+        matches!(self, Self::Subagent { .. } | Self::Started(_))
     }
 
     /// Whether `other` names the same child: the same run, or the same
@@ -44,7 +49,7 @@ impl CallLink {
     fn same_child(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Subagent { run: a, .. }, Self::Subagent { run: b, .. }) => a == b,
-            (Self::Session(a), Self::Session(b)) => a == b,
+            (Self::Started(a), Self::Started(b)) => a == b,
             _ => false,
         }
     }
@@ -89,11 +94,14 @@ pub struct ChildResult {
 }
 
 impl Session {
-    /// Places a card for the child a call links, `label` in one line, at
+    /// Places a card for the child a call started, `label` in one line, at
     /// the end, which is after the call, and after any call that finished
-    /// beside it, as a surface is; unless one shows that child already: a lead prompts and waits on
-    /// the same worker many times, and its first call names it.
+    /// beside it, as a surface is; unless one shows that child already:
+    /// every later update of the call comes here again.
     pub(super) fn place_child(&mut self, link: CallLink, label: String) {
+        if !link.starts_child() {
+            return;
+        }
         let placed = self
             .entries
             .iter()

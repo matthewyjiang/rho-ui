@@ -112,7 +112,9 @@ fn sessions_steps_link_the_sessions_they_acted_on() {
     });
     ui.shot("steps");
 
-    for group in steps.chunks(4) {
+    // Three at a time: each group opens within the window, so its first
+    // step is still in view to fold.
+    for group in steps.chunks(3) {
         for &step in group {
             toggle_step(&mut ui, step, Disclosure::Open);
         }
