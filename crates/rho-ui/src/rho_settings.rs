@@ -6,6 +6,7 @@
 //! draws them; changes made there are written back through here, one write
 //! at a time per machine.
 
+use futures::channel::oneshot;
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
     agent_settings::SettingChange, AgentSettings, AgentSettingsChanged, Daemon, DaemonError,
@@ -30,12 +31,19 @@ struct MachineSettings {
     /// Changes made while a write was in flight, sent together once it
     /// returns.
     queued: Vec<SettingChange>,
+    /// Who waits to hear how the queued changes' write went.
+    waiting: Vec<Answer>,
+    /// Who waits to hear how the write in flight goes.
+    answering: Vec<Answer>,
     writing: bool,
     /// Why the user's last change didn't land as made, until the next one.
     problem: Option<SharedString>,
     read_task: Task<()>,
     write_task: Task<()>,
 }
+
+/// How a write went: why it didn't land, if it didn't.
+type Answer = oneshot::Sender<Result<(), SharedString>>;
 
 /// Every connected machine's rho settings. A machine that isn't connected
 /// has none: [`crate::machines::Machines`] says why.
@@ -51,6 +59,11 @@ impl RhoSettings {
 
     fn entry_mut(&mut self, machine: &MachineId) -> Option<&mut MachineSettings> {
         self.machines.iter_mut().find(|entry| entry.id == *machine)
+    }
+
+    /// The machines connected, whose settings are read or being read.
+    pub(crate) fn machines(&self) -> impl Iterator<Item = &MachineId> {
+        self.machines.iter().map(|entry| &entry.id)
     }
 
     /// `machine`'s settings, while it is connected.
@@ -97,6 +110,8 @@ impl RhoSettings {
             daemon,
             loaded: Loaded::Reading,
             queued: Vec::new(),
+            waiting: Vec::new(),
+            answering: Vec::new(),
             writing: false,
             problem: None,
             read_task: Task::ready(()),
@@ -177,12 +192,42 @@ impl RhoSettings {
         cx.notify();
     }
 
+    /// Writes `change` on `machine` as [`Self::change`] does, after any
+    /// write before it, but shows it only once the daemon says it landed,
+    /// and answers how the write went; `None` while `machine`'s settings
+    /// aren't read.
+    pub(crate) fn change_answered(
+        &mut self,
+        machine: &MachineId,
+        change: SettingChange,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<oneshot::Receiver<Result<(), SharedString>>> {
+        let entry = self.entry_mut(machine)?;
+        if !matches!(entry.loaded, Loaded::Ready(_)) {
+            return None;
+        }
+        let (answer, answered) = oneshot::channel();
+        entry.waiting.push(answer);
+        entry.problem = None;
+        entry.queued.retain(|queued| queued.key() != change.key());
+        entry.queued.push(change);
+        self.write_next(machine, cx);
+        Some(answered)
+    }
+
     /// Sends `machine`'s waiting changes, unless a write is in flight.
     fn write_next(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let Some(entry) = self.entry_mut(machine) else {
             return;
         };
         let Loaded::Ready(settings) = &entry.loaded else {
+            // Settings that don't read take no write.
+            if !matches!(entry.loaded, Loaded::Reading) {
+                entry.queued.clear();
+                for answer in entry.waiting.drain(..) {
+                    let _ = answer.send(Err("Rho's settings didn't load.".into()));
+                }
+            }
             return;
         };
         if entry.writing || entry.queued.is_empty() {
@@ -192,6 +237,7 @@ impl RhoSettings {
         // the daemon takes it while only this app wrote since.
         let revision = settings.revision().clone();
         let changes = std::mem::take(&mut entry.queued);
+        entry.answering = std::mem::take(&mut entry.waiting);
         let daemon = entry.daemon.clone();
         let id = machine.clone();
         entry.writing = true;
@@ -213,16 +259,26 @@ impl RhoSettings {
             return;
         };
         entry.writing = false;
+        let answering = std::mem::take(&mut entry.answering);
         match written {
-            Ok(()) => self.write_next(machine, cx),
+            Ok(()) => {
+                for answer in answering {
+                    let _ = answer.send(Ok(()));
+                }
+                self.write_next(machine, cx);
+            }
             Err(error) => {
                 entry.queued.clear();
-                entry.problem = Some(match error {
+                let problem: SharedString = match error {
                     DaemonError::Conflict(_) => "rho's settings changed elsewhere, so your \
                         change didn't land. They show as they are now; make it again."
                         .into(),
                     other => format!("Your change didn't land: {other}").into(),
-                });
+                };
+                for answer in answering.into_iter().chain(entry.waiting.drain(..)) {
+                    let _ = answer.send(Err(problem.clone()));
+                }
+                entry.problem = Some(problem);
                 self.read(machine, cx);
                 cx.notify();
             }

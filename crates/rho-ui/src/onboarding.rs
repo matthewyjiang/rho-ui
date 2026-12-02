@@ -1,4 +1,442 @@
-//! First-run onboarding: installing rho, signing in to a provider and
-//! choosing the model, on this machine or a remote one.
+//! First-run onboarding: signing in to a provider and choosing rho's
+//! conversation model, on this machine or a remote one, while its rho has
+//! none ([`machine`] says where it goes).
+//!
+//! [`Onboarding`] owns each machine's journey. It reads the [`Facts`] off
+//! the app's entities, turns what the user does and what [`Auths`] and the
+//! daemon answer into [`Event`]s, and carries out each [`Effect`]; its
+//! views ([`view`]) draw the step and send the user's events here.
+//!
+//! The providers come from the daemon's auth profiles, one entry each,
+//! until rho serves `rho/provider/list`.
 
 mod machine;
+pub(crate) mod view;
+
+use std::collections::BTreeSet;
+
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::{App, Context, Entity, Focusable as _, SharedString, Subscription, Task, Window};
+use rho_ui_core::agent_settings::{
+    ListedModels, ModelSelection, SettingChange, SettingKey, SettingValue,
+};
+use rho_ui_core::{AuthKind, AuthStatus, ModelRef};
+
+use crate::auths::{Auths, AuthsEvent, Profiles};
+use crate::machines::MachineId;
+use crate::rho_install::Installs;
+use crate::rho_settings::{Loaded, RhoSettings};
+use crate::sign_in::{key_box, save_key};
+use machine::{
+    Effect, Event, Facts, Journey, Method, MethodKind, Model, Place, Provider, Rho, Scope,
+};
+
+/// rho's agent setting for the conversation model, unset until chosen.
+// TODO(rho-protocol 1.11): rho_protocol::CONVERSATION_MODEL.
+const CONVERSATION_MODEL: &str = "model";
+
+/// One machine's journey under way, with what it keeps for its steps.
+struct Under {
+    machine: MachineId,
+    journey: Journey,
+    /// The key step's box, emptied whenever the step is left.
+    key: Entity<InputState>,
+    /// Its model's write.
+    save: Task<()>,
+    _enter: Subscription,
+}
+
+/// Every machine's onboarding. A machine is onboarded once its daemon's
+/// settings say its rho has no model; the app shows it as [`view`] says.
+pub(crate) struct Onboarding {
+    rho_settings: Entity<RhoSettings>,
+    auths: Entity<Auths>,
+    installs: Entity<Installs>,
+    journeys: Vec<Under>,
+    _subscriptions: [Subscription; 3],
+}
+
+/// One provider the provider step lists.
+pub(crate) struct Choice {
+    pub(crate) provider: Provider,
+    /// Shown before "More providers".
+    pub(crate) popular: bool,
+}
+
+/// A list a step shows, as its daemon answered.
+pub(crate) enum Listing<T> {
+    Reading,
+    Ready(Vec<T>),
+    /// The daemon couldn't list it, in its words.
+    Failed(SharedString),
+}
+
+impl Onboarding {
+    pub(crate) fn new(
+        rho_settings: Entity<RhoSettings>,
+        auths: Entity<Auths>,
+        installs: Entity<Installs>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let subscriptions = [
+            cx.observe_in(&rho_settings, window, |this, _, window, cx| {
+                this.sync(window, cx);
+            }),
+            cx.observe_in(&auths, window, |this, _, window, cx| this.sync(window, cx)),
+            cx.subscribe_in(&auths, window, |this, _, event, window, cx| {
+                this.auths_event(event, window, cx);
+            }),
+        ];
+        Self {
+            rho_settings,
+            auths,
+            installs,
+            journeys: Vec::new(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// `machine`'s journey, while it needs one.
+    pub(crate) fn journey(&self, machine: &MachineId) -> Option<&Journey> {
+        self.under(machine).map(|under| &under.journey)
+    }
+
+    /// `machine`'s key box.
+    pub(crate) fn key(&self, machine: &MachineId) -> Option<&Entity<InputState>> {
+        self.under(machine).map(|under| &under.key)
+    }
+
+    fn under(&self, machine: &MachineId) -> Option<&Under> {
+        self.journeys.iter().find(|under| under.machine == *machine)
+    }
+
+    /// The models `machine`'s daemon lists, each with its label, in its
+    /// order: each provider's default first among its own.
+    fn listed(&self, machine: &MachineId, cx: &App) -> Listing<(ModelRef, String)> {
+        let settings = match self.rho_settings.read(cx).loaded(machine) {
+            None | Some(Loaded::Reading) => return Listing::Reading,
+            Some(Loaded::Failed(why)) => return Listing::Failed(why.clone()),
+            Some(Loaded::Ready(settings)) => settings,
+        };
+        match settings.models() {
+            ListedModels::Listed(list) => Listing::Ready(
+                list.models
+                    .iter()
+                    .map(|choice| {
+                        let model = ModelRef::new(&choice.model.provider, &choice.model.model);
+                        (model, choice.label.clone())
+                    })
+                    .collect(),
+            ),
+            ListedModels::Unsupported => Listing::Failed("This rho can't list its models.".into()),
+            ListedModels::Failed(why) => Listing::Failed(why.clone().into()),
+        }
+    }
+
+    /// What is true of `machine` now; `None` while it isn't connected.
+    fn facts(&self, machine: &MachineId, cx: &App) -> Option<Facts> {
+        let model = match self.rho_settings.read(cx).loaded(machine)? {
+            Loaded::Reading | Loaded::Failed(_) => Model::Unread,
+            Loaded::Ready(settings) => {
+                let key = SettingKey::new(CONVERSATION_MODEL);
+                // A rho before 3.10 always has a model; a file that doesn't
+                // load isn't for the onboarding to fix.
+                let unchosen = settings.spec(&key).is_some()
+                    && settings.value(&key).is_none()
+                    && settings.errors().is_empty();
+                if unchosen {
+                    Model::Unchosen
+                } else {
+                    Model::Chosen
+                }
+            }
+        };
+        let models = match self.listed(machine, cx) {
+            Listing::Ready(models) => models.into_iter().map(|(model, _)| model).collect(),
+            Listing::Reading | Listing::Failed(_) => Vec::new(),
+        };
+        let signed_in = match self.auths.read(cx).profiles(machine) {
+            Some(Profiles::Ready(profiles)) => profiles
+                .iter()
+                .filter(|profile| profile.status == AuthStatus::SignedIn)
+                .map(|profile| profile.auth.clone())
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        Some(Facts {
+            place: if machine.is_local() {
+                Place::Local
+            } else {
+                Place::Remote
+            },
+            // Its daemon answered, so rho is there.
+            rho: Rho::Installed,
+            model,
+            signed_in,
+            models,
+        })
+    }
+
+    /// The providers `machine`'s provider step lists: each of its daemon's
+    /// auth profiles, in its order.
+    // TODO(rho-protocol 1.11): rho/provider/list, falling back to this.
+    pub(crate) fn providers(&self, machine: &MachineId, cx: &App) -> Listing<Choice> {
+        let profiles = match self.auths.read(cx).profiles(machine) {
+            None | Some(Profiles::Reading) => return Listing::Reading,
+            Some(Profiles::Failed(why)) => return Listing::Failed(why.clone()),
+            Some(Profiles::Ready(profiles)) => profiles,
+        };
+        let choices = profiles.iter().filter_map(|profile| {
+            let (kind, label) = match profile.kind {
+                AuthKind::ApiKey => (MethodKind::Key, "API key"),
+                AuthKind::Login => (MethodKind::Login, "Account"),
+                _ => return None,
+            };
+            let method = Method {
+                auth: profile.auth.clone(),
+                provider: profile.provider.clone(),
+                label: label.to_owned(),
+                kind,
+            };
+            Some(Choice {
+                provider: Provider {
+                    id: profile.provider.clone(),
+                    name: profile.label.clone(),
+                    method,
+                    others: Vec::new(),
+                },
+                popular: true,
+            })
+        });
+        Listing::Ready(choices.collect())
+    }
+
+    /// Whether `event` would move `machine`'s journey, which the views
+    /// enable a control by.
+    pub(crate) fn moves(&self, machine: &MachineId, event: &Event, cx: &App) -> bool {
+        let (Some(under), Some(facts)) = (self.under(machine), self.facts(machine, cx)) else {
+            return false;
+        };
+        let step = under.journey.step();
+        let (after, effect) = machine::next(step.clone(), event.clone(), &facts);
+        effect.is_some() || after.as_ref() != Some(step)
+    }
+
+    /// The models `machine`'s model step lists for `scope`, each with its
+    /// label.
+    pub(crate) fn models(
+        &self,
+        machine: &MachineId,
+        scope: &Scope,
+        cx: &App,
+    ) -> Listing<(ModelRef, String)> {
+        match self.listed(machine, cx) {
+            Listing::Ready(models) => Listing::Ready(
+                models
+                    .into_iter()
+                    .filter(|(model, _)| scope.holds(model))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+
+    /// The label `machine`'s daemon gives `model`.
+    pub(crate) fn model_label(&self, machine: &MachineId, model: &ModelRef, cx: &App) -> String {
+        let listed = match self.listed(machine, cx) {
+            Listing::Ready(models) => models
+                .into_iter()
+                .find(|(listed, _)| listed == model)
+                .map(|(_, label)| label),
+            Listing::Reading | Listing::Failed(_) => None,
+        };
+        listed.unwrap_or_else(|| model.model().to_owned())
+    }
+
+    /// Follows what changed: starts the journey of a machine that needs one
+    /// and moves the others, dropping those of machines no longer
+    /// connected.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let before = self.journeys.len();
+        self.journeys
+            .retain(|under| self.rho_settings.read(cx).loaded(&under.machine).is_some());
+        let machines: Vec<MachineId> = self.journeys.iter().map(|u| u.machine.clone()).collect();
+        for machine in &machines {
+            self.send(machine, Event::FactsChanged, window, cx);
+        }
+        let connected: Vec<MachineId> = self.rho_settings.read(cx).machines().cloned().collect();
+        for machine in connected {
+            if self.under(&machine).is_some() {
+                continue;
+            }
+            let Some(journey) = self.facts(&machine, cx).as_ref().and_then(machine::start) else {
+                continue;
+            };
+            let key = key_box("API key", window, cx);
+            let entered = machine.clone();
+            let enter = cx.subscribe_in(&key, window, move |this, _, event, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.send(&entered, Event::Continue, window, cx);
+                }
+            });
+            self.journeys.push(Under {
+                machine,
+                journey,
+                key,
+                save: Task::ready(()),
+                _enter: enter,
+            });
+        }
+        if self.journeys.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// What [`Auths`] answered, for the journey waiting on it.
+    fn auths_event(&mut self, event: &AuthsEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let (machine, event) = match event.clone() {
+            AuthsEvent::KeyAnswered {
+                machine,
+                auth,
+                answer,
+            } => (
+                machine,
+                Event::KeyAnswered {
+                    auth,
+                    answer: answer.map_err(String::from),
+                },
+            ),
+            AuthsEvent::LoginPrompted {
+                machine,
+                auth,
+                prompt,
+            } => (machine, Event::LoginPrompted { auth, prompt }),
+            AuthsEvent::LoginEnded {
+                machine,
+                auth,
+                ended,
+            } => (
+                machine,
+                Event::LoginEnded {
+                    auth,
+                    ended: ended.map_err(String::from),
+                },
+            ),
+        };
+        self.send(&machine, event, window, cx);
+    }
+
+    /// Moves `machine`'s journey on `event`, and carries out what the move
+    /// asks.
+    pub(crate) fn send(
+        &mut self,
+        machine: &MachineId,
+        event: Event,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(facts) = self.facts(machine, cx) else {
+            return;
+        };
+        let Some(ix) = self.journeys.iter().position(|u| u.machine == *machine) else {
+            return;
+        };
+        let under = &mut self.journeys[ix];
+        let (journey, effect) = under.journey.clone().apply(event, &facts);
+        if let Some(journey) = journey {
+            if journey != under.journey {
+                // The key box takes the keys as it shows, and is emptied as
+                // it goes, so no key lingers for another provider.
+                let (was, is) = (under.journey.step().key_for(), journey.step().key_for());
+                if is.is_some() && was.is_none() {
+                    under.key.read(cx).focus_handle(cx).focus(window, cx);
+                }
+                // Left, or now for another profile.
+                if was.is_some() && was != is {
+                    under
+                        .key
+                        .update(cx, |key, cx| key.set_value("", window, cx));
+                }
+                under.journey = journey;
+                cx.notify();
+            }
+        } else {
+            self.journeys.remove(ix);
+            cx.notify();
+        }
+        if let Some(effect) = effect {
+            self.carry_out(machine, effect, window, cx);
+        }
+    }
+
+    fn carry_out(
+        &mut self,
+        machine: &MachineId,
+        effect: Effect,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match effect {
+            Effect::Install => {
+                self.installs
+                    .update(cx, |installs, cx| installs.install(machine, cx));
+            }
+            Effect::SaveKey { auth } => {
+                let Some(key) = self.key(machine).cloned() else {
+                    return;
+                };
+                if let Err(why) = save_key(&self.auths, machine, &auth, &key, window, cx) {
+                    let answer = Err(why.to_owned());
+                    self.send(machine, Event::KeyAnswered { auth, answer }, window, cx);
+                }
+            }
+            Effect::StartLogin { auth } => {
+                self.auths
+                    .update(cx, |auths, cx| auths.login_to(machine, &auth, cx));
+            }
+            Effect::CancelLogin => {
+                self.auths
+                    .update(cx, |auths, cx| auths.cancel_login(machine, cx));
+            }
+            Effect::SaveModel(model) => self.save_model(machine, &model, window, cx),
+        }
+    }
+
+    /// Sets rho's conversation model on `machine` to `model`, through the
+    /// one writer of its settings.
+    fn save_model(
+        &mut self,
+        machine: &MachineId,
+        model: &ModelRef,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let change = SettingChange::Set {
+            key: SettingKey::new(CONVERSATION_MODEL),
+            value: SettingValue::Model(ModelSelection::Rho {
+                provider: model.provider().to_owned(),
+                model: model.model().to_owned(),
+            }),
+        };
+        let answered = self.rho_settings.update(cx, |settings, cx| {
+            settings.change_answered(machine, change, cx)
+        });
+        let Some(answered) = answered else {
+            let event = Event::SaveAnswered(Err("Rho isn't connected.".to_owned()));
+            self.send(machine, event, window, cx);
+            return;
+        };
+        let id = machine.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let answer = answered
+                .await
+                .unwrap_or_else(|_| Err("Rho isn't connected.".into()));
+            let event = Event::SaveAnswered(answer.map_err(String::from));
+            let _ = this.update_in(cx, |this, window, cx| this.send(&id, event, window, cx));
+        });
+        if let Some(under) = self.journeys.iter_mut().find(|u| u.machine == *machine) {
+            under.save = task;
+        }
+    }
+}

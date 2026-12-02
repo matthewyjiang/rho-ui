@@ -93,12 +93,12 @@ fn openai_models(picked: &str, save: Save) -> Step {
     )
 }
 
-fn prompt() -> Prompt {
-    Prompt {
+fn prompt() -> LoginPrompt {
+    LoginPrompt {
         instruction: "Enter the code".to_owned(),
         url: "https://auth.openai.com/device".to_owned(),
         url_with_code: None,
-        code: Some("ABCD-1234".to_owned()),
+        user_code: Some("ABCD-1234".to_owned()),
     }
 }
 
@@ -106,6 +106,13 @@ fn prompted(auth: &str) -> Event {
     Event::LoginPrompted {
         auth: auth.to_owned(),
         prompt: prompt(),
+    }
+}
+
+fn key_answered(auth: &str, answer: Result<(), String>) -> Event {
+    Event::KeyAnswered {
+        auth: auth.to_owned(),
+        answer,
     }
 }
 
@@ -225,7 +232,8 @@ fn dots_count_the_path_taken() {
     }
 }
 
-/// A key: the provider picked under More stays picked, a refusal keeps
+/// A key: the provider picked under More stays picked, another profile's
+/// answer is ignored, a refusal keeps
 /// the box with why, a saved one lists the provider's models with its
 /// default picked, a refused model stays pickable, and Done waits for rho
 /// to say the model is set.
@@ -247,7 +255,7 @@ fn a_key_signs_in_and_a_model_is_saved() {
     let saving = signing(key(), SignIn::Saving);
     walk.go(&Event::Continue, Some(&save), Some(&saving));
     walk.go(
-        &Event::KeyAnswered(Err("invalid key".to_owned())),
+        &key_answered("openai", Err("invalid key".to_owned())),
         None,
         Some(&signing(
             key(),
@@ -257,10 +265,11 @@ fn a_key_signs_in_and_a_model_is_saved() {
         )),
     );
     walk.go(&Event::Continue, Some(&save), Some(&saving));
+    walk.go(&key_answered("anthropic", Ok(())), None, Some(&saving));
     walk.facts.signed_in.insert("openai".to_owned());
     walk.facts.models = models();
     walk.go(
-        &Event::KeyAnswered(Ok(())),
+        &key_answered("openai", Ok(())),
         None,
         Some(&openai_models("gpt-5.5", Save::Idle)),
     );
@@ -299,8 +308,8 @@ fn a_key_signs_in_and_a_model_is_saved() {
 }
 
 /// A login starts only on Continue, takes its own prompt and end, not
-/// another profile's, and lands on its own provider's models; Cancel stops it,
-/// and a failure keeps the step with why.
+/// another profile's, and lands on its own provider's models; Back stops
+/// it, and a failure keeps the step with why.
 #[test]
 fn a_login_signs_in_cancels_and_fails() {
     let mut walk = Walk::start(fresh(Place::Remote));
@@ -317,11 +326,9 @@ fn a_login_signs_in_cancels_and_fails() {
     walk.go(&Event::Continue, Some(&start), Some(&starting));
     walk.go(&prompted("openai"), None, Some(&starting));
     walk.go(&prompted("openai-codex"), None, Some(&shown));
-    walk.go(
-        &Event::Cancel,
-        Some(&Effect::CancelLogin),
-        Some(&idle(None)),
-    );
+    walk.go(&Event::Back, Some(&Effect::CancelLogin), Some(&picked()));
+    walk.go(&Event::Continue, None, Some(&keying()));
+    walk.go(&Event::PickMethod(login()), None, Some(&idle(None)));
 
     walk.go(&Event::Continue, Some(&start), Some(&starting));
     walk.go(

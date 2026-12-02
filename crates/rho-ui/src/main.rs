@@ -44,10 +44,6 @@ mod machines;
 mod mcp_status;
 mod model_refresh;
 mod no_project;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the onboarding's views come in the next change")
-)]
 mod onboarding;
 mod parts;
 mod path_links;
@@ -173,6 +169,9 @@ gpui_kit::assets::icon_assets!(
         Archive,
         SquarePen,
         CircleDashed,
+        // The onboarding's login page and machine chip.
+        ArrowUpRight,
+        Server,
         Terminal,
         Brain,
         Wrench,
@@ -316,6 +315,9 @@ impl AssetSource for Assets {
         #[cfg(target_family = "wasm")]
         if let Some(font) = web::svg_font(path) {
             return Ok(Some(font));
+        }
+        if let Some(bundled) = onboarding::view::asset(path) {
+            return Ok(Some(Cow::Borrowed(bundled)));
         }
         match ExtraIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),

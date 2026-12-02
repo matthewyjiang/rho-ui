@@ -91,7 +91,8 @@ impl KeyInput {
             move |this, key, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     let auths = this.providers.auths.clone();
-                    sign_in::save_key(&auths, &saved_machine, &saved_auth, key, window, cx);
+                    // The row's Save, greyed while empty or busy, says why.
+                    let _ = sign_in::save_key(&auths, &saved_machine, &saved_auth, key, window, cx);
                 }
             },
         );

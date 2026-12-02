@@ -16,7 +16,7 @@
 
 use std::collections::BTreeSet;
 
-use rho_ui_core::ModelRef;
+use rho_ui_core::{LoginPrompt, ModelRef};
 
 /// Which machine an onboarding sets up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +139,18 @@ impl Step {
         }
     }
 
+    /// The profile whose key the step's key box takes, if it shows one.
+    pub(crate) fn key_for(&self) -> Option<&str> {
+        match self {
+            Self::SignIn {
+                method,
+                state: SignIn::Key { .. } | SignIn::Saving,
+                ..
+            } => Some(&method.auth),
+            _ => None,
+        }
+    }
+
     /// Whether a login is under way at this step.
     fn runs_login(&self) -> bool {
         matches!(
@@ -182,19 +194,7 @@ pub(crate) enum Login {
     /// Started; its prompt hasn't arrived.
     Starting,
     /// What the user must do in the browser.
-    Prompted(Prompt),
-}
-
-/// What a login asks of the user.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Prompt {
-    pub(crate) instruction: String,
-    /// The page to sign in on, as shown.
-    pub(crate) url: String,
-    /// The page with the code filled in, when the provider gives one.
-    pub(crate) url_with_code: Option<String>,
-    /// The code to enter on the page, for a device login.
-    pub(crate) code: Option<String>,
+    Prompted(LoginPrompt),
 }
 
 /// Which models the model step lists.
@@ -241,16 +241,22 @@ pub(crate) enum Event {
     PickProvider(Provider),
     PickMethod(Method),
     PickModel(ModelRef),
-    /// Stops the login under way.
-    Cancel,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the install step joins the onboarding next")
+    )]
     InstallEnded(Result<(), String>),
-    KeyAnswered(Result<(), String>),
+    /// The key for `auth` saved, or didn't.
+    KeyAnswered {
+        auth: String,
+        answer: Result<(), String>,
+    },
     /// The prompt of `auth`'s login arrived.
     LoginPrompted {
         auth: String,
-        prompt: Prompt,
+        prompt: LoginPrompt,
     },
-    /// `auth`'s login ended; a cancelled one sends nothing.
+    /// `auth`'s login ended: signed in, or why not, as when cancelled.
     LoginEnded {
         auth: String,
         ended: Result<(), String>,
@@ -267,13 +273,13 @@ pub(crate) enum Effect {
     /// Run rho's installer; answer with [`Event::InstallEnded`].
     Install,
     /// Save the key box's text for `auth`; answer with
-    /// [`Event::KeyAnswered`].
+    /// [`Event::KeyAnswered`] for it.
     SaveKey { auth: String },
     /// Start `auth`'s login; answer with [`Event::LoginPrompted`] and
     /// [`Event::LoginEnded`].
     StartLogin { auth: String },
-    /// Stop the login under way, which may have ended already, and send
-    /// nothing more of it.
+    /// Stop the login under way, which may have ended already. Its end
+    /// may still arrive, once the step has left it.
     CancelLogin,
     /// Set rho's conversation model; answer with [`Event::SaveAnswered`].
     /// rho's `rho/config/changed` follows a save that lands, so the model
@@ -578,7 +584,15 @@ fn sign_in_next(
             Some(landed) => (Some(signed_in(landed, facts)), None),
             None => (with(provider, method, state), None),
         },
-        (SignIn::Saving, Event::KeyAnswered(Ok(()))) => (Some(signed_in(&method, facts)), None),
+        (SignIn::Saving, Event::KeyAnswered { auth, answer }) if auth == method.auth => {
+            match answer {
+                Ok(()) => (Some(signed_in(&method, facts)), None),
+                Err(why) => (
+                    with(provider, method, SignIn::Key { refused: Some(why) }),
+                    None,
+                ),
+            }
+        }
 
         (SignIn::Key { .. } | SignIn::Login(Login::Idle { .. }), Event::PickMethod(picked)) => {
             (Some(sign_in(provider, picked)), None)
@@ -596,10 +610,6 @@ fn sign_in_next(
                 Some(Effect::SaveKey { auth }),
             )
         }
-        (SignIn::Saving, Event::KeyAnswered(Err(why))) => (
-            with(provider, method, SignIn::Key { refused: Some(why) }),
-            None,
-        ),
 
         (SignIn::Login(Login::Idle { .. }), Event::Continue) => {
             let auth = method.auth.clone();
@@ -608,14 +618,6 @@ fn sign_in_next(
                 Some(Effect::StartLogin { auth }),
             )
         }
-        (SignIn::Login(Login::Starting | Login::Prompted(_)), Event::Cancel) => (
-            with(
-                provider,
-                method,
-                SignIn::Login(Login::Idle { failed: None }),
-            ),
-            None,
-        ),
         (
             SignIn::Login(Login::Starting | Login::Prompted(_)),
             Event::LoginPrompted { auth, prompt },

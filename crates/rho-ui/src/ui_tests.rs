@@ -83,6 +83,7 @@ mod machines;
 mod mcp;
 mod message_times;
 mod models;
+mod onboarding;
 mod panel_focus;
 mod path_links;
 mod plugins;

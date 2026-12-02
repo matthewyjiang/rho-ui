@@ -1583,7 +1583,10 @@ impl Service for Fake {
     }
 
     async fn save_auth_key(&self, params: AuthKeyParams) -> Result<AuthKeyResponse, RpcError> {
-        self.lock().auth.save_key(&params)
+        let mut state = self.lock();
+        let saved = state.auth.save_key(&params)?;
+        state.signed_in();
+        Ok(saved)
     }
 
     async fn logout_auth(&self, params: AuthLogoutParams) -> Result<AuthLogoutResponse, RpcError> {
