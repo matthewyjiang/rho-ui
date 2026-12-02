@@ -20,7 +20,9 @@ The panel beside the transcript (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd>) ho
 rho's daemon runs a headless Chrome for the agent's browser tools, one per session, on the session's machine. The panel shows it as the agent drives it, streamed from the daemon, so it works the same for a remote machine.
 
 - **When it opens**: by itself the first time the session's browser runs. Close it and it stays closed for that session, until rho-ui quits or you open it from the panel's **+**, which offers it once the agent has used its browser.
-- **What it shows**: the agent's current tab, following it from tab to tab. The tabs, the address and the toolbar are read-only: the agent drives.
+- **What it shows**: the agent's current tab, following it from tab to tab. While the agent drives, the tabs, the address and the toolbar are read-only.
+- **Taking over**: **Take over** hands you the browser, for a login, a captcha, or a page the agent can't get past. Your mouse, wheel and keys go to the page while its frame has focus; <kbd>Esc</kbd> gives the keyboard back to rho-ui. Meanwhile the agent's next browser call waits, and says so in the transcript, until you **Hand back**. Quitting rho-ui or losing the connection hands it back too. Any rho-ui attached to the session can drive once you've taken over.
+- **Close browser**, in the toolbar's menu, closes the session's tabs whoever drives. The agent's next browser call opens a new one.
 - **Starting**: the first browser call on a machine downloads chrome-headless-shell, about 133 MB, so it can take a while once.
 - **Unloaded**: the daemon closes the browser after 5 minutes without use, tabs and all. The panel watching it counts as use, so a shown tab keeps it open; a hidden panel or closed tab doesn't. The agent's next browser call starts it again.
 - **Bandwidth**: the panel asks for frames at the size it draws them and only while it shows. Scrolling a dense page can stream up to about 4 MB/s, which matters over a slow ssh link.

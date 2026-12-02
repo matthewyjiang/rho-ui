@@ -83,9 +83,9 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     surface::SurfaceAction, Answer, Attached, Attachment, BackgroundId, BackgroundKind,
-    BackgroundWork, Capability, Continuity, Cursor, Daemon, DaemonError, Delay, Entry, InputId,
-    JobActivity, Location, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session,
-    SessionId, SessionUpdate, SteerId, SurfaceActionError, TurnId, Unsteered,
+    BackgroundWork, BrowserDriver, Capability, Continuity, Cursor, Daemon, DaemonError, Delay,
+    Entry, InputId, JobActivity, Location, Prompt, PromptKey, PullRequestId, Run, RunState,
+    Runtime, Session, SessionId, SessionUpdate, SteerId, SurfaceActionError, TurnId, Unsteered,
 };
 
 use self::find_bar::FindBar;
@@ -124,7 +124,7 @@ use crate::{
         find::Direction, ActionHandler, Handlers, ItemContent, Linked, MoveHandler, Transcript,
     },
     usage::UsageRing,
-    work::Disclosure,
+    work::{BrowserCalls, Disclosure},
     workspaces::{Workspace, WorkspaceRef},
     FindInTranscript, StopTurn,
 };
@@ -1299,6 +1299,16 @@ impl SessionView {
             self.find_pending(cx);
             self.surfaces.sync(&mut self.session, window, cx);
             self.transcript.set_delay(self.session.delay());
+            // rho keeps a person driving through an unload or a crash.
+            let driving = self
+                .session
+                .browser()
+                .is_some_and(|browser| browser.driver == BrowserDriver::User);
+            self.transcript.set_browser_calls(if driving {
+                BrowserCalls::Wait
+            } else {
+                BrowserCalls::Run
+            });
         }
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);
