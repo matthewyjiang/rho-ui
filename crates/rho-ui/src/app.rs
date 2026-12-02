@@ -2950,6 +2950,14 @@ impl RhoApp {
 
 #[cfg(test)]
 impl RhoApp {
+    /// Each machine's sign-ins, for UI tests.
+    pub(crate) fn auths(&self) -> &Entity<Auths> {
+        &self.auths
+    }
+    /// The machines' onboarding, for UI tests.
+    pub(crate) fn onboarding(&self) -> &Entity<Onboarding> {
+        &self.onboarding
+    }
     /// The pull requests the right panel reads, for UI tests.
     pub(crate) fn pull_requests(&self) -> &Entity<PullRequests> {
         &self.prs

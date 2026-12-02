@@ -17,9 +17,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, img, rems, svg, AnyElement, App, ClickEvent, ElementId, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, img, rems, svg, AnyElement, App, ClickEvent, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window,
 };
 use std::rc::Rc;
 
@@ -252,7 +252,7 @@ impl Ui {
             .filter(|choice| more || choice.popular)
             .enumerate()
             .map(|(ix, Choice { provider, .. })| {
-                let mark = if picked.is_some_and(|picked| picked.id == provider.id) {
+                let mark = if picked == Some(&provider) {
                     Mark::Picked
                 } else {
                     Mark::Unpicked
@@ -261,7 +261,7 @@ impl Ui {
                 let logo = logo_tile(&provider.id, &provider.name, cx);
                 let event = Event::PickProvider(provider.clone());
                 option_row(
-                    ("onboarding-provider", ix),
+                    SharedString::from(format!("onboarding-provider-{ix}")),
                     mark,
                     h_flex().gap(rems(0.75)).child(logo).child(
                         v_flex()
@@ -413,7 +413,7 @@ impl Ui {
             };
             let id = SharedString::from(model.model().to_owned());
             option_row(
-                ("onboarding-model", ix),
+                SharedString::from(format!("onboarding-model-{ix}")),
                 mark,
                 h_flex()
                     .flex_1()
@@ -576,7 +576,7 @@ enum Mark {
 /// One choice of a list, picked with a click anywhere on it. Kit has no
 /// selectable card, so this frames its [`Radio`].
 fn option_row(
-    id: (&'static str, usize),
+    id: SharedString,
     mark: Mark,
     content: impl IntoElement,
     pick: Pick,
@@ -585,9 +585,9 @@ fn option_row(
     let theme = cx.theme();
     let checked = mark == Mark::Picked;
     let row_pick = Rc::clone(&pick);
-    let id = ElementId::NamedInteger(id.0.into(), u64::try_from(id.1).unwrap_or_default());
+    let radio = SharedString::from(format!("{id}-radio"));
     h_flex()
-        .id(id.clone())
+        .id(id)
         .test_support()
         .gap(space::GROUP)
         .px(rems(0.875))
@@ -600,7 +600,7 @@ fn option_row(
         .on_click(move |_, window, cx| row_pick(window, cx))
         .child(div().flex_1().min_w_0().child(content))
         .child(
-            Radio::new(ElementId::Name(format!("{id}-radio").into()))
+            Radio::new(radio)
                 .checked(checked)
                 .on_click(move |_, window, cx| pick(window, cx)),
         )
