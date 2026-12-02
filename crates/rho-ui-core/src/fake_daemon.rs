@@ -1710,6 +1710,25 @@ impl FakeDaemon {
         session.state(JobState::Running);
     }
 
+    /// Titles session `id` `title`, as rho titles a subagent's run once it
+    /// names itself: its listing says it from then on, and the call that
+    /// started it keeps what it showed then.
+    ///
+    /// # Panics
+    ///
+    /// If the fake daemon has no session `id`.
+    pub fn retitle(&self, id: &str, title: &str) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
+        session.title = Some(title.to_owned());
+        session.publish(SessionEvent::TitleChanged {
+            title: title.to_owned(),
+        });
+    }
+
     /// Stops listing subagent `id`'s run in the job list, as rho does some
     /// time after the run ended.
     ///

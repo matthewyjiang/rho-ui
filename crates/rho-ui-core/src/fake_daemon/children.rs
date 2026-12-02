@@ -26,7 +26,7 @@ pub const AGENTS_SESSION_TITLE: &str = "Port the tokenizer to logos";
 impl FakeSession {
     /// Calls `agent`, as call `call`, to run [`SUBAGENT_TASK`] in the
     /// background as run `run`, which writes session `child`: the call
-    /// returns at once, naming the run.
+    /// returns at once, naming the run, shown as its task.
     pub(super) fn delegate(&mut self, call: &str, run: &str, child: &str) {
         let shown = card(
             ToolStatus::Completed,
@@ -34,7 +34,7 @@ impl FakeSession {
             ToolHeader::status_first(SUBAGENT_AGENT, "running in background"),
         )
         .with_body(ToolBody::Lines(vec![SUBAGENT_TASK.to_owned()]));
-        let started = SubagentRef::new(run, Some(SessionId::new(child)));
+        let started = SubagentRef::new(run, Some(SessionId::new(child))).titled(SUBAGENT_TASK);
         self.tool(
             &ToolCallId::new(call),
             ("agent", ToolKind::Other),
