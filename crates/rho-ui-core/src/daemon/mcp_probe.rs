@@ -14,7 +14,7 @@ use crate::mcp_draft::{DraftProblem, McpServerDraft};
 #[derive(Debug, thiserror::Error)]
 pub enum McpProbeError {
     /// The daemon predates testing a server (`rho/mcp/probe`).
-    #[error("Rho there is too old to test a server. Save it, then a session's MCP mark says how it connects.")]
+    #[error("Rho there is too old to test a server")]
     TooOld,
     /// The draft lacks something it needs to start; the form says what.
     #[error("the server lacks something: {0:?}")]
@@ -25,9 +25,10 @@ pub enum McpProbeError {
 }
 
 impl Daemon {
-    /// Starts `draft` as it would be saved, and says how that went. A name
-    /// another server has (`taken`) isn't sent, so the test reads only the
-    /// values typed, not that server's stored ones.
+    /// Starts `draft` as it would be saved, and says how that went. A new
+    /// server's name that another server has now, as `config.toml` is read
+    /// again for it, isn't sent, so the test reads only the values typed,
+    /// not that server's stored ones.
     ///
     /// # Errors
     ///
@@ -36,9 +37,21 @@ impl Daemon {
     pub async fn probe_mcp_draft(
         &self,
         draft: &McpServerDraft,
-        taken: impl Fn(&str) -> bool,
     ) -> Result<McpProbeOutcome, McpProbeError> {
-        let draft = draft.probe(taken).map_err(McpProbeError::Draft)?;
+        let taken: Vec<String> = match draft.origin() {
+            Some(_) => Vec::new(),
+            None => self
+                .mcp_config()
+                .await?
+                .ok_or(McpProbeError::TooOld)?
+                .servers
+                .into_iter()
+                .map(|it| it.identity)
+                .collect(),
+        };
+        let draft = draft
+            .probe(|name| taken.iter().any(|it| it == name))
+            .map_err(McpProbeError::Draft)?;
         self.probe_mcp(McpProbeServer::Draft(draft)).await
     }
 
@@ -47,7 +60,8 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// As [`Self::probe_mcp_draft`], but for a draft.
+    /// Fails if the daemon predates the test, has no server `identity`, or
+    /// the connection is gone.
     pub async fn probe_mcp_server(&self, identity: &str) -> Result<McpProbeOutcome, McpProbeError> {
         let server = McpProbeServer::Saved {
             identity: identity.to_owned(),

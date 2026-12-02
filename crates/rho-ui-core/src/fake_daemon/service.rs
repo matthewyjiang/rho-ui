@@ -1979,6 +1979,8 @@ impl SettingsService for Fake {
     }
 
     async fn mcp_probe(&self, params: McpProbeParams) -> Result<McpProbeResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::McpProbes).arrive();
+        hold::released(wait).await?;
         self.lock().probe_mcp(params)
     }
 

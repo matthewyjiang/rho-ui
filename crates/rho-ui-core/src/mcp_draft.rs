@@ -198,8 +198,8 @@ impl McpServerDraft {
 
     /// What it lacks, `taken` saying whether another server has a name.
     pub fn problems(&self, taken: impl Fn(&str) -> bool) -> Vec<DraftProblem> {
-        let mut problems = Vec::new();
         let identity = self.identity.trim();
+        let mut problems = Vec::new();
         if identity.is_empty() {
             problems.push(DraftProblem::NameMissing);
         } else if !is_name(identity) {
@@ -207,6 +207,14 @@ impl McpServerDraft {
         } else if taken(identity) {
             problems.push(DraftProblem::NameTaken);
         }
+        problems.extend(self.start_problems());
+        problems
+    }
+
+    /// What it lacks to start, as Test connection starts it: everything
+    /// [`Self::problems`] finds but a name.
+    pub fn start_problems(&self) -> Vec<DraftProblem> {
+        let mut problems = Vec::new();
         match self.runs {
             McpRuns::Command => match shell_words::split(&self.command) {
                 Ok(words) if words.is_empty() => problems.push(DraftProblem::CommandMissing),
@@ -268,9 +276,10 @@ impl McpServerDraft {
 
     /// What `rho/mcp/probe` starts to test it before it's saved: the entry
     /// a save writes, with the values typed for it, and the literals it
-    /// keeps. A name it lacks, or that another server has (`taken`), doesn't
-    /// stop a test: it starts unnamed, so it reads no server's stored
-    /// secrets but the ones typed.
+    /// keeps. A new server's name that is bad or that `taken` says another
+    /// server has doesn't stop a test: it starts unnamed, so it reads no
+    /// server's stored secrets but the ones typed. An edited one keeps its
+    /// own name, and so its own stored secrets.
     ///
     /// # Errors
     ///
@@ -279,31 +288,25 @@ impl McpServerDraft {
         &self,
         taken: impl Fn(&str) -> bool,
     ) -> Result<McpProbeDraft, Vec<DraftProblem>> {
-        let problems: Vec<DraftProblem> = self
-            .problems(|_| false)
-            .into_iter()
-            .filter(|it| !matches!(it, DraftProblem::NameMissing | DraftProblem::NameInvalid))
-            .collect();
+        let problems = self.start_problems();
         if !problems.is_empty() {
             return Err(problems);
         }
+        // What a save would delete from the store doesn't matter to a test.
         let write = self.entry()?;
         let secrets = write
             .store
             .into_iter()
             .map(|(name, value)| McpProbeSecret::new(name, value))
             .collect();
-        let keep = write
-            .secrets
-            .into_iter()
-            .filter(|it| it.source == SecretSource::Keep)
-            .map(|it| it.slot)
-            .collect();
+        // Every secret an entry writes keeps a literal.
+        let keep = write.secrets.into_iter().map(|it| it.slot).collect();
         let draft = McpProbeDraft::new(write.value)
             .with_secrets(secrets)
             .with_keep(keep);
         let identity = self.identity.trim();
-        Ok(if is_name(identity) && !taken(identity) {
+        let own = self.origin.is_some();
+        Ok(if is_name(identity) && (own || !taken(identity)) {
             draft.with_identity(identity)
         } else {
             draft
@@ -311,7 +314,8 @@ impl McpServerDraft {
     }
 
     /// The entry, the secrets it stores and those it deletes, as the
-    /// fields hold them, which [`Self::problems`] found nothing wrong in.
+    /// fields hold them; it fails only on a command that doesn't split,
+    /// which [`Self::start_problems`] catches first.
     fn entry(&self) -> Result<Write, Vec<DraftProblem>> {
         let mut fields = self.rest.clone();
         let (kind, from_secret, from_env) = self.runs.keys();

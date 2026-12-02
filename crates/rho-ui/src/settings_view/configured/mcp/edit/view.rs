@@ -237,7 +237,7 @@ impl ServerForm {
             cx.entity().downgrade(),
             cx.entity().downgrade(),
         );
-        let testing = matches!(self.test, Test::Running(_));
+        let testing = matches!(self.test, Test::Running { .. });
         let label = match self.save {
             McpSave::Edit => "Save",
             McpSave::Add => "Add server",
@@ -307,7 +307,7 @@ impl Render for ServerForm {
             ));
         let tested = match &self.test {
             Test::Said(tested) => Some(tested.alert("mcp-tested", cx)),
-            Test::Idle | Test::Running(_) => None,
+            Test::Idle | Test::Running { .. } => None,
         };
         let refused = match &self.phase {
             Phase::Editing(Some(why)) => Some(

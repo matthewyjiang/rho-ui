@@ -26,7 +26,7 @@ use super::edit::{self, Opened, Where};
 use super::tested::Tested;
 use super::{reach, standing, McpPage};
 use crate::{
-    configured::{Configured, McpChange, McpChangeState, Probe},
+    configured::{Configured, McpChange, McpChangeState},
     design::space,
     machines::MachineId,
     settings_view::{described, status_mark, CONTROL_REMS},
@@ -53,14 +53,16 @@ impl Target {
     /// in a notification: the row shows how sessions found it, which a
     /// test doesn't change.
     fn test(&self, window: &mut Window, cx: &mut App) {
-        let probe = Probe::Saved(self.identity.clone());
         let task = self.configured.update(cx, |configured, cx| {
-            configured.probe_mcp(&self.machine, probe, cx)
+            configured.probe_mcp_server(&self.machine, self.identity.clone(), cx)
         });
+        let (identity, place) = (self.identity.clone(), self.place.clone());
         let Some(task) = task else {
+            let tested = Tested::unreachable(&place);
+            window.push_notification(tested.notification(&identity), cx);
             return;
         };
-        let (identity, place) = (self.identity.clone(), self.place.clone());
+        window.push_notification(Tested::running(&identity), cx);
         window
             .spawn(cx, async move |cx| {
                 let answer = task.await;
@@ -207,8 +209,8 @@ pub(super) fn server_item(
     )
 }
 
-/// `button` as a row's … menu: Edit…, when its rho reads the entry, and
-/// Remove….
+/// `button` as a row's … menu: Test connection, which waits while the
+/// server tests; Edit…, when its rho reads the entry; and Remove….
 fn menu(
     button: Button,
     identity: &str,
@@ -221,10 +223,15 @@ fn menu(
         .icon(Lucide::Ellipsis)
         .accessibility_label(format!("{identity} actions"))
         .tooltip("More actions")
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
             let (target, removal, tested) = (target.clone(), removal.clone(), target.clone());
+            let testing = target
+                .configured
+                .read(cx)
+                .mcp_testing(&target.machine, &target.identity);
             let menu = menu.item(
                 PopupMenuItem::new("Test connection")
+                    .disabled(testing)
                     .on_click(move |_, window, cx| tested.test(window, cx)),
             );
             let menu = match edit.clone() {

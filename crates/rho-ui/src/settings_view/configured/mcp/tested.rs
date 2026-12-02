@@ -40,6 +40,10 @@ impl Tested {
     pub(super) fn of(answer: &Result<McpProbeOutcome, McpProbeError>, place: &str) -> Self {
         let outcome = match answer {
             Ok(outcome) => outcome,
+            Err(McpProbeError::TooOld) => {
+                let why = format!("Rho on {place} is too old to test a server. Update it there.");
+                return Self::bad("Not tested", why, None);
+            }
             Err(error) => return Self::bad("Not tested", error.to_string(), None),
         };
         match outcome {
@@ -115,6 +119,11 @@ impl Tested {
         }
     }
 
+    /// A test that couldn't be sent: `place` is no longer connected.
+    pub(super) fn unreachable(place: &str) -> Self {
+        Self::bad("Not tested", format!("Not connected to {place}."), None)
+    }
+
     fn bad(title: &str, text: impl Into<String>, tail: Option<&str>) -> Self {
         Self {
             tone: Tone::Bad,
@@ -132,6 +141,7 @@ impl Tested {
             Tone::Missing => Alert::warning(alert_id, self.text.clone()),
             Tone::Bad => Alert::error(alert_id, self.text.clone()),
         };
+        // Kit has no block of preformatted output.
         let tail = self.tail.clone().map(|tail| {
             div()
                 .px_3()
@@ -152,7 +162,17 @@ impl Tested {
             .children(tail)
     }
 
-    /// Its notification, for a test of `server` from its row.
+    /// The notification a test of `server` from its row shows while it
+    /// runs, which its result replaces.
+    pub(super) fn running(server: &str) -> Notification {
+        Notification::info("Starting it as a session would.")
+            .title(format!("{server}: Testing"))
+            .id1::<Self>(server.to_owned())
+            .autohide(false)
+    }
+
+    /// Its notification, for a test of `server` from its row: one that
+    /// went wrong stays until dismissed, as it may carry output to read.
     pub(super) fn notification(&self, server: &str) -> Notification {
         let title = format!("{server}: {}", self.title);
         let text = match &self.tail {
@@ -164,7 +184,10 @@ impl Tested {
             Tone::Missing => Notification::warning(text),
             Tone::Bad => Notification::error(text),
         };
-        notification.title(title)
+        notification
+            .title(title)
+            .id1::<Self>(server.to_owned())
+            .autohide(self.tone == Tone::Good)
     }
 }
 

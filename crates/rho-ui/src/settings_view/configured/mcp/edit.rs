@@ -23,13 +23,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
-    Subscription, Window,
+    Subscription, Task, Window,
 };
-use rho_ui_core::{DraftProblem, McpProbeError, McpRuns, McpSave, McpServerDraft};
+use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
 use super::tested::Tested;
 use crate::{
-    configured::{Configured, McpOutcome, Probe},
+    configured::{Configured, McpOutcome},
     machines::MachineId,
 };
 use values::{Held, Rows, Source};
@@ -78,8 +78,10 @@ enum Phase {
 /// Where Test connection stands.
 enum Test {
     Idle,
-    /// Number `.0` of the dialog's tests is on its way.
-    Running(u64),
+    /// On its way; dropping it, as an edit does, drops its answer.
+    Running {
+        _task: Task<()>,
+    },
     Said(Tested),
 }
 
@@ -103,9 +105,6 @@ pub(super) struct ServerForm {
     /// Whether the dialog closed, so a late answer doesn't close another.
     closed: bool,
     test: Test,
-    /// How many tests it started, which tells a late answer from the
-    /// latest.
-    tests: u64,
     _edits: Vec<Subscription>,
 }
 
@@ -196,7 +195,6 @@ impl ServerForm {
             tried: false,
             closed: false,
             test: Test::Idle,
-            tests: 0,
             _edits: edits,
         }
     }
@@ -338,48 +336,34 @@ impl ServerForm {
     }
 
     /// Starts the server as the fields hold it (`rho/mcp/probe`), unless it
-    /// lacks what it needs to start, which then shows. Its answer shows
-    /// until a field changes.
+    /// lacks what it needs to start, which then shows by its fields. Its
+    /// answer shows until a field changes.
     fn test_connection(&mut self, cx: &mut Context<'_, Self>) {
         let draft = self.draft(cx);
-        let taken = match self.save {
-            McpSave::Add => self.target.taken.clone(),
-            McpSave::Edit => Vec::new(),
-        };
-        let probe = Probe::Draft {
-            draft: Box::new(draft),
-            taken,
-        };
+        if !draft.start_problems().is_empty() {
+            self.tried = true;
+            cx.notify();
+            return;
+        }
         let machine = self.target.machine.clone();
         let task = self.target.configured.update(cx, |configured, cx| {
-            configured.probe_mcp(&machine, probe, cx)
+            configured.probe_mcp_draft(&machine, draft, cx)
         });
+        let place = self.target.place.clone();
         let Some(task) = task else {
+            self.test = Test::Said(Tested::unreachable(&place));
+            cx.notify();
             return;
         };
-        self.tests += 1;
-        let test = self.tests;
-        self.test = Test::Running(test);
-        cx.notify();
-        let place = self.target.place.clone();
-        cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let answer = task.await;
             let _ = this.update(cx, |this, cx| {
-                if !matches!(this.test, Test::Running(it) if it == test) {
-                    return;
-                }
-                this.test = match &answer {
-                    // The form says what it lacks, by its fields.
-                    Err(McpProbeError::Draft(_)) => {
-                        this.tried = true;
-                        Test::Idle
-                    }
-                    answer => Test::Said(Tested::of(answer, &place)),
-                };
+                this.test = Test::Said(Tested::of(&answer, &place));
                 cx.notify();
             });
-        })
-        .detach();
+        });
+        self.test = Test::Running { _task: task };
+        cx.notify();
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

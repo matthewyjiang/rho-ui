@@ -516,8 +516,8 @@ fn test_connection_says_how_a_draft_connects_and_why_one_fails() {
     assert_eq!(ui.fake().probes().len(), 2, "one probe a test");
 }
 
-/// A saved server's menu tests it as saved, with its stored secrets, and
-/// says how in a notification.
+/// A saved server's menu tests it as saved, with its stored secrets: a
+/// notification says it is testing, and the server tests once at a time.
 #[test]
 fn a_server_menu_tests_it_as_saved() {
     use rho_ui_core::fake_daemon::Probed;
@@ -530,21 +530,35 @@ fn a_server_menu_tests_it_as_saved() {
             .expect("window is open")
     };
     let before = notifications(&mut ui);
-    reveal(&mut ui, "mcp-menu-docs");
-    ui.click("mcp-menu-docs");
-    click_menu_item(&mut ui, "Test connection");
+    let test_docs = |ui: &mut Harness| {
+        reveal(ui, "mcp-menu-docs");
+        ui.click("mcp-menu-docs");
+        click_menu_item(ui, "Test connection");
+    };
+    ui.fake().hold(Answers::McpProbes);
+    test_docs(&mut ui);
+    ui.poll(
+        WAIT,
+        "the test sent",
+        |ui| ui.fake().waiting(Answers::McpProbes) == 1,
+        Harness::labels_seen,
+    );
+    assert_eq!(notifications(&mut ui), before + 1, "it says it is testing");
+    test_docs(&mut ui);
+    ui.fake().release(Answers::McpProbes);
     ui.poll(
         WAIT,
         "the result",
-        |ui| notifications(ui) > before,
+        |ui| ui.fake().probes().len() == 1,
         Harness::labels_seen,
     );
+    ui.shot("mcp-tested");
     assert_eq!(
         ui.fake().probes(),
         [Probed {
             identity: Some("docs".to_owned()),
             typed: Vec::new(),
-        }]
+        }],
+        "a second click while it tested started nothing"
     );
-    ui.shot("mcp-tested");
 }

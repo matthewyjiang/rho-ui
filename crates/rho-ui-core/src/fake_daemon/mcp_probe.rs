@@ -7,8 +7,8 @@
 //! [`super::FakeDaemon::probes`].
 
 use rho_protocol::{
-    ErrorCode, McpProbeOutcome, McpProbeParams, McpProbeResponse, McpProbeServer, McpSecretKind,
-    McpSecretSlot, RpcError,
+    ErrorCode, McpProbeDraft, McpProbeOutcome, McpProbeParams, McpProbeResponse, McpProbeServer,
+    McpSecretKind, McpSecretSlot, RpcError,
 };
 use serde_json::Value;
 
@@ -28,6 +28,42 @@ pub struct Probed {
 }
 
 impl State {
+    /// Refuses, as rho does, a literal a draft keeps from no saved server,
+    /// or from one that doesn't hold it.
+    fn refuse_keep(&self, draft: &McpProbeDraft) -> Result<(), RpcError> {
+        let Some(slot) = draft.keep.first() else {
+            return Ok(());
+        };
+        let Some(identity) = &draft.identity else {
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                format!(
+                    "the draft keeps `{}`, but names no saved server to keep it from",
+                    slot.name
+                ),
+            ));
+        };
+        let held = self
+            .secrets
+            .mcp_server(identity)
+            .map(|(_, held)| held)
+            .unwrap_or_default();
+        match draft
+            .keep
+            .iter()
+            .find(|slot| !held.iter().any(|(it, _)| it == *slot))
+        {
+            Some(slot) => Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                format!(
+                    "the draft keeps `{}`, which the saved server does not hold",
+                    slot.name
+                ),
+            )),
+            None => Ok(()),
+        }
+    }
+
     pub(super) fn probe_mcp(
         &mut self,
         params: McpProbeParams,
@@ -43,6 +79,7 @@ impl State {
                 (Some(identity), value, Vec::new())
             }
             McpProbeServer::Draft(draft) => {
+                self.refuse_keep(&draft)?;
                 let typed: Vec<(String, String)> = draft
                     .secrets
                     .iter()
