@@ -49,7 +49,14 @@ impl Call {
         match status {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Some(Call::NeedsYou),
             Some(Status::Done) => Some(Call::Done),
-            Some(Status::Working(_) | Status::Background | Status::Watching) | None => None,
+            Some(
+                Status::Working(_)
+                | Status::Background
+                | Status::Watching
+                | Status::Queued(_)
+                | Status::Ended(_),
+            )
+            | None => None,
         }
     }
 

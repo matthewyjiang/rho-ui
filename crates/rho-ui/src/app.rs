@@ -31,7 +31,7 @@
 //! views: each redraws only when it changes, so a hover in one never
 //! rebuilds the others.
 
-use std::{path::PathBuf, rc::Rc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 
 use web_time::Instant;
 
@@ -50,9 +50,9 @@ use gpui_kit::{
     SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Attached, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, Detached,
-    Job, Jobs, NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, Start,
-    VersionFix, VersionMismatch, LEAD_AGENT,
+    Attached, Child, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonTarget,
+    Detached, Job, Jobs, NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId,
+    Start, VersionFix, VersionMismatch, LEAD_AGENT,
 };
 
 mod attention;
@@ -233,6 +233,8 @@ struct Connection {
     /// The jobs as last listed, to tell when they change; `None` until
     /// the connection's first listing, which always reaches the sidebar.
     jobs: Option<Vec<Job>>,
+    /// What its child sessions are to their parents, as last listed.
+    children: HashMap<SessionId, Child>,
     /// The latest `list_sessions`; a newer refresh replaces it.
     sessions_task: Task<()>,
     /// The sessions a draft's first message starts in a new worktree or
@@ -377,6 +379,7 @@ impl Connection {
             redial: None,
             jobs_task: Task::ready(()),
             jobs: None,
+            children: HashMap::new(),
             sessions_task: Task::ready(()),
             starting: Vec::new(),
         }
@@ -986,8 +989,9 @@ impl RhoApp {
             not_back = then == Some(Unanswered::NotBack);
         }
         // Nothing says what runs there until it connects again.
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_jobs(machine, &[], cx));
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_jobs(machine, &[], &HashMap::new(), cx);
+        });
         self.set_link(machine, &Link::Lost, window, cx);
         self.rho_settings
             .update(cx, |settings, cx| settings.forget(machine, cx));
@@ -1066,13 +1070,15 @@ impl RhoApp {
                     .iter()
                     .zip(active)
                     .all(|(was, now)| was.is_same_work(now))
-        });
+        }) && connection.children == jobs.children;
         if same {
             return false;
         }
         connection.jobs = Some(active.to_vec());
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_jobs(machine, active, cx));
+        connection.children.clone_from(&jobs.children);
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_jobs(machine, active, &jobs.children, cx);
+        });
         self.refresh_sessions(machine, cx);
         true
     }
@@ -1265,6 +1271,9 @@ impl RhoApp {
                 kind,
             } => {
                 self.open_session(id.clone(), cwd.clone(), title.clone(), *kind, window, cx);
+            }
+            SidebarEvent::OpenSubagent { id, parent, title } => {
+                self.open_listed_subagent(id, parent, title.clone(), window, cx);
             }
             SidebarEvent::NewSession => self.new_session(window, cx),
             SidebarEvent::NewLead => self.new_lead(window, cx),
@@ -2590,10 +2599,52 @@ impl RhoApp {
         .detach();
     }
 
+    /// Opens subagent `id`'s session from its row, as its parent's view
+    /// would: under `parent`'s, which opens first if it isn't open, as a
+    /// subagent's own when the parent is one.
+    fn open_listed_subagent(
+        &mut self,
+        id: &SessionKey,
+        parent: &SessionKey,
+        title: SharedString,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.opened(parent).is_none() {
+            /// How the parent's row opens.
+            enum Opens {
+                Subagent(SessionKey, SharedString),
+                Session(PathBuf, Option<SharedString>, Kind),
+            }
+            let opens = self
+                .sidebar
+                .read(cx)
+                .row(parent)
+                .map(|row| match row.subagent_of() {
+                    Some(grandparent) => Opens::Subagent(grandparent.clone(), row.title()),
+                    None => Opens::Session(row.cwd.clone(), row.title.clone(), row.kind),
+                });
+            match opens {
+                Some(Opens::Subagent(grandparent, title)) => {
+                    self.open_listed_subagent(parent, &grandparent, title, window, cx);
+                }
+                Some(Opens::Session(cwd, title, kind)) => {
+                    self.open_session(parent.clone(), cwd, title, kind, window, cx);
+                }
+                None => return,
+            }
+        }
+        let Some(view) = self.opened(parent).map(|open| open.view.clone()) else {
+            return;
+        };
+        self.open_subagent(&view, id.id.clone(), title, window, cx);
+    }
+
     /// Opens the session of a subagent that `parent` started, on its
-    /// machine, nested under it, or switches to it if it is open. `title` is the subagent's task,
-    /// shown until the daemon answers. Only the subagent writes to its
-    /// session, so the view observes it rather than attaching.
+    /// machine, nested under it, or switches to it if it is open. `title`
+    /// is the subagent's task, shown until the daemon answers. Only the
+    /// subagent writes to its session, so the view observes it rather than
+    /// attaching.
     fn open_subagent(
         &mut self,
         parent: &Entity<SessionView>,

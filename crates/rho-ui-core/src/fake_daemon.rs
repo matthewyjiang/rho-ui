@@ -324,15 +324,15 @@ use rho_protocol::{
         SessionWorktree, StartedSessionDefaults, SteerId, StreamId, ToolCallId, ToolCallUpdate,
         TurnId,
     },
-    serve_connection, subscription_of, AgentRuntime, AnswerStop, BuildId, CardTone, Choice,
-    ClientEnvironment, CommandAudience, CommandKind, CompactionCounts, CompactionId,
-    CompactionStatus, CompactionTrigger, ConfigTable, ContentBlock, Cursor, DaemonEnding,
-    DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, ErrorCode, InputRequest,
-    McpSecretKind, McpSecretSlot, ModelList, PermissionMode, PlanEntry, PlanStatus, ProcessStream,
-    ProtocolVersion, Published, Publisher, Question, Resolution, RestartCost, RetryReason,
-    RpcError, Selection, SessionActivity, SessionAttachResponse, SessionEvent, StreamEvent,
-    Subscription, ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionMismatch, WorktreeReport,
-    WorktreeVerdict, PROTOCOL_VERSION,
+    serve_connection, subscription_of, AgentRuntime, AnswerStop, BuildId, CardTone, ChildInfo,
+    ChildRole, Choice, ClientEnvironment, CommandAudience, CommandKind, CompactionCounts,
+    CompactionId, CompactionStatus, CompactionTrigger, ConfigTable, ContentBlock, Cursor,
+    DaemonEnding, DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, ErrorCode,
+    InputRequest, McpSecretKind, McpSecretSlot, ModelList, PermissionMode, PlanEntry, PlanStatus,
+    ProcessStream, ProtocolVersion, Published, Publisher, Question, Resolution, RestartCost,
+    RetryReason, RpcError, Selection, SessionActivity, SessionAttachResponse, SessionEvent,
+    StreamEvent, Subscription, ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionMismatch,
+    WorktreeReport, WorktreeVerdict, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -1542,6 +1542,8 @@ impl FakeDaemon {
             live: None,
             worktree: None,
             worktree_stale: false,
+            // Its agent nodes; a drive is no session's child.
+            child: (kind == JobKind::Subagent).then(|| ChildInfo::new(ChildRole::WorkflowNode)),
         };
         let drive = format!("job-{run}");
         let workflow = JobSummary {
@@ -2059,6 +2061,19 @@ struct FakeSession {
 }
 
 impl FakeSession {
+    /// Its first user message, which rho lists an untitled session by.
+    pub(super) fn first_user_message(&self) -> Option<String> {
+        self.history.iter().find_map(|sent| match &sent.event {
+            SessionEvent::UserMessage { content, .. } => {
+                content.iter().find_map(|block| match block {
+                    ContentBlock::Text { text } => Some(text.clone()),
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+    }
+
     /// Refuses what rho's daemon does between turns only, of a session it
     /// has loaded: here, one some client follows.
     fn between_turns(&self) -> Result<(), RpcError> {
@@ -2145,7 +2160,7 @@ impl FakeSession {
     /// The session of a subagent in `cwd` whose run, `turn`, is under way
     /// on [`SUBAGENT_TASK`], with [`SUBAGENT_MODEL`].
     fn subagent(cwd: &Path, turn: Turn) -> Self {
-        let mut session = Self::new(&cwd.to_string_lossy(), None, 0);
+        let mut session = Self::new(&cwd.to_string_lossy(), Some(SUBAGENT_TASK), 0);
         session.saved = false;
         session.subagent = true;
         SUBAGENT_AGENT.clone_into(&mut session.agent);

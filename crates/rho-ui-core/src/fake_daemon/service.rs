@@ -21,35 +21,36 @@ use rho_protocol::{
     AgentRuntime, ApprovalAsk, ApprovalSource, Ask, AuthChooseStoreParams, AuthChooseStoreResponse,
     AuthKeyParams, AuthKeyResponse, AuthListParams, AuthListResponse, AuthLoginCancelParams,
     AuthLoginCancelResponse, AuthLoginParams, AuthLoginResponse, AuthLogoutParams,
-    AuthLogoutResponse, BackgroundStatus, BuildId, CardTone, ClientInfo, ConfigGetParams,
-    ConfigSchema, ConfigSetParams, ConfigSetResponse, ConfigTableGetParams, ConfigTableGetResponse,
-    ConfigTableSetParams, ConfigTableSetResponse, ConfigWatch, ContentBlock, DaemonEnding,
-    DaemonFeature, DaemonStatus, DaemonStatusAnswer, DetachReason, DetailedSessionSummary,
-    ErrorCode, HooksFileGetParams, HooksFileGetResponse, HooksFileSetParams, HooksFileSetResponse,
-    HooksListParams, HooksListResponse, InputAnswer, InputAsker, InputRequest, InputRequestId,
-    InputTimeout, JobWatch, ListedBackgroundWork, ListedSessionBackground, LoginStream,
-    McpConfigGetParams, McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse,
-    McpListParams, McpListResponse, McpProbeParams, McpProbeResponse, McpSecretDeleteParams,
-    McpSecretDeleteResponse, McpSecretSetParams, McpSecretSetResponse, ModelListParams, ModelWatch,
-    Operation, PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse,
-    PluginsListParams, PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse,
-    PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse,
-    ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError,
-    RuntimeListParams, RuntimeListResponse, SecretAsk, Service, SessionAnswerParams,
-    SessionAnswerResponse, SessionAttachParams, SessionAttachResponse, SessionBackgroundListAnswer,
-    SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams,
-    SessionCancelResponse, SessionCapability, SessionChange, SessionEvent, SessionForkParams,
-    SessionForkResponse, SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams,
-    SessionHooksReloadResponse, SessionListDetailedResponse, SessionMarkParams,
-    SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
-    SessionMcpCompleteResponse, SessionMcpInventoryAnswer, SessionMcpParams,
-    SessionMcpReloadAnswer, SessionMcpReloadParams, SessionMcpResourceParams,
-    SessionMcpResourceResponse, SessionNewParams, SessionNewQuery, SessionNewResponse,
-    SessionProcessesParams, SessionProcessesResponse, SessionPromptParams, SessionPromptResponse,
-    SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
-    SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
-    SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
-    SessionSearchResponse, SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams,
+    AuthLogoutResponse, BackgroundStatus, BuildId, CardTone, ChildInfo, ChildRole, ClientInfo,
+    ConfigGetParams, ConfigSchema, ConfigSetParams, ConfigSetResponse, ConfigTableGetParams,
+    ConfigTableGetResponse, ConfigTableSetParams, ConfigTableSetResponse, ConfigWatch,
+    ContentBlock, DaemonEnding, DaemonFeature, DaemonStatus, DaemonStatusAnswer, DetachReason,
+    DetailedSessionSummary, ErrorCode, HooksFileGetParams, HooksFileGetResponse,
+    HooksFileSetParams, HooksFileSetResponse, HooksListParams, HooksListResponse, InputAnswer,
+    InputAsker, InputRequest, InputRequestId, InputTimeout, JobWatch, ListedBackgroundWork,
+    ListedSessionBackground, LoginStream, McpConfigGetParams, McpConfigGetResponse,
+    McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse, McpProbeParams,
+    McpProbeResponse, McpSecretDeleteParams, McpSecretDeleteResponse, McpSecretSetParams,
+    McpSecretSetResponse, ModelListParams, ModelWatch, Operation, PermissionMode, PlanApprovalAsk,
+    PluginsInstallParams, PluginsInstallResponse, PluginsListParams, PluginsListResponse,
+    PluginsRemoveParams, PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse,
+    PluginsUpdateParams, PluginsUpdateResponse, ProtocolVersion, QuestionAsk, ReplaceParams,
+    ReplaceResponse, RestartCost, RpcError, RuntimeListParams, RuntimeListResponse, SecretAsk,
+    Service, SessionAnswerParams, SessionAnswerResponse, SessionAttachParams,
+    SessionAttachResponse, SessionBackgroundListAnswer, SessionBackgroundStopParams,
+    SessionBackgroundStopResponse, SessionCancelParams, SessionCancelResponse, SessionCapability,
+    SessionChange, SessionEvent, SessionForkParams, SessionForkResponse, SessionHoldParams,
+    SessionHoldResponse, SessionHooksReloadParams, SessionHooksReloadResponse,
+    SessionListDetailedResponse, SessionMarkParams, SessionMarkResponse, SessionMcpCatalog,
+    SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse,
+    SessionMcpInventoryAnswer, SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams,
+    SessionMcpResourceParams, SessionMcpResourceResponse, SessionNewParams, SessionNewQuery,
+    SessionNewResponse, SessionProcessesParams, SessionProcessesResponse, SessionPromptParams,
+    SessionPromptResponse, SessionPullRequestLinkParams, SessionPullRequestLinkResponse,
+    SessionPullRequestListParams, SessionPullRequestListResponse, SessionPullRequestShowParams,
+    SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
+    SessionPullRequestUnlinkResponse, SessionSearchParams, SessionSearchResponse,
+    SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams,
     SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, Subscription,
     SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
     SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
@@ -225,7 +226,7 @@ fn summary(id: &str, session: &FakeSession) -> SessionSummary {
         cwd: session.cwd.clone(),
         added_dirs: session.settings.added_dirs.clone(),
         title: session.title.clone(),
-        first_user_message: None,
+        first_user_message: session.first_user_message(),
         last_user_message: None,
         updated_at: session.updated_at,
     }
@@ -429,9 +430,9 @@ fn subagent_turn(
     session.publish(echo(&turn_id, params));
     session.start_subagent(format!("run-{turn_id}"), &child);
     session.answer(&format!("m-{turn_id}"), "Started a subagent.");
-    state
-        .sessions
-        .insert(child, FakeSession::subagent(&cwd, run));
+    let mut subagent = FakeSession::subagent(&cwd, run);
+    subagent.parent = Some(params.session.as_str().to_owned());
+    state.sessions.insert(child, subagent);
     Ok(SessionPromptResponse { turn: turn_id })
 }
 
@@ -1699,8 +1700,21 @@ impl Service for Fake {
 }
 
 /// The job list `state` makes: a job for each session, then the runs no
-/// session writes.
+/// session writes. A child's job says what it is to its parent, with the
+/// agent it runs as, unless the daemon is from before 3.10.
 pub(super) fn job_list(state: &State) -> JobListResponse {
+    let child = |session: &FakeSession| {
+        session.parent.as_ref()?;
+        if state.runtimes == RuntimeMethods::Absent {
+            return None;
+        }
+        let role = if session.subagent {
+            ChildRole::Delegated
+        } else {
+            ChildRole::Started
+        };
+        Some(ChildInfo::new(role).running_as(session.agent.clone(), session.engine()))
+    };
     let jobs = state.sessions.iter().map(|(id, session)| JobSummary {
         id: JobId::new(format!("job-{id}")),
         kind: if session.subagent {
@@ -1727,7 +1741,9 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         queue: None,
         worktree: None,
         worktree_stale: false,
-        live: Some(JobLive {
+        child: child(session),
+        // rho follows a subagent's run only while it is under way.
+        live: (!session.subagent || session.state.in_progress()).then(|| JobLive {
             title: session.title.clone(),
             model: session.settings.model.clone(),
             turn_elapsed_ms: session.turn.as_ref().map(Turn::elapsed_ms),

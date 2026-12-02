@@ -477,7 +477,7 @@ fn status_mark(row_id: &str, status: Status, word: Word, cx: &App) -> AnyElement
     h_flex()
         .id(SharedString::from(format!("{row_id}-status")))
         .test_support()
-        .aria_label(label)
+        .aria_label(label.clone())
         .flex_shrink_0()
         .gap_1()
         .text_xs()
@@ -486,7 +486,7 @@ fn status_mark(row_id: &str, status: Status, word: Word, cx: &App) -> AnyElement
         .map(|this| match word {
             Word::Shown => this.child(label),
             Word::InTooltip => {
-                this.tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                this.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             }
         })
         .into_any_element()

@@ -486,6 +486,21 @@ impl FakeDaemon {
         Runtime::from_wire(self.service.lock().sessions.get(id)?.engine())
     }
 
+    /// Runs session `id` on Claude Code from here on, as its built-in
+    /// agent, as a session started on it would.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn run_on_claude(&self, id: &str) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
+        session.run_on(AgentRuntime::ClaudeCli);
+    }
+
     /// The runtime the latest `rho/session/new` asked for, if it named one.
     pub fn asked_runtime(&self) -> Option<Runtime> {
         Runtime::from_wire(self.service.lock().asked_runtime?)

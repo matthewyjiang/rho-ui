@@ -172,6 +172,7 @@ gpui_kit::assets::icon_assets!(
         Shield,
         Zap,
         CornerDownRight,
+        CornerDownLeft,
         Clock,
         SquareTerminal,
         ListChecks,

@@ -75,9 +75,9 @@ impl RhoApp {
     /// in the title and on the Dock, and queues a notification for each
     /// that started to, unless the window has the focus.
     pub(super) fn attention_changed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let rows = self.sidebar.read(cx).rows();
-        let count = rows
-            .iter()
+        let sidebar = self.sidebar.read(cx);
+        let count = sidebar
+            .rows()
             .filter(|row| {
                 row.shelf == Shelf::Active && !row.away() && Call::of(row.status()).is_some()
             })
@@ -85,7 +85,7 @@ impl RhoApp {
         let mut calls = self
             .attention
             .watch
-            .update(rows.iter().map(|row| (&row.id, Call::of(row.status()))));
+            .update(sidebar.rows().map(|row| (&row.id, Call::of(row.status()))));
         if count != self.attention.count {
             self.attention.count = count;
             window.set_window_title(&attention::window_title(count));
@@ -119,7 +119,7 @@ impl RhoApp {
         let sidebar = self.sidebar.read(cx);
         let mut called: Vec<Called> = Vec::new();
         for (id, call) in batch {
-            let Some(row) = sidebar.rows().iter().find(|row| row.id == id) else {
+            let Some(row) = sidebar.rows().find(|row| row.id == id) else {
                 continue;
             };
             let listed = called.iter().any(|called| called.row == row.element_id);
@@ -150,7 +150,6 @@ impl RhoApp {
             .sidebar
             .read(cx)
             .rows()
-            .iter()
             .find(|row| row.element_id == tag)
             .map(|row| row.id.clone());
         if let Some(id) = id {
@@ -178,10 +177,9 @@ impl RhoApp {
             return;
         }
         let rows = self.sidebar.read(cx).rows();
-        self.attention.watch.prime(
-            machine,
-            rows.iter().map(|row| (&row.id, Call::of(row.status()))),
-        );
+        self.attention
+            .watch
+            .prime(machine, rows.map(|row| (&row.id, Call::of(row.status()))));
     }
 
     /// How many sessions the window's title counts, for UI tests: headless

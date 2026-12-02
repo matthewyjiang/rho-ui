@@ -3,6 +3,7 @@
 
 pub mod agent_settings;
 mod background;
+mod child;
 mod completion;
 mod daemon;
 mod exec;
@@ -40,6 +41,7 @@ mod tool_diff;
 
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
+pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
 pub use daemon::{
     Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus,
@@ -54,7 +56,7 @@ pub use input::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, QuestionChoice,
     Questions, Suggestion, SuggestionStyle, TextBox, Timeout,
 };
-pub use jobs::{Job, JobActivity, Jobs, Run, RunStatus, Runs};
+pub use jobs::{Job, JobActivity, Jobs, Run, RunEnd, RunStatus, Runs};
 pub use link::Link;
 pub use mcp_draft::{
     paste as paste_mcp_config, DraftProblem, DraftSource, DraftValue, McpRuns, McpServerDraft,

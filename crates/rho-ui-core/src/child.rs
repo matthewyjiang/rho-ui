@@ -1,0 +1,201 @@
+//! What a child job is to the session that started it, from the job list's
+//! `child` (rho 3.10): every child is drawn from this, whichever tool
+//! started it, never from its job's kind.
+
+use rho_protocol::{methods::JobKind, ChildInfo, ChildRole as WireRole, JobSummary};
+
+use crate::runtime::Runtime;
+
+/// The agent a plain session runs as, which a row doesn't name.
+const DEFAULT_AGENT: &str = "default";
+
+/// How a child came to be, which says how it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChildRole {
+    /// A subagent its parent's `agent` tool runs: its result returns into
+    /// the turn that started it, and its session is owned, deleted with the
+    /// parent's.
+    Delegated,
+    /// A session its parent started with session control (`sessions new`):
+    /// kept and listed on its own.
+    Started,
+}
+
+/// What a child job is to its parent, as a row, a card and a tab show it.
+/// The runtime it runs on is its session's, which the row holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Child {
+    role: ChildRole,
+    agent: Option<String>,
+    worktree: bool,
+}
+
+/// What a job in the daemon's listing is to the sidebar, the one place
+/// that decides it: a session's own job, or a child's. `None` from
+/// [`Self::of`] is a job the sidebar leaves out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Listed {
+    /// A session a client started, or one of a role a newer daemon sends.
+    Session,
+    Child(Child),
+}
+
+impl Listed {
+    /// What `job` is, or `None` for a workflow's drive or agent node, which
+    /// its workflow shows, and for a run a daemon before 3.10 lists, which
+    /// says no more of itself than its kind.
+    pub(crate) fn of(job: &JobSummary) -> Option<Self> {
+        Some(match role(job)? {
+            Role::Session => Self::Session,
+            Role::Child(role) => Self::Child(Child {
+                role,
+                agent: job.child.as_ref().and_then(|child| child.agent.clone()),
+                worktree: job.worktree.is_some(),
+            }),
+        })
+    }
+
+    /// Whether [`Self::of`] lists `job`, without building what it is.
+    pub(crate) fn lists(job: &JobSummary) -> bool {
+        role(job).is_some()
+    }
+
+    /// Whether it is a subagent's job.
+    pub(crate) fn is_delegated(&self) -> bool {
+        matches!(self, Self::Child(child) if child.is_delegated())
+    }
+}
+
+/// What a listed job is, short of a child's agent and worktree.
+enum Role {
+    Session,
+    Child(ChildRole),
+}
+
+/// What `job` is, or `None` for a job the sidebar leaves out: see
+/// [`Listed::of`].
+fn role(job: &JobSummary) -> Option<Role> {
+    let session = (job.kind == JobKind::Session).then_some(Role::Session);
+    let Some(ChildInfo { role, .. }) = job.child.as_ref() else {
+        return session;
+    };
+    match role {
+        WireRole::Delegated => Some(Role::Child(ChildRole::Delegated)),
+        WireRole::Started => Some(Role::Child(ChildRole::Started)),
+        WireRole::WorkflowNode => None,
+        // A role a newer daemon sends.
+        _ => session,
+    }
+}
+
+impl Child {
+    /// A started session the saved list knows, or one with a parent that
+    /// no job says more of: it runs as `agent`, when the list says. The
+    /// saved list lists no subagent.
+    pub fn started(agent: Option<&str>) -> Self {
+        Self {
+            role: ChildRole::Started,
+            agent: agent.map(str::to_owned),
+            worktree: false,
+        }
+    }
+
+    /// A subagent running as `agent`, as its job would say.
+    pub fn subagent(agent: &str) -> Self {
+        Self {
+            role: ChildRole::Delegated,
+            agent: Some(agent.to_owned()),
+            worktree: false,
+        }
+    }
+
+    /// How it came to be.
+    pub fn role(&self) -> ChildRole {
+        self.role
+    }
+
+    /// Whether it is a subagent, whose result returns into its parent's
+    /// turn.
+    pub fn is_delegated(&self) -> bool {
+        self.role == ChildRole::Delegated
+    }
+
+    /// Whether it works in a git worktree of its own.
+    pub fn worktree(&self) -> bool {
+        self.worktree
+    }
+
+    /// The agent its row names, running on `runtime`: a subagent's
+    /// definition, such as `explorer`. A started session runs its
+    /// runtime's own session definition, so its title and runtime say what
+    /// it is, and it names none, unless it runs a rho agent other than the
+    /// default, such as `lead`.
+    pub fn label(&self, runtime: Option<Runtime>) -> Option<&str> {
+        let agent = self.agent.as_deref()?;
+        match self.role {
+            ChildRole::Delegated => Some(agent),
+            ChildRole::Started => {
+                let on_rho = matches!(runtime, None | Some(Runtime::Rho));
+                (on_rho && agent != DEFAULT_AGENT).then_some(agent)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A subagent names its definition; a started session names only a rho
+    /// agent other than the default, and nothing on another runtime, whose
+    /// own session definition it runs.
+    #[test]
+    fn a_child_names_its_agent_by_the_label_rule() {
+        let cases = [
+            (
+                ChildRole::Delegated,
+                Some("explorer"),
+                Some(Runtime::Rho),
+                Some("explorer"),
+            ),
+            (
+                ChildRole::Delegated,
+                Some("worker"),
+                Some(Runtime::ClaudeCode),
+                Some("worker"),
+            ),
+            (
+                ChildRole::Started,
+                Some(DEFAULT_AGENT),
+                Some(Runtime::Rho),
+                None,
+            ),
+            (
+                ChildRole::Started,
+                Some("lead"),
+                Some(Runtime::Rho),
+                Some("lead"),
+            ),
+            (ChildRole::Started, Some("lead"), None, Some("lead")),
+            (
+                ChildRole::Started,
+                Some("claude-cli"),
+                Some(Runtime::ClaudeCode),
+                None,
+            ),
+            (ChildRole::Delegated, None, None, None),
+        ];
+        for (role, agent, runtime, label) in cases {
+            let child = Child {
+                role,
+                agent: agent.map(str::to_owned),
+                worktree: false,
+            };
+            assert_eq!(
+                child.label(runtime),
+                label,
+                "{role:?} {agent:?} on {runtime:?}"
+            );
+        }
+    }
+}

@@ -14,6 +14,7 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
+    iter,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -21,7 +22,7 @@ use std::{
 use web_time::Instant;
 
 use gpui_kit::{EntityId, SharedString};
-use rho_ui_core::{JobActivity, Runtime, SessionMark};
+use rho_ui_core::{Child, JobActivity, RunEnd, Runtime, SessionMark};
 
 use crate::{
     leads::Kind,
@@ -33,7 +34,7 @@ use crate::{
 mod family;
 
 use family::{Families, FamilyMarks, OnScreen};
-pub(crate) use family::{Family, Fold, FoldLine, Pressing};
+pub(crate) use family::{Family, FinishedLine, Fold, FoldLine};
 
 /// What a session is doing, for the status at the right of its row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,11 +52,26 @@ pub(crate) enum Activity {
     /// Its runtime couldn't restore the conversation, as only its open view
     /// knows: it takes no more turns.
     Lost,
+    /// It waits for a slot in a concurrency budget: its place in line, 1
+    /// for the next to start, once the daemon places it.
+    Queued(Option<u32>),
+    /// A subagent's run is over.
+    Ended(RunEnd),
 }
 
 impl Activity {
+    /// Whether nothing of it runs: at rest, or a subagent whose run ended.
     pub(crate) fn is_idle(self) -> bool {
-        self == Activity::Idle
+        matches!(self, Activity::Idle | Activity::Ended(_))
+    }
+
+    /// Whether a turn runs, or is about to: a person waits on it, or it
+    /// waits for a slot. Its finished subagents stay out until it ends.
+    pub(crate) fn turn_runs(self) -> bool {
+        matches!(
+            self,
+            Activity::Working(_) | Activity::Waiting(_) | Activity::Queued(_)
+        )
     }
 }
 
@@ -96,6 +112,8 @@ pub(crate) struct SavedSession {
     /// What runs its turns, as the daemon's list says; `None` when it
     /// doesn't.
     pub(crate) runtime: Option<Runtime>,
+    /// The agent it runs as, by id, as the daemon's list says.
+    pub(crate) agent: Option<String>,
 }
 
 /// What an open session knows that the saved list may not have yet.
@@ -138,6 +156,11 @@ pub(crate) struct JobSession {
     pub(crate) workspace: usize,
     /// The session that started it, as the daemon's jobs say.
     pub(crate) parent: Option<SessionKey>,
+    /// What runs its turns, from a daemon that says (rho 3.10).
+    pub(crate) runtime: Option<Runtime>,
+    /// When its state last changed, in Unix seconds, which dates a row the
+    /// saved list lacks.
+    pub(crate) updated: i64,
 }
 
 /// A new session's draft the user left with a message in its composer,
@@ -199,9 +222,9 @@ impl DraftRow {
 
 /// A [`JobSession`] as last listed, with the moment its activity began.
 struct JobClock {
-    id: SessionKey,
     activity: Activity,
     parent: Option<SessionKey>,
+    runtime: Option<Runtime>,
 }
 
 /// The title of a saved session the agent hasn't named.
@@ -250,9 +273,9 @@ pub(crate) struct Row {
     /// keeps what a shelved session watches current. As of the last
     /// rebuild.
     pub(crate) watching: bool,
-    /// The session that started it, as the daemon's list or jobs say,
-    /// which the list may not hold.
-    pub(crate) parent: Option<SessionKey>,
+    /// The session that started it and what it is to it, as the daemon's
+    /// list or jobs say; the list may not hold that session.
+    pub(crate) parent: Option<Parent>,
     /// Whether it folds under the session that started it. As of the last
     /// rebuild.
     pub(crate) family: Family,
@@ -266,12 +289,37 @@ pub(crate) struct Row {
     /// from the daemon's jobs, which name no agent, is taken for a plain
     /// session until either does.
     pub(crate) kind: Kind,
-    /// What runs its turns, as its open view or the saved list says;
-    /// `None` when neither does, as for one known only from the jobs.
+    /// What runs its turns, as its open view, the saved list or its job
+    /// says; `None` when none does.
     pub(crate) runtime: Option<Runtime>,
 }
 
+/// The session a row's session folds under, and what it is to that one:
+/// as its job says, else a session that one started, as the saved list,
+/// which lists no subagent, names its parent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Parent {
+    pub(crate) id: SessionKey,
+    pub(crate) child: Child,
+}
+
 impl Row {
+    /// The session that started it.
+    pub(crate) fn parent_id(&self) -> Option<&SessionKey> {
+        self.parent.as_ref().map(|parent| &parent.id)
+    }
+
+    /// The session it runs a subagent for, which it shows only under.
+    pub(crate) fn subagent_of(&self) -> Option<&SessionKey> {
+        let parent = self.parent.as_ref()?;
+        parent.child.is_delegated().then_some(&parent.id)
+    }
+
+    /// Whether it is a subagent.
+    pub(crate) fn is_delegated(&self) -> bool {
+        self.subagent_of().is_some()
+    }
+
     pub(crate) fn title(&self) -> SharedString {
         self.title
             .clone()
@@ -286,6 +334,8 @@ impl Row {
             Activity::Working(since) => Some(Status::Working(since)),
             Activity::Waiting(since) => Some(Status::NeedsYou(since)),
             Activity::Background => Some(Status::Background),
+            Activity::Queued(place) => Some(Status::Queued(place)),
+            Activity::Ended(end) => Some(Status::Ended(end)),
             Activity::Idle if self.watching => Some(Status::Watching),
             Activity::Idle if self.done => Some(Status::Done),
             Activity::Idle => None,
@@ -296,8 +346,11 @@ impl Row {
         match self.status() {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Attention::Asks,
             Some(Status::Done) => Attention::Done,
-            Some(Status::Working(_) | Status::Background | Status::Watching) => Attention::Runs,
-            None => Attention::Rests,
+            Some(
+                Status::Working(_) | Status::Background | Status::Watching | Status::Queued(_),
+            ) => Attention::Runs,
+            // A subagent's result went to its parent's turn, not the user.
+            Some(Status::Ended(_)) | None => Attention::Rests,
         }
     }
 }
@@ -320,18 +373,29 @@ pub(crate) enum Status {
     /// Its runtime couldn't restore the conversation: it takes no more
     /// turns, and needs the user.
     CantRestore,
+    /// It waits for a slot: its place in line, once the daemon places it.
+    Queued(Option<u32>),
+    /// A subagent's run is over.
+    Ended(RunEnd),
 }
 
 impl Status {
     /// The word the sidebar's row says it with, and the Work surface's.
-    pub(crate) fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> SharedString {
         match self {
-            Status::Working(_) => "Working",
-            Status::NeedsYou(_) => "Needs you",
-            Status::Background => "Waiting",
-            Status::Watching => "Watching",
-            Status::Done => "Done",
-            Status::CantRestore => "Can't restore",
+            Status::Working(_) => "Working".into(),
+            Status::NeedsYou(_) => "Needs you".into(),
+            Status::Background => "Waiting".into(),
+            Status::Watching => "Watching".into(),
+            Status::Done | Status::Ended(RunEnd::Done) => "Done".into(),
+            Status::CantRestore => "Can't restore".into(),
+            Status::Queued(Some(1)) => "Queued · next up".into(),
+            Status::Queued(Some(place)) => {
+                format!("Queued · {} ahead", place.saturating_sub(1)).into()
+            }
+            Status::Queued(None) => "Queued".into(),
+            Status::Ended(RunEnd::Failed) => "Failed".into(),
+            Status::Ended(RunEnd::Stopped) => "Stopped".into(),
         }
     }
 }
@@ -346,10 +410,16 @@ pub(crate) enum Item {
     /// A snoozed or settled session, drawn as one line.
     Shelved(usize),
     /// Under a session that started others: how many show, and whether
-    /// they do, under it as [`Item::Session`] or [`Item::Shelved`] by its
+    /// they do, under it as [`Item::Child`] or [`Item::Shelved`] by its
     /// shelf. A click opens or closes it, unless the search or the filter
     /// holds it open ([`Fold::Showing`]).
     Fold(FoldLine),
+    /// A session another started, under its fold on the active shelf: its
+    /// agent, runtime and status over its title. An index into the rows.
+    Child(usize),
+    /// Under an open fold: how many subagents in it finished, once their
+    /// parent's turn ended, which show under it once it is opened.
+    Finished(FinishedLine),
     /// A shelf's header, with its count; it opens and folds the shelf.
     Header(Shelf),
     /// The header over the active leads, which come first on the active
@@ -387,7 +457,10 @@ pub(crate) struct SessionList {
     live: Vec<Open>,
     /// Sessions with work under way in the daemon. An open session's own
     /// view knows better, so `live` wins over these.
-    jobs: Vec<JobClock>,
+    jobs: HashMap<SessionKey, JobClock>,
+    /// What each child session is to the session that started it, as the
+    /// daemon's jobs say, at work or at rest.
+    children: HashMap<SessionKey, Child>,
     /// Sessions whose turn finished since they were last on screen.
     unseen: Unseen,
     /// What the list shows, filtered by the search.
@@ -403,6 +476,8 @@ pub(crate) struct SessionList {
     filter: Filter,
     /// The starters whose fold the user opened, for this run.
     open_folds: HashSet<SessionKey>,
+    /// The starters whose finished subagents the user showed, for this run.
+    open_finished: HashSet<SessionKey>,
     /// The session on screen, which its starter's fold shows and opens for.
     on_screen: Option<OnScreen>,
 }
@@ -482,7 +557,8 @@ impl SessionList {
             rows: Vec::new(),
             drafts: Vec::new(),
             live: Vec::new(),
-            jobs: Vec::new(),
+            jobs: HashMap::new(),
+            children: HashMap::new(),
             unseen,
             items: Vec::new(),
             counts: [0; 3],
@@ -491,6 +567,7 @@ impl SessionList {
             query: String::new(),
             filter: Filter::default(),
             open_folds: HashSet::new(),
+            open_finished: HashSet::new(),
             on_screen: None,
         }
     }
@@ -503,7 +580,7 @@ impl SessionList {
     /// daemon never lists, as a fork.
     pub(crate) fn set_saved(&mut self, machine: &MachineId, saved: Vec<SavedSession>) {
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
-        let has_job = |id: &SessionKey| self.jobs.iter().any(|job| job.id == *id);
+        let has_job = |id: &SessionKey| self.jobs.contains_key(id);
         let mut unlisted = Vec::new();
         self.rows.retain(|row| {
             if row.id.machine != *machine {
@@ -527,6 +604,7 @@ impl SessionList {
         for session in saved {
             let open = self.live.iter().find(|open| open.live.id == session.id);
             let live = open.map(|open| &open.live);
+            let parent = self.parent(&session.id, session.parent, session.agent.as_deref());
             self.rows.push(Row {
                 kind: live.and_then(|live| live.kind).unwrap_or(session.kind),
                 runtime: live.and_then(|live| live.runtime).or(session.runtime),
@@ -536,7 +614,7 @@ impl SessionList {
                 activity: self.activity(&session.id),
                 done: false,
                 watching: false,
-                parent: session.parent.or_else(|| self.job_parent(&session.id)),
+                parent,
                 family: Family::Top(FamilyMarks::default()),
                 apart: None,
                 id: session.id,
@@ -598,7 +676,7 @@ impl SessionList {
                 0,
                 Row {
                     element_id: format!("session-{}", live.id).into(),
-                    parent: self.job_parent(&live.id),
+                    parent: self.parent(&live.id, None, None),
                     family: Family::Top(FamilyMarks::default()),
                     apart: None,
                     id: live.id,
@@ -627,17 +705,42 @@ impl SessionList {
     /// daemon's jobs do.
     fn activity(&self, id: &SessionKey) -> Activity {
         let live = self.live.iter().find(|open| open.live.id == *id);
-        let job = || self.jobs.iter().find(|job| job.id == *id);
+        let job = || self.jobs.get(id);
         match live {
             Some(open) => open.live.activity,
             None => job().map_or_default(|job| job.activity),
         }
     }
 
-    /// The session that started session `id`, as the daemon's jobs say.
-    fn job_parent(&self, id: &SessionKey) -> Option<SessionKey> {
-        let job = self.jobs.iter().find(|job| job.id == *id)?;
-        job.parent.clone()
+    /// The session that started session `id`, `listed` by the saved list
+    /// or else as its job says, and what `id` is to it: what its job says,
+    /// else a session that one started, running as `agent` when the saved
+    /// list says.
+    fn parent(
+        &self,
+        id: &SessionKey,
+        listed: Option<SessionKey>,
+        agent: Option<&str>,
+    ) -> Option<Parent> {
+        let child = self
+            .children
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| Child::started(agent));
+        let id = listed.or_else(|| self.jobs.get(id)?.parent.clone())?;
+        Some(Parent { id, child })
+    }
+
+    /// Replaces what `machine`'s child sessions are to the sessions that
+    /// started them, as its daemon's jobs say, at work or at rest; before
+    /// [`Self::set_jobs`] with the same listing.
+    pub(crate) fn set_children(
+        &mut self,
+        machine: &MachineId,
+        children: HashMap<SessionKey, Child>,
+    ) {
+        self.children.retain(|id, _| id.machine != *machine);
+        self.children.extend(children);
     }
 
     /// Replaces the jobs of `machine`'s daemon. A session that isn't open
@@ -652,11 +755,12 @@ impl SessionList {
         now: Instant,
         now_unix: i64,
     ) {
-        let (before, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.jobs)
-            .into_iter()
-            .partition(|job| job.id.machine == *machine);
+        let before: HashMap<_, _> = self
+            .jobs
+            .extract_if(|id, _| id.machine == *machine)
+            .collect();
         let began = |job: &JobSession| {
-            let was = before.iter().find(|was| was.id == job.id);
+            let was = before.get(&job.id);
             match (job.activity, was.map(|was| was.activity)) {
                 (JobActivity::Working, Some(was @ Activity::Working(_)))
                 | (JobActivity::Waiting, Some(was @ Activity::Waiting(_))) => was,
@@ -667,18 +771,36 @@ impl SessionList {
                 ),
                 (JobActivity::Waiting, _) => Activity::Waiting(now),
                 (JobActivity::Background, _) => Activity::Background,
+                (JobActivity::Queued(place), _) => Activity::Queued(place),
+                (JobActivity::Ended(end), _) => Activity::Ended(end),
             }
         };
-        self.jobs = others;
-        self.jobs.extend(jobs.iter().map(|job| JobClock {
-            id: job.id.clone(),
-            activity: began(job),
-            parent: job.parent.clone(),
+        self.jobs.extend(jobs.iter().map(|job| {
+            let clock = JobClock {
+                activity: began(job),
+                parent: job.parent.clone(),
+                runtime: job.runtime,
+            };
+            (job.id.clone(), clock)
         }));
+        let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
+        let rowed: HashMap<SessionKey, usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(ix, row)| (row.id.clone(), ix))
+            .collect();
         for job in jobs {
-            if self.rows.iter().any(|row| row.id == job.id) {
+            if let Some(&ix) = rowed.get(&job.id) {
+                // Only its job titles a session the saved list lacks and no
+                // view here follows, as a subagent's: once it names one.
+                let row = &mut self.rows[ix];
+                if !row.saved && job.title.is_some() && !is_open(&row.id) {
+                    row.title = job.title;
+                }
                 continue;
             }
+            let parent = self.parent(&job.id, None, None);
             self.rows.insert(
                 0,
                 Row {
@@ -689,7 +811,7 @@ impl SessionList {
                     cwd: job.cwd,
                     workspace: job.workspace,
                     added: Vec::new(),
-                    updated: now_unix,
+                    updated: job.updated,
                     activity: Activity::Idle,
                     mark: None,
                     shelf: Shelf::Active,
@@ -697,20 +819,31 @@ impl SessionList {
                     pinned: None,
                     done: false,
                     watching: false,
-                    parent: job.parent,
+                    parent,
                     family: Family::Top(FamilyMarks::default()),
                     apart: None,
                     kind: Kind::Session,
-                    runtime: None,
+                    runtime: job.runtime,
                 },
             );
         }
         for ix in 0..self.rows.len() {
-            // The saved list of a rho from before parents, or one that
-            // hasn't listed the session yet, may not say.
-            if self.rows[ix].parent.is_none() {
-                self.rows[ix].parent = self.job_parent(&self.rows[ix].id);
-            }
+            let row = &self.rows[ix];
+            let job = self.jobs.get(&row.id);
+            let parent = match (&row.parent, job) {
+                // The saved list of a rho from before parents, or one that
+                // hasn't listed the session yet, may not say.
+                (None, _) => self.parent(&row.id, None, None),
+                // Its job says more of it than the saved list does.
+                (Some(parent), _) => Some(Parent {
+                    id: parent.id.clone(),
+                    child: self.children.get(&row.id).unwrap_or(&parent.child).clone(),
+                }),
+            };
+            let runtime = job.and_then(|job| job.runtime);
+            let row = &mut self.rows[ix];
+            row.parent = parent;
+            row.runtime = row.runtime.or(runtime);
             let activity = self.activity(&self.rows[ix].id);
             // As in `set_live`: a turn that just ended is new activity,
             // before the daemon's list dates the session by it.
@@ -724,7 +857,7 @@ impl SessionList {
         // change, so it can land after the turn's end, and says it Done.
         // This must follow the loop above, which marks the row unseen.
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
-        let has_job = |id: &SessionKey| self.jobs.iter().any(|job| job.id == *id);
+        let has_job = |id: &SessionKey| self.jobs.contains_key(id);
         self.rows.retain(|row| {
             row.saved || is_open(&row.id) || has_job(&row.id) || self.unseen.contains(&row.id)
         });
@@ -742,7 +875,13 @@ impl SessionList {
                     self.unseen.insert(&row.id);
                 }
             }
-            Activity::Working(_) | Activity::Waiting(_) | Activity::Lost => {
+            // A subagent's end is its parent's to read, not Done for the
+            // user.
+            Activity::Working(_)
+            | Activity::Waiting(_)
+            | Activity::Lost
+            | Activity::Queued(_)
+            | Activity::Ended(_) => {
                 self.unseen.remove(&row.id);
             }
         }
@@ -770,7 +909,7 @@ impl SessionList {
         // The view saw the session settle, perhaps after the last listing
         // of the jobs, which may still have it working: the next one says.
         if settled {
-            self.jobs.retain(|job| job.id != *id);
+            self.jobs.remove(id);
         }
         if let Some(ix) = self.rows.iter().position(|row| row.id == *id) {
             let activity = self.activity(id);
@@ -818,7 +957,8 @@ impl SessionList {
         }
         self.rows.retain(|row| row.id != *id);
         self.live.retain(|open| open.live.id != *id);
-        self.jobs.retain(|job| job.id != *id);
+        self.jobs.remove(id);
+        self.children.remove(id);
     }
 
     /// Forgets every open session and job of `machine`, once the
@@ -828,7 +968,8 @@ impl SessionList {
             self.on_screen = None;
         }
         self.live.retain(|open| open.live.id.machine != *machine);
-        self.jobs.retain(|job| job.id.machine != *machine);
+        self.jobs.retain(|id, _| id.machine != *machine);
+        self.children.retain(|id, _| id.machine != *machine);
         self.rows
             .retain(|row| row.saved || row.id.machine != *machine);
         for row in &mut self.rows {
@@ -953,7 +1094,7 @@ impl SessionList {
                 .enumerate()
                 .filter_map(|(ix, row)| match row.family {
                     Family::Top(marks) if row.shelf == shelf && visible[ix] => Some((ix, marks)),
-                    Family::Top(_) | Family::Started => None,
+                    Family::Top(_) | Family::Started | Family::Hidden => None,
                 })
                 .collect();
             // The active by pin, then by what presses most; each shelf's
@@ -1048,6 +1189,18 @@ impl SessionList {
             if families.starter(top).is_some() {
                 continue;
             }
+            // A subagent shows only under its parent: one whose parent the
+            // list doesn't hold hides with all under it.
+            if self.rows[top].is_delegated() {
+                for ix in iter::once(top).chain(families.members(top).iter().copied()) {
+                    let row = &mut self.rows[ix];
+                    row.family = Family::Hidden;
+                    row.pinned = None;
+                    row.apart = None;
+                    row.watching = false;
+                }
+                continue;
+            }
             let marks = families.marks(&self.rows, top, now);
             let row = &mut self.rows[top];
             row.family = Family::Top(marks);
@@ -1097,12 +1250,14 @@ impl SessionList {
         &self,
         named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
     ) -> Vec<SessionKey> {
-        self.rows
-            .iter()
+        self.rows()
             .filter(|row| {
                 let named = named(row.kind, Some(row.workspace), &row.added);
                 let roots = named.iter().map(|&(_, root)| root);
-                row.shelf == Shelf::Active && self.filter.shows(&row.id.machine, roots)
+                // A subagent links no pull request of its own.
+                row.shelf == Shelf::Active
+                    && !row.is_delegated()
+                    && self.filter.shows(&row.id.machine, roots)
             })
             .map(|row| row.id.clone())
             .collect()
@@ -1142,9 +1297,11 @@ impl SessionList {
         self.rows.iter().find(|row| row.id == *id)
     }
 
-    /// Every listed session, whatever the search and the filter show.
-    pub(crate) fn rows(&self) -> &[Row] {
-        &self.rows
+    /// Every listed session, whatever the search and the filter show: all
+    /// but the subagents it hides ([`Family::Hidden`]), which nothing
+    /// counts, notifies of or asks pull requests for.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.rows.iter().filter(|row| row.listed())
     }
 
     /// How many families of sessions, on any shelf, work in each project
@@ -1159,7 +1316,7 @@ impl SessionList {
         let families = Families::of(&self.rows);
         let mut in_project: HashSet<(Place, usize)> = HashSet::new();
         let mut on_machine: HashSet<(&MachineId, usize)> = HashSet::new();
-        for (ix, row) in self.rows.iter().enumerate() {
+        for (ix, row) in self.rows.iter().enumerate().filter(|(_, row)| row.listed()) {
             let top = families.starter(ix).unwrap_or(ix);
             let machine = &row.id.machine;
             on_machine.insert((machine, top));
@@ -1177,23 +1334,22 @@ impl SessionList {
         counts
     }
 
-    /// The rows of the sessions `starter` started itself, not those they
-    /// started in turn, in the list's order, whatever the search and the
-    /// filter show.
+    /// The rows of the sessions `starter` started itself with session
+    /// control, not its subagents nor those they started in turn, in the
+    /// list's order, whatever the search and the filter show.
     pub(crate) fn started_by<'a>(
         &'a self,
         starter: &'a SessionKey,
     ) -> impl Iterator<Item = &'a Row> + 'a {
-        self.rows
-            .iter()
-            .filter(move |row| row.parent.as_ref() == Some(starter))
+        self.rows()
+            .filter(move |row| row.parent_id() == Some(starter) && !row.is_delegated())
     }
 
     /// How many sessions wait for a person and how many are working,
     /// whatever the search shows.
     pub(crate) fn busy(&self) -> Busy {
         let mut busy = Busy::default();
-        for row in &self.rows {
+        for row in self.rows() {
             busy.add(row.activity);
         }
         busy
@@ -1340,10 +1496,11 @@ impl Busy {
     fn add(&mut self, activity: Activity) {
         match activity {
             Activity::Waiting(_) => self.waiting += 1,
-            Activity::Working(_) => self.working += 1,
+            // One that waits for a slot works as soon as it has one.
+            Activity::Working(_) | Activity::Queued(_) => self.working += 1,
             // Nobody needs to look at work that runs by itself, and a
             // session that can't restore runs nothing.
-            Activity::Background | Activity::Idle | Activity::Lost => {}
+            Activity::Background | Activity::Idle | Activity::Lost | Activity::Ended(_) => {}
         }
     }
 }
@@ -1393,6 +1550,7 @@ mod tests {
 
     pub(super) fn saved(text: &str, title: Option<&str>, updated: i64) -> SavedSession {
         SavedSession {
+            agent: None,
             id: id(text),
             cwd: PathBuf::from("/w"),
             title: title.map(SharedString::from),
@@ -1420,20 +1578,28 @@ mod tests {
     }
 
     /// What the list shows: session titles, indented under the session
-    /// that started them, fold lines as `› 2 started, 1 waiting` (`⌄` when
-    /// open, `•` when held open), shelf headers as `[Settled 2]`, the gap
-    /// above them as `~`, and the break under the leads as `-`.
+    /// that started them, fold lines as `› 2 agents, 1 waiting` (`⌄` when
+    /// open, `•` when held open) with each count that isn't 0, a starter's
+    /// finished subagents as `› 2 finished`, shelf headers as
+    /// `[Settled 2]`, the gap above them as `~`, and the break under the
+    /// leads as `-`.
     pub(super) fn shown(list: &SessionList) -> Vec<String> {
+        use std::fmt::Write as _;
+
         list.items()
             .iter()
             .map(|&item| match item {
                 Item::Draft(ix) => format!("draft {}", list.draft_at(ix).title()),
-                Item::Session(ix) | Item::Shelved(ix) => {
+                Item::Session(ix) | Item::Shelved(ix) | Item::Child(ix) => {
                     let row = list.row_at(ix);
                     match row.family {
-                        Family::Top(_) => row.title().to_string(),
+                        Family::Top(_) | Family::Hidden => row.title().to_string(),
                         Family::Started => format!("  {}", row.title()),
                     }
+                }
+                Item::Finished(line) => {
+                    let chevron = if line.open { "⌄" } else { "›" };
+                    format!("  {chevron} {} finished", line.finished)
                 }
                 Item::Fold(line) => {
                     let chevron = match line.fold {
@@ -1441,13 +1607,18 @@ mod tests {
                         Fold::Closed => "›",
                         Fold::Showing => "•",
                     };
-                    let pressing = match line.pressing {
-                        None => String::new(),
-                        Some(Pressing::Waiting(n)) => format!(", {n} waiting"),
-                        Some(Pressing::Done(n)) => format!(", {n} done"),
-                        Some(Pressing::Working(n)) => format!(", {n} working"),
-                    };
-                    format!("{chevron} {} started{pressing}", line.sessions)
+                    let counts = line.counts;
+                    let mut counted = String::new();
+                    for (n, word) in [
+                        (counts.waiting, "waiting"),
+                        (counts.done, "done"),
+                        (counts.working, "working"),
+                    ] {
+                        if n > 0 {
+                            let _ = write!(counted, ", {n} {word}");
+                        }
+                    }
+                    format!("{chevron} {} agents{counted}", counts.agents)
                 }
                 Item::Header(shelf) => format!("[{} {}]", shelf.label(), list.count(shelf)),
                 Item::Leads => "[Leads]".to_owned(),
@@ -1481,6 +1652,8 @@ mod tests {
             turn_elapsed: elapsed.map(Duration::from_secs),
             workspace: 0,
             parent: None,
+            runtime: None,
+            updated: 0,
         }
     }
 
@@ -1983,6 +2156,7 @@ mod tests {
             parent: None,
             kind: Kind::Session,
             runtime: None,
+            agent: None,
         };
         let mut list = SessionList::default();
         list.set_saved(
