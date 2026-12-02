@@ -13,12 +13,14 @@ use rho_protocol::{
 };
 use tokio::sync::watch;
 
+use super::ConversationModel;
+
 /// One setting of [`agent_schema`]: `place` is its category and section,
 /// `text` its label and help.
 fn spec(
     key: &str,
     kind: SettingKind,
-    default: SettingValue,
+    default: Option<SettingValue>,
     (category, section): (&str, Option<&str>),
     (label, help): (&str, &str),
     applies: Applies,
@@ -26,7 +28,7 @@ fn spec(
     SettingSpec {
         key: SettingKey::new(key),
         kind,
-        default: Some(default),
+        default,
         category: category.to_owned(),
         section: section.map(str::to_owned),
         label: label.to_owned(),
@@ -63,7 +65,7 @@ pub(super) fn agent_schema() -> ConfigSchema {
             spec(
                 "general.auto_compact",
                 SettingKind::Bool,
-                SettingValue::Bool(true),
+                Some(SettingValue::Bool(true)),
                 general,
                 (
                     "Auto-compact",
@@ -80,9 +82,19 @@ pub(super) fn agent_schema() -> ConfigSchema {
                         choice("supervised", "Supervised"),
                     ],
                 },
-                SettingValue::Text("auto".to_owned()),
+                Some(SettingValue::Text("auto".to_owned())),
                 general,
                 ("Permission mode", "Which tool calls run without asking."),
+                Applies::NextSession,
+            ),
+            spec(
+                "model",
+                SettingKind::Model {
+                    runtimes: vec![ModelRuntime::Rho],
+                },
+                None,
+                ("general", Some("Models")),
+                ("Model", "The model sessions talk to."),
                 Applies::NextSession,
             ),
             spec(
@@ -90,10 +102,10 @@ pub(super) fn agent_schema() -> ConfigSchema {
                 SettingKind::Model {
                     runtimes: vec![ModelRuntime::Rho],
                 },
-                SettingValue::Model(ModelSelection::Rho {
+                Some(SettingValue::Model(ModelSelection::Rho {
                     provider: "fake".to_owned(),
                     model: "small".to_owned(),
-                }),
+                })),
                 ("general", Some("Models")),
                 ("Title model", "The model that names sessions."),
                 Applies::Immediately,
@@ -105,7 +117,7 @@ pub(super) fn agent_schema() -> ConfigSchema {
                     max: Some(3600),
                     unit: Some(IntegerUnit::Seconds),
                 },
-                SettingValue::Integer(120),
+                Some(SettingValue::Integer(120)),
                 tools,
                 ("Shell timeout", "How long a shell command may run."),
                 Applies::NextTurn,
@@ -113,7 +125,7 @@ pub(super) fn agent_schema() -> ConfigSchema {
             spec(
                 "tools.shell",
                 SettingKind::Text,
-                SettingValue::Text("bash".to_owned()),
+                Some(SettingValue::Text("bash".to_owned())),
                 tools,
                 ("Shell", "The shell commands run in."),
                 Applies::Restart,
@@ -137,10 +149,11 @@ pub(super) struct FakeConfig {
 }
 
 impl FakeConfig {
-    /// Every setting at its default, at revision `r0`.
-    pub(super) fn new() -> Self {
+    /// Every setting at its default, at revision `r0`, and `model` set
+    /// as `model` says.
+    pub(super) fn new(model: ConversationModel) -> Self {
         let schema = agent_schema();
-        let values = schema
+        let mut values: BTreeMap<SettingKey, SettingEntry> = schema
             .settings
             .iter()
             .map(|spec| {
@@ -151,6 +164,16 @@ impl FakeConfig {
                 (spec.key.clone(), entry)
             })
             .collect();
+        if model == ConversationModel::Chosen {
+            let chosen = SettingEntry {
+                value: Some(SettingValue::Model(ModelSelection::Rho {
+                    provider: "fake".to_owned(),
+                    model: "small".to_owned(),
+                })),
+                source: ValueSource::Global,
+            };
+            values.insert(SettingKey::new("model"), chosen);
+        }
         let (state, _) = watch::channel(Arc::new(ConfigGetResponse {
             revision: ConfigRevision::new("r0"),
             values,

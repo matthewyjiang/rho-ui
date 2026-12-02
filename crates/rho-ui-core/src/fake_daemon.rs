@@ -224,7 +224,9 @@
 //!   a change to its own settings is not held.
 //! - rho's own settings are two pages. "General" holds
 //!   `general.auto_compact` (on/off, on by default), `general.permission_mode`
-//!   (a choice of auto, plan or supervised) and, under "Models",
+//!   (a choice of auto, plan or supervised) and, under "Models", `model`,
+//!   the conversation model, with no default, set to "fake/small" unless
+//!   [`Script::conversation_model`] leaves it unset, and
 //!   `general.title_model` (a model). "Tools" holds `tools.shell_timeout`
 //!   (seconds, 1 to 3600) and `tools.shell` (text). Revisions count the
 //!   writes: "r0", "r1", ... A write against an older revision is refused
@@ -234,6 +236,8 @@
 //!   "fake/large" and "fake/huge", and no Claude Code models.
 //!   [`FakeDaemon::set_models`] changes that list, and sends it to each
 //!   client that listed, as a sign-in does; sessions keep their models.
+//!   With [`ConversationModel::Unchosen`] it lists none until a profile
+//!   signs in through it.
 //! - Sessions run on [`KEY_AUTH`], which takes an API key and is signed in
 //!   unless [`Script::signed_out`]; then a session opens only with
 //!   `sign_in: later`. [`LOGIN_AUTH`] takes a login, whose prompt follows
@@ -631,6 +635,20 @@ pub struct Script {
     /// Whether the daemon runs sessions on Claude Code and Antigravity as
     /// well as rho's own loop, or is from before that.
     pub runtimes: RuntimeMethods,
+    /// Whether rho has its conversation model, or needs setting up.
+    pub conversation_model: ConversationModel,
+}
+
+/// Whether the fake daemon's rho has a conversation model, the agent
+/// setting `model`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConversationModel {
+    /// `model` is "fake/small".
+    #[default]
+    Chosen,
+    /// As a rho no one has set up yet: `model` is unset, and the daemon
+    /// lists no models until a profile signs in.
+    Unchosen,
 }
 
 /// Whether the fake daemon follows its job list for a client that asks
@@ -788,7 +806,9 @@ impl FakeDaemon {
     ///
     /// If no login is under way.
     pub fn approve_login(&self) {
-        self.service.lock().auth.approve();
+        let mut state = self.service.lock();
+        state.auth.approve();
+        state.signed_in();
     }
 
     /// Signs [`LOGIN_AUTH`] in, as a login finished earlier would have.
@@ -3413,6 +3433,14 @@ async fn refuse(stream: impl AsyncRead + AsyncWrite, mismatch: VersionMismatch, 
 }
 
 impl State {
+    /// A profile signed in through the daemon: a rho that listed no
+    /// models, as one set up afresh, lists them now.
+    fn signed_in(&mut self) {
+        if self.models.borrow().models.is_empty() {
+            self.models.send_replace(Arc::new(model_list(&MODELS)));
+        }
+    }
+
     /// Session `id`.
     ///
     /// # Panics
@@ -3524,11 +3552,14 @@ impl State {
             turns: 0,
             steers: 0,
             extra_jobs: Vec::new(),
-            config: FakeConfig::new(),
+            config: FakeConfig::new(script.conversation_model),
             config_files: FakeConfigFiles::default(),
             hooks_files: FakeHooksFiles::default(),
             secrets: FakeSecrets::new(script.mcp_config),
-            models: watch::Sender::new(Arc::new(model_list(&MODELS))),
+            models: watch::Sender::new(Arc::new(match script.conversation_model {
+                ConversationModel::Chosen => model_list(&MODELS),
+                ConversationModel::Unchosen => model_list(&[]),
+            })),
             model_refresh: models::FakeModelRefresh::default(),
             auth: FakeAuth::new(&script),
             pull_requests: FakePullRequests::new(script.pull_requests),
