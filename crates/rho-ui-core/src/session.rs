@@ -18,6 +18,8 @@
 //! that doesn't replays the whole conversation, which replaces what the
 //! session showed.
 
+mod children;
+
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -27,7 +29,8 @@ use chrono::{DateTime, Utc};
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rho_protocol::display::{
-    NotificationId, NotificationInfo, NotificationItem, NotificationTone, NotificationUrgency,
+    NotificationId, NotificationInfo, NotificationItem, NotificationSubject, NotificationTone,
+    NotificationUrgency,
 };
 use rho_protocol::{
     AnswerStop, CardTone, CompactionStatus, CompactionTrigger, JobState, Replay, Resolution, Seq,
@@ -49,6 +52,8 @@ use crate::{
     tool_card::ToolCard,
     tool_diff,
 };
+
+pub use children::{CallLink, ChildCall, ChildResult};
 
 /// An opaque event for one session. Only [`Session::apply`] reads it.
 #[derive(Clone, Debug)]
@@ -313,7 +318,7 @@ pub struct ToolCall {
     status: ToolStatus,
     content: Vec<ToolContent>,
     card: Option<ToolCard>,
-    session: Option<SessionId>,
+    link: Option<CallLink>,
     file: Option<PathBuf>,
 }
 
@@ -350,11 +355,15 @@ impl ToolCall {
         self.card.as_ref()
     }
 
-    /// The session the call acted on, followed or started, such as the one
-    /// a `sessions` call prompted or waited on, once it finished well: rho
-    /// names it for a client to link to.
+    /// The session a `sessions` call acted on, followed or started, such
+    /// as one it prompted or waited on, once it finished well: rho names it
+    /// for a client to link to. A subagent's is its card's to open
+    /// ([`Entry::Child`]).
     pub fn session(&self) -> Option<&SessionId> {
-        self.session.as_ref()
+        match self.link.as_ref()? {
+            CallLink::Session(session) => Some(session),
+            CallLink::Subagent { .. } => None,
+        }
     }
 
     /// The file a read names, as its one location from the daemon, which
@@ -540,6 +549,8 @@ pub struct Notice {
     card: bool,
     /// What a notification card is about, typed, when rho says.
     notification: Option<Box<NotificationInfo>>,
+    /// Whether a child's card shows it instead ([`ChildCall::result`]).
+    absorbed: bool,
 }
 
 impl Notice {
@@ -561,6 +572,7 @@ impl Notice {
             arrived,
             card: false,
             notification: None,
+            absorbed: false,
         }
     }
 
@@ -588,6 +600,7 @@ impl Notice {
             arrived,
             card: true,
             notification,
+            absorbed: false,
         }
     }
 
@@ -597,6 +610,17 @@ impl Notice {
     /// card event, typed notification or not.
     pub fn is_card(&self) -> bool {
         self.card
+    }
+
+    /// What the notification card as a whole is about, when rho says.
+    fn subject(&self) -> Option<&NotificationSubject> {
+        self.notification.as_ref().map(|info| &info.subject)
+    }
+
+    /// Whether the card of the child it is about shows it instead: a
+    /// subagent's result. It still opens the turn that reads it.
+    pub fn is_absorbed(&self) -> bool {
+        self.absorbed
     }
 
     /// How it reads.
@@ -718,6 +742,10 @@ pub enum Entry {
     /// surface again draws it instead, and a deleted surface draws
     /// nowhere.
     Surface(SurfaceRef),
+    /// A child a call started, placed after the call: a subagent, or a
+    /// session a call named first, which a view shows only if the session
+    /// started it, as rho doesn't say which call did. Its card shows it.
+    Child(ChildCall),
     /// The daemon began a turn of its own, as it does when the session's
     /// background work finishes or a subagent asks its parent to act, to
     /// give the model the result. It opens that turn, as a prompt opens one,
@@ -735,7 +763,11 @@ impl Entry {
             Self::User(message) => message.arrived,
             Self::Agent(message) | Self::Thought(message) => message.arrived,
             Self::Notice(notice) => notice.arrived,
-            Self::Tool(_) | Self::Compaction(_) | Self::Surface(_) | Self::Wake => None,
+            Self::Tool(_)
+            | Self::Compaction(_)
+            | Self::Surface(_)
+            | Self::Child(_)
+            | Self::Wake => None,
         }
     }
 
@@ -754,7 +786,11 @@ impl Entry {
             Self::User(message) => message.arrived = at,
             Self::Agent(message) | Self::Thought(message) => message.arrived = at,
             Self::Notice(notice) => notice.arrived = at,
-            Self::Tool(_) | Self::Compaction(_) | Self::Surface(_) | Self::Wake => {}
+            Self::Tool(_)
+            | Self::Compaction(_)
+            | Self::Surface(_)
+            | Self::Child(_)
+            | Self::Wake => {}
         }
     }
 }
@@ -1612,9 +1648,12 @@ impl Session {
                 markdown,
                 plain,
                 tone,
-                ..
+                display,
             } => {
-                let card = Notice::card(title, [markdown, plain], tone, notification, arrived);
+                // The markdown opens with the card's routing line, which a
+                // child's card has no use for: the typed card's body hasn't.
+                let body = display.map(|shown| shown.markdown_body());
+                let mut card = Notice::card(title, [markdown, plain], tone, notification, arrived);
                 // rho gives a card the same id wherever it sends it again,
                 // as a catch-up after a reattach may.
                 if self.has_card(&card) {
@@ -1626,7 +1665,10 @@ impl Session {
                 if self.answered() {
                     self.unopened = true;
                 }
-                Some(self.push_notice(card))
+                // Joined to its child's card, it changes that card.
+                let joined = self.absorb_result(&mut card, body);
+                let pushed = self.push_notice(card);
+                Some(joined.unwrap_or(pushed))
             }
             SessionEvent::State { state, turn } => {
                 self.change_state(state, turn.as_ref());
@@ -1764,6 +1806,7 @@ impl Session {
             | Entry::Notice(_)
             | Entry::Compaction(_)
             | Entry::Surface(_)
+            | Entry::Child(_)
             | Entry::Wake => false,
         };
         let Some(first) = self.entries[start..].iter().position(streamed) else {
@@ -1819,6 +1862,7 @@ impl Session {
                     arrived,
                     card: false,
                     notification: None,
+                    absorbed: false,
                 }));
             }
             SessionEvent::InputHeld { id } => {
@@ -2077,7 +2121,7 @@ impl Session {
                 status: ToolStatus::Pending,
                 content: Vec::new(),
                 card: None,
-                session: None,
+                link: None,
                 file: None,
             }));
             self.entries.len() - 1
@@ -2126,7 +2170,7 @@ impl Session {
         let mut surface = None;
         if let Some(content) = update.content {
             let mut kept = Vec::new();
-            let mut session = None;
+            let mut link = None;
             for content in content {
                 match content {
                     rho_protocol::ToolContent::Surface {
@@ -2134,20 +2178,36 @@ impl Session {
                         messages,
                     } => surface = Some((id, messages)),
                     rho_protocol::ToolContent::Session(named) => {
-                        session = Some(SessionId::from(named.session));
+                        link = Some(CallLink::Session(named.session.into()));
+                    }
+                    rho_protocol::ToolContent::Subagent(child) => {
+                        link = Some(CallLink::Subagent {
+                            run: child.run,
+                            session: child.session.map(SessionId::from),
+                        });
                     }
                     content => kept.push(content),
                 }
             }
             tool.content = tool_diff::tool_contents(kept, workspace.as_deref());
             // Content replaces the call's whole content, its link included.
-            tool.session = session;
+            tool.link = link;
         }
         if let Some(display) = update.display {
             tool.card = Some(ToolCard::from_wire(display));
         }
         if let Some((surface, messages)) = surface {
             self.show_surface(update.id.as_str(), surface, messages);
+        }
+        let linked = match &self.entries[at] {
+            Entry::Tool(tool) => tool
+                .link
+                .clone()
+                .map(|link| (link, tool.label().to_owned())),
+            _ => None,
+        };
+        if let Some((link, label)) = linked {
+            self.place_child(link, label);
         }
         at
     }

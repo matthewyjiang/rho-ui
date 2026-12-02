@@ -82,6 +82,7 @@ fn texts(session: &Session) -> Vec<(&'static str, String)> {
             Entry::Notice(n) => ("notice", n.title().to_owned()),
             Entry::Compaction(_) => ("compaction", String::new()),
             Entry::Surface(shown) => ("surface", shown.surface().to_owned()),
+            Entry::Child(child) => ("child", child.label().to_owned()),
             Entry::Wake => ("wake", String::new()),
         })
         .collect()
@@ -134,8 +135,8 @@ fn a_sessions_call_names_its_session_and_where_its_header_says_it() {
         "content": [{"type": "text", "text": "{}"}, {"type": "session", "session": "w1"}]}),
     ));
     let tool = |session: &Session| match session.entries() {
-        [Entry::Tool(tool)] => tool.clone(),
-        other => panic!("one call: {other:?}"),
+        [Entry::Tool(tool), Entry::Child(_)] => tool.clone(),
+        other => panic!("one call and its session's card: {other:?}"),
     };
     let prompted = tool(&session);
     assert_eq!(prompted.session(), Some(&SessionId::from("w1")));
@@ -150,6 +151,137 @@ fn a_sessions_call_names_its_session_and_where_its_header_says_it() {
     session.apply(update(json!({"type": "tool_call", "id": "c1",
         "content": [{"type": "text", "text": "{}"}]})));
     assert_eq!(tool(&session).session(), None);
+}
+
+/// A call that starts a child places its card after it, once per child:
+/// a subagent an `agent` call runs, and the session a `sessions` call names
+/// first, which later calls on it don't place again. The card that
+/// delivers a subagent's result joins its child's card, and stays in the
+/// transcript, as it opens the turn that reads it;
+/// news of the run before it ends, as its asking its parent to act, stays
+/// a card of its own.
+#[test]
+fn a_child_shows_once_as_a_card_that_its_result_joins() {
+    let mut session = Session::following(SessionId::from("lead"));
+    let call = linking_call;
+    let subagent = json!({"type": "subagent", "run": "r1", "session": "sub-1"});
+    let worker = json!({"type": "session", "session": "w1"});
+    session.apply(call("c1", &subagent));
+    session.apply(call("c2", &worker));
+    session.apply(call("c3", &worker));
+    session.apply(update(
+        json!({"type": "agent_message_chunk", "message": "m1",
+        "text": "Both are on it."}),
+    ));
+    let about_r1 = about_r1;
+    session.apply(about_r1(
+        "n-1",
+        "action_requested",
+        "Action requested · explorer",
+        "Rebase?",
+    ));
+    let changed = session.apply(about_r1(
+        "n-2",
+        "completed",
+        "Completed · explorer",
+        "14 callers in 6 files.",
+    ));
+    let rows: Vec<_> = texts(&session).into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(
+        rows,
+        ["tool", "child", "tool", "child", "tool", "agent", "notice", "notice"]
+    );
+    let absorbed: Vec<bool> = session
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Notice(notice) => Some(notice.is_absorbed()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        absorbed,
+        [false, true],
+        "only the run's result joins its card"
+    );
+    assert_eq!(changed, Some(1), "its child's card changed");
+    let Some(Entry::Tool(agent)) = session.entries().first() else {
+        panic!("the agent call first");
+    };
+    assert_eq!(
+        agent.session(),
+        None,
+        "a subagent's card opens it, not its call"
+    );
+    let children: Vec<&ChildCall> = session
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Child(child) => Some(child),
+            _ => None,
+        })
+        .collect();
+    let result = children[0].result().expect("the result joined its card");
+    assert_eq!(result.text.as_deref(), Some("14 callers in 6 files."));
+    assert!(children[1].result().is_none());
+}
+
+/// Call `id`, finished, whose content names `link`, as an `agent` call names
+/// its subagent and a `sessions` call its session.
+fn linking_call(id: &str, link: &serde_json::Value) -> SessionUpdate {
+    update(
+        json!({"type": "tool_call", "id": id, "title": "agent", "kind": "other",
+        "status": "completed", "content": [{"type": "text", "text": "{}"}, link]}),
+    )
+}
+
+/// A card about subagent run `r1`, in session `sub-1`: notification `id`,
+/// of `outcome`, titled `title`, saying `text`.
+fn about_r1(id: &str, outcome: &str, title: &str, text: &str) -> SessionUpdate {
+    SessionUpdate {
+        notification: Some(
+            serde_json::from_value(json!({"id": id, "urgency": "notable",
+                "subject": {"kind": "subagent", "run": "r1", "session": "sub-1"},
+                "items": [{"outcome": outcome,
+                    "subject": {"kind": "subagent", "run": "r1", "session": "sub-1"},
+                    "text": title}]}))
+            .expect("a valid notification"),
+        ),
+        ..update(json!({"type": "card", "title": title,
+            "markdown": text, "plain": "", "tone": "success"}))
+    }
+}
+
+/// A subagent's result its card shows has no row, and a running turn's
+/// work before and after it is one row, as if it weren't there: it
+/// arrives at the turn's next boundary, between two calls.
+#[test]
+fn work_goes_on_across_a_result_its_childs_card_shows() {
+    let mut session = session();
+    let read = |id: &str| {
+        update(json!({"type": "tool_call", "id": id, "title": "read",
+        "kind": "read", "status": "completed"}))
+    };
+    session.apply(linking_call(
+        "c1",
+        &json!({"type": "subagent", "run": "r1", "session": "sub-1"}),
+    ));
+    session.apply(read("c2"));
+    session.apply(about_r1(
+        "n-1",
+        "completed",
+        "Completed · explorer",
+        "Done.",
+    ));
+    session.apply(read("c3"));
+    let mut timeline = Timeline::default();
+    timeline.sync(session.entries());
+    assert_eq!(
+        timeline.rows(),
+        [Row::Work(0..1), Row::Message(1), Row::Work(2..5)]
+    );
+    assert_eq!(timeline.row_of(3), None, "the result has no row");
+    assert_eq!(timeline.row_of(4), Some(2));
 }
 
 /// The replay can reach the UI before the attach response does. Nothing of

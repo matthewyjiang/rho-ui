@@ -84,18 +84,23 @@ pub(crate) fn mark_label(mark: &Mark<'_>) -> String {
     format!("#{}{checks}{more}", mark.pr.id.number)
 }
 
+/// `mark`'s PR's state as an icon, colored as the surface's tag colors
+/// its text: where a line has no room for more, as a child's row.
+pub(crate) fn state_icon(mark: &Mark<'_>, theme: &Theme) -> Icon {
+    let (_, icon, color) = state_look(mark.pr.state);
+    let color = color.scale(if theme.is_dark() { 300 } else { 600 });
+    Icon::new(icon).with_size(pill::ICON).text_color(color)
+}
+
 /// `mark` in a line: its PR's state as an icon, its number, a dot for its
 /// checks while it is open, and "+2" when the session links two more.
 pub(crate) fn pr_mark(mark: &Mark<'_>, theme: &Theme) -> Div {
-    let (_, icon, color) = state_look(mark.pr.state);
-    // As the surface's tag colors its text.
-    let color = color.scale(if theme.is_dark() { 300 } else { 600 });
     h_flex()
         .gap(pill::GAP)
         .child(
             h_flex()
                 .gap_0p5()
-                .child(Icon::new(icon).with_size(pill::ICON).text_color(color))
+                .child(state_icon(mark, theme))
                 .child(format!("#{}", mark.pr.id.number)),
         )
         .children(Checks::of(mark.pr).map(|checks| checks.dot(theme)))

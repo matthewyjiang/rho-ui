@@ -172,10 +172,10 @@ pub use rho_protocol::{SessionWorktree, WorktreeVerdict};
 pub use runtime::{Capability, Engine, Runtime, RuntimeInfo, RuntimeModels};
 pub use server::{ServerLink, ServerTarget};
 pub use session::{
-    Attached, Checkout, Compaction, ContextSize, Continuity, Cursor, Delay, Entry, Message, Notice,
-    NoticeTone, PendingSteer, PlanItem, PlanStatus, RetryReason, RunState, Session, SessionSetup,
-    SessionUpdate, SteerId, ToolCall, ToolContent, ToolKind, ToolStatus, TurnId, Urgency, Usage,
-    UserMessage, Worktree,
+    Attached, CallLink, Checkout, ChildCall, ChildResult, Compaction, ContextSize, Continuity,
+    Cursor, Delay, Entry, Message, Notice, NoticeTone, PendingSteer, PlanItem, PlanStatus,
+    RetryReason, RunState, Session, SessionSetup, SessionUpdate, SteerId, ToolCall, ToolContent,
+    ToolKind, ToolStatus, TurnId, Urgency, Usage, UserMessage, Worktree,
 };
 pub use session_tree::{Outlined, SessionTree, TreeRow, Versions};
 #[cfg(not(target_family = "wasm"))]

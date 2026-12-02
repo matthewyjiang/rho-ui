@@ -1,11 +1,13 @@
 //! A transcript's rows and turns. A user message, a reply, a notice, a
-//! compaction or a surface is a row of its own; each run of tool calls and thoughts between
-//! them is one work row, which a UI draws as a single line that expands. A
-//! surface's row comes right after the work row its `ui` call ends, and
-//! lies within its turn's working: a UI that folds the working keeps the
-//! surface showing. Each prompt
-//! starts a turn, as does each turn the daemon began itself
-//! ([`Entry::Wake`]); a UI can fold a turn's working once it finishes.
+//! compaction, a surface or a child's card is a row of its own, but for a
+//! result its child's card shows, which has none, and which work goes on
+//! across; each run of
+//! tool calls and thoughts between them is one work row, which a UI draws
+//! as a single line that expands. A surface's row comes right after the
+//! work row its `ui` call ends, and lies within its turn's working: a UI
+//! that folds the working keeps the surface showing. Each prompt starts a
+//! turn, as does each turn the daemon began itself ([`Entry::Wake`]); a UI
+//! can fold a turn's working once it finishes.
 
 use std::{ops::Range, path::Path};
 
@@ -31,6 +33,7 @@ impl Entry {
             | Entry::Notice(_)
             | Entry::Compaction(_)
             | Entry::Surface(_)
+            | Entry::Child(_)
             | Entry::Wake => None,
         }
     }
@@ -39,10 +42,11 @@ impl Entry {
 /// One transcript row: entry indices into the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
-    /// A user message, a reply, a notice, a compaction, a surface, or a
-    /// turn's wake.
+    /// A user message, a reply, a notice, a compaction, a surface, a
+    /// child's card, or a turn's wake.
     Message(usize),
-    /// Consecutive tool calls and thoughts.
+    /// Consecutive tool calls and thoughts, with any result between them
+    /// that its child's card shows, which has no row.
     Work(Range<usize>),
 }
 
@@ -63,6 +67,9 @@ pub struct Timeline {
     turns: Vec<usize>,
     /// Entries already placed in a row.
     seen: usize,
+    /// The entries placed in none, in order: results their children's
+    /// cards show. Work before and after one is one row.
+    rowless: Vec<usize>,
 }
 
 /// What [`Timeline::sync`] changed.
@@ -82,9 +89,17 @@ impl Timeline {
         let before = self.rows.len();
         let mut grew = None;
         for (ix, entry) in entries.iter().enumerate().skip(self.seen) {
+            if matches!(entry, Entry::Notice(notice) if notice.is_absorbed()) {
+                self.rowless.push(ix);
+                continue;
+            }
+            let rowless = &self.rowless;
             match self.rows.last_mut() {
-                Some(Row::Work(run)) if is_work(entry) && run.end == ix => {
-                    run.end += 1;
+                Some(Row::Work(run))
+                    if is_work(entry)
+                        && (run.end..ix).all(|gap| rowless.binary_search(&gap).is_ok()) =>
+                {
+                    run.end = ix + 1;
                     // A row added in this call is counted as added instead.
                     if self.rows.len() == before {
                         grew = Some(before - 1);
@@ -124,6 +139,7 @@ impl Timeline {
             }
             let rows = self.rows.len();
             self.turns.retain(|&prompt| prompt < rows);
+            self.rowless.retain(|&ix| ix < from);
             self.seen = from;
         }
         self.rows.len()
@@ -167,10 +183,16 @@ impl Timeline {
         Some(first..first + last + 1)
     }
 
-    /// The row holding entry `ix`.
+    /// The row holding entry `ix`; none for one that has no row, as a
+    /// result its child's card shows.
     pub fn row_of(&self, ix: usize) -> Option<usize> {
         let after = self.rows.partition_point(|row| row.start() <= ix);
-        (ix < self.seen).then(|| after.checked_sub(1)).flatten()
+        let row = after.checked_sub(1).filter(|_| ix < self.seen)?;
+        let holds = match &self.rows[row] {
+            Row::Message(entry) => *entry == ix,
+            Row::Work(entries) => entries.contains(&ix),
+        };
+        (holds && self.rowless.binary_search(&ix).is_err()).then_some(row)
     }
 }
 

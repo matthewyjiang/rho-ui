@@ -13,12 +13,25 @@ use rho_ui_core::{
 use super::{advance_until, is_visible, keep, new_session_with, Harness, Send};
 use crate::{app::JOB_POLL, projects::Projects, work::Disclosure};
 
-/// The prompt "sessions"'s steps, by entry: the prompt is entry 0, and the
-/// steps follow in the order the fake daemon makes the calls.
-const STEPS: [&str; 11] = [
-    "step-1", "step-2", "step-3", "step-4", "step-5", "step-6", "step-7", "step-8", "step-9",
-    "step-10", "step-11",
-];
+/// The element IDs of the session's steps, in the order the fake daemon
+/// makes the calls, and of the work rows that hold them: the first call
+/// on the worker places its card after it, which ends a work row.
+fn steps_and_rows(ui: &mut Harness) -> (Vec<&'static str>, Vec<&'static str>) {
+    let leak = |id: String| -> &'static str { Box::leak(id.into_boxed_str()) };
+    let session = ui.session();
+    let entries = session.entries();
+    let is_step = |ix: usize| {
+        entries
+            .get(ix)
+            .is_some_and(|entry| entry.as_step().is_some())
+    };
+    let steps = (0..entries.len()).filter(|&ix| is_step(ix));
+    let rows = steps.clone().filter(|&ix| ix == 0 || !is_step(ix - 1));
+    (
+        steps.map(|ix| leak(format!("step-{ix}"))).collect(),
+        rows.map(|ix| leak(format!("work-{ix}"))).collect(),
+    )
+}
 
 /// The accessibility label of element `id` in step `step`, if it draws
 /// one: "session-link", or "session-status", which says what the linked
@@ -66,19 +79,24 @@ fn sessions_steps_link_the_sessions_they_acted_on() {
             && matches!(session.entries().last(), Some(Entry::Agent(_)))
     });
     ui.cx.advance_clock(Duration::from_secs(1));
+    let (steps, rows) = steps_and_rows(&mut ui);
     ui.toggle_turn("worked-0");
-    ui.wait_until("the summary", |window, _, _| {
-        is_visible(window, "work-summary")
+    ui.wait_until("the summaries", |window, _, _| {
+        rows.iter().all(|row| is_visible(window, *row))
     });
     ui.shot("summary");
 
-    ui.toggle_turn("work-summary");
+    for &row in &rows {
+        ui.act(|window, cx| window.within(row).click("work-summary", cx));
+        ui.frame();
+        ui.cx.advance_clock(Duration::from_secs(1));
+    }
     ui.wait_until("the steps", |window, _, _| {
-        STEPS.iter().all(|step| is_visible(window, *step))
+        steps.iter().all(|step| is_visible(window, *step))
     });
     let mut linked = Vec::new();
     ui.act(|window, _| {
-        linked = STEPS
+        linked = steps
             .iter()
             .map(|step| label_in(window, step, "session-link").is_some())
             .collect();
@@ -88,12 +106,13 @@ fn sessions_steps_link_the_sessions_they_acted_on() {
     want.extend([true; 8]);
     want.extend([false, false]);
     assert_eq!(linked, want, "which steps link a session");
+    let third = steps[2];
     ui.wait_until("the worker shown working", |window, _, _| {
-        label_in(window, "step-3", "session-status").as_deref() == Some("Working")
+        label_in(window, third, "session-status").as_deref() == Some("Working")
     });
     ui.shot("steps");
 
-    for group in STEPS.chunks(4) {
+    for group in steps.chunks(4) {
         for &step in group {
             toggle_step(&mut ui, step, Disclosure::Open);
         }
@@ -109,13 +128,13 @@ fn sessions_steps_link_the_sessions_they_acted_on() {
     advance_until(&mut ui, JOB_POLL, "the worker shown done", |ui| {
         let mut done = false;
         ui.act(|window, _| {
-            done = label_in(window, "step-3", "session-status").as_deref() == Some("Done");
+            done = label_in(window, third, "session-status").as_deref() == Some("Done");
         });
         done
     });
     ui.shot("worker-done");
 
-    ui.act(|window, cx| window.within("step-3").click("session-link", cx));
+    ui.act(|window, cx| window.within(third).click("session-link", cx));
     ui.wait_for_session("the worker open", |session| session.id().as_str() == WORKER);
     ui.shot("opened-worker");
 }

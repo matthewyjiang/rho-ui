@@ -46,7 +46,7 @@ use crate::{
     sidebar, time,
     transcript::{
         find::{Field, Find, Marks},
-        message_style, small_text, Phase, IMAGE_HEIGHT,
+        message_style, small_text, Linked, Phase, IMAGE_HEIGHT,
     },
 };
 
@@ -411,9 +411,8 @@ pub(crate) struct WorkRow<'a> {
     pub(crate) find: &'a Find,
     /// Which paths the steps' lines name are files, to link them.
     pub(crate) links: &'a Entity<PathLinks>,
-    /// What the sessions the steps acted on are doing, as the sidebar says;
-    /// one at rest isn't in it.
-    pub(crate) sessions: &'a HashMap<SessionId, Status>,
+    /// The sessions the steps acted on, as the sidebar says them.
+    pub(crate) sessions: &'a HashMap<SessionId, Linked>,
     /// Opens a session a step links to.
     pub(crate) open: &'a OpenHandler,
     pub(crate) phase: Phase,
@@ -522,7 +521,7 @@ struct StepState<'a> {
     body: Option<&'a BodyView>,
     find: &'a Find,
     links: &'a Entity<PathLinks>,
-    sessions: &'a HashMap<SessionId, Status>,
+    sessions: &'a HashMap<SessionId, Linked>,
     open: &'a OpenHandler,
 }
 
@@ -963,7 +962,8 @@ fn session_label(
                 state
                     .sessions
                     .get(session)
-                    .map(|&status| session_status(status, cx)),
+                    .and_then(|linked| linked.status)
+                    .map(|status| session_status(status, cx)),
             )
             .into_any_element(),
     )

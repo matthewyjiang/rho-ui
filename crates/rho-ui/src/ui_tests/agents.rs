@@ -1,8 +1,11 @@
-//! A session's agents in the sidebar: its subagents and the sessions it
-//! started fold under its row, drawn alike; once its turn ends, those of
-//! its subagents that finished fold away behind "N finished".
+//! A session's agents: its subagents and the sessions it started fold under
+//! its row in the sidebar, drawn alike; once its turn ends, those of its
+//! subagents that finished fold away behind "N finished". In its
+//! transcript, each has a card after the call that started it, which opens
+//! it; a subagent's result joins its card.
 
 use super::*;
+use rho_ui_core::fake_daemon::AGENTS_SESSION;
 
 /// The draft's session, which the fake names first.
 const PARENT: &str = "new-1";
@@ -18,7 +21,8 @@ fn shoot_unhovered(ui: &mut Harness, step: &str) {
 }
 
 /// A session's subagent and a session it started on Claude Code fold under
-/// its row, the fold line counting both, and a click on the subagent's row
+/// its row, the fold line counting both, the started one marking its pull
+/// request's state, and a click on the subagent's row
 /// opens its session under its parent's. Once the subagent
 /// finished and the parent's turn ended, it folds away behind "1 finished",
 /// which a click opens.
@@ -43,12 +47,15 @@ fn a_sessions_agents_fold_under_it_and_finished_ones_fold_away() {
         Started::Working,
     );
     fake.run_on_claude("w1");
+    // Its pictures are never asked for: a row marks only the PR's state.
+    fake.open_pull_request(&SessionId::from("w1"), "http://127.0.0.1:9");
 
     ui.wait_for_label("session-local-new-1-fold", "2 agents · 2 working");
     ui.click("session-local-new-1-fold");
     ui.wait_until("both agents under the session", |window, _, _| {
         is_visible(window, "session-local-sub-1") && is_visible(window, "session-local-w1")
     });
+    ui.wait_for_label("session-local-w1-pr", "#12, checks failing");
     shoot_unhovered(&mut ui, "running");
 
     ui.click("session-local-sub-1");
@@ -77,4 +84,75 @@ fn a_sessions_agents_fold_under_it_and_finished_ones_fold_away() {
         is_visible(window, "session-local-sub-1")
     });
     shoot_unhovered(&mut ui, "opened");
+}
+
+/// The element ID of the card of the child linking session `child`, in
+/// the session on screen, once it is placed, with `part` after it.
+fn card_of(ui: &mut Harness, child: &str, part: &str) -> Option<SharedString> {
+    let ix = ui.session().entries().iter().position(|entry| {
+        matches!(entry, Entry::Child(call) if call.link().session().map(SessionId::as_str) == Some(child))
+    })?;
+    Some(format!("child-{ix}{part}").into())
+}
+
+/// A subagent and a session its parent started each show as a card after
+/// the call that started them, saying what they are and do as their rows
+/// in the sidebar do. The subagent's result joins its card as it arrives,
+/// and the card opens the subagent's session under its parent's.
+#[test]
+fn a_childs_card_shows_what_it_returned_and_opens_it() {
+    let mut ui = Harness::start("agent-cards", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.open_draft();
+    ui.send("agents");
+    ui.wait_for_session("the turn to end with both children working", |session| {
+        session.state() == &RunState::Idle
+            && session
+                .entries()
+                .iter()
+                .filter(|entry| matches!(entry, Entry::Child(_)))
+                .count()
+                == 2
+    });
+    let parent = ui.session().id().clone();
+    let subagent = |ui: &mut Harness, part| card_of(ui, "sub-1", part).expect("its card");
+    let started_runtime = card_of(&mut ui, AGENTS_SESSION, "-runtime").expect("its card");
+    ui.wait_until("each card says its child's runtime", |window, _, _| {
+        is_visible(window, started_runtime.clone())
+    });
+    for child in ["sub-1", AGENTS_SESSION] {
+        let status = card_of(&mut ui, child, "-status").expect("its card");
+        assert_eq!(ui.label(status).as_deref(), Some("Working"), "{child}");
+    }
+    // The finished turn's working folds away.
+    ui.frame();
+    ui.cx.advance_clock(Duration::from_secs(1));
+    shoot_unhovered(&mut ui, "cards");
+
+    ui.fake().finish_subagent(&parent);
+    let result = subagent(&mut ui, "-result");
+    ui.wait_until("the result in the subagent's card", |window, _, _| {
+        is_visible(window, result.clone())
+    });
+    assert_eq!(
+        ui.label(result).as_deref(),
+        Some("Conclusion: the parser lives in src/parse.rs."),
+        "its first paragraph: the subagent's session holds the rest"
+    );
+    assert!(
+        !ui.session().entries().iter().any(|entry| {
+            matches!(entry, Entry::Notice(notice) if notice.is_card() && !notice.is_absorbed())
+        }),
+        "no card of its own for the result"
+    );
+    shoot_unhovered(&mut ui, "returned");
+
+    let open = subagent(&mut ui, "-open");
+    ui.click(Box::leak(open.to_string().into_boxed_str()));
+    ui.wait_for_session("the subagent's session", |session| {
+        session.id().as_str() == "sub-1"
+    });
+    ui.act(|window, _| assert!(is_visible(window, "title-parent-0")));
 }

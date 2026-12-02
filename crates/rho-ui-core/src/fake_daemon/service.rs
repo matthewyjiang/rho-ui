@@ -66,8 +66,8 @@ use super::{
     runtimes::{self, RuntimeMethods},
     shell_card, shell_output,
     started::StartedChange,
-    surface, Card, FakeSession, JobLists, SessionLists, Settings, State, Turn, KEY_AUTH,
-    TOOL_IMAGE,
+    surface, Card, FakeSession, JobLists, SessionLists, Settings, Started, State, Turn,
+    AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
 
 #[derive(Debug)]
@@ -263,6 +263,9 @@ fn start_prompt(
     if prompt == "subagent" {
         return subagent_turn(state, params, turn);
     }
+    if prompt == "agents" {
+        return agents_turn(state, params, turn);
+    }
     if prompt == runtimes::LOST_PROMPT {
         session.lose_conversation(turn, echo(&turn_id, params));
         return Ok(SessionPromptResponse { turn: turn_id });
@@ -421,6 +424,46 @@ fn subagent_turn(
     params: &SessionPromptParams,
     turn: Turn,
 ) -> Result<SessionPromptResponse, RpcError> {
+    let id = turn.id.clone();
+    delegate(state, params, turn)?;
+    state
+        .session(&params.session)?
+        .answer(&format!("m-{id}"), "Started a subagent.");
+    Ok(SessionPromptResponse { turn: id })
+}
+
+/// Runs `turn` for the prompt "agents", as a lead splits its work: it
+/// starts a subagent, as "subagent" does, and a session on Claude Code,
+/// [`AGENTS_SESSION`], then ends while both work on.
+fn agents_turn(
+    state: &mut State,
+    params: &SessionPromptParams,
+    turn: Turn,
+) -> Result<SessionPromptResponse, RpcError> {
+    let id = turn.id.clone();
+    delegate(state, params, turn)?;
+    let parent = params.session.as_str();
+    state
+        .start_session(
+            parent,
+            AGENTS_SESSION,
+            AGENTS_SESSION_TITLE,
+            Started::Working,
+        )
+        .run_on(AgentRuntime::ClaudeCli);
+    let session = state.session(&params.session)?;
+    session.start_through_sessions(
+        &format!("sessions-{id}"),
+        AGENTS_SESSION,
+        AGENTS_SESSION_TITLE,
+    );
+    session.answer(&format!("m-{id}"), "Split it in two.");
+    Ok(SessionPromptResponse { turn: id })
+}
+
+/// Starts `turn` in the prompted session, which calls `agent` to run a
+/// subagent in a session of its own, "sub-N".
+fn delegate(state: &mut State, params: &SessionPromptParams, turn: Turn) -> Result<(), RpcError> {
     let turn_id = turn.id.clone();
     let child = format!("sub-{}", turn.number);
     let run = state.next_turn();
@@ -429,12 +472,13 @@ fn subagent_turn(
     session.turn = Some(turn);
     session.state(JobState::Running);
     session.publish(echo(&turn_id, params));
-    session.start_subagent(format!("run-{turn_id}"), &child);
-    session.answer(&format!("m-{turn_id}"), "Started a subagent.");
+    let ran = format!("run-{turn_id}");
+    session.delegate(&format!("agent-{turn_id}"), &ran, &child);
+    session.start_subagent(ran, &child);
     let mut subagent = FakeSession::subagent(&cwd, run);
     subagent.parent = Some(params.session.as_str().to_owned());
     state.sessions.insert(child, subagent);
-    Ok(SessionPromptResponse { turn: turn_id })
+    Ok(())
 }
 
 /// The reply to the prompt "figures": a diagram, one wider than the
