@@ -1,5 +1,6 @@
 //! One server's row: its name, how a session reaches it and why it stands
-//! as it does, then its status, its switch and its menu.
+//! as it does, then its status, Add key when it waits for one, its switch
+//! and its menu.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -99,10 +100,11 @@ impl Edit {
     }
 }
 
-/// `server`'s row, `standing` as a session found it and its latest `change` left it; its
-/// controls wait while a change to any server of its machine is on its
-/// way. With `edit`, its menu offers Edit…, and Add key when a session
-/// found a key missing.
+/// `server`'s row, `standing` as a session found it and its latest
+/// `change` left it; its controls wait while a change to any server of its
+/// machine is on its way. With `edit`, its menu offers Edit…, and when a
+/// session found a key missing, an Add key button before its switch opens
+/// the same on that key.
 pub(super) fn server_item(
     server: &ConfiguredMcpServer,
     standing: Standing,
@@ -132,7 +134,6 @@ pub(super) fn server_item(
         Some(ChangeState::Busy(McpChange::Set(enablement))) => *enablement == Enablement::Enabled,
         _ => server.enabled,
     };
-    let add_key = edit.clone().filter(|_| standing.needs_key);
     let field = SettingField::render(move |options, _, cx| {
         let id = |part: &str| SharedString::from(format!("mcp-{part}-{identity}"));
         let label = format!("{identity}: {}", standing.text);
@@ -148,25 +149,29 @@ pub(super) fn server_item(
                 .child(standing.text.clone())
                 .into_any_element()
         } else {
-            h_flex()
-                .gap(space::PART)
-                .child(status_mark(
-                    id("config"),
-                    label,
-                    standing.mark,
-                    standing.text.clone(),
-                    cx,
-                ))
-                .children(add_key.clone().map(|edit| {
-                    Button::new(id("add-key"))
-                        .ghost()
-                        .xsmall()
-                        .label("Add key")
-                        .disabled(held)
-                        .on_click(move |_, window, cx| edit.open(window, cx))
-                }))
-                .into_any_element()
+            status_mark(
+                id("config"),
+                label,
+                standing.mark,
+                standing.text.clone(),
+                cx,
+            )
+            .into_any_element()
         };
+        // An icon, as the menu's: with a label, "Needs a key" and the
+        // controls outgrow their `CONTROL_REMS` column and push its switch
+        // out of line with the other rows' (the `configured-mcp-seen`
+        // shots).
+        let add_key = edit.clone().filter(|_| standing.needs_key).map(|edit| {
+            Button::new(id("add-key"))
+                .ghost()
+                .with_size(options.size())
+                .icon(Lucide::KeyRound)
+                .accessibility_label(format!("Add a key for {identity}"))
+                .tooltip("Add key")
+                .disabled(held)
+                .on_click(move |_, window, cx| edit.open(window, cx))
+        });
         let toggle = toggles.then(|| {
             let target = target.clone();
             Switch::new(id("enabled"))
@@ -194,7 +199,13 @@ pub(super) fn server_item(
             .w(rems(CONTROL_REMS))
             .justify_between()
             .child(status)
-            .child(h_flex().gap(space::SIBLING).children(toggle).children(menu))
+            .child(
+                h_flex()
+                    .gap(space::SIBLING)
+                    .children(add_key)
+                    .children(toggle)
+                    .children(menu),
+            )
     });
     described(
         SettingItem::new(server.identity.clone(), field),
