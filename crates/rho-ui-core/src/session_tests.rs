@@ -11,7 +11,7 @@ use crate::{
     input::{Form, InputChoice},
     options::{ModelChoice, ModelRef, PermissionMode},
     tool_card::{SearchLine, ToolBody, ToolFact},
-    Row, Timeline,
+    Row, RunEnd, Timeline,
 };
 
 fn update(value: serde_json::Value) -> SessionUpdate {
@@ -232,6 +232,27 @@ fn a_child_shows_once_as_a_card_that_its_result_joins() {
     let result = children[0].result().expect("the result joined its card");
     assert_eq!(result.text.as_deref(), Some("14 callers in 6 files."));
     assert!(children[1].result().is_none());
+}
+
+/// A result's card says how its run ended by its outcome, whatever its
+/// tone: a stopped run's card reads as an accent, not an error.
+#[test]
+fn a_result_says_how_its_run_ended() {
+    for (outcome, end) in [
+        ("completed", RunEnd::Done),
+        ("stopped", RunEnd::Stopped),
+        ("timed_out", RunEnd::Failed),
+    ] {
+        let mut session = Session::following(SessionId::from("lead"));
+        let link = json!({"type": "subagent", "run": "r1", "session": "sub-1"});
+        session.apply(linking_call("c1", &link));
+        session.apply(about_r1("n-1", outcome, "Ended · explorer", "Over."));
+        let ended = session.entries().iter().find_map(|entry| match entry {
+            Entry::Child(child) => child.result().map(|result| result.end),
+            _ => None,
+        });
+        assert_eq!(ended, Some(end), "{outcome}");
+    }
 }
 
 /// Call `id`, finished, whose content names `link`, as an `agent` call names

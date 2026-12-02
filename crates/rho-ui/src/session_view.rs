@@ -777,6 +777,7 @@ impl SessionView {
                 let linked = Linked {
                     title: row.title.clone(),
                     status: row.status(),
+                    listed: true,
                     runtime: row.runtime,
                     child,
                 };

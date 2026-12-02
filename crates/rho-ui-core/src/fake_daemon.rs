@@ -313,7 +313,7 @@
 //!   reports that daemon's version (`fake_daemon/recorded.rs`).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -1708,6 +1708,26 @@ impl FakeDaemon {
             .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
         assert!(session.queue.is_some(), "{id} isn't queued");
         session.state(JobState::Running);
+    }
+
+    /// Stops listing subagent `id`'s run in the job list, as rho does some
+    /// time after the run ended.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no subagent session `id`, or its run goes on: the
+    /// test has a bug.
+    pub fn unlist_subagent(&self, id: &str) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
+        assert!(
+            session.subagent && !session.state.in_progress(),
+            "only an ended run is unlisted"
+        );
+        state.unlisted.insert(id.to_owned());
     }
 
     /// Ends `session`'s oldest running subagent: its own session answers
@@ -3211,6 +3231,9 @@ fn grep_lines(n: usize) -> Vec<String> {
 #[derive(Debug)]
 struct State {
     sessions: BTreeMap<String, FakeSession>,
+    /// The subagent sessions whose runs the job list no longer lists, as
+    /// rho drops a run some time after it ended.
+    unlisted: BTreeSet<String>,
     /// Whether it serves `rho/session/list_detailed`.
     session_lists: SessionLists,
     /// How many `rho/session/list_detailed` requests it got, each page and
@@ -3436,6 +3459,7 @@ impl State {
         }
         let mut state = Self {
             sessions,
+            unlisted: BTreeSet::new(),
             session_lists: script.session_lists,
             detailed_lists: 0,
             process_reads: 0,

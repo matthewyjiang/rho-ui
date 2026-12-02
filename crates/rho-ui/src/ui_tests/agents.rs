@@ -6,7 +6,7 @@
 //! the user can follow it up in its session, on rho's own loop.
 
 use super::*;
-use rho_ui_core::fake_daemon::AGENTS_SESSION;
+use rho_ui_core::fake_daemon::{AGENTS_SESSION, SUBAGENT_TASK};
 
 /// The draft's session, which the fake names first.
 const PARENT: &str = "new-1";
@@ -334,4 +334,47 @@ fn a_refused_follow_up_waits_out_the_parents() {
     });
     assert_eq!(ui.fake().attaches("sub-1"), 1);
     assert_eq!(ui.fake().prompts("sub-1"), 1);
+}
+
+/// Once rho no longer lists a finished subagent's run, its card still says
+/// how the run ended, from the result it holds, and what the subagent was
+/// called, as the sidebar last said, rather than the call that started it.
+#[test]
+fn a_childs_card_outlives_its_run_in_the_job_list() {
+    let mut ui = Harness::start("agent-unlisted", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.open_draft();
+    ui.send("agents");
+    ui.wait_for_session("the turn to end with both children working", |session| {
+        session.state() == &RunState::Idle
+            && session
+                .entries()
+                .iter()
+                .filter(|entry| matches!(entry, Entry::Child(_)))
+                .count()
+                == 2
+    });
+    let parent = ui.session().id().clone();
+    ui.fake().finish_subagent(&parent);
+    let result = card_of(&mut ui, "sub-1", "-result").expect("its card");
+    ui.wait_until("the result in its card", |window, _, _| {
+        is_visible(window, result.clone())
+    });
+    let card = card_of(&mut ui, "sub-1", "").expect("its card");
+    ui.wait_for_label(Box::leak(card.to_string().into_boxed_str()), SUBAGENT_TASK);
+
+    ui.fake().unlist_subagent("sub-1");
+    // The session list no longer has it.
+    let fold = format!("session-local-{parent}-fold");
+    ui.wait_for_label(Box::leak(fold.into_boxed_str()), "1 agent · 1 working");
+    let status = card_of(&mut ui, "sub-1", "-status").expect("its card");
+    assert_eq!(ui.label(status).as_deref(), Some("Done"));
+    assert_eq!(
+        ui.label(card).as_deref(),
+        Some(SUBAGENT_TASK),
+        "the title the sidebar gave it, not the call's"
+    );
+    shoot_unhovered(&mut ui, "unlisted");
 }

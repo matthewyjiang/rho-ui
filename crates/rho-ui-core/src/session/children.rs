@@ -9,7 +9,7 @@
 use rho_protocol::display::{NotificationOutcome, NotificationSubject};
 
 use super::{Entry, Notice, NoticeTone, Session, TurnOpening};
-use crate::SessionId;
+use crate::{RunEnd, SessionId};
 
 /// What a call links to, as rho names it once the call finished.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +117,8 @@ pub struct ChildResult {
     pub text: Option<String>,
     /// How the card read: a failed run's reads as an error.
     pub tone: NoticeTone,
+    /// How the run ended, as its card's outcome says.
+    pub end: RunEnd,
 }
 
 impl Session {
@@ -157,11 +159,17 @@ impl Session {
             return None;
         };
         let run = run.clone();
-        let ended =
-            !card.items().is_empty() && card.items().iter().all(|item| ends_a_run(item.outcome));
-        if !ended {
-            return None;
-        }
+        // Each item ends the run, and the worst end is how it ended.
+        let ends: Option<Vec<RunEnd>> = card
+            .items()
+            .iter()
+            .map(|item| run_end(item.outcome))
+            .collect();
+        let end = ends?.into_iter().max_by_key(|end| match end {
+            RunEnd::Done => 0,
+            RunEnd::Stopped => 1,
+            RunEnd::Failed => 2,
+        })?;
         // Its card shows only the gist, so only a child whose session opens
         // with the rest takes it.
         let child = self
@@ -185,6 +193,7 @@ impl Session {
         *result = Some(ChildResult {
             text: body.or_else(|| card.description().map(str::to_owned)),
             tone: card.tone(),
+            end,
         });
         card.absorbed = true;
         self.credit_return(run);
@@ -212,23 +221,22 @@ impl Session {
     }
 }
 
-/// Whether `outcome` is how a run ended, so its card is the run's result;
-/// an outcome a newer rho sends isn't taken for one. rho doesn't say which
-/// outcomes end a run, so this list is rho-ui's own.
-fn ends_a_run(outcome: NotificationOutcome) -> bool {
+/// How a run ended, if `outcome` is how one ends, as the job list says
+/// it ([`crate::JobActivity::Ended`]); an outcome a newer rho sends isn't
+/// taken for one. rho doesn't say which outcomes end a run, so this list is
+/// rho-ui's own.
+fn run_end(outcome: NotificationOutcome) -> Option<RunEnd> {
     use NotificationOutcome as Outcome;
-    matches!(
-        outcome,
-        Outcome::Completed
-            | Outcome::Failed
-            | Outcome::FailedToStart
-            | Outcome::Exited
-            | Outcome::Stopped
-            | Outcome::Cancelled
-            | Outcome::TimedOut
-            | Outcome::Interrupted
-            | Outcome::CutOff
-            | Outcome::Refused
-            | Outcome::OutOfSteps
-    )
+    match outcome {
+        Outcome::Completed | Outcome::Exited => Some(RunEnd::Done),
+        Outcome::Stopped | Outcome::Cancelled => Some(RunEnd::Stopped),
+        Outcome::Failed
+        | Outcome::FailedToStart
+        | Outcome::TimedOut
+        | Outcome::Interrupted
+        | Outcome::CutOff
+        | Outcome::Refused
+        | Outcome::OutOfSteps => Some(RunEnd::Failed),
+        _ => None,
+    }
 }

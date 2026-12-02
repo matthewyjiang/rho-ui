@@ -1797,7 +1797,8 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
             None => child,
         })
     };
-    let jobs = state.sessions.iter().map(|(id, session)| JobSummary {
+    let listed = (state.sessions.iter()).filter(|(id, _)| !state.unlisted.contains(*id));
+    let jobs = listed.map(|(id, session)| JobSummary {
         id: JobId::new(format!("job-{id}")),
         kind: if session.subagent {
             JobKind::Subagent

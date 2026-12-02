@@ -24,13 +24,16 @@ use crate::rail::{Link, OpenHandler};
 use crate::session_list::Status;
 use crate::sidebar::{self, child_meta};
 
-/// A session the transcript links to, as its row in the sidebar says it.
+/// A session the transcript links to, as its row in the sidebar says it,
+/// or last said it once the sidebar no longer lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Linked {
     /// Its title, once it has one.
     pub(crate) title: Option<SharedString>,
     /// What it is doing; none at rest.
     pub(crate) status: Option<Status>,
+    /// Whether the sidebar lists it now, rather than last did.
+    pub(crate) listed: bool,
     pub(crate) runtime: Option<Runtime>,
     /// What it is to the session on screen, when that one started it.
     pub(crate) child: Option<Child>,
@@ -44,9 +47,10 @@ pub(crate) fn title(call: &ChildCall, linked: Option<&Linked>) -> SharedString {
         .unwrap_or_else(|| SharedString::from(call.label().to_owned()))
 }
 
-/// The card of `call`, entry `ix`, with what the sidebar says of its
-/// session, if it lists it: titled by the call until it does. It shows
-/// [`excerpt`] of a result. `open` opens its session.
+/// The card of `call`, entry `ix`, with what the sidebar says or last said
+/// of its session, if it ever listed it: titled by the call until it does.
+/// It shows [`excerpt`] of a result, and how the run ended once the
+/// sidebar no longer says. `open` opens its session.
 pub(crate) fn render(
     ix: usize,
     call: &ChildCall,
@@ -57,7 +61,17 @@ pub(crate) fn render(
 ) -> AnyElement {
     let theme = cx.theme();
     let id = SharedString::from(format!("child-{ix}"));
-    let status = linked.and_then(|linked| linked.status);
+    // As the sidebar says a failed run, should it no longer list it.
+    let failed = call
+        .result()
+        .is_some_and(|result| result.tone == NoticeTone::Error);
+    // Once rho no longer lists a subagent's run, its result says how it
+    // ended.
+    let ended = || call.result().map(|result| Status::Ended(result.end));
+    let status = match linked {
+        Some(linked) if linked.listed => linked.status,
+        _ => ended(),
+    };
     let asks = matches!(status, Some(Status::NeedsYou(_)));
     let title = title(call, linked);
     let child = linked.and_then(|linked| linked.child.as_ref());
@@ -90,10 +104,6 @@ pub(crate) fn render(
     };
     let (ends, ends_says) = sidebar::ends(role);
     let open_label = if asks { "Open to answer" } else { "Open" };
-    // As the sidebar says a failed run, should it no longer list it.
-    let failed = call
-        .result()
-        .is_some_and(|result| result.tone == NoticeTone::Error);
     // One line under the title: where a queued child waits, else what a
     // subagent returned.
     let line = match (status, excerpt) {
