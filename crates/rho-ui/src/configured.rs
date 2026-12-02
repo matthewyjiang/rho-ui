@@ -21,8 +21,8 @@ use std::path::PathBuf;
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
     Daemon, DaemonError, Enablement, HookEvent, HookWarning, HooksListResponse, IfExists,
-    McpListResponse, Plugin, PluginError, PluginInstallSource, PluginScope, PluginTarget,
-    PluginUpdateOutcome, PluginsUpdateResponse,
+    McpConfigGetResponse, McpListResponse, Plugin, PluginError, PluginInstallSource, PluginScope,
+    PluginTarget, PluginUpdateOutcome, PluginsUpdateResponse,
 };
 
 use crate::machines::MachineId;
@@ -57,6 +57,10 @@ pub(crate) struct Reading {
     /// The project directory they were read for, if any.
     pub(crate) workspace: Option<PathBuf>,
     pub(crate) mcp: Answer<McpListResponse>,
+    /// The entries of `config.toml`'s servers, which Edit starts from,
+    /// and whose method an older daemon lacks: then servers can't be added
+    /// or edited from Settings.
+    pub(crate) mcp_entries: Answer<McpConfigGetResponse>,
     pub(crate) hooks: Answer<HooksListResponse>,
     pub(crate) plugins: Answer<Vec<Plugin>>,
 }
@@ -247,8 +251,9 @@ impl Configured {
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
             let place = workspace.as_deref();
-            let (mcp, hooks, plugins) = futures::future::join3(
+            let (mcp, mcp_entries, hooks, plugins) = futures::future::join4(
                 daemon.configured_mcp_servers(place),
+                daemon.mcp_config(),
                 daemon.configured_hooks(place),
                 daemon.plugins(place),
             )
@@ -267,6 +272,7 @@ impl Configured {
                     ask,
                     workspace,
                     mcp: mcp.into(),
+                    mcp_entries: mcp_entries.into(),
                     hooks: hooks.into(),
                     plugins: plugins.into(),
                 });

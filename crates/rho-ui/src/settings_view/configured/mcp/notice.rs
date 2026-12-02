@@ -26,7 +26,7 @@ use crate::{
     machines::MachineId,
     mcp_status::{McpStatus, RELOAD_WAITS},
 };
-use rho_ui_core::Enablement;
+use rho_ui_core::{Enablement, McpSave};
 
 /// Where a reload asked from the notice stands.
 #[derive(Clone)]
@@ -49,11 +49,7 @@ pub(super) fn item(state: &Configured, page: &McpPage<'_>, cx: &App) -> Option<S
     if settled.notice == McpNotice::Closed {
         return None;
     }
-    let (did, effect) = match settled.change {
-        McpChange::Set(Enablement::Enabled) => ("Turned on", "start it"),
-        McpChange::Set(Enablement::Disabled) => ("Turned off", "don't start it"),
-        McpChange::Remove => ("Removed", "don't have it"),
-    };
+    let (did, effect) = said(settled.change);
     let mut text = format!(
         "{did} {}. New sessions on {} {effect}.",
         settled.identity,
@@ -143,6 +139,17 @@ pub(super) fn item(state: &Configured, page: &McpPage<'_>, cx: &App) -> Option<S
                     .on_click(move |_, _, cx| close.set(McpNotice::Closed, cx)),
             )
     }))
+}
+
+/// What `change` did, and what that means for new sessions.
+fn said(change: McpChange) -> (&'static str, &'static str) {
+    match change {
+        McpChange::Set(Enablement::Enabled) => ("Turned on", "start it"),
+        McpChange::Set(Enablement::Disabled) => ("Turned off", "don't start it"),
+        McpChange::Remove => ("Removed", "don't have it"),
+        McpChange::Save(McpSave::Add) => ("Added", "start it"),
+        McpChange::Save(McpSave::Edit) => ("Saved", "start it as it is now"),
+    }
 }
 
 /// The notice of one change, which its buttons mark.

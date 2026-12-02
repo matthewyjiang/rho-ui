@@ -1450,7 +1450,7 @@ fn turning_an_mcp_server_off_keeps_its_secrets() {
     fake.edit_mcp_server(
         "docs",
         Some((
-            serde_json::json!({"url": "https://docs.example/mcp"}),
+            serde_json::json!({"transport": "streamable_http", "url": "https://docs.example/mcp"}),
             &secrets,
         )),
     );
@@ -1466,4 +1466,28 @@ fn turning_an_mcp_server_off_keeps_its_secrets() {
     assert_eq!(value["enabled"], false);
     assert_eq!(value["url"], before_value["url"]);
     assert_eq!(after, before, "every secret kept, value and all");
+}
+
+/// A save writes `config.toml` before it stores a value: an entry the
+/// daemon refuses leaves no secret stored for a server that isn't there.
+#[test]
+fn a_refused_save_stores_nothing() {
+    use rho_ui_core::{DraftSource, DraftValue, McpEditError, McpRuns, McpSave, McpServerDraft};
+    let fake = FakeDaemon::start(Script::default());
+    let mut draft = McpServerDraft::default();
+    draft.identity = "linear".to_owned();
+    draft.runs = McpRuns::Url;
+    // Plain HTTP to another host, which rho's loader refuses.
+    draft.url = "http://mcp.linear.app/mcp".to_owned();
+    draft.headers = vec![DraftValue {
+        name: "Authorization".to_owned(),
+        source: DraftSource::Secret(Some("Bearer lin_api".to_owned())),
+    }];
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        let saved = daemon.save_mcp_server(&draft, McpSave::Add).await;
+        assert!(matches!(saved, Err(McpEditError::Daemon(_))), "{saved:?}");
+    });
+    assert_eq!(fake.mcp_server("linear"), None);
+    assert_eq!(fake.asked_secret("linear", "Authorization"), None);
 }

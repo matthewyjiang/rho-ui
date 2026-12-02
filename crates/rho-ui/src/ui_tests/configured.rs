@@ -4,7 +4,7 @@
 
 use rho_ui_core::fake_daemon::{
     ConfiguredList, ConfiguredMethods, ConfiguredRead, McpConfigSeed, McpStartup,
-    INVALID_HOOKS_WORKSPACE, MCP_NOTES_SECRET,
+    INVALID_HOOKS_WORKSPACE, MCP_GITHUB_SECRET, MCP_NOTES_SECRET,
 };
 
 use super::plugins::reveal;
@@ -337,4 +337,112 @@ fn the_machine_row_picks_whose_servers_the_page_lists() {
     );
     ui.shot("mcp-workstation");
     drop(remote);
+}
+
+/// Add server… sends nothing for a name `config.toml` has; Paste config
+/// fills Add server… in, and its save names the header in
+/// `headers_from_secret` and stores its value, never in the file; a
+/// server waiting for a key opens Edit… on Add key, whose value is stored
+/// for it.
+#[test]
+fn servers_are_added_from_a_paste_and_their_keys_stored() {
+    let script = Script {
+        mcp: McpStartup::NeedsKey,
+        ..Script::default()
+    };
+    let mut ui = open_with_s1("configured-mcp-add", script);
+    ui.wait_for_label("mcp-config-github", "github: Needs a key");
+    let docs = ui.fake().mcp_server("docs");
+
+    ui.click("mcp-add");
+    ui.wait_until("the Add dialog", |window, _, _| {
+        is_visible(window, "mcp-name")
+    });
+    ui.act(|window, cx| window.input("docs", cx));
+    ui.click("mcp-save");
+    ui.frame();
+    shot_dialog(&mut ui, "Add server", "mcp-add-taken");
+    assert!(is_shown(&mut ui, "mcp-form"), "the dialog stays");
+    assert_eq!(ui.fake().mcp_server("docs"), docs, "docs is untouched");
+    ui.click("mcp-cancel");
+    wait_gone(&mut ui, "mcp-form");
+
+    ui.click("mcp-paste-open");
+    ui.wait_until("the Paste dialog", |window, _, _| {
+        is_visible(window, "mcp-paste-text")
+    });
+    let pasted = r#"{"mcpServers": {"linear": {"url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer lin_api"}}}}"#;
+    ui.act(|window, cx| window.input(pasted, cx));
+    ui.wait_until("Continue", |window, _, _| {
+        window.find("mcp-paste-continue").disabled() != Some(true)
+    });
+    shot_dialog(&mut ui, "Continue", "mcp-paste");
+    ui.click("mcp-paste-continue");
+    wait_gone(&mut ui, "mcp-paste");
+    ui.wait_until("Add server, filled in", |window, _, _| {
+        is_visible(window, "mcp-url")
+    });
+    shot_dialog(&mut ui, "Add server", "mcp-add-pasted");
+    ui.click("mcp-save");
+    wait_gone(&mut ui, "mcp-form");
+    ui.wait_until("linear's row", |window, _, _| {
+        window.try_find("mcp-config-linear").is_some()
+    });
+    let (linear, literals) = ui.fake().mcp_server("linear").expect("linear is added");
+    assert_eq!(linear["url"], "https://mcp.linear.app/mcp");
+    assert_eq!(
+        linear["headers_from_secret"],
+        serde_json::json!(["Authorization"])
+    );
+    assert!(literals.is_empty(), "no value in config.toml");
+    assert_eq!(
+        ui.fake().asked_secret("linear", "Authorization").as_deref(),
+        Some("Bearer lin_api")
+    );
+
+    reveal(&mut ui, "mcp-add-key-github");
+    ui.click("mcp-add-key-github");
+    ui.wait_until("Edit github", |window, _, _| {
+        is_visible(window, "mcp-value-value-0")
+    });
+    shot_dialog(&mut ui, "Save", "mcp-edit-key");
+    // Add key opens it on the missing value.
+    ui.act(|window, cx| window.input("Bearer gh", cx));
+    ui.click("mcp-save");
+    wait_gone(&mut ui, "mcp-form");
+    assert_eq!(
+        ui.fake()
+            .asked_secret("github", MCP_GITHUB_SECRET)
+            .as_deref(),
+        Some("Bearer gh")
+    );
+    let (github, _) = ui.fake().mcp_server("github").expect("github stays");
+    assert_eq!(
+        github["headers_from_secret"],
+        serde_json::json!([MCP_GITHUB_SECRET])
+    );
+}
+
+/// Waits for the dialog holding element `id` to close, past its fade.
+fn wait_gone(ui: &mut Harness, id: &'static str) {
+    ui.poll(
+        WAIT,
+        &format!("{id}'s dialog closed"),
+        |ui| {
+            ui.frame();
+            ui.cx.advance_clock(Duration::from_secs(1));
+            ui.frame();
+            ui.cx
+                .update_window(ui.window, |_, window, _| window.try_find(id).is_none())
+                .expect("window is open")
+        },
+        Harness::labels_seen,
+    );
+}
+
+/// Whether element `id` shows now.
+fn is_shown(ui: &mut Harness, id: &'static str) -> bool {
+    ui.cx
+        .update_window(ui.window, |_, window, _| is_visible(window, id))
+        .expect("window is open")
 }

@@ -93,7 +93,7 @@ use jobs::JobChanges;
 pub use jobs::JobFeed;
 pub use marks::SessionMark;
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
-pub use mcp_servers::{LeftSecret, McpEditError};
+pub use mcp_servers::{LeftSecret, McpEditError, McpSave, SecretStep};
 pub use plugins::{Enablement, IfExists, PluginError};
 pub use pull_requests::PullRequestError;
 pub use reports::{Report, ReportError};

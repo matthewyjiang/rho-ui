@@ -1,0 +1,313 @@
+//! Add server… and Edit…: one dialog over Settings for both, that writes
+//! a server of the page's machine's `config.toml` through its daemon. It
+//! takes a name, a command (with its folder and environment) or a URL
+//! (with its headers); each value typed goes to that machine's credential
+//! store, never into the file. Paste config… opens it filled in.
+//!
+//! The dialog says what a field lacks beside it once the user typed there
+//! or tried to save; what the daemon refused, it says above its buttons.
+//! Test connection waits for rho to offer `rho/mcp/probe`.
+
+mod values;
+mod view;
+
+use std::cell::Cell;
+
+use gpui_kit::component::{
+    dialog::DialogEntrance,
+    input::{InputEvent, InputState},
+    WindowExt as _,
+};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
+    Subscription, Window,
+};
+use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
+
+use crate::{
+    configured::{Configured, McpOutcome},
+    machines::MachineId,
+};
+use values::{Held, Rows, Source};
+
+/// The dialog's width, in rems so it follows the UI scale: room for a
+/// variable's name, where its value comes from, and the value.
+const WIDTH_REMS: f32 = 38.;
+
+/// The width of the form's labels, in rems.
+const LABEL_REMS: f32 = 6.;
+
+/// Why Test connection waits.
+const NO_PROBE: &str = "Rho can't test a server yet. Save it, then a session's MCP mark says how \
+                        it connects.";
+
+/// Where the dialog writes: the page's machine and its `config.toml`.
+#[derive(Clone)]
+pub(super) struct Where {
+    pub(super) machine: MachineId,
+    /// The machine, as a sentence names it.
+    pub(super) place: String,
+    /// `config.toml`'s path there, `~` for its home.
+    pub(super) config: String,
+    /// The names its servers have, which a new one can't take.
+    pub(super) taken: Vec<String>,
+    pub(super) configured: Entity<Configured>,
+}
+
+/// What the dialog opens on.
+pub(super) enum Opened {
+    /// A new server: empty, or as pasted.
+    Add(McpServerDraft),
+    /// A server of `config.toml`, `missing` naming the stored values a
+    /// session found it lacks.
+    Edit {
+        draft: McpServerDraft,
+        missing: Vec<String>,
+    },
+}
+
+/// Where the dialog stands.
+enum Phase {
+    /// Being filled in; why the daemon refused the last save, if it did.
+    Editing(Option<SharedString>),
+    /// Sent; the daemon answers once `config.toml` and the store are
+    /// written.
+    Saving,
+}
+
+/// The dialog's content.
+pub(super) struct ServerForm {
+    target: Where,
+    save: McpSave,
+    /// The draft it opened on, which keeps the fields the form doesn't
+    /// show.
+    base: McpServerDraft,
+    name: Entity<InputState>,
+    runs: McpRuns,
+    command: Entity<InputState>,
+    folder: Entity<InputState>,
+    url: Entity<InputState>,
+    env: Rows,
+    headers: Rows,
+    phase: Phase,
+    /// Whether Save was tried, after which every problem shows.
+    tried: bool,
+    /// Whether the dialog closed, so a late answer doesn't close another.
+    closed: bool,
+    _edits: Vec<Subscription>,
+}
+
+/// Opens the dialog over Settings, its first empty field focused.
+pub(super) fn open(target: Where, opened: Opened, window: &mut Window, cx: &mut App) {
+    let title = match &opened {
+        Opened::Add(_) => "Add MCP server".to_owned(),
+        Opened::Edit { draft, .. } => format!("Edit {}", draft.identity),
+    };
+    let view = cx.new(|cx| ServerForm::new(target, opened, window, cx));
+    let focus = view.read(cx).first_focus(cx);
+    let initial_focus = Cell::new(true);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if initial_focus.replace(false) {
+            focus.focus_handle(cx).focus(window, cx);
+        }
+        let (content, closing, entered) = (view.clone(), view.downgrade(), view.downgrade());
+        dialog
+            .entrance(DialogEntrance::Fade)
+            .title(title.clone())
+            .w(window.rem_size() * WIDTH_REMS)
+            .on_ok(move |_, window, cx| {
+                let _ = entered.update(cx, |this, cx| this.submit(window, cx));
+                false
+            })
+            .on_close(move |_, _, cx| {
+                let _ = closing.update(cx, |this, _| this.closed = true);
+            })
+            .content(move |body, _, _| body.child(content.clone()))
+    });
+}
+
+impl ServerForm {
+    fn new(target: Where, opened: Opened, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let (save, base, missing) = match opened {
+            Opened::Add(draft) => (McpSave::Add, draft, Vec::new()),
+            Opened::Edit { draft, missing } => (McpSave::Edit, draft, missing),
+        };
+        let input =
+            |text: &str, placeholder: &str, window: &mut Window, cx: &mut Context<'_, Self>| {
+                let (text, placeholder) = (text.to_owned(), placeholder.to_owned());
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(placeholder)
+                        .default_value(text)
+                })
+            };
+        let name = input(&base.identity, "docs", window, cx);
+        let command = input(&base.command, "npx -y @acme/docs-mcp", window, cx);
+        let folder = input(&base.folder, "The session's folder", window, cx);
+        let url = input(&base.url, "https://mcp.example.com/mcp", window, cx);
+        let edits = [&name, &command, &folder, &url]
+            .into_iter()
+            .map(|input| {
+                cx.subscribe(input, |this: &mut Self, _, event, cx| {
+                    if let InputEvent::Change = event {
+                        this.edited(cx);
+                    }
+                })
+            })
+            .collect();
+        let env = Rows::new(&base.env, &missing, save, window, cx);
+        let headers = Rows::new(&base.headers, &missing, save, window, cx);
+        Self {
+            target,
+            save,
+            runs: base.runs,
+            base,
+            name,
+            command,
+            folder,
+            url,
+            env,
+            headers,
+            phase: Phase::Editing(None),
+            tried: false,
+            closed: false,
+            _edits: edits,
+        }
+    }
+
+    /// The field to type in first: the name, unless it's there, then a
+    /// value a session found missing, then the command or URL.
+    fn first_focus(&self, cx: &App) -> Entity<InputState> {
+        if self.save == McpSave::Add && self.name.read(cx).value().is_empty() {
+            return self.name.clone();
+        }
+        if let Some(missing) = self.rows().missing() {
+            return missing;
+        }
+        match self.runs {
+            McpRuns::Command => self.command.clone(),
+            McpRuns::Url => self.url.clone(),
+        }
+    }
+
+    /// A field changed: what the daemon said of the last save no longer
+    /// applies.
+    fn edited(&mut self, cx: &mut Context<'_, Self>) {
+        if let Phase::Editing(Some(_)) = self.phase {
+            self.phase = Phase::Editing(None);
+        }
+        cx.notify();
+    }
+
+    fn rows(&self) -> &Rows {
+        match self.runs {
+            McpRuns::Command => &self.env,
+            McpRuns::Url => &self.headers,
+        }
+    }
+
+    fn rows_mut(&mut self) -> &mut Rows {
+        match self.runs {
+            McpRuns::Command => &mut self.env,
+            McpRuns::Url => &mut self.headers,
+        }
+    }
+
+    fn add_value(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let rows = match self.runs {
+            McpRuns::Command => &mut self.env,
+            McpRuns::Url => &mut self.headers,
+        };
+        rows.push("", Source::Value, "", Held::Nothing, window, cx);
+        self.edited(cx);
+    }
+
+    fn remove_value(&mut self, key: usize, cx: &mut Context<'_, Self>) {
+        self.rows_mut().remove(key);
+        self.edited(cx);
+    }
+
+    fn set_from(&mut self, key: usize, from: Source, cx: &mut Context<'_, Self>) {
+        if let Some(row) = self.rows_mut().row_mut(key) {
+            row.set_from(from);
+        }
+        self.edited(cx);
+    }
+
+    /// The server as the fields hold it.
+    fn draft(&self, cx: &App) -> McpServerDraft {
+        let text = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        let mut draft = self.base.clone();
+        text(&self.name).trim().clone_into(&mut draft.identity);
+        draft.runs = self.runs;
+        draft.command = text(&self.command);
+        draft.folder = text(&self.folder);
+        draft.url = text(&self.url);
+        draft.env = self.env.values(cx);
+        draft.headers = self.headers.values(cx);
+        draft
+    }
+
+    fn problems(&self, draft: &McpServerDraft) -> Vec<DraftProblem> {
+        let adding = self.save == McpSave::Add;
+        draft.problems(|name| adding && self.target.taken.iter().any(|it| it == name))
+    }
+
+    /// Sends the draft, unless it lacks something, which then shows.
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if matches!(self.phase, Phase::Saving) {
+            return;
+        }
+        let draft = self.draft(cx);
+        if !self.problems(&draft).is_empty() {
+            self.tried = true;
+            cx.notify();
+            return;
+        }
+        let save = self.save;
+        let machine = self.target.machine.clone();
+        let task = self.target.configured.update(cx, |configured, cx| {
+            configured.save_mcp_server(&machine, draft, save, cx)
+        });
+        let Some(task) = task else {
+            let said = format!(
+                "Another change on {} is on its way; save once it lands.",
+                self.target.place
+            );
+            self.phase = Phase::Editing(Some(said.into()));
+            cx.notify();
+            return;
+        };
+        self.phase = Phase::Saving;
+        cx.notify();
+        // Kit drops the dialog's content once it closes; the save still
+        // answers to it.
+        let view = cx.entity();
+        cx.spawn_in(window, async move |_, cx| {
+            let outcome = task.await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                match outcome {
+                    McpOutcome::Done(_) if this.closed => {}
+                    // The notice heads the group with what it did.
+                    McpOutcome::Done(_) => {
+                        this.closed = true;
+                        window.close_dialog(cx);
+                    }
+                    McpOutcome::Failed(why) => this.phase = Phase::Editing(Some(why)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.closed = true;
+        window.close_dialog(cx);
+    }
+
+    fn set_runs(&mut self, runs: McpRuns, cx: &mut Context<'_, Self>) {
+        self.runs = runs;
+        self.edited(cx);
+    }
+}

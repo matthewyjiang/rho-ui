@@ -140,7 +140,7 @@ fn open_with_remote(local: FakeDaemon) -> (Harness, FakeDaemon) {
 fn local_to_copy() -> FakeDaemon {
     let local = FakeDaemon::start(Script::default());
     local.set_api_key(KEY_AUTH, Some("laptop-key"));
-    let docs = json!({"command": "docs-mcp"});
+    let docs = json!({"transport": "stdio", "command": "docs-mcp"});
     local.edit_mcp_server("docs", Some((docs, &[(McpSecretKind::Env, "TOKEN", "t1")])));
     local.edit_agent_setting("general.permission_mode", text("plan"));
     local.edit_agent_setting("tools.shell", text("zsh"));

@@ -89,11 +89,13 @@ pub(super) fn seeded_secrets(seed: McpConfigSeed) -> BTreeMap<(String, String), 
     }
 }
 
-/// Server `identity` of `[mcp.servers]` as `rho/mcp/list` lists it: an
-/// entry without a command or URL is invalid, and starts in no session.
+/// Server `identity` of `[mcp.servers]` as `rho/mcp/list` lists it: one
+/// that doesn't load ([`load_error`]) starts in no session.
 fn listed(identity: String, value: &Value) -> ConfiguredMcpServer {
+    let error = load_error(&identity, value);
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     let transport = match text("transport").as_deref() {
+        _ if error.is_some() => None,
         Some("stdio") => text("command").map(|command| McpTransport::Stdio {
             command,
             args: value
@@ -107,11 +109,44 @@ fn listed(identity: String, value: &Value) -> ConfiguredMcpServer {
         Some("streamable_http") => text("url").map(|url| McpTransport::StreamableHttp { url }),
         _ => None,
     };
-    let error = transport
-        .is_none()
-        .then(|| format!("mcp.servers.{identity}: set `command` or `url`"));
-    let enabled = transport.is_some() && value.get("enabled") != Some(&Value::Bool(false));
+    let enabled = error.is_none() && value.get("enabled") != Some(&Value::Bool(false));
     ConfiguredMcpServer::new(identity, McpServerSource::Config, enabled, transport, error)
+}
+
+/// Why rho wouldn't load server `identity` as `value`, as far as the fake
+/// checks: its name, its transport, and the command or URL that takes.
+/// `rho/mcp/list` and `rho/mcp/config/get` say it; `rho/mcp/config/set`
+/// refuses a put it finds.
+pub(super) fn load_error(identity: &str, value: &Value) -> Option<String> {
+    let named = !identity.is_empty()
+        && identity
+            .chars()
+            .all(|it| it.is_ascii_alphanumeric() || matches!(it, '-' | '_'));
+    if !named {
+        return Some("an MCP server identity uses ASCII letters, digits, - and _".to_owned());
+    }
+    let text = |key: &str| value.get(key).and_then(Value::as_str);
+    let error = match text("transport") {
+        None => "missing field `transport`".to_owned(),
+        Some("stdio") => match text("command") {
+            None => "missing field `command`".to_owned(),
+            Some(command) if command.trim().is_empty() => {
+                "stdio command must not be empty".to_owned()
+            }
+            Some(_) => return None,
+        },
+        Some("streamable_http") => match text("url") {
+            None => "missing field `url`".to_owned(),
+            Some(url) if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") => {
+                format!("MCP URL `{url}` must use HTTPS or a loopback address")
+            }
+            Some(_) => return None,
+        },
+        Some(other) => {
+            format!("unknown variant `{other}`, expected `stdio` or `streamable_http`")
+        }
+    };
+    Some(error)
 }
 
 /// The workspace whose project's hooks file is invalid.
