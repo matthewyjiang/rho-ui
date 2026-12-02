@@ -285,7 +285,8 @@ fn a_server_row_turns_it_off_and_removes_it() {
 }
 
 /// With a second machine, the page has a Machine row: MCP servers are
-/// per machine, and the row picks whose the page lists.
+/// per machine, and the row picks whose the page lists. Rows count once
+/// rendered, scrolled to or not: where they fall depends on the fonts.
 #[test]
 fn the_machine_row_picks_whose_servers_the_page_lists() {
     let seeded = Script {
@@ -315,7 +316,7 @@ fn the_machine_row_picks_whose_servers_the_page_lists() {
     open_settings(&mut ui);
     open_settings_page(&mut ui, "MCP & hooks");
     ui.wait_until("this machine's servers", |window, _, _| {
-        is_visible(window, "mcp-config-docs")
+        window.try_find("mcp-config-docs").is_some()
     });
     ui.shot("mcp-this-machine");
     ui.act(|window, _| {
@@ -328,7 +329,7 @@ fn the_machine_row_picks_whose_servers_the_page_lists() {
     ui.click("machine-picker-machine");
     click_menu_item(&mut ui, "workstation");
     ui.wait_until("workstation's servers", |window, _, _| {
-        is_visible(window, "mcp-config-gpu")
+        window.try_find("mcp-config-gpu").is_some()
     });
     assert_eq!(
         ui.label("machine-picker-machine").as_deref(),
