@@ -33,16 +33,8 @@ fn open_with_tree(
         is_visible(window, "session-local-old")
     });
     ui.click("session-local-old");
-    // Both turns: the first's reply may come before the second replays.
     ui.wait_for_session("the replayed turns", |session| {
-        let replayed = |id: &str| {
-            session
-                .entries()
-                .iter()
-                .any(|entry| matches!(entry, Entry::User(message) if message.id() == id))
-        };
         session.state() == &RunState::Idle
-            && replayed("u1")
             && matches!(session.entries().last(), Some(Entry::Agent(_)))
     });
     let entries = ui.session().entries().to_vec();
@@ -64,8 +56,10 @@ fn open_with_tree(
         let view = app.read(cx).active_session().expect("a session is open");
         view.read(cx).transcript().scroller().clone()
     });
-    ui.cx
+    let moved = ui
+        .cx
         .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
+    assert!(moved, "the transcript has rows to scroll to");
     ui.frame();
     ui.wait_until("u0's moves", |window, _, _| {
         window.try_find(id("edit", u0)).is_some()

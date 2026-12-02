@@ -681,7 +681,11 @@ impl Harness {
         });
     }
 
-    /// Waits for the active session to satisfy `ready`.
+    /// Waits for the active session to satisfy `ready`, once its replay
+    /// has caught up: a state the replay reaches holds before its last
+    /// event, but the view builds its rows and sends what is typed only
+    /// once that arrives. A session nothing follows again never catches
+    /// up: wait for it with [`Self::wait_until`].
     fn wait_for_session(&mut self, what: &str, ready: impl Fn(&Session) -> bool) {
         self.wait_for_session_within(WAIT, what, ready);
     }
@@ -693,10 +697,29 @@ impl Harness {
         what: &str,
         ready: impl Fn(&Session) -> bool,
     ) {
-        self.wait_within(limit, what, |_, cx, app| {
-            app.active_session()
-                .is_some_and(|view| ready(view.read(cx).session()))
-        });
+        let replaying = |ui: &mut Self| {
+            let app = ui.app.clone();
+            ui.cx.update(|cx| {
+                let view = app.read(cx).active_session()?;
+                Some(view.read(cx).session().is_replaying())
+            })
+        };
+        self.poll(
+            limit,
+            what,
+            |ui| {
+                ui.frame();
+                let app = ui.app.clone();
+                ui.cx.update(|cx| {
+                    app.read(cx).active_session().is_some_and(|view| {
+                        let session = view.read(cx).session();
+                        !session.is_replaying() && ready(session)
+                    })
+                })
+            },
+            // The wait's own condition, which `what` doesn't name.
+            |ui| format!("replaying: {:?}; {}", replaying(ui), ui.labels_seen()),
+        );
     }
 
     /// Clicks control `id` once it is shown and enabled. A disabled one
@@ -4283,7 +4306,12 @@ fn an_open_session_survives_lag_and_restarts() {
             && is_visible(window, "link-notice")
     });
     assert_eq!(ui.fake().restarts(), 3);
-    ui.wait_for_session("no turn", |session| !session.state().is_busy());
+    // Not `wait_for_session`: nothing follows the cut off draft again, so
+    // its replay never catches up.
+    ui.wait_until("no turn", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| !view.read(cx).session().state().is_busy())
+    });
     ui.shot("gone");
 }
 
