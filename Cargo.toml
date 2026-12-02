@@ -128,6 +128,7 @@ opt-level = 3
 debug = "line-tables-only"
 
 # rho-protocol 1.10.0 from rho main (with matthewyjiang/rho#2162, child
-# jobs), until rho 3.10.0 publishes it.
+# jobs, and #2153, hooks one at a time and a project's trust), until rho
+# 3.10.0 publishes it.
 [patch.crates-io]
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "f96319b2d715b1d95c003b3afed581a45e0515d4" }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "07950b340f86fb1d7bb903e8c6831c84e03c83e8" }
