@@ -279,10 +279,7 @@ impl SettingsView {
                 configured: &fields.configured,
                 session,
                 held: fields.configured.read(cx).mcp_busy(&machine),
-                entries: match &reading.mcp_entries {
-                    Answer::Listed(entries) => Some(entries),
-                    Answer::TooOld | Answer::Failed(_) => None,
-                },
+                entries: &reading.mcp_entries,
             },
             cx,
         );

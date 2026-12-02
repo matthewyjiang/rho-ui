@@ -27,12 +27,12 @@ fn shape(draft: &McpServerDraft) -> Shape<'_> {
         McpRuns::Command => draft.command.as_str(),
         McpRuns::Url => draft.url.as_str(),
     };
-    (&draft.identity, draft.runs, how, draft.values().to_vec())
+    (&draft.identity, draft.runs, how, draft.values.clone())
 }
 
 /// Each tool's format reads as the same draft: a literal goes to the
 /// store, a whole `${VAR}` reads the daemon's environment, and a value
-/// with a placeholder inside waits for the user.
+/// that only stands for one waits for the user.
 #[test]
 fn a_paste_reads_each_format_as_a_draft() {
     let token = || vec![value("ACME_TOKEN", secret("t0k"))];
@@ -65,6 +65,22 @@ fn a_paste_reads_each_format_as_a_draft() {
                 McpRuns::Command,
                 "docs-mcp",
                 vec![value("HOME_DIR", env("HOME"))],
+            ),
+        ),
+        (
+            "a README's placeholders",
+            r#"{"mcpServers": {"gh": {"command": "gh-mcp", "env": {"A": "<YOUR_TOKEN>",
+                "B": "your-api-key", "C": "$GH_TOKEN", "PORT": 3000}}}}"#,
+            (
+                "gh",
+                McpRuns::Command,
+                "gh-mcp",
+                vec![
+                    value("A", DraftSource::Secret(None)),
+                    value("B", DraftSource::Secret(None)),
+                    value("C", DraftSource::Secret(None)),
+                    value("PORT", secret("3000")),
+                ],
             ),
         ),
         (
@@ -142,10 +158,10 @@ fn an_edit_writes_values_to_the_store_and_keeps_the_rest() {
             ],
         )
     );
-    draft.env.remove(0);
-    draft.env[0].source = secret("new value");
-    draft.env.push(value("NEW", secret("fresh")));
-    let write = draft.write(Some(&entry)).expect("it writes");
+    draft.values.remove(0);
+    draft.values[0].source = secret("new value");
+    draft.values.push(value("NEW", secret("fresh")));
+    let write = draft.write().expect("it writes");
     assert_eq!(
         write.value,
         json!({
@@ -164,11 +180,12 @@ fn an_edit_writes_values_to_the_store_and_keeps_the_rest() {
     assert_eq!(stored, ["SAME", "NEW"]);
     assert_eq!(write.delete, ["OLD"]);
 
-    // Run by URL instead: the command's values are not written, and their
-    // stored secrets go.
+    // Run by URL instead, with no headers: the command's values are not
+    // written, and their stored secrets go.
     draft.runs = McpRuns::Url;
     draft.url = "https://docs.example/mcp".to_owned();
-    let write = draft.write(Some(&entry)).expect("it writes");
+    draft.values.clear();
+    let write = draft.write().expect("it writes");
     assert_eq!(write.value["transport"], "streamable_http");
     assert!(write.value.get("command").is_none() && write.value.get("env_from_env").is_none());
     assert_eq!(write.delete, ["OLD", "SAME"]);
@@ -188,10 +205,7 @@ fn a_draft_says_what_it_lacks() {
         url: url.to_owned(),
         ..base()
     };
-    let with = |values: Vec<DraftValue>| McpServerDraft {
-        env: values,
-        ..base()
-    };
+    let with = |values: Vec<DraftValue>| McpServerDraft { values, ..base() };
     let cases: Vec<(&str, McpServerDraft, Vec<DraftProblem>)> = vec![
         ("complete", base(), vec![]),
         (

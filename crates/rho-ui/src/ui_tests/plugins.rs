@@ -7,53 +7,8 @@ use rho_ui_core::{
     Plugin, PluginScope, PluginSource,
 };
 
-use super::configured::{scroll_page, End};
+use super::configured::{reveal, scroll_page, End};
 use super::*;
-
-/// How far one step of [`reveal`] scrolls the page.
-const STEP: f32 = 40.;
-
-/// How far below the page's Refresh button [`reveal`] stops an element's
-/// top: past the header's 16 pixels of padding by more than a [`STEP`],
-/// so the element is never under the header.
-const BELOW_HEADER: f32 = 70.;
-
-/// Scrolls the Settings page from its top until element `id` is near the
-/// top of the page, or the page's end, as a user scrolls to a row: where
-/// a row lies depends on how the machine's fonts wrap the text above it.
-/// Near the top, a row that grows, as one that says why it failed does,
-/// stays on screen.
-pub(super) fn reveal(ui: &mut Harness, id: &str) {
-    let id = SharedString::from(id.to_owned());
-    scroll_page(ui, End::Top);
-    let place = |ui: &mut Harness| {
-        ui.frame();
-        ui.cx
-            .update_window(ui.window, |_, window, _| {
-                let header = window.find("configured-refresh").bounds().bottom();
-                let shown = window
-                    .try_find(id.clone())
-                    .filter(gpui_kit::test::ElementSnapshot::visible)
-                    .map(|element| element.bounds());
-                (header, shown)
-            })
-            .expect("window is open")
-    };
-    let mut last = None;
-    // No page here is taller than 100 steps.
-    for _ in 0..100 {
-        let (header, shown) = place(ui);
-        let near_top = shown.is_some_and(|it| it.top() < header + px(BELOW_HEADER));
-        // At the page's end, the scroll moves nothing.
-        if near_top || (shown.is_some() && shown == last) {
-            return;
-        }
-        last = shown;
-        let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-STEP)));
-        ui.act(|window, cx| window.scroll("settings-view", delta, cx));
-    }
-    panic!("{id} never showed on the page");
-}
 
 /// The accessibility label of row status `id`, once revealed.
 fn row(ui: &mut Harness, id: &str) -> Option<String> {

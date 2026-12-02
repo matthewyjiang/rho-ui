@@ -53,7 +53,7 @@ fn spot(problem: &DraftProblem) -> (Spot, bool) {
 fn said(problem: &DraftProblem, draft: &McpServerDraft, place: &str) -> String {
     let value = |ix: &usize| {
         draft
-            .values()
+            .values
             .get(*ix)
             .map_or("", |value| value.name.trim())
             .to_owned()
@@ -67,7 +67,7 @@ fn said(problem: &DraftProblem, draft: &McpServerDraft, place: &str) -> String {
         DraftProblem::CommandMissing => "Type the command that starts it.".to_owned(),
         DraftProblem::CommandUnsplit(why) => format!("It doesn't split into arguments: {why}."),
         DraftProblem::UrlMissing => "Type its URL.".to_owned(),
-        DraftProblem::UrlNotHttp => "Use an https:// URL.".to_owned(),
+        DraftProblem::UrlNotHttp => "Start it with https://.".to_owned(),
         DraftProblem::ValueNameMissing(_) => "Name each one.".to_owned(),
         DraftProblem::ValueNameInvalid(ix) => format!(
             "{} can't be stored under that name: use letters, digits, - and _.",
@@ -251,6 +251,7 @@ impl ServerForm {
                 Button::new("mcp-cancel")
                     .outline()
                     .label("Cancel")
+                    .disabled(saving)
                     .on_click(move |_, window, cx| {
                         let _ = cancel.update(cx, |this, cx| this.cancel(window, cx));
                     }),

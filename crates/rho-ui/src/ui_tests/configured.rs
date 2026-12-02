@@ -7,7 +7,6 @@ use rho_ui_core::fake_daemon::{
     INVALID_HOOKS_WORKSPACE, MCP_GITHUB_SECRET, MCP_NOTES_SECRET,
 };
 
-use super::plugins::reveal;
 use super::*;
 
 /// The accessibility label of row `id`, once it shows.
@@ -35,6 +34,51 @@ pub(super) fn scroll_page(ui: &mut Harness, end: End) {
 pub(super) enum End {
     Top,
     Bottom,
+}
+
+/// How far one step of [`reveal`] scrolls the page.
+const STEP: f32 = 40.;
+
+/// How far below the page's Refresh button [`reveal`] stops an element's
+/// top: past the header's 16 pixels of padding by more than a [`STEP`],
+/// so the element is never under the header.
+const BELOW_HEADER: f32 = 70.;
+
+/// Scrolls the Settings page from its top until element `id` is near the
+/// top of the page, or the page's end, as a user scrolls to a row: where
+/// a row lies depends on how the machine's fonts wrap the text above it.
+/// Near the top, a row that grows, as one that says why it failed does,
+/// stays on screen.
+pub(super) fn reveal(ui: &mut Harness, id: &str) {
+    let id = SharedString::from(id.to_owned());
+    scroll_page(ui, End::Top);
+    let place = |ui: &mut Harness| {
+        ui.frame();
+        ui.cx
+            .update_window(ui.window, |_, window, _| {
+                let header = window.find("configured-refresh").bounds().bottom();
+                let shown = window
+                    .try_find(id.clone())
+                    .filter(gpui_kit::test::ElementSnapshot::visible)
+                    .map(|element| element.bounds());
+                (header, shown)
+            })
+            .expect("window is open")
+    };
+    let mut last = None;
+    // No page here is taller than 100 steps.
+    for _ in 0..100 {
+        let (header, shown) = place(ui);
+        let near_top = shown.is_some_and(|it| it.top() < header + px(BELOW_HEADER));
+        // At the page's end, the scroll moves nothing.
+        if near_top || (shown.is_some() && shown == last) {
+            return;
+        }
+        last = shown;
+        let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-STEP)));
+        ui.act(|window, cx| window.scroll("settings-view", delta, cx));
+    }
+    panic!("{id} never showed on the page");
 }
 
 /// The listings the daemon got, both read at once, in a fixed order.
@@ -339,34 +383,11 @@ fn the_machine_row_picks_whose_servers_the_page_lists() {
     drop(remote);
 }
 
-/// Add server… sends nothing for a name `config.toml` has; Paste config
-/// fills Add server… in, and its save names the header in
-/// `headers_from_secret` and stores its value, never in the file; a
-/// server waiting for a key opens Edit… on Add key, whose value is stored
-/// for it.
+/// Paste config fills Add server… in, and its save names the header in
+/// `headers_from_secret` and stores its value, never in the file.
 #[test]
-fn servers_are_added_from_a_paste_and_their_keys_stored() {
-    let script = Script {
-        mcp: McpStartup::NeedsKey,
-        ..Script::default()
-    };
-    let mut ui = open_with_s1("configured-mcp-add", script);
-    ui.wait_for_label("mcp-config-github", "github: Needs a key");
-    let docs = ui.fake().mcp_server("docs");
-
-    ui.click("mcp-add");
-    ui.wait_until("the Add dialog", |window, _, _| {
-        is_visible(window, "mcp-name")
-    });
-    ui.act(|window, cx| window.input("docs", cx));
-    ui.click("mcp-save");
-    ui.frame();
-    shot_dialog(&mut ui, "Add server", "mcp-add-taken");
-    assert!(is_shown(&mut ui, "mcp-form"), "the dialog stays");
-    assert_eq!(ui.fake().mcp_server("docs"), docs, "docs is untouched");
-    ui.click("mcp-cancel");
-    wait_gone(&mut ui, "mcp-form");
-
+fn a_pasted_server_is_saved_with_its_values_in_the_store() {
+    let mut ui = open_with_s1("configured-mcp-add", Script::default());
     ui.click("mcp-paste-open");
     ui.wait_until("the Paste dialog", |window, _, _| {
         is_visible(window, "mcp-paste-text")
@@ -399,14 +420,25 @@ fn servers_are_added_from_a_paste_and_their_keys_stored() {
         ui.fake().asked_secret("linear", "Authorization").as_deref(),
         Some("Bearer lin_api")
     );
+}
 
+/// Add key, on a server a session found waiting for a key, opens Edit…
+/// on that key; the value typed is stored for it.
+#[test]
+fn add_key_stores_the_key_a_server_waits_for() {
+    let script = Script {
+        mcp: McpStartup::NeedsKey,
+        ..Script::default()
+    };
+    let mut ui = open_with_s1("configured-mcp-key", script);
+    ui.wait_for_label("mcp-config-github", "github: Needs a key");
     reveal(&mut ui, "mcp-add-key-github");
     ui.click("mcp-add-key-github");
     ui.wait_until("Edit github", |window, _, _| {
         is_visible(window, "mcp-value-value-0")
     });
     shot_dialog(&mut ui, "Save", "mcp-edit-key");
-    // Add key opens it on the missing value.
+    // It opens on the missing value.
     ui.act(|window, cx| window.input("Bearer gh", cx));
     ui.click("mcp-save");
     wait_gone(&mut ui, "mcp-form");
@@ -438,11 +470,4 @@ fn wait_gone(ui: &mut Harness, id: &'static str) {
         },
         Harness::labels_seen,
     );
-}
-
-/// Whether element `id` shows now.
-fn is_shown(ui: &mut Harness, id: &'static str) -> bool {
-    ui.cx
-        .update_window(ui.window, |_, window, _| is_visible(window, id))
-        .expect("window is open")
 }

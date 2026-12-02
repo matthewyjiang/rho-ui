@@ -6,9 +6,15 @@
 //! the form.
 //!
 //! A value written as a placeholder for an environment variable, `${VAR}`
-//! or `${env:VAR}`, reads that variable on the daemon's machine; one with a placeholder inside, such as `Bearer ${TOKEN}` or
-//! VS Code's `${input:…}`, can't be read so and is left for the user to
-//! type. Every other value goes to the credential store on save.
+//! or `${env:VAR}`, reads that variable on the daemon's machine. One that
+//! stands for a value without giving it is left for the user to type:
+//! with a placeholder inside, such as `Bearer ${TOKEN}` or VS Code's
+//! `${input:…}`, a bare `$VAR`, or a README's `<YOUR_TOKEN>` or
+//! `your-api-key`. Every other value goes to the credential store on save.
+//!
+//! A pasted entry keeps the fields of rho's own entries the form doesn't
+//! show only when it is one, with its `transport`: another tool's `tools`
+//! or `enabled` mean something else.
 
 use serde_json::{Map, Value};
 
@@ -109,7 +115,7 @@ fn draft(identity: String, server: &Value) -> Option<McpServerDraft> {
     };
     if text("url").is_some() {
         draft.runs = McpRuns::Url;
-        draft.headers = values(server, "headers", "headers_from_secret", "headers_from_env");
+        draft.values = values(server, "headers", "headers_from_secret", "headers_from_env");
     } else {
         let command = text("command")?;
         let args = strings(server.get("args"));
@@ -119,10 +125,11 @@ fn draft(identity: String, server: &Value) -> Option<McpServerDraft> {
         } else {
             command_line(command, &args)
         };
-        draft.env = values(server, "env", "env_from_secret", "env_from_env");
+        draft.values = values(server, "env", "env_from_secret", "env_from_env");
     }
     draft.rest = KEPT
         .iter()
+        .filter(|_| server.get("transport").is_some())
         .filter_map(|key| Some(((*key).to_owned(), server.get(*key)?.clone())))
         .collect();
     Some(draft)
@@ -137,7 +144,7 @@ fn values(server: &Value, literal: &str, from_secret: &str, from_env: &str) -> V
             .and_then(Value::as_object)
             .into_iter()
             .flatten()
-            .map(|(name, value)| (name.clone(), value.as_str().unwrap_or_default().to_owned()))
+            .map(|(name, value)| (name.clone(), text(value)))
             .collect::<Vec<_>>()
     };
     let literals = map(literal).into_iter().map(|(name, value)| DraftValue {
@@ -157,16 +164,32 @@ fn values(server: &Value, literal: &str, from_secret: &str, from_env: &str) -> V
     literals.chain(stored).chain(env).collect()
 }
 
+/// A pasted value as text: a number or a flag as written, so `3000`
+/// isn't lost.
+fn text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(_) | Value::Bool(_) => value.to_string(),
+        _ => String::new(),
+    }
+}
+
 /// Where a pasted literal's value comes from: the variable it stands for
-/// wholly, the user when a placeholder sits inside it, else itself.
+/// wholly, the user when it only stands for a value, else itself.
 fn placeholder(value: &str) -> DraftSource {
     let braced = value
         .strip_prefix("${")
         .and_then(|rest| rest.strip_suffix('}'))
         .map(|inner| inner.strip_prefix("env:").unwrap_or(inner));
+    let stands_for = value.contains("${")
+        || value.strip_prefix('$').is_some_and(is_var)
+        || (value.starts_with('<') && value.ends_with('>'))
+        || value
+            .get(..4)
+            .is_some_and(|start| start.eq_ignore_ascii_case("your"));
     match braced {
         Some(var) if is_var(var) => DraftSource::Env(var.to_owned()),
-        _ if value.contains("${") => DraftSource::Secret(None),
+        _ if stands_for => DraftSource::Secret(None),
         _ => DraftSource::Secret(Some(value.to_owned())),
     }
 }

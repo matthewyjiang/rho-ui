@@ -137,8 +137,8 @@ pub(super) fn load_error(identity: &str, value: &Value) -> Option<String> {
         },
         Some("streamable_http") => match text("url") {
             None => "missing field `url`".to_owned(),
-            Some(url) if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") => {
-                format!("MCP URL `{url}` must use HTTPS or a loopback address")
+            Some(url) if !(url.starts_with("https://") || cleartext_ok(url, value)) => {
+                format!("MCP URL `{url}` must use HTTPS unless its host is loopback")
             }
             Some(_) => return None,
         },
@@ -147,6 +147,25 @@ pub(super) fn load_error(identity: &str, value: &Value) -> Option<String> {
         }
     };
     Some(error)
+}
+
+/// Whether `url` may be plain `http://`, as rho allows: its host is
+/// loopback, or the entry sets `allow_insecure_http`.
+fn cleartext_ok(url: &str, value: &Value) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|it| it.is_loopback());
+    loopback || value.get("allow_insecure_http") == Some(&Value::Bool(true))
 }
 
 /// The workspace whose project's hooks file is invalid.

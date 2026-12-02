@@ -104,7 +104,8 @@ impl Configured {
         })
     }
 
-    /// The latest of `machine`'s changes to have settled, if any.
+    /// The latest of `machine`'s changes to have settled, if any, but for
+    /// a save that failed, which its dialog said.
     pub(crate) fn settled_mcp_change(&self, machine: &MachineId) -> Option<Settled<'_>> {
         let entry = self.entry(machine)?;
         entry
@@ -112,6 +113,12 @@ impl Configured {
             .iter()
             .filter_map(|change| {
                 let outcome = change.stage.settled(entry.read.as_ref()).ok()??;
+                if matches!(
+                    (change.change, &outcome),
+                    (McpChange::Save(_), McpOutcome::Failed(_))
+                ) {
+                    return None;
+                }
                 let notice = match entry.mcp_notice {
                     Some((id, notice)) if id == change.id => notice,
                     _ => Notice::Open,

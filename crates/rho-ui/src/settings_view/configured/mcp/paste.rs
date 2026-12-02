@@ -98,7 +98,7 @@ fn found(drafts: &[McpServerDraft]) -> String {
     } else {
         first.identity.clone()
     };
-    let count = first.values().len();
+    let count = first.values.len();
     let plural = |noun: &str| match count {
         0 => format!("no {noun}s"),
         1 => format!("1 {noun}"),
@@ -110,7 +110,7 @@ fn found(drafts: &[McpServerDraft]) -> String {
     };
     let mut said = format!("Found {name}: {how}.");
     let typed = first
-        .values()
+        .values
         .iter()
         .any(|value| matches!(value.source, DraftSource::Secret(Some(_))));
     if typed {

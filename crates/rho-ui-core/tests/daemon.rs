@@ -1479,7 +1479,7 @@ fn a_refused_save_stores_nothing() {
     draft.runs = McpRuns::Url;
     // Plain HTTP to another host, which rho's loader refuses.
     draft.url = "http://mcp.linear.app/mcp".to_owned();
-    draft.headers = vec![DraftValue {
+    draft.values = vec![DraftValue {
         name: "Authorization".to_owned(),
         source: DraftSource::Secret(Some("Bearer lin_api".to_owned())),
     }];
@@ -1490,4 +1490,36 @@ fn a_refused_save_stores_nothing() {
     });
     assert_eq!(fake.mcp_server("linear"), None);
     assert_eq!(fake.asked_secret("linear", "Authorization"), None);
+}
+
+/// An edit writes over the entry its draft was read from, or nothing: a
+/// hand edit made while the form was open is kept, not lost.
+#[test]
+fn an_edit_keeps_a_hand_edit_made_since_its_read() {
+    use rho_ui_core::{McpEditError, McpSave, McpServerDraft};
+    let fake = FakeDaemon::start(Script::default());
+    let stdio = serde_json::json!({"transport": "stdio", "command": "tidy-mcp"});
+    fake.edit_mcp_server("tidy", Some((stdio, &[])));
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        let read = daemon
+            .mcp_config()
+            .await
+            .expect("it reads")
+            .expect("it serves");
+        let entry = read
+            .servers
+            .iter()
+            .find(|entry| entry.identity == "tidy")
+            .expect("tidy is there");
+        let mut draft = McpServerDraft::from_entry(entry);
+        draft.folder = "/srv/tidy".to_owned();
+        let edited = serde_json::json!({"transport": "stdio", "command": "tidy-mcp",
+            "env_from_secret": ["TIDY_TOKEN"]});
+        fake.edit_mcp_server("tidy", Some((edited.clone(), &[])));
+        let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
+        assert!(matches!(saved, Err(McpEditError::Changed(_))), "{saved:?}");
+        let (value, _) = fake.mcp_server("tidy").expect("tidy stays");
+        assert_eq!(value, edited);
+    });
 }

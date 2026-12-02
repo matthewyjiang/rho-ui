@@ -2,7 +2,8 @@
 //! name, where its value comes from (a value, which goes to the
 //! credential store, or a variable of the daemon's environment), and the
 //! value or the variable. A value already held, stored or in
-//! `config.toml`, shows as such and is kept unless one is typed over it.
+//! `config.toml`, shows as such and is kept unless one is typed over it;
+//! its row keeps its name, which the value belongs to.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -216,7 +217,13 @@ impl Rows {
                         .child(
                             div()
                                 .w(rems(8.))
-                                .child(Input::new(&row.name).id(id("name")).disabled(saving)),
+                                // A held value belongs to its name: renaming it
+                                // would drop the value, so a held row keeps it.
+                                .child(
+                                    Input::new(&row.name)
+                                        .id(id("name"))
+                                        .disabled(saving || row.held != Held::Nothing),
+                                ),
                         )
                         .child(
                             Button::new(id("from"))

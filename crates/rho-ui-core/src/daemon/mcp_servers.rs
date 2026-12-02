@@ -3,7 +3,8 @@
 //! on or off and removing it, through `rho/mcp/config/*`, and storing and
 //! deleting the secrets it names, through `rho/mcp/secret/*`. Each change
 //! reads the servers, then writes against what it read, so a hand edit in
-//! between is refused rather than lost.
+//! between is refused rather than lost. An edit also refuses to write
+//! over an entry that changed since its draft was read from it.
 //!
 //! `config.toml` is written first, then the secrets: a write the daemon
 //! refuses leaves every stored value as it was. A value that then fails
@@ -17,7 +18,7 @@ use rho_protocol::{
 use serde_json::Value;
 
 use super::{Daemon, DaemonError, Enablement};
-use crate::mcp_draft::{stored_names, McpServerDraft};
+use crate::mcp_draft::{stored_names, DraftProblem, McpServerDraft};
 
 /// Why a change to an MCP server didn't land.
 #[derive(Debug, thiserror::Error)]
@@ -32,9 +33,16 @@ pub enum McpEditError {
     /// A server added has the name of one `config.toml` has already.
     #[error("{0} is in config.toml already")]
     Taken(String),
-    /// The draft doesn't make an entry, and why; the form says so first.
-    #[error("{0}")]
-    Draft(String),
+    /// The server changed in `config.toml` since the draft was read from
+    /// it, as a hand edit or another client left it.
+    #[error(
+        "{0} changed in config.toml since this was opened. Cancel, then edit it again to start \
+         from what it holds now."
+    )]
+    Changed(String),
+    /// The draft lacks something; the form says what first.
+    #[error("the server lacks something: {0:?}")]
+    Draft(Vec<DraftProblem>),
     /// The daemon refused it, or the connection is gone.
     #[error(transparent)]
     Daemon(#[from] DaemonError),
@@ -163,9 +171,12 @@ impl Daemon {
         match (save, before) {
             (McpSave::Add, Some(_)) => return Err(McpEditError::Taken(identity.to_owned())),
             (McpSave::Edit, None) => return Err(McpEditError::Missing(identity.to_owned())),
+            (McpSave::Edit, before) if before != draft.origin() => {
+                return Err(McpEditError::Changed(identity.to_owned()));
+            }
             _ => {}
         }
-        let write = draft.write(before).map_err(McpEditError::Draft)?;
+        let write = draft.write().map_err(McpEditError::Draft)?;
         let change = McpServerChange::Put {
             identity: identity.to_owned(),
             value: write.value,

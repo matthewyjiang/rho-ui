@@ -54,9 +54,9 @@ pub(super) struct McpPage<'a> {
     /// Whether a change to one of its servers is on its way, which holds
     /// back the next ([`Configured::mcp_busy`]).
     pub(super) held: bool,
-    /// The entries of its `config.toml`'s servers, when its rho reads
-    /// them, which adding and editing need.
-    pub(super) entries: Option<&'a McpConfigGetResponse>,
+    /// The entries of its `config.toml`'s servers, which adding and
+    /// editing need.
+    pub(super) entries: &'a Answer<McpConfigGetResponse>,
 }
 
 /// The group: the notice of the latest change, if open, then the servers,
@@ -82,7 +82,20 @@ pub(super) fn mcp_group(
     ));
     let state = page.configured.read(cx);
     let group = group.items(notice::item(state, page, cx));
-    let target = page.entries.map(|entries| edit::Where {
+    let entries = match page.entries {
+        Answer::Listed(entries) => Some(entries),
+        Answer::TooOld | Answer::Failed(_) => None,
+    };
+    // Its servers list, so this isn't too old: say why they can't change.
+    let group = match page.entries {
+        Answer::Failed(_) => group.items(unlisted(
+            page.entries,
+            "servers to change",
+            page.shown.label,
+        )),
+        _ => group,
+    };
+    let target = entries.map(|entries| edit::Where {
         machine: page.shown.machine.clone(),
         place: page.shown.place(),
         config: config.clone(),
@@ -115,8 +128,7 @@ pub(super) fn mcp_group(
             seen |= live.is_some();
             let change = state.mcp_change_state(page.shown.machine, &server.identity);
             let edit = target.as_ref().and_then(|target| {
-                let entry = page
-                    .entries?
+                let entry = entries?
                     .servers
                     .iter()
                     .find(|entry| entry.identity == server.identity)?;

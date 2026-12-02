@@ -63,9 +63,9 @@ pub struct DraftValue {
     pub source: DraftSource,
 }
 
-/// A server as the form holds it. Its command and its URL, and their
-/// values, are both kept, so switching how it runs and back loses
-/// nothing; it writes those of [`Self::runs`].
+/// A server as the form holds it. It writes the command or the URL, as
+/// [`Self::runs`] says; its values are the command's environment
+/// variables or the URL's headers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct McpServerDraft {
     /// Its key under `[mcp.servers]`.
@@ -78,12 +78,16 @@ pub struct McpServerDraft {
     pub folder: String,
     /// The URL it's reached at.
     pub url: String,
-    /// The command's environment variables.
-    pub env: Vec<DraftValue>,
-    /// The URL's headers.
-    pub headers: Vec<DraftValue>,
+    /// The command's environment variables, or the URL's headers.
+    pub values: Vec<DraftValue>,
     /// The entry's other fields, as they were.
     rest: Map<String, Value>,
+    /// The entry it edits, as it was read: a save refuses to write over
+    /// another one.
+    origin: Option<McpServerEntry>,
+    /// Its literals of a kind this rho-ui doesn't know, which a newer rho
+    /// may send: kept as they are, as the form can't show them.
+    unknown: Vec<McpSecretSlot>,
 }
 
 /// What a draft lacks before it can be saved, each for the form to put
@@ -160,19 +164,20 @@ impl McpServerDraft {
             url: text("url").to_owned(),
             ..Self::default()
         };
-        draft.env = values(value, "env_from_secret", "env_from_env");
-        draft.headers = values(value, "headers_from_secret", "headers_from_env");
+        let (kind, from_secret, from_env) = runs.keys();
+        draft.values = values(value, from_secret, from_env);
         for slot in &entry.secrets {
-            let kept = DraftValue {
-                name: slot.name.clone(),
-                source: DraftSource::Kept,
-            };
             match slot.kind {
-                McpSecretKind::Env => draft.env.push(kept),
-                McpSecretKind::Header => draft.headers.push(kept),
-                _ => {}
+                it if it == kind => draft.values.push(DraftValue {
+                    name: slot.name.clone(),
+                    source: DraftSource::Kept,
+                }),
+                // The other transport's, which its entry can't hold.
+                McpSecretKind::Env | McpSecretKind::Header => {}
+                _ => draft.unknown.push(slot.clone()),
             }
         }
+        draft.origin = Some(entry.clone());
         if let Value::Object(fields) = value {
             draft.rest = fields
                 .iter()
@@ -183,12 +188,9 @@ impl McpServerDraft {
         draft
     }
 
-    /// The values it writes: the command's variables or the URL's headers.
-    pub fn values(&self) -> &[DraftValue] {
-        match self.runs {
-            McpRuns::Command => &self.env,
-            McpRuns::Url => &self.headers,
-        }
+    /// The entry it edits, as it was read.
+    pub(crate) fn origin(&self) -> Option<&McpServerEntry> {
+        self.origin.as_ref()
     }
 
     /// What it lacks, `taken` saying whether another server has a name.
@@ -212,14 +214,21 @@ impl McpServerDraft {
                 let url = self.url.trim();
                 if url.is_empty() {
                     problems.push(DraftProblem::UrlMissing);
-                } else if !(url.starts_with("https://") || url.starts_with("http://")) {
+                } else if !(starts_with_ignoring_case(url, "https://")
+                    || starts_with_ignoring_case(url, "http://"))
+                {
                     problems.push(DraftProblem::UrlNotHttp);
                 }
             }
         }
-        for (ix, value) in self.values().iter().enumerate() {
+        // Header names are the same whatever their case.
+        let same = |a: &str, b: &str| match self.runs {
+            McpRuns::Command => a == b,
+            McpRuns::Url => a.eq_ignore_ascii_case(b),
+        };
+        for (ix, value) in self.values.iter().enumerate() {
             let name = value.name.trim();
-            let earlier = &self.values()[..ix];
+            let earlier = &self.values[..ix];
             let named = match &value.source {
                 // Stored and sent under its own name.
                 DraftSource::Secret(_) => is_name(name),
@@ -231,7 +240,7 @@ impl McpServerDraft {
                 problems.push(DraftProblem::ValueNameMissing(ix));
             } else if !named {
                 problems.push(DraftProblem::ValueNameInvalid(ix));
-            } else if earlier.iter().any(|it| it.name.trim() == name) {
+            } else if earlier.iter().any(|it| same(it.name.trim(), name)) {
                 problems.push(DraftProblem::ValueNameRepeated(ix));
             }
             if matches!(&value.source, DraftSource::Env(var) if var.trim().is_empty()) {
@@ -241,18 +250,24 @@ impl McpServerDraft {
         problems
     }
 
-    /// What saving it writes over `before`, the entry it edits, if any.
+    /// What saving it writes over the entry it edits, if any.
     ///
     /// # Errors
     ///
-    /// The command doesn't split; [`Self::problems`] says so first.
-    pub(crate) fn write(&self, before: Option<&McpServerEntry>) -> Result<Write, String> {
+    /// What it lacks, but for a taken name: the form says so first.
+    pub(crate) fn write(&self) -> Result<Write, Vec<DraftProblem>> {
+        let problems = self.problems(|_| false);
+        if !problems.is_empty() {
+            return Err(problems);
+        }
         let mut fields = self.rest.clone();
-        let (kind, from_secret, from_env) = match self.runs {
+        let (kind, from_secret, from_env) = self.runs.keys();
+        match self.runs {
             McpRuns::Command => {
-                let mut words = shell_words::split(&self.command).map_err(|it| it.to_string())?;
+                let mut words = shell_words::split(&self.command)
+                    .map_err(|it| vec![DraftProblem::CommandUnsplit(it.to_string())])?;
                 if words.is_empty() {
-                    return Err("it has no command".to_owned());
+                    return Err(vec![DraftProblem::CommandMissing]);
                 }
                 let command = words.remove(0);
                 fields.insert("transport".into(), "stdio".into());
@@ -267,21 +282,19 @@ impl McpServerDraft {
                 for key in URL_ONLY {
                     fields.remove(key);
                 }
-                (McpSecretKind::Env, "env_from_secret", "env_from_env")
             }
             McpRuns::Url => {
                 fields.insert("transport".into(), "streamable_http".into());
                 fields.insert("url".into(), self.url.trim().into());
-                (
-                    McpSecretKind::Header,
-                    "headers_from_secret",
-                    "headers_from_env",
-                )
             }
-        };
-        let mut secrets = Vec::new();
+        }
+        let mut secrets: Vec<McpSecret> = self
+            .unknown
+            .iter()
+            .map(|slot| McpSecret::new(slot.clone(), SecretSource::Keep))
+            .collect();
         let (mut named, mut env, mut store) = (Vec::new(), Map::new(), Vec::new());
-        for value in self.values() {
+        for value in &self.values {
             let name = value.name.trim().to_owned();
             match &value.source {
                 DraftSource::Secret(typed) => {
@@ -305,7 +318,9 @@ impl McpServerDraft {
         if !env.is_empty() {
             fields.insert(from_env.into(), env.into());
         }
-        let delete = before
+        let delete = self
+            .origin
+            .as_ref()
             .map(|entry| stored_names(&entry.value))
             .unwrap_or_default()
             .into_iter()
@@ -318,6 +333,26 @@ impl McpServerDraft {
             delete,
         })
     }
+}
+
+impl McpRuns {
+    /// The kind of its values' slots, and the keys naming them stored and
+    /// read from the environment.
+    fn keys(self) -> (McpSecretKind, &'static str, &'static str) {
+        match self {
+            Self::Command => (McpSecretKind::Env, "env_from_secret", "env_from_env"),
+            Self::Url => (
+                McpSecretKind::Header,
+                "headers_from_secret",
+                "headers_from_env",
+            ),
+        }
+    }
+}
+
+fn starts_with_ignoring_case(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
 /// The names of the stored secrets an entry reads.

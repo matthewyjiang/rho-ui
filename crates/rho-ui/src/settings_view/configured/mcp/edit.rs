@@ -16,6 +16,7 @@ use std::cell::Cell;
 use gpui_kit::component::{
     dialog::DialogEntrance,
     input::{InputEvent, InputState},
+    notification::Notification,
     WindowExt as _,
 };
 use gpui_kit::{
@@ -111,7 +112,13 @@ pub(super) fn open(target: Where, opened: Opened, window: &mut Window, cx: &mut 
             focus.focus_handle(cx).focus(window, cx);
         }
         let (content, closing, entered) = (view.clone(), view.downgrade(), view.downgrade());
+        // A save under way can't be cancelled: it closes the dialog
+        // itself, or says why it failed there.
+        let saving = matches!(view.read(cx).phase, Phase::Saving);
         dialog
+            .keyboard(!saving)
+            .overlay_closable(!saving)
+            .close_button(!saving)
             .entrance(DialogEntrance::Fade)
             .title(title.clone())
             .w(window.rem_size() * WIDTH_REMS)
@@ -155,8 +162,14 @@ impl ServerForm {
                 })
             })
             .collect();
-        let env = Rows::new(&base.env, &missing, save, window, cx);
-        let headers = Rows::new(&base.headers, &missing, save, window, cx);
+        // Both lists are kept, so switching how it runs and back loses
+        // nothing; the draft's values are those of how it runs.
+        let (env, headers) = match base.runs {
+            McpRuns::Command => (&base.values[..], &[][..]),
+            McpRuns::Url => (&[][..], &base.values[..]),
+        };
+        let env = Rows::new(env, &missing, save, window, cx);
+        let headers = Rows::new(headers, &missing, save, window, cx);
         Self {
             target,
             save,
@@ -218,6 +231,8 @@ impl ServerForm {
             McpRuns::Command => &mut self.env,
             McpRuns::Url => &mut self.headers,
         };
+        // `rows_mut` would borrow all of `self`, which `push` needs a
+        // window and context beside.
         rows.push("", Source::Value, "", Held::Nothing, window, cx);
         self.edited(cx);
     }
@@ -243,8 +258,7 @@ impl ServerForm {
         draft.command = text(&self.command);
         draft.folder = text(&self.folder);
         draft.url = text(&self.url);
-        draft.env = self.env.values(cx);
-        draft.headers = self.headers.values(cx);
+        draft.values = self.rows().values(cx);
         draft
     }
 
@@ -292,6 +306,13 @@ impl ServerForm {
                     McpOutcome::Done(_) => {
                         this.closed = true;
                         window.close_dialog(cx);
+                    }
+                    McpOutcome::Failed(why) if this.closed => {
+                        // The dialog is gone; say it somewhere.
+                        window.push_notification(
+                            Notification::error(why).title("Couldn't save the server"),
+                            cx,
+                        );
                     }
                     McpOutcome::Failed(why) => this.phase = Phase::Editing(Some(why)),
                 }
