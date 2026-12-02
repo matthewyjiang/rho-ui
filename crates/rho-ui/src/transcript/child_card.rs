@@ -15,7 +15,9 @@ use gpui_kit::{
     div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled,
 };
-use rho_ui_core::{CallLink, Child, ChildCall, ChildRole, NoticeTone, Runtime};
+use rho_ui_core::{
+    CallLink, Child, ChildCall, ChildRole, NoticeTone, QueueBudget, QueuePlace, Runtime,
+};
 
 use crate::design::space;
 use crate::rail::{Link, OpenHandler};
@@ -86,6 +88,16 @@ pub(crate) fn render(
     let failed = call
         .result()
         .is_some_and(|result| result.tone == NoticeTone::Error);
+    // One line under the title: where a queued child waits, else what a
+    // subagent returned.
+    let line = match (status, excerpt) {
+        (Some(Status::Queued(Some(place))), _) => {
+            Some(("waits", waits_for(place).into(), theme.muted_foreground))
+        }
+        (_, Some(text)) if failed => Some(("result", text, theme.danger)),
+        (_, Some(text)) => Some(("result", text, theme.muted_foreground)),
+        (_, None) => None,
+    };
     v_flex()
         .id(id.clone())
         .test_support()
@@ -107,18 +119,14 @@ pub(crate) fn render(
                 .truncate()
                 .child(title),
         )
-        .when_some(excerpt, |card, text| {
+        .when_some(line, |card, (part, text, color)| {
             card.child(
                 div()
-                    .id(SharedString::from(format!("{id}-result")))
+                    .id(SharedString::from(format!("{id}-{part}")))
                     .test_support()
                     .aria_label(text.clone())
                     .text_xs()
-                    .text_color(if failed {
-                        theme.danger
-                    } else {
-                        theme.muted_foreground
-                    })
+                    .text_color(color)
                     .line_clamp(2)
                     .child(text),
             )
@@ -134,6 +142,17 @@ pub(crate) fn render(
                 .children(target.map(|target| open_button(&id, target, open_label, open))),
         )
         .into_any_element()
+}
+
+/// What a queued child waits for, and how many run at once there: "Waits
+/// for a slot in the agent budget (10)".
+fn waits_for(place: QueuePlace) -> String {
+    let budget = match place.budget {
+        QueueBudget::Agents => "the agent budget",
+        QueueBudget::ClaudeAgents => "Claude Code's budget",
+        QueueBudget::Other => "its budget",
+    };
+    format!("Waits for a slot in {budget} ({})", place.limit)
 }
 
 /// The gist of what `call`'s subagent returned, if it did: the result's

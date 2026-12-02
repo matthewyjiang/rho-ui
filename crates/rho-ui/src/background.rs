@@ -724,11 +724,7 @@ fn is_live(state: ProcessState) -> bool {
 /// How a run is doing, in words, from the job list.
 fn run_label(status: &RunStatus) -> String {
     match status {
-        RunStatus::Queued { position: Some(1) } => "Queued · next up".to_owned(),
-        RunStatus::Queued {
-            position: Some(position),
-        } => format!("Queued · {} ahead", position.saturating_sub(1)),
-        RunStatus::Queued { position: None } => "Queued".to_owned(),
+        RunStatus::Queued { place } => crate::session_list::queued(*place),
         RunStatus::Running => "Running".to_owned(),
         RunStatus::Completed => "Done".to_owned(),
         RunStatus::Failed { .. } => "Failed".to_owned(),

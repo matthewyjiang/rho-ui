@@ -845,6 +845,9 @@ pub enum RetryReason {
 /// What holds up a running turn's answer, as the daemon says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delay {
+    /// The turn waits for a slot in the daemon's agent budget, before it
+    /// starts or, once rho takes slots back, mid-turn.
+    Queued,
     /// The turn compacts the context.
     Compacting,
     /// The turn waits to ask the provider again: until `until`, when the
@@ -985,8 +988,13 @@ struct LiveTurn {
     /// How many entries there were when the turn's latest provider request
     /// went: what its response streams comes after them.
     attempt: Option<usize>,
-    /// What holds up the turn's answer, if anything does.
+    /// What holds up the turn's answer, if anything does, besides a wait
+    /// for a slot.
     delay: Option<Delay>,
+    /// The turn waits for a slot, as the job's state says: apart from
+    /// [`Self::delay`], which compaction and retries set and clear as they
+    /// go.
+    queued: bool,
     /// The turn is a `/compact` command's, whose reply only says again
     /// what its compaction did, which [`Entry::Compaction`] shows.
     compacts: bool,
@@ -1354,9 +1362,14 @@ impl Session {
         &self.plan
     }
 
-    /// What holds up the running turn's answer, if anything does.
+    /// What holds up the running turn's answer, if anything does: first a
+    /// wait for a slot, which nothing else goes on through.
     pub fn delay(&self) -> Option<Delay> {
-        self.turn.delay
+        if self.turn.queued {
+            Some(Delay::Queued)
+        } else {
+            self.turn.delay
+        }
     }
 
     /// The first index whose entry went or changed since the last call,
@@ -1967,6 +1980,7 @@ impl Session {
                     self.early_deliveries.clear();
                 }
                 self.state = RunState::Running;
+                self.turn.queued = state == JobState::Queued;
             }
             JobState::WaitingForInput => self.state = RunState::NeedsAction,
             JobState::Idle

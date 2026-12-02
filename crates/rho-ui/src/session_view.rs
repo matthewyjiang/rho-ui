@@ -83,7 +83,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     surface::SurfaceAction, Answer, Attached, Attachment, BackgroundId, BackgroundKind,
-    BackgroundWork, Capability, Continuity, Cursor, Daemon, DaemonError, Entry, InputId,
+    BackgroundWork, Capability, Continuity, Cursor, Daemon, DaemonError, Delay, Entry, InputId,
     JobActivity, Location, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session,
     SessionId, SessionUpdate, SteerId, SurfaceActionError, TurnId, Unsteered,
 };
@@ -987,6 +987,10 @@ impl SessionView {
         }
         match (self.waiting_since, self.busy_since) {
             (Some(since), _) => Activity::Waiting(since),
+            // The daemon's jobs say where it waits.
+            (None, Some(_)) if self.session.delay() == Some(Delay::Queued) => {
+                Activity::Queued(None)
+            }
             (None, Some(since)) => Activity::Working(since),
             (None, None) if self.session.waits_on_background() => Activity::Background,
             (None, None) => Activity::Idle,

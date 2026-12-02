@@ -22,7 +22,7 @@ use std::{
 use web_time::Instant;
 
 use gpui_kit::{EntityId, SharedString};
-use rho_ui_core::{Child, JobActivity, RunEnd, Runtime, SessionMark};
+use rho_ui_core::{Child, JobActivity, QueuePlace, RunEnd, Runtime, SessionMark};
 
 use crate::{
     leads::Kind,
@@ -52,9 +52,9 @@ pub(crate) enum Activity {
     /// Its runtime couldn't restore the conversation, as only its open view
     /// knows: it takes no more turns.
     Lost,
-    /// It waits for a slot in a concurrency budget: its place in line, 1
-    /// for the next to start, once the daemon places it.
-    Queued(Option<u32>),
+    /// It waits for a slot in a concurrency budget: where, once the daemon
+    /// places it.
+    Queued(Option<QueuePlace>),
     /// A subagent's run is over.
     Ended(RunEnd),
 }
@@ -373,10 +373,20 @@ pub(crate) enum Status {
     /// Its runtime couldn't restore the conversation: it takes no more
     /// turns, and needs the user.
     CantRestore,
-    /// It waits for a slot: its place in line, once the daemon places it.
-    Queued(Option<u32>),
+    /// It waits for a slot: where, once the daemon places it.
+    Queued(Option<QueuePlace>),
     /// A subagent's run is over.
     Ended(RunEnd),
+}
+
+/// A queued job's place in line, in words: "Queued · next up", "Queued ·
+/// 2 ahead", or "Queued" before the daemon places it.
+pub(crate) fn queued(place: Option<QueuePlace>) -> String {
+    match place.map(|place| place.position) {
+        Some(1) => "Queued · next up".to_owned(),
+        Some(position) => format!("Queued · {} ahead", position.saturating_sub(1)),
+        None => "Queued".to_owned(),
+    }
 }
 
 impl Status {
@@ -389,11 +399,7 @@ impl Status {
             Status::Watching => "Watching".into(),
             Status::Done | Status::Ended(RunEnd::Done) => "Done".into(),
             Status::CantRestore => "Can't restore".into(),
-            Status::Queued(Some(1)) => "Queued · next up".into(),
-            Status::Queued(Some(place)) => {
-                format!("Queued · {} ahead", place.saturating_sub(1)).into()
-            }
-            Status::Queued(None) => "Queued".into(),
+            Status::Queued(place) => queued(place).into(),
             Status::Ended(RunEnd::Failed) => "Failed".into(),
             Status::Ended(RunEnd::Stopped) => "Stopped".into(),
         }
@@ -670,8 +676,10 @@ impl SessionList {
             if !row.activity.is_idle() && live.activity.is_idle() {
                 row.updated = now;
             }
-            self.set_activity(ix, live.activity);
+            let activity = self.activity(&live.id);
+            self.set_activity(ix, activity);
         } else {
+            let activity = self.activity(&live.id);
             self.rows.insert(
                 0,
                 Row {
@@ -688,7 +696,7 @@ impl SessionList {
                     workspace,
                     added: added.unwrap_or_default(),
                     updated: now,
-                    activity: live.activity,
+                    activity,
                     mark: None,
                     shelf: Shelf::Active,
                     saved: false,
@@ -702,13 +710,17 @@ impl SessionList {
     }
 
     /// What session `id` is doing: as its open view says, else as the
-    /// daemon's jobs do.
+    /// daemon's jobs do, which alone say where it waits for a slot.
     fn activity(&self, id: &SessionKey) -> Activity {
         let live = self.live.iter().find(|open| open.live.id == *id);
-        let job = || self.jobs.get(id);
-        match live {
-            Some(open) => open.live.activity,
-            None => job().map_or_default(|job| job.activity),
+        let job = self.jobs.get(id).map(|job| job.activity);
+        match (live.map(|open| open.live.activity), job) {
+            // Its view says it waits for a slot; only the jobs say where.
+            (Some(Activity::Queued(None)), Some(Activity::Queued(place))) => {
+                Activity::Queued(place)
+            }
+            (Some(activity), _) => activity,
+            (None, job) => job.unwrap_or_default(),
         }
     }
 

@@ -1671,6 +1671,45 @@ impl FakeDaemon {
         }
     }
 
+    /// Has session `id`'s turn wait for a slot in the agent budget, which
+    /// lets 10 run at once, `position` in line, as rho queues a session past
+    /// the budget, before its turn starts or mid-turn.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`, or it runs no turn: the test has
+    /// a bug.
+    pub fn queue_session(&self, id: &str, position: u32) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
+        assert!(session.turn.is_some(), "only a turn queues");
+        session.queue = Some(QueuePlace {
+            budget: Budget::AgentConcurrency,
+            limit: 10,
+            position,
+        });
+        session.state(JobState::Queued);
+    }
+
+    /// Gives session `id`'s queued turn its slot: it runs.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`, or it isn't queued: the test has
+    /// a bug.
+    pub fn admit_session(&self, id: &str) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
+        assert!(session.queue.is_some(), "{id} isn't queued");
+        session.state(JobState::Running);
+    }
+
     /// Ends `session`'s oldest running subagent: its own session answers
     /// and ends its run, which detaches whoever observes it, and the
     /// daemon starts a turn of its own in `session` to tell the model.
@@ -2020,6 +2059,8 @@ struct FakeSession {
     /// Changes to `started` sent while a turn ran, waiting for its end.
     held_started: Vec<HeldChange>,
     state: JobState,
+    /// Where its turn waits for a slot while queued, as the job list says.
+    queue: Option<QueuePlace>,
     turn: Option<Turn>,
     /// Every event so far, as it was published, which an attach replays:
     /// the `n`th has seq `n`.
@@ -2126,6 +2167,7 @@ impl FakeSession {
             started: StartedChoice::Chosen(StartedSessionDefaults::default()),
             held_started: Vec::new(),
             state: JobState::Idle,
+            queue: None,
             turn: None,
             history: Vec::new(),
             saved_events: 0,
@@ -2391,6 +2433,10 @@ impl FakeSession {
     fn publish_as(&mut self, event: SessionEvent, stamp: Stamp) {
         if let SessionEvent::State { state, .. } = &event {
             self.state = *state;
+            // Only a queued job has a place in line.
+            if *state != JobState::Queued {
+                self.queue = None;
+            }
         }
         self.live_seq += 1;
         let mut sent = StreamEvent::new(Seq(self.live_seq), event);

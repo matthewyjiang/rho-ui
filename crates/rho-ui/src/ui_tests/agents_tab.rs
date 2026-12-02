@@ -209,3 +209,77 @@ fn a_leads_agents_rows_share_one_height() {
         ui.shot(shot);
     }
 }
+
+/// A session another started that waits for a slot in the agent budget
+/// says its place in line in its rows, open here or not, and its card says
+/// what it waits for. Its own transcript says its turn waits, until it gets
+/// the slot.
+#[test]
+fn a_queued_session_says_where_it_waits() {
+    let mut ui = Harness::start("agents-queued", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.open_draft();
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.send("agents");
+    ui.wait_for_session("the turn to end with both children", |session| {
+        session.state() == &RunState::Idle
+            && session
+                .entries()
+                .iter()
+                .filter(|entry| matches!(entry, Entry::Child(_)))
+                .count()
+                == 2
+    });
+    let ix = ui
+        .session()
+        .entries()
+        .iter()
+        .position(|entry| {
+            matches!(entry, Entry::Child(call)
+                if call.link().session().map(SessionId::as_str) == Some(AGENTS_SESSION))
+        })
+        .expect("the started session's card");
+    let waits: &'static str = Box::leak(format!("child-{ix}-waits").into_boxed_str());
+    let status = format!("{}-status", agent_row(AGENTS_SESSION));
+    let status: &'static str = Box::leak(status.into_boxed_str());
+
+    ui.fake().queue_session(AGENTS_SESSION, 2);
+    advance_until(&mut ui, Duration::from_secs(1), "the place in line", |ui| {
+        ui.label(status).as_deref() == Some("Queued · 1 ahead")
+    });
+    ui.wait_for_label(waits, "Waits for a slot in the agent budget (10)");
+    ui.shot("queued");
+
+    let open: &'static str = Box::leak(format!("child-{ix}-open").into_boxed_str());
+    ui.click(open);
+    ui.wait_for_session("the queued session", |session| {
+        session.id().as_str() == AGENTS_SESSION
+    });
+    let header = |window: &Window| {
+        let found = window.try_find("worked-0");
+        found.and_then(|found| found.label().map(str::to_owned))
+    };
+    ui.wait_until("its turn waiting", |window, _, _| {
+        header(window).is_some_and(|label| label.ends_with("· waiting for a slot"))
+    });
+    assert_eq!(ui.session().delay(), Some(Delay::Queued));
+    // Open here, its row still says its place in line.
+    let row = format!("session-local-{AGENTS_SESSION}");
+    let queued: &'static str = Box::leak(format!("{row}-queued").into_boxed_str());
+    ui.wait_for_label(queued, "Queued · 1 ahead");
+    ui.shot("queued-session");
+
+    // Its slot comes: it works, and its row says so.
+    ui.fake().admit_session(AGENTS_SESSION);
+    ui.wait_until("its turn running", |window, _, _| {
+        header(window)
+            .is_some_and(|label| label.starts_with("Working for ") && !label.contains('·'))
+    });
+    assert_eq!(ui.session().delay(), None);
+    let working = format!("{row}-busy");
+    ui.wait_until("its row working", |window, _, _| {
+        is_visible(window, working.clone()) && !is_visible(window, queued)
+    });
+}

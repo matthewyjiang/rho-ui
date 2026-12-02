@@ -1820,7 +1820,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         created_at: 0,
         updated_at: session.updated_at,
         error: None,
-        queue: None,
+        queue: session.queue,
         worktree: None,
         worktree_stale: false,
         child: child(session),
