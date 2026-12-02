@@ -37,8 +37,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, relative, rems, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity,
-    Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{PullRequestDetail, PullRequestId, PullRequestSummary};
 
@@ -252,21 +252,6 @@ impl PullRequestSurface {
         let site = self.prs.read(cx).picture_site(&self.shown(), cx);
         self.pictures
             .update(cx, |pictures, cx| pictures.set_site(site, cx));
-    }
-
-    /// Whether the page, the comment box, or the form to link a PR has the
-    /// keyboard.
-    pub(super) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
-        let comment = self
-            .pr
-            .comment_box
-            .as_ref()
-            .is_some_and(|(input, _)| input.focus_handle(cx).is_focused(window));
-        let link = self
-            .link_form
-            .as_ref()
-            .is_some_and(|form| form.has_keyboard(window, cx));
-        self.page.has_keyboard(window) || comment || link
     }
 
     /// The PR on screen, if one is.

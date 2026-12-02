@@ -36,12 +36,6 @@ pub(super) struct LinkForm {
     _events: Subscription,
 }
 
-impl LinkForm {
-    pub(super) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
-        self.input.focus_handle(cx).is_focused(window)
-    }
-}
-
 /// The surface's last unlink of the PR it shows.
 #[derive(Default)]
 pub(super) enum Unlinking {

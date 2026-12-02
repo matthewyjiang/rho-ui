@@ -794,11 +794,6 @@ impl SessionView {
         matches!(self.role, Role::Main)
     }
 
-    /// Whether something in the view has the keyboard.
-    pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
-        self.focus_handle.contains_focused(window, cx)
-    }
-
     /// The session at the top of this one's nesting: itself, unless it is
     /// a subagent's or a side chat.
     pub(crate) fn root_id(&self, cx: &App) -> SessionKey {
@@ -906,6 +901,12 @@ impl SessionView {
         } else {
             NEW_SESSION
         }
+    }
+
+    /// The view's own focus, in none of its fields: keys typed there reach
+    /// nothing, while its shortcuts and the app's work.
+    pub(crate) fn view_focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
     }
 
     /// Where the keyboard goes when the session is shown: its composer, or
