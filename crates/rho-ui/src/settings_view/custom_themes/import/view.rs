@@ -53,12 +53,6 @@ impl Render for Import {
             .child(source);
         v_flex()
             .gap(space::GROUP)
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("A GPUI Kit theme file, or one that extends any theme here."),
-            )
             .child(target)
             .children(paste)
             .children(self.trouble.clone().map(|trouble| {
@@ -145,12 +139,9 @@ impl Import {
                 .gap(space::SIBLING)
                 .child(
                     div().id("theme-file-problem-notice").test_support().child(
-                        Alert::error(
-                            "theme-file-problem",
-                            format!("{why} Fix it and drop it again."),
-                        )
-                        .title(format!("{} didn't read", file.name))
-                        .small(),
+                        Alert::error("theme-file-problem", why.to_string())
+                            .title(format!("{} didn't read", file.name))
+                            .small(),
                     ),
                 )
                 .child(

@@ -449,13 +449,8 @@ impl Connection {
     pub(super) fn shell_slot(&self) -> Result<OwnedSemaphorePermit, String> {
         Arc::clone(&self.shells).try_acquire_owned().map_err(|_| {
             format!(
-                "rho-ui runs at most {MAX_SHELLS} terminals on {host}, the ssh sessions \
-                 sshd allows on their connection by default (MaxSessions); this would be \
-                 terminal {asked}. Exit a shell on {host}, or close a terminal pane (a pane \
-                 keeps a shell for each of the machine's sessions it has shown), to open \
-                 another.",
-                host = self.host,
-                asked = MAX_SHELLS + 1,
+                "At most {MAX_SHELLS} terminals can run on {}. Close a terminal to open another.",
+                self.host,
             )
         })
     }

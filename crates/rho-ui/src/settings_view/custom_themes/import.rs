@@ -50,7 +50,7 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) {
     let paste = cx.new(|cx| {
         TextareaState::new(window, cx)
             .auto_grow(ROWS.0, ROWS.1)
-            .placeholder("Paste a GPUI Kit theme file")
+            .placeholder("Paste theme JSON")
     });
     let view = cx.new(|cx| {
         // On a change of text only: the field notifies on each blink too.

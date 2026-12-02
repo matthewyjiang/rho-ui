@@ -227,7 +227,6 @@ impl SettingsView {
             page = page.group(SettingGroup::new().item(machine_picker(
                 machines,
                 &machine,
-                "Each machine's Rho keeps its own sign-ins.",
                 view.clone(),
                 Self::pick_providers_machine,
             )));
@@ -271,12 +270,7 @@ impl SettingsView {
             .cloned()
             .collect();
         if !offered.is_empty() {
-            let description = if items.is_empty() {
-                "Rho isn't signed in to any provider here. Add one with an account or an API key."
-            } else {
-                "Sign in to another, with an account or an API key."
-            };
-            items.push(add_item(&machine, offered, description, view.clone()));
+            items.push(add_item(&machine, offered, view.clone()));
         }
         if items.is_empty() {
             items.push(SettingItem::new(
@@ -302,14 +296,9 @@ impl SettingsView {
         cx: &App,
     ) -> SettingItem {
         let chosen_by = match store.selected_by {
-            StoreSelectedBy::Default => {
-                "Nothing has chosen one, so Rho uses the OS keyring. Choose where new sign-ins go."
-            }
-            StoreSelectedBy::Environment => "RHO_CREDENTIAL_STORE chooses it; change it there.",
-            StoreSelectedBy::Config => {
-                "Chosen in Rho's config. Sign-ins saved before a change stay where they were."
-            }
-            _ => "Chosen by something this version of rho-ui doesn't know.",
+            StoreSelectedBy::Default | StoreSelectedBy::Config => None,
+            StoreSelectedBy::Environment => Some("Set by RHO_CREDENTIAL_STORE.".to_owned()),
+            _ => Some("Chosen by something this version of rho-ui doesn't know.".to_owned()),
         };
         let notes = [
             store
@@ -322,10 +311,10 @@ impl SettingsView {
                 .store_problem(machine)
                 .map(|why| format!("Couldn't change it: {why}")),
         ];
-        let description = std::iter::once(chosen_by.to_owned())
+        let lines: Vec<String> = chosen_by
+            .into_iter()
             .chain(notes.into_iter().flatten())
-            .collect::<Vec<_>>()
-            .join("\n");
+            .collect();
         // A store or a choice this version doesn't know is shown, not
         // changed.
         let known = STORES.iter().find(|(kind, _, _)| *kind == store.store);
@@ -356,7 +345,10 @@ impl SettingsView {
             Some(&(_, _, name)) => value(name, Tone::Plain),
             None => value("Another store", Tone::Plain),
         };
-        SettingItem::new("Credential store", field).description(description)
+        super::described(
+            SettingItem::new("Credential store", field),
+            (!lines.is_empty()).then(|| lines.join("\n")),
+        )
     }
 
     /// One listed profile: its label, provider and how it signs in, with
@@ -460,7 +452,6 @@ fn how(kind: AuthKind) -> &'static str {
 fn add_item(
     machine: &MachineId,
     offered: Vec<AuthSummary>,
-    description: &'static str,
     view: WeakEntity<SettingsView>,
 ) -> SettingItem {
     let keywords: Vec<SharedString> = offered.iter().map(profile_keyword).collect();
@@ -506,9 +497,7 @@ fn add_item(
                 menu
             })
     });
-    SettingItem::new("Add a provider", field)
-        .description(description)
-        .keywords(keywords)
+    SettingItem::new("Add a provider", field).keywords(keywords)
 }
 
 /// What finds a profile in the page's search besides its label.

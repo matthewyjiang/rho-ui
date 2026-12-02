@@ -84,10 +84,6 @@ impl SettingsView {
                 })
         });
         let refresh_item = SettingItem::new("Model lists", field)
-            .description(
-                "Rho fetches a provider's models when you sign in. Refresh to pick up models \
-                 released since, and the models.dev catalog of their names and limits.",
-            )
             .keywords(["refresh models", "models.dev catalog"]);
         let answer = match refresh {
             Some(ModelRefresh::Done(answer)) => Some(answer.clone()),
@@ -131,7 +127,7 @@ fn answer_item(answer: Result<ModelRefreshResponse, SharedString>) -> SettingIte
                             .gap(space::SIBLING)
                             .text_color(theme.muted_foreground)
                             .child(Icon::new(Lucide::Info).small())
-                            .child("No provider Rho is signed in to here lists its models."),
+                            .child("No signed-in provider lists models."),
                     )
                 })
                 .children(answer.lists.iter().filter_map(|list| list_row(list, cx)))
@@ -183,7 +179,7 @@ fn outcome_row(
             Lucide::CircleX,
             theme.danger,
             "Failed".into(),
-            Some(format!("{} The list Rho had stays.", sentence(message))),
+            Some(sentence(message)),
         ),
         _ => return None,
     };

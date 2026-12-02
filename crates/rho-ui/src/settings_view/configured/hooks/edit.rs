@@ -137,10 +137,6 @@ impl Where {
 
 /// The row heading the group, with Add hook….
 pub(super) fn item(target: Where) -> SettingItem {
-    let about = format!(
-        "Rho runs your command when a session on {} does what it waits for.",
-        target.place
-    );
     let field = SettingField::render(move |options, _, cx| {
         let held = target.configured.read(cx).hooks_busy(&target.machine);
         let target = target.clone();
@@ -160,7 +156,7 @@ pub(super) fn item(target: Where) -> SettingItem {
                 }),
         )
     });
-    SettingItem::new("Add a hook", field).description(about)
+    SettingItem::new("Add a hook", field)
 }
 
 /// What the dialog opens on: a new draft adds a hook, one read from its

@@ -1907,12 +1907,10 @@ fn skew_alert(machine: &MachineId, on: &str, why: String) -> Alert {
 /// run another version.
 fn skew_note(version: &str, restart_runs: Option<&str>) -> String {
     match restart_runs {
-        Some(installed) => format!(
-            "Requests may fail. Its daemon runs Rho {version}, but Rho {installed} is installed \
-             there: restarting it runs that."
-        ),
-        None => "Requests may fail. Update whichever of Rho and rho-ui is older, then restart it."
-            .to_owned(),
+        Some(installed) => {
+            format!("Requests may fail. Running Rho {version}; Rho {installed} is installed.")
+        }
+        None => "Requests may fail. Update Rho or rho-ui and restart.".to_owned(),
     }
 }
 
@@ -2580,7 +2578,7 @@ fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow) -> PopupMenuItem {
                     .entrance(DialogEntrance::Fade)
                     .icon(Icon::new(Lucide::Trash).text_color(cx.theme().danger))
                     .title(format!("Delete “{title}”?"))
-                    .description("Rho deletes the saved session. This can't be undone.")
+                    .description("This can't be undone.")
                     .confirm()
                     .ok_text("Delete")
                     .ok_variant(ButtonVariant::Danger)

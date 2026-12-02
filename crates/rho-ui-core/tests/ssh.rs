@@ -308,7 +308,7 @@ fn a_machine_runs_at_most_max_shells_and_a_dropped_control_hangs_up() {
         // Its control and output stay, so nothing but the limit ends it.
         let over = open();
         match within("the shell past the limit", over.ended.wait()).await {
-            Err(ShellError::NotStarted(why)) if why.contains(&format!("at most {MAX_SHELLS}")) => {}
+            Err(ShellError::NotStarted(why)) if why.contains(&format!("At most {MAX_SHELLS}")) => {}
             other => panic!("not the limit: {other:?}"),
         }
 

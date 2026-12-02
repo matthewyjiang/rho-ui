@@ -82,7 +82,7 @@ fn login_row(profile: &AuthSummary, target: &str, to: Result<&[AuthSummary], &st
     match there {
         Some(there) if there.status == AuthStatus::SignedIn => None,
         Some(_) => {
-            let why = format!("Logins aren't copied: sign in on {target}");
+            let why = format!("Sign in on {target}");
             let offer = Offer::SignIn {
                 auth: profile.auth.clone(),
             };

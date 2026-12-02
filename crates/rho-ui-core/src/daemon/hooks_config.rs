@@ -29,10 +29,7 @@ pub enum HookEditError {
     #[error("{0} is in the hooks file already")]
     Taken(String),
     /// The hook changed in its file since the draft was read from it.
-    #[error(
-        "{0} changed in its hooks file since this was opened. Cancel, then edit it again to \
-         start from what it holds now."
-    )]
+    #[error("{0} changed in its hooks file since this opened")]
     Changed(String),
     /// The draft lacks something; the form says what first.
     #[error("the hook lacks something: {0:?}")]

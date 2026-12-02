@@ -158,23 +158,6 @@ impl ThemePicker {
         }
     }
 
-    /// What Enter does besides, when [`Self::mode`] isn't the one showing.
-    fn note(&self, cx: &App) -> Option<String> {
-        let appearance = cx.global::<Settings>().appearance;
-        let wanted = Appearance::from(self.mode).label().to_lowercase();
-        let showing = appearance.mode(cx.window_appearance());
-        if showing == self.mode {
-            None
-        } else if appearance.after_choosing(self.mode) != appearance {
-            Some(format!("Choosing one switches rho-ui to {wanted}."))
-        } else {
-            let now = Appearance::from(showing).label().to_lowercase();
-            Some(format!(
-                "Your desktop is {now}: a {wanted} theme shows when it turns {wanted}."
-            ))
-        }
-    }
-
     /// `theme`'s row: its file's name where it's a custom theme, and
     /// marked as in use when it's the saved one.
     fn item(&self, theme: &Offered, cx: &App) -> CommandItem {
@@ -236,7 +219,6 @@ impl Render for ThemePicker {
             })
             .collect();
         let saved = self.saved.name().clone();
-        let note = self.note(cx);
         let mode = Appearance::from(self.mode).label().to_lowercase();
         // Weak: Kit's state keeps these callbacks, and this view keeps it.
         let (on_select, on_confirm) = (cx.weak_entity(), cx.weak_entity());
@@ -274,7 +256,6 @@ impl Render for ThemePicker {
                                     .map(|button| div().flex_none().child(button)),
                             ),
                     )
-                    .children(note.clone())
             });
         for group in groups {
             command = command.group(group);
@@ -320,7 +301,6 @@ fn customize_button(view: &WeakEntity<ThemePicker>, cx: &App) -> Option<Button> 
             .small()
             .icon(Lucide::SquarePen)
             .label("Customize")
-            .tooltip("Write a theme file that extends this one, and open it")
             .on_click(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| this.customize(window, cx));
             })

@@ -247,25 +247,19 @@ impl SettingsView {
             .collect();
         let this_machine = SettingGroup::new()
             .title("This machine")
-            .item(
-                SettingItem::new(
-                    Field::Name.title(),
-                    field_input(Field::Name, &local, machines, &self.machines.local_name),
-                )
-                .description(NAME_NOTE),
-            )
-            .item(
-                SettingItem::new(
-                    Field::CloneFolder.title(),
-                    field_input(
-                        Field::CloneFolder,
-                        &local,
-                        machines,
-                        &self.machines.local_clone_folder,
-                    ),
-                )
-                .description(CLONE_FOLDER_NOTE),
-            );
+            .item(SettingItem::new(
+                Field::Name.title(),
+                field_input(Field::Name, &local, machines, &self.machines.local_name),
+            ))
+            .item(SettingItem::new(
+                Field::CloneFolder.title(),
+                field_input(
+                    Field::CloneFolder,
+                    &local,
+                    machines,
+                    &self.machines.local_clone_folder,
+                ),
+            ));
         SettingPage::new("Machines")
             .icon(Lucide::Server)
             .header_style(&super::page_header())
@@ -275,21 +269,17 @@ impl SettingsView {
             .groups(self.sync_groups(cx))
     }
 
-    /// The field to add a machine by its SSH host, with a note that says
-    /// which hosts work, or why the typed one can't be added.
+    /// The field to add a machine by its SSH host, with why the typed one
+    /// can't be added once Add was pressed.
     fn add_group(&self, cx: &mut Context<'_, Self>) -> SettingGroup {
         let input = self.machines.new_host.clone();
         let problem = self.machines.problem.clone();
         let view = cx.entity().downgrade();
-        let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         SettingGroup::new()
             .title("Add machine")
             .item(SettingItem::render(move |options, _, _| {
                 let view = view.clone();
-                let note: SharedString = problem
-                    .clone()
-                    .unwrap_or_else(|| "Any host ssh reaches without a password prompt.".into());
                 v_flex()
                     .w_full()
                     .gap_1()
@@ -314,15 +304,15 @@ impl SettingsView {
                                     }),
                             ),
                     )
-                    .child(
+                    .children(problem.clone().map(|note| {
                         div()
                             .id("new-machine-note")
                             .test_support()
                             .aria_label(note.clone())
                             .text_xs()
-                            .text_color(if problem.is_some() { danger } else { muted })
-                            .child(note),
-                    )
+                            .text_color(danger)
+                            .child(note)
+                    }))
             }))
     }
 }
@@ -336,27 +326,18 @@ fn machine_group(fields: &RemoteFields, machines: &Machines) -> SettingGroup {
     let remove_name = SharedString::from(format!("Remove {}", machines.spoken_label(&id)));
     SettingGroup::new()
         .title(host.clone())
-        .item(
-            SettingItem::new(
-                Field::Name.title(),
-                field_input(Field::Name, &id, machines, &fields.name),
-            )
-            .description(NAME_NOTE),
-        )
-        .item(
-            SettingItem::new(
-                Field::Rho.title(),
-                field_input(Field::Rho, &id, machines, &fields.rho),
-            )
-            .description("Use an absolute path if ssh can't find it."),
-        )
-        .item(
-            SettingItem::new(
-                Field::CloneFolder.title(),
-                field_input(Field::CloneFolder, &id, machines, &fields.clone_folder),
-            )
-            .description(CLONE_FOLDER_NOTE),
-        )
+        .item(SettingItem::new(
+            Field::Name.title(),
+            field_input(Field::Name, &id, machines, &fields.name),
+        ))
+        .item(SettingItem::new(
+            Field::Rho.title(),
+            field_input(Field::Rho, &id, machines, &fields.rho),
+        ))
+        .item(SettingItem::new(
+            Field::CloneFolder.title(),
+            field_input(Field::CloneFolder, &id, machines, &fields.clone_folder),
+        ))
         .item(
             SettingItem::new(
                 "Remove machine",
@@ -544,12 +525,6 @@ fn icon_grid(
 fn set_icon(machine: &MachineId, icon: MachineIcon, cx: &mut App) {
     update(cx, |settings| settings.set_icon(machine, icon));
 }
-
-/// What a Name field says under it.
-const NAME_NOTE: &str = "Shown, with its icon, beside what runs on it.";
-
-/// What a clone folder field says under it; the field shows the default.
-const CLONE_FOLDER_NOTE: &str = "Where the project list clones repositories.";
 
 /// Sets this machine's name, [`machines::LOCAL`] when emptied.
 fn set_local_label(label: &str, cx: &mut App) {

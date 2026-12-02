@@ -573,25 +573,19 @@ impl SessionView {
             Then::Edit { prompt, undo } => {
                 // Over an empty composer only, so Undo can tell it apart.
                 let given = self.composer.read(cx).is_empty(cx).then(|| prompt.clone());
-                let text = format!(
-                    "Continuing from before “{}”. The later turns stay as another version.",
-                    snippet(&prompt)
-                );
+                let text = format!("Continuing from before “{}”.", snippet(&prompt));
                 self.give_back(prompt.into(), window, cx);
                 (text, Undo { to: undo, given })
             }
             Then::Continue { prompt, undo } => (
-                format!(
-                    "Continuing from the reply to “{}”. The later turns stay as another version.",
-                    snippet(&prompt)
-                ),
+                format!("Continuing from the reply to “{}”.", snippet(&prompt)),
                 Undo {
                     to: undo,
                     given: None,
                 },
             ),
             Then::Branch { undo } => (
-                "Continuing on another branch. The turns you left stay in History.".to_owned(),
+                "Switched branch.".to_owned(),
                 Undo {
                     to: undo,
                     given: None,

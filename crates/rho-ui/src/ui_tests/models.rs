@@ -138,8 +138,8 @@ fn a_model_search_without_a_match_refreshes_the_lists() {
 
     // Another search hasn't been refreshed for.
     ui.act(|window, cx| window.input("x", cx));
-    ui.wait_until("the note, not the problem", |window, _, _| {
-        is_visible(window, "model-refresh-note") && !is_visible(window, "model-refresh-problem")
+    ui.wait_until("the problem clears on a new search", |window, _, _| {
+        is_visible(window, "model-none") && !is_visible(window, "model-refresh-problem")
     });
     ui.act(|window, cx| window.press("backspace", cx));
 

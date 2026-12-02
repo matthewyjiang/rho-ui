@@ -108,7 +108,6 @@ impl SettingsView {
             page = page.group(SettingGroup::new().item(machine_picker(
                 machines,
                 &machine,
-                "Each machine's Rho keeps its own worktrees.",
                 view,
                 Self::pick_worktrees_machine,
             )));
@@ -176,14 +175,14 @@ fn checked(all: &[ReportedWorktree]) -> Summary {
     if total == 0 {
         return Summary {
             title: "No session worktrees".to_owned(),
-            about: Some("A session started in a new worktree adds one.".to_owned()),
+            about: None,
             removable: false,
         };
     }
     if removable == 0 {
         return Summary {
             title: "Nothing to remove".to_owned(),
-            about: Some(format!("All {total} are kept, for the reason beside each.")),
+            about: None,
             removable: false,
         };
     }

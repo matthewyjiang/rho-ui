@@ -90,17 +90,12 @@ impl ServerForm {
     fn head(&self, lines: &Lines<Spot>, cx: &mut Context<'_, Self>) -> [Field; 2] {
         let saving = matches!(self.phase, Phase::Saving);
         let editing = self.save == McpSave::Edit;
-        let hint = if editing {
-            "A server keeps its name. To rename it, add it again."
-        } else {
-            "Letters, digits, - and _."
-        };
         let mut name = field().label("Name").child(
             Input::new(&self.name)
                 .id("mcp-name")
                 .disabled(saving || editing),
         );
-        name = lined(name, lines.at(Spot::Name), Some(hint), "mcp-name-line");
+        name = lined(name, lines.at(Spot::Name), None, "mcp-name-line");
         let pick = cx.entity().downgrade();
         let runs = field().label("Runs").child(
             TabBar::new("mcp-runs")
@@ -131,13 +126,7 @@ impl ServerForm {
                 let mut command = field()
                     .label("Command")
                     .child(Input::new(&self.command).id("mcp-command").disabled(saving));
-                let hint = "Split into arguments as a shell would; no shell runs it.";
-                command = lined(
-                    command,
-                    lines.at(Spot::Command),
-                    Some(hint),
-                    "mcp-command-line",
-                );
+                command = lined(command, lines.at(Spot::Command), None, "mcp-command-line");
                 let folder = field()
                     .label("Folder")
                     .child(Input::new(&self.folder).id("mcp-folder").disabled(saving));
@@ -198,7 +187,6 @@ impl ServerForm {
                     .label("Test connection")
                     .loading(testing)
                     .disabled(saving || testing)
-                    .tooltip("Starts it as a session would, lists its tools, and stops it. Saves nothing.")
                     .on_click(move |_, _, cx| {
                         let _ = test.update(cx, ServerForm::test_connection);
                     }),
@@ -235,24 +223,6 @@ impl Render for ServerForm {
             .children(self.head(&lines, cx))
             .children(self.reach(&lines))
             .child(self.values_field(&lines, cx));
-        let theme = cx.theme();
-        let saved_in = h_flex()
-            .gap(space::SIBLING)
-            .px_3()
-            .py_2()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .text_sm()
-            .child(
-                Icon::new(Lucide::Server)
-                    .small()
-                    .text_color(theme.muted_foreground),
-            )
-            .child(format!(
-                "Saved in {} on {}. Every session there can use it.",
-                self.target.config, self.target.place
-            ));
         let tested = match &self.test {
             Test::Said(tested) => Some(tested.alert("mcp-tested", cx)),
             Test::Idle | Test::Running { .. } => None,
@@ -266,7 +236,6 @@ impl Render for ServerForm {
             .test_support()
             .gap_3()
             .child(form)
-            .child(saved_in)
             .children(tested)
             .children(refusal)
             .child(self.footer(cx))

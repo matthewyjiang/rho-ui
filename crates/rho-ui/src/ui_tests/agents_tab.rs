@@ -252,7 +252,7 @@ fn a_queued_session_says_where_it_waits() {
     advance_until(&mut ui, Duration::from_secs(1), "the place in line", |ui| {
         ui.label(status).as_deref() == Some("Queued · 1 ahead")
     });
-    ui.wait_for_label(waits, "Waits for a slot in the agent budget (10)");
+    ui.wait_for_label(waits, "Waiting for a slot (10)");
     ui.shot("queued");
 
     let open: &'static str = Box::leak(format!("child-{ix}-open").into_boxed_str());

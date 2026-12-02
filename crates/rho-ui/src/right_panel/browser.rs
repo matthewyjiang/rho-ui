@@ -476,7 +476,7 @@ impl BrowserSurface {
                 "browser-refused",
                 Icon::new(Lucide::TriangleAlert),
                 "Can't show this tab",
-                why.clone(),
+                Some(why.clone()),
             ),
             (None, Some(Watch::Live(viewport))) => {
                 let ratio = aspect(size(
@@ -556,31 +556,32 @@ fn fit(area: (u32, u32), viewport: BrowserViewport) -> f64 {
     width.min(height)
 }
 
-/// A state of the browser with no tab to show: an icon, what it is, and
-/// what comes next.
+/// A state of the browser with no tab to show: an icon, a title, and optional detail.
 fn state_of(
     id: &'static str,
     icon: impl IntoElement,
     title: &'static str,
-    text: impl Into<SharedString>,
+    text: Option<SharedString>,
 ) -> AnyElement {
     acting_state(id, icon, title, text, None)
 }
 
-/// As [`state_of`], with `action` under the text.
+/// As [`state_of`], with `action` under the header.
 fn acting_state(
     id: &'static str,
     icon: impl IntoElement,
     title: &'static str,
-    text: impl Into<SharedString>,
+    text: Option<SharedString>,
     action: Option<AnyElement>,
 ) -> AnyElement {
-    let empty = Empty::new().h_full().header(
-        EmptyHeader::new()
-            .media(EmptyMedia::new().child(icon))
-            .title(EmptyTitle::new().child(title))
-            .description(EmptyDescription::new().child(text.into())),
-    );
+    let header = EmptyHeader::new()
+        .media(EmptyMedia::new().child(icon))
+        .title(EmptyTitle::new().child(title));
+    let header = match text {
+        Some(text) => header.description(EmptyDescription::new().child(text)),
+        None => header,
+    };
+    let empty = Empty::new().h_full().header(header);
     div()
         .id(id)
         .test_support()
@@ -642,22 +643,20 @@ fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>) -> AnyE
             "browser-no-tabs",
             Icon::new(Lucide::AppWindow),
             "No tabs are open",
-            "Open one, or hand the browser back.",
+            None,
             new_tab,
         ),
         BrowserState::Running => state_of(
             "browser-no-tabs",
             Icon::new(Lucide::AppWindow),
             "No tabs are open",
-            "The agent's next page opens in a new one, or take the browser over to open one.",
+            None,
         ),
-        // rho's browser downloads chrome-headless-shell on its first start:
-        // 133 MB for linux64 (rho-browser's `install.rs`).
         BrowserState::Starting => state_of(
             "browser-starting",
             Spinner::new(),
             "Starting the browser…",
-            "Its first start on a machine downloads it first, about 133 MB.",
+            None,
         ),
         // How long it sat idle is rho's `[browser] unload_idle_after`,
         // which nothing on the wire says.
@@ -686,7 +685,6 @@ impl BrowserSurface {
         cx: &Context<'_, Self>,
     ) -> Option<impl IntoElement> {
         let state = self.watch.as_ref().map(|watch| &watch.state);
-        let driving = self.driving(cx);
         let theme = cx.theme();
         let refused = self.driving.refused.clone().map(|why| {
             div()
@@ -707,15 +705,9 @@ impl BrowserSurface {
         (shown.is_some() || refused.is_some()).then(|| {
             let drawn = shown.is_some_and(|tab| self.frames.of(tab).is_some());
             let said = match state {
-                Some(Watch::Live(viewport)) if drawn && driving => format!(
-                    "Live · {}×{} · your input goes to the page",
-                    viewport.width, viewport.height
-                ),
-                Some(Watch::Live(viewport)) if drawn => {
-                    format!("Live · {}×{}", viewport.width, viewport.height)
-                }
-                Some(Watch::Ended) => "The stream stopped".to_owned(),
-                _ => "Waiting for the page…".to_owned(),
+                Some(Watch::Live(_)) if drawn => "Live",
+                Some(Watch::Ended) => "The stream stopped",
+                _ => "Waiting for the page…",
             };
             h_flex()
                 .id("browser-status")

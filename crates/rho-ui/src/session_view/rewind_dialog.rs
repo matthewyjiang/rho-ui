@@ -219,19 +219,15 @@ fn body(shown: &Rc<Shown>, cx: &App) -> AnyElement {
 fn what(shown: &Shown, written: usize, goes_back: Option<bool>) -> String {
     match goes_back {
         Some(true) => format!(
-            "Puts back {} that this message's turn and the ones after it changed, and continues \
-             the conversation from before “{}”. Rewound files can't be brought back.",
+            "Reverts {} and continues before “{}”. This can't be undone.",
             files(written),
             snippet(&shown.asked.prompt)
         ),
         Some(false) => format!(
-            "This message's turn took no checkpoint. Puts back {} the turns after it changed, \
-             and continues the conversation from before the first that took one. Rewound files \
-             can't be brought back.",
+            "No checkpoint on that turn. Reverts {} from later turns. This can't be undone.",
             files(written)
         ),
-        None => "Some files changed since rho's turns, so rho leaves them as they are. Because \
-                 not every file can go back, the conversation stays where it is."
+        None => "Some files changed since; they will be kept and the conversation stays here."
             .to_owned(),
     }
 }
@@ -260,16 +256,12 @@ fn confirm(shown: &Rc<Shown>, written: usize, goes_back: Option<bool>) -> Button
 }
 
 /// File `n`'s row: what the rewind does to it, its path from `cwd`, and
-/// why.
+/// why when kept unexpectedly.
 fn file_row(n: usize, file: &RewindFile, cwd: &Path, cx: &App) -> AnyElement {
     let (tag, why) = match file.action {
-        RewindAction::Restore => (Tag::secondary(), "back to before the turns"),
-        RewindAction::Recreate => (Tag::secondary(), "the turns deleted it"),
-        RewindAction::Delete => (Tag::secondary(), "the turns created it"),
-        RewindAction::Conflict => (Tag::warning(), "changed since: stays as it is"),
-        RewindAction::Unsupported => (Tag::warning(), "rho couldn't capture it: stays as it is"),
-        RewindAction::Unchanged => (Tag::secondary(), "already as it was"),
-        _ => (Tag::secondary(), "stays as it is"),
+        RewindAction::Conflict => (Tag::warning(), Some("changed since")),
+        RewindAction::Unsupported => (Tag::warning(), Some("not captured")),
+        _ => (Tag::secondary(), None),
     };
     let label = match file.action {
         RewindAction::Restore => "Restore",
@@ -292,13 +284,13 @@ fn file_row(n: usize, file: &RewindFile, cwd: &Path, cx: &App) -> AnyElement {
                 .font_family(cx.theme().mono_font_family.clone())
                 .child(path.display().to_string()),
         )
-        .child(
+        .children(why.map(|why| {
             div()
                 .flex_none()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(why),
-        )
+                .child(why)
+        }))
         .into_any_element()
 }
 

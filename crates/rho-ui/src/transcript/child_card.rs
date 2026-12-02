@@ -15,9 +15,7 @@ use gpui_kit::{
     div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled,
 };
-use rho_ui_core::{
-    CallLink, Child, ChildCall, ChildRole, NoticeTone, QueueBudget, QueuePlace, Runtime,
-};
+use rho_ui_core::{CallLink, Child, ChildCall, NoticeTone, QueuePlace, Runtime};
 
 use crate::design::space;
 use crate::rail::{Link, OpenHandler};
@@ -90,19 +88,15 @@ pub(crate) fn render(
             .text_color(theme.muted_foreground)
             .child(glyph()),
     };
-    let (role, target) = match call.link() {
-        CallLink::Subagent { session, .. } => (
-            ChildRole::Delegated,
-            session.clone().map(|session| Link::Subagent {
-                session,
-                title: title.clone(),
-            }),
-        ),
+    let target = match call.link() {
+        CallLink::Subagent { session, .. } => session.clone().map(|session| Link::Subagent {
+            session,
+            title: title.clone(),
+        }),
         CallLink::Started(session) | CallLink::Named(session) => {
-            (ChildRole::Started, Some(Link::Session(session.clone())))
+            Some(Link::Session(session.clone()))
         }
     };
-    let (ends, ends_says) = sidebar::ends(role);
     let open_label = if asks { "Open to answer" } else { "Open" };
     // One line under the title: where a queued child waits, else what a
     // subagent returned.
@@ -147,28 +141,19 @@ pub(crate) fn render(
                     .child(text),
             )
         })
-        .child(
-            h_flex()
-                .gap_1()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(Icon::new(ends).xsmall())
-                .child(ends_says)
-                .child(div().flex_1())
-                .children(target.map(|target| open_button(&id, target, open_label, open))),
-        )
+        .when_some(target, |card, target| {
+            card.child(
+                h_flex()
+                    .justify_end()
+                    .child(open_button(&id, target, open_label, open)),
+            )
+        })
         .into_any_element()
 }
 
-/// What a queued child waits for, and how many run at once there: "Waits
-/// for a slot in the agent budget (10)".
+/// What a queued child waits for, and how many run at once there.
 fn waits_for(place: QueuePlace) -> String {
-    let budget = match place.budget {
-        QueueBudget::Agents => "the agent budget",
-        QueueBudget::ClaudeAgents => "Claude Code's budget",
-        QueueBudget::Other => "its budget",
-    };
-    format!("Waits for a slot in {budget} ({})", place.limit)
+    format!("Waiting for a slot ({})", place.limit)
 }
 
 /// The gist of what `call`'s subagent returned, if it did: the result's

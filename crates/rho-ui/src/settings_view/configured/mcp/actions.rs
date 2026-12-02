@@ -13,7 +13,7 @@ use gpui_kit::{IntoElement, ParentElement as _, Styled as _};
 
 use super::edit::{self, Opened, Where};
 use super::paste;
-use crate::{design::space, settings_view::described};
+use crate::design::space;
 use rho_ui_core::McpServerDraft;
 
 /// The two buttons, at `size`.
@@ -44,7 +44,6 @@ pub(super) fn buttons(target: &Where, size: Size) -> impl IntoElement {
 
 /// The row above the servers.
 pub(super) fn item(target: Where) -> SettingItem {
-    let about = format!("Every session on {} can use it.", target.place);
     let field = SettingField::render(move |options, _, _| buttons(&target, options.size()));
-    described(SettingItem::new("Add a server", field), Some(about))
+    SettingItem::new("Add a server", field)
 }

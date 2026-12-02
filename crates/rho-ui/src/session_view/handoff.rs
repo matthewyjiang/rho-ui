@@ -629,16 +629,11 @@ impl SessionView {
         let writer = self.model_label(&offer.writer);
         let target = self.model_label(&offer.target);
         let what = if offer.can_compact {
-            format!(
-                "{writer} wrote them, so this session's requests leave them out. Compacting \
-                 on {writer} first turns the conversation, its reasoning included, into a \
-                 summary {target} can read."
-            )
+            Some(format!(
+                "{writer} wrote them. Compact first to carry them as a summary."
+            ))
         } else {
-            format!(
-                "{writer} wrote them, so this session's requests leave them out. Switching \
-                 back to {writer} keeps them."
-            )
+            Some(format!("{writer} wrote them."))
         };
         let compact = offer.can_compact.then(|| {
             let offer = offer.clone();
@@ -699,10 +694,7 @@ impl SessionView {
             id: "handoff-compacting",
             mark: Spinner::new().small().into_any_element(),
             title: format!("Compacting on {writer}, then switching to {target}"),
-            what: format!(
-                "The session moves to {target} once the compaction ends having shortened the \
-                 conversation. Stop keeps it on {writer}."
-            ),
+            what: None,
             border: cx.theme().border,
             close: None,
             actions: h_flex().child(stop).into_any_element(),
@@ -739,8 +731,8 @@ impl SessionView {
         let writer = self.model_label(&offer.writer);
         let target = self.model_label(&offer.target);
         let why = match because {
-            Because::NotShortened => "The compaction didn't shorten the conversation",
-            Because::Failed => "The compaction didn't finish",
+            Because::NotShortened => "The compaction didn't shorten the conversation.",
+            Because::Failed => "The compaction didn't finish.",
         };
         let anyway = {
             let offer = offer.clone();
@@ -764,10 +756,7 @@ impl SessionView {
                 .text_color(cx.theme().warning)
                 .into_any_element(),
             title: format!("Kept {writer}"),
-            what: format!(
-                "{why}, so the session stays on {writer} and its {} still reach the model.",
-                offer.noun
-            ),
+            what: Some(why.to_owned()),
             border: cx.theme().warning,
             close: Some(close_button(cx)),
             actions: h_flex().child(anyway).into_any_element(),
@@ -799,7 +788,7 @@ pub(super) struct Card {
     pub(super) id: &'static str,
     pub(super) mark: AnyElement,
     pub(super) title: String,
-    pub(super) what: String,
+    pub(super) what: Option<String>,
     pub(super) border: Hsla,
     pub(super) close: Option<Button>,
     pub(super) actions: AnyElement,
@@ -833,12 +822,12 @@ impl Card {
                     )
                     .children(self.close),
             )
-            .child(
+            .children(self.what.map(|what| {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(SharedString::from(self.what)),
-            )
+                    .child(SharedString::from(what))
+            }))
             .child(self.actions)
             .into_any_element()
     }

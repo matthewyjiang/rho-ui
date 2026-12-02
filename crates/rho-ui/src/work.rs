@@ -1103,7 +1103,7 @@ fn waiting_label(step: Step<'_>, calls: BrowserCalls, cx: &App) -> Option<AnyEle
                     .min_w_0()
                     .truncate()
                     .text_color(cx.theme().muted_foreground)
-                    .child("you're driving the browser; hand it back to let the agent go on"),
+                    .child("hand back the browser to continue"),
             )
             .into_any_element()
     })

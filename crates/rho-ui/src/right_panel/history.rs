@@ -193,28 +193,17 @@ impl HistorySurface {
 impl Render for HistorySurface {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let Some(history) = &self.history else {
-            return empty(message("Open a session to see its history.", None));
+            return empty(message("No session open.", None));
         };
         let icon = || Some(Icon::new(Lucide::ListTree).into_any_element());
         match history {
-            HistoryShown::Subagent => empty(message(
-                "A subagent's conversation follows the task it was given, so it has no \
-                 history to go back along.",
-                icon(),
-            )),
+            HistoryShown::Subagent => empty(message("Subagents have no history.", icon())),
             HistoryShown::Reading => empty(message(
                 "Reading the session's history…",
                 Some(Spinner::new().into_any_element()),
             )),
-            HistoryShown::Waiting => empty(message(
-                "The history shows once the session has loaded and no turn runs.",
-                icon(),
-            )),
-            HistoryShown::Failed => empty(message(
-                "Couldn't read the session's history. It is read again when the session \
-                 next changes.",
-                icon(),
-            )),
+            HistoryShown::Waiting => empty(message("Waiting for turn to end…", icon())),
+            HistoryShown::Failed => empty(message("Couldn't read history.", icon())),
             HistoryShown::Unserved => empty(message(
                 "This machine's Rho is too old for a session's history. Update Rho to 3.9 or \
                  newer.",
@@ -238,7 +227,7 @@ impl HistorySurface {
     fn render_tree(&self, cx: &Context<'_, Self>) -> AnyElement {
         if self.lines.is_empty() {
             return empty(message(
-                "Nothing yet. Each prompt shows here once its turn is saved.",
+                "No history yet.",
                 Some(Icon::new(Lucide::ListTree).into_any_element()),
             ));
         }

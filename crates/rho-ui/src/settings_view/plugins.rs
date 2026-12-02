@@ -108,7 +108,6 @@ impl SettingsView {
             head.push(machine_picker(
                 machines,
                 &spot.machine,
-                "Each machine's Rho has its own plugins.",
                 view.clone(),
                 Self::pick_configured_machine,
             ));
@@ -186,8 +185,7 @@ struct Rows<'a> {
 }
 
 impl Rows<'_> {
-    /// The row that says changes apply to new sessions, with Update all
-    /// when there are git installs, and Add plugin….
+    /// Update all (when there are git installs) and Add plugin….
     fn actions(&self) -> SettingItem {
         let git: Vec<PluginTarget> = self
             .plugins
@@ -199,13 +197,10 @@ impl Rows<'_> {
         let update_all = self
             .configured
             .update_all_state(&self.spot.machine, self.spot.workspace.as_ref());
-        let mut lines = vec![format!(
-            "Sessions already open keep the plugins they loaded. Installs and updates run \
-             git on {on}."
-        )];
-        if let Some(UpdateAllState::Said(said)) = &update_all {
-            lines.push(said.to_string());
-        }
+        let said = match &update_all {
+            Some(UpdateAllState::Said(said)) => Some(said.to_string()),
+            _ => None,
+        };
         let running = matches!(update_all, Some(UpdateAllState::Running));
         let (configured, spot, home) = (
             self.entity.clone(),
@@ -247,10 +242,7 @@ impl Rows<'_> {
                     }),
             )
         });
-        described(
-            SettingItem::new("Changes apply to new sessions", field),
-            Some(lines.join("\n")),
-        )
+        described(SettingItem::new("Add a plugin", field), said)
     }
 
     /// The group of `scope`'s plugins.
@@ -261,14 +253,8 @@ impl Rows<'_> {
             .filter(|plugin| plugin.scope == scope)
             .collect();
         let (title, none) = match scope {
-            PluginScope::Project => (
-                "Project plugins",
-                "None in this project. A project's plugins live in its .agents/plugins.",
-            ),
-            _ => (
-                "Your plugins",
-                "None yet. Add one from a folder or a git repository.",
-            ),
+            PluginScope::Project => ("Project plugins", "None in .agents/plugins."),
+            _ => ("Your plugins", "None."),
         };
         let group = SettingGroup::new().title(title);
         let untrusted = listed

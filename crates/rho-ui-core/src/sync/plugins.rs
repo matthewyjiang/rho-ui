@@ -216,8 +216,7 @@ pub(super) fn rows(from: &[Plugin], to: &[Plugin], source: &str, target: &str) -
         let action = Action::of(Some(plugin), there);
         let copy = match from_source(plugin, source) {
             Err(origin) => {
-                let why =
-                    format!("{origin}: install it on {target} from git, or link a folder there");
+                let why = format!("{origin}; install on {target} directly");
                 return Some(row(plugin, there, action, Copy::Cannot(why)));
             }
             Ok(copy) => copy,
@@ -226,9 +225,7 @@ pub(super) fn rows(from: &[Plugin], to: &[Plugin], source: &str, target: &str) -
             None => None,
             Some(there) => {
                 let Some(theirs) = restorable(there) else {
-                    let why = format!(
-                        "{target}'s copy came from a folder: Revert couldn't bring it back"
-                    );
+                    let why = format!("Installed from a local folder on {target}");
                     return Some(row(plugin, Some(there), action, Copy::Cannot(why)));
                 };
                 Some(theirs)
@@ -250,9 +247,7 @@ pub(super) fn rows(from: &[Plugin], to: &[Plugin], source: &str, target: &str) -
                     before: Some(copy),
                     after: None,
                 }),
-                None => Copy::Cannot(format!(
-                    "Copied from a folder on {target}: Revert couldn't bring it back"
-                )),
+                None => Copy::Cannot(format!("Installed from a local folder on {target}")),
             };
             Row {
                 source: None,
@@ -390,7 +385,7 @@ pub(super) fn revert_row(
                 item,
                 [show(before), show(after)],
                 "copied from a folder".to_owned(),
-                "It's a copy of a folder now, which Revert won't replace".to_owned(),
+                "Replaced with a local folder copy".to_owned(),
             );
         }
         Found::Copy(copy) => Some(copy),

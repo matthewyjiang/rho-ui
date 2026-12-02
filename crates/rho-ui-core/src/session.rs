@@ -1934,13 +1934,8 @@ impl Session {
                 return Some(self.push_notice(Notice {
                     tone: NoticeTone::Accent,
                     urgency: Urgency::NeedsYou,
-                    title: format!(
-                        "No answer came in time, so the agent continued with {fallback}"
-                    ),
-                    description: Some(format!(
-                        "{}\n\nThe agent continued with: {fallback}{assumed}",
-                        closed.title()
-                    )),
+                    title: format!("Timed out; continued with {fallback}"),
+                    description: Some(format!("{}{assumed}", closed.title())),
                     arrived,
                     card: false,
                     notification: None,

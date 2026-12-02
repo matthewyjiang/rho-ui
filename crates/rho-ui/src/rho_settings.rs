@@ -270,9 +270,9 @@ impl RhoSettings {
             Err(error) => {
                 entry.queued.clear();
                 let problem: SharedString = match error {
-                    DaemonError::Conflict(_) => "rho's settings changed elsewhere, so your \
-                        change didn't land. They show as they are now; make it again."
-                        .into(),
+                    DaemonError::Conflict(_) => {
+                        "Settings changed elsewhere; please try again.".into()
+                    }
                     other => format!("Your change didn't land: {other}").into(),
                 };
                 for answer in answering.into_iter().chain(entry.waiting.drain(..)) {
