@@ -16,14 +16,12 @@ use gpui_kit::{
     rems, Anchor, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use rho_ui_core::{
-    ConfiguredMcpServer, Enablement, McpServerDraft, McpServerSource, SessionMcpServerAnswer,
-    SessionMcpStatus,
-};
+use rho_ui_core::{ConfiguredMcpServer, Enablement, McpServerDraft, McpServerSource};
 
 use super::edit::{self, Opened, Where};
+use super::standing::Standing;
 use super::tested::Tested;
-use super::{reach, standing, McpPage};
+use super::{reach, McpPage};
 use crate::settings_view::configured::form::confirm_removal;
 use crate::{
     configured::{ChangeState, Configured, McpChange},
@@ -101,19 +99,18 @@ impl Edit {
     }
 }
 
-/// `server`'s row, as `live` sees it and its latest `change` left it; its
+/// `server`'s row, `standing` as a session found it and its latest `change` left it; its
 /// controls wait while a change to any server of its machine is on its
 /// way. With `edit`, its menu offers Edit…, and Add key when a session
 /// found a key missing.
 pub(super) fn server_item(
     server: &ConfiguredMcpServer,
-    live: Option<&SessionMcpServerAnswer>,
+    standing: Standing,
     change: Option<&ChangeState<McpChange>>,
     config: &str,
     page: &McpPage<'_>,
     edit: Option<Edit>,
 ) -> SettingItem {
-    let standing = standing(server, live, change);
     let lines: Vec<String> = reach(server)
         .into_iter()
         .chain(standing.why.clone())
@@ -135,9 +132,7 @@ pub(super) fn server_item(
         Some(ChangeState::Busy(McpChange::Set(enablement))) => *enablement == Enablement::Enabled,
         _ => server.enabled,
     };
-    let needs_key =
-        !standing.busy && live.is_some_and(|it| it.server.status == SessionMcpStatus::NeedsSecret);
-    let add_key = edit.clone().filter(|_| needs_key);
+    let add_key = edit.clone().filter(|_| standing.needs_key);
     let field = SettingField::render(move |options, _, cx| {
         let id = |part: &str| SharedString::from(format!("mcp-{part}-{identity}"));
         let label = format!("{identity}: {}", standing.text);

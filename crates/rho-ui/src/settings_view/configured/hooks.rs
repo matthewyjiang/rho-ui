@@ -158,21 +158,33 @@ fn known(event: HookEvent) -> HookEvent {
     }
 }
 
-/// The warning of a hooks file that doesn't load, which stops every hook.
+/// The warning of a hooks file that doesn't load. A session stops at the
+/// first file it can't load, the user's then the project's, and runs no
+/// hooks: the user's stops every session on the machine, the project's
+/// only those in the project.
 fn broken(list: &HooksListResponse, shown: &Shown<'_>) -> Option<SettingItem> {
     let file = list
         .files
         .iter()
         .find(|file| matches!(file.status, HooksFileStatus::Invalid { .. }))?;
-    let whose = match file.scope {
-        HooksFileScope::User => "Your hooks file",
-        _ => "The project's hooks file",
+    let project = list
+        .files
+        .iter()
+        .any(|file| file.scope == HooksFileScope::Project);
+    let text = match file.scope {
+        HooksFileScope::User if project => format!(
+            "Your hooks file doesn't load, so sessions on {} run no hooks, including the \
+             project's, until it's fixed.",
+            shown.place()
+        ),
+        HooksFileScope::User => format!(
+            "Your hooks file doesn't load, so sessions on {} run no hooks until it's fixed.",
+            shown.place()
+        ),
+        _ => "The project's hooks file doesn't load, so sessions in the project run no hooks, \
+              including yours, until it's fixed."
+            .to_owned(),
     };
-    let text = format!(
-        "{whose} doesn't load, so sessions on {} run no hooks until it's fixed, the other \
-         file's included.",
-        shown.place()
-    );
     Some(SettingItem::render(move |_, _, _| {
         alerted("hooks-broken", AlertVariant::Warning, None, text.clone())
     }))

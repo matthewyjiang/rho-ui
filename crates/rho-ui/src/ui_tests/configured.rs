@@ -457,6 +457,43 @@ fn add_key_stores_the_key_a_server_waits_for() {
     );
 }
 
+/// With no session on screen, a row says how the last session on its
+/// machine found the server; one found waiting for a key offers Add key,
+/// which opens on the value that session found missing.
+#[test]
+fn with_no_session_on_screen_rows_say_how_sessions_last_found_them() {
+    let script = Script {
+        mcp_config: McpConfigSeed::Listed,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("configured-mcp-seen", script);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "MCP & hooks");
+    ui.wait_for_label("mcp-config-docs", "docs: Connected · 6 tools");
+    assert_eq!(
+        row(&mut ui, "mcp-config-github").as_deref(),
+        Some("github: Needs a key")
+    );
+    ui.shot("mcp");
+    reveal(&mut ui, "mcp-config-review/lint");
+    ui.shot("footer");
+    reveal(&mut ui, "mcp-add-key-github");
+    ui.click("mcp-add-key-github");
+    ui.wait_until("Edit github", |window, _, _| {
+        is_visible(window, "mcp-value-value-0")
+    });
+    // It opens on the missing value.
+    ui.act(|window, cx| window.input("Bearer gh", cx));
+    ui.click("mcp-save");
+    wait_gone(&mut ui, "mcp-form");
+    assert_eq!(
+        ui.fake()
+            .asked_secret("github", MCP_GITHUB_SECRET)
+            .as_deref(),
+        Some("Bearer gh")
+    );
+}
+
 /// Waits for the dialog holding element `id` to close, past its fade.
 fn wait_gone(ui: &mut Harness, id: &'static str) {
     ui.poll(

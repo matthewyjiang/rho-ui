@@ -1,5 +1,6 @@
-//! The fake daemon's sealed secrets (`rho/sync/*`), its sync journal, and
-//! the MCP servers of its `config.toml` (`rho/mcp/config/*`).
+//! The fake daemon's sealed secrets (`rho/sync/*`), its sync journal, the
+//! MCP servers of its `config.toml` (`rho/mcp/config/*`), and how each was
+//! last seen started (`rho/mcp/list`'s `seen`).
 //!
 //! Nothing is encrypted: a bundle's ciphertext is the JSON of its values.
 //! As in rho, only the daemon that issued a bundle's recipient opens it, and
@@ -14,11 +15,11 @@ use std::{
 use rho_protocol::{
     AuthKind, CompareState, ConfigRevision, ErrorCode, ImportOutcome, ImportedSecret,
     McpConfigGetResponse, McpConfigSetParams, McpSecret, McpSecretKind, McpSecretSlot,
-    McpServerChange, McpServerEntry, RevertOutcome, RevertedItem, RpcError, SealRecipient,
-    SealSuite, SealedSecrets, SecretComparison, SecretItem, SecretSource, SyncCompareResponse,
-    SyncExportParams, SyncExportResponse, SyncId, SyncImportKeysParams, SyncImportKeysResponse,
-    SyncItem, SyncItemState, SyncItemStatus, SyncRevertParams, SyncRevertResponse,
-    SyncStatusResponse,
+    McpServerChange, McpServerEntry, McpServerSeen, RevertOutcome, RevertedItem, RpcError,
+    SealRecipient, SealSuite, SealedSecrets, SecretComparison, SecretItem, SecretSource,
+    SyncCompareResponse, SyncExportParams, SyncExportResponse, SyncId, SyncImportKeysParams,
+    SyncImportKeysResponse, SyncItem, SyncItemState, SyncItemStatus, SyncRevertParams,
+    SyncRevertResponse, SyncStatusResponse,
 };
 use serde_json::Value;
 
@@ -134,6 +135,10 @@ pub(super) struct FakeSecrets {
     recipients: Vec<String>,
     /// `[mcp.servers]`, by identity.
     servers: BTreeMap<String, Server>,
+    /// How each server was last seen started, by identity, with the entry
+    /// it started from: as in rho, it's said only while the entry is the
+    /// same, and forgotten once a stored secret of it changes.
+    seen: BTreeMap<String, (Server, McpServerSeen)>,
     /// The last sync's journal, until it is fully reverted or discarded.
     journal: Option<Journal>,
 }
@@ -150,9 +155,17 @@ impl FakeSecrets {
                 };
                 (identity, server)
             })
+            .collect::<BTreeMap<String, Server>>();
+        let sightings = super::configured::seeded_seen(seed, unix_now())
+            .into_iter()
+            .filter_map(|(identity, seen)| {
+                let server = servers.get(&identity)?.clone();
+                Some((identity, (server, seen)))
+            })
             .collect();
         Self {
             servers,
+            seen: sightings,
             ..Self::default()
         }
     }
@@ -353,6 +366,19 @@ impl FakeSecrets {
             })
             .collect();
         revision(&content)
+    }
+
+    /// How server `identity` was last seen started, if it was as its entry
+    /// is now, since its stored secrets last changed.
+    pub(super) fn seen(&self, identity: &str) -> Option<McpServerSeen> {
+        let (server, seen) = self.seen.get(identity)?;
+        (self.servers.get(identity) == Some(server)).then(|| seen.clone())
+    }
+
+    /// Forgets how server `identity` was last seen started, as rho does
+    /// once a stored secret of it changes.
+    pub(super) fn forget_seen(&mut self, identity: &str) {
+        self.seen.remove(identity);
     }
 
     /// Answers `rho/mcp/config/get`: the servers, their secrets named

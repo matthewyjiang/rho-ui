@@ -6,8 +6,10 @@
 //!
 //! How a server stands comes from the session on screen, when it runs on
 //! the machine shown, as its MCP mark read it: connected with its tools, a
-//! key it waits for, or why it failed. Otherwise the row says what
-//! `config.toml` says. Once a change lands, a notice heads the group with
+//! key it waits for, or why it failed. Otherwise it comes from the last
+//! session on that machine to start the server as configured now, as its
+//! daemon lists it ([`standing`]); failing both, the row says what
+//! `config.toml` says. The group's footer says which, and how old. Once a change lands, a notice heads the group with
 //! what it means for sessions, and offers to reload the session on screen,
 //! which keeps the servers it started with until then.
 //!
@@ -21,6 +23,7 @@ mod edit;
 mod notice;
 mod paste;
 mod row;
+mod standing;
 mod tested;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -31,19 +34,19 @@ use gpui_kit::component::{
 };
 use gpui_kit::{App, Entity, FontWeight, InteractiveElement as _, ParentElement as _, Styled as _};
 use rho_ui_core::{
-    ConfiguredMcpServer, Enablement, McpConfigGetResponse, McpListResponse, McpSave,
-    McpServerDraft, McpServerSource, McpTransport, SessionMcpServerAnswer, SessionMcpStatus,
+    ConfiguredMcpServer, McpConfigGetResponse, McpListResponse, McpServerDraft, McpServerSource,
+    McpTransport,
 };
 
 use super::{redacted_url, unlisted, Shown};
 use crate::{
-    configured::{Answer, ChangeState, Configured, McpChange, Outcome},
+    configured::{Answer, Configured},
     design::space,
     mcp_status::McpStatus,
-    settings_view::Mark,
     workspaces::tilde,
 };
 use row::server_item;
+use standing::{standing, Found, StatusFrom};
 
 /// What the group is drawn from.
 pub(super) struct McpPage<'a> {
@@ -112,49 +115,38 @@ pub(super) fn mcp_group(
     }
     let group = group.items(target.clone().map(actions::item));
     let live = page.session.map(|session| session.read(cx).servers());
-    let mut seen = false;
-    let items: Vec<SettingItem> = list
-        .servers
-        .iter()
-        .map(|server| {
-            let live = live
-                .and_then(|servers| {
-                    servers
-                        .iter()
-                        .find(|it| it.server.identity == server.identity)
-                })
-                // A session started before a server was turned on or off
-                // says nothing of it as it is now.
-                .filter(|it| it.server.enabled && server.enabled);
-            seen |= live.is_some();
-            let change = state.mcp_change_state(page.shown.machine, &server.identity);
-            let edit = target.as_ref().and_then(|target| {
-                let entry = entries?
-                    .servers
-                    .iter()
-                    .find(|entry| entry.identity == server.identity)?;
-                let missing = live
-                    .map(|it| {
-                        it.missing_secrets
-                            .iter()
-                            .map(|slot| slot.name.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Some(row::Edit {
-                    target: target.clone(),
-                    draft: McpServerDraft::from_entry(entry),
-                    missing,
-                })
-            });
-            server_item(server, live, change.as_ref(), &config, page, edit)
-        })
-        .collect();
-    let group = group.items(items);
-    if !seen {
-        return group;
+    let mut from = StatusFrom::default();
+    let mut items = Vec::new();
+    for server in &list.servers {
+        let found = Found::of(server, live);
+        let change = state.mcp_change_state(page.shown.machine, &server.identity);
+        let standing = standing(server, found, change.as_ref());
+        from.add(&standing);
+        let edit = target.as_ref().and_then(|target| {
+            let entry = entries?
+                .servers
+                .iter()
+                .find(|entry| entry.identity == server.identity)?;
+            Some(row::Edit {
+                target: target.clone(),
+                draft: McpServerDraft::from_entry(entry),
+                missing: found.map(Found::missing).unwrap_or_default(),
+            })
+        });
+        items.push(server_item(
+            server,
+            standing,
+            change.as_ref(),
+            &config,
+            page,
+            edit,
+        ));
     }
-    group.footer(|_, _| "Status as the session on screen sees it.")
+    let group = group.items(items);
+    match from.footer(&page.shown.place()) {
+        Some(footer) => group.footer(move |_, _| footer.clone()),
+        None => group,
+    }
 }
 
 /// What the group says with no server, with Add server… and Paste
@@ -200,80 +192,6 @@ fn empty(machine: &str, config: &str, target: Option<edit::Where>) -> SettingIte
 
 fn div_text(text: String) -> gpui_kit::Div {
     gpui_kit::div().text_center().child(text)
-}
-
-/// How a row's server stands, and why, when that needs saying.
-struct Standing {
-    mark: Mark,
-    text: String,
-    why: Option<String>,
-    busy: bool,
-}
-
-/// How `server` stands: a change on its way or that failed first, then its
-/// configuration, then how the session on screen sees it.
-fn standing(
-    server: &ConfiguredMcpServer,
-    live: Option<&SessionMcpServerAnswer>,
-    change: Option<&ChangeState<McpChange>>,
-) -> Standing {
-    let plain = |mark, text: &str, why: Option<&String>| Standing {
-        mark,
-        text: text.to_owned(),
-        why: why.cloned(),
-        busy: false,
-    };
-    match change {
-        Some(ChangeState::Busy(change)) => {
-            let text = match change {
-                McpChange::Set(Enablement::Enabled) => "Turning on…",
-                McpChange::Set(Enablement::Disabled) => "Turning off…",
-                McpChange::Remove => "Removing…",
-                McpChange::Save(McpSave::Add) => "Adding…",
-                McpChange::Save(McpSave::Edit) => "Saving…",
-            };
-            return Standing {
-                busy: true,
-                ..plain(Mark::Off, text, None)
-            };
-        }
-        // A save that failed says so in its dialog, and changed nothing.
-        Some(ChangeState::Settled(change, Outcome::Failed(why)))
-            if !matches!(change, McpChange::Save(_)) =>
-        {
-            let text = match change {
-                McpChange::Remove => "Not removed",
-                _ => "Not changed",
-            };
-            return plain(Mark::Bad, text, Some(&why.to_string()));
-        }
-        _ => {}
-    }
-    if let Some(error) = &server.error {
-        return plain(Mark::Bad, "Invalid", Some(error));
-    }
-    if !server.enabled {
-        return plain(Mark::Off, "Disabled", None);
-    }
-    let Some(live) = live else {
-        return plain(Mark::On, "Enabled", None);
-    };
-    let why = live.server.error.as_ref();
-    match live.server.status {
-        SessionMcpStatus::Connected => {
-            let tools = match live.server.tool_count {
-                1 => "1 tool".to_owned(),
-                n => format!("{n} tools"),
-            };
-            plain(Mark::Good, &format!("Connected · {tools}"), None)
-        }
-        SessionMcpStatus::Connecting => plain(Mark::Off, "Connecting…", None),
-        SessionMcpStatus::NeedsSecret => plain(Mark::Warn, "Needs a key", why),
-        SessionMcpStatus::Failed => plain(Mark::Bad, "Failed", why),
-        SessionMcpStatus::TimedOut => plain(Mark::Bad, "Timed out", why),
-        SessionMcpStatus::InvalidConfig => plain(Mark::Bad, "Invalid", why),
-        _ => plain(Mark::On, "Enabled", None),
-    }
 }
 
 /// How a session reaches `server`, as one line: where it comes from when

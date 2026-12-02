@@ -44,6 +44,22 @@ pub(crate) fn relative_age(seconds: i64) -> String {
     }
 }
 
+/// Seconds since `at`, in Unix seconds; negative when `at` is ahead of
+/// this machine's clock.
+pub(crate) fn seconds_since(at: u64) -> i64 {
+    now_unix() - i64::try_from(at).unwrap_or(i64::MAX)
+}
+
+/// How long ago, `seconds` back, as a sentence says it: "just now" under a
+/// minute, else "5m ago".
+pub(crate) fn ago(seconds: i64) -> String {
+    if seconds < 60 {
+        "just now".to_owned()
+    } else {
+        format!("{} ago", relative_age(seconds))
+    }
+}
+
 /// A running duration in whole minutes: "4m", "1h 5m". `None` under a
 /// minute, so a label that redraws every 30 seconds is never stale.
 pub(crate) fn elapsed(seconds: u64) -> Option<String> {
