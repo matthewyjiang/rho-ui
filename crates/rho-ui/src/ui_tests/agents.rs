@@ -6,7 +6,7 @@
 //! the user can follow it up in its session, on rho's own loop.
 
 use super::*;
-use rho_ui_core::fake_daemon::{AGENTS_SESSION, SUBAGENT_TASK};
+use rho_ui_core::fake_daemon::AGENTS_SESSION;
 
 /// The draft's session, which the fake names first.
 const PARENT: &str = "new-1";
@@ -341,6 +341,7 @@ fn a_refused_follow_up_waits_out_the_parents() {
 /// called, as the sidebar last said, rather than the call that started it.
 #[test]
 fn a_childs_card_outlives_its_run_in_the_job_list() {
+    const RETITLED: &str = "Map the parser's exports";
     let mut ui = Harness::start("agent-unlisted", Script::default());
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
@@ -362,8 +363,10 @@ fn a_childs_card_outlives_its_run_in_the_job_list() {
     ui.wait_until("the result in its card", |window, _, _| {
         is_visible(window, result.clone())
     });
+    // The run names itself after its call showed it as its task.
+    ui.fake().retitle("sub-1", RETITLED);
     let card = card_of(&mut ui, "sub-1", "").expect("its card");
-    ui.wait_for_label(Box::leak(card.to_string().into_boxed_str()), SUBAGENT_TASK);
+    ui.wait_for_label(Box::leak(card.to_string().into_boxed_str()), RETITLED);
 
     ui.fake().unlist_subagent("sub-1");
     // The session list no longer has it.
@@ -373,7 +376,7 @@ fn a_childs_card_outlives_its_run_in_the_job_list() {
     assert_eq!(ui.label(status).as_deref(), Some("Done"));
     assert_eq!(
         ui.label(card).as_deref(),
-        Some(SUBAGENT_TASK),
+        Some(RETITLED),
         "the title the sidebar gave it, not the call's"
     );
     shoot_unhovered(&mut ui, "unlisted");

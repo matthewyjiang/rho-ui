@@ -157,17 +157,18 @@ fn a_sessions_call_names_its_session_and_where_its_header_says_it() {
 /// A call that starts a child places its card after it, once per child:
 /// a subagent an `agent` call runs, and a session a `sessions` call
 /// started; a call that names a session there before it places none, as a
-/// lead prompts a worker it started, or one another session started. The
-/// card that
-/// delivers a subagent's result joins its child's card, and stays in the
-/// transcript, as it opens the turn that reads it;
+/// lead prompts a worker it started, or one another session started. A
+/// card is labelled as rho says the call showed its run, else as the call
+/// reads. The card that delivers a subagent's result joins its child's
+/// card, and stays in the transcript, as it opens the turn that reads it;
 /// news of the run before it ends, as its asking its parent to act, stays
 /// a card of its own.
 #[test]
 fn a_child_shows_once_as_a_card_that_its_result_joins() {
     let mut session = Session::following(SessionId::from("lead"));
     let call = linking_call;
-    let subagent = json!({"type": "subagent", "run": "r1", "session": "sub-1"});
+    let subagent = json!({"type": "subagent", "run": "r1", "session": "sub-1",
+        "title": "Find lex's callers"});
     let started = json!({"type": "session", "session": "w1", "call": "started"});
     let named = json!({"type": "session", "session": "w1", "call": "named"});
     let older = json!({"type": "session", "session": "w2"});
@@ -229,6 +230,8 @@ fn a_child_shows_once_as_a_card_that_its_result_joins() {
             _ => None,
         })
         .collect();
+    let labels: Vec<&str> = children.iter().map(|child| child.label()).collect();
+    assert_eq!(labels, ["Find lex's callers", "agent"]);
     let result = children[0].result().expect("the result joined its card");
     assert_eq!(result.text.as_deref(), Some("14 callers in 6 files."));
     assert!(children[1].result().is_none());

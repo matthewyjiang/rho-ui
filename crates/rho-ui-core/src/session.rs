@@ -2275,6 +2275,9 @@ impl Session {
             };
         }
         let mut surface = None;
+        // What a subagent's call showed as, which titles its card while
+        // the sidebar has no title for it.
+        let mut shown_as = None;
         if let Some(content) = update.content {
             let mut kept = Vec::new();
             let mut link = None;
@@ -2286,6 +2289,7 @@ impl Session {
                         messages,
                     } => surface = Some((id, messages)),
                     rho_protocol::ToolContent::Session(named) => {
+                        shown_as = None;
                         let session = named.session.into();
                         link = Some(match named.call {
                             Some(SessionCall::Started) => CallLink::Started(session),
@@ -2298,6 +2302,7 @@ impl Session {
                     rho_protocol::ToolContent::Browser { tab } => browser_tab = Some(tab),
                     rho_protocol::ToolContent::BrowserElement(acted_on) => element = Some(acted_on),
                     rho_protocol::ToolContent::Subagent(child) => {
+                        shown_as = child.title;
                         link = Some(CallLink::Subagent {
                             run: child.run,
                             session: child.session.map(SessionId::from),
@@ -2323,7 +2328,7 @@ impl Session {
             Entry::Tool(tool) => tool
                 .link
                 .clone()
-                .map(|link| (link, tool.label().to_owned())),
+                .map(|link| (link, shown_as.unwrap_or_else(|| tool.label().to_owned()))),
             _ => None,
         };
         if let Some((link, label)) = linked {

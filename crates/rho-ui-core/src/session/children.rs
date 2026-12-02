@@ -67,8 +67,9 @@ pub struct ChildCall {
 }
 
 impl ChildCall {
-    /// The call that started it, in one line ([`super::ToolCall::label`]),
-    /// to title it while nothing else does.
+    /// What titles it while nothing else does: what rho says a subagent's
+    /// call showed its run as, else the call that started it, in one line
+    /// ([`super::ToolCall::label`]).
     pub fn label(&self) -> &str {
         &self.label
     }

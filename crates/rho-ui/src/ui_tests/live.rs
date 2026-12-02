@@ -572,10 +572,11 @@ fn open_from_step(ui: &mut Harness, step: usize, worker: &rho_ui_core::SessionId
 
 /// A session's agents against rho's fixture model, through the real `agent`
 /// and `sessions` tools, with an agent budget of one: two subagents in one
-/// turn, the second waiting for a slot, each waking its parent with its
-/// result in a turn that names it; a started session, finished once its
-/// turn ends; and a follow-up in a finished subagent. Needs what
-/// [`live_sessions`] does, from a rho newer than 3.9.0. docs/testing.md
+/// turn, one waiting for a slot, listed by its task, each waking its
+/// parent with its result in a turn that names it; a started session that
+/// starts a subagent of its own, so its turn waits for the slot again, and
+/// is finished once it ends; and a follow-up in a finished subagent. Needs what
+/// [`live_sessions`] does, from rho e3b7aa32c or later. docs/testing.md
 /// has the recipe.
 #[cfg(unix)]
 #[test]
@@ -597,12 +598,33 @@ fn live_agents() {
     follow_up(&mut ui, &parent, &first);
 }
 
-/// A `fixture tools call` prompt that runs `sleep secs`, for a child's
-/// turn: its JSON escaped to sit inside another call's.
+/// A call of `tool` with `arguments`, as a `fixture tools call` takes it.
 #[cfg(unix)]
-fn sleeps(secs: u32) -> String {
-    format!(
-        r#"fixture tools call {{\"tool\":\"bash\",\"arguments\":{{\"command\":\"sleep {secs}\"}}}}"#
+fn call(tool: &str, arguments: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"tool": tool, "arguments": arguments})
+}
+
+/// A call of `bash` that runs `sleep secs`.
+#[cfg(unix)]
+fn sleep(secs: u32) -> serde_json::Value {
+    call(
+        "bash",
+        &serde_json::json!({"command": format!("sleep {secs}")}),
+    )
+}
+
+/// The prompt that has the fixture make `calls`, one or a list.
+#[cfg(unix)]
+fn tools_call(calls: &serde_json::Value) -> String {
+    format!("fixture tools call {calls}")
+}
+
+/// A call of `agent` that runs a worker whose prompt makes `calls`.
+#[cfg(unix)]
+fn worker(calls: &serde_json::Value) -> serde_json::Value {
+    call(
+        "agent",
+        &serde_json::json!({"agent_id": "worker", "prompt": tools_call(calls)}),
     )
 }
 
@@ -627,11 +649,8 @@ fn two_subagents(ui: &mut Harness) -> (rho_ui_core::SessionId, rho_ui_core::Sess
     // A card says it waits 0.26-0.29s after the send (two probe runs
     // against rho 0ec80b03), until the other's run ends.
     const RUN: u32 = 6;
-    let agent = format!(
-        r#"{{"tool":"agent","arguments":{{"agent_id":"worker","prompt":"{}"}}}}"#,
-        sleeps(RUN)
-    );
-    ui.send(&format!("fixture tools call [{agent},{agent}]"));
+    let agent = worker(&sleep(RUN));
+    ui.send(&tools_call(&serde_json::json!([agent, agent])));
     // rho admits whichever launch reaches the budget first.
     let run = Duration::from_secs(RUN.into());
     ui.wait_within(run, "one card waiting", |window, cx, app| {
@@ -640,6 +659,21 @@ fn two_subagents(ui: &mut Harness) -> (rho_ui_core::SessionId, rho_ui_core::Sess
             let waits = |ix: usize| is_visible(window, format!("child-{ix}-waits"));
             cards.len() == 2 && cards.iter().filter(|&&(ix, _)| waits(ix)).count() == 1
         })
+    });
+    // rho lists a queued run by its task until the run titles itself; the
+    // Agents tab's row says only what rho lists.
+    let session = ui.session();
+    let waiting = cards(&session)
+        .into_iter()
+        .find(|(ix, _)| ui.label(format!("child-{ix}-waits")).is_some())
+        .expect("the waiting card");
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    let row = format!("agents-item-local-{}", waiting.1);
+    let task = tools_call(&sleep(RUN));
+    ui.wait_within(run, "the waiting run's row", |window, _, _| {
+        window
+            .try_find(row.clone())
+            .is_some_and(|found| found.visible() && found.label() == Some(task.as_str()))
     });
     ui.shot("queued");
 
@@ -673,22 +707,35 @@ fn two_subagents(ui: &mut Harness) -> (rho_ui_core::SessionId, rho_ui_core::Sess
     (session.id().clone(), cards[0].1.clone())
 }
 
-/// Starts a session through `sessions`: once its turn ends, the Agents tab
-/// has it finished with both subagents, folded away until opened.
+/// Starts a session through `sessions`, which starts a subagent of its
+/// own: the subagent takes the one slot, so the session's turn waits for
+/// it again before its next model request, and its card says so. Once its
+/// turn ends, the Agents tab has it finished with both subagents, folded
+/// away until opened.
 #[cfg(unix)]
 fn started_session(ui: &mut Harness) {
-    ui.send(&format!(
-        r#"fixture sessions call {{"action":"new","workspace":"$WORKSPACE","prompt":"{}"}}"#,
-        sleeps(2)
-    ));
+    // The session's card says it waits 11-15ms after the card shows (two
+    // probe runs against rho e3b7aa32c), as long as its subagent runs.
+    const RUN: u32 = 4;
+    let new = serde_json::json!({
+        "action": "new",
+        "workspace": "$WORKSPACE",
+        "prompt": tools_call(&worker(&sleep(RUN))),
+    });
+    ui.send(&format!("fixture sessions call {new}"));
     ui.wait_for_session_within(SESSIONS_TURN, "the started session's card", |session| {
         idle(session) && cards(session).len() == 3
     });
+    let ix = cards(&ui.session())[2].0;
+    let run = Duration::from_secs(RUN.into());
+    ui.wait_within(run, "the started session waiting again", |window, _, _| {
+        is_visible(window, format!("child-{ix}-waits"))
+    });
+    ui.shot("started-waits");
     let rows: Vec<String> = cards(&ui.session())
         .into_iter()
         .map(|(_, id)| format!("agents-item-local-{id}"))
         .collect();
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
     ui.wait_within(SESSIONS_TURN, "every agent finished", |window, _, _| {
         let shown = rows.iter().any(|row| is_visible(window, row.clone()));
         is_visible(window, "agents-finished") && !is_visible(window, "agents-in-progress") && !shown
@@ -724,7 +771,7 @@ fn follow_up(ui: &mut Harness, parent: &rho_ui_core::SessionId, first: &rho_ui_c
     );
     // Its turn works 0.15-0.16s after the send (two probe runs against rho
     // 0ec80b03), for three seconds.
-    ui.send(r#"fixture tools call {"tool":"bash","arguments":{"command":"sleep 3"}}"#);
+    ui.send(&tools_call(&sleep(3)));
     assert_eq!(ui.composer_text(), "", "the follow-up is sent");
     let run = Duration::from_secs(3);
     ui.wait_for_session_within(run, "the follow-up working", |session| {

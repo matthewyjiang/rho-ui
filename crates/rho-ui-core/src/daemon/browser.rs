@@ -304,8 +304,7 @@ impl Daemon {
                             client.request::<methods::BrowserInputMethod>(&params).await
                         });
                         // rho-protocol's client queues a request's write on
-                        // its first poll (`Client::request` at rho
-                        // bd8879b, which its docs don't promise), so
+                        // its first poll, as `Client::request` promises, so
                         // polling each once as it comes writes them in
                         // order: the daemon runs them in that order.
                         match futures::poll!(answer.as_mut()) {
