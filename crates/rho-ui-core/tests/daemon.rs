@@ -1377,9 +1377,8 @@ fn a_session_that_fell_behind_carries_on_from_its_cursor() {
             shown.len() + 4,
             "the daemon's turn's result card, wake, thought and reply, once"
         );
-        assert_eq!(
-            session.entries()[shown.len() + 1],
-            Entry::Wake,
+        assert!(
+            matches!(session.entries()[shown.len() + 1], Entry::Wake(_)),
             "the missed turn opens as it would have live"
         );
         assert_eq!(last_reply(&session), "`sleep 30` exited with 0.");

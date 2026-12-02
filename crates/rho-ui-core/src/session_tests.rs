@@ -83,7 +83,7 @@ fn texts(session: &Session) -> Vec<(&'static str, String)> {
             Entry::Compaction(_) => ("compaction", String::new()),
             Entry::Surface(shown) => ("surface", shown.surface().to_owned()),
             Entry::Child(child) => ("child", child.label().to_owned()),
-            Entry::Wake => ("wake", String::new()),
+            Entry::Wake(_) => ("wake", String::new()),
         })
         .collect()
 }
@@ -258,6 +258,107 @@ fn about_r1(id: &str, outcome: &str, title: &str, text: &str) -> SessionUpdate {
         ..update(json!({"type": "card", "title": title,
             "markdown": text, "plain": "", "tone": "success"}))
     }
+}
+
+/// A turn rho begins to read its subagents' results names them, in the
+/// order they came: those that came before it, a plain notice between them
+/// aside, or after it while it has only compacted, as rho compacts before
+/// it delivers. A turn it begins for something else names none. A result
+/// is the turn's it came in, or else the next turn's: not a later wake's
+/// once a prompt read it, nor once its own turn ended without output.
+#[test]
+fn a_wake_names_the_agents_whose_results_opened_it() {
+    let mut session = session();
+    let result = |id: &str, run: &str| {
+        let subject = json!({"kind": "subagent", "run": run, "session": format!("sub-{run}")});
+        SessionUpdate {
+            notification: Some(
+                serde_json::from_value(json!({"id": id, "urgency": "notable",
+                    "subject": subject, "items": [{"outcome": "completed",
+                    "subject": subject, "text": "Completed"}]}))
+                .expect("a valid notification"),
+            ),
+            ..update(json!({"type": "card", "title": "Completed",
+                "markdown": "Found it.", "plain": "", "tone": "success"}))
+        }
+    };
+    let chunk = |message: &str| {
+        update(json!({"type": "agent_message_chunk", "message": message, "text": "On it."}))
+    };
+    let state =
+        |state: &str, turn: &str| update(json!({"type": "state", "state": state, "turn": turn}));
+    for run in ["1", "2", "3", "4", "5", "6", "7"] {
+        let link = json!({"type": "subagent", "run": run, "session": format!("sub-{run}")});
+        session.apply(linking_call(&format!("c{run}"), &link));
+    }
+    session.apply(chunk("m1"));
+    session.apply(result("n-2", "2"));
+    session.apply(update(json!({"type": "notice", "text": "advisor changed"})));
+    session.apply(result("n-1", "1"));
+    session.apply(state("running", "t1"));
+    session.apply(chunk("m2"));
+    session.apply(state("idle", "t1"));
+    // Background work's end.
+    session.apply(state("running", "t2"));
+    session.apply(chunk("m3"));
+    session.apply(state("idle", "t2"));
+    // A turn that compacts first, and fails before any output.
+    session.apply(state("running", "t3"));
+    session.apply(update(
+        json!({"type": "compaction", "id": "k1", "status": {"type": "completed",
+        "counts": {"previous_messages": 9, "current_messages": 2,
+            "previous_tokens": 900, "current_tokens": 200}}}),
+    ));
+    session.apply(result("n-3", "3"));
+    session.apply(state("idle", "t3"));
+    session.apply(result("n-4", "4"));
+    session.apply(state("running", "t4"));
+    session.apply(chunk("m4"));
+    // A result after the reply, in a turn cancelled before it read it.
+    session.apply(result("n-5", "5"));
+    session.apply(update(
+        json!({"type": "turn_ended", "turn": "t4", "outcome": {"type": "cancelled"}}),
+    ));
+    session.apply(result("n-6", "6"));
+    session.apply(state("running", "t5"));
+    session.apply(chunk("m5"));
+    session.apply(state("idle", "t5"));
+    // The prompt after a result reads it.
+    session.apply(result("n-7", "7"));
+    session.apply(update(json!({"type": "user_message", "message": "u1",
+        "content": [{"type": "text", "text": "And?"}]})));
+    session.apply(state("idle", "t6"));
+    session.apply(state("running", "t7"));
+    session.apply(chunk("m7"));
+    let entries = session.entries();
+    let wakes: Vec<Vec<&str>> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Wake(wake) => {
+                let children = wake.children(entries);
+                Some(
+                    children
+                        .filter_map(|child| child.link().session())
+                        .map(SessionId::as_str)
+                        .collect(),
+                )
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        wakes,
+        [
+            vec!["sub-2", "sub-1"],
+            vec![],
+            vec!["sub-3"],
+            vec!["sub-4"],
+            vec!["sub-6"],
+            vec![]
+        ],
+        "{:?}",
+        texts(&session)
+    );
 }
 
 /// A subagent's result its card shows has no row, and a running turn's

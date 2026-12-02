@@ -248,7 +248,7 @@ fn stop_and_follow_the_daemons_turn(ui: &mut Harness, long: usize) {
     let wakes = session
         .entries()
         .iter()
-        .filter(|entry| matches!(entry, Entry::Wake));
+        .filter(|entry| matches!(entry, Entry::Wake(_)));
     assert!(wakes.count() >= 1, "the daemon's turn opened with a wake");
     ui.shot("stop-delivered");
 }
@@ -286,7 +286,7 @@ fn follow_the_exit(ui: &mut Harness) {
     let wakes = session
         .entries()
         .iter()
-        .filter(|entry| matches!(entry, Entry::Wake));
+        .filter(|entry| matches!(entry, Entry::Wake(_)));
     eprintln!("daemon-started turns: {}", wakes.count());
     let Some(Entry::Agent(reply)) = session.entries().last() else {
         panic!("the daemon's turn ends in a reply: {:?}", session.entries());
@@ -394,7 +394,7 @@ fn kinds(session: &Session, from: usize) -> Vec<&'static str> {
             Entry::Compaction(_) => "compaction",
             Entry::Surface(_) => "surface",
             Entry::Child(_) => "child",
-            Entry::Wake => "wake",
+            Entry::Wake(_) => "wake",
         })
         .collect()
 }

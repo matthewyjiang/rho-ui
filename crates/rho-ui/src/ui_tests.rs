@@ -2938,7 +2938,7 @@ fn a_result_after_the_reply_ends_the_turn_it_joined() {
     let wakes = session
         .entries()
         .iter()
-        .filter(|entry| matches!(entry, Entry::Wake))
+        .filter(|entry| matches!(entry, Entry::Wake(_)))
         .count();
     assert_eq!(wakes, 2, "the result opens a turn of its own");
     assert_eq!(session.state(), &RunState::Running);
@@ -2984,7 +2984,7 @@ fn every_wake_turn_keeps_its_reply_after_a_replay() {
             .entries()
             .iter()
             .enumerate()
-            .filter_map(|(ix, entry)| matches!(entry, Entry::Wake).then_some(ix))
+            .filter_map(|(ix, entry)| matches!(entry, Entry::Wake(_)).then_some(ix))
             .collect();
         assert_eq!(wakes, [4, 8], "{when}: each daemon turn opens with a wake");
         let shows_turn =
@@ -3074,7 +3074,7 @@ fn a_wake_with_no_card_above_keeps_its_line() {
     let wake = session
         .entries()
         .iter()
-        .position(|entry| matches!(entry, Entry::Wake))
+        .position(|entry| matches!(entry, Entry::Wake(_)))
         .expect("the daemon's turn opens with a wake");
     assert!(
         matches!(session.entries()[wake - 1], Entry::Agent(_))
@@ -3108,7 +3108,7 @@ fn a_wake_with_no_card_above_keeps_its_line() {
     let wake = session
         .entries()
         .iter()
-        .rposition(|entry| matches!(entry, Entry::Wake))
+        .rposition(|entry| matches!(entry, Entry::Wake(_)))
         .expect("the second daemon turn opens with a wake");
     assert!(
         matches!(&session.entries()[wake - 1], Entry::Notice(notice) if !notice.is_card()),
@@ -5569,7 +5569,7 @@ fn background_work_is_listed_stopped_and_handed_to_the_daemons_turn() {
     let wake = session
         .entries()
         .iter()
-        .position(|entry| matches!(entry, Entry::Wake))
+        .position(|entry| matches!(entry, Entry::Wake(_)))
         .expect("the daemon's turn opens with a wake");
     let wake = SharedString::from(format!("wake-{wake}"));
     ui.act(|window, _| {

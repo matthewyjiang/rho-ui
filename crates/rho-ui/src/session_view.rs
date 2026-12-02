@@ -2941,7 +2941,7 @@ fn first_prompt(session: &Session) -> Option<String> {
         | Entry::Compaction(_)
         | Entry::Surface(_)
         | Entry::Child(_)
-        | Entry::Wake => None,
+        | Entry::Wake(_) => None,
     })?;
     let mut line: String = text
         .split_whitespace()

@@ -181,7 +181,7 @@ pub use session::{
     Attached, CallLink, Checkout, ChildCall, ChildResult, Compaction, ContextSize, Continuity,
     Cursor, Delay, Entry, Message, Notice, NoticeTone, PendingSteer, PlanItem, PlanStatus,
     RetryReason, RunState, Session, SessionSetup, SessionUpdate, SteerId, ToolCall, ToolContent,
-    ToolKind, ToolStatus, TurnId, Urgency, Usage, UserMessage, Worktree,
+    ToolKind, ToolStatus, TurnId, Urgency, Usage, UserMessage, Wake, Worktree,
 };
 pub use session_tree::{Outlined, SessionTree, TreeRow, Versions};
 #[cfg(not(target_family = "wasm"))]
