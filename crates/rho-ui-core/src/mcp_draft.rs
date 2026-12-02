@@ -16,7 +16,10 @@ mod paste;
 
 use std::fmt;
 
-use rho_protocol::{McpSecret, McpSecretKind, McpSecretSlot, McpServerEntry, SecretSource};
+use rho_protocol::{
+    McpProbeDraft, McpProbeSecret, McpSecret, McpSecretKind, McpSecretSlot, McpServerEntry,
+    SecretSource,
+};
 use serde_json::{Map, Value};
 
 pub use paste::{paste, PasteError};
@@ -260,6 +263,56 @@ impl McpServerDraft {
         if !problems.is_empty() {
             return Err(problems);
         }
+        self.entry()
+    }
+
+    /// What `rho/mcp/probe` starts to test it before it's saved: the entry
+    /// a save writes, with the values typed for it, and the literals it
+    /// keeps. A name it lacks, or that another server has (`taken`), doesn't
+    /// stop a test: it starts unnamed, so it reads no server's stored
+    /// secrets but the ones typed.
+    ///
+    /// # Errors
+    ///
+    /// What it lacks but a good name.
+    pub(crate) fn probe(
+        &self,
+        taken: impl Fn(&str) -> bool,
+    ) -> Result<McpProbeDraft, Vec<DraftProblem>> {
+        let problems: Vec<DraftProblem> = self
+            .problems(|_| false)
+            .into_iter()
+            .filter(|it| !matches!(it, DraftProblem::NameMissing | DraftProblem::NameInvalid))
+            .collect();
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        let write = self.entry()?;
+        let secrets = write
+            .store
+            .into_iter()
+            .map(|(name, value)| McpProbeSecret::new(name, value))
+            .collect();
+        let keep = write
+            .secrets
+            .into_iter()
+            .filter(|it| it.source == SecretSource::Keep)
+            .map(|it| it.slot)
+            .collect();
+        let draft = McpProbeDraft::new(write.value)
+            .with_secrets(secrets)
+            .with_keep(keep);
+        let identity = self.identity.trim();
+        Ok(if is_name(identity) && !taken(identity) {
+            draft.with_identity(identity)
+        } else {
+            draft
+        })
+    }
+
+    /// The entry, the secrets it stores and those it deletes, as the
+    /// fields hold them, which [`Self::problems`] found nothing wrong in.
+    fn entry(&self) -> Result<Write, Vec<DraftProblem>> {
         let mut fields = self.rest.clone();
         let (kind, from_secret, from_env) = self.runs.keys();
         match self.runs {

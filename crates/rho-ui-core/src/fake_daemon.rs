@@ -352,6 +352,7 @@ mod handoff;
 mod hold;
 mod listener;
 mod mcp;
+mod mcp_probe;
 mod models;
 mod plugins;
 mod processes;
@@ -387,6 +388,7 @@ pub use mcp::{
     McpStartup, MCP_CHANGELOG, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_INTRO, MCP_INTRO_TEXT,
     MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
 };
+pub use mcp_probe::{Probed, PROBE_TOOLS};
 use plugins::FakePlugins;
 pub use plugins::TRUSTED_PLUGINS_WORKSPACE;
 use processes::FakeProcesses;
@@ -848,6 +850,11 @@ impl FakeDaemon {
     /// How many open requests clients have held ([`rho_protocol::SESSION_HOLD`]).
     pub fn session_holds(&self) -> usize {
         self.service.lock().session_holds
+    }
+
+    /// The MCP servers `rho/mcp/probe` tested, in order.
+    pub fn probes(&self) -> Vec<Probed> {
+        self.service.lock().probes.clone()
     }
 
     /// The secret MCP server `server` reads as `name`, as the daemon
@@ -3142,6 +3149,8 @@ struct State {
     /// The MCP servers' stored secrets, from secret asks and
     /// `rho/mcp/secret/set`, by server and name.
     asked_secrets: BTreeMap<(String, String), String>,
+    /// The MCP servers `rho/mcp/probe` tested, in order.
+    probes: Vec<Probed>,
     /// The upgrade `rho/daemon/status` reports.
     upgrade: Option<PendingUpgrade>,
     /// What `rho/daemon/status` says stopping or restarting would cut short.
@@ -3344,6 +3353,7 @@ impl State {
             session_worktrees: Vec::new(),
             session_holds: 0,
             asked_secrets: configured::seeded_secrets(script.mcp_config),
+            probes: Vec::new(),
             upgrade: None,
             in_progress: 0,
             clients: None,
