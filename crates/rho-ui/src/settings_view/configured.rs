@@ -13,6 +13,7 @@
 //! machine's other projects. Opening Settings, or picking a machine or a
 //! project, reads afresh; the refresh beside the title reads again.
 
+mod hooks;
 mod mcp;
 
 use std::path::{Path, PathBuf};
@@ -30,17 +31,13 @@ use gpui_kit::{
     rems, App, Context, Entity, InteractiveElement as _, ParentElement as _, SharedString,
     Styled as _, Subscription, WeakEntity,
 };
-use rho_ui_core::{
-    HookContract, HookStatus, HookTools, HooksFile, HooksFileScope, HooksFileStatus,
-    HooksListResponse,
-};
 
 use super::{
     described, machine_picker, page_header, status_field, value, Mark, PickedMachine, SettingsView,
     Tone, CONTROL_REMS,
 };
 use crate::{
-    configured::{event_name, warning_line, Answer, Configured, Reading},
+    configured::{Answer, Configured, Reading},
     machines::{unreachable_note, MachineId, Machines, Place},
     mcp_status::McpStatus,
     projects::Projects,
@@ -283,9 +280,20 @@ impl SettingsView {
             },
             cx,
         );
+        let hooks = hooks::hooks_groups(
+            &reading.hooks,
+            &hooks::HooksPage {
+                shown: &shown,
+                configured: &fields.configured,
+                workspace: reading.workspace.as_deref(),
+                held: fields.configured.read(cx).hooks_busy(&machine),
+                entries: &reading.hook_entries,
+            },
+            cx,
+        );
         page.group(SettingGroup::new().items(pickers))
             .group(mcp)
-            .groups(hooks_groups(&reading.hooks, &shown))
+            .groups(hooks)
     }
 }
 
@@ -419,88 +427,6 @@ pub(super) fn unlisted<T>(listed: &Answer<T>, what: &str, machine: &str) -> Opti
     }
 }
 
-/// A group per hooks file: its status, then the hooks it defines.
-fn hooks_groups(listed: &Answer<HooksListResponse>, shown: &Shown<'_>) -> Vec<SettingGroup> {
-    if let Some(item) = unlisted(listed, "hooks", shown.label) {
-        return vec![SettingGroup::new().title("Hooks").item(item)];
-    }
-    let Answer::Listed(list) = listed else {
-        return Vec::new();
-    };
-    list.files
-        .iter()
-        .map(|file| hooks_group(file, shown))
-        .collect()
-}
-
-fn hooks_group(file: &HooksFile, shown: &Shown<'_>) -> SettingGroup {
-    let (title, scope) = match file.scope {
-        HooksFileScope::User => ("Your hooks", "user"),
-        HooksFileScope::Project => ("Project hooks", "project"),
-        _ => ("Hooks", "other"),
-    };
-    let file_item = status_item(
-        format!("hooks-file-{scope}"),
-        tilde(&file.path, shown.home),
-        file_status(&file.status),
-        file_lines(file, shown),
-    );
-    SettingGroup::new()
-        .title(title)
-        .item(file_item)
-        .items(file.hooks.iter().map(hook_item))
-}
-
-fn file_status(status: &HooksFileStatus) -> (Mark, &'static str) {
-    match status {
-        HooksFileStatus::Absent => (Mark::Off, "No file"),
-        HooksFileStatus::Loaded => (Mark::On, "Loaded"),
-        HooksFileStatus::Untrusted { .. } => (Mark::Warn, "Untrusted"),
-        HooksFileStatus::Invalid { .. } => (Mark::Bad, "Invalid"),
-        HooksFileStatus::Disabled { .. } => (Mark::Warn, "Disabled"),
-        _ => (Mark::Off, "Unknown"),
-    }
-}
-
-/// What a hooks file's status means for sessions, and what to do about it.
-fn file_lines(file: &HooksFile, shown: &Shown<'_>) -> Vec<String> {
-    match &file.status {
-        HooksFileStatus::Absent => Vec::new(),
-        HooksFileStatus::Loaded => vec![match file.hooks.len() {
-            0 => "Defines no hooks.".to_owned(),
-            1 => "Sessions run its 1 hook.".to_owned(),
-            n => format!("Sessions run its {n} hooks."),
-        }],
-        HooksFileStatus::Untrusted { error } => {
-            let mut lines = vec![format!(
-                "Sessions skip it. To trust project hooks, {}",
-                trust_hint(
-                    shown,
-                    "RHO_TRUST_PROJECT_HOOKS",
-                    "every project's hooks file"
-                )
-            )];
-            lines.extend(
-                error
-                    .iter()
-                    .map(|error| format!("It can't be loaded: {error}")),
-            );
-            lines
-        }
-        HooksFileStatus::Invalid { error } => {
-            vec![
-                error.clone(),
-                "Sessions run no hooks until it's fixed.".to_owned(),
-            ]
-        }
-        HooksFileStatus::Disabled { by } => vec![format!(
-            "{} is invalid, so sessions run no hooks.",
-            tilde(by, shown.home)
-        )],
-        _ => vec!["A status this rho-ui doesn't know.".to_owned()],
-    }
-}
-
 /// How to trust what a project brings on the machine shown, as
 /// [`crate::configured::trust_hint`] says.
 pub(super) fn trust_hint(shown: &Shown<'_>, variable: &str, trusts: &str) -> String {
@@ -510,28 +436,6 @@ pub(super) fn trust_hint(shown: &Shown<'_>, variable: &str, trusts: &str) -> Str
         format!("the login environment on {}", shown.label)
     };
     crate::configured::trust_hint(&place, variable, trusts)
-}
-
-fn hook_item(hook: &HookContract) -> SettingItem {
-    let mut status = match hook.status {
-        HookStatus::Active => (Mark::On, "Active"),
-        HookStatus::Untrusted => (Mark::Off, "Untrusted"),
-        HookStatus::Disabled => (Mark::Off, "Disabled"),
-        _ => (Mark::Off, "Unknown"),
-    };
-    if !hook.warnings.is_empty() && matches!(status.0, Mark::On) {
-        status.0 = Mark::Warn;
-    }
-    let when = match &hook.tools {
-        HookTools::Matching { patterns } => {
-            format!("{} on {}", event_name(hook.event), patterns.join(", "))
-        }
-        _ => event_name(hook.event).to_owned(),
-    };
-    let lines = [when, hook.command.join(" ")]
-        .into_iter()
-        .chain(hook.warnings.iter().filter_map(warning_line));
-    status_item(format!("hook-{}", hook.id), hook.id.clone(), status, lines)
 }
 
 /// `url` with what most often holds a token by accident left out, as the

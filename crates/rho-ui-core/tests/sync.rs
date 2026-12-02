@@ -68,7 +68,7 @@ fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
     let profile = json!({"base_url": "https://acme.test/v1"});
     laptop.edit_config_table(ConfigTable::Providers, "acme", Some(profile.clone()));
     laptop.edit_agent_setting("general.permission_mode", text("plan"));
-    laptop.edit_hooks_file(Some("[[hook]]\nprogram = \"/nonexistent/lint.sh\"\n"));
+    laptop.edit_hooks_file(Some(MISSING_PROGRAM_HOOKS));
     laptop.install_plugin(PluginInstallSource::Git {
         url: "https://github.com/acme/kit/tree/release%2F2/plugins/lint".to_owned(),
     });
@@ -139,7 +139,7 @@ fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
 fn revert_after_a_retry_restores_what_the_retry_overwrote() {
     let laptop = FakeDaemon::start(Script::default());
     let target = FakeDaemon::start(Script::default());
-    let synced = "[[hook]]\nprogram = \"/nonexistent/lint.sh\"\n";
+    let synced = MISSING_PROGRAM_HOOKS;
     laptop.edit_hooks_file(Some(synced));
     block_on(async {
         let (from, _from_events) = connect(&laptop).await;
@@ -260,3 +260,9 @@ fn sign_ins_the_sync_cant_copy_say_why() {
         assert_eq!(target.api_key(KEY_AUTH).as_deref(), Some(SAVED_KEY));
     });
 }
+
+/// A hooks file that runs a program the target lacks, until
+/// [`FakeDaemon::add_hook_programs`].
+const MISSING_PROGRAM_HOOKS: &str =
+    "version = 1\n\n[[hook]]\nid = \"lint\"\non = \"run_completed\"\n\
+                                     command = [\"/nonexistent/lint.sh\"]\ntimeout = \"5s\"\n";

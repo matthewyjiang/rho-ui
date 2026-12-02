@@ -140,12 +140,9 @@ impl FakeHooksFiles {
                 "the hooks file changed since it was read",
             ));
         }
-        if params.text.as_deref().is_some_and(|text| {
-            self.programs == Programs::Missing && text.contains("/nonexistent/")
-        }) {
-            return Err(invalid_params(
-                "a hook's program under /nonexistent/ doesn't exist on this machine",
-            ));
+        if let Some(text) = params.text.as_deref() {
+            let hooks = check::entries(Some(text)).map_err(invalid_params)?;
+            check::file(&hooks, Whose::User, self.programs).map_err(invalid_params)?;
         }
         self.user = params.text;
         Ok(revision(self.user.as_deref()))
@@ -163,6 +160,11 @@ impl FakeHooksFiles {
     }
 
     /// Puts the programs under `/nonexistent/` in place.
+    /// The project's file in `workspace`, as a read of it finds it.
+    pub(super) fn project(&mut self, workspace: &Path) -> Option<String> {
+        self.text(Whose::Project(workspace)).clone()
+    }
+
     pub(super) fn add_programs(&mut self) {
         self.programs = Programs::Present;
     }

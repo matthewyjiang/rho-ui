@@ -1357,6 +1357,11 @@ impl FakeDaemon {
         self.service.lock().hooks_files.user()
     }
 
+    /// The hooks file of the project in `workspace` now.
+    pub fn project_hooks_file(&self, workspace: &Path) -> Option<String> {
+        self.service.lock().hooks_files.project(workspace)
+    }
+
     /// Lists `models`, each a `(model, label)` of provider `fake`, as the
     /// models a model setting may take, as a sign-in to another provider
     /// changes them: every client that read them hears of it.

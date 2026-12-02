@@ -20,15 +20,17 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
-    Daemon, DaemonError, Enablement, HookEvent, HookWarning, HooksListResponse, IfExists,
-    McpConfigGetResponse, McpListResponse, Plugin, PluginError, PluginInstallSource, PluginScope,
-    PluginTarget, PluginUpdateOutcome, PluginsUpdateResponse,
+    Daemon, DaemonError, Enablement, HookEvent, HookFile, HookWarning, HooksConfigGetResponse,
+    HooksListResponse, IfExists, McpConfigGetResponse, McpListResponse, Plugin, PluginError,
+    PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome, PluginsUpdateResponse,
 };
 
 use crate::machines::MachineId;
 
+mod hooks;
 mod mcp;
 
+pub(crate) use hooks::{HookChange, HookChangeState, HookKey, HookResult};
 pub(crate) use mcp::{McpChange, McpChangeState, McpOutcome, Notice as McpNotice};
 
 /// What one listing said.
@@ -62,7 +64,17 @@ pub(crate) struct Reading {
     /// or edited from Settings.
     pub(crate) mcp_entries: Answer<McpConfigGetResponse>,
     pub(crate) hooks: Answer<HooksListResponse>,
+    /// The hooks of each file listed, which Add and Edit start from.
+    pub(crate) hook_entries: HookEntries,
     pub(crate) plugins: Answer<Vec<Plugin>>,
+}
+
+/// The hooks of the user's file and, read for a project, its project's,
+/// each as `rho/hooks/config/get` gives them: an older daemon lacks the
+/// method, and a file that doesn't parse can't be read so.
+pub(crate) struct HookEntries {
+    pub(crate) user: Answer<HooksConfigGetResponse>,
+    pub(crate) project: Option<Answer<HooksConfigGetResponse>>,
 }
 
 /// One connected machine's.
@@ -84,6 +96,8 @@ struct MachineConfig {
     mcp_notice: Option<(u64, McpNotice)>,
     /// The servers of its `config.toml` their rows are testing.
     mcp_tests: BTreeSet<String>,
+    /// The latest change to each hook of its hooks files.
+    hook_changes: Vec<hooks::HookTracked>,
 }
 
 /// A change the Plugins page asks of a daemon for one plugin.
@@ -203,6 +217,7 @@ impl Configured {
             mcp_changes: Vec::new(),
             mcp_notice: None,
             mcp_tests: BTreeSet::new(),
+            hook_changes: Vec::new(),
         });
         cx.notify();
     }
@@ -254,13 +269,21 @@ impl Configured {
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
             let place = workspace.as_deref();
-            let (mcp, mcp_entries, hooks, plugins) = futures::future::join4(
+            let project = place.map(|it| HookFile::Project(it.to_path_buf()));
+            let project_hooks = async {
+                match &project {
+                    Some(file) => Some(daemon.hooks_config(file).await),
+                    None => None,
+                }
+            };
+            let (mcp, mcp_entries, hooks, plugins, user_hooks, project_hooks) = futures::join!(
                 daemon.configured_mcp_servers(place),
                 daemon.mcp_config(),
                 daemon.configured_hooks(place),
                 daemon.plugins(place),
-            )
-            .await;
+                daemon.hooks_config(&HookFile::User),
+                project_hooks,
+            );
             let _ = this.update(cx, |this, cx| {
                 let Some(entry) = this.entry_mut(&id).filter(|entry| {
                     entry
@@ -277,6 +300,10 @@ impl Configured {
                     mcp: mcp.into(),
                     mcp_entries: mcp_entries.into(),
                     hooks: hooks.into(),
+                    hook_entries: HookEntries {
+                        user: user_hooks.into(),
+                        project: project_hooks.map(Answer::from),
+                    },
                     plugins: plugins.into(),
                 });
                 cx.notify();
