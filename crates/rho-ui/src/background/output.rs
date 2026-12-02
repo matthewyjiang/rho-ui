@@ -23,12 +23,13 @@ use gpui_kit::{
 };
 use rho_ui_core::{BackgroundId, BackgroundStatus, OutputLine, ProcessStream};
 
-use crate::design::TOOL;
+use crate::design::{OnIconLine as _, TOOL};
 
 use super::{
     processes::{Done, Processes},
     stop_button, Listed, OpensOutput, Row, Stop, StopHandler,
 };
+use crate::design::{space, IconLine};
 
 /// Goes back to the Background surface's lists.
 pub(crate) type BackHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -64,7 +65,7 @@ impl OutputView {
 }
 
 impl RenderOnce for OutputView {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let processes = self.processes.read(cx);
         let Some(followed) = processes.followed() else {
             return div().into_any_element();
@@ -86,11 +87,14 @@ impl RenderOnce for OutputView {
         let error = processes.error().cloned();
         let theme = cx.theme();
         let muted = theme.muted_foreground;
+        let line = IconLine::of(gpui_kit::rems(0.75), window, cx);
         let on_back = self.on_back;
         // Laid out as the Files surface's header over an open file.
         let header = h_flex()
+            .id("process-output-header")
+            .test_support()
             .flex_shrink_0()
-            .gap_1()
+            .gap(space::PART)
             .pl_2()
             .pr_3()
             .py_1()
@@ -106,26 +110,34 @@ impl RenderOnce for OutputView {
                     .on_click(move |_, window, cx| on_back(window, cx)),
             )
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_xs()
-                    .child(row.title.clone()),
-            )
-            .child(
-                div()
-                    .id("process-output-status")
-                    .test_support()
-                    .aria_label(row.status.clone())
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(if row.failed { theme.danger } else { muted })
-                    .child(row.status),
+                    .gap(space::SIBLING)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .on_icon_line(line)
+                            .child(row.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("process-output-status")
+                            .test_support()
+                            .aria_label(row.status.clone())
+                            .flex_shrink_0()
+                            .text_color(if row.failed { theme.danger } else { muted })
+                            .on_icon_line(line)
+                            .child(row.status),
+                    ),
             )
             .children(stop);
-        let note = |text: SharedString| div().px_3().pt_2().text_xs().text_color(muted).child(text);
+        let note = |text: SharedString, color: gpui_kit::Hsla| {
+            div().px_4().pt_2().text_xs().text_color(color).child(text)
+        };
         let empty = match followed.done() {
             Some(Done::Gone) => "The session no longer keeps this process's output.",
             Some(Done::Ended) => "It wrote no output.",
@@ -138,10 +150,13 @@ impl RenderOnce for OutputView {
             .size_full()
             .child(header)
             .when(evicted, |this| {
-                this.child(note("Earlier output is no longer kept.".into()))
+                this.child(note("Earlier output is no longer kept.".into(), muted))
             })
             .when_some(error, |this, error| {
-                this.child(note(format!("Couldn't read the output: {error}").into()))
+                this.child(note(
+                    format!("Couldn't read the output: {error}").into(),
+                    theme.danger,
+                ))
             })
             .child(body)
             .into_any_element()

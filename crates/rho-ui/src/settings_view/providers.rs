@@ -24,7 +24,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     setting::{SettingField, SettingGroup, SettingItem, SettingPage},
-    v_flex, ActiveTheme as _, Disableable as _, Sizable as _, Size,
+    v_flex, Disableable as _, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -35,7 +35,10 @@ use rho_ui_core::{
     AuthKind, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus, StoreSelectedBy,
 };
 
-use super::{machine_picker, page_header, value, PickedMachine, SettingsView, Tone, CONTROL_REMS};
+use super::{
+    machine_picker, page_header, status_mark, value, Mark, PickedMachine, SettingsView, Tone,
+    CONTROL_REMS,
+};
 use crate::{
     auths::{Auths, Profiles},
     design::space,
@@ -526,18 +529,20 @@ fn signed_in(
     h_flex()
         .gap_2()
         .justify_between()
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().success)
-                .child("Signed in"),
-        )
+        .child(status_mark(
+            format!("{ids}-signed-in").into(),
+            "Signed in",
+            Mark::Good,
+            "Signed in",
+            cx,
+        ))
         .child(
             Button::new(SharedString::from(format!("{ids}-logout")))
                 .ghost()
                 .with_size(size)
                 .label("Sign out")
                 .loading(busy)
+                .disabled(busy)
                 .on_click(move |_, _, cx| {
                     auths.update(cx, |auths, cx| auths.logout(&machine, &auth, cx));
                 }),

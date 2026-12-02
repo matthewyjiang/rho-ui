@@ -3,7 +3,8 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::Button, v_flex, Disableable as _, Icon, Sizable as _, WindowExt as _,
+    button::Button, dialog::DialogEntrance, v_flex, Disableable as _, Icon, Sizable as _,
+    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -98,9 +99,11 @@ fn open_modal(
         id,
     });
     window.open_dialog(cx, move |dialog, _, _| {
-        let body = body.clone();
         dialog
+            .entrance(DialogEntrance::Fade)
             .title(title.clone())
-            .content(move |content, _, _| content.child(body.clone()))
+            // As a child, not content: Kit scrolls a dialog's children
+            // once they outgrow the window.
+            .child(body.clone())
     });
 }

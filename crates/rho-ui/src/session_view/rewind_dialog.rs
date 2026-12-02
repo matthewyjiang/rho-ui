@@ -13,7 +13,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
-    dialog::{DialogDescription, DialogFooter},
+    dialog::{DialogDescription, DialogEntrance, DialogFooter},
     h_flex,
     scroll::ScrollableElement as _,
     tag::Tag,
@@ -28,6 +28,7 @@ use rho_ui_core::{
 };
 
 use super::SessionView;
+use crate::design::{space, Pill as _};
 
 /// The dialog's width: the file list's paths read best on a wide line,
 /// as wide as the Add plugin dialog's.
@@ -95,6 +96,7 @@ pub(super) fn open(
     window.open_dialog(cx, move |dialog, window, _| {
         let content = Rc::clone(&shown);
         dialog
+            .entrance(DialogEntrance::Fade)
             .title(title(&shown))
             .w(window.rem_size() * WIDTH_REMS)
             // In the middle of the window, as Settings is.
@@ -202,8 +204,7 @@ fn body(shown: &Rc<Shown>, cx: &App) -> AnyElement {
         .child(DialogDescription::new().child(what))
         .child(
             v_flex()
-                .id("rewind-files")
-                .gap_1()
+                .gap(space::PART)
                 .max_h_64()
                 .overflow_y_scrollbar()
                 .children(rows),
@@ -281,9 +282,9 @@ fn file_row(n: usize, file: &RewindFile, cwd: &Path, cx: &App) -> AnyElement {
     h_flex()
         .id(SharedString::from(format!("rewind-file-{n}")))
         .test_support()
-        .gap_2()
+        .gap(space::SIBLING)
         .text_sm()
-        .child(tag.small().flex_none().child(label))
+        .child(tag.pill(cx.theme()).flex_none().child(label))
         .child(
             div()
                 .min_w_0()

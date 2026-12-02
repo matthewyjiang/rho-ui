@@ -23,7 +23,7 @@ use gpui_kit::component::{
     list::ListItem,
     spinner::Spinner,
     tree::{tree, TreeEntry, TreeEvent, TreeItem, TreeState},
-    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -34,7 +34,8 @@ use gpui_kit::{
 
 use rho_ui_core::platform;
 
-use super::message;
+use super::{message, RefreshAt};
+use crate::design::space;
 use crate::{
     design::{IconLine, OnIconLine as _, TOOL},
     folders::{find, Deadline, FileRead, Reader},
@@ -355,7 +356,7 @@ impl FilesSurface {
     }
 
     /// The folder's name and how many files it holds, and Refresh.
-    fn render_summary(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn render_summary(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let count = self.listing.paths.len();
         let mut text = match count {
             1 => "1 file".to_owned(),
@@ -372,26 +373,36 @@ impl FilesSurface {
             .path
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned());
+        let line = IconLine::of(rems(0.75), window, cx);
         let theme = cx.theme();
         h_flex()
             .id("files-summary")
             .test_support()
             .aria_label(text.clone())
             .flex_shrink_0()
-            .gap_2()
+            .gap(space::SIBLING)
             .pl_4()
             .pr_3()
             .py_1()
-            .text_xs()
+            .border_b_1()
+            .border_color(theme.border)
             .text_color(theme.muted_foreground)
             .child(
                 div()
                     .flex_shrink_0()
                     .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .on_icon_line(line)
                     .child(folder),
             )
-            .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(refresh_button(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .on_icon_line(line)
+                    .child(text),
+            )
+            .child(refresh_button(RefreshAt::Toolbar, cx))
     }
 
     /// The tree of files; a click on a file opens it.
@@ -490,7 +501,7 @@ impl FilesSurface {
                         folder.text_color(theme.muted_foreground)
                     })),
             )
-            .child(refresh_button(cx));
+            .child(refresh_button(RefreshAt::Toolbar, cx));
         Some(
             v_flex()
                 .size_full()
@@ -553,12 +564,8 @@ fn render_entry(
     })
 }
 
-fn refresh_button(cx: &Context<'_, FilesSurface>) -> Button {
-    Button::new("files-refresh")
-        .ghost()
-        .with_size(TOOL)
-        .icon(IconName::RotateCw)
-        .tooltip("Refresh")
+fn refresh_button(at: RefreshAt, cx: &Context<'_, FilesSurface>) -> Button {
+    super::refresh_button("files-refresh", at)
         .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
 }
 
@@ -572,19 +579,19 @@ impl Render for FilesSurface {
                 "Reading the files…",
                 Some(Spinner::new().into_any_element()),
             ),
-            Status::Failed(why) => v_flex()
-                .size_full()
-                .child(message(why.clone(), None))
-                .child(h_flex().justify_center().pb_4().child(refresh_button(cx)))
-                .into_any_element(),
-            Status::Ready if self.listing.paths.is_empty() => v_flex()
-                .size_full()
-                .child(message("This folder has no files.", None))
-                .child(h_flex().justify_center().pb_4().child(refresh_button(cx)))
-                .into_any_element(),
+            Status::Failed(why) => super::message_with_action(
+                why.clone(),
+                None,
+                Some(refresh_button(RefreshAt::Message, cx).into_any_element()),
+            ),
+            Status::Ready if self.listing.paths.is_empty() => super::message_with_action(
+                "This folder has no files.",
+                None,
+                Some(refresh_button(RefreshAt::Message, cx).into_any_element()),
+            ),
             Status::Ready => v_flex()
                 .size_full()
-                .child(self.render_summary(cx))
+                .child(self.render_summary(window, cx))
                 .child(self.render_tree(cx))
                 .into_any_element(),
         }

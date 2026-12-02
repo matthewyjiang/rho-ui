@@ -35,6 +35,7 @@ use super::{
     icons::lucide,
     Handle, Part, SurfaceEvent, SurfacePanel,
 };
+use crate::design::space;
 
 /// The widest a card grows, in rems: a form reads badly stretched over
 /// the transcript's whole measure.
@@ -46,6 +47,7 @@ impl SurfacePanel {
             Node::Text(text) => self.render_text(text, cx),
             Node::Icon(icon) => {
                 Icon::new(icon.name.as_deref().map_or(Lucide::SquareDashed, lucide))
+                    .small()
                     .into_any_element()
             }
             Node::Media(media) => self.render_media(media, cx),
@@ -237,6 +239,7 @@ impl SurfacePanel {
         let input = &checkbox.input;
         let (panel, writes) = (panel.clone(), input.binding.clone());
         let kit = Checkbox::new(self.id(Part::Control(&input.target)))
+            .small()
             .label(SharedString::from(input.label.clone()))
             .accessibility_label(input.accessible_name.clone())
             .checked(checkbox.checked)
@@ -291,9 +294,15 @@ impl SurfacePanel {
                                 .disabled(disabled),
                         )
                         .into_any_element(),
-                    TextInput::Long(state) => Textarea::new(state)
-                        .aria_label(name)
-                        .disabled(disabled)
+                    TextInput::Long(state) => div()
+                        .id(id)
+                        .test_support()
+                        .child(
+                            Textarea::new(state)
+                                .small()
+                                .aria_label(name)
+                                .disabled(disabled),
+                        )
                         .into_any_element(),
                 };
                 (control, text.problem)
@@ -314,7 +323,14 @@ impl SurfacePanel {
                         .disabled(disabled)
                         .into_any_element(),
                 };
-                (h_flex().child(picker).into_any_element(), None)
+                (
+                    h_flex()
+                        .id(id)
+                        .test_support()
+                        .child(picker)
+                        .into_any_element(),
+                    None,
+                )
             }
         };
         labelled(
@@ -373,6 +389,7 @@ impl SurfacePanel {
                 .children(options.iter().enumerate().map(|(ix, option)| {
                     let (write, chosen) = (write.clone(), chosen.clone());
                     Checkbox::new(self.id(Part::Option(target, ix)))
+                        .small()
                         .label(SharedString::from(option.label.clone()))
                         .checked(option.selected)
                         .disabled(disabled)
@@ -392,6 +409,7 @@ impl SurfacePanel {
                     .selected_index(options.iter().position(|option| option.selected))
                     .children(options.iter().enumerate().map(|(ix, option)| {
                         Radio::new(self.id(Part::Option(target, ix)))
+                            .small()
                             .label(SharedString::from(option.label.clone()))
                     }))
                     .on_click(move |picked, _, cx| {
@@ -459,7 +477,7 @@ fn labelled(label: &str, control: AnyElement, cx: &App) -> AnyElement {
     }
     v_flex()
         .w_full()
-        .gap_1p5()
+        .gap(space::PART)
         .child(
             div()
                 .text_sm()
@@ -507,11 +525,11 @@ impl SurfacePanel {
             .gap_1()
             .child(control)
             .children(problem)
-            .children(
-                failures
-                    .iter()
-                    .map(|failure| message(failure.message.clone(), failure.blocks())),
-            )
+            .children(failures.iter().enumerate().map(|(ix, failure)| {
+                message(failure.message.clone(), failure.blocks())
+                    .id(self.id(Part::Failure(target, ix)))
+                    .test_support()
+            }))
             .into_any_element()
     }
 }

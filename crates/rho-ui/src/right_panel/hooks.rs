@@ -17,7 +17,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     accordion::Accordion, alert::Alert, button::Button, description_list::DescriptionList, h_flex,
-    tag::Tag, v_flex, ActiveTheme as _, Icon, Sizable as _, Theme,
+    tag::Tag, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme,
 };
 use gpui_kit::{
     div, rems, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
@@ -31,6 +31,7 @@ use rho_ui_core::{
 
 use super::report_read::{Placeholder, ReportRead};
 use super::{context::status_line, message};
+use crate::design::space;
 use crate::{
     configured::{event_name, trust_hint, warning_line},
     design::{Pill as _, TOOL},
@@ -196,8 +197,10 @@ impl HooksSurface {
         let button = Button::new("hooks-reload")
             .outline()
             .with_size(TOOL)
+            .flex_shrink_0()
             .icon(Lucide::RotateCw)
             .label("Reload hooks")
+            .disabled(asking)
             .loading(asking)
             .on_click(cx.listener(|this, _, _, cx| this.reload_hooks(cx)));
         let theme = cx.theme();
@@ -211,15 +214,17 @@ impl HooksSurface {
             )
         });
         v_flex()
-            .gap_1p5()
+            .gap(space::PART)
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(space::SIBLING)
                     .child(
                         div()
                             .id("hooks-figure")
                             .test_support()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .child(figure),
                     )
@@ -531,10 +536,10 @@ fn note(id: &'static str, icon: Lucide, text: &str, color: gpui_kit::Hsla) -> An
         .id(id)
         .test_support()
         .items_start()
-        .gap_1p5()
+        .gap(space::PART)
         .text_xs()
         .text_color(color)
-        .child(Icon::new(icon).xsmall().mt_0p5())
+        .child(Icon::new(icon).xsmall().flex_shrink_0().mt_0p5())
         .child(div().flex_1().min_w_0().child(text.to_owned()))
         .into_any_element()
 }
@@ -628,15 +633,15 @@ fn contract(hook: &HookContract, home: Option<&std::path::Path>, cx: &App) -> An
     }
     let warnings = hook.warnings.iter().filter_map(warning_line);
     v_flex()
-        .gap_1p5()
+        .gap(space::PART)
         .children(status_note(hook.status).map(|note| {
             let color = match hook.status {
                 HookStatus::Untrusted => theme.muted_foreground,
                 _ => theme.warning,
             };
-            div().text_color(color).child(note)
+            div().text_xs().text_color(color).child(note)
         }))
-        .children(warnings.map(|line| div().text_color(theme.warning).child(line)))
+        .children(warnings.map(|line| div().text_xs().text_color(theme.warning).child(line)))
         .child(fields)
         .into_any_element()
 }
@@ -680,10 +685,11 @@ fn recent_runs(activity: &[HookActivityRecord], cx: &App) -> Option<AnyElement> 
         };
         let took = record.duration_ms.map(|ms| took(Duration::from_millis(ms)));
         let head = h_flex()
-            .gap_1p5()
+            .gap(space::PART)
             .child(hook.min_w_0().truncate())
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(event_name(record.event)),
@@ -707,8 +713,14 @@ fn recent_runs(activity: &[HookActivityRecord], cx: &App) -> Option<AnyElement> 
             .id(SharedString::from(format!("hooks-run-{ix}")))
             .test_support()
             .items_start()
-            .gap_2()
-            .child(Icon::new(icon).small().text_color(color).mt_0p5())
+            .gap(space::SIBLING)
+            .child(
+                Icon::new(icon)
+                    .small()
+                    .flex_shrink_0()
+                    .text_color(color)
+                    .mt_0p5(),
+            )
             .child(
                 v_flex()
                     .flex_1()
@@ -724,11 +736,11 @@ fn recent_runs(activity: &[HookActivityRecord], cx: &App) -> Option<AnyElement> 
     });
     Some(
         v_flex()
-            .gap_2()
+            .gap(space::SIBLING)
             .child(
                 div()
                     .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted_foreground)
                     .child("Recent runs, latest first"),
             )

@@ -72,6 +72,7 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, _| {
         let content = view.clone();
         dialog
+            .entrance(gpui_kit::component::dialog::DialogEntrance::Fade)
             .title("Import a theme")
             .content(move |body, _, _| body.child(content.clone()))
     });

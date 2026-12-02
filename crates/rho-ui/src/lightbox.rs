@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 
 use crate::attachments::ImagePreview;
+use crate::design::{space, TOOL};
 
 /// How much of the window the picture's stage takes: 1080 x 576 px in the
 /// default 1200 x 800 window, leaving room for the bar above and the
@@ -309,57 +310,63 @@ impl Lightbox {
 
     /// The bar above the stage: the picture's size and format, how far it
     /// is zoomed, and the zoom buttons.
-    fn bar(
-        &self,
-        stage: Size<Pixels>,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
+    fn bar(&self, stage: Size<Pixels>, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let percent = (self.scale(stage) * 100.).round();
         let button = |id: &'static str, icon: Lucide, label: &'static str| {
             Button::new(id)
                 .ghost()
-                .small()
+                .with_size(TOOL)
                 .icon(Icon::new(icon))
                 .accessibility_label(label)
                 .tooltip(label)
         };
         h_flex()
             .w_full()
-            .gap_1()
-            .pr(window.rem_size() * CLOSE_ROOM_REMS)
+            .gap(space::SIBLING)
+            .pr(gpui_kit::rems(CLOSE_ROOM_REMS))
             .text_sm()
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_color(cx.theme().muted_foreground)
                     .child(self.picture.label()),
             )
             .child(
-                button("lightbox-zoom-out", Lucide::ZoomOut, "Zoom out")
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(1. / STEP, None, cx))),
-            )
-            .child(
-                div()
-                    .id("lightbox-zoom")
-                    .test_support()
-                    .w(window.rem_size() * 3.5)
-                    .text_center()
-                    .child(format!("{percent}%")),
-            )
-            .child(
-                button("lightbox-zoom-in", Lucide::ZoomIn, "Zoom in")
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_by(STEP, None, cx))),
-            )
-            .child(
-                button("lightbox-fit", Lucide::Scan, "Fit to the window")
-                    .on_click(cx.listener(|this, _, _, cx| this.zoom_to(0., None, cx))),
+                h_flex()
+                    .flex_shrink_0()
+                    .gap(space::PART)
+                    .child(
+                        button("lightbox-zoom-out", Lucide::ZoomOut, "Zoom out").on_click(
+                            cx.listener(|this, _, _, cx| this.zoom_by(1. / STEP, None, cx)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id("lightbox-zoom")
+                            .test_support()
+                            .flex_shrink_0()
+                            .w(gpui_kit::rems(3.5))
+                            .text_center()
+                            .child(format!("{percent}%")),
+                    )
+                    .child(
+                        button("lightbox-zoom-in", Lucide::ZoomIn, "Zoom in")
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_by(STEP, None, cx))),
+                    )
+                    .child(
+                        button("lightbox-fit", Lucide::Scan, "Fit to the window")
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_to(0., None, cx))),
+                    ),
             )
             .child(
                 Button::new("lightbox-full-size")
                     .ghost()
-                    .small()
+                    .with_size(TOOL)
+                    .flex_shrink_0()
                     .label("1:1")
+                    .accessibility_label("Full size")
                     .tooltip("Full size")
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_to(1., None, cx))),
             )
@@ -378,9 +385,9 @@ impl Render for Lightbox {
             .test_support()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .p(window.rem_size() * PAD_REMS)
+            .p(gpui_kit::rems(PAD_REMS))
             .gap_2()
-            .child(self.bar(stage, window, cx))
+            .child(self.bar(stage, cx))
             .child(
                 div()
                     .id("lightbox-stage")

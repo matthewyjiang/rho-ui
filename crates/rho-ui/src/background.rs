@@ -46,7 +46,7 @@ use rho_ui_core::{
 pub(crate) use self::output::BackHandler;
 use self::output::OutputView;
 use self::processes::Processes;
-use crate::design::{CHROME, TOOL};
+use crate::design::{space, CHROME, TOOL};
 use crate::time;
 
 /// How long a running process must have written nothing before its status
@@ -54,6 +54,16 @@ use crate::time;
 /// (`QUIET_LABEL_AFTER` in rho's `tui/process_panel.rs`), since a pause of
 /// seconds is ordinary.
 const QUIET_AFTER_SECONDS: u64 = 60;
+
+/// A top-level row's left edge: the surface's `px_4`.
+const INSET_REMS: f32 = 1.;
+/// How far each level of nesting steps in, and an error line under a row:
+/// the row's xsmall icon (0.75 rem) and the gap after it, so it starts
+/// under its parent's title.
+const STEP_REMS: f32 = 0.75 + space::SIBLING.0;
+/// Every row as tall as one with a Stop button: Kit's small button (1.5
+/// rem) and the row's `py_0p5` above and below it.
+const ROW_REMS: f32 = 1.5 + 0.25;
 
 /// Asks the daemon to stop one piece of work.
 pub(crate) type StopHandler = Rc<dyn Fn(&BackgroundId, &mut Window, &mut App)>;
@@ -185,11 +195,11 @@ impl Row {
         open: &OpenHandler,
         cx: &App,
     ) -> Vec<AnyElement> {
-        let indent = rems(0.75 + 1.25 * f32::from(depth));
+        let indent = rems(INSET_REMS + STEP_REMS * f32::from(depth));
         let mut rows = vec![self
             .render(id.to_owned().into(), open, cx)
             .pl(indent)
-            .pr_3()
+            .pr_4()
             .children(trailing)
             .into_any_element()];
         if let Some(error) = self.error.clone() {
@@ -200,8 +210,8 @@ impl Row {
                     .aria_label(error.clone())
                     // In line with the title, past the icon and the gap.
                     .ml(indent)
-                    .pl(rems(1.25))
-                    .pr_3()
+                    .pl(rems(STEP_REMS))
+                    .pr_4()
                     .text_xs()
                     .text_color(cx.theme().danger)
                     .child(error)
@@ -225,34 +235,40 @@ impl Row {
         open: &OpenHandler,
         cx: &App,
     ) -> ObservedElement<Stateful<Div>> {
-        let muted = cx.theme().muted_foreground;
-        let status_color: Hsla = if self.failed {
-            cx.theme().danger
-        } else {
-            muted
-        };
-        let hover = cx.theme().secondary;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let status_color: Hsla = if self.failed { theme.danger } else { muted };
+        let hover = theme.list_hover;
         h_flex()
             .id(id)
             .test_support()
             .aria_label(format!("{}: {}", self.title, self.status))
-            .gap_2()
-            .rounded(cx.theme().radius)
+            .min_h(rems(ROW_REMS))
+            .py_0p5()
+            .gap(space::SIBLING)
+            .rounded(theme.radius)
             .text_sm()
-            .text_color(muted)
+            .text_color(theme.foreground)
             .when_some(self.opens.clone(), |this, opens| {
                 let open = Rc::clone(open);
                 this.cursor_pointer()
                     .hover(move |style| style.bg(hover))
                     .on_click(move |_, window, cx| open(&opens, window, cx))
             })
-            .child(kind_icon(self.kind).xsmall())
+            .child(
+                kind_icon(self.kind)
+                    .xsmall()
+                    .flex_shrink_0()
+                    .text_color(muted),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_family(cx.theme().mono_font_family.clone())
+                    .when(self.kind == BackgroundKind::Process, |this| {
+                        this.font_family(theme.mono_font_family.clone())
+                    })
                     .text_xs()
                     .child(self.title.clone()),
             )
@@ -473,6 +489,7 @@ fn stop_button(
         .ghost()
         .with_size(TOOL)
         .icon(Lucide::Square)
+        .accessibility_label("Stop")
         .tooltip("Stop")
         .disabled(state == Stop::Asked)
         .on_click(move |_, window, cx| {
@@ -492,6 +509,7 @@ impl RenderOnce for BackgroundHistory {
                     .with_size(CHROME)
                     .icon(Lucide::ListChecks)
                     .label(rows.len().to_string())
+                    .accessibility_label("Ended background work")
                     .tooltip("Ended background work"),
             )
             .content(move |_, _, cx| {
@@ -508,6 +526,7 @@ impl RenderOnce for BackgroundHistory {
                     .child(
                         v_flex()
                             .id("background-history-list")
+                            .test_support()
                             .max_h(rems(20.))
                             .overflow_y_scroll()
                             .gap_1()
@@ -598,17 +617,19 @@ impl RenderOnce for BackgroundSurface {
             Shows::Output(view) => return (*view).into_any_element(),
         };
         if running.is_none() && ended.is_empty() {
-            return Empty::new()
-                .h_full()
-                .header(EmptyHeader::new().description(
+            return div()
+                .id("panel-background-surface")
+                .test_support()
+                .size_full()
+                .child(Empty::new().h_full().header(EmptyHeader::new().description(
                     EmptyDescription::new().child("No background work in this session yet."),
-                ))
+                )))
                 .into_any_element();
         }
         let muted = cx.theme().muted_foreground;
         let heading = move |text: &'static str| {
             div()
-                .px_3()
+                .px_4()
                 .text_xs()
                 .font_semibold()
                 .text_color(muted)
@@ -616,24 +637,29 @@ impl RenderOnce for BackgroundSurface {
         };
         v_flex()
             .id("panel-background-surface")
+            .test_support()
             .size_full()
             .overflow_y_scroll()
             .py_3()
             .gap_4()
             .when_some(running, |this, running| {
-                this.child(v_flex().gap_2().child(heading("Running")).child(running))
+                this.child(
+                    v_flex()
+                        .gap(space::SIBLING)
+                        .child(heading("Running"))
+                        .child(running),
+                )
             })
             .when(!ended.is_empty(), |this| {
                 this.child(
-                    v_flex()
-                        .gap_2()
-                        .child(heading("Ended"))
-                        .child(v_flex().gap_1().children(ended.iter().enumerate().flat_map(
-                            |(ix, row)| {
+                    v_flex().gap(space::SIBLING).child(heading("Ended")).child(
+                        v_flex()
+                            .gap(space::PART)
+                            .children(ended.iter().enumerate().flat_map(|(ix, row)| {
                                 let id = format!("panel-ended-{ix}");
                                 row.render_tree(&id, 0, None, Nest::Runs, &on_open, cx)
-                            },
-                        ))),
+                            })),
+                    ),
                 )
             })
             .into_any_element()

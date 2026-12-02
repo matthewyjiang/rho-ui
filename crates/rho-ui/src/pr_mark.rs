@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{div, Div, ElementId, ParentElement as _, Styled as _};
 use rho_ui_core::{PullRequestRollup, PullRequestState, PullRequestSummary};
 
-use crate::design::Pill as _;
+use crate::design::{pill, Pill as _};
 use crate::pull_requests::Mark;
 
 /// How a PR's state reads, on the Pull request surface and in its mark:
@@ -64,9 +64,9 @@ impl Checks {
     fn dot(self, theme: &Theme) -> Div {
         let dot = div().flex_shrink_0().size_1p5().rounded_full();
         match self {
-            Self::Running => dot.border_1().border_color(theme.yellow),
-            Self::Passing => dot.bg(theme.green),
-            Self::Failing => dot.bg(theme.red),
+            Self::Running => dot.border_1().border_color(theme.warning),
+            Self::Passing => dot.bg(theme.success),
+            Self::Failing => dot.bg(theme.danger),
         }
     }
 }
@@ -91,11 +91,11 @@ pub(crate) fn pr_mark(mark: &Mark<'_>, theme: &Theme) -> Div {
     // As the surface's tag colors its text.
     let color = color.scale(if theme.is_dark() { 300 } else { 600 });
     h_flex()
-        .gap_1()
+        .gap(pill::GAP)
         .child(
             h_flex()
                 .gap_0p5()
-                .child(Icon::new(icon).xsmall().text_color(color))
+                .child(Icon::new(icon).with_size(pill::ICON).text_color(color))
                 .child(format!("#{}", mark.pr.id.number)),
         )
         .children(Checks::of(mark.pr).map(|checks| checks.dot(theme)))

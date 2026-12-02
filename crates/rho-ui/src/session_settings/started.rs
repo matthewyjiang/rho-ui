@@ -7,18 +7,19 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
-    v_flex, ActiveTheme as _, Sizable as _,
+    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    div, Anchor, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, WeakEntity,
 };
 use rho_ui_core::{
     Choices, SessionOptions, StartedMode, StartedSessionChange, StartedSessionDefaults,
 };
 
-use super::{choice_menu, footer_button, Availability, Change, MenuChoice, SessionSettings};
+use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
+use crate::design::{ghost_on_secondary, space, TOOL};
 
 /// The first entry of each menu: no choice, so the sessions take the
 /// config's.
@@ -46,16 +47,23 @@ pub(super) fn render(
     cx: &App,
 ) -> impl IntoElement {
     let row = |name: &'static str, control: AnyElement| {
-        h_flex().px_3().justify_between().child(name).child(control)
+        h_flex()
+            .px_3()
+            .justify_between()
+            .text_sm()
+            .child(name)
+            .child(control)
     };
     v_flex()
-        .gap_1()
+        .gap(space::PART)
         .child(
-            Label::new("Sessions it starts")
+            div()
                 .text_xs()
+                .font_semibold()
                 .text_color(cx.theme().muted_foreground)
                 .px_3()
-                .pb_1(),
+                .pb_1()
+                .child("Sessions it starts"),
         )
         // The daemon says `unknown` for a saved choice it can't read, under
         // which it starts no session, and for a mode it or this client
@@ -121,8 +129,8 @@ fn mode_menu(
     );
     choice_menu(
         Button::new("config-started-mode")
-            .custom(footer_button(cx))
-            .small()
+            .custom(ghost_on_secondary(cx))
+            .with_size(TOOL)
             .label(label),
         availability,
         Anchor::BottomRight,
@@ -166,8 +174,8 @@ fn model_menu(
     );
     choice_menu(
         Button::new("config-started-model")
-            .custom(footer_button(cx))
-            .small()
+            .custom(ghost_on_secondary(cx))
+            .with_size(TOOL)
             .label(label),
         availability,
         Anchor::BottomRight,

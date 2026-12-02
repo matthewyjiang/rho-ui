@@ -54,8 +54,12 @@ pub(crate) enum Part<'a> {
     SliderValue(&'a Target),
     /// Why what an input shows is kept out of the data model.
     Problem(&'a Target),
+    /// A failing check message under an input, by index.
+    Failure(&'a Target, usize),
     /// The content of a modal, in its dialog.
     Modal(&'a Target),
+    /// The line that says part of the form uses unsupported A2UI.
+    Refused,
     /// The line that says the surface is out of date.
     Stale,
 }
@@ -73,7 +77,9 @@ pub(crate) fn element_id(surface: &str, part: Part<'_>) -> SharedString {
         Part::Option(target, ix) => format!(" option {ix} of {}", instance(target)),
         Part::SliderValue(target) => format!(" value of {}", instance(target)),
         Part::Problem(target) => format!(" problem of {}", instance(target)),
+        Part::Failure(target, ix) => format!(" failure {ix} of {}", instance(target)),
         Part::Modal(target) => format!(" modal {}", instance(target)),
+        Part::Refused => " refused".to_owned(),
         Part::Stale => " stale".to_owned(),
     };
     SharedString::from(format!("surface {surface:?}{part}"))
@@ -203,10 +209,15 @@ impl Render for SurfacePanel {
             .map(|tree| self.render_node(&tree.root, &panel, cx));
         let muted = cx.theme().muted_foreground;
         let refused = (!self.refused.is_empty()).then(|| {
-            div().text_xs().text_color(muted).child(format!(
-                "Part of this form uses A2UI this app can't show yet: {}",
-                self.refused.join(" ")
-            ))
+            div()
+                .id(self.id(Part::Refused))
+                .test_support()
+                .text_xs()
+                .text_color(muted)
+                .child(format!(
+                    "Part of this form uses A2UI this app can't show yet: {}",
+                    self.refused.join(" ")
+                ))
         });
         let stale = self.stale.as_ref().map(|said| {
             div()

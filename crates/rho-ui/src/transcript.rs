@@ -57,6 +57,7 @@ use rho_ui_core::{
     ToolContent, UserMessage,
 };
 
+use crate::design::CONTENT_WIDTH;
 use crate::{
     attachments::Preview,
     figures,
@@ -140,7 +141,7 @@ fn heading_scale(level: u8) -> f32 {
 /// How messages and cards draw their Markdown, around body text of size
 /// `body`. Kit's heading sizes are pixels, so they come from `body` to follow
 /// the UI scale.
-fn message_style(body: Pixels) -> TextViewStyle {
+pub(crate) fn message_style(body: Pixels) -> TextViewStyle {
     TextViewStyle {
         heading_base_font_size: body,
         code_block: StyleRefinement::default()
@@ -1165,7 +1166,7 @@ impl Transcript {
         content: &ItemContent,
         cx: &App,
     ) -> AnyElement {
-        let measure = div().w_full().max_w(rems(48.)).mx_auto();
+        let measure = div().w_full().max_w(CONTENT_WIDTH).mx_auto();
         let Some(place) = self.items.borrow().locate(item) else {
             return measure.into_any_element();
         };

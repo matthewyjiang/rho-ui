@@ -7,7 +7,8 @@
 
 use std::{fmt, path::PathBuf, time::Duration};
 
-use gpui_kit::{App, Entity, EventEmitter, SharedString};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::{App, Entity, EventEmitter, Hsla, SharedString};
 #[cfg(target_family = "wasm")]
 use rho_ui_core::ServerTarget;
 #[cfg(not(target_family = "wasm"))]
@@ -214,6 +215,60 @@ pub(crate) enum MachineStatus {
     /// heard. rho-ui starts it again only when asked
     /// ([`DaemonAction::Connect`]).
     Stopped,
+}
+
+/// How a machine's connection is doing, as its status dot and the words
+/// beside it say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Connection {
+    Connected,
+    Connecting,
+    /// Its daemon stopped.
+    Stopped,
+    /// Its daemon or its rho is of another protocol than rho-ui.
+    Outdated,
+    Unreachable,
+}
+
+impl Connection {
+    /// Of a machine whose connection is doing as `status` says; `None` for
+    /// one gone from the settings.
+    pub(crate) fn of(status: Option<&MachineStatus>) -> Self {
+        match status {
+            Some(MachineStatus::Ready { .. }) => Self::Connected,
+            Some(MachineStatus::Connecting) => Self::Connecting,
+            Some(MachineStatus::Stopped) => Self::Stopped,
+            Some(
+                MachineStatus::OlderDaemon { .. }
+                | MachineStatus::OlderRho
+                | MachineStatus::NewerDaemon,
+            ) => Self::Outdated,
+            Some(MachineStatus::Failed(_) | MachineStatus::NotBack(_)) | None => Self::Unreachable,
+        }
+    }
+
+    /// What its row says beside the label of `machine`.
+    pub(crate) fn words(self, machine: &MachineId) -> &'static str {
+        match self {
+            Self::Connected if machine.is_local() => "this machine",
+            Self::Connected => "ssh",
+            Self::Connecting => "connecting",
+            Self::Stopped => "stopped",
+            Self::Outdated => "needs update",
+            Self::Unreachable => "can't reach",
+        }
+    }
+
+    /// The colour of its status dot.
+    pub(crate) fn color(self, cx: &App) -> Hsla {
+        let theme = cx.theme();
+        match self {
+            Self::Connected => theme.success,
+            Self::Connecting | Self::Stopped => theme.muted_foreground,
+            Self::Outdated => theme.warning,
+            Self::Unreachable => theme.danger,
+        }
+    }
 }
 
 /// What the user asked of a machine's daemon, from whichever view;

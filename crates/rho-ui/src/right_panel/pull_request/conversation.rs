@@ -24,6 +24,7 @@ use rho_ui_core::{
 };
 
 use super::{header::web_url, quiet, row, PullRequestSurface};
+use crate::design::{space, TOOL};
 use crate::{forge::PrAction, pull_requests, time};
 
 /// Where the comment being written stands.
@@ -114,7 +115,7 @@ impl PullRequestSurface {
         let empty = input.read(cx).value().trim().is_empty();
         let poster = self.prs.read(cx).poster(cx);
         let (note, color) = match (&self.pr.posting, &poster) {
-            (Posting::Failed(why), _) => (why.clone(), theme.red),
+            (Posting::Failed(why), _) => (why.clone(), theme.danger),
             (_, Err(why)) => (why.clone(), theme.muted_foreground),
             (_, Ok(poster)) => {
                 let from = pull_requests::on(&poster.machine);
@@ -128,7 +129,7 @@ impl PullRequestSurface {
             "Comment (Ctrl+Enter)"
         };
         let form = v_flex()
-            .gap_2()
+            .gap(space::SIBLING)
             .pt_2()
             .child(
                 div()
@@ -138,7 +139,7 @@ impl PullRequestSurface {
             )
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(space::SIBLING)
                     .child(
                         div()
                             .id("pull-request-comment-note")
@@ -152,7 +153,7 @@ impl PullRequestSurface {
                     .child(
                         Button::new("pull-request-comment")
                             .primary()
-                            .small()
+                            .with_size(TOOL)
                             .label("Comment")
                             .tooltip(shortcut)
                             .loading(sending)
@@ -197,9 +198,9 @@ impl PullRequestSurface {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let verdict = post.verdict.and_then(|verdict| match verdict {
-            PullRequestVerdict::Approved => Some(("approved", Lucide::CircleCheck, theme.green)),
+            PullRequestVerdict::Approved => Some(("approved", Lucide::CircleCheck, theme.success)),
             PullRequestVerdict::ChangesRequested => {
-                Some(("requested changes", Lucide::CircleX, theme.red))
+                Some(("requested changes", Lucide::CircleX, theme.danger))
             }
             PullRequestVerdict::Commented => {
                 Some(("reviewed", Lucide::Eye, theme.muted_foreground))
@@ -335,7 +336,7 @@ impl PullRequestSurface {
                 row(format!("pull-request-thread-{ix}"), cx)
                     .text_xs()
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.secondary))
+                    .hover(|style| style.bg(theme.list_hover))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.pr.flipped.remove(&id) {
                             this.pr.flipped.insert(id.clone());
@@ -349,11 +350,13 @@ impl PullRequestSurface {
                             IconName::ChevronRight
                         })
                         .xsmall()
+                        .flex_shrink_0()
                         .text_color(muted),
                     )
                     .child(
                         div()
-                            .flex_shrink_0()
+                            .min_w_0()
+                            .truncate()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(if resolved { muted } else { theme.foreground })
                             .child(place),
@@ -374,9 +377,9 @@ impl PullRequestSurface {
                         this.child(
                             h_flex()
                                 .flex_shrink_0()
-                                .gap_1()
+                                .gap(space::PART)
                                 .text_color(muted)
-                                .child(Icon::new(Lucide::MessageSquare).xsmall())
+                                .child(Icon::new(Lucide::MessageSquare).xsmall().flex_shrink_0())
                                 .child(count.to_string()),
                         )
                     }),

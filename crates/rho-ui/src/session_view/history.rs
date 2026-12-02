@@ -34,7 +34,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    h_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    h_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
     div, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -47,6 +47,7 @@ use rho_ui_core::{
 
 use super::rewind_dialog::{self, files, snippet, Asked};
 use super::{Loading, SessionView};
+use crate::design::{space, TOOL};
 use crate::transcript::{Marks, Move, MoveKind, TreeRead};
 
 /// What the view knows of the session's tree, and the read or move under
@@ -740,7 +741,7 @@ impl SessionView {
         let undo = notice.undo.clone().map(|undo| {
             Button::new("history-undo")
                 .ghost()
-                .xsmall()
+                .with_size(TOOL)
                 .label("Undo")
                 // Until the tree is read again after the move.
                 .disabled(!self.can_move())
@@ -754,8 +755,9 @@ impl SessionView {
         let close = Button::new("history-notice-close")
             .ghost()
             .xsmall()
-            .icon(Lucide::X)
+            .icon(IconName::Close)
             .accessibility_label("Close")
+            .tooltip("Close")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.history.notice = None;
                 cx.notify();
@@ -765,14 +767,14 @@ impl SessionView {
                 .id("history-notice")
                 .test_support()
                 .w_full()
-                .gap_2()
+                .gap(space::SIBLING)
                 .px_3()
-                .py_1p5()
+                .py(space::PART)
                 .rounded(radius)
                 .border_1()
                 .border_color(border)
                 .text_sm()
-                .child(Icon::new(icon).small().text_color(color))
+                .child(Icon::new(icon).small().flex_shrink_0().text_color(color))
                 .child(
                     div()
                         .flex_1()

@@ -53,7 +53,7 @@ use rho_ui_core::{
 };
 
 use crate::{
-    design::Pill as _,
+    design::{Pill as _, HOVER_OPACITY},
     time,
     transcript::find::Marks,
     work::{unless_selecting, Disclosure},
@@ -476,11 +476,13 @@ fn line_row(
             Some(target) => {
                 let on_open = Rc::clone(on_open);
                 let open = unless_selecting(move |window, cx| on_open(&target, window, cx));
-                chip.cursor_pointer().on_click(move |event, window, cx| {
-                    // The row's own click would open the body.
-                    cx.stop_propagation();
-                    open(event, window, cx);
-                })
+                chip.cursor_pointer()
+                    .hover(|style| style.opacity(HOVER_OPACITY))
+                    .on_click(move |event, window, cx| {
+                        // The row's own click would open the body.
+                        cx.stop_propagation();
+                        open(event, window, cx);
+                    })
             }
             None => chip,
         }

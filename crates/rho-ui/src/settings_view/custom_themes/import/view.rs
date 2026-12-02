@@ -19,6 +19,7 @@ use gpui_kit::{
 use std::rc::Rc;
 
 use super::{Check, Import};
+use crate::design::{ghost_on_secondary, space, TOOL};
 use crate::settings_view::appearance::{thumbnail, THUMB_ASPECT};
 use crate::themes::{CustomText, Look};
 
@@ -46,12 +47,12 @@ impl Render for Import {
             .test_support()
             .rounded(theme.radius_lg)
             .border_1()
-            .border_color(gpui_kit::transparent_black())
+            .border_color(theme.transparent)
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
             .on_drop(on_drop)
             .child(source);
         v_flex()
-            .gap_3()
+            .gap(space::GROUP)
             .child(
                 div()
                     .text_sm()
@@ -60,15 +61,14 @@ impl Render for Import {
             )
             .child(target)
             .children(paste)
-            .children(
-                self.trouble
-                    .clone()
-                    .map(|trouble| Alert::error("import-trouble", trouble).small()),
-            )
+            .children(self.trouble.clone().map(|trouble| {
+                div()
+                    .id("import-trouble-notice")
+                    .test_support()
+                    .child(Alert::error("import-trouble", trouble).small())
+            }))
             .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
+                gpui_kit::component::dialog::DialogFooter::new()
                     .child(
                         Button::new("cancel-import")
                             .outline()
@@ -92,7 +92,7 @@ impl Import {
         let theme = cx.theme();
         v_flex()
             .items_center()
-            .gap_2()
+            .gap(space::SIBLING)
             .py_5()
             .rounded(theme.radius_lg)
             .border_1()
@@ -105,7 +105,7 @@ impl Import {
             .child(
                 Button::new("choose-theme-file")
                     .outline()
-                    .small()
+                    .with_size(TOOL)
                     .label("Choose file…")
                     .on_click(cx.listener(|_, _, _, cx| Self::choose(cx))),
             )
@@ -120,7 +120,7 @@ impl Import {
         match &self.check {
             Check::Reads { first, more } => h_flex()
                 .items_start()
-                .gap_2()
+                .gap(space::SIBLING)
                 .p_2()
                 .rounded(theme.radius_lg)
                 .bg(theme.secondary)
@@ -132,28 +132,31 @@ impl Import {
                 )
                 .child(
                     Button::new("clear-theme-file")
-                        .ghost()
-                        .small()
-                        .icon(Lucide::X)
+                        .custom(ghost_on_secondary(cx))
+                        .with_size(TOOL)
+                        .icon(gpui_kit::component::IconName::Close)
+                        .accessibility_label("Choose another")
                         .tooltip("Choose another")
                         .on_click(clear),
                 )
                 .into_any_element(),
             Check::Fails(why) => v_flex()
                 .items_start()
-                .gap_2()
+                .gap(space::SIBLING)
                 .child(
-                    Alert::error(
-                        "theme-file-problem",
-                        format!("{why} Fix it and drop it again."),
-                    )
-                    .title(format!("{} didn't read", file.name))
-                    .small(),
+                    div().id("theme-file-problem-notice").test_support().child(
+                        Alert::error(
+                            "theme-file-problem",
+                            format!("{why} Fix it and drop it again."),
+                        )
+                        .title(format!("{} didn't read", file.name))
+                        .small(),
+                    ),
                 )
                 .child(
                     Button::new("clear-theme-file")
                         .ghost()
-                        .xsmall()
+                        .with_size(TOOL)
                         .label("Choose another, or paste it")
                         .on_click(clear),
                 )
@@ -167,7 +170,7 @@ impl Import {
         let theme = cx.theme();
         let toggle = Button::new("paste-theme")
             .ghost()
-            .xsmall()
+            .with_size(TOOL)
             .icon(if self.pasting {
                 Lucide::ChevronDown
             } else {
@@ -178,7 +181,7 @@ impl Import {
         let status = match &self.check {
             Check::Reads { first, more } => Some(
                 h_flex()
-                    .gap_1()
+                    .gap(space::PART)
                     .child(Icon::new(Lucide::Check).small().text_color(theme.success))
                     .child(described(first, *more))
                     .into_any_element(),

@@ -23,13 +23,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     assets::IconName as Lucide, div, AnyElement, App, Context, Entity, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Subscription, Task,
+    ParentElement as _, SharedString, Styled as _, Subscription, Task, Window,
 };
 use web_time::Instant;
 
+use crate::design::{space, IconLine, TOOL};
 use crate::{
     app_update::{AppUpdate, OfferState},
-    design::Pill as _,
+    design::{OnIconLine as _, Pill as _},
     machines::{MachineId, MachineStatus, Machines},
     rho_install::{Change, Installs, Offer},
 };
@@ -205,16 +206,18 @@ pub(crate) fn render_entry(
     updates: &Entity<Updates>,
     machines: &Entity<Machines>,
     entry: &Entry,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let line = IconLine::of(gpui_kit::rems(0.75), window, cx);
     let color = match entry {
         Entry::NeedYou { .. } => theme.warning,
         Entry::UpToDate => theme.success,
         _ => theme.foreground,
     };
     let icon = match entry.icon() {
-        Some(icon) => Icon::new(icon).xsmall().into_any_element(),
+        Some(icon) => Icon::new(icon).xsmall().flex_shrink_0().into_any_element(),
         None => Spinner::new().xsmall().into_any_element(),
     };
     let end = match entry {
@@ -226,7 +229,9 @@ pub(crate) fn render_entry(
         ),
         Entry::Updating { on, .. } => Some(
             div()
+                .flex_shrink_0()
                 .text_color(theme.muted_foreground)
+                .on_icon_line(line)
                 .child(on.clone())
                 .into_any_element(),
         ),
@@ -235,18 +240,24 @@ pub(crate) fn render_entry(
     let (updates, machines) = (updates.clone(), machines.clone());
     Button::new("updates-entry")
         .ghost()
-        .small()
+        .with_size(TOOL)
         .w_full()
         .justify_start()
         .accessibility_label(entry.text())
         .child(
             h_flex()
                 .w_full()
-                .gap_2()
-                .text_xs()
+                .gap(space::SIBLING)
                 .text_color(color)
                 .child(icon)
-                .child(div().flex_1().min_w_0().truncate().child(entry.text()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .on_icon_line(line)
+                        .child(entry.text()),
+                )
                 .children(end),
         )
         .on_click(move |_, window, cx| open(&updates, &machines, window, cx))

@@ -16,7 +16,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     setting::{SettingField, SettingGroup, SettingItem, SettingPage},
-    IconName, Sizable as _,
+    Disableable as _, IconName, Sizable as _,
 };
 use gpui_kit::{
     div, rems, App, AppContext as _, Context, Entity, InteractiveElement as _, ParentElement as _,
@@ -251,6 +251,7 @@ impl SettingsView {
                 found(status.found_by, &shown(&status.path)),
             ),
         };
+        let checking = matches!(check, None | Some(Check::Checking));
         let forges = fields.forges.clone();
         let refreshed = machine.clone();
         let status_id = SharedString::from(format!("source-control-{program_name}-status"));
@@ -276,7 +277,10 @@ impl SettingsView {
                             .ghost()
                             .with_size(options.size())
                             .icon(IconName::RotateCw)
+                            .accessibility_label("Check again")
                             .tooltip("Check again")
+                            .loading(checking)
+                            .disabled(checking)
                             .on_click(move |_, _, cx| {
                                 forges.update(cx, |forges, cx| forges.recheck(&machine, cx));
                             }),
@@ -333,7 +337,7 @@ fn account_items(cli: ForgeCli, status: &CliStatus, on: &str) -> Vec<SettingItem
     if status.accounts.is_empty() {
         let command = SharedString::from(cli.login_command(None));
         let description = format!(
-            "Sign in from a terminal on {on} (the button copies the command), then Refresh."
+            "Sign in from a terminal on {on} (the button copies the command), then check again."
         );
         let field = SettingField::render(move |_, _, cx| {
             h_flex()

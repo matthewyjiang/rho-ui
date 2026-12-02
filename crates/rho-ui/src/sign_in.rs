@@ -26,6 +26,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{AuthKind, AuthStatus, AuthSummary, LoginPrompt};
 
+use crate::design::{ghost_on_secondary, space, TOOL};
 use crate::{
     auths::{login_page, opens_in_browser, Auths, Note},
     machines::MachineId,
@@ -100,6 +101,7 @@ pub(crate) fn controls(
                         .primary()
                         .with_size(size)
                         .label("Save")
+                        .disabled(busy)
                         .loading(busy)
                         .on_click(move |_, window, cx| {
                             save_key(&auths, &machine, &auth, &key_state, window, cx);
@@ -140,7 +142,7 @@ fn browser_elsewhere(machine: &MachineId) -> Option<String> {
         return None;
     }
     let on = if machine.is_local() {
-        "the machine `rho-ui serve` runs on".to_owned()
+        "the machine rho-ui serve runs on".to_owned()
     } else {
         machine.to_string()
     };
@@ -148,6 +150,39 @@ fn browser_elsewhere(machine: &MachineId) -> Option<String> {
         "If the browser can't finish, this provider signs in only from a browser on {on}; use \
          an API key instead."
     ))
+}
+
+/// The page link or text of `prompt`, beside a button that copies its address.
+fn login_page_row(ids: &str, prompt: &LoginPrompt, size: Size) -> impl IntoElement {
+    let page = SharedString::from(login_page(prompt).to_owned());
+    let shown = SharedString::from(prompt.url.clone());
+    // Only a web page opens from here; anything else is there to copy.
+    let link = if opens_in_browser(&page) {
+        let page = page.clone();
+        Button::new(SharedString::from(format!("{ids}-page")))
+            .link()
+            .with_size(size)
+            .label(shown)
+            .tooltip("Open the page again")
+            .on_click(move |_, _, cx| cx.open_url(&page))
+            .into_any_element()
+    } else {
+        div()
+            .min_w_0()
+            .truncate()
+            .text_sm()
+            .child(shown)
+            .into_any_element()
+    };
+    h_flex()
+        .gap(space::PART)
+        .min_w_0()
+        .child(div().min_w_0().overflow_hidden().child(link))
+        .child(
+            Clipboard::new(SharedString::from(format!("{ids}-copy-page")))
+                .value(page)
+                .tooltip("Copy the page's address"),
+        )
 }
 
 /// A login under way: until its prompt arrives, that it is starting;
@@ -166,7 +201,7 @@ fn login_progress(
     let cancel = {
         let (auths, machine) = (auths.clone(), machine.clone());
         Button::new(SharedString::from(format!("{ids}-cancel")))
-            .ghost()
+            .custom(ghost_on_secondary(cx))
             .with_size(size)
             .label("Cancel")
             .on_click(move |_, _, cx| {
@@ -175,7 +210,7 @@ fn login_progress(
     };
     let waiting = |text: &'static str| {
         h_flex()
-            .gap_2()
+            .gap(space::SIBLING)
             .text_sm()
             .text_color(muted)
             .child(Spinner::new().small())
@@ -183,26 +218,11 @@ fn login_progress(
     };
     let Some(prompt) = prompt else {
         return h_flex()
-            .gap_2()
+            .gap(space::SIBLING)
             .justify_between()
             .child(waiting("Starting the sign-in…"))
             .child(cancel)
             .into_any_element();
-    };
-    let page = SharedString::from(login_page(prompt).to_owned());
-    let shown = SharedString::from(prompt.url.clone());
-    // Only a web page opens from here; anything else is there to copy.
-    let link = if opens_in_browser(&page) {
-        let page = page.clone();
-        Button::new(SharedString::from(format!("{ids}-page")))
-            .link()
-            .with_size(size)
-            .label(shown)
-            .tooltip("Open the page again")
-            .on_click(move |_, _, cx| cx.open_url(&page))
-            .into_any_element()
-    } else {
-        div().text_sm().child(shown).into_any_element()
     };
     let elsewhere = (prompt.user_code.is_none())
         .then(|| browser_elsewhere(machine))
@@ -210,25 +230,19 @@ fn login_progress(
     v_flex()
         .id(SharedString::from(format!("{ids}-prompt")))
         .test_support()
-        .gap_2()
+        .gap(space::SIBLING)
         .child(
             div()
                 .text_sm()
                 .text_color(muted)
                 .child(SharedString::from(prompt.instruction.clone())),
         )
-        .child(
-            h_flex().gap_1().min_w_0().child(link).child(
-                Clipboard::new(SharedString::from(format!("{ids}-copy-page")))
-                    .value(page)
-                    .tooltip("Copy the page's address"),
-            ),
-        )
+        .child(login_page_row(ids, prompt, size))
         .when_some(prompt.user_code.clone(), |this, code| {
             let code = SharedString::from(code);
             this.child(
                 h_flex()
-                    .gap_2()
+                    .gap(space::SIBLING)
                     .child(
                         div()
                             .id(SharedString::from(format!("{ids}-code")))
@@ -250,9 +264,9 @@ fn login_progress(
         })
         .child(
             h_flex()
-                .gap_2()
+                .gap(space::SIBLING)
                 .justify_between()
-                .child(waiting("Waiting for you to finish in the browser"))
+                .child(waiting("Waiting for you to finish in the browser…"))
                 .child(cancel),
         )
         .into_any_element()
@@ -267,7 +281,7 @@ pub(crate) fn note_line(ids: &str, note: &Note, cx: &App) -> AnyElement {
     div()
         .id(SharedString::from(format!("{ids}-note")))
         .test_support()
-        .text_sm()
+        .text_xs()
         .text_color(color)
         .child(text)
         .into_any_element()
@@ -356,7 +370,7 @@ impl SignInSlot {
                 profile.auth.clone(),
             );
             Button::new("sign-in-dismiss")
-                .ghost()
+                .custom(ghost_on_secondary(cx))
                 .xsmall()
                 .label("Dismiss")
                 .on_click(move |_, _, cx| {
@@ -369,7 +383,7 @@ impl SignInSlot {
                 .id("sign-in-card")
                 .test_support()
                 .w_full()
-                .gap_2()
+                .gap(space::SIBLING)
                 .p_3()
                 .rounded(theme.radius_lg)
                 .border_1()
@@ -377,15 +391,21 @@ impl SignInSlot {
                 .bg(theme.secondary)
                 .child(
                     h_flex()
-                        .gap_2()
+                        .gap(space::SIBLING)
                         .justify_between()
                         .child(
                             h_flex()
-                                .gap_2()
+                                .min_w_0()
+                                .gap(space::SIBLING)
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(Icon::new(Lucide::KeyRound).small())
-                                .child(SharedString::from(title)),
+                                .child(
+                                    Icon::new(Lucide::KeyRound)
+                                        .small()
+                                        .flex_shrink_0()
+                                        .text_color(theme.warning),
+                                )
+                                .child(div().min_w_0().child(SharedString::from(title))),
                         )
                         .children(dismiss),
                 )
@@ -402,7 +422,7 @@ impl SignInSlot {
                     profile,
                     Some(&self.key),
                     // A card above the composer keeps its controls small.
-                    Size::Small,
+                    TOOL,
                     cx,
                 ))
                 .when_some(note, |this, note| {

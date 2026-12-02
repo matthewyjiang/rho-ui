@@ -25,6 +25,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     popover::Popover,
+    scroll::ScrollableElement as _,
     tag::Tag,
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
@@ -40,7 +41,8 @@ use rho_ui_core::{
     SessionMcpReloadOutcome, SessionMcpServerAnswer, SessionMcpStatus,
 };
 
-use crate::design::Pill as _;
+use crate::design::ghost_on_secondary;
+use crate::design::{space, Pill as _, TOOL};
 use keys::KeyField;
 
 mod keys;
@@ -364,10 +366,10 @@ fn render_server(
         .test_support()
         .aria_label(format!("{}: {label}", server.identity))
         .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
-        .gap_1()
+        .gap(space::PART)
         .child(
             h_flex()
-                .gap_2()
+                .gap(space::SIBLING)
                 .child(
                     div()
                         .flex_1()
@@ -382,7 +384,7 @@ fn render_server(
                         .text_color(theme.muted_foreground)
                         .child(tools)
                 }))
-                .child(tag.pill(theme).child(label)),
+                .child(tag.pill(theme).flex_shrink_0().child(label)),
         )
         .children(why)
         .children(keys)
@@ -402,7 +404,7 @@ fn render_list(this: &WeakEntity<McpStatus>, cx: &App) -> AnyElement {
         let this = this.clone();
         Button::new("mcp-reload")
             .ghost()
-            .xsmall()
+            .with_size(TOOL)
             .icon(Lucide::RotateCw)
             .label("Reload servers")
             .loading(reloading)
@@ -416,14 +418,10 @@ fn render_list(this: &WeakEntity<McpStatus>, cx: &App) -> AnyElement {
         Reload::Did(said) => Some(said.clone()),
         Reload::Idle | Reload::Running => None,
     };
-    v_flex()
-        .id("mcp-status-servers")
-        .test_support()
-        .track_focus(&status.focus)
-        .w(rems(22.))
+    let list = v_flex()
         .max_h(rems(24.))
-        .overflow_y_scroll()
-        .gap_2()
+        .overflow_y_scrollbar()
+        .gap(space::SIBLING)
         .text_xs()
         .child(
             h_flex()
@@ -448,7 +446,14 @@ fn render_list(this: &WeakEntity<McpStatus>, cx: &App) -> AnyElement {
             status
                 .tool_sources_loading
                 .then(|| div().text_color(muted).child("Loading tool sources…")),
-        )
+        );
+    // The scrollbar wraps the list, so the id UI tests find sits outside it.
+    div()
+        .id("mcp-status-servers")
+        .test_support()
+        .track_focus(&status.focus)
+        .w(rems(22.))
+        .child(list)
         .into_any_element()
 }
 
@@ -490,9 +495,10 @@ impl Render for McpStatus {
             })
             .trigger(
                 Button::new("mcp-status-button")
-                    .ghost()
+                    .custom(ghost_on_secondary(cx))
                     .xsmall()
                     .icon(Icon::new(Lucide::Plug).text_color(color))
+                    .accessibility_label(summary.clone())
                     .tooltip(summary),
             )
             .content(move |_, _, cx| render_list(&this, cx))

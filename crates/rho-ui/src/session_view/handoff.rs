@@ -37,6 +37,7 @@ use rho_ui_core::{
 
 use super::{Link, Loading, Outgoing, SessionEvent, SessionView};
 use crate::design::TOOL;
+use crate::design::{ghost_on_secondary, space};
 
 /// The command that compacts the conversation.
 const COMPACT: &str = "compact";
@@ -435,7 +436,7 @@ impl SessionView {
                 // rho switches all the same if the compaction shortened the
                 // conversation, and says so once the session is followed.
                 self.error = Some(format!(
-                    "Lost the compaction's outcome: {error}. rho still moves the session to {} \
+                    "Lost the compaction's outcome: {error}. Rho still moves the session to {} \
                      if it shortened the conversation.",
                     self.model_label(&target)
                 ));
@@ -655,6 +656,7 @@ impl SessionView {
                 .outline()
                 .with_size(TOOL)
                 .label("Switch back")
+                .disabled(switching)
                 .loading(switching)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let writer = offer.writer.clone();
@@ -665,6 +667,7 @@ impl SessionView {
             id: "handoff-offer",
             mark: Icon::new(Lucide::TriangleAlert)
                 .small()
+                .flex_shrink_0()
                 .text_color(cx.theme().warning)
                 .into_any_element(),
             title: format!("{target} can't read {}", offer.noun),
@@ -672,7 +675,7 @@ impl SessionView {
             border: cx.theme().warning,
             close: Some(close_button(cx)),
             actions: h_flex()
-                .gap_2()
+                .gap(space::SIBLING)
                 .children(compact)
                 .child(back)
                 .into_any_element(),
@@ -743,6 +746,7 @@ impl SessionView {
                 .outline()
                 .with_size(TOOL)
                 .label(format!("Switch to {target} anyway"))
+                .disabled(switching == Switching::Yes)
                 .loading(switching == Switching::Yes)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let target = offer.target.clone();
@@ -754,6 +758,7 @@ impl SessionView {
             id: "handoff-kept",
             mark: Icon::new(Lucide::Info)
                 .small()
+                .flex_shrink_0()
                 .text_color(cx.theme().warning)
                 .into_any_element(),
             title: format!("Kept {writer}"),
@@ -778,9 +783,10 @@ enum Switching {
 /// Closes the card, continuing without the blocks.
 fn close_button(cx: &mut Context<'_, SessionView>) -> Button {
     Button::new("handoff-close")
-        .ghost()
+        .custom(ghost_on_secondary(cx))
         .xsmall()
-        .icon(Lucide::X)
+        .icon(gpui_kit::component::IconName::Close)
+        .accessibility_label("Continue without them")
         .tooltip("Continue without them")
         .on_click(cx.listener(|this, _, _, cx| this.close_handoff(cx)))
 }
@@ -804,7 +810,7 @@ impl Card {
             .id(self.id)
             .test_support()
             .w_full()
-            .gap_2()
+            .gap(space::SIBLING)
             .p_3()
             .rounded(theme.radius_lg)
             .border_1()
@@ -812,16 +818,16 @@ impl Card {
             .bg(theme.secondary)
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(space::SIBLING)
                     .justify_between()
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap(space::SIBLING)
                             .min_w_0()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(self.mark)
-                            .child(SharedString::from(self.title)),
+                            .child(div().min_w_0().child(SharedString::from(self.title))),
                     )
                     .children(self.close),
             )

@@ -276,6 +276,7 @@ fn refresh_button(
             .ghost()
             .small()
             .icon(IconName::RotateCw)
+            .accessibility_label("Check again")
             .tooltip("Check again")
             .loading(running == Some(Pass::Check))
             .disabled(running.is_some())

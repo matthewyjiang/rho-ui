@@ -20,6 +20,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     list::ListItem,
+    spinner::Spinner,
     tag::Tag,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
@@ -34,6 +35,7 @@ use std::rc::Rc;
 use rho_ui_core::{SessionTree, TreeNodeId, TreeRow, TreeRowContent, UntrackedEffectKind};
 
 use super::message;
+use crate::design::{space, Pill as _, TOOL};
 use crate::session_view::{HistoryShown, Moves, SessionView};
 use crate::time::{now_unix, relative_age};
 use crate::transcript::{Marks, Move, MoveKind};
@@ -199,7 +201,10 @@ impl Render for HistorySurface {
                  history to go back along.",
                 icon(),
             )),
-            HistoryShown::Reading => empty(message("Reading the session's history…", None)),
+            HistoryShown::Reading => empty(message(
+                "Reading the session's history…",
+                Some(Spinner::new().into_any_element()),
+            )),
             HistoryShown::Waiting => empty(message(
                 "The history shows once the session has loaded and no turn runs.",
                 icon(),
@@ -210,12 +215,12 @@ impl Render for HistorySurface {
                 icon(),
             )),
             HistoryShown::Unserved => empty(message(
-                "This machine's rho is too old for a session's history. Update rho to 3.9 or \
+                "This machine's Rho is too old for a session's history. Update Rho to 3.9 or \
                  newer.",
                 icon(),
             )),
             HistoryShown::Refused(why) => empty(message(
-                format!("rho can't show this session's history: {why}"),
+                format!("Rho can't show this session's history: {why}"),
                 icon(),
             )),
             HistoryShown::Read { .. } => self.render_tree(cx),
@@ -310,7 +315,11 @@ impl HistorySurface {
             .and_then(|millis| i64::try_from(millis / 1000).ok())
             .map(|at| relative_age(now - at));
         let marker = if current {
-            Tag::secondary().small().child("Current").into_any_element()
+            Tag::secondary()
+                .pill(theme)
+                .flex_none()
+                .child("Current")
+                .into_any_element()
         } else {
             div()
                 .flex_none()
@@ -336,7 +345,7 @@ impl HistorySurface {
                 h_flex()
                     .w_full()
                     .items_start()
-                    .gap_2()
+                    .gap(space::SIBLING)
                     .pl(inset(indent, 0.))
                     .child(dot(row, shown, cx))
                     .child(
@@ -346,7 +355,7 @@ impl HistorySurface {
                             .child(
                                 h_flex()
                                     .w_full()
-                                    .gap_2()
+                                    .gap(space::SIBLING)
                                     .child(
                                         div()
                                             .flex_1()
@@ -396,7 +405,7 @@ impl HistorySurface {
             buttons.push(
                 Button::new(SharedString::from(format!("history-switch-{id}")))
                     .outline()
-                    .small()
+                    .with_size(TOOL)
                     .icon(Lucide::GitFork)
                     .label("Switch to this branch")
                     .on_click(move |_, window, cx| {
@@ -418,7 +427,7 @@ impl HistorySurface {
                 buttons.push(
                     Button::new(SharedString::from(format!("history-continue-{id}")))
                         .outline()
-                        .small()
+                        .with_size(TOOL)
                         .icon(Lucide::GitFork)
                         .label("Continue from here")
                         .on_click(take(MoveKind::Continue)),
@@ -427,7 +436,7 @@ impl HistorySurface {
             buttons.push(
                 Button::new(SharedString::from(format!("history-edit-{id}")))
                     .ghost()
-                    .small()
+                    .with_size(TOOL)
                     .icon(Lucide::Pencil)
                     .label("Edit and resend")
                     .on_click(take(MoveKind::Edit)),
@@ -436,7 +445,7 @@ impl HistorySurface {
                 buttons.push(
                     Button::new(SharedString::from(format!("history-rewind-{id}")))
                         .ghost()
-                        .small()
+                        .with_size(TOOL)
                         .icon(Lucide::Undo2)
                         .label("Rewind to before…")
                         .on_click(take(MoveKind::Rewind)),
@@ -448,14 +457,19 @@ impl HistorySurface {
         h_flex()
             .px_3()
             .pb_2()
-            .gap_2()
+            .gap(space::SIBLING)
             .child(div().flex_none().w(inset(indent, DOT_REMS)))
             .child(
-                h_flex().flex_1().min_w_0().flex_wrap().gap_1().children(
-                    buttons
-                        .into_iter()
-                        .map(|button| button.disabled(shown.moves == Moves::Wait)),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap(space::PART)
+                    .children(
+                        buttons
+                            .into_iter()
+                            .map(|button| button.disabled(shown.moves == Moves::Wait)),
+                    ),
             )
             .into_any_element()
     }

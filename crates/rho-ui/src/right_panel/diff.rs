@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     diff::{Diff, DiffFile, DiffFileStatus, DiffState},
     h_flex,
     spinner::Spinner,
-    v_flex, ActiveTheme as _, IconName, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -26,9 +26,10 @@ use gpui_kit::{
 
 use rho_ui_core::platform;
 
-use super::message;
+use super::{message, message_with_action, RefreshAt};
+use crate::design::{space, IconLine};
 use crate::{
-    design::TOOL,
+    design::OnIconLine as _,
     folders::{find, Deadline, Reader},
     local,
     machines::Place,
@@ -184,7 +185,7 @@ impl DiffSurface {
     }
 
     /// "3 files changed, +12 −4", and Refresh.
-    fn render_summary(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn render_summary(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let files = self.state.read(cx).files();
         let (added, deleted) = files.iter().fold((0, 0), |(added, deleted), file| {
             (added + file.additions(), deleted + file.deletions())
@@ -199,31 +200,47 @@ impl DiffSurface {
                 PATCH_LIMIT >> 20
             );
         }
+        let line = IconLine::of(gpui_kit::rems(0.75), window, cx);
         let theme = cx.theme();
         h_flex()
             .id("diff-summary")
             .test_support()
             .aria_label(count.clone())
             .flex_shrink_0()
-            .gap_2()
-            .px_4()
+            .gap(space::SIBLING)
+            .pl_4()
+            .pr_3()
             .py_1()
-            .text_xs()
+            .border_b_1()
+            .border_color(theme.border)
             .text_color(theme.muted_foreground)
-            .child(div().child(count))
-            .child(div().text_color(theme.green).child(format!("+{added}")))
-            .child(div().text_color(theme.red).child(format!("−{deleted}")))
-            .child(div().flex_1())
-            .child(refresh_button(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(space::SIBLING)
+                    .child(div().min_w_0().truncate().on_icon_line(line).child(count))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.green)
+                            .on_icon_line(line)
+                            .child(format!("+{added}")),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.red)
+                            .on_icon_line(line)
+                            .child(format!("−{deleted}")),
+                    ),
+            )
+            .child(refresh_button(RefreshAt::Toolbar, cx))
     }
 }
 
-fn refresh_button(cx: &Context<'_, DiffSurface>) -> Button {
-    Button::new("diff-refresh")
-        .ghost()
-        .with_size(TOOL)
-        .icon(IconName::RotateCw)
-        .tooltip("Refresh")
+fn refresh_button(at: RefreshAt, cx: &Context<'_, DiffSurface>) -> Button {
+    super::refresh_button("diff-refresh", at)
         .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
 }
 
@@ -285,36 +302,36 @@ fn file_header(file: &DiffFile, _: &mut Window, cx: &mut App) -> impl IntoElemen
 }
 
 impl Render for DiffSurface {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         match &self.status {
             Status::Loading => message(
                 "Reading the changes…",
                 Some(Spinner::new().into_any_element()),
             ),
             Status::NotGit => message("This session's folder isn't in a git repository.", None),
-            Status::Failed(why) => v_flex()
-                .size_full()
-                .child(message(why.clone(), None))
-                .child(h_flex().justify_center().pb_4().child(refresh_button(cx)))
-                .into_any_element(),
-            Status::Ready if self.state.read(cx).files().is_empty() => v_flex()
-                .size_full()
-                .child(if self.patch.cut {
-                    message(
-                        format!(
-                            "The changes are over {} MiB, too large to show here.",
-                            PATCH_LIMIT >> 20
-                        ),
-                        None,
+            Status::Failed(why) => message_with_action(
+                why.clone(),
+                None,
+                Some(refresh_button(RefreshAt::Message, cx).into_any_element()),
+            ),
+            Status::Ready if self.state.read(cx).files().is_empty() => {
+                let text = if self.patch.cut {
+                    format!(
+                        "The changes are over {} MiB, too large to show here.",
+                        PATCH_LIMIT >> 20
                     )
                 } else {
-                    message("No uncommitted changes.", None)
-                })
-                .child(h_flex().justify_center().pb_4().child(refresh_button(cx)))
-                .into_any_element(),
+                    "No uncommitted changes.".to_owned()
+                };
+                message_with_action(
+                    text,
+                    None,
+                    Some(refresh_button(RefreshAt::Message, cx).into_any_element()),
+                )
+            }
             Status::Ready => v_flex()
                 .size_full()
-                .child(self.render_summary(cx))
+                .child(self.render_summary(window, cx))
                 .child(
                     Diff::new(&self.state)
                         .soft_wrap(true)

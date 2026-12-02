@@ -15,8 +15,10 @@ mod add;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariant, ButtonVariants as _},
+    dialog::DialogEntrance,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     setting::{SettingField, SettingGroup, SettingItem, SettingPage},
@@ -25,8 +27,8 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
-    rems, Anchor, App, Context, Entity, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, Window,
+    rems, Anchor, App, Context, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{Plugin, PluginScope, PluginSource, PluginStatus, PluginTarget};
 
@@ -505,10 +507,13 @@ fn row_field(
         let label = format!("{name}: {status}");
         let status = if busy {
             h_flex()
-                .gap_1p5()
+                .id(status_id.clone())
+                .test_support()
+                .aria_label(label)
+                .gap(space::PART)
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(Spinner::new().xsmall())
+                .child(Spinner::new().small())
                 .child(status)
                 .into_any_element()
         } else {
@@ -533,6 +538,7 @@ fn row_field(
                 .with_size(options.size())
                 .icon(Lucide::Ellipsis)
                 .accessibility_label(format!("{name} actions"))
+                .tooltip("More actions")
                 .disabled(still)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                     let menu = if git {
@@ -598,6 +604,7 @@ fn confirm_removal(
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let (configured, row) = (configured.clone(), row.clone());
         alert
+            .entrance(DialogEntrance::Fade)
             .icon(Icon::new(Lucide::Trash).text_color(cx.theme().danger))
             .title(format!("Remove {}?", removal.name))
             .description(format!(

@@ -48,7 +48,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia},
+    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
     list::ListItem,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
@@ -84,7 +84,7 @@ pub(crate) use self::terminal::{TerminalView, PROGRAM_POLL, SYMBOLS_FONT};
 #[cfg(unix)]
 pub(crate) use self::terminal::{TERM_PROGRAM, TERM_PROGRAM_VERSION};
 use crate::{
-    design::{space, CHROME, PANE_INSET},
+    design::{space, CHROME, PANE_INSET, TOOL},
     leads::Kind,
     machines::{Place, SessionKey},
     path_links::Located,
@@ -1383,12 +1383,13 @@ impl RightPanel {
                 .accessibility_label(label)
                 .px_2()
                 .py_1()
+                .text_sm()
                 .rounded(theme.radius)
                 .child(
                     h_flex()
-                        .gap_3()
-                        .child(Icon::new(icon).small())
-                        .child(div().flex_1().child(label)),
+                        .gap(space::SIBLING)
+                        .child(Icon::new(icon).small().flex_shrink_0())
+                        .child(div().flex_1().min_w_0().truncate().child(label)),
                 )
         };
         let open = set.openable(cx).into_iter().map(|surface| {
@@ -1465,11 +1466,48 @@ fn read_hooks(
 /// A message in place of a surface's content, such as why it has none,
 /// over `media` such as a spinner.
 fn message(text: impl Into<SharedString>, media: Option<AnyElement>) -> AnyElement {
+    message_with_action(text, media, None)
+}
+
+/// A message in place of a surface's content, with an optional action
+/// button directly beneath the description.
+fn message_with_action(
+    text: impl Into<SharedString>,
+    media: Option<AnyElement>,
+    action: Option<AnyElement>,
+) -> AnyElement {
     let mut header = EmptyHeader::new().description(EmptyDescription::new().child(text.into()));
     if let Some(media) = media {
         header = header.media(EmptyMedia::new().child(media));
     }
-    Empty::new().h_full().header(header).into_any_element()
+    Empty::new()
+        .h_full()
+        .header(header)
+        .when_some(action, |this, action| {
+            this.content(EmptyContent::new().child(action))
+        })
+        .into_any_element()
+}
+
+/// Where a surface's Refresh sits.
+#[derive(Clone, Copy)]
+enum RefreshAt {
+    /// In its toolbar, an icon among icons.
+    Toolbar,
+    /// Labelled, under the message in place of what it couldn't show.
+    Message,
+}
+
+/// A surface's Refresh button, `id`, as it looks `at` its place.
+fn refresh_button(id: &'static str, at: RefreshAt) -> Button {
+    let button = Button::new(id).with_size(TOOL).icon(IconName::RotateCw);
+    match at {
+        RefreshAt::Toolbar => button
+            .ghost()
+            .accessibility_label("Refresh")
+            .tooltip("Refresh"),
+        RefreshAt::Message => button.outline().label("Refresh"),
+    }
 }
 
 impl Render for RightPanel {

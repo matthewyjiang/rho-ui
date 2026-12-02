@@ -24,9 +24,10 @@ use gpui_kit::{
 
 use std::rc::Rc;
 
-use super::{on_click, Connection, Filter, MachineChoice, Offer, Part, ProjectChoice, SidebarView};
+use super::{on_click, Filter, MachineChoice, Offer, Part, ProjectChoice, SidebarView};
+use crate::design::{FIELD, TOOL};
 use crate::machine_icon::MachineIcon;
-use crate::machines::MachineId;
+use crate::machines::{Connection, MachineId};
 use crate::session_list::contains_ignore_case;
 use crate::sidebar::badge;
 
@@ -106,10 +107,12 @@ pub(super) fn render(
         .child(header(filter, view))
         .when_some(search, |menu, search| {
             menu.child(
-                Input::new(search)
-                    .small()
-                    .prefix(Icon::new(IconName::Search).small().text_color(muted))
-                    .cleanable(true),
+                div().px_2().child(
+                    Input::new(search)
+                        .with_size(FIELD)
+                        .prefix(Icon::new(IconName::Search).small().text_color(muted))
+                        .cleanable(true),
+                ),
             )
         })
         .child(choices)
@@ -119,12 +122,12 @@ pub(super) fn render(
 fn header(filter: &Filter, view: &WeakEntity<SidebarView>) -> impl IntoElement {
     h_flex()
         .justify_between()
-        .pl_2()
+        .px_2()
         .child(div().font_semibold().child("Filter"))
         .child(
             Button::new("sidebar-filter-clear")
                 .ghost()
-                .xsmall()
+                .with_size(TOOL)
                 .label("Clear")
                 .disabled(filter.is_empty())
                 .on_click(on_click(view, Filter::clear)),

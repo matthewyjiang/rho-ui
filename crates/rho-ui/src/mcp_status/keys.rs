@@ -23,6 +23,7 @@ use gpui_kit::{
 use rho_ui_core::{DaemonError, McpSecretKind, McpSecretSlot};
 
 use super::McpStatus;
+use crate::design::{space, TOOL};
 use crate::sign_in::key_box;
 
 /// Why Save waits: the reload after it waits for the turn's end.
@@ -204,7 +205,7 @@ fn render_key_field(
     let save = {
         let (this, id) = (this.clone(), field.input.entity_id());
         Button::new(SharedString::from(format!("{ids}-save")))
-            .small()
+            .with_size(TOOL)
             .primary()
             .label("Save")
             .loading(field.saving)
@@ -215,10 +216,10 @@ fn render_key_field(
             })
     };
     v_flex()
-        .gap_1()
+        .gap(space::PART)
         .child(
             h_flex()
-                .gap_1()
+                .gap(space::PART)
                 .children(kind.map(|kind| div().text_color(theme.muted_foreground).child(kind)))
                 .child(
                     div()
@@ -228,12 +229,12 @@ fn render_key_field(
         )
         .child(
             h_flex()
-                .gap_2()
+                .gap(space::SIBLING)
                 .child(
                     div().flex_1().min_w_0().child(
                         Input::new(&field.input)
                             .id(SharedString::from(ids.clone()))
-                            .small()
+                            .with_size(TOOL)
                             .mask_toggle(),
                     ),
                 )

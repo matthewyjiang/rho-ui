@@ -171,6 +171,8 @@ fn render_text(
         )
         .children(failed.map(|why| {
             div()
+                .id("brief-failed-notice")
+                .test_support()
                 .flex_shrink_0()
                 .px_4()
                 .pt_2()

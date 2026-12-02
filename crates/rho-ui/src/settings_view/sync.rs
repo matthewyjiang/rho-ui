@@ -25,6 +25,7 @@ use rho_ui_core::sync::{
 use rho_ui_core::{AuthStatus, AuthSummary};
 
 use super::{described, machine_dropdown, status_mark, value, Mark, SettingsView, Tone};
+use crate::design::space;
 use crate::{
     auths::Auths,
     machines::{self, DaemonAction, MachineId, Machines},
@@ -197,7 +198,7 @@ fn compare_item(
                 Button::new("sync-reread")
                     .outline()
                     .with_size(options.size())
-                    .icon(Lucide::RefreshCw)
+                    .icon(Lucide::RotateCw)
                     .label("Re-read")
                     .disabled(!idle)
                     .on_click(move |_, _, cx| reread.update(cx, SettingsSync::reread)),
@@ -310,7 +311,7 @@ fn restart_item(
     machine_list: &Entity<Machines>,
 ) -> SettingItem {
     let (machines, machine) = (machine_list.clone(), machine.clone());
-    let label = SharedString::from(format!("Restart {target}"));
+    let label = SharedString::from(format!("Restart {target}…"));
     let field = SettingField::render(move |options, _, _| {
         let (machines, machine) = (machines.clone(), machine.clone());
         Button::new("sync-restart")
@@ -410,9 +411,10 @@ fn diff_group(
     } else {
         let entity = entity.clone();
         let title = kind.title();
-        SettingField::render(move |_, _, _| {
+        SettingField::render(move |options, _, _| {
             let entity = entity.clone();
             Checkbox::new(SharedString::from(format!("sync-group-{}", kind.id())))
+                .with_size(options.size())
                 .accessibility_label(format!("Sync all {title}"))
                 .checked(all)
                 .indeterminate(mixed)
@@ -463,9 +465,10 @@ fn row_item(
         }),
         RowState::Checked | RowState::Unchecked => {
             let (entity, key) = (entity.clone(), row.key.clone());
-            SettingField::render(move |_, _, _| {
+            SettingField::render(move |options, _, _| {
                 let (entity, key) = (entity.clone(), key.clone());
                 Checkbox::new(id.clone())
+                    .with_size(options.size())
                     .accessibility_label(format!("Sync {label}"))
                     .checked(checked)
                     .on_click(move |_, _, cx| entity.update(cx, |sync, cx| sync.toggle(&key, cx)))
@@ -492,13 +495,13 @@ fn sign_in_item(row: &Row, profile: &AuthSummary, target: &Target<'_>, cx: &App)
     let field = SettingField::render(move |options, _, cx| {
         let controls = if profile.status == AuthStatus::SignedIn {
             let label = format!("{}: signed in", profile.label);
-            status_mark(ids.clone().into(), label, Mark::On, "Signed in", cx).into_any_element()
+            status_mark(ids.clone().into(), label, Mark::Good, "Signed in", cx).into_any_element()
         } else {
             sign_in::controls(&ids, &auths, &machine, &profile, None, options.size(), cx)
         };
         let note = auths.read(cx).note(&machine, &profile.auth).cloned();
         v_flex()
-            .gap_1()
+            .gap(space::PART)
             .child(controls)
             .when_some(note.as_ref(), |this, note| {
                 this.child(sign_in::note_line(&ids, note, cx))
@@ -602,9 +605,10 @@ fn revert_group(
             RevertState::Changed | RevertState::Unchanged => {
                 let (entity, key) = (entity.clone(), row.key.clone());
                 let checked = revert.anyway.contains(&row.key);
-                let field = SettingField::render(move |_, _, _| {
+                let field = SettingField::render(move |options, _, _| {
                     let (entity, key) = (entity.clone(), key.clone());
                     Checkbox::new(id.clone())
+                        .with_size(options.size())
                         .accessibility_label(format!("Revert {label} anyway"))
                         .checked(checked)
                         .on_click(move |_, _, cx| {

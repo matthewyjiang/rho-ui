@@ -147,6 +147,12 @@ pub(crate) fn open(
     Some(palette)
 }
 
+/// A footer note under the search results.
+enum SearchNote {
+    Info(SharedString),
+    Error(SharedString),
+}
+
 impl SessionSearch {
     /// Asks every machine for `query`, once typing settles; a blank query
     /// clears the list.
@@ -269,29 +275,33 @@ impl SessionSearch {
 
     /// One line under the list for each machine that couldn't search, is
     /// still reading its transcripts, or found more than it listed.
-    fn notes(&self, cx: &App) -> Vec<SharedString> {
+    fn notes(&self, cx: &App) -> Vec<SearchNote> {
         let labels = self.labels.read(cx);
         self.machines
             .iter()
             .filter_map(|machine| {
                 let name = labels.label(&machine.id);
-                let note = match &machine.found {
-                    Found::Failed(error) => format!("{name}: {error}"),
-                    Found::Page(page) if page.indexing => {
-                        format!("{name} is still reading its sessions; more may match soon")
+                match &machine.found {
+                    Found::Failed(error) => {
+                        Some(SearchNote::Error(format!("{name}: {error}").into()))
                     }
+                    Found::Page(page) if page.indexing => Some(SearchNote::Info(
+                        format!("{name} is still reading its sessions; more may match soon").into(),
+                    )),
                     Found::Page(page)
                         if page.total > u64::try_from(page.hits.len()).unwrap_or(u64::MAX) =>
                     {
-                        format!(
-                            "{name}: the newest {} of {} matching sessions",
-                            page.hits.len(),
-                            page.total
-                        )
+                        Some(SearchNote::Info(
+                            format!(
+                                "{name}: the newest {} of {} matching sessions",
+                                page.hits.len(),
+                                page.total
+                            )
+                            .into(),
+                        ))
                     }
-                    Found::Waiting | Found::Page(_) => return None,
-                };
-                Some(note.into())
+                    Found::Waiting | Found::Page(_) => None,
+                }
             })
             .collect()
     }
@@ -465,14 +475,22 @@ impl Render for SessionSearch {
                     .text_color(cx.theme().muted_foreground)
                     .child(text)
             })
-            .footer(move |_, _, cx| {
-                v_flex()
-                    .px_3()
-                    .pb_2()
-                    .gap_0p5()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .children(notes.iter().cloned())
+            .when(!notes.is_empty(), |command| {
+                command.footer(move |_, _, cx| {
+                    let theme = cx.theme();
+                    v_flex()
+                        .px_3()
+                        .pb_2()
+                        .gap_0p5()
+                        .text_xs()
+                        .children(notes.iter().map(|note| {
+                            let (color, text) = match note {
+                                SearchNote::Error(text) => (theme.danger, text),
+                                SearchNote::Info(text) => (theme.muted_foreground, text),
+                            };
+                            div().text_color(color).child(text.clone())
+                        }))
+                })
             })
             .on_query(move |query, window, cx| {
                 let _ = on_query.update(cx, |this, cx| this.search(query, window, cx));

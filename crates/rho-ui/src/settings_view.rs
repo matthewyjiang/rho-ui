@@ -49,6 +49,7 @@ use gpui_kit::{
     Window,
 };
 
+use crate::design::space;
 use crate::{
     auths::Auths,
     configured::Configured,
@@ -514,6 +515,8 @@ fn value(text: impl Into<SharedString>, tone: Tone) -> SettingField<SharedString
 enum Mark {
     /// As it should be.
     On,
+    /// Done as the user asked, such as signed in.
+    Good,
     /// Off, idle, or not the user's concern.
     Off,
     /// Needs the user before it runs.
@@ -527,7 +530,7 @@ impl Mark {
         match self {
             Self::Warn => Some(IconName::TriangleAlert),
             Self::Bad => Some(IconName::CircleX),
-            Self::On | Self::Off => None,
+            Self::On | Self::Good | Self::Off => None,
         }
     }
 
@@ -535,6 +538,7 @@ impl Mark {
         let theme = cx.theme();
         match self {
             Self::On => theme.foreground,
+            Self::Good => theme.success,
             Self::Off => theme.muted_foreground,
             Self::Warn => theme.warning,
             Self::Bad => theme.danger,
@@ -569,11 +573,11 @@ fn status_mark(
         .id(id)
         .test_support()
         .aria_label(label.into())
-        .gap_1p5()
+        .gap(space::PART)
         .text_sm()
         .text_color(color)
         .when_some(mark.icon(), |this, icon| {
-            this.child(Icon::new(icon).small().text_color(color))
+            this.child(Icon::new(icon).small().flex_shrink_0().text_color(color))
         })
         .child(text.into())
 }

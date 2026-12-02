@@ -35,6 +35,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
+use crate::design::{space, HOVER_OPACITY};
 use crate::{
     attachments::ImagePreview,
     folders::{FileRead, Reader},
@@ -833,12 +834,18 @@ impl Plugin {
                         .id("picture-loading")
                         .test_support()
                         .w_full()
-                        .gap_2()
-                        .p_2()
+                        .gap(space::SIBLING)
+                        .p_3()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child(Spinner::new().xsmall())
-                        .child(SharedString::from(wanted.src.clone())),
+                        .child(div().flex_shrink_0().child(Spinner::new().xsmall()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(SharedString::from(wanted.src.clone())),
+                        ),
                 )
                 .into_any_element(),
             Load::Failed(why) => row.child(failed(wanted, why, cx)).into_any_element(),
@@ -851,6 +858,7 @@ impl Plugin {
                         .test_support()
                         .w_full()
                         .cursor_pointer()
+                        .hover(|style| style.opacity(HOVER_OPACITY))
                         .on_click(move |_, _, cx| {
                             pictures.update(cx, |pictures, cx| pictures.retry_one(entry, &src, cx));
                         })
