@@ -23,7 +23,7 @@ const BELOW_HEADER: f32 = 70.;
 /// a row lies depends on how the machine's fonts wrap the text above it.
 /// Near the top, a row that grows, as one that says why it failed does,
 /// stays on screen.
-fn reveal(ui: &mut Harness, id: &str) {
+pub(super) fn reveal(ui: &mut Harness, id: &str) {
     let id = SharedString::from(id.to_owned());
     scroll_page(ui, End::Top);
     let place = |ui: &mut Harness| {

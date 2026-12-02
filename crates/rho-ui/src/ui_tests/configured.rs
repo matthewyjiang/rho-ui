@@ -7,6 +7,7 @@ use rho_ui_core::fake_daemon::{
     INVALID_HOOKS_WORKSPACE, MCP_NOTES_SECRET,
 };
 
+use super::plugins::reveal;
 use super::*;
 
 /// The accessibility label of row `id`, once it shows.
@@ -254,6 +255,9 @@ fn a_server_row_turns_it_off_and_removes_it() {
     });
     ui.shot("mcp-reloaded");
 
+    // Where the row lies depends on how the machine's fonts wrap the
+    // text above it: on Windows, below the page's fold.
+    reveal(&mut ui, "mcp-menu-notes");
     ui.click("mcp-menu-notes");
     assert!(
         ui.fake().asked_secret("notes", MCP_NOTES_SECRET).is_some(),
@@ -278,4 +282,58 @@ fn a_server_row_turns_it_off_and_removes_it() {
         None,
         "and its key"
     );
+}
+
+/// With a second machine, the page has a Machine row: MCP servers are
+/// per machine, and the row picks whose the page lists.
+#[test]
+fn the_machine_row_picks_whose_servers_the_page_lists() {
+    let seeded = Script {
+        mcp_config: McpConfigSeed::Listed,
+        ..Script::default()
+    };
+    let local = FakeDaemon::start(seeded);
+    let remote = FakeDaemon::start(seeded);
+    let DaemonTarget::Socket(remote_socket) = remote.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    let stdio = serde_json::json!({"transport": "stdio", "command": "gpu-mcp"});
+    remote.edit_mcp_server("gpu", Some((stdio, &[])));
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("workstation")];
+    let mut ui = Harness::open_with(
+        "configured-mcp-machine",
+        local.target(),
+        Some(local),
+        Machines {
+            projects: Projects::of(["/w/a"]),
+            settings,
+            remote_sockets: vec![("workstation".to_owned(), remote_socket)],
+            ..Machines::default()
+        },
+    );
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "MCP & hooks");
+    ui.wait_until("this machine's servers", |window, _, _| {
+        is_visible(window, "mcp-config-docs")
+    });
+    ui.shot("mcp-this-machine");
+    ui.act(|window, _| {
+        assert!(
+            window.try_find("mcp-config-gpu").is_none(),
+            "gpu is workstation's"
+        );
+    });
+
+    ui.click("machine-picker-machine");
+    click_menu_item(&mut ui, "workstation");
+    ui.wait_until("workstation's servers", |window, _, _| {
+        is_visible(window, "mcp-config-gpu")
+    });
+    assert_eq!(
+        ui.label("machine-picker-machine").as_deref(),
+        Some("Machine: workstation")
+    );
+    ui.shot("mcp-workstation");
+    drop(remote);
 }

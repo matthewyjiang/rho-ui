@@ -63,6 +63,12 @@ pub(super) fn mcp_group(
         return group;
     };
     let config = tilde(&list.config_path, page.shown.home);
+    // Up top, so the machine and file they're written to are read first:
+    // the Machine row picks another, when there are several.
+    let group = group.description(format!(
+        "Servers of {config} on {}, then those of its plugins.",
+        page.shown.place()
+    ));
     let state = page.configured.read(cx);
     let group = group.items(notice::item(state, page, cx));
     if list.servers.is_empty() {
@@ -88,14 +94,11 @@ pub(super) fn mcp_group(
             server_item(server, live, change.as_ref(), &config, page)
         })
         .collect();
-    let mut about = format!(
-        "Servers of {config} on {}, then those of its plugins.",
-        page.shown.place()
-    );
-    if seen {
-        about.push_str(" Status as the session on screen sees it.");
+    let group = group.items(items);
+    if !seen {
+        return group;
     }
-    group.items(items).footer(move |_, _| about.clone())
+    group.footer(|_, _| "Status as the session on screen sees it.")
 }
 
 /// What the group says with no server.
