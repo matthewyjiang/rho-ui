@@ -36,12 +36,12 @@ use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 use web_time::Instant;
 
 use gpui_kit::component::{
-    button::Button,
+    button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader},
     h_flex,
     input::Search,
     notification::Notification,
-    ActiveTheme as _, IconName, WindowExt as _,
+    ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -86,7 +86,7 @@ use crate::{
     onboarding::{self, Onboarding},
     projects::Projects,
     pull_requests::{Focus, PullRequests},
-    rho_install::{render_setup, Installs, InstallsEvent, Offer},
+    rho_install::{Installs, InstallsEvent},
     rho_settings::RhoSettings,
     right_panel::{
         PanelLayout, ResizeRightPanel, RightPanel, TerminalShell, TerminalShortcut, MIN_PANE_REMS,
@@ -579,6 +579,7 @@ impl RhoApp {
                 rho_settings.clone(),
                 auths.clone(),
                 installs.clone(),
+                machines.clone(),
                 window,
                 cx,
             )
@@ -668,6 +669,8 @@ impl RhoApp {
             self.prs.update(cx, |prs, cx| prs.forget(&gone.machine, cx));
             self.forges
                 .update(cx, |forges, cx| forges.forget(&gone.machine, cx));
+            self.installs
+                .update(cx, |installs, cx| installs.forget(&gone.machine, cx));
             self.projects.update(cx, |projects, cx| {
                 if projects.set_found(&gone.machine, Vec::new()) {
                     cx.notify();
@@ -2850,7 +2853,11 @@ impl RhoApp {
 
     /// This machine's onboarding over the whole window, with the window's
     /// own controls, while it is the only machine.
-    fn render_window_onboarding(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+    fn render_window_onboarding(
+        &self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
         if !cx.global::<Settings>().machines.is_empty() {
             return None;
         }
@@ -2860,6 +2867,24 @@ impl RhoApp {
                 .relative()
                 .size_full()
                 .child(onboarding)
+                // The sidebar's Settings, for what the setup can't do here,
+                // as adding a remote machine.
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(gpui_kit::rems(1.25))
+                        .left(gpui_kit::rems(1.25))
+                        .child(
+                            Button::new("onboarding-settings")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Settings)
+                                .tooltip("Settings")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings(window, cx);
+                                })),
+                        ),
+                )
                 .children(window_chrome::top_strip(window, cx))
                 .children(window_chrome::drag_areas(cx))
                 .children(window_chrome::caption_buttons(window, cx))
@@ -2868,23 +2893,13 @@ impl RhoApp {
     }
 
     /// The main pane: the session or draft on screen, else the empty one,
-    /// or while this machine has no rho, the offer to install it.
+    /// or the onboarding of the machine either is on.
     fn render_main(
         &self,
         style: StyleRefinement,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let setup = self
-            .installs
-            .read(cx)
-            .offer(&MachineId::local(), cx)
-            .filter(Offer::installs);
-        let on_this_machine = match &self.pane {
-            Pane::Empty => true,
-            Pane::Draft(view) => view.read(cx).request().0.machine.is_local(),
-            Pane::Session(_) => false,
-        };
         // Panes without a title bar move the window from their top.
         let strip = window_chrome::top_strip(window, cx);
         let untitled = |pane: AnyElement| {
@@ -2910,15 +2925,11 @@ impl RhoApp {
             }
             Pane::Session(_) => None,
         };
-        match (&self.pane, setup, onboarding) {
-            // This machine has no rho, so nothing here can work yet.
-            (_, Some(offer), _) if on_this_machine => {
-                untitled(render_setup(&self.installs, &offer, cx))
-            }
-            (_, _, Some(onboarding)) => untitled(onboarding),
-            (Pane::Session(view), _, _) => view.clone().cached(style).into_any_element(),
-            (Pane::Draft(view), _, _) => view.clone().cached(style).into_any_element(),
-            (Pane::Empty, _, _) => untitled(Self::render_no_session(cx).into_any_element()),
+        match (&self.pane, onboarding) {
+            (_, Some(onboarding)) => untitled(onboarding),
+            (Pane::Session(view), _) => view.clone().cached(style).into_any_element(),
+            (Pane::Draft(view), _) => view.clone().cached(style).into_any_element(),
+            (Pane::Empty, _) => untitled(Self::render_no_session(cx).into_any_element()),
         }
     }
 
@@ -2993,8 +3004,16 @@ impl RhoApp {
     pub(crate) fn updates(&self) -> &Entity<Updates> {
         &self.updates
     }
+    /// Every machine's rho install, for UI tests.
+    pub(crate) fn installs(&self) -> &Entity<Installs> {
+        &self.installs
+    }
     /// What the views offer for `machine`'s rho, for UI tests.
-    pub(crate) fn rho_offer(&self, machine: &MachineId, cx: &App) -> Option<Offer> {
+    pub(crate) fn rho_offer(
+        &self,
+        machine: &MachineId,
+        cx: &App,
+    ) -> Option<crate::rho_install::Offer> {
         self.installs.read(cx).offer(machine, cx)
     }
     /// The user's projects, for UI tests.

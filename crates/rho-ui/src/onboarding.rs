@@ -10,7 +10,7 @@
 //! The providers come from the daemon's auth profiles, one entry each,
 //! until rho serves `rho/provider/list`.
 
-mod machine;
+pub(crate) mod machine;
 pub(crate) mod view;
 
 use std::collections::BTreeSet;
@@ -23,8 +23,8 @@ use rho_ui_core::agent_settings::{
 use rho_ui_core::{AuthKind, AuthStatus, ModelRef};
 
 use crate::auths::{Auths, AuthsEvent, Profiles};
-use crate::machines::MachineId;
-use crate::rho_install::Installs;
+use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
+use crate::rho_install::{last_lines, Change, Installs, Offer};
 use crate::rho_settings::{Loaded, RhoSettings};
 use crate::sign_in::{key_box, save_key};
 use machine::{
@@ -52,8 +52,9 @@ pub(crate) struct Onboarding {
     rho_settings: Entity<RhoSettings>,
     auths: Entity<Auths>,
     installs: Entity<Installs>,
+    machines: Entity<Machines>,
     journeys: Vec<Under>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 5],
 }
 
 /// One provider the provider step lists.
@@ -76,6 +77,7 @@ impl Onboarding {
         rho_settings: Entity<RhoSettings>,
         auths: Entity<Auths>,
         installs: Entity<Installs>,
+        machines: Entity<Machines>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -87,11 +89,16 @@ impl Onboarding {
             cx.subscribe_in(&auths, window, |this, _, event, window, cx| {
                 this.auths_event(event, window, cx);
             }),
+            cx.observe_in(&installs, window, |this, _, window, cx| {
+                this.sync(window, cx);
+            }),
+            cx.observe(&machines, |_, _, cx| cx.notify()),
         ];
         Self {
             rho_settings,
             auths,
             installs,
+            machines,
             journeys: Vec::new(),
             _subscriptions: subscriptions,
         }
@@ -105,6 +112,30 @@ impl Onboarding {
     /// `machine`'s key box.
     pub(crate) fn key(&self, machine: &MachineId) -> Option<&Entity<InputState>> {
         self.under(machine).map(|under| &under.key)
+    }
+
+    /// Why `machine`'s daemon doesn't answer, when rho is there to answer
+    /// and the daemon isn't on its way: what stops the step from going on,
+    /// and what to ask of it.
+    pub(crate) fn unreachable(
+        &self,
+        machine: &MachineId,
+        cx: &App,
+    ) -> Option<(String, Option<DaemonAction>)> {
+        let facts = self.facts(machine, cx);
+        if facts.connected || !matches!(facts.rho, Rho::Installed | Rho::Unknown) {
+            return None;
+        }
+        let machines = self.machines.read(cx);
+        let action = match machines.status(machine)? {
+            MachineStatus::Ready { .. } | MachineStatus::Connecting => return None,
+            MachineStatus::Failed(_) | MachineStatus::NotBack(_) | MachineStatus::Stopped => {
+                Some(DaemonAction::Connect(machine.clone()))
+            }
+            MachineStatus::OlderDaemon { .. } => Some(DaemonAction::Restart(machine.clone())),
+            MachineStatus::OlderRho | MachineStatus::NewerDaemon => None,
+        };
+        Some((machines::unreachable_note(machines, machine)?, action))
     }
 
     fn under(&self, machine: &MachineId) -> Option<&Under> {
@@ -134,11 +165,29 @@ impl Onboarding {
         }
     }
 
-    /// What is true of `machine` now; `None` while it isn't connected.
-    fn facts(&self, machine: &MachineId, cx: &App) -> Option<Facts> {
-        let model = match self.rho_settings.read(cx).loaded(machine)? {
-            Loaded::Reading | Loaded::Failed(_) => Model::Unread,
-            Loaded::Ready(settings) => {
+    /// What is true of `machine` now.
+    fn facts(&self, machine: &MachineId, cx: &App) -> Facts {
+        let loaded = self.rho_settings.read(cx).loaded(machine);
+        let rho = match (loaded, self.installs.read(cx).offer(machine, cx)) {
+            (_, Some(Offer::Changing(Change::Install))) => Rho::Installing,
+            (
+                _,
+                Some(Offer::Failed {
+                    change: Change::Install,
+                    why,
+                }),
+            ) => Rho::Failed(last_lines(&why).to_string()),
+            (_, Some(Offer::Install)) => Rho::Missing,
+            // Its daemon answers, so rho is there.
+            (Some(_), _) => Rho::Installed,
+            (None, _) => match self.installs.read(cx).installed(machine) {
+                Some(_) => Rho::Installed,
+                None => Rho::Unknown,
+            },
+        };
+        let model = match loaded {
+            None | Some(Loaded::Reading | Loaded::Failed(_)) => Model::Unread,
+            Some(Loaded::Ready(settings)) => {
                 let key = SettingKey::new(CONVERSATION_MODEL);
                 // A rho before 3.10 always has a model; a file that doesn't
                 // load isn't for the onboarding to fix.
@@ -164,18 +213,18 @@ impl Onboarding {
                 .collect(),
             _ => BTreeSet::new(),
         };
-        Some(Facts {
+        Facts {
             place: if machine.is_local() {
                 Place::Local
             } else {
                 Place::Remote
             },
-            // Its daemon answered, so rho is there.
-            rho: Rho::Installed,
+            connected: loaded.is_some(),
+            rho,
             model,
             signed_in,
             models,
-        })
+        }
     }
 
     /// The providers `machine`'s provider step lists: each of its daemon's
@@ -215,9 +264,10 @@ impl Onboarding {
     /// Whether `event` would move `machine`'s journey, which the views
     /// enable a control by.
     pub(crate) fn moves(&self, machine: &MachineId, event: &Event, cx: &App) -> bool {
-        let (Some(under), Some(facts)) = (self.under(machine), self.facts(machine, cx)) else {
+        let Some(under) = self.under(machine) else {
             return false;
         };
+        let facts = self.facts(machine, cx);
         let step = under.journey.step();
         let (after, effect) = machine::next(step.clone(), event.clone(), &facts);
         effect.is_some() || after.as_ref() != Some(step)
@@ -254,23 +304,22 @@ impl Onboarding {
         listed.unwrap_or_else(|| model.model().to_owned())
     }
 
-    /// Follows what changed: starts the journey of a machine that needs one
-    /// and moves the others, dropping those of machines no longer
-    /// connected.
+    /// Follows what changed: moves every journey, which ends those of
+    /// machines set up or gone, and starts the journey of a machine that
+    /// needs one: connected, or offered rho.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let before = self.journeys.len();
-        self.journeys
-            .retain(|under| self.rho_settings.read(cx).loaded(&under.machine).is_some());
         let machines: Vec<MachineId> = self.journeys.iter().map(|u| u.machine.clone()).collect();
         for machine in &machines {
             self.send(machine, Event::FactsChanged, window, cx);
         }
-        let connected: Vec<MachineId> = self.rho_settings.read(cx).machines().cloned().collect();
-        for machine in connected {
+        let mut known: Vec<MachineId> = self.rho_settings.read(cx).machines().cloned().collect();
+        known.extend(self.installs.read(cx).offered_installs(cx));
+        for machine in known {
             if self.under(&machine).is_some() {
                 continue;
             }
-            let Some(journey) = self.facts(&machine, cx).as_ref().and_then(machine::start) else {
+            let Some(journey) = machine::start(&self.facts(&machine, cx)) else {
                 continue;
             };
             let key = key_box("API key", window, cx);
@@ -336,9 +385,7 @@ impl Onboarding {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(facts) = self.facts(machine, cx) else {
-            return;
-        };
+        let facts = self.facts(machine, cx);
         let Some(ix) = self.journeys.iter().position(|u| u.machine == *machine) else {
             return;
         };

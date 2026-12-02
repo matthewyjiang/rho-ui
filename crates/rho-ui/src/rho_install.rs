@@ -2,8 +2,9 @@
 //! newer release is out ([`rho_ui_core::RhoInstall::check`]), installing or
 //! updating it, and the upgrade its daemon waits to run. [`Installs`] keeps
 //! that for every machine; [`Installs::offer`] says what the views offer:
-//! installs on the setup screen, the sidebar's footer and Settings › About
-//! ([`render_install`]), updates in the Updates dialog ([`crate::updates`]).
+//! installs in the onboarding ([`crate::onboarding`]), the sidebar's footer
+//! and Settings › About ([`render_install`]), updates in the Updates dialog
+//! ([`crate::updates`]).
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -11,12 +12,8 @@ use web_time::Instant;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::Alert,
-    button::{Button, ButtonVariants as _},
-    clipboard::Clipboard,
-    h_flex,
-    spinner::Spinner,
-    v_flex, ActiveTheme as _, IconName, Sizable as _, Size, StyledExt as _,
+    alert::Alert, button::Button, clipboard::Clipboard, h_flex, spinner::Spinner, v_flex,
+    ActiveTheme as _, IconName, Sizable as _, Size,
 };
 use gpui_kit::{
     div, AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -145,6 +142,30 @@ impl Installs {
         )
     }
 
+    /// Forgets `machine`, gone from the settings, and stops its check or
+    /// change.
+    pub(crate) fn forget(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let known = self.states.remove(machine).is_some();
+        self.upgrades.remove(machine);
+        self.tasks.remove(machine);
+        if known {
+            cx.notify();
+        }
+    }
+
+    /// The machines offered rho's install: without it, installing it, or
+    /// after an install failed.
+    pub(crate) fn offered_installs(&self, cx: &App) -> Vec<MachineId> {
+        self.states
+            .keys()
+            .filter(|machine| {
+                self.offer(machine, cx)
+                    .is_some_and(|offer| offer.installs())
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Whether rho-ui is updating `machine`'s rho. Its daemon restarts
     /// before `rho update` ends: rho's update waits for a daemon with
     /// nothing in progress to run the new program. One installed to
@@ -240,19 +261,15 @@ impl Installs {
         }
     }
 
-    /// Where installing rho on this machine puts it, to show: the folder
-    /// of its program when `--rho` gave a path, else the installer's.
-    fn local_install_dir(&self, cx: &App) -> String {
-        match self.rho(&MachineId::local(), cx) {
-            #[cfg(not(target_family = "wasm"))]
-            Some(RhoInstall::Here { rho }) if rho.components().count() > 1 => {
-                rho.parent().map_or_default(|dir| dir.display().to_string())
-            }
-            _ => platform::rho_install_dir().map_or_else(
-                || "rho's install folder".to_owned(),
-                |dir| tilde(&dir, platform::home_dir().as_deref()),
-            ),
-        }
+    /// Where installing rho on `machine` puts it, to show; `None` for a
+    /// `rho-ui serve` machine's, which its server decides.
+    pub(crate) fn install_dir(&self, machine: &MachineId, cx: &App) -> Option<String> {
+        let dir = self.rho(machine, cx)?.install_dir()?;
+        Some(if machine.is_local() {
+            tilde(&dir, platform::home_dir().as_deref())
+        } else {
+            dir.display().to_string()
+        })
     }
 
     /// `machine`'s `rho`, as the settings name it.
@@ -290,17 +307,47 @@ impl Installs {
         let Some(rho) = self.rho(machine, cx) else {
             return;
         };
+        let run = async move {
+            match change {
+                Change::Install => rho.install().await,
+                Change::Update => rho.update().await,
+            }
+        };
+        self.change_with(machine, change, run, cx);
+    }
+
+    /// Makes `change` on `machine` by `run`, unless one is under way there:
+    /// the onboarding and the sidebar both offer an install.
+    fn change_with(
+        &mut self,
+        machine: &MachineId,
+        change: Change,
+        run: impl std::future::Future<Output = Result<(), DaemonError>> + 'static,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if matches!(self.states.get(machine), Some(State::Changing(_))) {
+            return;
+        }
         self.states.insert(machine.clone(), State::Changing(change));
         cx.notify();
         let id = machine.clone();
         let task = cx.spawn(async move |this, cx| {
-            let changed = match change {
-                Change::Install => rho.install().await,
-                Change::Update => rho.update().await,
-            };
+            let changed = run.await;
             let _ = this.update(cx, |this, cx| this.changed(&id, change, changed, cx));
         });
         self.tasks.insert(machine.clone(), task);
+    }
+
+    /// Installs rho on `machine` by `run` in place of rho's installer,
+    /// which a test can't run: it downloads rho.
+    #[cfg(test)]
+    pub(crate) fn install_with(
+        &mut self,
+        machine: &MachineId,
+        run: impl std::future::Future<Output = Result<(), DaemonError>> + 'static,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.change_with(machine, Change::Install, run, cx);
     }
 
     /// `change` on `machine` ended. What is installed changed, so a check
@@ -517,69 +564,6 @@ pub(crate) fn render_command(
                 .tooltip("Copy")
                 .accessibility_label(copy),
         )
-}
-
-/// The main pane while this machine has no rho to connect to: `offer`,
-/// one that [`Offer::replaces_connection_error`], in full. One block
-/// whose button turns into its own progress, so nothing moves while rho
-/// installs; a failure puts the script's last words above Try again.
-pub(crate) fn render_setup(installs: &Entity<Installs>, offer: &Offer, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (title, failure) = match offer {
-        Offer::Failed { why, .. } => ("Couldn't install Rho", Some(last_lines(why))),
-        _ => ("Install Rho", None),
-    };
-    let installing = matches!(offer, Offer::Changing(_));
-    let label = match (installing, &failure) {
-        (true, _) => "Installing…",
-        (false, Some(_)) => "Try again",
-        (false, None) => "Install",
-    };
-    let dir = installs.read(cx).local_install_dir(cx);
-    let installs = installs.clone();
-    let button = Button::new("setup-install-rho")
-        .primary()
-        .label(label)
-        .loading(installing)
-        .on_click(move |_, _, cx| {
-            installs.update(cx, |installs, cx| installs.install(&MachineId::local(), cx));
-        });
-    let said = match failure {
-        Some(output) => div()
-            .w_full()
-            .p_3()
-            .rounded(theme.radius)
-            .bg(theme.muted)
-            .text_xs()
-            .font_family(theme.mono_font_family.clone())
-            .text_color(theme.muted_foreground)
-            .child(output),
-        None => div()
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .child("Sessions run in Rho, which isn't on this machine yet."),
-    };
-    v_flex()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .child(
-            v_flex()
-                .w_96()
-                .items_center()
-                .gap_2()
-                .child(div().text_xl().font_semibold().child(title))
-                .child(said)
-                .child(
-                    v_flex().pt_4().gap_2().items_center().child(button).child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("Installs to {dir}")),
-                    ),
-                ),
-        )
-        .into_any_element()
 }
 
 /// The last lines of a long error, as an install script's output is: the

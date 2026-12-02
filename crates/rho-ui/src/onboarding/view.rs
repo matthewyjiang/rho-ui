@@ -6,6 +6,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
+    alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
@@ -27,7 +28,7 @@ use rho_ui_core::ModelRef;
 use super::machine::{Event, Install, Login, Method, Provider, Save, Scope, SignIn, Step};
 use super::{Choice, Listing, Onboarding};
 use crate::design::space;
-use crate::machines::MachineId;
+use crate::machines::{self, DaemonAction, MachineId};
 use crate::sign_in::prompt_details;
 
 /// The app's icon, in colour, as the welcome and the last step show it.
@@ -103,7 +104,7 @@ pub(crate) fn render(
         machine: machine.clone(),
     };
     let back = state.moves(machine, &Event::Back, cx);
-    let centered = matches!(step, Step::Welcome | Step::Ready { .. });
+    let centered = matches!(step, Step::Welcome | Step::Install(_) | Step::Ready { .. });
     let body = match &step {
         Step::Welcome => ui.welcome(cx),
         Step::Install(install) => ui.install(install, cx),
@@ -215,31 +216,104 @@ impl Ui {
             .child(app_icon(rems(4.5)))
             .child(heading("Welcome to Rho"))
             .child(
-                self.primary("Get started", cx)
-                    .child(Icon::new(Lucide::ArrowRight).small()),
+                self.or_unreachable(
+                    self.primary("Get started", cx)
+                        .child(Icon::new(Lucide::ArrowRight).small()),
+                    cx,
+                ),
             )
             .into_any_element()
     }
 
-    fn install(&self, install: &Install, cx: &App) -> AnyElement {
-        let (label, busy) = match install {
-            Install::Offered => ("Install", false),
-            Install::Running => ("Installing…", true),
-            Install::Installed => ("Continue", false),
-            Install::Failed(_) => ("Try again", false),
+    /// `primary`, unless the machine's daemon doesn't answer though rho is
+    /// there: then why, and Try again, which connects again.
+    fn or_unreachable(&self, primary: Button, cx: &App) -> AnyElement {
+        let onboarding = self.onboarding.read(cx);
+        let Some((why, action)) = onboarding.unreachable(&self.machine, cx) else {
+            return primary.into_any_element();
         };
+        let machines = onboarding.machines.clone();
         v_flex()
+            .items_center()
             .gap(rems(1.25))
-            .child(heading("Install Rho"))
-            .when_some(
-                match install {
-                    Install::Failed(why) => Some(why.clone()),
-                    _ => None,
-                },
-                |this, why| this.child(problem(why, cx)),
-            )
-            .child(actions().child(self.primary(label, cx).when(busy, busy_button)))
+            .child(problem(why, cx))
+            .when_some(action, |this, action| {
+                let label = match action {
+                    DaemonAction::Restart(_) => "Restart Rho",
+                    _ => "Try again",
+                };
+                this.child(
+                    Button::new("onboarding-retry")
+                        .primary()
+                        .label(label)
+                        .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx)),
+                )
+            })
             .into_any_element()
+    }
+
+    fn install(&self, install: &Install, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let installs = self.onboarding.read(cx).installs.read(cx);
+        let step = v_flex().items_center().gap(rems(1.25));
+        let step = match install {
+            Install::Offered | Install::Running => {
+                let running = matches!(install, Install::Running);
+                let label = if running { "Installing…" } else { "Install" };
+                step.child(heading("Install Rho"))
+                    .when_some(installs.install_dir(&self.machine, cx), |this, dir| {
+                        this.child(
+                            h_flex()
+                                .gap(rems(0.25))
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child("Installs to")
+                                .child(
+                                    div().font_family(theme.mono_font_family.clone()).child(dir),
+                                ),
+                        )
+                    })
+                    .child(
+                        self.or_unreachable(self.primary(label, cx).when(running, busy_button), cx),
+                    )
+            }
+            Install::Installed => {
+                let title = installs.installed(&self.machine).map_or_else(
+                    || "Rho is installed".to_owned(),
+                    |version| format!("Rho {version} is installed"),
+                );
+                // A check in a tinted circle; Kit has no such mark.
+                step.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(rems(3.))
+                        .rounded_full()
+                        .bg(theme.green.opacity(0.15))
+                        .child(Icon::new(Lucide::Check).text_color(theme.green)),
+                )
+                .child(heading(title))
+                .child(self.or_unreachable(self.primary("Continue", cx), cx))
+            }
+            Install::Failed(output) => step
+                .child(heading("Couldn't install Rho"))
+                .child(
+                    div()
+                        .id("onboarding-problem")
+                        .test_support()
+                        .w_full()
+                        .child(
+                            Alert::error(
+                                "onboarding-install-output",
+                                SharedString::from(output.clone()),
+                            )
+                            .small(),
+                        ),
+                )
+                .child(self.primary("Try again", cx)),
+        };
+        step.into_any_element()
     }
 
     #[expect(
