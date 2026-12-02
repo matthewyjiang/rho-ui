@@ -83,6 +83,7 @@ use crate::{
         SessionKey,
     },
     no_project::Root,
+    onboarding::{self, Onboarding},
     projects::Projects,
     pull_requests::{Focus, PullRequests},
     rho_install::{render_setup, Installs, InstallsEvent, Offer},
@@ -471,6 +472,8 @@ pub(crate) struct RhoApp {
     configured: Entity<Configured>,
     /// Each machine's rho, apart from its daemon: installing and updating.
     installs: Entity<Installs>,
+    /// The first-run setup of each machine whose rho has no model yet.
+    onboarding: Entity<Onboarding>,
     /// rho-ui's and every Rho's updates, which the footer and About offer.
     updates: Entity<Updates>,
     /// The forge CLIs on each machine, for Settings and pull requests.
@@ -509,7 +512,8 @@ pub(crate) struct RhoApp {
     /// want the user while the window is in the background.
     attention: Attention,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 10],
+    _subscriptions: [Subscription; 5],
+    _window: [Subscription; 6],
 }
 
 impl RhoApp {
@@ -568,6 +572,18 @@ impl RhoApp {
             window,
             |this, _, action: &DaemonAction, window, cx| this.daemon_action(action, window, cx),
         );
+        let rho_settings = cx.new(|_| RhoSettings::default());
+        let auths = cx.new(|_| Auths::default());
+        let onboarding = cx.new(|cx| {
+            Onboarding::new(
+                rho_settings.clone(),
+                auths.clone(),
+                installs.clone(),
+                window,
+                cx,
+            )
+        });
+        let onboarding_subscription = cx.observe(&onboarding, |_, _, cx| cx.notify());
         let shell = launch.shell.clone();
         let notifier = launch.notifier.clone();
         let panel = cx
@@ -576,11 +592,12 @@ impl RhoApp {
             launch,
             machines,
             connections: Vec::new(),
-            rho_settings: cx.new(|_| RhoSettings::default()),
-            auths: cx.new(|_| Auths::default()),
+            rho_settings,
+            auths,
             worktrees: cx.new(|_| Worktrees::default()),
             configured: cx.new(|_| Configured::default()),
             installs,
+            onboarding,
             updates,
             forges,
             prs,
@@ -599,46 +616,12 @@ impl RhoApp {
             focus_handle,
             _subscriptions: [
                 sidebar_subscription,
+                onboarding_subscription,
                 installs_subscription,
                 machines_subscription,
-                // With the system appearance, follow the desktop from light
-                // to dark and back.
-                cx.observe_window_appearance(window, |_, _, cx| {
-                    let settings = cx.global::<Settings>().clone();
-                    if settings.appearance == Appearance::System {
-                        settings.apply(cx);
-                    }
-                }),
-                // Machines added, removed or changed in the settings.
-                cx.observe_global_in::<Settings>(window, |this, window, cx| {
-                    this.sync_machines(window, cx);
-                }),
-                // The UI scale sets the top row's height, which the traffic
-                // lights are centered in.
-                cx.observe_global_in::<Settings>(window, |_, window, cx| {
-                    window_chrome::place_traffic_lights(window, cx);
-                }),
-                // Pull requests wait while the window is unfocused, and
-                // notifications are sent only then.
-                cx.observe_window_activation(window, |this, window, cx| {
-                    let focus = Focus::of(window);
-                    this.prs.update(cx, |prs, cx| prs.set_focus(focus, cx));
-                    this.focus_changed(focus, cx);
-                }),
                 attention_subscription,
-                cx.observe_global_in::<PanelLayout>(window, Self::panel_toggled),
-                // Whatever had the keyboard left the screen: with nothing
-                // focused, keys go to the window's root and the app's
-                // shortcuts stop. The pane takes it, but not its composer:
-                // nothing says the user moved, and the field may have gone
-                // by itself, as the PR comment box when the daemon finds
-                // another PR, so what they go on typing reaches nothing
-                // rather than a box whose Enter sends. What the user closes
-                // or switches away from hands the composer the keyboard
-                // itself (`toggle_panel`, `toggle_sidebar`, the panel's
-                // tabs).
-                cx.on_focus_lost(window, |this, window, cx| this.focus_pane_view(window, cx)),
             ],
+            _window: Self::window_subscriptions(window, cx),
         };
         Self::answer_notifications(window, cx);
         app.sync_machines(window, cx);
@@ -2823,7 +2806,67 @@ impl RhoApp {
         });
     }
 
-    /// The main pane when no session is open.
+    /// What the app follows of its window and the global settings.
+    fn window_subscriptions(window: &mut Window, cx: &mut Context<'_, Self>) -> [Subscription; 6] {
+        [
+            // With the system appearance, follow the desktop from light
+            // to dark and back.
+            cx.observe_window_appearance(window, |_, _, cx| {
+                let settings = cx.global::<Settings>().clone();
+                if settings.appearance == Appearance::System {
+                    settings.apply(cx);
+                }
+            }),
+            // Machines added, removed or changed in the settings.
+            cx.observe_global_in::<Settings>(window, |this, window, cx| {
+                this.sync_machines(window, cx);
+            }),
+            // The UI scale sets the top row's height, which the traffic
+            // lights are centered in.
+            cx.observe_global_in::<Settings>(window, |_, window, cx| {
+                window_chrome::place_traffic_lights(window, cx);
+            }),
+            // Pull requests wait while the window is unfocused, and
+            // notifications are sent only then.
+            cx.observe_window_activation(window, |this, window, cx| {
+                let focus = Focus::of(window);
+                this.prs.update(cx, |prs, cx| prs.set_focus(focus, cx));
+                this.focus_changed(focus, cx);
+            }),
+            cx.observe_global_in::<PanelLayout>(window, Self::panel_toggled),
+            // Whatever had the keyboard left the screen: with nothing
+            // focused, keys go to the window's root and the app's
+            // shortcuts stop. The pane takes it, but not its composer:
+            // nothing says the user moved, and the field may have gone
+            // by itself, as the PR comment box when the daemon finds
+            // another PR, so what they go on typing reaches nothing
+            // rather than a box whose Enter sends. What the user closes
+            // or switches away from hands the composer the keyboard
+            // itself (`toggle_panel`, `toggle_sidebar`, the panel's
+            // tabs).
+            cx.on_focus_lost(window, |this, window, cx| this.focus_pane_view(window, cx)),
+        ]
+    }
+
+    /// This machine's onboarding over the whole window, with the window's
+    /// own controls, while it is the only machine.
+    fn render_window_onboarding(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+        if !cx.global::<Settings>().machines.is_empty() {
+            return None;
+        }
+        let onboarding = onboarding::view::render(&self.onboarding, &MachineId::local(), None, cx)?;
+        Some(
+            div()
+                .relative()
+                .size_full()
+                .child(onboarding)
+                .children(window_chrome::top_strip(window, cx))
+                .children(window_chrome::drag_areas(cx))
+                .children(window_chrome::caption_buttons(window, cx))
+                .into_any_element(),
+        )
+    }
+
     /// The main pane: the session or draft on screen, else the empty one,
     /// or while this machine has no rho, the offer to install it.
     fn render_main(
@@ -2854,14 +2897,33 @@ impl RhoApp {
                 .children(strip)
                 .into_any_element()
         };
-        match (&self.pane, setup) {
+        // This machine sets up in the empty pane, and a draft's machine
+        // before the draft: a remote one named by its chip.
+        let onboarding = match &self.pane {
+            Pane::Draft(view) => {
+                let machine = &view.read(cx).request().0.machine;
+                let chip = cx
+                    .global::<Settings>()
+                    .machines
+                    .iter()
+                    .find(|remote| remote.id() == *machine)
+                    .map(|remote| SharedString::from(remote.shown_label().to_owned()));
+                onboarding::view::render(&self.onboarding, machine, chip, cx)
+            }
+            Pane::Empty => {
+                onboarding::view::render(&self.onboarding, &MachineId::local(), None, cx)
+            }
+            Pane::Session(_) => None,
+        };
+        match (&self.pane, setup, onboarding) {
             // This machine has no rho, so nothing here can work yet.
-            (_, Some(offer)) if on_this_machine => {
+            (_, Some(offer), _) if on_this_machine => {
                 untitled(render_setup(&self.installs, &offer, cx))
             }
-            (Pane::Session(view), _) => view.clone().cached(style).into_any_element(),
-            (Pane::Draft(view), _) => view.clone().cached(style).into_any_element(),
-            (Pane::Empty, _) => untitled(Self::render_no_session(cx).into_any_element()),
+            (_, _, Some(onboarding)) => untitled(onboarding),
+            (Pane::Session(view), _, _) => view.clone().cached(style).into_any_element(),
+            (Pane::Draft(view), _, _) => view.clone().cached(style).into_any_element(),
+            (Pane::Empty, _, _) => untitled(Self::render_no_session(cx).into_any_element()),
         }
     }
 
@@ -3058,6 +3120,9 @@ impl Render for RhoApp {
             // First, so it sees scroll events before any scroll area.
             .child(Kinetic::hook(&self.kinetic));
 
+        if let Some(onboarding) = self.render_window_onboarding(window, cx) {
+            return root.child(onboarding).into_any_element();
+        }
         let pane_style = || StyleRefinement::default().flex_1().min_w_0().h_full();
         let sidebar_width = self.sidebar.read(cx).width(cx);
         let rem = f32::from(window.rem_size());

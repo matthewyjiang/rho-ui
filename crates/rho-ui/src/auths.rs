@@ -10,6 +10,9 @@
 //! connects, after every change made here, when Providers opens, and when a
 //! session's turn fails, as one does after a sign-out elsewhere.
 //!
+//! What comes of a key or a login started here is also sent as an
+//! [`AuthsEvent`], for a flow that waits on it, as the onboarding does.
+//!
 //! A machine runs one login at a time from here. The daemon opens no
 //! browser: rho-ui opens the login's page, if it is a web page, when its
 //! prompt arrives (or not, after a Cancel made before the login answered), and
@@ -17,7 +20,7 @@
 
 use std::collections::BTreeMap;
 
-use gpui_kit::{App, Context, SharedString};
+use gpui_kit::{Context, EventEmitter, SharedString};
 use rho_ui_core::{
     AuthSummary, CredentialStoreKind, CredentialStoreStatus, Daemon, DaemonError, LoginId,
     LoginOutcome, LoginPrompt, UncheckedKey,
@@ -97,6 +100,37 @@ pub(crate) enum Note {
     Unchecked(SharedString),
 }
 
+/// What came of a request made here, for whoever waits on it.
+#[derive(Clone, Debug)]
+pub(crate) enum AuthsEvent {
+    /// A key for `auth` saved, though perhaps unchecked, or didn't.
+    KeyAnswered {
+        machine: MachineId,
+        auth: String,
+        answer: Result<(), SharedString>,
+    },
+    /// The prompt of `auth`'s login arrived.
+    LoginPrompted {
+        machine: MachineId,
+        auth: String,
+        prompt: LoginPrompt,
+    },
+    /// `auth`'s login signed in, or didn't start or failed. One cancelled
+    /// sends nothing.
+    LoginEnded {
+        machine: MachineId,
+        auth: String,
+        ended: Result<(), SharedString>,
+    },
+}
+
+/// Which request [`Auths::request`] sends.
+#[derive(Clone, Copy)]
+enum Request {
+    SaveKey,
+    Logout,
+}
+
 /// One connected machine's sign-ins.
 struct MachineAuths {
     id: MachineId,
@@ -117,6 +151,8 @@ struct MachineAuths {
 pub(crate) struct Auths {
     machines: Vec<MachineAuths>,
 }
+
+impl EventEmitter<AuthsEvent> for Auths {}
 
 impl Auths {
     fn entry(&self, machine: &MachineId) -> Option<&MachineAuths> {
@@ -247,16 +283,24 @@ impl Auths {
         key: String,
         cx: &mut Context<'_, Self>,
     ) {
-        self.request(machine, auth, cx, async move |daemon, auth| {
-            daemon.save_key(&auth, &key).await
-        });
+        self.request(
+            machine,
+            auth,
+            Request::SaveKey,
+            cx,
+            async move |daemon, auth| daemon.save_key(&auth, &key).await,
+        );
     }
 
     /// Signs `machine` out of `auth`, deleting its saved credentials.
     pub(crate) fn logout(&mut self, machine: &MachineId, auth: &str, cx: &mut Context<'_, Self>) {
-        self.request(machine, auth, cx, async move |daemon, auth| {
-            daemon.logout(&auth).await.map(|()| None)
-        });
+        self.request(
+            machine,
+            auth,
+            Request::Logout,
+            cx,
+            async move |daemon, auth| daemon.logout(&auth).await.map(|()| None),
+        );
     }
 
     /// Sends `send` for `auth` on `machine`, unless one for it is on its
@@ -266,6 +310,7 @@ impl Auths {
         &mut self,
         machine: &MachineId,
         auth: &str,
+        request: Request,
         cx: &mut Context<'_, Self>,
         send: impl AsyncFnOnce(Daemon, String) -> Result<Option<UncheckedKey>, DaemonError> + 'static,
     ) {
@@ -286,6 +331,17 @@ impl Auths {
                     return;
                 };
                 entry.busy.retain(|busy| *busy != auth);
+                if let Request::SaveKey = request {
+                    let answer = match &answer {
+                        Ok(_) => Ok(()),
+                        Err(error) => Err(error.to_string().into()),
+                    };
+                    cx.emit(AuthsEvent::KeyAnswered {
+                        machine: id.clone(),
+                        auth: auth.clone(),
+                        answer,
+                    });
+                }
                 let note = match answer {
                     Ok(None) => None,
                     Ok(Some(unchecked)) => Some(Note::Unchecked(
@@ -308,12 +364,19 @@ impl Auths {
         cx.notify();
     }
 
-    /// Starts `auth`'s login on `machine`, unless one is under way there.
+    /// Starts `auth`'s login on `machine`, unless one is under way there,
+    /// as one cancelled still is until it ends: that ends this one, to be
+    /// tried again.
     pub(crate) fn login_to(&mut self, machine: &MachineId, auth: &str, cx: &mut Context<'_, Self>) {
         let Some(entry) = self.entry_mut(machine) else {
             return;
         };
         if entry.login.is_some() {
+            cx.emit(AuthsEvent::LoginEnded {
+                machine: machine.clone(),
+                auth: auth.to_owned(),
+                ended: Err("The last sign-in is still ending. Try again.".into()),
+            });
             return;
         }
         entry.notes.remove(auth);
@@ -336,17 +399,22 @@ impl Auths {
                         if let Some(under_way) = entry.login.as_mut() {
                             if let Phase::Starting { cancelled } = under_way.phase {
                                 if cancelled {
-                                    stop(&entry.daemon, login.clone(), cx);
+                                    stop(&entry.daemon, &id, login.clone(), cx);
                                 }
                                 under_way.phase = Phase::Started(login);
                             }
                         }
                     }
+                    // As one still ending, which the daemon calls busy.
                     Err(error) => {
                         entry.login = None;
-                        entry
-                            .notes
-                            .insert(auth, Note::Failed(error.to_string().into()));
+                        let why = SharedString::from(error.to_string());
+                        entry.notes.insert(auth.clone(), Note::Failed(why.clone()));
+                        cx.emit(AuthsEvent::LoginEnded {
+                            machine: id.clone(),
+                            auth,
+                            ended: Err(why),
+                        });
                     }
                 }
                 cx.notify();
@@ -367,7 +435,9 @@ impl Auths {
         match &mut login.phase {
             // Sent once it has an ID.
             Phase::Starting { cancelled } => *cancelled = true,
-            Phase::Started(id) | Phase::Prompted(id, _) => stop(&entry.daemon, id.clone(), cx),
+            Phase::Started(id) | Phase::Prompted(id, _) => {
+                stop(&entry.daemon, machine, id.clone(), cx);
+            }
         }
     }
 
@@ -399,11 +469,16 @@ impl Auths {
         };
         if let Phase::Starting { cancelled: true } = under_way.phase {
             // Named only now, so stopped only now.
-            stop(&entry.daemon, login.clone(), cx);
+            stop(&entry.daemon, machine, login.clone(), cx);
             under_way.phase = Phase::Started(login);
             return;
         }
         let page = login_page(&prompt).to_owned();
+        cx.emit(AuthsEvent::LoginPrompted {
+            machine: machine.clone(),
+            auth: under_way.auth.clone(),
+            prompt: prompt.clone(),
+        });
         under_way.phase = Phase::Prompted(login, prompt);
         if opens_in_browser(&page) {
             cx.open_url(&page);
@@ -428,8 +503,24 @@ impl Auths {
         let Some(ended) = entry.login.take() else {
             return;
         };
-        if let LoginOutcome::Failed { message } = outcome {
-            entry.notes.insert(ended.auth, Note::Failed(message.into()));
+        let ended = match outcome {
+            LoginOutcome::Succeeded => Some(Ok(())),
+            LoginOutcome::Failed { message } => {
+                let why = SharedString::from(message);
+                entry
+                    .notes
+                    .insert(ended.auth.clone(), Note::Failed(why.clone()));
+                Some(Err(why))
+            }
+            _ => None,
+        }
+        .map(|result| AuthsEvent::LoginEnded {
+            machine: machine.clone(),
+            auth: ended.auth,
+            ended: result,
+        });
+        if let Some(event) = ended {
+            cx.emit(event);
         }
         self.refresh(machine, cx);
         cx.notify();
@@ -475,12 +566,25 @@ impl Auths {
     }
 }
 
-/// Asks `daemon` to stop login `login`. Its end follows, and closes it; a
-/// login that already ended needs no stopping.
-fn stop(daemon: &Daemon, login: LoginId, cx: &mut App) {
+/// Asks `machine`'s `daemon` to stop login `login`. Its end follows, and
+/// closes it. A stop the daemon refuses finds the login over already, or
+/// the connection gone, so it closes the login itself: one whose end went
+/// unheard doesn't hold the machine's next.
+fn stop(daemon: &Daemon, machine: &MachineId, login: LoginId, cx: &mut Context<'_, Auths>) {
     let daemon = daemon.clone();
-    cx.spawn(async move |_| {
-        let _ = daemon.cancel_login(&login).await;
+    let machine = machine.clone();
+    cx.spawn(async move |this, cx| {
+        if daemon.cancel_login(&login).await.is_err() {
+            let _ = this.update(cx, |this, cx| {
+                if let Some(entry) = this.entry_mut(&machine) {
+                    if Auths::is_current(entry, &login) {
+                        entry.login = None;
+                        this.refresh(&machine, cx);
+                        cx.notify();
+                    }
+                }
+            });
+        }
     })
     .detach();
 }

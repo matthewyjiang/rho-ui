@@ -53,6 +53,11 @@ impl RhoSettings {
         self.machines.iter_mut().find(|entry| entry.id == *machine)
     }
 
+    /// The machines connected, whose settings are read or being read.
+    pub(crate) fn machines(&self) -> impl Iterator<Item = &MachineId> {
+        self.machines.iter().map(|entry| &entry.id)
+    }
+
     /// `machine`'s settings, while it is connected.
     pub(crate) fn loaded(&self, machine: &MachineId) -> Option<&Loaded> {
         self.entry(machine).map(|entry| &entry.loaded)
