@@ -115,7 +115,7 @@ use crate::{
     background_log::BackgroundLog,
     project_picker::LastCheckout,
     projects::Projects,
-    right_panel::{Direction, PaneCommand, PanelLayout, TerminalShortcut},
+    right_panel::{Direction, PaneCommand, PanelLayout, TerminalShortcut, BROWSER_KEY_CONTEXT},
     settings::Settings,
     sidebar::SidebarState,
     store::StateDb,
@@ -157,6 +157,8 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         ArrowLeftRight,
+        // The browser's Take over (`right_panel/browser/chrome.rs`).
+        Hand,
         Webhook,
         GitBranch,
         GitFork,
@@ -536,6 +538,27 @@ fn init(cx: &mut App, db: &StateDb) {
         KeyBinding::new("ctrl-shift-v", Paste, Some("Terminal")),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-c", NoAction, Some("Terminal")),
+        // The browser's frame, while a person drives, gives the page Tab and,
+        // off macOS, the Ctrl keys the app's shortcuts take; paste types the
+        // user's clipboard (`right_panel/browser/drive.rs`).
+        KeyBinding::new("tab", NoAction, Some(BROWSER_KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", NoAction, Some(BROWSER_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-b", NoAction, Some(BROWSER_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-n", NoAction, Some(BROWSER_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-f", NoAction, Some(BROWSER_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-n", NoAction, Some(BROWSER_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-shift-f", NoAction, Some(BROWSER_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-c", NoAction, Some(BROWSER_KEY_CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-v", Paste, Some(BROWSER_KEY_CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-v", Paste, Some(BROWSER_KEY_CONTEXT)),
         // "Input" is the key context of Kit's text fields. Kit binds only
         // Ctrl+V (Cmd+V on macOS) to paste; dictation apps set to paste for
         // terminals, such as Hex, send Ctrl+Shift+V.

@@ -71,7 +71,9 @@ use crate::{
     surface_view::Surfaces,
     turn_times::TurnTimes,
     usage,
-    work::{self, BodyView, DiffView, Disclosure, Fold, FoldHandler, Header, WorkRow},
+    work::{
+        self, BodyView, BrowserCalls, DiffView, Disclosure, Fold, FoldHandler, Header, WorkRow,
+    },
     workspaces::Workspaces,
 };
 pub(crate) use child_card::Linked;
@@ -333,6 +335,8 @@ pub(crate) struct Transcript {
     running: Option<Running>,
     /// What holds up the running turn, which its header says.
     delay: Option<Delay>,
+    /// What the session's running browser calls do.
+    browser_calls: BrowserCalls,
     /// Diff viewers, made when a step with patches first opens.
     diffs: Vec<DiffView>,
     /// Text views of steps' Markdown details, made when they first open.
@@ -386,6 +390,7 @@ impl Transcript {
             took: Vec::new(),
             running: None,
             delay: None,
+            browser_calls: BrowserCalls::Run,
             diffs: Vec::new(),
             bodies: Vec::new(),
             find: Find::default(),
@@ -1029,6 +1034,12 @@ impl Transcript {
         self.delay = delay;
     }
 
+    /// What the session's running browser calls do: while a person
+    /// drives its browser they wait, and their steps say so.
+    pub(crate) fn set_browser_calls(&mut self, calls: BrowserCalls) {
+        self.browser_calls = calls;
+    }
+
     /// A turn began `since`, here or in another client: it is the next
     /// one, though its prompt row comes only when the daemon echoes the
     /// prompt. The turns before it stay folded.
@@ -1415,6 +1426,7 @@ impl Transcript {
                         sessions: &self.sessions,
                         open: &handlers.open,
                         phase,
+                        browser_calls: self.browser_calls,
                         on_fold,
                     },
                     cx,

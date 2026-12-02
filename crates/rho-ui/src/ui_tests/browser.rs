@@ -1,10 +1,11 @@
 //! The right panel's Browser surface (`right_panel/browser.rs`): the
 //! session's browser as its daemon reports and streams it.
 
-use gpui_kit::{point, DevicePixels, MouseMoveEvent};
+use gpui_kit::{point, DevicePixels, MouseMoveEvent, ScrollDelta};
 use rho_ui_core::{
-    fake_daemon::{SeenWatch, BROWSE_TITLE, BROWSE_URL},
-    BrowserDriver, BrowserState, BrowserTab, SessionBrowser,
+    fake_daemon::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL},
+    BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserInput, BrowserKeyAction,
+    BrowserMouseAction, BrowserState, BrowserTab, BrowserTabAction, SessionBrowser,
 };
 
 use super::*;
@@ -290,6 +291,345 @@ fn the_browsers_states_without_a_tab_say_why() {
     // The next call starts it again: the new tab streams.
     ui.fake().set_browser(&key.id, running(&["tab-4"], "tab-4"));
     wait_for_watch(&mut ui, "tab-4");
+    ui.wait_until("the new tab's frame", |window, _, _| {
+        is_visible(window, "browser-frame")
+    });
+}
+
+/// The person's inputs the fake daemon got, in order: mouse presses and
+/// releases, wheels, keys and text, leaving out the pointer's moves.
+fn inputs(fake: &FakeDaemon) -> Vec<BrowserInput> {
+    fake.browser_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            BrowserCall::Input(
+                _,
+                BrowserInput::Mouse {
+                    action: BrowserMouseAction::Moved,
+                    ..
+                },
+            ) => None,
+            BrowserCall::Input(_, input) => Some(input),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The fake's browser calls other than input, in order.
+fn actions(fake: &FakeDaemon) -> Vec<BrowserCall> {
+    fake.browser_calls()
+        .into_iter()
+        .filter(|call| !matches!(call, BrowserCall::Input(..)))
+        .collect()
+}
+
+/// Hides the sidebar and drags the panel's edge to the window's middle,
+/// as wide as the mockups draw it, then waits for its frame.
+fn widen_panel(ui: &mut Harness) {
+    ui.click("toggle-sidebar");
+    let edge = ui.bounds_of("right-panel");
+    let from = point(edge.left() + px(2.), edge.center().y);
+    let window = ui.bounds_of("browser").right();
+    ui.act(|w, cx| w.drag(from, point(window * 0.45, from.y), cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_for_daemon(
+        "a watch of the wider panel",
+        |fake| matches!(open_watches(fake).as_slice(), [watch] if watch.max_width > 1000),
+    );
+    ui.wait_until("the wider frame", |window, _, _| {
+        is_visible(window, "browser-frame")
+    });
+}
+
+/// Has an input method compose `composing` on the frame, then commit
+/// `committed`.
+fn compose_then_commit(ui: &mut Harness, composing: &str, committed: &str) {
+    let app = ui.app.clone();
+    let surface = ui
+        .cx
+        .update(|cx| app.read(cx).browser(cx))
+        .expect("the Browser surface");
+    ui.act(|window, cx| {
+        let bounds = window.find("browser-frame").bounds();
+        let handler = ElementInputHandler::new(bounds, surface);
+        let mut input = TestInput::new(handler, window);
+        input.compose_text(None, composing, None, cx);
+        input.commit_text(committed, cx);
+    });
+}
+
+/// Checks `sent` starts with a click at `x`, 400 on the page.
+fn check_click(sent: &[BrowserInput], x: f64) {
+    let pressed = |input: &BrowserInput, want: BrowserMouseAction| match input {
+        BrowserInput::Mouse {
+            action,
+            x: at,
+            y,
+            clicks: 1,
+            ..
+        } => *action == want && (at - x).abs() < 0.5 && (y - 400.).abs() < 0.5,
+        _ => false,
+    };
+    assert!(
+        pressed(&sent[0], BrowserMouseAction::Pressed),
+        "{:?}",
+        sent[0]
+    );
+    assert!(
+        pressed(&sent[1], BrowserMouseAction::Released),
+        "{:?}",
+        sent[1]
+    );
+}
+
+/// The keys and text among `sent`, in words: "down a a" is A's key-down
+/// typing "a", "text 日本" text an input method or paste typed.
+fn keys(sent: &[BrowserInput]) -> Vec<String> {
+    sent.iter()
+        .filter_map(|input| match input {
+            BrowserInput::Key {
+                action, key, text, ..
+            } => {
+                let action = if *action == BrowserKeyAction::Down {
+                    "down"
+                } else {
+                    "up"
+                };
+                Some(match text {
+                    Some(text) => format!("{action} {key} {}", text.escape_default()),
+                    None => format!("{action} {key}"),
+                })
+            }
+            BrowserInput::Text { text } => Some(format!("text {text}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Takes the browser over with Take over, and waits for the session to
+/// say the person drives.
+fn take_over(ui: &mut Harness) {
+    ui.click("browser-take-over");
+    ui.wait_for_session("the person to drive", |session| {
+        session
+            .browser()
+            .is_some_and(|browser| browser.driver == BrowserDriver::User)
+    });
+    ui.wait_until("Hand back", |window, _, _| {
+        is_visible(window, "browser-hand-back")
+    });
+}
+
+/// While the agent drives, a click on the page sends nothing. Take over
+/// hands the page to the person: their clicks land on the point of the
+/// page under the pointer, a touchpad scrolls it as far as the person saw
+/// it move, keys (Tab and Enter too), an input method's text and the
+/// user's clipboard type into it, and Esc gives the keyboard back. The agent's browser call meanwhile says it waits for
+/// them, through an unload too. Hand back returns the browser to the
+/// agent.
+#[test]
+fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
+    let (mut ui, key) = browse("browser-drive");
+    widen_panel(&mut ui);
+    ui.click("browser-frame");
+    ui.frame();
+    assert!(
+        ui.fake().browser_calls().is_empty(),
+        "the agent drives: a click is no input"
+    );
+
+    take_over(&mut ui);
+    assert_eq!(
+        actions(ui.fake()),
+        vec![BrowserCall::Control(BrowserControlDriver::User)]
+    );
+    let frame = ui.bounds_of("browser-frame");
+    let scale = (frame.size.width / px(1280.)).min(frame.size.height / px(800.));
+    let right = px(40.);
+    ui.act(|window, cx| {
+        window.click_at(
+            "browser-frame",
+            point(frame.size.width / 2. + right, frame.size.height / 2.),
+            cx,
+        );
+    });
+    ui.act(|window, cx| {
+        window.scroll(
+            "browser-frame",
+            ScrollDelta::Pixels(point(px(0.), px(-30.))),
+            cx,
+        );
+    });
+    ui.act(|window, cx| window.press("a", cx));
+    ui.act(|window, cx| window.press("tab", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    compose_then_commit(&mut ui, "に", "日本");
+    ui.cx
+        .update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("hunter2".into())));
+    ui.act(|window, cx| window.press("secondary-v", cx));
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.act(|window, cx| window.press("b", cx));
+    // Focused again, the frame takes keys again.
+    ui.click("browser-frame");
+    ui.act(|window, cx| window.press("c", cx));
+    ui.wait_for_daemon("the key after Esc", |fake| {
+        keys(&inputs(fake)).last().map(String::as_str) == Some("up c")
+    });
+
+    // The touchpad's scroll comes first, then its fling as it decays
+    // (`kinetic.rs`), between the other inputs.
+    let (wheels, sent): (Vec<_>, Vec<_>) = inputs(ui.fake())
+        .into_iter()
+        .partition(|input| matches!(input, BrowserInput::Wheel { .. }));
+    let down = f64::from(px(30.) / scale);
+    assert!(
+        matches!(wheels.first(), Some(BrowserInput::Wheel { x, y, dx, dy, .. })
+            if *dx == 0. && (dy - down).abs() < 0.01 && (x - 640.).abs() < 0.5 && (y - 400.).abs() < 0.5),
+        "30 px down, in the page's pixels: {wheels:?}"
+    );
+    check_click(&sent, 640. + f64::from(right / scale));
+    assert_eq!(
+        keys(&sent),
+        [
+            "down a a",
+            "up a",
+            "down Tab",
+            "up Tab",
+            r"down Enter \r",
+            "up Enter",
+            "text 日本",
+            "text hunter2",
+            "down c c",
+            "up c",
+        ],
+        "Tab, Enter and paste reach the page; after Esc, b stays in rho-ui"
+    );
+    ui.wait_until("the ring and the address field", |window, _, _| {
+        is_visible(window, "browser-url-field")
+    });
+    ui.fake().wait_on_browser(&key.id, "click-1");
+    ui.wait_until("the agent's call waiting", |window, _, _| {
+        is_visible(window, "browser-call-waiting")
+    });
+    park_pointer(&mut ui);
+    ui.shot("driving");
+
+    // rho keeps the person driving a browser that unloads: Hand back stays,
+    // for the agent's call to go on.
+    let mut unloaded = stopped(BrowserState::Unloaded);
+    unloaded.driver = BrowserDriver::User;
+    ui.fake().set_browser(&key.id, unloaded);
+    ui.wait_until("the unloaded browser, still driven", |window, _, _| {
+        is_visible(window, "browser-unloaded") && is_visible(window, "browser-call-waiting")
+    });
+    ui.click("browser-hand-back");
+    ui.wait_for_session("the agent to drive", |session| {
+        session
+            .browser()
+            .is_some_and(|browser| browser.driver == BrowserDriver::Agent)
+    });
+    // The unloaded browser can't be taken over until it runs again.
+    ui.wait_until("no driver pill, and the call going on", |window, _, _| {
+        !is_visible(window, "browser-hand-back")
+            && !is_visible(window, "browser-take-over")
+            && !is_visible(window, "browser-call-waiting")
+    });
+}
+
+/// While the person drives, the address takes a URL (one the daemon
+/// refuses says why under it), back goes back, the chips switch and close
+/// tabs, + opens one (a refusal shows in the status line), and Close
+/// browser closes every tab, leaving New tab to open another.
+#[test]
+fn a_person_drives_the_address_and_the_tabs() {
+    let (mut ui, key) = browse("browser-drive-tabs");
+    widen_panel(&mut ui);
+    take_over(&mut ui);
+    ui.click("browser-url-field");
+    ui.act(|window, cx| window.press("secondary-a", cx));
+    ui.act(|window, cx| window.input("example.test", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_session("the typed page", |session| {
+        session
+            .browser()
+            .is_some_and(|browser| browser.tabs[0].url == "https://example.test")
+    });
+    ui.act(|window, cx| window.press("secondary-a", cx));
+    ui.act(|window, cx| window.input("refused.test", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("why the URL was refused", |window, _, _| {
+        is_visible(window, "browser-url-refused")
+    });
+    park_pointer(&mut ui);
+    ui.shot("url-refused");
+    ui.click("browser-back");
+
+    ui.click("browser-new-tab");
+    ui.wait_for_session("the new tab", |session| {
+        session
+            .browser()
+            .is_some_and(|browser| browser.current.as_deref() == Some("tab-2"))
+    });
+    click_chip(&mut ui, 0, 2);
+    ui.wait_for_session("the first tab again", |session| {
+        session
+            .browser()
+            .is_some_and(|browser| browser.current.as_deref() == Some("tab-1"))
+    });
+    ui.wait_until("tab-2's close button", |window, _, _| {
+        is_visible(window, ("browser-close-tab", 1_usize))
+    });
+    ui.act(|window, cx| window.click(("browser-close-tab", 1_usize), cx));
+    ui.wait_for_session("tab-2 closed", |session| {
+        session
+            .browser()
+            .is_some_and(|browser| browser.tabs.len() == 1)
+    });
+    let tab = |tab: &str| tab.to_owned();
+    assert_eq!(
+        actions(ui.fake()),
+        vec![
+            BrowserCall::Control(BrowserControlDriver::User),
+            BrowserCall::Navigate(
+                tab("tab-1"),
+                BrowserDestination::Url {
+                    url: "example.test".into()
+                }
+            ),
+            BrowserCall::Navigate(
+                tab("tab-1"),
+                BrowserDestination::Url {
+                    url: "refused.test".into()
+                }
+            ),
+            BrowserCall::Navigate(tab("tab-1"), BrowserDestination::Back),
+            BrowserCall::Tab(BrowserTabAction::New),
+            BrowserCall::Tab(BrowserTabAction::Activate { tab: tab("tab-1") }),
+            BrowserCall::Tab(BrowserTabAction::Close { tab: tab("tab-2") }),
+        ]
+    );
+
+    // At rho's limit of ten tabs, + is refused, and says why.
+    let ten: Vec<String> = (1..=10).map(|n| format!("tab-{n}")).collect();
+    let ten: Vec<&str> = ten.iter().map(String::as_str).collect();
+    let mut full = running(&ten, "tab-1");
+    full.driver = BrowserDriver::User;
+    ui.fake().set_browser(&key.id, full);
+    click_chip(&mut ui, 0, 10);
+    ui.click("browser-new-tab");
+    ui.wait_until("the refusal", |window, _, _| {
+        is_visible(window, "browser-action-refused")
+    });
+
+    ui.click("browser-more");
+    click_menu_item(&mut ui, "Close browser");
+    ui.wait_until("no tabs, and New tab", |window, _, _| {
+        is_visible(window, "browser-no-tabs") && is_visible(window, "browser-open-tab")
+    });
+    assert_eq!(actions(ui.fake()).last(), Some(&BrowserCall::Close));
+    park_pointer(&mut ui);
+    ui.shot("no-tabs-driving");
+    ui.click("browser-open-tab");
     ui.wait_until("the new tab's frame", |window, _, _| {
         is_visible(window, "browser-frame")
     });

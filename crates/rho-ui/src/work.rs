@@ -394,6 +394,16 @@ impl BodyView {
     }
 }
 
+/// What the session's running browser calls do: rho holds them while a
+/// person drives the session's browser.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BrowserCalls {
+    #[default]
+    Run,
+    /// A person drives: they wait until the browser is handed back.
+    Wait,
+}
+
 /// Everything a work row needs to draw.
 pub(crate) struct WorkRow<'a> {
     pub(crate) entries: &'a [Entry],
@@ -416,6 +426,7 @@ pub(crate) struct WorkRow<'a> {
     /// Opens a session a step links to.
     pub(crate) open: &'a OpenHandler,
     pub(crate) phase: Phase,
+    pub(crate) browser_calls: BrowserCalls,
     pub(crate) on_fold: FoldHandler,
 }
 
@@ -433,6 +444,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         sessions,
         open,
         phase,
+        browser_calls,
         on_fold,
     } = row;
     let live = phase == Phase::Live;
@@ -454,6 +466,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
                     links,
                     sessions,
                     open,
+                    browser_calls,
                 };
                 Some(step(entry.as_step()?, state, &on_fold, cx))
             })
@@ -468,7 +481,8 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         // below, so the line sums up the row instead.
         Some(newest) if live && !listed.is_open() => (
             Spinner::new().xsmall().into_any_element(),
-            ShimmerText::new(step_label(newest)).into_any_element(),
+            waiting_label(newest, browser_calls, cx)
+                .unwrap_or_else(|| ShimmerText::new(step_label(newest)).into_any_element()),
         ),
         _ if live => (
             Spinner::new().xsmall().into_any_element(),
@@ -523,6 +537,7 @@ struct StepState<'a> {
     links: &'a Entity<PathLinks>,
     sessions: &'a HashMap<SessionId, Linked>,
     open: &'a OpenHandler,
+    browser_calls: BrowserCalls,
 }
 
 impl StepState<'_> {
@@ -567,7 +582,9 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
         _ => step_label(step),
     };
     let marks = state.find.marks(ix, Field::Line, cx);
-    let label = if newest && is_running(step) {
+    let label = if let Some(waiting) = waiting_label(step, state.browser_calls, cx) {
+        waiting
+    } else if newest && is_running(step) {
         ShimmerText::new(label).into_any_element()
     } else if let Some(linked) = session_label(step, &label, &marks, state, cx) {
         linked
@@ -1013,6 +1030,31 @@ fn full_title(tool: &ToolCall) -> Option<&str> {
     let title = tool.label().trim();
     (!title.is_empty() && (tool.kind() == ToolKind::Execute || title.contains('\n')))
         .then_some(title)
+}
+
+/// What a browser call running while a person drives the browser says in
+/// place of its label: rho holds it until they hand the browser back.
+fn waiting_label(step: Step<'_>, calls: BrowserCalls, cx: &App) -> Option<AnyElement> {
+    let Step::Tool(tool) = step else {
+        return None;
+    };
+    let waits = calls == BrowserCalls::Wait && is_running(step) && tool.is_browser();
+    waits.then(|| {
+        h_flex()
+            .id("browser-call-waiting")
+            .test_support()
+            .min_w_0()
+            .gap(space::SIBLING)
+            .child(div().flex_none().child("Waiting"))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("you're driving the browser; hand it back to let the agent go on"),
+            )
+            .into_any_element()
+    })
 }
 
 fn is_running(step: Step<'_>) -> bool {

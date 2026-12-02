@@ -2982,6 +2982,11 @@ impl RhoApp {
     pub(crate) fn browser_frame(&self, cx: &App) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
         self.panel.read(cx).browser_frame(cx)
     }
+    /// The right panel's Browser surface, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn browser(&self, cx: &App) -> Option<Entity<crate::right_panel::BrowserSurface>> {
+        self.panel.read(cx).browser()
+    }
     /// The right panel's tabs, in order, for UI tests.
     pub(crate) fn panel_tabs(&self, cx: &App) -> Vec<crate::right_panel::Surface> {
         self.panel.read(cx).tab_order()

@@ -73,7 +73,11 @@ use rho_ui_core::{BrowserState, Capability, Daemon, PullRequestId, SessionId};
 
 use self::agents::AgentsSurface;
 use self::brief::BriefSurface;
+#[cfg(test)]
+pub(crate) use self::browser::BrowserSurface;
+#[cfg(not(test))]
 use self::browser::BrowserSurface;
+pub(crate) use self::browser::KEY_CONTEXT as BROWSER_KEY_CONTEXT;
 use self::context::ContextSurface;
 use self::diff::DiffSurface;
 use self::files::FilesSurface;
@@ -1260,6 +1264,15 @@ impl RightPanel {
     pub(crate) fn browser_frame(&self, cx: &App) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
         self.set()?.tabs.iter().find_map(|tab| match tab {
             Tab::Browser(browser) => browser.read(cx).frame(),
+            _ => None,
+        })
+    }
+
+    /// The Browser surface, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn browser(&self) -> Option<Entity<BrowserSurface>> {
+        self.set()?.tabs.iter().find_map(|tab| match tab {
+            Tab::Browser(browser) => Some(browser.clone()),
             _ => None,
         })
     }
