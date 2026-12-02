@@ -1,0 +1,177 @@
+//! The children a session's calls start: a subagent an `agent` call runs,
+//! and a session a `sessions` call names first, as `new` starts one. Each
+//! shows as a card after its call ([`Entry::Child`]). A subagent's result,
+//! which rho delivers later as a card, joins its child's card instead of
+//! showing apart.
+//!
+//! rho's [`rho_protocol::SessionRef`] doesn't say whether the call started
+//! the session it names, so the first call naming any session places a
+//! card, and a view shows it only for a session it knows this one started.
+//! A `started` mark there would let only those be placed.
+
+use rho_protocol::display::{NotificationOutcome, NotificationSubject};
+
+use super::{Entry, Notice, NoticeTone, Session};
+use crate::SessionId;
+
+/// What a call links to, as rho names it once the call finished.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallLink {
+    /// The subagent an `agent` call runs: its run, and its own session,
+    /// when the daemon knew it.
+    Subagent {
+        /// The run, as the session's background work names it.
+        run: String,
+        /// Its own session; none from a daemon before 3.10 for a run on
+        /// Claude Code or Antigravity.
+        session: Option<SessionId>,
+    },
+    /// The one session a `sessions` call named or started.
+    Session(SessionId),
+}
+
+impl CallLink {
+    /// The session it names, if any.
+    pub fn session(&self) -> Option<&SessionId> {
+        match self {
+            Self::Subagent { session, .. } => session.as_ref(),
+            Self::Session(session) => Some(session),
+        }
+    }
+
+    /// Whether `other` names the same child: the same run, or the same
+    /// session.
+    fn same_child(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Subagent { run: a, .. }, Self::Subagent { run: b, .. }) => a == b,
+            (Self::Session(a), Self::Session(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// A child a call started, as its card in the parent's transcript shows
+/// it. What the child is doing now comes from the job list; this holds
+/// what the transcript knows: the call, the link, and a subagent's result
+/// once it returned.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChildCall {
+    link: CallLink,
+    label: String,
+    result: Option<ChildResult>,
+}
+
+impl ChildCall {
+    /// The call that started it, in one line ([`super::ToolCall::label`]),
+    /// to title it while nothing else does.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// What the call links to.
+    pub fn link(&self) -> &CallLink {
+        &self.link
+    }
+
+    /// What a subagent returned, once its result came.
+    pub fn result(&self) -> Option<&ChildResult> {
+        self.result.as_ref()
+    }
+}
+
+/// What a subagent returned, from the card that delivered it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChildResult {
+    /// What it returned, in Markdown, if anything.
+    pub text: Option<String>,
+    /// How the card read: a failed run's reads as an error.
+    pub tone: NoticeTone,
+}
+
+impl Session {
+    /// Places a card for the child a call links, `label` in one line, at
+    /// the end, which is after the call, and after any call that finished
+    /// beside it, as a surface is; unless one shows that child already: a lead prompts and waits on
+    /// the same worker many times, and its first call names it.
+    pub(super) fn place_child(&mut self, link: CallLink, label: String) {
+        let placed = self
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Child(child) if child.link.same_child(&link)));
+        if !placed {
+            self.entries.push(Entry::Child(ChildCall {
+                link,
+                label,
+                result: None,
+            }));
+        }
+    }
+
+    /// Joins `card`, the result of a subagent's run that ended, to the card
+    /// of that subagent, which then shows it: the card stays in the
+    /// transcript, as it opens the turn that reads it, but draws nothing of
+    /// its own. News of a run still under way, such as its asking its
+    /// parent to act, stays a card of its own. `body` is what the run
+    /// returned, as the typed card has it, else the card's whole text is.
+    /// Returns the child's entry, if `card` joined it.
+    pub(super) fn absorb_result(
+        &mut self,
+        card: &mut Notice,
+        body: Option<String>,
+    ) -> Option<usize> {
+        let Some(NotificationSubject::Subagent { run, .. }) = card.subject() else {
+            return None;
+        };
+        let ended =
+            !card.items().is_empty() && card.items().iter().all(|item| ends_a_run(item.outcome));
+        if !ended {
+            return None;
+        }
+        // Its card shows only the gist, so only a child whose session opens
+        // with the rest takes it.
+        let child = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find_map(|(ix, entry)| match entry {
+                Entry::Child(child)
+                    if matches!(
+                        &child.link,
+                        CallLink::Subagent { run: ran, session: Some(_) } if ran == run
+                    ) =>
+                {
+                    Some((ix, child))
+                }
+                _ => None,
+            });
+        let (ix, child) = child?;
+        child.result = Some(ChildResult {
+            text: body.or_else(|| card.description().map(str::to_owned)),
+            tone: card.tone(),
+        });
+        card.absorbed = true;
+        Some(ix)
+    }
+}
+
+/// Whether `outcome` is how a run ended, so its card is the run's result;
+/// an outcome a newer rho sends isn't taken for one. rho doesn't say which
+/// outcomes end a run, so this list is rho-ui's own.
+fn ends_a_run(outcome: NotificationOutcome) -> bool {
+    use NotificationOutcome as Outcome;
+    matches!(
+        outcome,
+        Outcome::Completed
+            | Outcome::Failed
+            | Outcome::FailedToStart
+            | Outcome::Exited
+            | Outcome::Stopped
+            | Outcome::Cancelled
+            | Outcome::TimedOut
+            | Outcome::Interrupted
+            | Outcome::CutOff
+            | Outcome::Refused
+            | Outcome::OutOfSteps
+    )
+}

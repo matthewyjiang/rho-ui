@@ -4,19 +4,20 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement,
+    div, rems, AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity,
 };
-use rho_ui_core::ChildRole;
+use rho_ui_core::{Child, ChildRole, Runtime};
 
 use super::{
     runtime_chip, status, Clock, SidebarView, FOLD_REMS, GUTTER_REMS, LINE_REMS, NEST_REMS,
     PAD_REMS, TITLE_REMS,
 };
 use crate::design::space;
+use crate::pr_mark::{mark_label, state_icon};
 use crate::session_list::{FinishedLine, Fold, FoldLine, Parent, Row};
 
 /// A child's row: its agent, runtime and status over its title.
@@ -45,48 +46,27 @@ impl SidebarView {
         let Some(Parent { child, .. }) = &row.parent else {
             return div().h(rems(CHILD_ROW_REMS)).into_any_element();
         };
-        let (glyph, ends) = match child.role() {
-            ChildRole::Delegated => (Lucide::CornerDownLeft, "Returns its result here"),
-            ChildRole::Started => (Lucide::MessageSquare, "A session it started"),
-        };
-        let label = child
-            .label(row.runtime)
-            .map(|agent| SharedString::from(agent.to_owned()));
-        let worktree = child.worktree();
-        let meta = h_flex()
+        let (glyph, says) = ends(child.role());
+        let glyph = div()
+            .id(SharedString::from(format!("{}-ends", row.element_id)))
+            .test_support()
+            .aria_label(says)
+            .flex_shrink_0()
+            .child(Icon::new(glyph).xsmall())
+            .into_any_element();
+        // A subagent's pull request is its parent's to show.
+        let prs = self.prs.read(cx);
+        let pr = prs.mark(&row.id).filter(|_| !child.is_delegated());
+        let meta = child_meta(&row.element_id, glyph, child, row.runtime, theme)
             .h(rems(LINE_REMS))
-            .min_w_0()
-            .gap_1()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(
-                div()
-                    .id(SharedString::from(format!("{}-ends", row.element_id)))
-                    .test_support()
-                    .aria_label(ends)
-                    .flex_shrink_0()
-                    .child(Icon::new(glyph).xsmall()),
-            )
-            .when_some(label, |meta, label| {
+            .when_some(pr, |meta, mark| {
                 meta.child(
                     div()
-                        .id(SharedString::from(format!("{}-agent", row.element_id)))
+                        .id(SharedString::from(format!("{}-pr", row.element_id)))
                         .test_support()
-                        .aria_label(label.clone())
-                        .min_w_0()
-                        .truncate()
-                        .child(label),
-                )
-            })
-            .children(runtime_chip(&row.element_id, row.runtime, theme))
-            .when(worktree, |meta| {
-                meta.child(
-                    div()
-                        .id(SharedString::from(format!("{}-worktree", row.element_id)))
-                        .test_support()
-                        .aria_label("In a worktree of its own")
+                        .aria_label(mark_label(&mark))
                         .flex_shrink_0()
-                        .child(Icon::new(Lucide::GitBranch).xsmall()),
+                        .child(state_icon(&mark, theme)),
                 )
             })
             .child(div().flex_1())
@@ -190,6 +170,60 @@ impl SidebarView {
         .child(label);
         nested_slot(line)
     }
+}
+
+/// How a child of `role` ends, as an icon and in words: a subagent's
+/// result returns into its parent's turn; a session its parent started is
+/// kept.
+pub(crate) fn ends(role: ChildRole) -> (Lucide, &'static str) {
+    match role {
+        ChildRole::Delegated => (Lucide::CornerDownLeft, "Result returns here"),
+        ChildRole::Started => (Lucide::MessageSquare, "Kept as a session"),
+    }
+}
+
+/// What a child is, in one line, as its row and its card in its parent's
+/// transcript say it: `glyph`, then the agent it names, its runtime and a
+/// worktree of its own; `id`, its element ID, prefixes theirs.
+pub(crate) fn child_meta(
+    id: &SharedString,
+    glyph: AnyElement,
+    child: &Child,
+    runtime: Option<Runtime>,
+    theme: &Theme,
+) -> Div {
+    let part = |name: &str| SharedString::from(format!("{id}-{name}"));
+    let label = child
+        .label(runtime)
+        .map(|agent| SharedString::from(agent.to_owned()));
+    h_flex()
+        .min_w_0()
+        .gap_1()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(glyph)
+        .when_some(label, |meta, label| {
+            meta.child(
+                div()
+                    .id(part("agent"))
+                    .test_support()
+                    .aria_label(label.clone())
+                    .min_w_0()
+                    .truncate()
+                    .child(label),
+            )
+        })
+        .children(runtime_chip(id, runtime, theme))
+        .when(child.worktree(), |meta| {
+            meta.child(
+                div()
+                    .id(part("worktree"))
+                    .test_support()
+                    .aria_label("In a worktree of its own")
+                    .flex_shrink_0()
+                    .child(Icon::new(Lucide::GitBranch).xsmall()),
+            )
+        })
 }
 
 /// A line nested under a row, named `label`, with `chevron` when a click

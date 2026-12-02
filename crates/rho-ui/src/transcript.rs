@@ -20,6 +20,7 @@
 //! each of its parts ([`crate::parts`]), so the scroller draws only the
 //! parts near the window.
 
+mod child_card;
 pub(crate) mod find;
 pub(crate) mod moves;
 
@@ -53,8 +54,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, Compaction, Delay, Entry, Notice, Row, SessionId, Step, Timeline,
-    ToolContent, UserMessage,
+    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Notice, Row, SessionId, Step,
+    Timeline, ToolContent, UserMessage,
 };
 
 use crate::design::CONTENT_WIDTH;
@@ -67,13 +68,13 @@ use crate::{
     path_links::{self, PathLinks},
     pictures::{self, PictureRead, Pictures},
     rail::{self, Card},
-    session_list::Status,
     surface_view::Surfaces,
     turn_times::TurnTimes,
     usage,
     work::{self, BodyView, DiffView, Disclosure, Fold, FoldHandler, Header, WorkRow},
     workspaces::Workspaces,
 };
+pub(crate) use child_card::Linked;
 use find::{CardPart, Field, Find};
 pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
 use moves::{Moves, Offer};
@@ -320,6 +321,9 @@ pub(crate) struct Transcript {
     /// an empty row, so every one in view draws each frame: placing its
     /// run each time would cost the run's length per row.
     placed: RefCell<HashMap<usize, PlacedRun>>,
+    /// Per child's card drawn since its result came: the result's gist,
+    /// read once rather than each frame.
+    excerpts: RefCell<HashMap<usize, Option<SharedString>>>,
     /// Per turn: whether its folded working is open.
     worked: Vec<Disclosure>,
     /// Per turn: how long it took, for turns rho-ui watched. The daemon
@@ -342,9 +346,9 @@ pub(crate) struct Transcript {
     pictures: Entity<Pictures>,
     /// The paths the session mentions, and which are files.
     links: Entity<PathLinks>,
-    /// What the sessions its steps acted on are doing, as the sidebar says
-    /// ([`Self::set_sessions`]).
-    sessions: HashMap<SessionId, Status>,
+    /// The sessions its steps and children's cards link to, as the
+    /// sidebar says them ([`Self::set_sessions`]).
+    sessions: HashMap<SessionId, Linked>,
     /// Per entry: a message's text, or a card's body, with one for each
     /// part of a reply; none for anything else.
     markdown: Vec<Vec<Markdown>>,
@@ -377,6 +381,7 @@ impl Transcript {
             details: Vec::new(),
             unfolded: HashSet::new(),
             placed: RefCell::default(),
+            excerpts: RefCell::default(),
             worked: Vec::new(),
             took: Vec::new(),
             running: None,
@@ -545,12 +550,43 @@ impl Transcript {
         &self.links
     }
 
-    /// The sessions the steps acted on are doing what `sessions` says, those
-    /// at rest left out; whether that changed what the steps show.
-    pub(crate) fn set_sessions(&mut self, sessions: HashMap<SessionId, Status>) -> bool {
-        let changed = self.sessions != sessions;
+    /// The sessions the steps and children's cards link to are as
+    /// `sessions` says; whether that changed what they show. A child's card
+    /// is measured again, as what it says can change its height.
+    pub(crate) fn set_sessions(
+        &mut self,
+        sessions: HashMap<SessionId, Linked>,
+        entries: &[Entry],
+        cx: &mut App,
+    ) -> bool {
+        if self.sessions == sessions {
+            return false;
+        }
         self.sessions = sessions;
-        changed
+        self.remeasure_children(entries, cx);
+        true
+    }
+
+    /// Measures the children's cards again, as what one says changed.
+    fn remeasure_children(&self, entries: &[Entry], cx: &mut App) {
+        for (ix, entry) in entries.iter().enumerate() {
+            if matches!(entry, Entry::Child(_)) {
+                if let Some(row) = self.timeline.row_of(ix) {
+                    self.remeasure(row..row + 1, cx);
+                }
+            }
+        }
+    }
+
+    /// Whether `entry` draws nothing: the card of a session the session
+    /// didn't start.
+    fn draws_nothing(&self, entry: &Entry) -> bool {
+        matches!(entry, Entry::Child(call) if !child_card::shows(call, self.linked(call)))
+    }
+
+    /// What the sidebar says of the session `call` links, if it lists it.
+    fn linked(&self, call: &ChildCall) -> Option<&Linked> {
+        self.sessions.get(call.link().session()?)
     }
 
     /// Messages `found` mention paths now known to be files: they link
@@ -623,14 +659,18 @@ impl Transcript {
         }
     }
 
-    /// Whether row `row` is a compaction's. It stays out of its turn's
-    /// folded working: the model sees what came before it only as a
-    /// summary, which matters after the turn too.
     /// Whether `row` of `turn` folds behind the turn's "Worked for" line
-    /// once the turn ends.
+    /// once the turn ends. A compaction stays out, as the model sees what
+    /// came before it only as a summary, which matters after the turn too;
+    /// so does a child's card, as the child goes on after the turn.
     fn folds_in_working(&self, turn: usize, row: usize, entries: &[Entry]) -> bool {
         let working = self.timeline.working(turn);
-        working.is_some_and(|rows| rows.contains(&row)) && !self.is_compaction_row(row, entries)
+        let stays = matches!(
+            self.timeline.rows().get(row),
+            Some(Row::Message(entry))
+                if matches!(entries.get(*entry), Some(Entry::Compaction(_) | Entry::Child(_)))
+        );
+        working.is_some_and(|rows| rows.contains(&row)) && !stays
     }
 
     /// Unfolds the run of cards whose first is entry `first`; whether it
@@ -641,13 +681,6 @@ impl Transcript {
             self.placed.get_mut().clear();
         }
         folded
-    }
-
-    fn is_compaction_row(&self, row: usize, entries: &[Entry]) -> bool {
-        matches!(
-            self.timeline.rows().get(row),
-            Some(Row::Message(entry)) if matches!(entries.get(*entry), Some(Entry::Compaction(_)))
-        )
     }
 
     fn is_wake_row(&self, row: usize, entries: &[Entry]) -> bool {
@@ -776,9 +809,13 @@ impl Transcript {
     /// turn header keeps the gap above itself, so the gap folds away with
     /// the header of a turn that has no working.
     fn keeps_gap_below(&self, row: usize, entries: &[Entry]) -> bool {
+        let empty = matches!(
+            self.timeline.rows().get(row),
+            Some(Row::Message(entry)) if entries.get(*entry).is_some_and(|e| self.draws_nothing(e))
+        );
         let gap_goes_on =
             self.card_at(row + 1, entries).is_some() || self.is_explained_wake(row + 1, entries);
-        self.card_at(row, entries).is_none() || !gap_goes_on
+        !empty && (self.card_at(row, entries).is_none() || !gap_goes_on)
     }
 
     /// Whether `row` is a wake under a card: the run of rail rows right
@@ -805,6 +842,7 @@ impl Transcript {
         self.details.truncate(from);
         self.unfolded.retain(|&first| first < from);
         self.placed.get_mut().clear();
+        self.excerpts.get_mut().retain(|&entry, _| entry < from);
         self.attachments.truncate(from);
         self.markdown.truncate(from);
         self.links.update(cx, |links, _| links.forget_from(from));
@@ -831,6 +869,7 @@ impl Transcript {
     /// Entry `ix` was added or changed. A new entry gets its row in
     /// [`Self::sync`].
     pub(crate) fn changed(&mut self, entries: &[Entry], ix: usize, cx: &mut App) {
+        self.excerpts.get_mut().remove(&ix);
         // A new entry gets its attachments in `sync`. A tool call's status
         // or text changes far more often than its images, and a preview
         // copies and hashes the whole image, so it is made again only for
@@ -1313,7 +1352,18 @@ impl Transcript {
         };
         match drawn {
             Row::Message(entry) => match &entries[*entry] {
+                shown if self.draws_nothing(shown) => div().into_any_element(),
                 Entry::Notice(_) => self.render_card(row, *entry, entries, handlers, cx),
+                Entry::Child(call) => {
+                    let excerpt = self
+                        .excerpts
+                        .borrow_mut()
+                        .entry(*entry)
+                        .or_insert_with(|| child_card::excerpt(call))
+                        .clone();
+                    let linked = self.linked(call);
+                    child_card::render(*entry, call, linked, excerpt, &handlers.open, cx)
+                }
                 message => {
                     let attachments = self.attachments.get(*entry).map_or(&[][..], Vec::as_slice);
                     let shown = Shown {
@@ -1587,6 +1637,7 @@ fn markdown_parts(entry: &Entry) -> Vec<&str> {
         | Entry::Tool(_)
         | Entry::Compaction(_)
         | Entry::Surface(_)
+        | Entry::Child(_)
         | Entry::Wake => None,
     };
     whole.into_iter().collect()
@@ -1832,9 +1883,11 @@ fn render_message(
             .into_any_element(),
         Entry::Compaction(compaction) => compaction_divider(ix, *compaction, cx),
         // The timeline puts these in work rows, never message rows, and
-        // the transcript draws notices and surfaces itself.
-        Entry::Thought(_) | Entry::Tool(_) | Entry::Notice(_) | Entry::Surface(_) => {
-            div().into_any_element()
-        }
+        // the transcript draws notices, surfaces and children itself.
+        Entry::Thought(_)
+        | Entry::Tool(_)
+        | Entry::Notice(_)
+        | Entry::Surface(_)
+        | Entry::Child(_) => div().into_any_element(),
     }
 }

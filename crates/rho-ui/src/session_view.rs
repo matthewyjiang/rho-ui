@@ -118,7 +118,9 @@ use crate::{
     sign_in::SignInSlot,
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
-    transcript::{find::Direction, ActionHandler, Handlers, ItemContent, MoveHandler, Transcript},
+    transcript::{
+        find::Direction, ActionHandler, Handlers, ItemContent, Linked, MoveHandler, Transcript,
+    },
     usage::UsageRing,
     work::Disclosure,
     workspaces::{Workspace, WorkspaceRef},
@@ -731,9 +733,10 @@ impl SessionView {
         self
     }
 
-    /// Tells the transcript what the sessions its steps acted on are doing,
-    /// redrawing only when that changed: the sidebar changes far more often
-    /// than any one session.
+    /// Tells the transcript what the sessions its steps and children's
+    /// cards link to are and do, as their rows say, redrawing only when
+    /// that changed: the sidebar changes far more often than any one
+    /// session.
     fn sync_sessions(&mut self, cx: &mut Context<'_, Self>) {
         let Some((sidebar, _)) = &self.session_list else {
             return;
@@ -746,17 +749,34 @@ impl SessionView {
             .iter()
             .filter_map(|entry| match entry {
                 Entry::Tool(tool) => tool.session(),
+                Entry::Child(child) => child.link().session(),
                 _ => None,
             })
             .collect();
+        let here = self.key();
         let sessions = named
             .into_iter()
             .filter_map(|id| {
                 let key = SessionKey::new(self.cwd.machine.clone(), id.clone());
-                Some((id.clone(), sidebar.session_status(&key)?))
+                let row = sidebar.row(&key)?;
+                let child = row
+                    .parent
+                    .as_ref()
+                    .filter(|parent| parent.id == here)
+                    .map(|parent| parent.child.clone());
+                let linked = Linked {
+                    title: row.title.clone(),
+                    status: row.status(),
+                    runtime: row.runtime,
+                    child,
+                };
+                Some((id.clone(), linked))
             })
             .collect();
-        if self.transcript.set_sessions(sessions) {
+        if self
+            .transcript
+            .set_sessions(sessions, self.session.entries(), cx)
+        {
             cx.notify();
         }
     }
@@ -2899,6 +2919,7 @@ fn first_prompt(session: &Session) -> Option<String> {
         | Entry::Notice(_)
         | Entry::Compaction(_)
         | Entry::Surface(_)
+        | Entry::Child(_)
         | Entry::Wake => None,
     })?;
     let mut line: String = text
