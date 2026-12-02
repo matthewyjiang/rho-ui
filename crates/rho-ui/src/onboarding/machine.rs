@@ -139,15 +139,16 @@ impl Step {
         }
     }
 
-    /// Whether the step shows the key box.
-    pub(crate) fn takes_key(&self) -> bool {
-        matches!(
-            self,
+    /// The profile whose key the step's key box takes, if it shows one.
+    pub(crate) fn key_for(&self) -> Option<&str> {
+        match self {
             Self::SignIn {
+                method,
                 state: SignIn::Key { .. } | SignIn::Saving,
                 ..
-            }
-        )
+            } => Some(&method.auth),
+            _ => None,
+        }
     }
 
     /// Whether a login is under way at this step.

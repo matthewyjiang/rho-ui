@@ -221,6 +221,13 @@ impl RhoSettings {
             return;
         };
         let Loaded::Ready(settings) = &entry.loaded else {
+            // Settings that don't read take no write.
+            if !matches!(entry.loaded, Loaded::Reading) {
+                entry.queued.clear();
+                for answer in entry.waiting.drain(..) {
+                    let _ = answer.send(Err("Rho's settings didn't load.".into()));
+                }
+            }
             return;
         };
         if entry.writing || entry.queued.is_empty() {

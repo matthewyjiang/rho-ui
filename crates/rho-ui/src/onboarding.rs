@@ -348,11 +348,12 @@ impl Onboarding {
             if journey != under.journey {
                 // The key box takes the keys as it shows, and is emptied as
                 // it goes, so no key lingers for another provider.
-                let (was, is) = (under.journey.step().takes_key(), journey.step().takes_key());
-                if is && !was {
+                let (was, is) = (under.journey.step().key_for(), journey.step().key_for());
+                if is.is_some() && was.is_none() {
                     under.key.read(cx).focus_handle(cx).focus(window, cx);
                 }
-                if was && !is {
+                // Left, or now for another profile.
+                if was.is_some() && was != is {
                     under
                         .key
                         .update(cx, |key, cx| key.set_value("", window, cx));

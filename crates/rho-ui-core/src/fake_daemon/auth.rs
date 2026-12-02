@@ -129,7 +129,6 @@ impl FakeAuth {
             .insert(auth.to_owned(), Credential::FromEnv);
     }
 
-    /// Signs [`LOGIN_AUTH`] in, as a finished login does.
     /// Starts a login of [`LOGIN_AUTH`] for a client elsewhere, as rho's
     /// terminal UI does: the next login is refused as busy until
     /// [`Self::end_login_elsewhere`].
@@ -150,6 +149,7 @@ impl FakeAuth {
         }
     }
 
+    /// Signs [`LOGIN_AUTH`] in, as a finished login does.
     pub(super) fn sign_in_login(&mut self) {
         self.credentials
             .insert(LOGIN_AUTH.to_owned(), Credential::Login);

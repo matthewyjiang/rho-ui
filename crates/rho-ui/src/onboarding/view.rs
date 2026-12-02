@@ -425,8 +425,12 @@ impl Ui {
         let onboarding = self.onboarding.read(cx);
         let saving = *save == Save::Saving;
         let models = match onboarding.models(&self.machine, scope, cx) {
+            Listing::Ready(models) if models.is_empty() => {
+                let none = "This provider lists no models.".into();
+                return listing_pending("Choose a model", Some(none), cx);
+            }
             Listing::Ready(models) => models,
-            Listing::Reading => Vec::new(),
+            Listing::Reading => return listing_pending("Choose a model", None, cx),
             Listing::Failed(why) => return listing_pending("Choose a model", Some(why), cx),
         };
         let rows = models.into_iter().enumerate().map(|(ix, (model, label))| {
@@ -465,9 +469,6 @@ impl Ui {
         v_flex()
             .gap(rems(1.25))
             .child(heading("Choose a model"))
-            .when(rows.is_empty(), |this| {
-                this.child(waiting("Loading models…", cx))
-            })
             .child(v_flex().gap(space::SIBLING).children(rows))
             .when_some(
                 match save {

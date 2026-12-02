@@ -323,13 +323,6 @@ impl Auths {
         send: impl AsyncFnOnce(Daemon, String) -> Result<Option<UncheckedKey>, DaemonError> + 'static,
     ) {
         if self.is_busy(machine, auth) {
-            if let Request::SaveKey = request {
-                cx.emit(AuthsEvent::KeyAnswered {
-                    machine: machine.clone(),
-                    auth: auth.to_owned(),
-                    answer: Err("A sign-in to this provider is under way. Try again.".into()),
-                });
-            }
             return;
         }
         let Some(entry) = self.entry_mut(machine) else {
@@ -593,7 +586,14 @@ fn stop(daemon: &Daemon, machine: &MachineId, login: LoginId, cx: &mut Context<'
                 if let Some(entry) = this.entry_mut(&machine) {
                     // Not one started since, still unnamed.
                     if entry.login.as_ref().is_some_and(|l| l.is_exactly(&login)) {
-                        entry.login = None;
+                        let ended = entry.login.take().map(|login| login.auth);
+                        if let Some(auth) = ended {
+                            cx.emit(AuthsEvent::LoginEnded {
+                                machine: machine.clone(),
+                                auth,
+                                ended: Err("The sign-in ended.".into()),
+                            });
+                        }
                         this.refresh(&machine, cx);
                         cx.notify();
                     }
