@@ -49,6 +49,12 @@ RHO_HOME=/path/to/home RHO_UI_LIVE_RHO=/path/to/rho RHO_UI_LIVE_REPO=/path/to/re
 RHO_UI_LIVE_RHO=/path/to/rho cargo test -p rho-ui live_sessions -- --ignored --nocapture
 ```
 
+`live_agents` checks a session's agents the same way, with an agent budget of one (`behavior.agent_concurrency`): one turn runs two subagents through rho's real `agent` tool, so the second waits for a slot, and each result wakes the session in a turn of its own; a `sessions` call then starts a session, which ends up finished; last, the first subagent is opened from the sidebar and followed up. It needs a debug build of a rho newer than 3.9.0, which pushes job changes to rho-ui (rho #2130) and lets a person follow up a finished subagent (#2145), and takes about 20 seconds:
+
+```bash
+RHO_UI_LIVE_RHO=/path/to/rho cargo test -p rho-ui live_agents -- --ignored --nocapture
+```
+
 `a_live_daemon_over_ssh` reaches the daemon on an ssh host with your own ssh setup, twice, and prints how long each connect took; the second rides the first's connection. The host must have rho installed and its key in `known_hosts`. Set `RHO_UI_LIVE_SSH_RHO` when rho is not on the PATH of a non-interactive ssh command there. To point it at `localhost` with a `known_hosts` of its own, give it a `Host` entry in `~/.ssh/config` with `HostName localhost` and `UserKnownHostsFile`:
 
 ```bash
