@@ -4,7 +4,6 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     form::{field, h_form, Field},
@@ -13,15 +12,15 @@ use gpui_kit::component::{
     tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window,
+    div, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
+    Window,
 };
 use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
 use super::{Phase, ServerForm, Test, LABEL_REMS};
 use crate::design::space;
+use crate::settings_view::configured::form::{lined, refused, Lines};
 
 /// Which field a problem shows by.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,65 +77,17 @@ fn said(problem: &DraftProblem, draft: &McpServerDraft, place: &str) -> String {
     }
 }
 
-/// A field's line: what it lacks, in the danger color, else `hint`.
-fn line(
-    problem: Option<String>,
-    hint: Option<&'static str>,
-    id: &'static str,
-) -> Option<impl Fn(&mut Window, &mut App) -> gpui_kit::AnyElement> {
-    let (text, bad): (SharedString, bool) = match (problem, hint) {
-        (Some(problem), _) => (problem.into(), true),
-        (None, Some(hint)) => (hint.into(), false),
-        (None, None) => return None,
-    };
-    Some(move |_: &mut Window, cx: &mut App| {
-        let theme = cx.theme();
-        h_flex()
-            .id(id)
-            .test_support()
-            .gap(space::PART)
-            .text_xs()
-            .text_color(if bad {
-                theme.danger
-            } else {
-                theme.muted_foreground
-            })
-            .when(bad, |this| {
-                this.child(Icon::new(Lucide::CircleAlert).xsmall())
-            })
-            .child(text.clone())
-            .into_any_element()
-    })
-}
-
-/// What each field lacks, once it should say so.
-struct Lines(Vec<(Spot, String)>);
-
-impl Lines {
-    fn at(&self, at: Spot) -> Option<String> {
-        self.0
-            .iter()
-            .find(|(it, _)| *it == at)
-            .map(|(_, text)| text.clone())
-    }
-}
-
 impl ServerForm {
     /// What each field of `draft` lacks: those left empty only once Save
     /// was tried, and one line a field.
-    fn lines(&self, draft: &McpServerDraft) -> Lines {
-        let mut lines: Vec<(Spot, String)> = Vec::new();
-        for problem in self.problems(draft) {
-            let (at, when_tried) = spot(&problem);
-            if (self.tried || !when_tried) && !lines.iter().any(|(it, _)| *it == at) {
-                lines.push((at, said(&problem, draft, &self.target.place)));
-            }
-        }
-        Lines(lines)
+    fn lines(&self, draft: &McpServerDraft) -> Lines<Spot> {
+        Lines::of(self.problems(draft), self.tried, spot, |problem| {
+            said(problem, draft, &self.target.place)
+        })
     }
 
     /// The name, and how it runs.
-    fn head(&self, lines: &Lines, cx: &mut Context<'_, Self>) -> [Field; 2] {
+    fn head(&self, lines: &Lines<Spot>, cx: &mut Context<'_, Self>) -> [Field; 2] {
         let saving = matches!(self.phase, Phase::Saving);
         let editing = self.save == McpSave::Edit;
         let hint = if editing {
@@ -149,9 +100,7 @@ impl ServerForm {
                 .id("mcp-name")
                 .disabled(saving || editing),
         );
-        if let Some(line) = line(lines.at(Spot::Name), Some(hint), "mcp-name-line") {
-            name = name.description_fn(line);
-        }
+        name = lined(name, lines.at(Spot::Name), Some(hint), "mcp-name-line");
         let pick = cx.entity().downgrade();
         let runs = field().label("Runs").child(
             TabBar::new("mcp-runs")
@@ -175,7 +124,7 @@ impl ServerForm {
     }
 
     /// The command and its folder, or the URL.
-    fn reach(&self, lines: &Lines) -> Vec<Field> {
+    fn reach(&self, lines: &Lines<Spot>) -> Vec<Field> {
         let saving = matches!(self.phase, Phase::Saving);
         match self.runs {
             McpRuns::Command => {
@@ -183,9 +132,12 @@ impl ServerForm {
                     .label("Command")
                     .child(Input::new(&self.command).id("mcp-command").disabled(saving));
                 let hint = "Split into arguments as a shell would; no shell runs it.";
-                if let Some(line) = line(lines.at(Spot::Command), Some(hint), "mcp-command-line") {
-                    command = command.description_fn(line);
-                }
+                command = lined(
+                    command,
+                    lines.at(Spot::Command),
+                    Some(hint),
+                    "mcp-command-line",
+                );
                 let folder = field()
                     .label("Folder")
                     .child(Input::new(&self.folder).id("mcp-folder").disabled(saving));
@@ -195,16 +147,14 @@ impl ServerForm {
                 let mut url = field()
                     .label("URL")
                     .child(Input::new(&self.url).id("mcp-url").disabled(saving));
-                if let Some(line) = line(lines.at(Spot::Url), None, "mcp-url-line") {
-                    url = url.description_fn(line);
-                }
+                url = lined(url, lines.at(Spot::Url), None, "mcp-url-line");
                 vec![url]
             }
         }
     }
 
     /// The variables or headers, with where their values go.
-    fn values_field(&self, lines: &Lines, cx: &mut Context<'_, Self>) -> Field {
+    fn values_field(&self, lines: &Lines<Spot>, cx: &mut Context<'_, Self>) -> Field {
         let (noun, label) = match self.runs {
             McpRuns::Command => ("variable", "Environment"),
             McpRuns::Url => ("header", "Headers"),
@@ -223,9 +173,7 @@ impl ServerForm {
             .label(label)
             .items_start()
             .child(v_flex().gap(space::PART).child(rows).child(note));
-        if let Some(line) = line(lines.at(Spot::Values), None, "mcp-values-line") {
-            values = values.description_fn(line);
-        }
+        values = lined(values, lines.at(Spot::Values), None, "mcp-values-line");
         values
     }
 
@@ -309,15 +257,8 @@ impl Render for ServerForm {
             Test::Said(tested) => Some(tested.alert("mcp-tested", cx)),
             Test::Idle | Test::Running { .. } => None,
         };
-        let refused = match &self.phase {
-            Phase::Editing(Some(why)) => Some(
-                // Kit's Alert doesn't register for tests; its wrapper does.
-                div().id("mcp-refused").test_support().child(
-                    Alert::error("mcp-refused-alert", why.clone())
-                        .title("Not saved")
-                        .small(),
-                ),
-            ),
+        let refusal = match &self.phase {
+            Phase::Editing(Some(why)) => Some(refused("mcp-refused", why)),
             _ => None,
         };
         v_flex()
@@ -327,7 +268,7 @@ impl Render for ServerForm {
             .child(form)
             .child(saved_in)
             .children(tested)
-            .children(refused)
+            .children(refusal)
             .child(self.footer(cx))
     }
 }

@@ -69,7 +69,7 @@ A model setting lists the models that machine's rho can run with its sign-ins, a
 
 ## MCP & hooks
 
-What each machine's rho sets up for its sessions: its MCP servers, from `config.toml` and plugins, and its hooks files, the user's `~/.rho/hooks.toml` and a project's `.rho/hooks.toml`. Hooks are changed in those files, then refreshed here.
+What each machine's rho sets up for its sessions: its MCP servers, from `config.toml` and plugins, and its hooks files, the user's `~/.rho/hooks.toml` and a project's `.rho/hooks.toml`.
 
 - **Adding, editing, turning off or removing a server** changes `config.toml` on that machine, through its rho; rho-ui never writes the file itself. Servers are per machine: every session there can use them. A plugin's server goes with its plugin: turn the plugin off on Plugins.
 - **Values never land in `config.toml`.** Each environment variable or header value you type goes to that machine's credential store (the OS keyring, unless rho is set to use its file), and the server's entry names it in `env_from_secret` or `headers_from_secret`. A value written into `config.toml` by hand is kept as it is unless you type over it, which moves it to the store. *From env* reads a variable of the environment rho runs in there instead. Removing a server deletes the values stored for it.
@@ -81,7 +81,10 @@ What each machine's rho sets up for its sessions: its MCP servers, from `config.
 - **Project.** A project's plugins and hooks file apply only to sessions in it, so the page reads for one project, as Plugins does: the folder of the session or draft on screen when Settings opened (and its machine), else none, which lists your own alone. For a session in a worktree that's the worktree, whose hooks file the session loads, not the main checkout's; for a lead, the first project it works in. Pick another of that machine's projects to see what its sessions get.
 - **Trusting a project.** rho loads a project's hooks file only when the environment rho-ui gives its sessions sets `RHO_TRUST_PROJECT_HOOKS=1`, and a project's plugins, with their MCP servers, only with `RHO_TRUST_PROJECT_PLUGINS=1`. Either trusts every project on that machine, not just one. On this machine that environment is the one rho-ui started with; on a remote machine, the login environment there. Restart rho-ui after changing it. An untrusted project's plugins show on Plugins as untrusted, and their MCP servers don't show here.
 - **Secrets.** An HTTP server's URL shows without its user, password, query values or fragment, the usual places of a token, as `https://api.example.com/mcp?key=…`. A stdio server's command line shows as written: keep tokens in its environment, not its arguments.
-- **An invalid hooks file** stops every hook, the other file's too, until it's fixed.
+- **Adding, editing, turning off or removing a hook** changes its hooks file on that machine, through its rho, which checks the whole file as a session would load it and refuses a change that would break it. A new hook goes in your file or, when the page reads for a project, the project's; a project's hook must name its program by path (`./scripts/lint.sh`), and the project's file runs only once it's trusted. A hook keeps its name and its file: to rename or move one, add it again and remove the old one. Comments in the file are kept.
+- **Open sessions keep the hooks they loaded** until they reload their hooks; a change applies to sessions started after it.
+- **An invalid hooks file** stops every hook, the other file's too, until it's fixed. A file that doesn't parse can't be read hook by hook: fix your own with *Edit file…*, which saves only text rho would load, and a project's in the project.
+- **Running a hook to try it isn't available yet**: rho has no way to run one outside a session.
 - **A rho too old** to list them says so; update rho on that machine.
 
 ## Plugins

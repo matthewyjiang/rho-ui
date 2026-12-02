@@ -9,6 +9,8 @@ use rho_ui_core::fake_daemon::{
 
 use super::*;
 
+mod hooks;
+
 /// The accessibility label of row `id`, once it shows.
 fn row(ui: &mut Harness, id: &str) -> Option<String> {
     ui.label(SharedString::from(id.to_owned()))

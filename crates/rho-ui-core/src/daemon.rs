@@ -75,6 +75,7 @@ use crate::{
 mod auth;
 mod config_files;
 mod configured;
+mod hooks_config;
 mod jobs;
 mod marks;
 mod mcp;
@@ -91,6 +92,7 @@ mod tree;
 mod worktrees;
 
 pub use config_files::{HooksFileRead, TableRead};
+pub use hooks_config::HookEditError;
 use jobs::JobChanges;
 pub use jobs::JobFeed;
 pub use marks::SessionMark;

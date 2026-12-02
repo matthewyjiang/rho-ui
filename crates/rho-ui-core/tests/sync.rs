@@ -64,10 +64,11 @@ fn text(value: &str) -> SettingValue {
 fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
     let laptop = FakeDaemon::start(Script::default());
     let target = FakeDaemon::start(Script::default());
+    let target_hooks = target.hooks_file();
     let profile = json!({"base_url": "https://acme.test/v1"});
     laptop.edit_config_table(ConfigTable::Providers, "acme", Some(profile.clone()));
     laptop.edit_agent_setting("general.permission_mode", text("plan"));
-    laptop.edit_hooks_file(Some("[[hook]]\nprogram = \"/nonexistent/lint.sh\"\n"));
+    laptop.edit_hooks_file(Some(MISSING_PROGRAM_HOOKS));
     laptop.install_plugin(PluginInstallSource::Git {
         url: "https://github.com/acme/kit/tree/release%2F2/plugins/lint".to_owned(),
     });
@@ -118,7 +119,11 @@ fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
             failed.iter().map(|key| key.id.as_str()).collect::<Vec<_>>(),
             ["file"]
         );
-        assert_eq!(target.hooks_file(), None);
+        assert_eq!(
+            target.hooks_file(),
+            target_hooks,
+            "the refused file isn't written"
+        );
         assert_eq!(
             target.agent_setting("general.permission_mode"),
             Some(text("plan"))
@@ -134,7 +139,7 @@ fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
 fn revert_after_a_retry_restores_what_the_retry_overwrote() {
     let laptop = FakeDaemon::start(Script::default());
     let target = FakeDaemon::start(Script::default());
-    let synced = "[[hook]]\nprogram = \"/nonexistent/lint.sh\"\n";
+    let synced = MISSING_PROGRAM_HOOKS;
     laptop.edit_hooks_file(Some(synced));
     block_on(async {
         let (from, _from_events) = connect(&laptop).await;
@@ -148,7 +153,7 @@ fn revert_after_a_retry_restores_what_the_retry_overwrote() {
         // It landed nothing, so the retry is a sync of its own.
         assert!(!written.wrote());
 
-        target.edit_hooks_file(Some("# mine\n"));
+        target.edit_hooks_file(Some("version = 1\n# mine\n"));
         target.add_hook_programs();
         let retried = sync::retry(machines(&from, &to), failure, &sync_id()).await;
         assert!(retried.failed.is_empty());
@@ -160,7 +165,10 @@ fn revert_after_a_retry_restores_what_the_retry_overwrote() {
         let plan = review.plan(&BTreeSet::new());
         let reverted = sync::apply(reverting(&to), plan, &sync_id()).await;
         assert!(reverted.failed.is_empty() && !reverted.stale);
-        assert_eq!(target.hooks_file().as_deref(), Some("# mine\n"));
+        assert_eq!(
+            target.hooks_file().as_deref(),
+            Some("version = 1\n# mine\n")
+        );
     });
 }
 
@@ -255,3 +263,9 @@ fn sign_ins_the_sync_cant_copy_say_why() {
         assert_eq!(target.api_key(KEY_AUTH).as_deref(), Some(SAVED_KEY));
     });
 }
+
+/// A hooks file that runs a program the target lacks, until
+/// [`FakeDaemon::add_hook_programs`].
+const MISSING_PROGRAM_HOOKS: &str =
+    "version = 1\n\n[[hook]]\nid = \"lint\"\non = \"run_completed\"\n\
+                                     command = [\"/nonexistent/lint.sh\"]\ntimeout = \"5s\"\n";

@@ -350,6 +350,7 @@ mod config_files;
 mod configured;
 mod handoff;
 mod hold;
+mod hooks_files;
 mod listener;
 mod mcp;
 mod mcp_probe;
@@ -382,6 +383,7 @@ pub use configured::{
 };
 pub use hold::Answers;
 use hold::Holds;
+use hooks_files::{FakeHooksFiles, Whose};
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
@@ -1340,19 +1342,34 @@ impl FakeDaemon {
     pub fn edit_hooks_file(&self, text: Option<&str>) {
         self.service
             .lock()
-            .config_files
-            .edit_hooks(text.map(str::to_owned));
+            .hooks_files
+            .edit_user(text.map(str::to_owned));
     }
 
     /// Puts the programs under `/nonexistent/` in place, so a hooks file
     /// that runs them writes.
     pub fn add_hook_programs(&self) {
-        self.service.lock().config_files.add_programs();
+        self.service.lock().hooks_files.add_programs();
     }
 
     /// The user's hooks file now.
     pub fn hooks_file(&self) -> Option<String> {
-        self.service.lock().config_files.hooks()
+        self.service.lock().hooks_files.user()
+    }
+
+    /// Replaces the hooks file of the project in `workspace` with `text`,
+    /// or deletes it when `None`, as a hand edit does.
+    pub fn edit_project_hooks_file(&self, workspace: &Path, text: Option<&str>) {
+        *self
+            .service
+            .lock()
+            .hooks_files
+            .text(Whose::Project(workspace)) = text.map(str::to_owned);
+    }
+
+    /// The hooks file of the project in `workspace` now.
+    pub fn project_hooks_file(&self, workspace: &Path) -> Option<String> {
+        self.service.lock().hooks_files.project(workspace)
     }
 
     /// Lists `models`, each a `(model, label)` of provider `fake`, as the
@@ -3201,8 +3218,10 @@ struct State {
     extra_jobs: Vec<JobSummary>,
     /// rho's own settings.
     config: FakeConfig,
-    /// The `config.toml` tables and the user's hooks file.
+    /// The `config.toml` tables.
     config_files: FakeConfigFiles,
+    /// The user's hooks file and each project's.
+    hooks_files: FakeHooksFiles,
     /// The live sync recipients, `[mcp.servers]`, and the sync journal.
     secrets: FakeSecrets,
     /// The models a model setting may take, which every client that read
@@ -3387,6 +3406,7 @@ impl State {
             extra_jobs: Vec::new(),
             config: FakeConfig::new(),
             config_files: FakeConfigFiles::default(),
+            hooks_files: FakeHooksFiles::default(),
             secrets: FakeSecrets::new(script.mcp_config),
             models: watch::Sender::new(Arc::new(model_list(&MODELS))),
             model_refresh: models::FakeModelRefresh::default(),

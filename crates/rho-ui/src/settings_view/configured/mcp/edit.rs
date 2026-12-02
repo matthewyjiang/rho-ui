@@ -28,6 +28,7 @@ use gpui_kit::{
 use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
 use super::tested::Tested;
+use crate::settings_view::configured::form::Tried;
 use crate::{
     configured::{Configured, McpOutcome},
     machines::MachineId,
@@ -100,8 +101,9 @@ pub(super) struct ServerForm {
     env: Rows,
     headers: Rows,
     phase: Phase,
-    /// Whether Save was tried, after which every problem shows.
-    tried: bool,
+    /// Whether Save or Test connection was tried, after which every
+    /// problem shows.
+    tried: Tried,
     /// Whether the dialog closed, so a late answer doesn't close another.
     closed: bool,
     test: Test,
@@ -192,7 +194,7 @@ impl ServerForm {
             env,
             headers,
             phase: Phase::Editing(None),
-            tried: false,
+            tried: Tried::Not,
             closed: false,
             test: Test::Idle,
             _edits: edits,
@@ -287,7 +289,7 @@ impl ServerForm {
         }
         let draft = self.draft(cx);
         if !self.problems(&draft).is_empty() {
-            self.tried = true;
+            self.tried = Tried::Yes;
             cx.notify();
             return;
         }
@@ -341,7 +343,7 @@ impl ServerForm {
     fn test_connection(&mut self, cx: &mut Context<'_, Self>) {
         let draft = self.draft(cx);
         if !draft.start_problems().is_empty() {
-            self.tried = true;
+            self.tried = Tried::Yes;
             cx.notify();
             return;
         }
