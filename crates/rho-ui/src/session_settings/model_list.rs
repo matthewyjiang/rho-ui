@@ -18,14 +18,14 @@ use gpui_kit::component::{
     h_flex,
     label::Label,
     list::{ListDelegate, ListItem, ListState},
-    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _,
     StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window,
+    div, font, rems, App, Context, Entity, Font, IndentAdjustment, InteractiveElement as _,
+    IntoElement, LineFragment, LineWrapper, ParentElement as _, Pixels, Rems, SharedString,
+    Styled as _, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     Capability, Engine, ModelChoice, ModelListKind, ModelRef, ModelRefreshOutcome,
@@ -94,7 +94,10 @@ pub(super) struct Runtimes {
 enum Row {
     /// A provider's name over its models.
     Provider(SharedString),
-    /// Why its runtime's models can't be picked, first in its section.
+    /// Why its runtime's models can't be picked, first in its section:
+    /// whole in [`ModelList::sections`], and once shown, up to
+    /// [`REASON_LINES`] of its lines a row, each ending in a newline but the
+    /// last.
     Reason(SharedString),
     /// A model: `pick` is `None` while it can't be picked.
     Model {
@@ -283,13 +286,94 @@ pub(super) struct SearchRefresh {
     pub(super) refresh: ModelRefresh,
 }
 
+/// The width of the model list's column.
+pub(super) const LIST_WIDTH: Rems = Rems(20.);
+
+/// The size of a reason's text, `text_xs`'s.
+const REASON_TEXT: Rems = Rems(0.75);
+
+/// The width a reason's text gets in a row: the column less the small
+/// list's inset on each side (Kit's `px_1p5`, 0.375 rem) and the row's own
+/// (`ListItem`'s `px_3`, 0.75 rem).
+const REASON_WIDTH: Rems = Rems(LIST_WIDTH.0 - 2. * 0.375 - 2. * 0.75);
+
+/// How many of a reason's lines a row holds: a [`LIST_ROW`] of 2 rem holds
+/// two lines of [`REASON_TEXT`] at [`REASON_LEADING`].
+const REASON_LINES: usize = 2;
+
+/// The line height of a reason, so [`REASON_LINES`] fill a row.
+const REASON_LEADING: Rems = Rems(LIST_ROW.0 / 2.);
+
+/// How a reason wraps: at [`REASON_WIDTH`], in the UI font at
+/// [`REASON_TEXT`], as the window draws them. The list sizes every row
+/// alike, so a long reason takes more rows rather than one taller row.
+#[derive(Clone, Debug, PartialEq)]
+struct ReasonWrap {
+    font: Font,
+    size: Pixels,
+    width: Pixels,
+}
+
+impl ReasonWrap {
+    fn of(window: &Window, cx: &App) -> Self {
+        let rem = window.rem_size();
+        Self {
+            font: font(cx.theme().font_family.clone()),
+            size: REASON_TEXT.to_pixels(rem),
+            width: REASON_WIDTH.to_pixels(rem),
+        }
+    }
+
+    /// `sections` with each reason in rows of [`REASON_LINES`] lines.
+    fn lines(&self, sections: Vec<Section>, cx: &App) -> Vec<Section> {
+        let mut wrapper = cx.text_system().line_wrapper(self.font.clone(), self.size);
+        sections
+            .into_iter()
+            .map(|section| Section {
+                runtime: section.runtime,
+                rows: section
+                    .rows
+                    .into_iter()
+                    .flat_map(|row| match row {
+                        Row::Reason(why) => wrap(&why, &mut wrapper, self.width)
+                            .chunks(REASON_LINES)
+                            .map(|lines| Row::Reason(lines.join("\n").into()))
+                            .collect(),
+                        row => vec![row],
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
+/// `text`'s lines as `wrapper` breaks it at `width`.
+fn wrap(text: &str, wrapper: &mut LineWrapper, width: Pixels) -> Vec<SharedString> {
+    let fragments = [LineFragment::text(text)];
+    let mut ends: Vec<usize> = wrapper
+        .wrap_line(&fragments, width, IndentAdjustment::NoIndent)
+        .map(|boundary| boundary.ix)
+        .collect();
+    ends.push(text.len());
+    let mut start = 0;
+    ends.into_iter()
+        .filter_map(|end| {
+            let line = text.get(start..end)?.trim();
+            start = end;
+            (!line.is_empty()).then(|| SharedString::from(line.to_owned()))
+        })
+        .collect()
+}
+
 /// The model list's delegate for a searchable [`gpui_kit::component::list::List`].
 pub(super) struct ModelList {
     catalog: Catalog,
     /// Every section, before any search.
     sections: Vec<Section>,
-    /// The sections the search matches.
+    /// The sections the search matches, with their reasons wrapped.
     shown: Vec<Section>,
+    /// How [`Self::shown`]'s reasons were wrapped.
+    wrap: ReasonWrap,
     /// What was searched for last.
     pub(super) query: String,
     /// The last refresh of the model lists a search with no match made.
@@ -299,11 +383,18 @@ pub(super) struct ModelList {
 }
 
 impl ModelList {
-    pub(super) fn new(catalog: Catalog, settings: WeakEntity<SessionSettings>) -> Self {
+    pub(super) fn new(
+        catalog: Catalog,
+        settings: WeakEntity<SessionSettings>,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
         let sections = catalog.sections();
+        let wrap = ReasonWrap::of(window, cx);
         Self {
-            shown: sections.clone(),
+            shown: wrap.lines(sections.clone(), cx),
             sections,
+            wrap,
             catalog,
             query: String::new(),
             refresh: None,
@@ -313,14 +404,21 @@ impl ModelList {
 
     /// Lists `catalog`, searched again for what was typed; `false` if it
     /// lists that already.
-    pub(super) fn set_catalog(&mut self, catalog: Catalog) -> bool {
+    pub(super) fn set_catalog(&mut self, catalog: Catalog, window: &Window, cx: &App) -> bool {
         if self.catalog == catalog {
             return false;
         }
         self.sections = catalog.sections();
-        self.shown = search(&self.sections, &self.query);
         self.catalog = catalog;
+        self.show(window, cx);
         true
+    }
+
+    /// Shows the sections the search matches, each reason wrapped as the
+    /// window draws it now.
+    fn show(&mut self, window: &Window, cx: &App) {
+        self.wrap = ReasonWrap::of(window, cx);
+        self.shown = self.wrap.lines(search(&self.sections, &self.query), cx);
     }
 
     pub(super) fn catalog(&self) -> &Catalog {
@@ -382,11 +480,11 @@ impl ListDelegate for ModelList {
     fn perform_search(
         &mut self,
         query: &str,
-        _: &mut Window,
-        _: &mut Context<'_, ListState<Self>>,
+        window: &mut Window,
+        cx: &mut Context<'_, ListState<Self>>,
     ) -> Task<()> {
         query.clone_into(&mut self.query);
-        self.shown = search(&self.sections, query);
+        self.show(window, cx);
         Task::ready(())
     }
 
@@ -423,15 +521,15 @@ impl ListDelegate for ModelList {
                 .pb_1()
                 .text_xs()
                 .font_semibold()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.theme().foreground)
                 .when(refused, |header| header.opacity(0.6))
                 .child(Icon::new(Lucide::Bot).xsmall().flex_shrink_0())
                 .child(runtime.label()),
         )
     }
 
-    /// Every row is [`LIST_ROW`] tall, as the list needs: a note's line,
-    /// which a long reason is cut to, shows whole in its tooltip.
+    /// Every row is [`LIST_ROW`] tall, as the list needs: a reason takes a
+    /// row every [`REASON_LINES`] lines, as [`ReasonWrap`] wraps it.
     fn render_item(
         &mut self,
         ix: IndexPath,
@@ -440,23 +538,37 @@ impl ListDelegate for ModelList {
     ) -> Option<ListItem> {
         let runtime = self.shown.get(ix.section)?.runtime;
         let item = match self.row(ix)? {
+            // A step below its runtime's heading: muted, and lighter.
             Row::Provider(name) => {
                 ListItem::new(SharedString::from(format!("model-provider-{name}")))
                     .separator()
                     .accessibility_label(name.clone())
-                    .child(Label::new(name.clone()).text_xs().truncate())
+                    .child(
+                        Label::new(name.clone())
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate(),
+                    )
             }
-            Row::Reason(why) => {
-                let id = match runtime {
-                    Some(runtime) => format!("model-reason-{}", runtime_id(runtime)),
-                    None => "model-reason".to_owned(),
+            // Lines of the reason, which is first in its section.
+            Row::Reason(lines) => {
+                let id = match (runtime, ix.row) {
+                    (Some(runtime), 0) => format!("model-reason-{}", runtime_id(runtime)),
+                    (Some(runtime), n) => format!("model-reason-{}-{n}", runtime_id(runtime)),
+                    (None, n) => format!("model-reason-{n}"),
                 };
-                let tip = why.clone();
                 ListItem::new(SharedString::from(id))
                     .separator()
-                    .accessibility_label(why.clone())
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(Label::new(why.clone()).text_xs().truncate())
+                    .accessibility_label(lines.replace('\n', " "))
+                    // Its lines fill the row.
+                    .py_0()
+                    .child(
+                        v_flex()
+                            .text_size(REASON_TEXT)
+                            .line_height(REASON_LEADING)
+                            .text_color(cx.theme().muted_foreground)
+                            .children(lines.split('\n').map(|line| div().child(line.to_owned()))),
+                    )
             }
             Row::Model { label, model, pick } => {
                 let id = match (model, runtime) {

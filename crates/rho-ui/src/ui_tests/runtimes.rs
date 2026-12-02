@@ -131,6 +131,14 @@ fn a_claude_code_model_starts_a_claude_code_session() {
     });
     // Claude Code sets its own reasoning: the panel says so.
     ui.act(|window, _| assert!(is_visible(window, "config-model-settings-fixed")));
+    // The reason is too long for one line: it wraps, whole, over the rows
+    // it needs.
+    let mut rows = ui.label("model-reason-rho").into_iter().collect::<Vec<_>>();
+    rows.extend((1..).map_while(|n| ui.label(format!("model-reason-rho-{n}"))));
+    assert_eq!(
+        rows.join(" "),
+        "This session runs on Claude Code. Start a new session to use another runtime's models."
+    );
     shoot_settled(&mut ui, "open");
     // A greyed-out row takes no pick: the panel stays open on it.
     ui.click("model-fake/small");

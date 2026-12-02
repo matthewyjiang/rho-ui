@@ -727,7 +727,7 @@ fn render_own(
         .gap(space::GROUP)
         // Ten rows of about two rem each, under the search field.
         .child(
-            v_flex().w(rems(20.)).h(rems(22.)).child(
+            v_flex().w(model_list::LIST_WIDTH).h(rems(22.)).child(
                 List::new(models)
                     .small()
                     .search_placeholder("Search models"),
@@ -836,7 +836,7 @@ fn new_model_picker(
     cx: &mut Context<'_, SessionSettings>,
 ) -> ModelPicker {
     let current = catalog.current.clone();
-    let delegate = ModelList::new(catalog, cx.weak_entity());
+    let delegate = ModelList::new(catalog, cx.weak_entity(), window, cx);
     let list = cx.new(|cx| ListState::new(delegate, window, cx).searchable(true));
     set_current_model(&list, &current, window, cx);
     let subscription = cx.subscribe_in(
@@ -876,7 +876,9 @@ fn set_catalog(
     cx: &mut App,
 ) {
     let current = catalog.current.clone();
-    let changed = list.update(cx, |list, _| list.delegate_mut().set_catalog(catalog));
+    let changed = list.update(cx, |list, cx| {
+        list.delegate_mut().set_catalog(catalog, window, cx)
+    });
     if changed {
         set_current_model(list, &current, window, cx);
     }
@@ -894,7 +896,7 @@ fn set_current_model(
         if &list.delegate().catalog().current != model {
             let mut catalog = list.delegate().catalog().clone();
             catalog.current = model.clone();
-            list.delegate_mut().set_catalog(catalog);
+            list.delegate_mut().set_catalog(catalog, window, cx);
         }
         let row = list.delegate().row_of(model);
         list.set_selected_index(row, window, cx);
