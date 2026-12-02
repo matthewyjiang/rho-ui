@@ -565,6 +565,9 @@ fn approval_title(operation: &Operation) -> String {
         Operation::Network { url: Some(url) } => format!("Connect to {url}?"),
         Operation::Network { url: None } => "Use the network?".to_owned(),
         Operation::LoadSkill { name, .. } => format!("Load the skill {name}?"),
+        // What an agent on another runtime describes one of its own calls
+        // as, such as a command line.
+        Operation::AgentTool { title } => format!("Allow `{title}`?"),
         Operation::ControlSession {
             action, workspace, ..
         } => format!(

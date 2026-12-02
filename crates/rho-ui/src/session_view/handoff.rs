@@ -31,7 +31,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, Styled as _, Task, Window,
 };
 use rho_ui_core::{
-    DaemonError, ModelRef, OptionChange, Prompt, ReportError, RunState, SessionOptions,
+    Capability, DaemonError, ModelRef, OptionChange, Prompt, ReportError, RunState, SessionOptions,
     SessionProviderContextReport,
 };
 
@@ -210,9 +210,11 @@ impl SessionView {
         }));
     }
 
-    /// Whether the view writes the session and follows it, caught up.
+    /// Whether the view writes the session and follows it, caught up, and
+    /// the session's runtime reports its context, which rho's own does.
     fn follows_for_handoff(&self) -> bool {
         !self.is_subagent()
+            && self.unavailable(Capability::ContextReports).is_none()
             && matches!(self.loading, Loading::Ready)
             && !self.session.is_replaying()
             && self.link == Link::Following
@@ -793,18 +795,18 @@ fn close_button(cx: &mut Context<'_, SessionView>) -> Button {
 
 /// A card above the composer, drawn as the sign-in card is: a title with
 /// its mark and maybe a close button, what it means, and its actions.
-struct Card {
-    id: &'static str,
-    mark: AnyElement,
-    title: String,
-    what: String,
-    border: Hsla,
-    close: Option<Button>,
-    actions: AnyElement,
+pub(super) struct Card {
+    pub(super) id: &'static str,
+    pub(super) mark: AnyElement,
+    pub(super) title: String,
+    pub(super) what: String,
+    pub(super) border: Hsla,
+    pub(super) close: Option<Button>,
+    pub(super) actions: AnyElement,
 }
 
 impl Card {
-    fn render(self, cx: &App) -> AnyElement {
+    pub(super) fn render(self, cx: &App) -> AnyElement {
         let theme = cx.theme();
         v_flex()
             .id(self.id)

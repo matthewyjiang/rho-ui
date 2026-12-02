@@ -48,8 +48,8 @@ use gpui_kit::{
     Subscription, Window,
 };
 use rho_ui_core::{
-    Attached, Checkout, Daemon, DaemonError, Prompt, Session, SessionOptions, SessionUpdate,
-    StartedSessionDefaults,
+    Attached, Capability, Checkout, Daemon, DaemonError, ModelRef, Prompt, Runtime, Session,
+    SessionOptions, SessionUpdate, StartedSessionDefaults,
 };
 
 use crate::design::{space, CONTENT_WIDTH};
@@ -63,7 +63,7 @@ use crate::{
     project_stack::session_projects,
     projects::Projects,
     session_list::{NEW_LEAD, NEW_SESSION},
-    session_settings::{SessionSettings, SettingsEvent},
+    session_settings::{Scope, SessionSettings, SettingsEvent},
     sign_in::SignInSlot,
     title_bar::TitleBar,
     workspaces::{WorkspaceRef, Workspaces},
@@ -148,6 +148,12 @@ pub(crate) struct DraftView {
     launching: bool,
     /// Why opening the session, or a settings change, failed.
     error: Option<String>,
+    /// What runs the draft's session, which a model of another runtime in
+    /// its picker changes: rho's own loop unless the user picked another.
+    runtime: Runtime,
+    /// The model picked with `runtime`, to switch the session to once it
+    /// opens there; `None` keeps the runtime's default.
+    picked: Option<ModelRef>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -253,6 +259,8 @@ impl DraftView {
             queued: false,
             launching: false,
             error: None,
+            runtime: Runtime::Rho,
+            picked: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -260,6 +268,11 @@ impl DraftView {
 
     pub(crate) fn kind(&self) -> Kind {
         self.kind
+    }
+
+    /// The runtime the draft's session opens on.
+    pub(crate) fn runtime(&self) -> Runtime {
+        self.runtime
     }
 
     /// The root of the folders for sessions in no project that the draft's
@@ -437,7 +450,9 @@ impl DraftView {
     }
 
     /// Opens the draft's session in `cwd`, in `workspace`, in place of the
-    /// one it had, and puts the keyboard back in the composer.
+    /// one it had, and puts the keyboard back in the composer. On another
+    /// machine it opens on rho's own loop: the runtime picked here may not
+    /// run there, and a rho before 3.10 would ignore it and run its own.
     fn relocate(
         &mut self,
         cwd: Place,
@@ -448,6 +463,10 @@ impl DraftView {
         let remote = self.machines.read(cx).remote_label(&cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
+        if cwd.machine != self.cwd.machine {
+            self.set_runtime(Runtime::Rho, window, cx);
+            self.picked = None;
+        }
         self.cwd = cwd;
         self.workspace = workspace;
         self.replace_session(cx);
@@ -536,15 +555,28 @@ impl DraftView {
             self.cwd.path = dir;
             self.workspace = Some(WorkspaceRef::new(&self.workspaces, &self.cwd, cx));
         }
+        // A lead runs as rho's lead agent, on rho's own loop.
+        let scope = match self.kind {
+            Kind::Session => Scope::Draft,
+            Kind::Lead => Scope::Lead,
+        };
+        let picked = self.picked.take();
+        let runtime = self.runtime;
         let settings = cx.new(|cx| {
             let mut settings = SessionSettings::new(
                 daemon.clone(),
                 session.id().clone(),
                 session.options(),
+                scope,
                 window,
                 cx,
             );
+            settings.set_opened_on(runtime, window, cx);
             settings.sync_started(session.started_session_defaults(), cx);
+            let current = session.options().map(|options| options.model().current());
+            if let Some(model) = picked.filter(|model| Some(model) != current) {
+                settings.choose_model(model, window, cx);
+            }
             settings
         });
         let sign_in = Box::new(SignInSlot::new(
@@ -594,13 +626,7 @@ impl DraftView {
                 },
             ) => {
                 session.attached(attached);
-                settings.update(cx, |settings, cx| {
-                    settings.sync(session.options(), window, cx);
-                    settings.sync_started(session.started_session_defaults(), cx);
-                });
-                self.composer.update(cx, |composer, cx| {
-                    composer.set_commands(session.commands(), cx);
-                });
+                show_open(session, settings, &self.composer, window, cx);
                 if std::mem::take(&mut self.queued) {
                     self.send(cx);
                 }
@@ -622,13 +648,7 @@ impl DraftView {
         } = &mut self.state
         {
             session.apply(update);
-            settings.update(cx, |settings, cx| {
-                settings.sync(session.options(), window, cx);
-                settings.sync_started(session.started_session_defaults(), cx);
-            });
-            self.composer.update(cx, |composer, cx| {
-                composer.set_commands(session.commands(), cx);
-            });
+            show_open(session, settings, &self.composer, window, cx);
         }
     }
 
@@ -636,7 +656,7 @@ impl DraftView {
         &mut self,
         _: &Entity<SessionSettings>,
         event: &SettingsEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         match event {
@@ -647,8 +667,47 @@ impl DraftView {
                 }
             }
             SettingsEvent::Failed(message) => self.error = Some(message.clone()),
+            SettingsEvent::Runtime { runtime, model } => {
+                self.move_to_runtime(*runtime, model.clone(), window, cx);
+            }
         }
         cx.notify();
+    }
+
+    /// Has the draft's session open on `runtime`, as Start fresh asks of a
+    /// new draft before it opens its session.
+    pub(crate) fn set_runtime(
+        &mut self,
+        runtime: Runtime,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.runtime = runtime;
+        if self.kind == Kind::Session {
+            let hint = self.kind.placeholder_on(runtime.external());
+            let input = self.composer.read(cx).input().clone();
+            input.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+        }
+    }
+
+    /// Opens the draft's session again on `runtime`, then switches it to
+    /// `model`, as a move to another directory opens it again: a session's
+    /// runtime is fixed once it opens. The text in the composer stays. A
+    /// draft already sent stays as it is.
+    fn move_to_runtime(
+        &mut self,
+        runtime: Runtime,
+        model: Option<ModelRef>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.sent() {
+            return;
+        }
+        self.set_runtime(runtime, window, cx);
+        self.picked = model;
+        self.replace_session(cx);
+        window.focus(&self.composer.focus_handle(cx), cx);
     }
 
     fn send(&mut self, cx: &mut Context<'_, Self>) {
@@ -712,6 +771,30 @@ impl DraftView {
         }
         cx.notify();
     }
+}
+
+/// Shows what the open `session` says in its `settings` and `composer`:
+/// its options, its runtime's limits, and its commands.
+fn show_open(
+    session: &Session,
+    settings: &Entity<SessionSettings>,
+    composer: &Entity<ComposerState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    settings.update(cx, |settings, cx| {
+        settings.sync(session.options(), window, cx);
+        settings.set_engine(session.engine(), window, cx);
+        settings.sync_started(session.started_session_defaults(), cx);
+    });
+    let attach_refused = session
+        .engine()
+        .unavailable(Capability::Attachments)
+        .map(|why| SharedString::from(why.to_owned()));
+    composer.update(cx, |composer, cx| {
+        composer.set_commands(session.commands(), cx);
+        composer.set_attach_refused(attach_refused, cx);
+    });
 }
 
 #[cfg(test)]

@@ -53,6 +53,7 @@ use gpui_kit::component::{
     list::ListItem,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
+    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, Selectable as _,
     Sizable as _, Size,
 };
@@ -63,7 +64,7 @@ use gpui_kit::{
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     WeakEntity, Window,
 };
-use rho_ui_core::{Daemon, PullRequestId, SessionId};
+use rho_ui_core::{Capability, Daemon, PullRequestId, SessionId};
 
 use self::brief::BriefSurface;
 use self::context::ContextSurface;
@@ -221,6 +222,25 @@ impl Surface {
     /// the same thing twice.
     fn opens_many(self) -> bool {
         matches!(self, Surface::Terminal)
+    }
+
+    /// What the session's runtime must do for the surface to show anything:
+    /// one whose runtime can't is listed greyed out with the daemon's reason
+    /// ([`TabSet::refused`]).
+    fn needs(self) -> Option<Capability> {
+        match self {
+            Surface::SideChat => Some(Capability::SideChat),
+            Surface::History => Some(Capability::Rewind),
+            Surface::Context => Some(Capability::ContextReports),
+            Surface::Hooks => Some(Capability::Hooks),
+            Surface::Background
+            | Surface::Diff
+            | Surface::Files
+            | Surface::PullRequest
+            | Surface::Terminal
+            | Surface::Work
+            | Surface::Brief => None,
+        }
     }
 }
 
@@ -777,6 +797,9 @@ impl RightPanel {
     ) -> Option<TabKey> {
         let session = self.on_screen()?.clone();
         let set = self.sets.get_mut(&session)?;
+        if set.refused(surface, cx).is_some() {
+            return None;
+        }
         let open = set
             .tabs
             .iter()
@@ -1267,13 +1290,14 @@ impl RightPanel {
     fn surface_menu(
         mut menu: PopupMenu,
         view: &WeakEntity<Self>,
-        openable: &[Surface],
+        openable: &[(Surface, Option<SharedString>)],
     ) -> PopupMenu {
-        for &surface in openable {
-            let view = view.clone();
+        for (surface, refused) in openable {
+            let (surface, view) = (*surface, view.clone());
             menu = menu.item(
                 PopupMenuItem::new(surface.label())
                     .icon(Icon::new(surface.icon()))
+                    .disabled(refused.is_some())
                     .on_click(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| {
                             this.change_tabs(window, cx, |this, window, cx| {
@@ -1456,17 +1480,22 @@ impl RightPanel {
                         .child(div().flex_1().min_w_0().truncate().child(label)),
                 )
         };
-        let open = set.openable(cx).into_iter().map(|surface| {
-            row(
+        let open = set.openable(cx).into_iter().map(|(surface, refused)| {
+            let row = row(
                 format!("open-surface-{}", surface.id()).into(),
                 surface.icon(),
                 surface.label(),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.change_tabs(window, cx, |this, window, cx| {
-                    this.open(surface, window, cx)
-                });
-            }))
+            );
+            match refused {
+                Some(why) => row
+                    .disabled(true)
+                    .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)),
+                None => row.on_click(cx.listener(move |this, _, window, cx| {
+                    this.change_tabs(window, cx, |this, window, cx| {
+                        this.open(surface, window, cx)
+                    });
+                })),
+            }
         });
         v_flex()
             .id("panel-surface-list")

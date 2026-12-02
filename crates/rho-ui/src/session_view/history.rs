@@ -20,6 +20,10 @@
 //! nothing on disk depends on, and takes back the text Edit put in the
 //! composer while it is as Edit left it.
 //!
+//! A session whose runtime keeps its own conversation, as Claude Code
+//! does, has no tree the daemon reads: the view asks for none, and shows
+//! why, from the session's engine ([`Capability::Rewind`]).
+//!
 //! A rewind asks first, in a dialog listing what its preview
 //! (`rho/session/rewind/preview`) says it would do ([`super::rewind_dialog`]).
 //! Confirmed, it rewinds as previewed (`rho/session/rewind`), and the view
@@ -41,8 +45,8 @@ use gpui_kit::{
     SharedString, Styled as _, Task, Window,
 };
 use rho_ui_core::{
-    Entry, RewindPreview, RewoundConversation, RewoundFileResult, SessionRewindResponse,
-    SessionTree, TreeError, TreeNodeId, TreeRow,
+    Capability, Entry, RewindPreview, RewoundConversation, RewoundFileResult,
+    SessionRewindResponse, SessionTree, TreeError, TreeNodeId, TreeRow,
 };
 
 use super::rewind_dialog::{self, files, snippet, Asked};
@@ -331,6 +335,14 @@ impl SessionView {
     /// Reads the session's tree if it may have changed and the session
     /// rests, for the messages' moves.
     pub(super) fn read_history(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(why) = self.session.engine().unavailable(Capability::Rewind) {
+            if !matches!(&self.history.tree, Tree::Refused(was) if was == why) {
+                self.history.stale = false;
+                self.history.tree = Tree::Refused(why.to_owned());
+                self.show_marks(cx);
+            }
+            return;
+        }
         let idle = matches!(self.history.phase, Phase::Idle);
         let unserved = matches!(self.history.tree, Tree::Unserved | Tree::Refused(_));
         if self.is_subagent() || unserved || !self.history.stale || !idle || !self.rests() {
@@ -385,6 +397,9 @@ impl SessionView {
         };
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.set_marks(marks, read, entries, cx);
+        // Only the engine refuses every move ahead of a read.
+        self.transcript
+            .set_refused(self.unavailable(Capability::Rewind));
         // What the History surface shows changed too.
         cx.notify();
     }

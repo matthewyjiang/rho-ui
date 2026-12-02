@@ -97,6 +97,9 @@ pub(crate) struct ComposerState {
     /// The label of the remote machine the message goes to, whose agent
     /// can't read a file that would go by its path here.
     remote: Option<SharedString>,
+    /// Why the session's runtime takes no attachments, as the daemon says:
+    /// Attach stays off, and each file or image is refused with it.
+    attach_refused: Option<SharedString>,
 }
 
 /// An attachment in the composer.
@@ -259,6 +262,7 @@ impl ComposerState {
             dismissed: None,
             _subscription: subscription,
             remote,
+            attach_refused: None,
         }
     }
 
@@ -387,6 +391,28 @@ impl ComposerState {
             input.replace(edit.text, window, cx);
             input.set_selected_range(edit.cursor..edit.cursor, cx);
         });
+        cx.notify();
+    }
+
+    /// Says why the session's runtime takes no attachments, from its
+    /// engine, taking off what it holds; `None` when it does.
+    pub(crate) fn set_attach_refused(
+        &mut self,
+        refused: Option<SharedString>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.attach_refused == refused {
+            return;
+        }
+        // The message would be refused with them: take them off, saying why.
+        if let Some(why) = &refused {
+            if !self.attachments.is_empty() {
+                self.attachments.clear();
+                let why = why.trim_end_matches('.');
+                self.refusal = Some(format!("Took off the attachments: {why}.").into());
+            }
+        }
+        self.attach_refused = refused;
         cx.notify();
     }
 
@@ -622,6 +648,9 @@ impl ComposerState {
     /// them, and gives its card's ID. `why_linked` says why a file goes by
     /// its path, for its chip, or for the refusal when it can't go that way.
     fn add(&mut self, attachment: Attachment, why_linked: Option<&str>) -> Result<u64, String> {
+        if let Some(why) = &self.attach_refused {
+            return Err(why.trim_end_matches('.').to_owned());
+        }
         if let (Some(machine), true) = (&self.remote, by_path(&attachment)) {
             let because = why_linked.map_or_default(|why| format!(" ({why})"));
             return Err(format!(
@@ -696,6 +725,16 @@ pub(crate) enum ComposerMode {
     Starting,
     /// A turn is running: Stop replaces Send, and Enter steers the turn.
     Stop,
+    /// The session takes no more turns, as one whose runtime lost its
+    /// conversation: the box and Send are disabled.
+    Closed,
+}
+
+impl ComposerMode {
+    /// Whether the box takes what the user types and attaches.
+    fn takes_input(self) -> bool {
+        matches!(self, ComposerMode::Send | ComposerMode::Stop)
+    }
 }
 
 #[derive(IntoElement)]
@@ -842,13 +881,14 @@ impl Composer {
     /// session is being created.
     fn render_attach(&self, cx: &App) -> Button {
         let state = self.state.clone();
+        let refused = state.read(cx).attach_refused.clone();
         Button::new("composer-attach")
             .custom(ghost_on_secondary(cx))
             .with_size(CHROME)
             .icon(Lucide::Paperclip)
             .accessibility_label("Attach files…")
-            .tooltip("Attach files…")
-            .disabled(self.mode == ComposerMode::Starting)
+            .tooltip(refused.clone().unwrap_or_else(|| "Attach files…".into()))
+            .disabled(!self.mode.takes_input() || refused.is_some())
             .on_click(move |_, _, cx| {
                 state.update(cx, |_, cx| ComposerState::choose_files(cx));
             })
@@ -878,7 +918,7 @@ impl Composer {
     /// to delete.
     fn render_text_box(&self, cx: &App) -> impl IntoElement {
         let input = self.state.read(cx).input.clone();
-        let starting = self.mode == ComposerMode::Starting;
+        let off = !self.mode.takes_input();
         let enter = self.state.clone();
         let backspace = self.state.clone();
         let paste_into = self.state.clone();
@@ -901,7 +941,7 @@ impl Composer {
             .child(
                 Textarea::new(&input)
                     .appearance(false)
-                    .disabled(starting)
+                    .disabled(off)
                     .aria_label("Prompt")
                     .on_paste(move |item, _, cx| {
                         paste_into.update(cx, |state, cx| state.paste(item, cx))
@@ -913,7 +953,7 @@ impl Composer {
     /// box. Kit's completion menu belongs to its code editor, so this one is
     /// built from Kit's list rows on its popover surface.
     fn render_menu(&self, cx: &App) -> Option<impl IntoElement> {
-        if self.mode == ComposerMode::Starting {
+        if !self.mode.takes_input() {
             return None;
         }
         let menu = self.state.read(cx).menu.as_ref()?;
@@ -1040,6 +1080,7 @@ impl RenderOnce for Composer {
         let menu = self.render_menu(cx);
         let unsendable = !self.state.read(cx).can_send(cx);
         let starting = self.mode == ComposerMode::Starting;
+        let takes_input = self.mode.takes_input();
         let text_box = self.render_text_box(cx);
         let attach = self.render_attach(cx);
         let action = if self.mode == ComposerMode::Stop {
@@ -1061,7 +1102,7 @@ impl RenderOnce for Composer {
                 .rounded(ButtonRounded::Large)
                 .accessibility_label("Send")
                 .tooltip("Send (Enter)")
-                .disabled(unsendable || starting)
+                .disabled(unsendable || !self.mode.takes_input())
                 .loading(starting)
                 .on_click(move |_, window, cx| on_send(window, cx))
         };
@@ -1089,7 +1130,7 @@ impl RenderOnce for Composer {
             .bg(cx.theme().secondary)
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
             .on_drop(move |paths: &ExternalPaths, _, cx| {
-                if !starting {
+                if takes_input {
                     let paths = paths.paths().to_vec();
                     drop_into.update(cx, |_, cx| ComposerState::attach_paths(paths, cx));
                 }

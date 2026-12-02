@@ -74,6 +74,9 @@ pub(crate) struct McpStatus {
     keys: usize,
     /// A turn runs, so the daemon would refuse a reload.
     turn_running: bool,
+    /// Why the session's runtime can't reload its servers, as the daemon
+    /// says: Reload servers stays off, saying so.
+    reload_refused: Option<SharedString>,
     /// Whether the list is open: what a reload did shows only there.
     open: bool,
     reload: Reload,
@@ -103,6 +106,7 @@ impl McpStatus {
             tool_sources_loading: false,
             keys: 0,
             turn_running: false,
+            reload_refused: None,
             open: false,
             reload: Reload::Idle,
             unseen: None,
@@ -117,6 +121,19 @@ impl McpStatus {
     pub(crate) fn turn_began(&mut self, cx: &mut Context<'_, Self>) {
         if !self.turn_running {
             self.turn_running = true;
+            cx.notify();
+        }
+    }
+
+    /// Says why the session's runtime can't reload its servers, from its
+    /// engine; `None` when it can.
+    pub(crate) fn set_reload_refused(
+        &mut self,
+        refused: Option<SharedString>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.reload_refused != refused {
+            self.reload_refused = refused;
             cx.notify();
         }
     }
@@ -158,6 +175,12 @@ impl McpStatus {
     /// `config.toml` and the stored secrets are now, says what that did,
     /// and takes in the servers it answers with.
     pub(crate) fn reload_servers(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(why) = self.reload_refused.clone() {
+            self.reload = Reload::Did(why.clone());
+            self.unseen = (!self.open).then_some(why);
+            cx.notify();
+            return;
+        }
         let (daemon, session) = (self.daemon.clone(), self.session.clone());
         self.reload = Reload::Running;
         self.unseen = None;
@@ -437,8 +460,12 @@ fn render_list(this: &WeakEntity<McpStatus>, cx: &App) -> AnyElement {
             .icon(Lucide::RotateCw)
             .label("Reload servers")
             .loading(reloading)
-            .disabled(reloading || status.turn_running)
-            .when(status.turn_running, |button| button.tooltip(RELOAD_WAITS))
+            .disabled(reloading || status.turn_running || status.reload_refused.is_some())
+            .map(|button| match &status.reload_refused {
+                Some(why) => button.tooltip(why.clone()),
+                None if status.turn_running => button.tooltip(RELOAD_WAITS),
+                None => button,
+            })
             .on_click(move |_, _, cx| {
                 let _ = this.update(cx, McpStatus::reload_servers);
             })

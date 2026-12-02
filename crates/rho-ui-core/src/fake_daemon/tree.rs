@@ -30,7 +30,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rho_protocol::{ErrorCode, MessageId, RpcError, SessionEvent, TreeNodeId};
+use rho_protocol::{ErrorCode, MessageId, RpcError, SessionCapability, SessionEvent, TreeNodeId};
 
 use super::{FakeDaemon, FakeSession, State, UiSessionId};
 
@@ -238,6 +238,7 @@ impl State {
         params: &SessionTreeParams,
     ) -> Result<SessionTreeResponse, RpcError> {
         let session = self.session(&params.session)?;
+        session.require(SessionCapability::Rewind)?;
         session.between_turns()?;
         Ok(SessionTreeResponse::new(
             session.tree.rows.clone(),
@@ -251,6 +252,7 @@ impl State {
         params: &SessionRewindPreviewParams,
     ) -> Result<SessionRewindPreviewResponse, RpcError> {
         let session = self.session(&params.session)?;
+        session.require(SessionCapability::Rewind)?;
         session.between_turns()?;
         let Plan {
             turns,
@@ -284,8 +286,9 @@ impl State {
         &mut self,
         params: SessionRewindParams,
     ) -> Result<SessionRewindResponse, RpcError> {
-        self.session(&params.session)?
-            .rewind(params.checkpoint, &params.tip)
+        let session = self.session(&params.session)?;
+        session.require(SessionCapability::Rewind)?;
+        session.rewind(params.checkpoint, &params.tip)
     }
 }
 

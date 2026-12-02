@@ -21,7 +21,7 @@ use std::{
 use web_time::Instant;
 
 use gpui_kit::{EntityId, SharedString};
-use rho_ui_core::{JobActivity, SessionMark};
+use rho_ui_core::{JobActivity, Runtime, SessionMark};
 
 use crate::{
     leads::Kind,
@@ -48,6 +48,9 @@ pub(crate) enum Activity {
     /// No turn runs, but background work a turn started does, such as a
     /// subagent or a process: the session waits on it.
     Background,
+    /// Its runtime couldn't restore the conversation, as only its open view
+    /// knows: it takes no more turns.
+    Lost,
 }
 
 impl Activity {
@@ -90,6 +93,9 @@ pub(crate) struct SavedSession {
     /// By the agent the daemon's list says it runs as; a plain session's
     /// when it doesn't say.
     pub(crate) kind: Kind,
+    /// What runs its turns, as the daemon's list says; `None` when it
+    /// doesn't.
+    pub(crate) runtime: Option<Runtime>,
 }
 
 /// What an open session knows that the saved list may not have yet.
@@ -113,6 +119,9 @@ pub(crate) struct LiveSession {
     /// list has them; `None` until the session says, as while it attaches,
     /// which leaves the saved list's word.
     pub(crate) added_dirs: Option<Vec<PathBuf>>,
+    /// What runs its turns; `None` until the view hears it, which leaves
+    /// the saved list's word.
+    pub(crate) runtime: Option<Runtime>,
 }
 
 /// A session with work under way in the daemon, whichever client started
@@ -151,6 +160,8 @@ pub(crate) struct DraftRow {
     pub(crate) workspace: Option<usize>,
     /// The projects a lead's draft picked, by index into the workspaces.
     pub(crate) added: Vec<usize>,
+    /// The runtime it picked other than rho's own; `None` for rho's.
+    pub(crate) runtime: Option<Runtime>,
 }
 
 impl DraftRow {
@@ -161,6 +172,7 @@ impl DraftRow {
         title: Option<SharedString>,
         workspace: Option<usize>,
         added: Vec<usize>,
+        runtime: Option<Runtime>,
     ) -> Self {
         Self {
             id,
@@ -170,6 +182,7 @@ impl DraftRow {
             title,
             workspace,
             added,
+            runtime,
         }
     }
 
@@ -253,6 +266,9 @@ pub(crate) struct Row {
     /// from the daemon's jobs, which name no agent, is taken for a plain
     /// session until either does.
     pub(crate) kind: Kind,
+    /// What runs its turns, as its open view or the saved list says;
+    /// `None` when neither does, as for one known only from the jobs.
+    pub(crate) runtime: Option<Runtime>,
 }
 
 impl Row {
@@ -266,6 +282,7 @@ impl Row {
     /// only its age.
     pub(crate) fn status(&self) -> Option<Status> {
         match self.activity {
+            Activity::Lost => Some(Status::CantRestore),
             Activity::Working(since) => Some(Status::Working(since)),
             Activity::Waiting(since) => Some(Status::NeedsYou(since)),
             Activity::Background => Some(Status::Background),
@@ -277,7 +294,7 @@ impl Row {
 
     fn attention(&self) -> Attention {
         match self.status() {
-            Some(Status::NeedsYou(_)) => Attention::Asks,
+            Some(Status::NeedsYou(_) | Status::CantRestore) => Attention::Asks,
             Some(Status::Done) => Attention::Done,
             Some(Status::Working(_) | Status::Background | Status::Watching) => Attention::Runs,
             None => Attention::Rests,
@@ -286,7 +303,8 @@ impl Row {
 }
 
 /// What a row says of its session, short of its age: its [`Activity`],
-/// and at rest, whether its agent watches a PR or its turn is Done.
+/// and at rest, whether its agent watches a PR or its turn is Done; or
+/// that its runtime lost the conversation, whatever it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Status {
     /// A turn runs; it started at this moment.
@@ -299,6 +317,9 @@ pub(crate) enum Status {
     Watching,
     /// Its turn finished since it was last on screen.
     Done,
+    /// Its runtime couldn't restore the conversation: it takes no more
+    /// turns, and needs the user.
+    CantRestore,
 }
 
 impl Status {
@@ -310,6 +331,7 @@ impl Status {
             Status::Background => "Waiting",
             Status::Watching => "Watching",
             Status::Done => "Done",
+            Status::CantRestore => "Can't restore",
         }
     }
 }
@@ -507,6 +529,7 @@ impl SessionList {
             let live = open.map(|open| &open.live);
             self.rows.push(Row {
                 kind: live.and_then(|live| live.kind).unwrap_or(session.kind),
+                runtime: live.and_then(|live| live.runtime).or(session.runtime),
                 element_id: format!("session-{}", session.id).into(),
                 title: live.and_then(|live| live.title.clone()).or(session.title),
                 placeholder: live.map_or(UNTITLED, |live| live.placeholder),
@@ -563,6 +586,7 @@ impl SessionList {
             }
             row.placeholder = live.placeholder;
             row.kind = live.kind.unwrap_or(row.kind);
+            row.runtime = live.runtime.or(row.runtime);
             // A turn that just ended is new activity, so a settled session
             // stays settled only if nothing happened since.
             if !row.activity.is_idle() && live.activity.is_idle() {
@@ -581,6 +605,7 @@ impl SessionList {
                     title: live.title,
                     placeholder: live.placeholder,
                     kind: live.kind.unwrap_or(Kind::Session),
+                    runtime: live.runtime,
                     cwd: live.cwd,
                     workspace,
                     added: added.unwrap_or_default(),
@@ -676,6 +701,7 @@ impl SessionList {
                     family: Family::Top(FamilyMarks::default()),
                     apart: None,
                     kind: Kind::Session,
+                    runtime: None,
                 },
             );
         }
@@ -716,7 +742,7 @@ impl SessionList {
                     self.unseen.insert(&row.id);
                 }
             }
-            Activity::Working(_) | Activity::Waiting(_) => {
+            Activity::Working(_) | Activity::Waiting(_) | Activity::Lost => {
                 self.unseen.remove(&row.id);
             }
         }
@@ -1315,8 +1341,9 @@ impl Busy {
         match activity {
             Activity::Waiting(_) => self.waiting += 1,
             Activity::Working(_) => self.working += 1,
-            // Nobody needs to look at work that runs by itself.
-            Activity::Background | Activity::Idle => {}
+            // Nobody needs to look at work that runs by itself, and a
+            // session that can't restore runs nothing.
+            Activity::Background | Activity::Idle | Activity::Lost => {}
         }
     }
 }
@@ -1375,6 +1402,7 @@ mod tests {
             added: Vec::new(),
             parent: None,
             kind: Kind::Session,
+            runtime: None,
         }
     }
 
@@ -1387,6 +1415,7 @@ mod tests {
             activity,
             kind: Some(Kind::Session),
             added_dirs: None,
+            runtime: None,
         }
     }
 
@@ -1641,6 +1670,7 @@ mod tests {
             Some("half a thought".into()),
             Some(0),
             Vec::new(),
+            None,
         );
         assert!(list.set_drafts(vec![draft.clone()]));
         assert!(!list.set_drafts(vec![draft]), "unchanged");
@@ -1702,6 +1732,30 @@ mod tests {
         mark(&mut list, "working", SessionMark::Done { at: 21 });
         rebuild_watching(&mut list, 21, &["working"]);
         assert!(!list.row(&id("working")).expect("the row").watching);
+    }
+
+    /// A session its runtime couldn't restore says so,
+    /// and asks for the user as a request does.
+    #[test]
+    fn a_lost_session_cant_restore_and_asks() {
+        let now = Instant::now();
+        let mut list = SessionList::default();
+        list.set_saved(
+            &here(),
+            vec![
+                saved("idle", Some("idle"), 3),
+                saved("asking", Some("asking"), 2),
+                saved("lost", Some("lost"), 1),
+            ],
+        );
+        list.set_live(live("asking", None, Activity::Waiting(now)), 0, None, 4);
+        list.set_live(live("lost", None, Activity::Lost), 0, None, 4);
+        rebuild(&mut list, 4);
+        assert_eq!(
+            list.row(&id("lost")).and_then(Row::status),
+            Some(Status::CantRestore)
+        );
+        assert_eq!(shown(&list), ["asking", "lost", "idle"]);
     }
 
     /// A turn that stops working marks its row Done until the session is
@@ -1928,6 +1982,7 @@ mod tests {
             added: Vec::new(),
             parent: None,
             kind: Kind::Session,
+            runtime: None,
         };
         let mut list = SessionList::default();
         list.set_saved(

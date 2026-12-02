@@ -181,11 +181,12 @@ impl TabSet {
         }
     }
 
-    /// The surfaces + and the list offer: those that open many, and those
-    /// without a tab; Side chat while the session can start one
-    /// ([`SessionView::side_chat_refusal`]); [`Surface::LEAD`] for a lead
-    /// alone.
-    pub(super) fn openable(&self, cx: &App) -> Vec<Surface> {
+    /// The surfaces + and the list offer, each with why the session's
+    /// runtime can't show it if it can't ([`Self::refused`]): those that
+    /// open many, and those without a tab; Side chat while the session can
+    /// start one ([`SessionView::side_chat_refusal`]) or its runtime says
+    /// why not; [`Surface::LEAD`] for a lead alone.
+    pub(super) fn openable(&self, cx: &App) -> Vec<(Surface, Option<SharedString>)> {
         let side_chats = self
             .view
             .upgrade()
@@ -194,14 +195,22 @@ impl TabSet {
         Surface::ALL
             .into_iter()
             .filter(|surface| lead || !Surface::LEAD.contains(surface))
-            .filter(|&surface| match surface {
-                Surface::SideChat => side_chats,
-                surface => {
+            .map(|surface| (surface, self.refused(surface, cx)))
+            .filter(|(surface, refused)| match surface {
+                Surface::SideChat => side_chats || refused.is_some(),
+                &surface => {
                     surface.opens_many()
                         || !self.tabs.iter().any(|tab| tab.key().surface == surface)
                 }
             })
             .collect()
+    }
+
+    /// Why the session's runtime can't show `surface`, as the daemon says
+    /// ([`Surface::needs`]); `None` when it can.
+    pub(super) fn refused(&self, surface: Surface, cx: &App) -> Option<SharedString> {
+        let capability = surface.needs()?;
+        self.view.upgrade()?.read(cx).unavailable(capability)
     }
 
     /// The key a new tab of `surface` gets.

@@ -4,7 +4,7 @@
 //! ```ignore
 //! let target = DaemonTarget::rho("rho").expect("a rho home");
 //! let (daemon, mut events) = Daemon::connect(target).await?;
-//! let mut session = Session::from_setup(daemon.new_session(&cwd, Checkout::Local).await?);
+//! let mut session = Session::from_setup(daemon.new_session(&cwd, Checkout::Local, Runtime::Rho).await?);
 //! session.attached(daemon.attach(session.id(), None).await?);
 //! let key = PromptKey::generate();
 //! session.turn_began(&daemon.prompt(session.id(), &"hello".into(), &key).await?);
@@ -39,7 +39,7 @@ use rho_protocol::{
     LoginPrompt, ModelListParams, Notifications, RestartParams, SessionAnswerParams,
     SessionAttachParams, SessionBackgroundStopParams, SessionCancelParams, SessionChange,
     SessionConfigureParams, SessionDeleteParams, SessionDetachParams, SessionForkParams,
-    SessionHoldParams, SessionListParams, SessionNewParams, SessionObserveParams,
+    SessionHoldParams, SessionListParams, SessionNewParams, SessionNewQuery, SessionObserveParams,
     SessionPromptParams, SessionRenameParams, SessionSteerParams, SessionSurfaceActionParams,
     SessionUnsteerParams, SettingChange, SignIn, StatusParams, StopParams, TurnOutcome,
     UnsteerOutcome,
@@ -57,10 +57,11 @@ use crate::{
     input::{Answer, InputId},
     link::Link,
     options::{
-        ModelRef, OptionChange, SessionOptions, StartedMode, StartedSessionChange,
+        ModelChoice, ModelRef, OptionChange, SessionOptions, StartedMode, StartedSessionChange,
         StartedSessionDefaults,
     },
     prompt::{mebibytes, Prompt},
+    runtime::{Runtime, RuntimeInfo},
     server::{self, ServerTarget},
     session::{Attached, Checkout, Cursor, SessionSetup, SessionUpdate, SteerId, TurnId, Worktree},
     surface::SurfaceAction,
@@ -374,6 +375,7 @@ pub struct SessionSummary {
     agent: Option<String>,
     parent: Option<SessionId>,
     mark: Option<SessionMark>,
+    runtime: Option<Runtime>,
 }
 
 impl SessionSummary {
@@ -388,6 +390,7 @@ impl SessionSummary {
             agent: None,
             parent: None,
             mark: None,
+            runtime: None,
         }
     }
 
@@ -397,6 +400,7 @@ impl SessionSummary {
             agent: session.agent,
             parent: session.parent.map(SessionId::from),
             mark: session.mark.as_ref().and_then(SessionMark::from_wire),
+            runtime: session.engine.and_then(Runtime::from_wire),
             ..Self::from_wire(session.summary)
         }
     }
@@ -447,6 +451,12 @@ impl SessionSummary {
     /// while it has no mark, and from a daemon that keeps none.
     pub fn mark(&self) -> Option<SessionMark> {
         self.mark
+    }
+
+    /// What runs the session's turns; `None` from a rho before 3.10, which
+    /// runs every session on its own loop.
+    pub fn runtime(&self) -> Option<Runtime> {
+        self.runtime
     }
 }
 
@@ -1101,12 +1111,62 @@ impl Daemon {
     /// git repository for a new worktree, or the connection is gone. A
     /// model with no credentials opens signed out, and its turns fail until
     /// a sign-in; see [`crate::Session::auth`].
+    ///
+    /// On `runtime`: one other than rho's own loop runs that runtime's
+    /// built-in agent, with rho's prompt and tools, and only a daemon that
+    /// lists its runtimes ([`Self::list_runtimes`]) opens one. A runtime
+    /// this machine can't run may still open, and fail its first turn.
     pub async fn new_session(
         &self,
         cwd: &Path,
         checkout: Checkout,
+        runtime: Runtime,
     ) -> Result<SessionSetup, DaemonError> {
-        self.open_session(cwd, None, checkout, &[]).await
+        self.open_session(cwd, None, checkout, &[], runtime).await
+    }
+
+    /// The models rho's own loop runs that this client's credentials
+    /// reach, the user's favorites first, labelled as a session's options
+    /// label them (`rho/model/list`): what a session on rho may switch to,
+    /// for a picker that lists them beside another runtime's session. The
+    /// connection then hears of changes to them as
+    /// [`DaemonEvent::AgentSettingsChanged`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon refuses the request or the connection is gone.
+    pub async fn list_models(&self) -> Result<Vec<ModelChoice>, DaemonError> {
+        let params = ModelListParams {
+            environment: ClientEnvironment::clone(&self.environment),
+        };
+        let list = self
+            .client
+            .request::<methods::ModelListMethod>(&params)
+            .await?;
+        Ok(list.models.iter().map(ModelChoice::from_wire).collect())
+    }
+
+    /// The runtimes a new session may run on, rho's own first, each with
+    /// the models it offers and why this machine can't run it, if it
+    /// can't; one a newer daemon added is left out. `None` from a daemon
+    /// before rho 3.10, which runs sessions on rho's own loop alone.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon refuses the request or the connection is gone.
+    pub async fn list_runtimes(&self) -> Result<Option<Vec<RuntimeInfo>>, DaemonError> {
+        let params =
+            rho_protocol::RuntimeListParams::new(ClientEnvironment::clone(&self.environment));
+        match self.client.request::<methods::RuntimeList>(&params).await {
+            Ok(list) => Ok(Some(
+                list.runtimes
+                    .iter()
+                    .filter_map(RuntimeInfo::from_wire)
+                    .collect(),
+            )),
+            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Opens a new session as [`LEAD_AGENT`] in `cwd`, the lead's own
@@ -1126,18 +1186,26 @@ impl Daemon {
         cwd: &Path,
         added_dirs: &[PathBuf],
     ) -> Result<SessionSetup, DaemonError> {
-        self.open_session(cwd, Some(LEAD_AGENT), Checkout::Local, added_dirs)
-            .await
+        self.open_session(
+            cwd,
+            Some(LEAD_AGENT),
+            Checkout::Local,
+            added_dirs,
+            Runtime::Rho,
+        )
+        .await
     }
 
     /// Sends `rho/session/new` as `agent`, or the default agent with `None`,
-    /// for a session whose tools reach `added_dirs` besides `cwd`.
+    /// for a session whose tools reach `added_dirs` besides `cwd`, on
+    /// `runtime`.
     async fn open_session(
         &self,
         cwd: &Path,
         agent: Option<&str>,
         checkout: Checkout,
         added_dirs: &[PathBuf],
+        runtime: Runtime,
     ) -> Result<SessionSetup, DaemonError> {
         let params = SessionNewParams {
             cwd: cwd.to_path_buf(),
@@ -1151,7 +1219,17 @@ impl Daemon {
             grant: None,
             worktree: checkout == Checkout::NewWorktree,
         };
-        let response = self.client.request::<methods::SessionNew>(&params).await?;
+        let response = match runtime.external() {
+            // A daemon before rho 3.10 reads no runtime and runs rho's own
+            // loop, so only another runtime goes as a query.
+            Some(runtime) => {
+                let query = SessionNewQuery::new(params.clone(), Some(runtime.to_wire()));
+                self.client
+                    .request::<methods::SessionNewQueried>(&query)
+                    .await?
+            }
+            None => self.client.request::<methods::SessionNew>(&params).await?,
+        };
         Ok(SessionSetup {
             id: response.session.into(),
             options: response.options,

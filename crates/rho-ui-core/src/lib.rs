@@ -24,6 +24,7 @@ mod prompt;
 pub mod release;
 mod remote_shell;
 mod rho_install;
+mod runtime;
 pub mod server;
 mod session;
 mod session_tree;
@@ -159,6 +160,7 @@ pub use rho_protocol::{
 /// What [`Daemon::check_worktrees`] and [`Daemon::prune_worktrees`] report
 /// of each session worktree, as rho-protocol has it.
 pub use rho_protocol::{SessionWorktree, WorktreeVerdict};
+pub use runtime::{Capability, Engine, Runtime, RuntimeInfo, RuntimeModels};
 pub use server::{ServerLink, ServerTarget};
 pub use session::{
     Attached, Checkout, Compaction, ContextSize, Continuity, Cursor, Delay, Entry, Message, Notice,

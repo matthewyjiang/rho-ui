@@ -125,7 +125,12 @@ impl Item<'_> {
             )
         };
         match self {
-            Item::Session(worker, _) if matches!(worker.status, Some(Status::NeedsYou(_))) => {
+            Item::Session(worker, _)
+                if matches!(
+                    worker.status,
+                    Some(Status::NeedsYou(_) | Status::CantRestore)
+                ) =>
+            {
                 Stage::NeedsYou
             }
             Item::Session(_, Some(pr)) if ended(pr.mark) => Stage::Finished,

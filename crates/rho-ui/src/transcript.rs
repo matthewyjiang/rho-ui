@@ -75,8 +75,8 @@ use crate::{
     workspaces::Workspaces,
 };
 use find::{CardPart, Field, Find};
-use moves::Offer;
 pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
+use moves::{Moves, Offer};
 
 /// [`figures::extensions`] and the plugins for images by path and links
 /// to files, for a `TextView` showing message `entry` of a session whose
@@ -351,6 +351,9 @@ pub(crate) struct Transcript {
     /// What the session's tree lets each prompt's message do, by the
     /// message's ID ([`Self::set_marks`]).
     marks: HashMap<String, Marks>,
+    /// Why the session has no tree to move along, as when its runtime
+    /// keeps its own conversation: its prompts' moves show greyed out.
+    refused: Option<SharedString>,
     /// Whether the marks are the tree as it is, so the moves take clicks.
     read: TreeRead,
 }
@@ -384,6 +387,7 @@ impl Transcript {
             attachments: Vec::new(),
             markdown: Vec::new(),
             marks: HashMap::new(),
+            refused: None,
             read: TreeRead::Stale,
         }
     }
@@ -411,6 +415,12 @@ impl Transcript {
         }
     }
 
+    /// Says why the session has no tree to move along, so its prompts'
+    /// moves show greyed out with it; `None` once it may have one.
+    pub(crate) fn set_refused(&mut self, refused: Option<SharedString>) {
+        self.refused = refused;
+    }
+
     /// The rows the marks give a line of their own: a prompt's switcher,
     /// or a reply's Continue.
     fn marked_rows(&self, entries: &[Entry]) -> HashSet<usize> {
@@ -429,6 +439,13 @@ impl Transcript {
     /// the prompt's row of the tree, the marks that let it continue from
     /// there.
     fn offered(&self, ix: usize, entries: &[Entry]) -> Option<(Marks, SharedString)> {
+        if let (Some(_), Entry::User(message)) = (&self.refused, entries.get(ix)?) {
+            let marks = Marks {
+                rewinds: true,
+                ..Marks::default()
+            };
+            return Some((marks, SharedString::from(message.id().to_owned())));
+        }
         if self.marks.is_empty() {
             return None;
         }
@@ -1308,11 +1325,17 @@ impl Transcript {
                         links: &self.links,
                         phase,
                     };
-                    let live = self.read == TreeRead::Current && self.running.is_none();
+                    let moves = match &self.refused {
+                        Some(why) => Moves::Refused(why),
+                        None if self.read == TreeRead::Current && self.running.is_none() => {
+                            Moves::Live
+                        }
+                        None => Moves::Waiting,
+                    };
                     let offer = self.offered(*entry, entries).map(|(marks, prompt)| Offer {
                         marks,
                         prompt,
-                        live,
+                        moves,
                         on_move: &handlers.moves,
                     });
                     render_message(message, *entry, &shown, offer.as_ref(), cx)

@@ -2,8 +2,8 @@
 //! `/side` question that starts one from the composer, and how a side
 //! chat whose tab closed winds down before the app deletes it.
 
-use gpui_kit::{Context, Window};
-use rho_ui_core::Prompt;
+use gpui_kit::{Context, SharedString, Window};
+use rho_ui_core::{Capability, Prompt};
 
 use super::{Link, Loading, Outgoing, Role, SessionEvent, SessionView};
 
@@ -24,17 +24,21 @@ pub(super) enum Discarding {
 
 impl SessionView {
     /// Why the session can't start a side chat now, if it can't: rho forks
-    /// only what a session has saved, and never a fork or a subagent's
-    /// session.
-    pub(crate) fn side_chat_refusal(&self) -> Option<&'static str> {
-        match self.role {
+    /// only what a session has saved, and never a fork, a subagent's
+    /// session, or one whose runtime keeps its own conversation.
+    pub(crate) fn side_chat_refusal(&self) -> Option<SharedString> {
+        if let Some(why) = self.unavailable(Capability::SideChat) {
+            return Some(why);
+        }
+        let why = match self.role {
             Role::Side(_) => Some("A side chat can't start another side chat."),
             Role::Subagent(_) => Some("A subagent's session can't start a side chat."),
             Role::Main if !self.prompted => {
                 Some("A side chat starts after the session's first message.")
             }
             Role::Main => None,
-        }
+        };
+        why.map(SharedString::new_static)
     }
 
     /// Asks the app for an empty side chat of this session, from the right
@@ -42,7 +46,7 @@ impl SessionView {
     pub(crate) fn start_side_chat(&mut self, cx: &mut Context<'_, Self>) {
         match self.side_chat_refusal() {
             Some(why) => {
-                self.error = Some(why.to_owned());
+                self.error = Some(why.to_string());
                 cx.notify();
             }
             None => cx.emit(SessionEvent::SideChat(None)),
@@ -59,7 +63,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         if let Some(why) = self.side_chat_refusal() {
-            self.error = Some(why.to_owned());
+            self.error = Some(why.to_string());
             cx.notify();
             return;
         }
