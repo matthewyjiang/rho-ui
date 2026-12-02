@@ -67,6 +67,7 @@ use crate::{
     window_chrome::Chrome,
 };
 
+mod agents;
 mod cards;
 mod configured;
 mod endings;
@@ -2116,7 +2117,7 @@ fn sessions_a_session_started_fold_under_it() {
         is_visible(window, "session-local-s1-fold")
             && started.iter().all(|id| !is_visible(window, *id))
     });
-    ui.wait_for_label("session-local-s1-fold", "3 sessions · 1 working");
+    ui.wait_for_label("session-local-s1-fold", "3 agents · 1 working");
 
     ui.click("session-local-s1-fold");
     ui.wait_until("the sessions it started", |window, _, _| {
@@ -2369,7 +2370,7 @@ fn a_leads_panel_shows_its_work_and_brief() {
             .expect("window is open")
     });
     // The jobs also say which of them works, which the shot shows.
-    ui.wait_for_label("session-local-new-2-fold", "2 sessions · 1 working");
+    ui.wait_for_label("session-local-new-2-fold", "2 agents · 1 working");
     // The merged PR is finished, folded under a header that counts it.
     ui.wait_for_label("lead-work-finished", "Finished · 1");
     ui.act(|window, _| assert!(!is_visible(window, finished), "finished starts folded"));

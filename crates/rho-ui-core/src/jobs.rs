@@ -19,15 +19,22 @@ use rho_protocol::{
 
 use crate::{
     background::{BackgroundId, BackgroundKind},
+    child::{Child, Listed},
     daemon::SessionId,
+    runtime::Runtime,
 };
 
 /// The daemon's jobs at one moment: read once with [`crate::Daemon::jobs`],
 /// or as a [`crate::JobFeed`] keeps them current.
 #[derive(Clone, Debug, Default)]
 pub struct Jobs {
-    /// The sessions with work under way, whichever client started them.
+    /// The sessions with work under way, whichever client started them,
+    /// and the subagents whose ended runs the daemon still lists.
     pub active: Vec<Job>,
+    /// What each child session in the listing is to the session that
+    /// started it, at work or at rest: a session at rest has no
+    /// [`Self::active`] job, but its job still says.
+    pub children: HashMap<SessionId, Child>,
     /// The runs each session started.
     pub runs: Runs,
 }
@@ -41,8 +48,16 @@ impl Jobs {
     /// that gives the model its result yet: a listing between the two can
     /// show the session at rest until the next one shows that turn.
     pub(crate) fn from_list(jobs: Vec<JobSummary>, background: &[ListedSessionBackground]) -> Self {
+        let children = jobs
+            .iter()
+            .filter_map(|job| match Listed::of(job)? {
+                Listed::Child(child) => Some((SessionId::from(job.session.clone()?), child)),
+                Listed::Session => None,
+            })
+            .collect();
         Self {
             active: Job::from_list(&jobs, &awaiting(background)),
+            children,
             runs: Runs::from_list(jobs),
         }
     }
@@ -66,7 +81,7 @@ pub(crate) fn awaiting(background: &[ListedSessionBackground]) -> HashSet<&WireS
 /// What a session's job is doing, from `rho/job/list` and its background list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobActivity {
-    /// A turn runs, or waits for a slot.
+    /// A turn runs.
     Working,
     /// The session waits for a person: an approval or a question.
     Waiting,
@@ -74,6 +89,22 @@ pub enum JobActivity {
     /// subagent or workflow run the job list shows, or work the session's
     /// background list says it waits on, such as a task process.
     Background,
+    /// It waits for a slot in a concurrency budget: its place in line, 1
+    /// for the next to start, once the daemon places it.
+    Queued(Option<u32>),
+    /// A subagent's run is over, as the job list still shows it.
+    Ended(RunEnd),
+}
+
+/// How a subagent's run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunEnd {
+    /// It finished by itself.
+    Done,
+    /// It failed, timed out, or the daemon stopped before it ended.
+    Failed,
+    /// Someone stopped it.
+    Stopped,
 }
 
 /// A session with work under way in the daemon, whichever client started it.
@@ -85,6 +116,8 @@ pub struct Job {
     activity: JobActivity,
     turn_elapsed: Option<Duration>,
     parent: Option<SessionId>,
+    runtime: Option<Runtime>,
+    updated: i64,
 }
 
 impl Job {
@@ -115,13 +148,25 @@ impl Job {
         self.turn_elapsed
     }
 
-    /// The session that started this one through session control, as
-    /// rho's `sessions` tool does: the session of the nearest session job
-    /// up the job's parents, as a subagent or workflow node that starts a
+    /// The session this one folds under: a subagent's parent, when that is
+    /// a session or another subagent; for a session started through
+    /// session control, as rho's `sessions` tool does, the nearest session
+    /// or subagent up its job's parents, as a workflow node that starts a
     /// session runs in its session's turn. It names a session that saved
     /// nothing yet too, which the saved list can't.
     pub fn parent(&self) -> Option<&SessionId> {
         self.parent.as_ref()
+    }
+
+    /// What runs its turns, when the daemon says (rho 3.10).
+    pub fn runtime(&self) -> Option<Runtime> {
+        self.runtime
+    }
+
+    /// When its state last changed, in Unix seconds: a session the saved
+    /// list lacks, as a subagent's, is dated by it.
+    pub fn updated(&self) -> i64 {
+        self.updated
     }
 
     /// Whether `other` is this job as an earlier or later listing would
@@ -133,6 +178,8 @@ impl Job {
             && self.title == other.title
             && self.activity == other.activity
             && self.parent == other.parent
+            && self.runtime == other.runtime
+            && self.updated == other.updated
     }
 
     /// The sessions with work under way among `jobs`, a whole listing.
@@ -158,18 +205,22 @@ impl Job {
             .collect()
     }
 
-    /// The job as the sidebar needs it, or `None` for one that is not a
-    /// session with work under way. `started` holds the jobs whose
-    /// background work runs; `by_id` is the whole listing, for the job's
-    /// parents.
+    /// The job as the sidebar needs it, or `None` for one that is neither
+    /// a session with work under way nor a subagent. `started` holds the
+    /// jobs whose background work runs; `by_id` is the whole listing, for
+    /// the job's parents.
     fn from_wire(
         job: &JobSummary,
         started: &HashSet<&JobId>,
         by_id: &HashMap<&JobId, &JobSummary>,
     ) -> Option<Self> {
-        // A subagent's or workflow's session belongs to the session that
-        // started it, and can't be attached to.
-        if job.kind != JobKind::Session {
+        let listed = Listed::of(job)?;
+        let delegated = listed.is_delegated();
+        let parent = starter(job, &listed, by_id);
+        // A subagent shows only under its parent: one whose parent the
+        // listing lacks is left out, as the daemon keeps ended runs long
+        // after their sessions go.
+        if delegated && parent.is_none() {
             return None;
         }
         let live = job.live.as_ref();
@@ -178,8 +229,16 @@ impl Job {
             JobState::WaitingForInput => JobActivity::Waiting,
             // A subagent's question waits whether or not a turn runs.
             _ if asks => JobActivity::Waiting,
-            JobState::Running | JobState::Queued => JobActivity::Working,
+            JobState::Running => JobActivity::Working,
+            JobState::Queued => JobActivity::Queued(job.queue.map(|queue| queue.position)),
             _ if started.contains(&job.id) => JobActivity::Background,
+            _ if delegated => match RunStatus::of(job) {
+                RunStatus::Completed => JobActivity::Ended(RunEnd::Done),
+                RunStatus::Failed { .. } => JobActivity::Ended(RunEnd::Failed),
+                RunStatus::Cancelled => JobActivity::Ended(RunEnd::Stopped),
+                RunStatus::Queued { position } => JobActivity::Queued(position),
+                RunStatus::Running => JobActivity::Working,
+            },
             _ => return None,
         };
         Some(Self {
@@ -190,15 +249,30 @@ impl Job {
                 .map(Duration::from_millis),
             title: live.and_then(|live| live.title.clone()),
             activity,
-            parent: starter(job, by_id),
+            parent,
+            runtime: job
+                .child
+                .as_ref()
+                .and_then(|child| child.engine)
+                .and_then(Runtime::from_wire),
+            updated: i64::try_from(job.updated_at).unwrap_or(i64::MAX),
         })
     }
 }
 
-/// The session of the nearest [`JobKind::Session`] job up `job`'s parents
-/// in `by_id`, a whole listing; `None` once a parent isn't listed, or the
-/// parents loop.
-fn starter(job: &JobSummary, by_id: &HashMap<&JobId, &JobSummary>) -> Option<SessionId> {
+/// The session of the nearest job up `job`'s parents in `by_id`, a whole
+/// listing, that runs agent turns of a session the sidebar lists: a
+/// session's job, or a subagent's, whose own subagents and sessions fold
+/// with it. A subagent's is its own parent's, or `None` when that is one
+/// the sidebar leaves out, as a workflow's agent node, whose subagents its
+/// workflow shows; a session another started walks past those, as it runs
+/// in its session's turn. `listed` is what `job` is. `None` once a parent
+/// isn't listed, or the parents loop.
+fn starter(
+    job: &JobSummary,
+    listed: &Listed,
+    by_id: &HashMap<&JobId, &JobSummary>,
+) -> Option<SessionId> {
     let mut seen = HashSet::new();
     let mut next = job.parent.as_ref();
     while let Some(id) = next {
@@ -206,8 +280,11 @@ fn starter(job: &JobSummary, by_id: &HashMap<&JobId, &JobSummary>) -> Option<Ses
             return None;
         }
         let parent = by_id.get(id)?;
-        if parent.kind == JobKind::Session {
+        if Listed::lists(parent) {
             return parent.session.clone().map(SessionId::from);
+        }
+        if listed.is_delegated() {
+            return None;
         }
         next = parent.parent.as_ref();
     }
@@ -436,7 +513,7 @@ mod tests {
         );
         assert_eq!(
             activity(job("session", "queued", &live(5, &none))),
-            Some(JobActivity::Working)
+            Some(JobActivity::Queued(None))
         );
         assert_eq!(
             activity(job("session", "waiting_for_input", &live(5, &none))),
@@ -480,6 +557,99 @@ mod tests {
                 .collect();
             assert_eq!(activities, Vec::from_iter(want), "a {state} {kind}");
         }
+    }
+
+    /// A child is listed by its role, not its job's kind: a subagent under
+    /// its parent's session, through its run's end; a workflow's agent node
+    /// is left to its workflow, as is a subagent from a daemon that names no
+    /// role, and a subagent whose parent the listing lacks. A session a
+    /// subagent started folds under the subagent's, and one at rest still
+    /// says what it is.
+    #[test]
+    fn a_child_is_listed_by_its_role() {
+        let child = |role: &str| json!({"role": role, "agent": "explorer", "engine": "rho"});
+        let parent = SessionId::from("s-j1");
+        let cases = [
+            (
+                "subagent",
+                "running",
+                child("delegated"),
+                Some(JobActivity::Working),
+            ),
+            (
+                "subagent",
+                "completed",
+                child("delegated"),
+                Some(JobActivity::Ended(RunEnd::Done)),
+            ),
+            (
+                "subagent",
+                "failed",
+                child("delegated"),
+                Some(JobActivity::Ended(RunEnd::Failed)),
+            ),
+            ("subagent", "queued", child("workflow_node"), None),
+            ("subagent", "running", json!(null), None),
+            (
+                "session",
+                "running",
+                child("started"),
+                Some(JobActivity::Working),
+            ),
+        ];
+        for (kind, state, child, want) in cases {
+            let mut job = summary("j2", kind, state, Some("j1"), &serde_json::Value::Null);
+            job.child = serde_json::from_value(child).expect("a valid child");
+            let jobs = vec![
+                summary("j1", "session", "completed", None, &json!(null)),
+                job,
+            ];
+            let listed = Job::from_list(&jobs, &HashSet::new());
+            let found = listed.iter().find(|job| job.session().as_str() == "s-j2");
+            assert_eq!(found.map(Job::activity), want, "a {state} {kind}");
+            if let Some(found) = found {
+                assert_eq!(found.parent(), Some(&parent), "a {state} {kind}");
+            }
+        }
+
+        // A started session at rest has no work under way, but says what it
+        // is to its parent.
+        let mut resting = summary("j2", "session", "completed", Some("j1"), &json!(null));
+        resting.child = serde_json::from_value(child("started")).expect("a valid child");
+        resting.worktree = serde_json::from_value(
+            json!({"path": "/w/.worktrees/j2", "branch": "j2", "origin": "/w"}),
+        )
+        .expect("a valid worktree");
+        let resting = Jobs::from_list(
+            vec![
+                summary("j1", "session", "completed", None, &json!(null)),
+                resting,
+            ],
+            &[],
+        );
+        assert!(resting.active.is_empty());
+        let told = resting.children.get(&SessionId::from("s-j2"));
+        assert!(told.is_some_and(Child::worktree), "{told:?}");
+
+        let mut orphan = summary("j2", "subagent", "completed", Some("gone"), &json!(null));
+        orphan.child = serde_json::from_value(child("delegated")).expect("a valid child");
+        assert!(Job::from_list(&[orphan], &HashSet::new()).is_empty());
+
+        let mut subagent = summary("j2", "subagent", "running", Some("j1"), &json!(null));
+        subagent.child = serde_json::from_value(child("delegated")).expect("a valid child");
+        let mut started = summary("j3", "session", "running", Some("j2"), &json!(null));
+        started.child = serde_json::from_value(child("started")).expect("a valid child");
+        let jobs = vec![
+            summary("j1", "session", "running", None, &json!(null)),
+            subagent,
+            started,
+        ];
+        let listed = Job::from_list(&jobs, &HashSet::new());
+        let started = listed.iter().find(|job| job.session().as_str() == "s-j3");
+        assert_eq!(
+            started.and_then(Job::parent).map(SessionId::as_str),
+            Some("s-j2")
+        );
     }
 
     /// A session whose turn ended while a task process it started runs

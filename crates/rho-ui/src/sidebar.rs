@@ -35,7 +35,7 @@
 //! The data lives in [`SessionList`] and [`Workspaces`], built when it
 //! changes, never per frame.
 
-use std::{ops::Range, path::PathBuf, rc::Rc, time::Duration};
+use std::{collections::HashMap, iter, ops::Range, path::PathBuf, rc::Rc, time::Duration};
 
 use web_time::Instant;
 
@@ -64,7 +64,9 @@ use gpui_kit::{
     Render, ScrollStrategy, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
     Subscription, Task, WeakEntity, Window,
 };
-use rho_ui_core::{Job, NewSessionMark, Runtime, SessionMark, SessionSummary};
+use rho_ui_core::{
+    Child, Job, NewSessionMark, RunEnd, Runtime, SessionId, SessionMark, SessionSummary,
+};
 
 use crate::{
     badge::{Badge, Mark},
@@ -79,8 +81,8 @@ use crate::{
     pull_requests::{Focus, PullRequests},
     rho_install::{render_install, Installs},
     session_list::{
-        DraftRow, Family, Fold, FoldLine, Item, JobSession, LiveSession, Named, Pressing, Row,
-        SavedSession, SessionList, Status, SHELF_PAGE,
+        DraftRow, Family, Item, JobSession, LiveSession, Named, Row, SavedSession, SessionList,
+        Status, SHELF_PAGE,
     },
     settings::{self, Settings},
     shelf::{self, Shelf},
@@ -136,6 +138,7 @@ fn top_row() -> Rems {
     rems(TOP_ROW_REMS)
 }
 
+mod children;
 mod filter;
 mod rail;
 
@@ -150,7 +153,8 @@ fn item_rems(item: Item) -> f32 {
         Item::Draft(_) | Item::Session(_) => ROW_REMS,
         Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
         Item::Header(_) | Item::Leads | Item::Sessions => HEADER_REMS,
-        Item::Fold(_) => FOLD_REMS,
+        Item::Fold(_) | Item::Finished(_) => FOLD_REMS,
+        Item::Child(_) => children::CHILD_ROW_REMS,
         Item::Gap => 0.,
     }
 }
@@ -266,6 +270,13 @@ pub(crate) enum SidebarEvent {
         cwd: PathBuf,
         title: Option<SharedString>,
         kind: Kind,
+    },
+    /// Open subagent `id`'s session, which `parent`'s turn runs, as its
+    /// parent's view does.
+    OpenSubagent {
+        id: SessionKey,
+        parent: SessionKey,
+        title: SharedString,
     },
     NewSession,
     /// Show a draft for a new lead.
@@ -509,6 +520,7 @@ impl SidebarView {
                             .map(|parent| SessionKey::new(machine.clone(), parent.clone())),
                         kind: session.agent().map_or(Kind::Session, Kind::of),
                         runtime: session.runtime(),
+                        agent: session.agent().map(str::to_owned),
                         mark: session.mark(),
                     }
                 })
@@ -550,13 +562,21 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
-    /// Replaces the sessions with work under way in `machine`'s daemon.
+    /// Replaces the sessions with work under way in `machine`'s daemon,
+    /// and what its child sessions, at work or at rest, are to their
+    /// parents.
     pub(crate) fn set_jobs(
         &mut self,
         machine: &MachineId,
         jobs: &[Job],
+        children: &HashMap<SessionId, Child>,
         cx: &mut Context<'_, Self>,
     ) {
+        let children = children
+            .iter()
+            .map(|(id, child)| (SessionKey::new(machine.clone(), id.clone()), child.clone()))
+            .collect();
+        self.list.set_children(machine, children);
         let jobs = self.workspaces.update(cx, |workspaces, cx| {
             jobs.iter()
                 .map(|job| JobSession {
@@ -569,6 +589,8 @@ impl SidebarView {
                     parent: job
                         .parent()
                         .map(|parent| SessionKey::new(machine.clone(), parent.clone())),
+                    runtime: job.runtime(),
+                    updated: job.updated(),
                 })
                 .collect()
         });
@@ -630,13 +652,19 @@ impl SidebarView {
         self.list.row(id)?.title.clone()
     }
 
+    /// Session `id`'s row, if it is listed.
+    pub(crate) fn row(&self, id: &SessionKey) -> Option<&Row> {
+        self.list.row(id)
+    }
+
     /// What session `id`'s row says of it, if it is listed and not at rest.
     pub(crate) fn session_status(&self, id: &SessionKey) -> Option<Status> {
         self.list.row(id)?.status()
     }
 
-    /// The rows of the sessions `starter` started itself, in the list's
-    /// order, whatever the search and the filter show.
+    /// The rows of the sessions `starter` started itself with session
+    /// control, not its subagents, in the list's order, whatever the search
+    /// and the filter show.
     pub(crate) fn started_by<'a>(
         &'a self,
         starter: &'a SessionKey,
@@ -664,8 +692,9 @@ impl SidebarView {
         }
     }
 
-    /// Every listed session, whatever the search and the filter show.
-    pub(crate) fn rows(&self) -> &[Row] {
+    /// Every listed session, whatever the search and the filter show, but
+    /// the subagents it hides.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = &Row> {
         self.list.rows()
     }
 
@@ -719,9 +748,9 @@ impl SidebarView {
         self.list.rebuild(time::now_unix(), &watching, named);
         // Every session on the active shelf the filter shows has its PRs
         // listed by its daemon, under a closed fold too, as what it watches
-        // ranks its family; so has every row drawn there, a starter shown
-        // for its sessions included, and the session on screen, for its
-        // title bar.
+        // ranks its family; so has every top row drawn there, a starter
+        // shown for its sessions included, and the session on screen, for
+        // its title bar.
         let drawn = self.list.items().iter().filter_map(|item| match *item {
             Item::Session(ix) => Some(self.list.row_at(ix).id.clone()),
             _ => None,
@@ -756,12 +785,29 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
+    fn toggle_finished(&mut self, starter: &SessionKey, cx: &mut Context<'_, Self>) {
+        self.list.toggle_finished(starter);
+        self.rebuild(cx);
+    }
+
     /// Asks the app to open listed session `id`, as a click on its row
     /// does, and says whether it is listed: one that isn't can't open.
     pub(crate) fn open(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) -> bool {
         let Some(row) = self.list.row(id) else {
             return false;
         };
+        if let Some(parent) = row.subagent_of() {
+            // A subagent opens under its parent, which must be listed.
+            if !self.list.row(parent).is_some_and(Row::listed) {
+                return false;
+            }
+            cx.emit(SidebarEvent::OpenSubagent {
+                id: row.id.clone(),
+                parent: parent.clone(),
+                title: row.title(),
+            });
+            return true;
+        }
         cx.emit(SidebarEvent::Open {
             id: row.id.clone(),
             cwd: row.cwd.clone(),
@@ -1062,6 +1108,11 @@ impl SidebarView {
                 Item::Leads => Self::render_kind_header("leads-header", "Leads"),
                 Item::Sessions => Self::render_kind_header("sessions-header", "Sessions"),
                 Item::Fold(line) => self.render_fold(line, cx),
+                Item::Child(row) => {
+                    let row = self.list.row_at(row);
+                    self.render_child(row, clock, &view, cx)
+                }
+                Item::Finished(line) => self.render_finished(line, cx),
                 Item::More(which) => self.render_show_more(which, cx),
                 Item::Gap => div().into_any_element(),
             })
@@ -1465,69 +1516,6 @@ impl SidebarView {
                     .px_2()
                     .text_sm()
                     .child(label),
-            )
-            .into_any_element()
-    }
-
-    /// "⌄ 3 sessions · 1 needs you": the line under a session that started
-    /// others, indented as they are, with the most pressing thing of its
-    /// family: how many of them wait for the user, else are Done (never
-    /// under a lead, which reads them itself), else work. A click opens or closes the fold, unless the search or the
-    /// filter holds it open, which leaves out the chevron. Kit's
-    /// `Collapsible` owns its content, which here is separate rows of the
-    /// virtual list, so the line is laid out by hand, as a shelf header is.
-    fn render_fold(&self, line: FoldLine, cx: &Context<'_, Self>) -> AnyElement {
-        let theme = cx.theme();
-        let starter = self.list.row_at(line.starter);
-        let chevron = match line.fold {
-            Fold::Open => Some(IconName::ChevronDown),
-            Fold::Closed => Some(IconName::ChevronRight),
-            Fold::Showing => None,
-        };
-        let count = match line.sessions {
-            1 => "1 session".to_owned(),
-            sessions => format!("{sessions} sessions"),
-        };
-        // As their rows say it, in their colors.
-        let pressing = line.pressing.map(|pressing| match pressing {
-            Pressing::Waiting(1) => (theme.warning, "1 needs you".to_owned()),
-            Pressing::Waiting(waiting) => (theme.warning, format!("{waiting} need you")),
-            Pressing::Done(done) => (theme.success, format!("{done} done")),
-            Pressing::Working(working) => (theme.blue, format!("{working} working")),
-        });
-        let label = match &pressing {
-            Some((_, pressing)) => format!("{count} · {pressing}"),
-            None => count.clone(),
-        };
-        let hover = theme.sidebar_accent.opacity(0.5);
-        let key = starter.id.clone();
-        div()
-            .h(rems(FOLD_REMS))
-            .px_2()
-            .pl(rems(NEST_REMS))
-            .py(rems(GUTTER_REMS))
-            .child(
-                h_flex()
-                    .id(SharedString::from(format!("{}-fold", starter.element_id)))
-                    .test_support()
-                    .aria_label(label)
-                    .size_full()
-                    .px_2()
-                    .gap_1()
-                    .rounded(theme.radius)
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .when_some(chevron, |this, chevron| {
-                        this.cursor_pointer()
-                            .hover(move |style| style.bg(hover))
-                            .child(Icon::new(chevron).xsmall())
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(&key, cx)))
-                    })
-                    .child(count)
-                    .when_some(pressing, |this, (color, pressing)| {
-                        this.child("·")
-                            .child(div().text_color(color).child(pressing))
-                    }),
             )
             .into_any_element()
     }
@@ -2354,10 +2342,13 @@ pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
     let (icon, color) = match status {
         Status::Working(_) => (Lucide::CircleDashed, theme.blue),
         Status::NeedsYou(_) => (Lucide::CircleAlert, theme.warning),
-        Status::Background => (Lucide::Hourglass, theme.muted_foreground),
+        Status::Background | Status::Queued(_) => (Lucide::Hourglass, theme.muted_foreground),
         Status::Watching => (Lucide::Eye, theme.muted_foreground),
         Status::Done => (Lucide::CircleCheck, theme.success),
         Status::CantRestore => (Lucide::TriangleAlert, theme.warning),
+        Status::Ended(RunEnd::Done) => (Lucide::Check, theme.muted_foreground),
+        Status::Ended(RunEnd::Failed) => (Lucide::CircleX, theme.danger),
+        Status::Ended(RunEnd::Stopped) => (Lucide::CircleSlash, theme.muted_foreground),
     };
     (Icon::new(icon), color)
 }
@@ -2394,7 +2385,7 @@ fn activity(row: &Row, clock: Clock, theme: &Theme) -> AnyElement {
     let word = status.word();
     let (icon, color) = status_icon(status, theme);
     // A status with no clock, as element `{row}-{suffix}`.
-    let still = |icon: Icon, suffix: &str, aria: &'static str| {
+    let still = |icon: Icon, suffix: &str, aria: SharedString| {
         h_flex()
             .id(SharedString::from(format!("{}-{suffix}", row.element_id)))
             .test_support()
@@ -2403,21 +2394,23 @@ fn activity(row: &Row, clock: Clock, theme: &Theme) -> AnyElement {
             .gap_1()
             .text_color(color)
             .child(icon.xsmall())
-            .child(word)
+            .child(word.clone())
             .into_any_element()
     };
     match status {
-        Status::Working(since) | Status::NeedsYou(since) => busy(color, icon, label(word, since)),
-        Status::Background => still(icon, "background", "Waiting on background work"),
+        Status::Working(since) | Status::NeedsYou(since) => busy(color, icon, label(&word, since)),
+        Status::Background => still(icon, "background", "Waiting on background work".into()),
         // Its agent wakes when the PR changes: no turn runs, but it isn't
         // done. The row's mark below says which PR.
-        Status::Watching => still(icon, "watching", "Watching a pull request"),
-        Status::Done => still(icon, "done", word),
+        Status::Watching => still(icon, "watching", "Watching a pull request".into()),
+        Status::Done => still(icon, "done", word.clone()),
         Status::CantRestore => still(
             icon,
             "cant-restore",
-            "Can't restore: its runtime lost the conversation",
+            "Can't restore: its runtime lost the conversation".into(),
         ),
+        Status::Queued(_) => still(icon, "queued", word.clone()),
+        Status::Ended(_) => still(icon, "ended", word.clone()),
     }
 }
 
@@ -2446,9 +2439,9 @@ fn now() -> u64 {
 }
 
 /// The right-click menu: Rename, Pin unless the session moves with the one
-/// that started it, the moves the hover buttons offer,
-/// Copy, and Delete, which a busy session can't do, nor one whose family is
-/// busy.
+/// that started it, the moves the hover buttons offer, Copy, and Delete,
+/// which a busy session can't do, nor one whose family is busy. A
+/// subagent's only copies.
 fn row_menu(
     menu: PopupMenu,
     view: &WeakEntity<SidebarView>,
@@ -2456,6 +2449,9 @@ fn row_menu(
     window: &mut Window,
     cx: &mut Context<'_, PopupMenu>,
 ) -> PopupMenu {
+    if row.owned {
+        return copy_menu(menu, row, window, cx);
+    }
     let id = row.id.clone();
     let mut menu = menu.item(
         PopupMenuItem::new("Rename…")
@@ -2546,19 +2542,19 @@ fn snooze_menu(
     )
 }
 
-/// The Copy submenu: the session's ID, the command that resumes it, and its
-/// folder's path.
+/// The Copy submenu: the session's ID, the command that resumes it unless
+/// it is a subagent's, and its folder's path.
 fn copy_menu(
     menu: PopupMenu,
     row: &MenuRow,
     window: &mut Window,
     cx: &mut Context<'_, PopupMenu>,
 ) -> PopupMenu {
-    let copies = [
-        ("Session ID", row.id.id.to_string()),
-        ("Resume command", format!("rho -R {}", row.id.id)),
-        ("Folder path", row.cwd.display().to_string()),
-    ];
+    let resume = (!row.owned).then(|| ("Resume command", format!("rho -R {}", row.id.id)));
+    let copies: Vec<_> = iter::once(("Session ID", row.id.id.to_string()))
+        .chain(resume)
+        .chain(iter::once(("Folder path", row.cwd.display().to_string())))
+        .collect();
     menu.submenu_with_icon(
         Some(Icon::new(Lucide::Copy)),
         "Copy",
@@ -2616,6 +2612,9 @@ struct MenuRow {
     /// Busy sessions can't be deleted, nor a starter while any of its
     /// family is busy: as with moves, it waits for them.
     busy: bool,
+    /// A subagent's session is its parent's: it is renamed, moved,
+    /// resumed and deleted with it, so its menu only copies.
+    owned: bool,
 }
 
 impl MenuRow {
@@ -2626,11 +2625,12 @@ impl MenuRow {
             cwd: row.cwd.clone(),
             offered: ShelfAction::for_row(row),
             pin: match (row.family, row.pinned) {
-                (Family::Started, _) => None,
+                (Family::Started | Family::Hidden, _) => None,
                 (Family::Top(_), Some(_)) => Some(Pin::Unpin),
                 (Family::Top(_), None) => row.saved.then_some(Pin::Pin),
             },
             busy: row.busy(),
+            owned: row.is_delegated(),
         }
     }
 }
@@ -2659,6 +2659,7 @@ mod tests {
             parent: parent.map(SessionKey::local),
             kind: Kind::Session,
             runtime: None,
+            agent: None,
         };
         let mut list = SessionList::default();
         let sessions = vec![

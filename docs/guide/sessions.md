@@ -27,15 +27,17 @@ What the platform allows:
 - **macOS** shows notifications only for the installed `Rho.app`, not a binary run from a terminal, and asks you to allow them the first time.
 - **Linux** sends them to your desktop's notification server over D-Bus, on Wayland and X11 alike. Whether clicking one also raises the window is up to the compositor: on Wayland, GNOME and KDE may only mark rho-ui as wanting attention, but the session is open when you switch to it.
 
-## Sessions a session starts
+## A session's agents
 
-A session can start other sessions, as rho's `sessions` tool does. The sidebar folds those under the session that started them, one level deep: what a started session starts folds under the same top session. The fold opens by itself when you open one of them, and stays as you leave it until rho-ui quits.
+A session's agents fold under it in the sidebar: the subagents its `agent` tool runs, and the sessions it starts with the `sessions` tool. One level deep: what an agent starts folds under the same top session. The fold opens by itself when you open one of them, and stays as you leave it until rho-ui quits.
+
+A subagent's result returns into its parent's turn, and its session belongs to the parent: it shows only under it, and goes when rho no longer lists its run. A started session is kept, and lists on its own once its parent is gone. Once the parent's turn ends, its finished subagents fold away behind **N finished**, which stays open, once you open it, until rho-ui quits. A started session runs as its runtime's own session agent, so rho-ui names its agent only when it is a rho agent other than the default, such as a lead.
 
 A family moves as one. It sits on its starter's shelf, and is active while any session in it is busy. Pin, snooze and settle the starter; the sessions under it have no shelf actions of their own, and the starter offers none, nor Delete, while any session in the family is busy. While the family is active, a session in it that is settled or snoozed on its own, as one rho settles when its last linked pull request merges, leaves the fold until it has new activity or its snooze ends. Search still finds it, and while it is open, from search or its lead's **Work**, it shows in the fold. Moving the family leaves its mark alone, though one settled on its own reads as settled with a settled family, which Restore brings back whole. Pinning a snoozed family brings it back as Restore does. Pinning a settled family, or new activity in its starter, brings back only the starter, since rho-ui can't tell the sessions settled with the family from those rho settled when their pull requests merged.
 
 The project and machine filter applies to each session on its own. A starter outside the filter, or one a search doesn't match, still shows, with its fold held open, when sessions under it do. The counts in the filter go by family: a session and the sessions under it count once, on any shelf.
 
-A session whose starter isn't listed, because it was deleted or is a fork, shows on its own. A machine whose rho is older than rho-ui lists the sessions it started unfolded, since its daemon doesn't say which session started which.
+A session whose starter isn't listed, because it was deleted or is a fork, shows on its own. A machine whose rho is older than rho-ui lists the sessions it started unfolded, since its daemon doesn't say which session started which, and before rho 3.10 lists no subagents.
 
 ## Claude Code and Antigravity
 
