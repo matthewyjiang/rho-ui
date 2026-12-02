@@ -1304,8 +1304,9 @@ impl Daemon {
     }
 
     /// Follows session `id` without taking part in it, as for a subagent's
-    /// session, which only the subagent writes and which can't be attached
-    /// to. A loaded session is followed as [`Self::attach`] follows it; an
+    /// session while its run writes it, which can't be attached to then;
+    /// an attach once the run ended keeps the parent from following the
+    /// subagent up. A loaded session is followed as [`Self::attach`] follows it; an
     /// unloaded one replays as saved, then [`Detached::Unloaded`] ends it,
     /// as it ends a subagent's run. Events arrive as for an attach, so
     /// create the session's [`crate::Session`] first. `after` is as for

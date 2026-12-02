@@ -1,0 +1,343 @@
+//! A subagent's session, from its view's side. While the subagent's run
+//! writes it, the view observes it and takes no messages. Once a run on
+//! rho's own loop ended, the user can follow it up there. Watching holds
+//! nothing, so the parent can still follow the subagent up itself; the
+//! user's first message attaches the view, and from then on the session's
+//! questions come to the user. Refused, as while the parent follows the
+//! subagent up, the view observes it again, the message back in its box.
+
+use std::ops::ControlFlow;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{alert::Alert, h_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    div, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
+};
+use rho_ui_core::{Attached, DaemonError, Prompt, PromptKey, Runtime};
+
+use super::{runs_as, Outgoing, Role, SessionEvent, SessionView};
+use crate::{design::space, session_settings::model_summary};
+
+/// What the view knows of a subagent's session.
+#[derive(Default)]
+pub(super) struct Subagent {
+    writer: Writer,
+    /// Whether the user's follow-up waits in the box, hidden, for a run
+    /// another started to end: the daemon refused it as busy.
+    kept: bool,
+    /// What runs its turns, as its row in the sidebar says. rho sends an
+    /// observer no `engine` event, so the job list is all that says it.
+    runtime: Option<Runtime>,
+}
+
+/// Who writes a subagent's session, as its view follows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Writer {
+    /// Its run: the view observes it.
+    #[default]
+    Run,
+    /// No one: its run ended. The view still holds nothing.
+    Ended,
+    /// The user, whose first message waits for the view to attach;
+    /// `requested` once the app asked the daemon for that.
+    Joining { requested: bool },
+    /// The user: the view is attached.
+    User,
+}
+
+impl Subagent {
+    /// Whether rho continues the session once its run ended: only its own
+    /// loop does. A runtime the sidebar doesn't say yet counts as one that
+    /// doesn't.
+    fn continuable(&self) -> bool {
+        self.runtime == Some(Runtime::Rho)
+    }
+}
+
+impl SessionView {
+    fn as_subagent(&self) -> Option<&Subagent> {
+        match &self.role {
+            Role::Subagent(_, subagent) => Some(subagent),
+            Role::Main | Role::Side(_) => None,
+        }
+    }
+
+    /// Whether the view holds the session, as one attached to it: it
+    /// answers its questions, stops its work, changes its settings, and
+    /// reads its servers. It holds a subagent's only once its attach
+    /// answered.
+    pub(super) fn holds(&self) -> bool {
+        self.as_subagent()
+            .is_none_or(|subagent| subagent.writer == Writer::User)
+    }
+
+    /// Whether the view attaches to the session when it follows it, rather
+    /// than observes it.
+    pub(super) fn attaches(&self) -> bool {
+        self.as_subagent()
+            .is_none_or(|subagent| matches!(subagent.writer, Writer::Joining { .. } | Writer::User))
+    }
+
+    /// Whether the view takes the user's messages: a subagent's session
+    /// only once rho can continue it.
+    pub(super) fn takes_messages(&self) -> bool {
+        self.as_subagent()
+            .is_none_or(|subagent| match subagent.writer {
+                Writer::Run => false,
+                Writer::Ended => subagent.continuable(),
+                Writer::Joining { .. } | Writer::User => true,
+            })
+    }
+
+    /// Whether the next message follows up a subagent whose run ended,
+    /// attaching the view first ([`Self::follow_up`]).
+    pub(super) fn follows_up(&self) -> bool {
+        self.as_subagent()
+            .is_some_and(|subagent| subagent.writer == Writer::Ended && subagent.continuable())
+    }
+
+    /// Reads a subagent's runtime from its row in the sidebar, redrawing
+    /// once it changed: what the view takes depends on it.
+    pub(super) fn sync_runtime(&mut self, cx: &mut Context<'_, Self>) {
+        let (Some((sidebar, _)), Some(_)) = (&self.session_list, self.as_subagent()) else {
+            return;
+        };
+        let runtime = sidebar
+            .read(cx)
+            .row(&self.key())
+            .and_then(|row| row.runtime);
+        if let Role::Subagent(_, subagent) = &mut self.role {
+            if subagent.runtime != runtime {
+                subagent.runtime = runtime;
+                cx.notify();
+            }
+        }
+    }
+
+    /// The daemon unloaded this observed subagent's session, so its run
+    /// ended: only observers hear that, and only once nothing writes it.
+    pub(super) fn run_ended(&mut self, cx: &mut Context<'_, Self>) {
+        if let Role::Subagent(_, subagent) = &mut self.role {
+            if subagent.writer == Writer::Run {
+                subagent.writer = Writer::Ended;
+                subagent.kept = false;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Follows up the subagent whose run ended with `prompt`, which goes
+    /// once the app attached the view to its session ([`Self::joined`]).
+    pub(super) fn follow_up(
+        &mut self,
+        prompt: Prompt,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Role::Subagent(_, subagent) = &mut self.role else {
+            return;
+        };
+        subagent.writer = Writer::Joining { requested: false };
+        // Its events no longer ended for good: the app follows it again.
+        self.unloaded = false;
+        self.error = None;
+        let key = PromptKey::generate();
+        self.outgoing = Some(Outgoing::Waiting { prompt, key });
+        cx.emit(SessionEvent::FollowAgain);
+        self.after_change(window, cx);
+    }
+
+    /// The app asks the daemon to follow the session again
+    /// ([`Self::reattach`]): a follow-up's attach is on its way.
+    pub(super) fn follow_asked(&mut self) {
+        if let Role::Subagent(_, subagent) = &mut self.role {
+            if let Writer::Joining { requested } = &mut subagent.writer {
+                *requested = true;
+            }
+        }
+    }
+
+    /// Whether the waiting prompt follows up a subagent the view hasn't
+    /// attached to yet, so it waits for the attach: never sent to a
+    /// session nothing here follows, whose questions would reach no one.
+    /// The app is asked for the attach if it couldn't ask the daemon yet,
+    /// as while the link stalled.
+    pub(super) fn joins_first(&self, cx: &mut Context<'_, Self>) -> bool {
+        let Some(Writer::Joining { requested }) = self.as_subagent().map(|sub| sub.writer) else {
+            return false;
+        };
+        if !requested {
+            cx.emit(SessionEvent::FollowAgain);
+        }
+        true
+    }
+
+    /// Takes back a follow-up the app hasn't asked the daemon to attach
+    /// for yet, as while the link stalls: the view watches the ended run
+    /// again, the message back in its box. One requested is on its way.
+    /// Returns whether it took one back.
+    pub(super) fn withdraw_follow_up(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let Role::Subagent(_, subagent) = &mut self.role else {
+            return false;
+        };
+        if subagent.writer != (Writer::Joining { requested: false }) {
+            return false;
+        }
+        self.give_back_waiting(window, cx);
+        true
+    }
+
+    /// A follow-up's message went back in its box unsent: the view holds
+    /// nothing, nor attaches when it follows the session again, until the
+    /// user sends it.
+    pub(super) fn unjoin(&mut self) {
+        if let Role::Subagent(_, subagent) = &mut self.role {
+            if matches!(subagent.writer, Writer::Joining { .. }) {
+                subagent.writer = Writer::Ended;
+                self.unloaded = true;
+            }
+        }
+    }
+
+    /// The app lets the session go while it is off screen. Watching holds
+    /// nothing, so a subagent's the user wrote is observed once shown
+    /// again: its parent may have followed it up meanwhile, and the user's
+    /// next message attaches again.
+    pub(crate) fn let_go(&mut self, _cx: &mut Context<'_, Self>) {
+        if let Role::Subagent(_, subagent) = &mut self.role {
+            if subagent.writer == Writer::User {
+                subagent.writer = Writer::Run;
+            }
+        }
+    }
+
+    /// The empty box's text in a subagent's session: who the message goes
+    /// to.
+    pub(super) fn follow_up_hint(&self) -> Option<SharedString> {
+        self.as_subagent()?;
+        let to = self.session.agent().unwrap_or("this agent");
+        Some(format!("Message {to}").into())
+    }
+
+    /// Why the view doesn't change a subagent's session's settings, if it
+    /// doesn't hold it.
+    pub(super) fn unheld_why(&self) -> Option<SharedString> {
+        let why = match self.as_subagent()?.writer {
+            Writer::User => return None,
+            Writer::Joining { .. } => "It's being attached.",
+            Writer::Run | Writer::Ended => "Send it a message first.",
+        };
+        Some(why.into())
+    }
+
+    /// Whether opening the session again reads it afresh, rather than
+    /// showing this view: one observed whose events ended, unless it
+    /// takes a follow-up, whose box may hold one.
+    pub(crate) fn opens_afresh(&self) -> bool {
+        !self.follows_again() && !self.follows_up()
+    }
+
+    /// Settles a follow-up's attach by its `result`. Answered, the user
+    /// writes the session. Refused, as while the parent follows the
+    /// subagent up itself, the view observes it again, to show that run,
+    /// and the message goes back in its box, for once the run ended.
+    /// Breaks when that settled the attach whole.
+    pub(super) fn joined(
+        &mut self,
+        result: &Result<Attached, DaemonError>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> ControlFlow<()> {
+        let Role::Subagent(_, subagent) = &mut self.role else {
+            return ControlFlow::Continue(());
+        };
+        let Writer::Joining { requested } = &mut subagent.writer else {
+            return ControlFlow::Continue(());
+        };
+        match result {
+            Ok(_) => subagent.writer = Writer::User,
+            // The connection ends next; the next one attaches again.
+            Err(DaemonError::Closed | DaemonError::Stopping(_)) => *requested = false,
+            Err(error) => {
+                subagent.writer = Writer::Run;
+                // A run writes it: one its parent started, as the user's
+                // own ended. Watched, the view says so while it runs.
+                if matches!(error, DaemonError::Busy(_)) {
+                    subagent.kept = true;
+                } else {
+                    self.error = Some(format!("Couldn't follow it up: {error}"));
+                }
+                self.give_back_waiting(window, cx);
+                cx.emit(SessionEvent::FollowAgain);
+                cx.notify();
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// What became of the user's follow-up the daemon refused, while the
+    /// run its parent started runs: the box holds it, hidden until the run
+    /// ends.
+    pub(super) fn render_kept(&self) -> Option<impl IntoElement> {
+        let kept = self.as_subagent().is_some_and(|subagent| subagent.kept);
+        (kept && self.session.state().is_busy()).then(|| {
+            div().id("subagent-kept").test_support().child(
+                Alert::info(
+                    "subagent-kept-alert",
+                    "Its parent is following it up. Your message is kept; send it once that run ends.",
+                )
+                .small(),
+            )
+        })
+    }
+
+    /// Where a subagent's session that takes no messages would have its
+    /// composer: the agent and model it runs as, whether it will take
+    /// them once its run ends, and how full its context is.
+    pub(super) fn render_subagent_status(&self, cx: &Context<'_, Self>) -> impl IntoElement {
+        let label = runs_as(
+            self.session.agent(),
+            self.session.options().and_then(model_summary),
+        );
+        let later = self.as_subagent().is_some_and(|subagent| {
+            subagent.writer == Writer::Run && subagent.continuable() && !subagent.kept
+        });
+        h_flex()
+            .id("subagent-status")
+            .test_support()
+            .gap(space::SIBLING)
+            .px_3()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(Icon::new(Lucide::Bot).xsmall().flex_shrink_0())
+            .child(
+                div()
+                    .id("subagent-runs-as")
+                    .test_support()
+                    .aria_label(label.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(label),
+            )
+            .when(later, |this| {
+                this.child(
+                    div()
+                        .id("subagent-takes-messages")
+                        .test_support()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .child("Message it once its run ends"),
+                )
+            })
+            .children(self.usage_ring(cx))
+    }
+}

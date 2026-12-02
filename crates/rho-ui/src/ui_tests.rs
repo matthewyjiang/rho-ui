@@ -8126,10 +8126,6 @@ fn a_subagents_session_opens_nested_under_its_parent() {
     });
     ui.click("background-ended-0");
     ui.wait_for_session("the subagent's session as saved", subagent_saved);
-    assert_eq!(
-        ui.label("subagent-runs-as"),
-        Some(format!("{SUBAGENT_AGENT} · {SUBAGENT_MODEL}"))
-    );
     ui.shot("reopened");
     restart_and_open_the_ended_run(ui, &parent);
 }
@@ -8232,6 +8228,12 @@ fn restart_and_open_the_ended_run(mut ui: Harness, parent: &SessionId) {
     ui.shot("restarted");
     ui.click("background-ended-0");
     ui.wait_for_session("the subagent's session after the restart", subagent_saved);
+    // Observed unloaded, a session whose run ended replays, then the
+    // observe ends: it takes a follow-up, but holds nothing until then.
+    ui.wait_until("it to take a follow-up", |window, _, _| {
+        is_visible(window, "composer-attach")
+    });
+    assert_eq!(ui.fake().attaches("sub-1"), 0);
 }
 
 /// A message the session's turn can't take waits above the composer and

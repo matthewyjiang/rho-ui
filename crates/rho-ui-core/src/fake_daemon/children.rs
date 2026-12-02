@@ -1,7 +1,8 @@
 //! The calls that start a session's children, as rho's tools make them:
 //! the prompt "subagent"'s `agent` call, which links the subagent it starts
 //! once it returns, and the card that delivers the subagent's result,
-//! which names it; and the `sessions` call that starts a session.
+//! which names it; and the `sessions` call that starts a session. A
+//! parent's follow-up of its subagent runs the subagent's session again.
 
 use rho_protocol::{
     display::{
@@ -10,10 +11,11 @@ use rho_protocol::{
         NotificationUrgency, NotificationVisibility, ToolBody, ToolFamily, ToolHeader,
     },
     methods::{SessionId, ToolCallId},
-    CardTone, SessionRef, SubagentRef, ToolContent, ToolKind, ToolStatus,
+    CardTone, DetachReason, JobState, SessionRef, SubagentRef, ToolContent, ToolKind, ToolStatus,
 };
 
-use super::{card, text, Card, FakeSession, SUBAGENT_AGENT, SUBAGENT_TASK};
+use super::{card, text, Card, FakeDaemon, FakeSession, SUBAGENT_AGENT, SUBAGENT_TASK};
+use crate::SessionId as UiSessionId;
 
 /// The session the prompt "agents" starts on Claude Code.
 pub const AGENTS_SESSION: &str = "w1";
@@ -113,4 +115,47 @@ fn result_info(run: &str, child: &str, title: &str) -> Box<NotificationInfo> {
         subject,
         vec![item],
     ))
+}
+
+impl FakeDaemon {
+    /// Runs subagent session `child` again, as its parent's follow-up of
+    /// the subagent does: a run writes it until
+    /// [`Self::end_subagent_follow_up`], so a client can't attach to it
+    /// meanwhile.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `child`: the test has a bug.
+    pub fn follow_up_subagent(&self, child: &UiSessionId) {
+        let mut state = self.service.lock();
+        let turn = state.next_turn();
+        let session = state.session_mut(child);
+        session.turn = Some(turn);
+        session.state(JobState::Running);
+    }
+
+    /// Ends the run [`Self::follow_up_subagent`] began in `child`, which
+    /// answers, and ends the observes of its session as its daemon unloads
+    /// it.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `child`: the test has a bug.
+    pub fn end_subagent_follow_up(&self, child: &UiSessionId) {
+        self.service
+            .lock()
+            .session_mut(child)
+            .end_run("sub-m3", "Looked further.");
+    }
+}
+
+impl FakeSession {
+    /// Ends a subagent's run, which answers `text` as message `message`,
+    /// and the observes of its session, as its daemon unloads it.
+    pub(super) fn end_run(&mut self, message: &str, text: &str) {
+        self.answer(message, text);
+        for publisher in self.publishers.drain(..) {
+            publisher.close(DetachReason::NotLoaded);
+        }
+    }
 }

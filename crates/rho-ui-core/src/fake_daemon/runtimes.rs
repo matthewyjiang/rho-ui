@@ -501,6 +501,12 @@ impl FakeDaemon {
         session.run_on(AgentRuntime::ClaudeCli);
     }
 
+    /// Starts the subagents of the sessions from here on on Claude Code, as
+    /// its built-in agent, as an agent definition on it would.
+    pub fn start_subagents_on_claude(&self) {
+        self.service.lock().subagent_engine = Some(AgentRuntime::ClaudeCli);
+    }
+
     /// The runtime the latest `rho/session/new` asked for, if it named one.
     pub fn asked_runtime(&self) -> Option<Runtime> {
         Runtime::from_wire(self.service.lock().asked_runtime?)
