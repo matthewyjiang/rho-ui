@@ -113,7 +113,8 @@ impl SshTarget {
     }
 
     /// The `rho` program it runs on the machine; see [`Self::with_rho`].
-    pub(crate) fn rho(&self) -> &str {
+    #[must_use]
+    pub fn rho(&self) -> &str {
         &self.rho
     }
 

@@ -39,7 +39,7 @@ $env:RHO_UI_VERSION = "0.1.0"; irm https://matthewyjiang.github.io/rho-ui/instal
 - **Linux:** x86_64 with glibc 2.39 or later (Ubuntu 24.04, Debian 13 or newer), and Wayland or X11 with a working Vulkan driver. A server without a desktop, for [`rho-ui serve`](./browser), still needs `libxcb`, `libxkbcommon` and `libxkbcommon-x11` installed, or the script finds the build doesn't run there.
 - **macOS:** Apple silicon.
 - **Windows:** x86_64.
-- **rho 3 or later**, which runs your sessions. rho-ui doesn't need it to start: on a machine without it, rho-ui offers **Install Rho**, which runs [rho's own installer](https://matthewyjiang.github.io/rho/), and then connects. rho-ui starts the daemon itself when none is running.
+- **rho 3 or later**, which runs your sessions. rho-ui doesn't need it to start: on a machine without it, rho-ui's setup starts with **Install Rho**, which runs [rho's own installer](https://matthewyjiang.github.io/rho/), and then connects. rho-ui starts the daemon itself when none is running.
 - **Or a machine you reach over ssh** that runs rho 3.1 or later. rho-ui connects to its daemon, starts it if needed, and offers to install rho there too. [Remote machines](./machines) lists what ssh and that machine need.
 
 ## Update

@@ -31,6 +31,8 @@ pub(crate) enum Place {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rho {
     Missing,
+    /// Its install is under way, started here or elsewhere in the app.
+    Installing,
     Installed,
 }
 
@@ -241,10 +243,6 @@ pub(crate) enum Event {
     PickProvider(Provider),
     PickMethod(Method),
     PickModel(ModelRef),
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the install step joins the onboarding next")
-    )]
     InstallEnded(Result<(), String>),
     /// The key for `auth` saved, or didn't.
     KeyAnswered {
@@ -345,16 +343,25 @@ pub(crate) fn start(facts: &Facts) -> Option<Journey> {
     if facts.rho == Rho::Installed && facts.model != Model::Unchosen {
         return None;
     }
-    let step = match (facts.place, facts.rho) {
-        (Place::Local, _) => Step::Welcome,
-        (Place::Remote, Rho::Missing) => Step::Install(Install::Offered),
-        (Place::Remote, Rho::Installed) => past_install(facts)?,
+    let step = match facts.place {
+        Place::Local => Step::Welcome,
+        Place::Remote => to_install(facts)?,
     };
     let path = Path {
         welcome: facts.place == Place::Local,
-        install: facts.rho == Rho::Missing,
+        install: facts.rho != Rho::Installed,
     };
     Some(Journey { step, path })
+}
+
+/// Where the journey goes after Welcome: to the install, as far as it has
+/// come, while rho is missing; else past it.
+fn to_install(facts: &Facts) -> Option<Step> {
+    match facts.rho {
+        Rho::Missing => Some(Step::Install(Install::Offered)),
+        Rho::Installing => Some(Step::Install(Install::Running)),
+        Rho::Installed => past_install(facts),
+    }
 }
 
 /// Where the journey goes once rho is there: `None`, done, if a model is
@@ -438,11 +445,13 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
             (None, None)
         }
 
-        (Step::Welcome, Event::Continue) => match facts.rho {
-            Rho::Missing => to(Step::Install(Install::Offered)),
-            Rho::Installed => (past_install(facts), None),
-        },
+        (Step::Welcome, Event::Continue) => (to_install(facts), None),
 
+        // Installing already, as from the sidebar: it is this one's too.
+        (
+            Step::Install(Install::Offered | Install::Failed(_)),
+            Event::Continue | Event::FactsChanged,
+        ) if facts.rho == Rho::Installing => to(Step::Install(Install::Running)),
         (Step::Install(Install::Offered | Install::Failed(_)), Event::Continue) => {
             (Some(Step::Install(Install::Running)), Some(Effect::Install))
         }
@@ -455,7 +464,10 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
         {
             to(Step::Install(Install::Installed))
         }
-        (Step::Install(Install::Installed), Event::Continue) => (past_install(facts), None),
+        // On once the new rho's settings are read, which says where to.
+        (Step::Install(Install::Installed), Event::Continue) if facts.model != Model::Unread => {
+            (past_install(facts), None)
+        }
         (Step::Install(Install::Offered | Install::Failed(_)), Event::Back)
             if facts.place == Place::Local =>
         {

@@ -103,7 +103,7 @@ pub(crate) fn render(
         machine: machine.clone(),
     };
     let back = state.moves(machine, &Event::Back, cx);
-    let centered = matches!(step, Step::Welcome | Step::Ready { .. });
+    let centered = matches!(step, Step::Welcome | Step::Install(_) | Step::Ready { .. });
     let body = match &step {
         Step::Welcome => ui.welcome(cx),
         Step::Install(install) => ui.install(install, cx),
@@ -222,24 +222,66 @@ impl Ui {
     }
 
     fn install(&self, install: &Install, cx: &App) -> AnyElement {
-        let (label, busy) = match install {
-            Install::Offered => ("Install", false),
-            Install::Running => ("Installing…", true),
-            Install::Installed => ("Continue", false),
-            Install::Failed(_) => ("Try again", false),
+        let theme = cx.theme();
+        let installs = self.onboarding.read(cx).installs.read(cx);
+        let step = v_flex().items_center().gap(rems(1.25));
+        let step = match install {
+            Install::Offered | Install::Running => {
+                let running = matches!(install, Install::Running);
+                let label = if running { "Installing…" } else { "Install" };
+                step.child(heading("Install Rho"))
+                    .when_some(installs.install_dir(&self.machine, cx), |this, dir| {
+                        this.child(
+                            h_flex()
+                                .gap(rems(0.25))
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child("Installs to")
+                                .child(
+                                    div().font_family(theme.mono_font_family.clone()).child(dir),
+                                ),
+                        )
+                    })
+                    .child(self.primary(label, cx).when(running, busy_button))
+            }
+            Install::Installed => {
+                let title = installs.installed(&self.machine).map_or_else(
+                    || "Rho is installed".to_owned(),
+                    |version| format!("Rho {version} is installed"),
+                );
+                step.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(rems(3.))
+                        .rounded_full()
+                        .bg(theme.green.opacity(0.15))
+                        .child(Icon::new(Lucide::Check).text_color(theme.green)),
+                )
+                .child(heading(title))
+                .child(self.primary("Continue", cx))
+            }
+            Install::Failed(output) => step
+                .child(heading("Couldn't install Rho"))
+                .child(
+                    div()
+                        .id("onboarding-problem")
+                        .test_support()
+                        .w_full()
+                        .p(rems(0.75))
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(theme.danger.opacity(0.3))
+                        .bg(theme.muted)
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(output.clone())),
+                )
+                .child(self.primary("Try again", cx)),
         };
-        v_flex()
-            .gap(rems(1.25))
-            .child(heading("Install Rho"))
-            .when_some(
-                match install {
-                    Install::Failed(why) => Some(why.clone()),
-                    _ => None,
-                },
-                |this, why| this.child(problem(why, cx)),
-            )
-            .child(actions().child(self.primary(label, cx).when(busy, busy_button)))
-            .into_any_element()
+        step.into_any_element()
     }
 
     #[expect(

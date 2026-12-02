@@ -174,6 +174,13 @@ fn start_follows_the_machine() {
             missing(Place::Remote),
             Some(Step::Install(Install::Offered)),
         ),
+        (
+            Facts {
+                rho: Rho::Installing,
+                ..missing(Place::Remote)
+            },
+            Some(Step::Install(Install::Running)),
+        ),
         (fresh(Place::Remote), Some(providers())),
         (
             Facts {
@@ -360,7 +367,8 @@ fn a_login_signs_in_cancels_and_fails() {
 /// What changes elsewhere do to each step: a model chosen elsewhere ends
 /// the onboarding, except over this one's own save or a running install;
 /// a sign-in to the provider elsewhere moves past signing in; rho
-/// installed by hand ends the install; and the model list arriving picks
+/// installed by hand ends the install, and one started elsewhere in the
+/// app runs it; and the model list arriving picks
 /// the first model in scope. Leaving a running login stops it.
 #[test]
 fn changes_elsewhere_move_the_step() {
@@ -378,6 +386,10 @@ fn changes_elsewhere_move_the_step() {
         ..fresh(Place::Local)
     };
     let installed = fresh(Place::Local);
+    let installing = Facts {
+        rho: Rho::Installing,
+        ..fresh(Place::Local)
+    };
     let saving = openai_models("gpt-5.5", Save::Saving);
     let ready = Step::Ready {
         model: model("openai", "gpt-5.5"),
@@ -416,6 +428,12 @@ fn changes_elsewhere_move_the_step() {
             Some(Step::Install(Install::Installed)),
             None,
         ),
+        (
+            Step::Install(Install::Offered),
+            &installing,
+            Some(Step::Install(Install::Running)),
+            None,
+        ),
     ];
     for (step, facts, after, effect) in cases {
         let moved = next(step.clone(), Event::FactsChanged, facts);
@@ -424,7 +442,9 @@ fn changes_elsewhere_move_the_step() {
 }
 
 /// A second Continue while a step's request is on its way sends nothing:
-/// a double click never installs, saves or starts a login twice.
+/// a double click never installs, saves or starts a login twice, nor does
+/// Install while the sidebar's install runs; and the installed step waits
+/// for the new rho's settings.
 #[test]
 fn continue_waits_for_the_request_under_way() {
     let facts = fresh(Place::Local);
@@ -439,6 +459,29 @@ fn continue_waits_for_the_request_under_way() {
         let moved = next(step.clone(), Event::Continue, &facts);
         assert_eq!(moved, (Some(step.clone()), None), "{step:?}");
     }
+    let installing = Facts {
+        rho: Rho::Installing,
+        ..facts.clone()
+    };
+    assert_eq!(
+        next(
+            Step::Install(Install::Offered),
+            Event::Continue,
+            &installing
+        ),
+        (Some(Step::Install(Install::Running)), None),
+        "an install started elsewhere isn't started again"
+    );
+    let unread = Facts {
+        model: Model::Unread,
+        ..facts
+    };
+    let installed = Step::Install(Install::Installed);
+    assert_eq!(
+        next(installed.clone(), Event::Continue, &unread),
+        (Some(installed), None),
+        "the new rho's settings say where to go"
+    );
 }
 
 /// Back leads to the step before, never to Welcome on a remote machine,

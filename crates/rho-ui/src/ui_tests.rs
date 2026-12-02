@@ -4066,32 +4066,6 @@ fn a_wheel_notch_glides() {
     }
 }
 
-/// With no rho on this machine, the main pane offers to install it in
-/// place of the connection's error, whose Retry couldn't help.
-#[test]
-fn a_missing_rho_offers_its_install() {
-    let target = DaemonTarget::Home {
-        home: PathBuf::from("/nonexistent/rho-home"),
-        rho: PathBuf::from("/nonexistent/rho"),
-    };
-    let machines = Machines {
-        rho: Some(PathBuf::from("/nonexistent/rho")),
-        ..Machines::default()
-    };
-    let mut ui = Harness::open_with("missing", target, None, machines);
-    ui.wait_until("the install offer", |window, cx, app| {
-        is_visible(window, "setup-install-rho")
-            && app.rho_offer(&MachineId::local(), cx) == Some(Offer::Install)
-    });
-    ui.act(|window, _| {
-        assert!(
-            !is_visible(window, "retry-local"),
-            "the install offer stands in for the connection's error"
-        );
-    });
-    ui.shot("install");
-}
-
 /// Writes a `rho` at `path` like [`write_fake_rho`]'s, with 3.2.0 out
 /// until an update ran, whose `update` creates `updating` beside it, then
 /// waits for the file `go` there before it creates `updated` and ends: a

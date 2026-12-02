@@ -86,7 +86,7 @@ use crate::{
     onboarding::{self, Onboarding},
     projects::Projects,
     pull_requests::{Focus, PullRequests},
-    rho_install::{render_setup, Installs, InstallsEvent, Offer},
+    rho_install::{Installs, InstallsEvent},
     rho_settings::RhoSettings,
     right_panel::{
         PanelLayout, ResizeRightPanel, RightPanel, TerminalShell, TerminalShortcut, MIN_PANE_REMS,
@@ -563,7 +563,8 @@ impl RhoApp {
             &installs,
             window,
             |this, _, event: &InstallsEvent, window, cx| match event {
-                InstallsEvent::Installed(machine) => this.connect(machine, window, cx),
+                InstallsEvent::InstallEnded(machine, Ok(())) => this.connect(machine, window, cx),
+                InstallsEvent::InstallEnded(_, Err(_)) => {}
                 InstallsEvent::Updated(machine) => this.updated(machine, window, cx),
             },
         );
@@ -2868,23 +2869,13 @@ impl RhoApp {
     }
 
     /// The main pane: the session or draft on screen, else the empty one,
-    /// or while this machine has no rho, the offer to install it.
+    /// or the onboarding of the machine either is on.
     fn render_main(
         &self,
         style: StyleRefinement,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let setup = self
-            .installs
-            .read(cx)
-            .offer(&MachineId::local(), cx)
-            .filter(Offer::installs);
-        let on_this_machine = match &self.pane {
-            Pane::Empty => true,
-            Pane::Draft(view) => view.read(cx).request().0.machine.is_local(),
-            Pane::Session(_) => false,
-        };
         // Panes without a title bar move the window from their top.
         let strip = window_chrome::top_strip(window, cx);
         let untitled = |pane: AnyElement| {
@@ -2910,15 +2901,11 @@ impl RhoApp {
             }
             Pane::Session(_) => None,
         };
-        match (&self.pane, setup, onboarding) {
-            // This machine has no rho, so nothing here can work yet.
-            (_, Some(offer), _) if on_this_machine => {
-                untitled(render_setup(&self.installs, &offer, cx))
-            }
-            (_, _, Some(onboarding)) => untitled(onboarding),
-            (Pane::Session(view), _, _) => view.clone().cached(style).into_any_element(),
-            (Pane::Draft(view), _, _) => view.clone().cached(style).into_any_element(),
-            (Pane::Empty, _, _) => untitled(Self::render_no_session(cx).into_any_element()),
+        match (&self.pane, onboarding) {
+            (_, Some(onboarding)) => untitled(onboarding),
+            (Pane::Session(view), _) => view.clone().cached(style).into_any_element(),
+            (Pane::Draft(view), _) => view.clone().cached(style).into_any_element(),
+            (Pane::Empty, _) => untitled(Self::render_no_session(cx).into_any_element()),
         }
     }
 
@@ -2993,8 +2980,16 @@ impl RhoApp {
     pub(crate) fn updates(&self) -> &Entity<Updates> {
         &self.updates
     }
+    /// Every machine's rho install, for UI tests.
+    pub(crate) fn installs(&self) -> &Entity<Installs> {
+        &self.installs
+    }
     /// What the views offer for `machine`'s rho, for UI tests.
-    pub(crate) fn rho_offer(&self, machine: &MachineId, cx: &App) -> Option<Offer> {
+    pub(crate) fn rho_offer(
+        &self,
+        machine: &MachineId,
+        cx: &App,
+    ) -> Option<crate::rho_install::Offer> {
         self.installs.read(cx).offer(machine, cx)
     }
     /// The user's projects, for UI tests.

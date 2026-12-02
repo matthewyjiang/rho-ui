@@ -18,9 +18,7 @@ rho-ui [DIR] [--rho PROGRAM]
 - `DIR` is where new sessions start until you pick a project. It defaults to the current directory, or your home folder when that is the filesystem's root or rho-ui's own folder, as when you open it from the Finder, the Dock or Explorer.
 - `PROGRAM` is the `rho` that starts the daemon if none is running. It defaults to `rho` on `PATH`, then `~/.local/bin/rho`, where rho's install script puts it.
 
-If rho isn't installed, rho-ui says so and offers **Install Rho**, which runs rho's own installer and then connects.
-
-From rho 3.10, rho has no model until you choose one. Until then rho-ui sets it up: pick a provider, sign in, and pick the model new sessions use. It writes that model to rho's `config.toml`, so rho's terminal UI uses it too. A remote machine sets up the first time you start a session there.
+From rho 3.10, rho has no model until you choose one. Until then rho-ui sets it up: install rho if it isn't there, pick a provider, sign in, and pick the model new sessions use. The install runs rho's own installer, into the folder of `PROGRAM` when that is a path. It writes that model to rho's `config.toml`, so rho's terminal UI uses it too. A remote machine sets up the first time you start a session there.
 
 Opened from the Finder, the macOS app gets the system's `PATH`, not your shell's. It finds `rho` only in `~/.local/bin`, where rho's installer puts it, or in `/usr/bin` and the other folders of that `PATH`. Opened from a Linux app menu, it gets the menu's `PATH`. For a `rho` in neither, such as Homebrew's, link it into `~/.local/bin`:
 
