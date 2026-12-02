@@ -747,10 +747,12 @@ pub(crate) enum Header {
     },
 }
 
-/// What holds a turn up, in words: "compacting the context", "rate
-/// limited, retrying in 12s", "retrying" once the wait is over.
+/// What holds a turn up, in words: "waiting for a slot", "compacting the
+/// context", "rate limited, retrying in 12s", "retrying" once the wait is
+/// over.
 fn delay_text(delay: Delay, now: Instant) -> String {
     let (reason, until) = match delay {
+        Delay::Queued => return "waiting for a slot".to_owned(),
         Delay::Compacting => return "compacting the context".to_owned(),
         Delay::Retrying { reason, until } => (reason, until),
     };

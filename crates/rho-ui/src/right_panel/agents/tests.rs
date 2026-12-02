@@ -84,7 +84,7 @@ fn agents_fall_in_parts_by_what_they_need() {
         started("s2", None, Some(&open)),
         started("s3", Some(Status::CantRestore), None),
         started("s4", Some(Status::Done), Some(&closed)),
-        subagent("a3", Some(Status::Queued(Some(2)))),
+        subagent("a3", Some(Status::Queued(None))),
         subagent("a4", Some(Status::Ended(RunEnd::Done))),
     ];
     let got: Vec<(Stage, Vec<String>)> = sections(&agents)

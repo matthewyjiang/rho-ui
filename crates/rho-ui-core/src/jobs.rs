@@ -13,7 +13,7 @@ use std::{
 };
 
 use rho_protocol::{
-    BackgroundItem, JobId, JobKind, JobState, JobSummary, ListedSessionBackground,
+    BackgroundItem, Budget, JobId, JobKind, JobState, JobSummary, ListedSessionBackground,
     SessionId as WireSessionId,
 };
 
@@ -89,11 +89,48 @@ pub enum JobActivity {
     /// subagent or workflow run the job list shows, or work the session's
     /// background list says it waits on, such as a task process.
     Background,
-    /// It waits for a slot in a concurrency budget: its place in line, 1
-    /// for the next to start, once the daemon places it.
-    Queued(Option<u32>),
+    /// It waits for a slot in a concurrency budget: where, once the daemon
+    /// places it.
+    Queued(Option<QueuePlace>),
     /// A subagent's run is over, as the job list still shows it.
     Ended(RunEnd),
+}
+
+/// Where a queued job waits: its place in line in a concurrency budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueuePlace {
+    /// 1 for the job that starts when the next slot frees.
+    pub position: u32,
+    /// How many runs the budget lets run at once.
+    pub limit: u32,
+    /// The budget it waits on.
+    pub budget: QueueBudget,
+}
+
+impl QueuePlace {
+    fn from_wire(place: rho_protocol::QueuePlace) -> Self {
+        Self {
+            position: place.position,
+            limit: place.limit,
+            budget: match place.budget {
+                Budget::AgentConcurrency => QueueBudget::Agents,
+                Budget::ClaudeAgentConcurrency => QueueBudget::ClaudeAgents,
+                _ => QueueBudget::Other,
+            },
+        }
+    }
+}
+
+/// The concurrency budget a queued job waits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueBudget {
+    /// Every agent run the daemon hosts: `behavior.agent_concurrency`.
+    Agents,
+    /// Claude Code's runs, within [`Self::Agents`]:
+    /// `RHO_CLAUDE_AGENT_CONCURRENCY` in the daemon's environment.
+    ClaudeAgents,
+    /// One a newer daemon names.
+    Other,
 }
 
 /// How a subagent's run ended.
@@ -230,13 +267,13 @@ impl Job {
             // A subagent's question waits whether or not a turn runs.
             _ if asks => JobActivity::Waiting,
             JobState::Running => JobActivity::Working,
-            JobState::Queued => JobActivity::Queued(job.queue.map(|queue| queue.position)),
+            JobState::Queued => JobActivity::Queued(job.queue.map(QueuePlace::from_wire)),
             _ if started.contains(&job.id) => JobActivity::Background,
             _ if delegated => match RunStatus::of(job) {
                 RunStatus::Completed => JobActivity::Ended(RunEnd::Done),
                 RunStatus::Failed { .. } => JobActivity::Ended(RunEnd::Failed),
                 RunStatus::Cancelled => JobActivity::Ended(RunEnd::Stopped),
-                RunStatus::Queued { position } => JobActivity::Queued(position),
+                RunStatus::Queued { place } => JobActivity::Queued(place),
                 RunStatus::Running => JobActivity::Working,
             },
             _ => return None,
@@ -402,9 +439,8 @@ pub struct Run {
 pub enum RunStatus {
     /// Waiting for a free agent slot.
     Queued {
-        /// Its place in line, 1 for the next to start; `None` until the
-        /// daemon places it.
-        position: Option<u32>,
+        /// Where it waits; `None` until the daemon places it.
+        place: Option<QueuePlace>,
     },
     /// Under way. A state a newer daemon sends counts as this, so an
     /// unknown run never looks ended.
@@ -464,7 +500,7 @@ impl RunStatus {
         };
         match job.state {
             JobState::Idle | JobState::Queued => Self::Queued {
-                position: job.queue.map(|queue| queue.position),
+                place: job.queue.map(QueuePlace::from_wire),
             },
             JobState::Completed => Self::Completed,
             JobState::Failed | JobState::TimedOut | JobState::Interrupted => failed(),
@@ -819,7 +855,13 @@ mod tests {
                     None
                 ),
                 (
-                    RunStatus::Queued { position: Some(2) },
+                    RunStatus::Queued {
+                        place: Some(QueuePlace {
+                            position: 2,
+                            limit: 10,
+                            budget: QueueBudget::Agents,
+                        }),
+                    },
                     Some(SessionId::from("s-a"))
                 ),
             ]

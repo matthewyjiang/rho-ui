@@ -557,6 +557,38 @@ fn a_compaction_lasts_until_it_ends() {
     assert_eq!(session.delay(), None);
 }
 
+/// A turn waits for a slot while its job says it is queued, before it
+/// starts or mid-turn, whatever its compaction does meanwhile, and no
+/// longer once it runs again or ends.
+#[test]
+fn a_queued_turn_waits_until_it_runs_or_ends() {
+    let mut session = session();
+    let state = |state: &str| update(json!({"type": "state", "state": state, "turn": "t1"}));
+    session.apply(state("queued"));
+    assert_eq!(session.delay(), Some(Delay::Queued));
+    assert!(session.state().is_busy(), "a queued turn is under way");
+    session.apply(state("running"));
+    assert_eq!(session.delay(), None);
+
+    // Queued mid-compaction: the compaction goes on behind the wait.
+    session.apply(update(json!({"type": "compaction", "id": "c1",
+        "status": {"type": "started"}})));
+    session.apply(state("queued"));
+    session.apply(update(json!({"type": "compaction", "id": "c1",
+        "status": {"type": "failed", "error": "no"}})));
+    assert_eq!(session.delay(), Some(Delay::Queued), "still waits");
+    session.apply(update(json!({"type": "compaction", "id": "c2",
+        "status": {"type": "started"}})));
+    session.apply(state("running"));
+    assert_eq!(session.delay(), Some(Delay::Compacting), "the slot came");
+
+    session.apply(state("queued"));
+    session.apply(update(
+        json!({"type": "turn_ended", "turn": "t1", "outcome": {"type": "cancelled"}}),
+    ));
+    assert_eq!(session.delay(), None, "a cancelled turn waits no more");
+}
+
 /// A finished compaction is a row where it happened, live or replayed as rho
 /// replays a saved one, its end alone. Only a `/compact` turn's reply, which
 /// says the same again, is left out.
