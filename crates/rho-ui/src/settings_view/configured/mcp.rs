@@ -21,6 +21,7 @@ mod edit;
 mod notice;
 mod paste;
 mod row;
+mod tested;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;

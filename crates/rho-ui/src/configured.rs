@@ -29,7 +29,7 @@ use crate::machines::MachineId;
 
 mod mcp;
 
-pub(crate) use mcp::{McpChange, McpChangeState, McpOutcome, Notice as McpNotice};
+pub(crate) use mcp::{McpChange, McpChangeState, McpOutcome, Notice as McpNotice, Probe};
 
 /// What one listing said.
 pub(crate) enum Answer<T> {

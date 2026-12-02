@@ -23,9 +23,10 @@ use rho_ui_core::{
 };
 
 use super::edit::{self, Opened, Where};
+use super::tested::Tested;
 use super::{reach, standing, McpPage};
 use crate::{
-    configured::{Configured, McpChange, McpChangeState},
+    configured::{Configured, McpChange, McpChangeState, Probe},
     design::space,
     machines::MachineId,
     settings_view::{described, status_mark, CONTROL_REMS},
@@ -35,6 +36,8 @@ use crate::{
 #[derive(Clone)]
 struct Target {
     machine: MachineId,
+    /// The machine, as a sentence names it.
+    place: String,
     identity: String,
     configured: Entity<Configured>,
 }
@@ -44,6 +47,29 @@ impl Target {
         self.configured.update(cx, |configured, cx| {
             configured.set_mcp_server_enabled(&self.machine, self.identity.clone(), enablement, cx);
         });
+    }
+
+    /// Tests the server as saved (`rho/mcp/probe`), and says how it went
+    /// in a notification: the row shows how sessions found it, which a
+    /// test doesn't change.
+    fn test(&self, window: &mut Window, cx: &mut App) {
+        let probe = Probe::Saved(self.identity.clone());
+        let task = self.configured.update(cx, |configured, cx| {
+            configured.probe_mcp(&self.machine, probe, cx)
+        });
+        let Some(task) = task else {
+            return;
+        };
+        let (identity, place) = (self.identity.clone(), self.place.clone());
+        window
+            .spawn(cx, async move |cx| {
+                let answer = task.await;
+                let tested = Tested::of(&answer, &place);
+                let _ = cx.update(|window, cx| {
+                    window.push_notification(tested.notification(&identity), cx);
+                });
+            })
+            .detach();
     }
 
     fn remove(&self, cx: &mut App) {
@@ -97,6 +123,7 @@ pub(super) fn server_item(
     let toggles = own && server.error.is_none();
     let target = Target {
         machine: page.shown.machine.clone(),
+        place: page.shown.place(),
         identity: identity.clone(),
         configured: page.configured.clone(),
     };
@@ -195,7 +222,11 @@ fn menu(
         .accessibility_label(format!("{identity} actions"))
         .tooltip("More actions")
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            let (target, removal) = (target.clone(), removal.clone());
+            let (target, removal, tested) = (target.clone(), removal.clone(), target.clone());
+            let menu = menu.item(
+                PopupMenuItem::new("Test connection")
+                    .on_click(move |_, window, cx| tested.test(window, cx)),
+            );
             let menu = match edit.clone() {
                 Some(edit) => menu.item(
                     PopupMenuItem::new("Edit…")

@@ -23,10 +23,11 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
     Subscription, Window,
 };
-use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
+use rho_ui_core::{DraftProblem, McpProbeError, McpRuns, McpSave, McpServerDraft};
 
+use super::tested::Tested;
 use crate::{
-    configured::{Configured, McpOutcome},
+    configured::{Configured, McpOutcome, Probe},
     machines::MachineId,
 };
 use values::{Held, Rows, Source};
@@ -37,10 +38,6 @@ const WIDTH_REMS: f32 = 38.;
 
 /// The width of the form's labels, in rems.
 const LABEL_REMS: f32 = 6.;
-
-/// Why Test connection waits.
-const NO_PROBE: &str = "Rho can't test a server yet. Save it, then a session's MCP mark says how \
-                        it connects.";
 
 /// Where the dialog writes: the page's machine and its `config.toml`.
 #[derive(Clone)]
@@ -76,6 +73,14 @@ enum Phase {
     Saving,
 }
 
+/// Where Test connection stands.
+enum Test {
+    Idle,
+    /// Number `.0` of the dialog's tests is on its way.
+    Running(u64),
+    Said(Tested),
+}
+
 /// The dialog's content.
 pub(super) struct ServerForm {
     target: Where,
@@ -95,6 +100,10 @@ pub(super) struct ServerForm {
     tried: bool,
     /// Whether the dialog closed, so a late answer doesn't close another.
     closed: bool,
+    test: Test,
+    /// How many tests it started, which tells a late answer from the
+    /// latest.
+    tests: u64,
     _edits: Vec<Subscription>,
 }
 
@@ -184,6 +193,8 @@ impl ServerForm {
             phase: Phase::Editing(None),
             tried: false,
             closed: false,
+            test: Test::Idle,
+            tests: 0,
             _edits: edits,
         }
     }
@@ -206,6 +217,8 @@ impl ServerForm {
     /// A field changed: what the daemon said of the last save no longer
     /// applies.
     fn edited(&mut self, cx: &mut Context<'_, Self>) {
+        // A test's result is of what the fields held then.
+        self.test = Test::Idle;
         if let Phase::Editing(Some(_)) = self.phase {
             self.phase = Phase::Editing(None);
         }
@@ -316,6 +329,51 @@ impl ServerForm {
                     }
                     McpOutcome::Failed(why) => this.phase = Phase::Editing(Some(why)),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Starts the server as the fields hold it (`rho/mcp/probe`), unless it
+    /// lacks what it needs to start, which then shows. Its answer shows
+    /// until a field changes.
+    fn test_connection(&mut self, cx: &mut Context<'_, Self>) {
+        let draft = self.draft(cx);
+        let taken = match self.save {
+            McpSave::Add => self.target.taken.clone(),
+            McpSave::Edit => Vec::new(),
+        };
+        let probe = Probe::Draft {
+            draft: Box::new(draft),
+            taken,
+        };
+        let machine = self.target.machine.clone();
+        let task = self.target.configured.update(cx, |configured, cx| {
+            configured.probe_mcp(&machine, probe, cx)
+        });
+        let Some(task) = task else {
+            return;
+        };
+        self.tests += 1;
+        let test = self.tests;
+        self.test = Test::Running(test);
+        cx.notify();
+        let place = self.target.place.clone();
+        cx.spawn(async move |this, cx| {
+            let answer = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if !matches!(this.test, Test::Running(it) if it == test) {
+                    return;
+                }
+                this.test = match &answer {
+                    // The form says what it lacks, by its fields.
+                    Err(McpProbeError::Draft(_)) => {
+                        this.tried = true;
+                        Test::Idle
+                    }
+                    answer => Test::Said(Tested::of(answer, &place)),
+                };
                 cx.notify();
             });
         })

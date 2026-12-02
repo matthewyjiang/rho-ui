@@ -471,3 +471,80 @@ fn wait_gone(ui: &mut Harness, id: &'static str) {
         Harness::labels_seen,
     );
 }
+
+/// Test connection starts the server as the dialog holds it and says how
+/// that went: why one fails to start, then, once its command changes, the
+/// old result goes and the new one says what it connected to.
+#[test]
+fn test_connection_says_how_a_draft_connects_and_why_one_fails() {
+    use rho_ui_core::fake_daemon::PROBE_TOOLS;
+    let mut ui = open_with_s1("configured-mcp-test", Script::default());
+    ui.click("mcp-add");
+    ui.wait_until("Add server", |window, _, _| {
+        is_visible(window, "mcp-command")
+    });
+    ui.click("mcp-command");
+    ui.act(|window, cx| window.input("/nonexistent/docs-mcp --stdio", cx));
+    ui.click("mcp-test");
+    ui.wait_until("the failure", |window, _, _| {
+        is_visible(window, "mcp-tested")
+    });
+    assert!(
+        ui.label("mcp-tested")
+            .is_some_and(|it| it.starts_with("Couldn't start it:")),
+        "{:?}",
+        ui.label("mcp-tested")
+    );
+    shot_dialog(&mut ui, "Add server", "mcp-test-failed");
+
+    ui.click("mcp-command");
+    ui.act(|window, cx| window.press(key("ctrl-a", "cmd-a"), cx));
+    ui.act(|window, cx| window.input("docs-mcp --stdio", cx));
+    ui.wait_until("the old result gone", |window, _, _| {
+        window.try_find("mcp-tested").is_none()
+    });
+    ui.click("mcp-test");
+    let connected = format!(
+        "Connected: in 1.2 s · Fake MCP 1.0 · 2 tools: {}",
+        PROBE_TOOLS.join(", ")
+    );
+    ui.wait_until("the connection", |window, _, _| {
+        is_visible(window, "mcp-tested")
+    });
+    assert_eq!(ui.label("mcp-tested"), Some(connected));
+    shot_dialog(&mut ui, "Add server", "mcp-test-connected");
+    assert_eq!(ui.fake().probes().len(), 2, "one probe a test");
+}
+
+/// A saved server's menu tests it as saved, with its stored secrets, and
+/// says how in a notification.
+#[test]
+fn a_server_menu_tests_it_as_saved() {
+    use rho_ui_core::fake_daemon::Probed;
+    let mut ui = open_with_s1("configured-mcp-test-saved", Script::default());
+    ui.wait_for_label("mcp-config-docs", "docs: Connected · 2 tools");
+    let notifications = |ui: &mut Harness| {
+        ui.frame();
+        ui.cx
+            .update_window(ui.window, |_, window, cx| window.notifications(cx).len())
+            .expect("window is open")
+    };
+    let before = notifications(&mut ui);
+    reveal(&mut ui, "mcp-menu-docs");
+    ui.click("mcp-menu-docs");
+    click_menu_item(&mut ui, "Test connection");
+    ui.poll(
+        WAIT,
+        "the result",
+        |ui| notifications(ui) > before,
+        Harness::labels_seen,
+    );
+    assert_eq!(
+        ui.fake().probes(),
+        [Probed {
+            identity: Some("docs".to_owned()),
+            typed: Vec::new(),
+        }]
+    );
+    ui.shot("mcp-tested");
+}

@@ -14,7 +14,8 @@ use std::future::Future;
 
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
-    Daemon, Enablement, LeftSecret, McpEditError, McpSave, McpServerDraft, SecretStep,
+    Daemon, Enablement, LeftSecret, McpEditError, McpProbeError, McpProbeOutcome, McpSave,
+    McpServerDraft, SecretStep,
 };
 
 use super::{Configured, Stage};
@@ -74,6 +75,18 @@ pub(crate) struct Settled<'a> {
     pub(crate) notice: Notice,
 }
 
+/// What Test connection starts.
+pub(crate) enum Probe {
+    /// A draft, as it would be saved; `taken` names the servers whose
+    /// stored secrets it mustn't read.
+    Draft {
+        draft: Box<McpServerDraft>,
+        taken: Vec<String>,
+    },
+    /// Server `identity` of `config.toml`, as saved.
+    Saved(String),
+}
+
 impl Configured {
     /// Where the latest change to server `identity` of `machine` stands,
     /// if any.
@@ -95,6 +108,28 @@ impl Configured {
 
     /// Whether a change to one of `machine`'s servers is on its way, which
     /// holds back the next.
+    /// Tests a server on `machine` (`rho/mcp/probe`), which changes
+    /// nothing, so it waits for no change and holds none back. `None` once
+    /// the machine is gone.
+    pub(crate) fn probe_mcp(
+        &self,
+        machine: &MachineId,
+        probe: Probe,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Task<Result<McpProbeOutcome, McpProbeError>>> {
+        let daemon = self.entry(machine)?.daemon.clone();
+        Some(cx.spawn(async move |_, _| {
+            match probe {
+                Probe::Draft { draft, taken } => {
+                    daemon
+                        .probe_mcp_draft(&draft, |name| taken.iter().any(|it| it == name))
+                        .await
+                }
+                Probe::Saved(identity) => daemon.probe_mcp_server(&identity).await,
+            }
+        }))
+    }
+
     pub(crate) fn mcp_busy(&self, machine: &MachineId) -> bool {
         self.entry(machine).is_some_and(|entry| {
             entry
