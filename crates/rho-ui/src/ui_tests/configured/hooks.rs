@@ -42,6 +42,12 @@ fn a_hook_is_added_to_the_projects_file() {
     retype(&mut ui, "hooks-command", "./lint.sh --changed");
     ui.click("hooks-save");
     wait_gone(&mut ui, "hooks-form");
+    ui.wait_until("the read after the save", |window, _, _| {
+        window.find("hooks-add").disabled() != Some(true)
+    });
+    // Where the new row lies depends on how the machine's fonts wrap the
+    // text above it: on Windows, below the page's fold.
+    reveal(&mut ui, "hook-project:lint");
     ui.wait_for_label("hook-project:lint", "project:lint: Untrusted");
     let file = ui
         .fake()
@@ -55,7 +61,6 @@ fn a_hook_is_added_to_the_projects_file() {
         !ui.fake().hooks_file().unwrap_or_default().contains("lint"),
         "not in the user's"
     );
-    reveal(&mut ui, "hook-project:lint");
     ui.shot("hooks-added");
 }
 
@@ -187,6 +192,7 @@ fn an_invalid_user_file_is_fixed_as_text() {
     ui.wait_until("the warning gone", |window, _, _| {
         window.try_find("hooks-broken").is_none()
     });
+    reveal(&mut ui, "hook-user:notify");
     ui.wait_for_label("hook-user:notify", "user:notify: Active");
 }
 
