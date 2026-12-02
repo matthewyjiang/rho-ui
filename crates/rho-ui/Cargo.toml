@@ -12,9 +12,12 @@ publish.workspace = true
 # off the browser only; the web build compiles it here.
 semver = "1"
 gpui-kit.workspace = true
+# Browser frames travel base64-encoded (`right_panel/browser/frame.rs`).
+# rho-ui-core's version.
+base64 = "0.22"
 # Reads a pasted image's format and size from its header, and decodes a
-# project's own PNG or ICO icon (see src/project_icon.rs). GPUI already
-# builds this version with these decoders.
+# project's own PNG or ICO icon (see src/project_icon.rs) and the browser's
+# JPEG frames. GPUI already builds this version with these decoders.
 image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
 # LaTeX formulas in messages; see src/figures.rs.
 ratex-layout = "0.1.15"

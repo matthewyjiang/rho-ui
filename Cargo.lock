@@ -7334,6 +7334,7 @@ name = "rho-ui"
 version = "0.6.0"
 dependencies = [
  "axum",
+ "base64",
  "chrono",
  "dunce",
  "embed-resource",

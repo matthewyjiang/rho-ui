@@ -15,7 +15,9 @@
 //! sessions it started, and a lead's pull requests below them. Brief is a
 //! lead's alone ([`crate::leads::Kind`]): its `brief.md`. Context shows how full the session's
 //! context window is and what fills it, and opens from the context ring in
-//! its composer too ([`RightPanel::show_context`]). Hooks shows the hooks
+//! its composer too ([`RightPanel::show_context`]). Browser shows the
+//! session's browser as its agent drives it, and opens by itself the first
+//! time the browser runs ([`RightPanel::offer_browser`]). Hooks shows the hooks
 //! the session runs and reloads them. History shows the session's
 //! conversation tree, and moves along it. With none open, the panel lists the
 //! surfaces to open; + in the header opens a menu of the rest. Each
@@ -34,6 +36,7 @@
 
 mod agents;
 mod brief;
+mod browser;
 mod context;
 mod diff;
 mod files;
@@ -66,10 +69,11 @@ use gpui_kit::{
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     WeakEntity, Window,
 };
-use rho_ui_core::{Capability, Daemon, PullRequestId, SessionId};
+use rho_ui_core::{BrowserState, Capability, Daemon, PullRequestId, SessionId};
 
 use self::agents::AgentsSurface;
 use self::brief::BriefSurface;
+use self::browser::BrowserSurface;
 use self::context::ContextSurface;
 use self::diff::DiffSurface;
 use self::files::FilesSurface;
@@ -134,6 +138,8 @@ pub(crate) enum Surface {
     PullRequest,
     /// A shell in the session's folder.
     Terminal,
+    /// The browser rho's daemon runs for the session's browser tools.
+    Browser,
     /// A side conversation: a fork of the session.
     SideChat,
     /// The session's agents: the subagents it runs and the sessions it
@@ -153,11 +159,12 @@ pub(crate) enum Surface {
 impl Surface {
     /// Every surface, in the order the panel lists them: Agents and a
     /// lead's own first.
-    const ALL: [Surface; 11] = [
+    const ALL: [Surface; 12] = [
         Surface::Agents,
         Surface::Brief,
         Surface::Files,
         Surface::Terminal,
+        Surface::Browser,
         Surface::SideChat,
         Surface::Diff,
         Surface::PullRequest,
@@ -178,6 +185,7 @@ impl Surface {
             Surface::Files => "files",
             Surface::PullRequest => "pull-request",
             Surface::Terminal => "terminal",
+            Surface::Browser => "browser",
             Surface::SideChat => "side-chat",
             Surface::Agents => "agents",
             Surface::Brief => "brief",
@@ -194,6 +202,7 @@ impl Surface {
             Surface::Files => "Files",
             Surface::PullRequest => "Pull request",
             Surface::Terminal => "Terminal",
+            Surface::Browser => "Browser",
             Surface::SideChat => "Side chat",
             Surface::Agents => "Agents",
             Surface::Brief => "Brief",
@@ -210,6 +219,7 @@ impl Surface {
             Surface::Files => Lucide::FolderTree,
             Surface::PullRequest => Lucide::GitPullRequest,
             Surface::Terminal => Lucide::SquareTerminal,
+            Surface::Browser => Lucide::Globe,
             Surface::SideChat => Lucide::MessagesSquare,
             Surface::Agents => Lucide::Bot,
             Surface::Brief => Lucide::NotebookText,
@@ -241,6 +251,7 @@ impl Surface {
             | Surface::PullRequest
             | Surface::Terminal
             | Surface::Agents
+            | Surface::Browser
             | Surface::Brief => None,
         }
     }
@@ -454,6 +465,11 @@ pub(crate) fn toggle_button(cx: &App) -> Button {
         })
 }
 
+/// A new Browser tab of the session `view` shows.
+fn browser_tab(view: &WeakEntity<SessionView>, cx: &mut Context<'_, RightPanel>) -> Tab {
+    Tab::Browser(cx.new(|cx| BrowserSurface::new(view, cx)))
+}
+
 /// The panel's tabs and what it shows. [`crate::app::RhoApp`] lays it out
 /// while [`PanelLayout`], and tells it which session is on screen. Each
 /// session has tabs of its own ([`TabSet`]), which show while it does.
@@ -580,10 +596,10 @@ impl RightPanel {
         self.sets.get_mut(&self.session.as_ref()?.0)
     }
 
-    /// Tells each Pull request surface, and each session of a Background
-    /// surface, whether it is on screen: its tab shown, for the session on
-    /// screen, in a panel that shows. A PR, or followed process output, is
-    /// read only then.
+    /// Tells each Pull request and Browser surface, and each session of a
+    /// Background surface, whether it is on screen: its tab shown, for the
+    /// session on screen, in a panel that shows. A PR, followed process
+    /// output, or a browser tab is read only then.
     fn sync_shown(&self, cx: &mut Context<'_, Self>) {
         let panel = PanelLayout::get(cx);
         for (key, set) in &self.sets {
@@ -600,9 +616,15 @@ impl RightPanel {
                 view.update(cx, |view, cx| view.set_output_shown(background, cx));
             }
             for tab in &set.tabs {
-                if let Tab::PullRequest { view, .. } = tab {
-                    let visibility = shown(tab.key());
-                    view.update(cx, |view, cx| view.set_visibility(visibility, cx));
+                let visibility = shown(tab.key());
+                match tab {
+                    Tab::PullRequest { view, .. } => {
+                        view.update(cx, |view, cx| view.set_visibility(visibility, cx));
+                    }
+                    Tab::Browser(browser) => {
+                        browser.update(cx, |browser, cx| browser.set_visibility(visibility, cx));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -646,10 +668,12 @@ impl RightPanel {
                 self.reload(&key, Reload::Shown, cx);
             }
             self.decide_kind(&key, cx);
+            self.offer_browser(&key, cx);
             let redraw = cx.observe(&view, {
                 let key = key.clone();
                 move |this, _, cx| {
                     this.decide_kind(&key, cx);
+                    this.offer_browser(&key, cx);
                     cx.notify();
                 }
             });
@@ -720,6 +744,27 @@ impl RightPanel {
         cx.notify();
     }
 
+    /// Opens Browser for `session` the first time its browser runs,
+    /// showing unless another tab is. Once opened, a tab the user closes
+    /// stays closed.
+    fn offer_browser(&mut self, session: &SessionKey, cx: &mut Context<'_, Self>) {
+        let Some(set) = self.sets.get_mut(session) else {
+            return;
+        };
+        let runs = set.view.upgrade().is_some_and(|view| {
+            view.read(cx)
+                .browser()
+                .is_some_and(|browser| browser.state == BrowserState::Running)
+        });
+        if set.browser_offered || !runs {
+            return;
+        }
+        let tab = browser_tab(&set.view, cx);
+        set.active = set.active.or(Some(tab.key()));
+        set.push(tab);
+        self.sync_shown(cx);
+    }
+
     /// Reads `session`'s surfaces again whenever `view`'s turn ends, and
     /// its Context and Hooks again on any change to `view`'s live state
     /// while their latest read may predate the session's load (see
@@ -785,9 +830,12 @@ impl RightPanel {
                 Tab::PullRequest { view, .. } if why == Reload::TurnEnded => {
                     view.update(cx, PullRequestSurface::turn_ended);
                 }
-                // It follows the view the set follows now.
+                // They follow the view the set follows now.
                 Tab::History(history) => {
                     history.update(cx, |history, cx| history.follow(&set.view, cx));
+                }
+                Tab::Browser(browser) => {
+                    browser.update(cx, |browser, cx| browser.follow(&set.view, cx));
                 }
                 Tab::Background
                 | Tab::Agents(_)
@@ -961,6 +1009,15 @@ impl RightPanel {
                     view: tab,
                     _subscriptions: subscriptions,
                 }
+            }
+            Surface::Browser => {
+                // A tab opens only in a session's set; past one, it shows
+                // nothing.
+                let view = self
+                    .sets
+                    .get(session)
+                    .map_or_else(WeakEntity::new_invalid, |set| set.view.clone());
+                browser_tab(&view, cx)
             }
             Surface::SideChat => unreachable!("open() asks the session for a fork"),
             Surface::Context => {
@@ -1194,6 +1251,15 @@ impl RightPanel {
     pub(crate) fn open_file(&self, cx: &App) -> Option<(String, String)> {
         self.set()?.tabs.iter().find_map(|tab| match tab {
             Tab::Files(files) => files.read(cx).open_file_text(cx),
+            _ => None,
+        })
+    }
+
+    /// The frame the Browser surface shows, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn browser_frame(&self, cx: &App) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
+        self.set()?.tabs.iter().find_map(|tab| match tab {
+            Tab::Browser(browser) => browser.read(cx).frame(),
             _ => None,
         })
     }
@@ -1528,6 +1594,7 @@ impl RightPanel {
             Tab::Files(files) => files.clone().into_any_element(),
             Tab::Agents(agents) => agents.clone().into_any_element(),
             Tab::Brief(brief) => brief.clone().into_any_element(),
+            Tab::Browser(browser) => browser.clone().into_any_element(),
             Tab::Context(context) => context.clone().into_any_element(),
             Tab::Hooks(hooks) => hooks.clone().into_any_element(),
             Tab::History(history) => history.clone().into_any_element(),

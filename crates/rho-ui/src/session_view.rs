@@ -803,6 +803,12 @@ impl SessionView {
         &self.daemon
     }
 
+    /// The session's browser, as its daemon last reported it; `None` while
+    /// its browser tools never ran.
+    pub(crate) fn browser(&self) -> Option<&rho_ui_core::SessionBrowser> {
+        self.session.browser()
+    }
+
     /// The session, and the machine it is on.
     pub(crate) fn key(&self) -> SessionKey {
         SessionKey::new(self.cwd.machine.clone(), self.session.id().clone())

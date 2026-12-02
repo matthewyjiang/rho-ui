@@ -1,6 +1,6 @@
 # The right panel
 
-The panel beside the transcript (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd>) holds a terminal, side chats, the session's files, its diff, its pull request, its agents, its background work, what fills its context, and its hooks, and for a lead, its brief (see [Leads](./sessions#leads)). Each session has its own tabs, and they stay alive while you look at another session, terminal shells included, until rho-ui quits. Everything in the panel runs on the session's machine.
+The panel beside the transcript (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd>) holds a terminal, side chats, the session's files, its diff, its pull request, its agents, its background work, what fills its context, its hooks, the browser its agent drives, and for a lead, its brief (see [Leads](./sessions#leads)). Each session has its own tabs, and they stay alive while you look at another session, terminal shells included, until rho-ui quits. Everything in the panel runs on the session's machine.
 
 ![A pull request in the panel, beside its session](/shots/pull-request-pr.webp)
 
@@ -14,6 +14,17 @@ The panel beside the transcript (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd>) ho
 - **Mouse**: a program that takes the mouse, such as vim or htop, gets your clicks. Hold <kbd>Shift</kbd> to select or paste anyway.
 - **Remote limits**: a remote machine runs at most 10 terminal shells at once, the sessions sshd allows on one connection by default (`MaxSessions`).
 - **Remote shells**: they get `TERM=xterm-256color`, plus this machine's `LANG` and `LC_*` where the host's `AcceptEnv` allows. The command that starts the shell is POSIX, so a login shell of fish goes wrong with a folder whose name holds a backslash.
+
+## Browser
+
+rho's daemon runs a headless Chrome for the agent's browser tools, one per session, on the session's machine. The panel shows it as the agent drives it, streamed from the daemon, so it works the same for a remote machine.
+
+- **When it opens**: by itself the first time the session's browser runs. Close it and it stays closed for that session, until rho-ui quits or you open it from the panel's **+**, which offers it once the agent has used its browser.
+- **What it shows**: the agent's current tab, following it from tab to tab. The tabs, the address and the toolbar are read-only: the agent drives.
+- **Starting**: the first browser call on a machine downloads chrome-headless-shell, about 133 MB, so it can take a while once.
+- **Unloaded**: the daemon closes the browser after 5 minutes without use, tabs and all. The panel watching it counts as use, so a shown tab keeps it open; a hidden panel or closed tab doesn't. The agent's next browser call starts it again.
+- **Bandwidth**: the panel asks for frames at the size it draws them and only while it shows. Scrolling a dense page can stream up to about 4 MB/s, which matters over a slow ssh link.
+- **Needs**: a rho whose daemon streams its browser. An older one says so in the panel.
 
 ## Side chat
 
