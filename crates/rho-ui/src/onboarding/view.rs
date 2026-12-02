@@ -6,6 +6,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
+    alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
@@ -27,7 +28,7 @@ use rho_ui_core::ModelRef;
 use super::machine::{Event, Install, Login, Method, Provider, Save, Scope, SignIn, Step};
 use super::{Choice, Listing, Onboarding};
 use crate::design::space;
-use crate::machines::MachineId;
+use crate::machines::{self, DaemonAction, MachineId};
 use crate::sign_in::prompt_details;
 
 /// The app's icon, in colour, as the welcome and the last step show it.
@@ -215,8 +216,34 @@ impl Ui {
             .child(app_icon(rems(4.5)))
             .child(heading("Welcome to Rho"))
             .child(
-                self.primary("Get started", cx)
-                    .child(Icon::new(Lucide::ArrowRight).small()),
+                self.or_unreachable(
+                    self.primary("Get started", cx)
+                        .child(Icon::new(Lucide::ArrowRight).small()),
+                    cx,
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// `primary`, unless the machine's daemon doesn't answer though rho is
+    /// there: then why, and Try again, which connects again.
+    fn or_unreachable(&self, primary: Button, cx: &App) -> AnyElement {
+        let onboarding = self.onboarding.read(cx);
+        let Some(why) = onboarding.unreachable(&self.machine, cx) else {
+            return primary.into_any_element();
+        };
+        let (machines, machine) = (onboarding.machines.clone(), self.machine.clone());
+        v_flex()
+            .items_center()
+            .gap(rems(1.25))
+            .child(problem(why.to_string(), cx))
+            .child(
+                Button::new("onboarding-retry")
+                    .primary()
+                    .label("Try again")
+                    .on_click(move |_, _, cx| {
+                        machines::ask(&machines, DaemonAction::Connect(machine.clone()), cx);
+                    }),
             )
             .into_any_element()
     }
@@ -249,6 +276,7 @@ impl Ui {
                     || "Rho is installed".to_owned(),
                     |version| format!("Rho {version} is installed"),
                 );
+                // A check in a tinted circle; Kit has no such mark.
                 step.child(
                     div()
                         .flex()
@@ -260,7 +288,7 @@ impl Ui {
                         .child(Icon::new(Lucide::Check).text_color(theme.green)),
                 )
                 .child(heading(title))
-                .child(self.primary("Continue", cx))
+                .child(self.or_unreachable(self.primary("Continue", cx), cx))
             }
             Install::Failed(output) => step
                 .child(heading("Couldn't install Rho"))
@@ -269,15 +297,13 @@ impl Ui {
                         .id("onboarding-problem")
                         .test_support()
                         .w_full()
-                        .p(rems(0.75))
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(theme.danger.opacity(0.3))
-                        .bg(theme.muted)
-                        .text_xs()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(output.clone())),
+                        .child(
+                            Alert::error(
+                                "onboarding-install-output",
+                                SharedString::from(output.clone()),
+                            )
+                            .small(),
+                        ),
                 )
                 .child(self.primary("Try again", cx)),
         };

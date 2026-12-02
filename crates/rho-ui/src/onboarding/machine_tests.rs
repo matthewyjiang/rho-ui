@@ -46,6 +46,7 @@ fn models() -> Vec<ModelRef> {
 fn fresh(place: Place) -> Facts {
     Facts {
         place,
+        connected: true,
         rho: Rho::Installed,
         model: Model::Unchosen,
         signed_in: BTreeSet::new(),
@@ -157,6 +158,7 @@ impl Walk {
 #[test]
 fn start_follows_the_machine() {
     let missing = |place| Facts {
+        connected: false,
         rho: Rho::Missing,
         model: Model::Unread,
         ..fresh(place)
@@ -180,6 +182,13 @@ fn start_follows_the_machine() {
                 ..missing(Place::Remote)
             },
             Some(Step::Install(Install::Running)),
+        ),
+        (
+            Facts {
+                rho: Rho::Failed("exit 1".to_owned()),
+                ..missing(Place::Remote)
+            },
+            Some(Step::Install(Install::Failed("exit 1".to_owned()))),
         ),
         (fresh(Place::Remote), Some(providers())),
         (
@@ -365,10 +374,11 @@ fn a_login_signs_in_cancels_and_fails() {
 }
 
 /// What changes elsewhere do to each step: a model chosen elsewhere ends
-/// the onboarding, except over this one's own save or a running install;
-/// a sign-in to the provider elsewhere moves past signing in; rho
-/// installed by hand ends the install, and one started elsewhere in the
-/// app runs it; and the model list arriving picks
+/// the onboarding, except over this one's own save; a daemon gone ends it,
+/// except at the install, which waits for the connection it brings; a
+/// sign-in to the provider elsewhere moves past signing in; the install
+/// step follows the install, wherever it started, and rho installed by
+/// hand ends it; and the model list arriving picks
 /// the first model in scope. Leaving a running login stops it.
 #[test]
 fn changes_elsewhere_move_the_step() {
@@ -386,10 +396,15 @@ fn changes_elsewhere_move_the_step() {
         ..fresh(Place::Local)
     };
     let installed = fresh(Place::Local);
-    let installing = Facts {
-        rho: Rho::Installing,
+    let unconnected = |rho| Facts {
+        connected: false,
+        rho,
+        model: Model::Unread,
         ..fresh(Place::Local)
     };
+    let installing = unconnected(Rho::Installing);
+    let failed = unconnected(Rho::Failed("exit 1".to_owned()));
+    let gone = unconnected(Rho::Installed);
     let saving = openai_models("gpt-5.5", Save::Saving);
     let ready = Step::Ready {
         model: model("openai", "gpt-5.5"),
@@ -398,7 +413,26 @@ fn changes_elsewhere_move_the_step() {
     let stop = Some(Effect::CancelLogin);
     let running = Step::Install(Install::Running);
     let cases = [
-        (running.clone(), &chosen, Some(running), None),
+        (running.clone(), &chosen, None, None),
+        (providers(), &gone, None, None),
+        (
+            logging_in(Login::Starting),
+            &gone,
+            None,
+            Some(Effect::CancelLogin),
+        ),
+        (
+            running.clone(),
+            &gone,
+            Some(Step::Install(Install::Installed)),
+            None,
+        ),
+        (
+            running,
+            &failed,
+            Some(Step::Install(Install::Failed("exit 1".to_owned()))),
+            None,
+        ),
         (providers(), &chosen, None, None),
         (keying(), &chosen, None, None),
         (
@@ -442,9 +476,7 @@ fn changes_elsewhere_move_the_step() {
 }
 
 /// A second Continue while a step's request is on its way sends nothing:
-/// a double click never installs, saves or starts a login twice, nor does
-/// Install while the sidebar's install runs; and the installed step waits
-/// for the new rho's settings.
+/// a double click never installs, saves or starts a login twice.
 #[test]
 fn continue_waits_for_the_request_under_way() {
     let facts = fresh(Place::Local);
@@ -459,29 +491,25 @@ fn continue_waits_for_the_request_under_way() {
         let moved = next(step.clone(), Event::Continue, &facts);
         assert_eq!(moved, (Some(step.clone()), None), "{step:?}");
     }
-    let installing = Facts {
-        rho: Rho::Installing,
-        ..facts.clone()
-    };
-    assert_eq!(
-        next(
-            Step::Install(Install::Offered),
-            Event::Continue,
-            &installing
-        ),
-        (Some(Step::Install(Install::Running)), None),
-        "an install started elsewhere isn't started again"
-    );
+}
+
+/// Once rho is installed, Continue waits for its settings, which say
+/// whether it has a model and so where to go.
+#[test]
+fn the_installed_step_waits_for_rhos_settings() {
+    let installed = Step::Install(Install::Installed);
     let unread = Facts {
         model: Model::Unread,
-        ..facts
+        ..fresh(Place::Local)
     };
-    let installed = Step::Install(Install::Installed);
-    assert_eq!(
-        next(installed.clone(), Event::Continue, &unread),
-        (Some(installed), None),
-        "the new rho's settings say where to go"
-    );
+    let cases = [
+        (&unread, Some(installed.clone())),
+        (&fresh(Place::Local), Some(providers())),
+    ];
+    for (facts, after) in cases {
+        let moved = next(installed.clone(), Event::Continue, facts);
+        assert_eq!(moved, (after, None), "{facts:?}");
+    }
 }
 
 /// Back leads to the step before, never to Welcome on a remote machine,
@@ -526,6 +554,7 @@ fn back_leads_to_the_step_before() {
 #[test]
 fn an_install_retries_then_skips_a_signed_in_provider() {
     let mut walk = Walk::start(Facts {
+        connected: false,
         rho: Rho::Missing,
         model: Model::Unread,
         ..fresh(Place::Local)
@@ -537,20 +566,21 @@ fn an_install_retries_then_skips_a_signed_in_provider() {
     );
     let running = Step::Install(Install::Running);
     walk.go(&Event::Continue, Some(&Effect::Install), Some(&running));
+    walk.facts.rho = Rho::Installing;
+    walk.go(&Event::FactsChanged, None, Some(&running));
+    walk.facts.rho = Rho::Failed("curl: no network".to_owned());
     walk.go(
-        &Event::InstallEnded(Err("curl: no network".to_owned())),
+        &Event::FactsChanged,
         None,
         Some(&Step::Install(Install::Failed(
             "curl: no network".to_owned(),
         ))),
     );
     walk.go(&Event::Continue, Some(&Effect::Install), Some(&running));
-    walk.go(
-        &Event::InstallEnded(Ok(())),
-        None,
-        Some(&Step::Install(Install::Installed)),
-    );
     walk.facts.rho = Rho::Installed;
+    let installed = Step::Install(Install::Installed);
+    walk.go(&Event::FactsChanged, None, Some(&installed));
+    walk.facts.connected = true;
     walk.facts.model = Model::Unchosen;
     walk.facts.signed_in.insert("openai".to_owned());
     walk.go(&Event::Continue, None, Some(&providers()));

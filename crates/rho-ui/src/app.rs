@@ -36,12 +36,12 @@ use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 use web_time::Instant;
 
 use gpui_kit::component::{
-    button::Button,
+    button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader},
     h_flex,
     input::Search,
     notification::Notification,
-    ActiveTheme as _, IconName, WindowExt as _,
+    ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -563,8 +563,7 @@ impl RhoApp {
             &installs,
             window,
             |this, _, event: &InstallsEvent, window, cx| match event {
-                InstallsEvent::InstallEnded(machine, Ok(())) => this.connect(machine, window, cx),
-                InstallsEvent::InstallEnded(_, Err(_)) => {}
+                InstallsEvent::Installed(machine) => this.connect(machine, window, cx),
                 InstallsEvent::Updated(machine) => this.updated(machine, window, cx),
             },
         );
@@ -580,6 +579,7 @@ impl RhoApp {
                 rho_settings.clone(),
                 auths.clone(),
                 installs.clone(),
+                machines.clone(),
                 window,
                 cx,
             )
@@ -2861,6 +2861,24 @@ impl RhoApp {
                 .relative()
                 .size_full()
                 .child(onboarding)
+                // The sidebar's Settings, for what the setup can't do here,
+                // as adding a remote machine.
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(gpui_kit::rems(1.25))
+                        .left(gpui_kit::rems(1.25))
+                        .child(
+                            Button::new("onboarding-settings")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Settings)
+                                .tooltip("Settings")
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(OpenSettings), cx);
+                                }),
+                        ),
+                )
                 .children(window_chrome::top_strip(window, cx))
                 .children(window_chrome::drag_areas(cx))
                 .children(window_chrome::caption_buttons(window, cx))

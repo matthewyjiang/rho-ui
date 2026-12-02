@@ -27,13 +27,19 @@ pub(crate) enum Place {
     Remote,
 }
 
-/// Whether the machine has rho.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Whether the machine has rho, and how far installing it has come. One
+/// install runs at a time per machine, whether the onboarding or the
+/// sidebar started it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Rho {
     Missing,
-    /// Its install is under way, started here or elsewhere in the app.
     Installing,
+    /// The last install failed: the installer's words.
+    Failed(String),
     Installed,
+    /// Not known while its daemon doesn't answer: a check is under way, or
+    /// couldn't tell.
+    Unknown,
 }
 
 /// Whether the machine's rho has a conversation model, which rho leaves
@@ -51,6 +57,8 @@ pub(crate) enum Model {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Facts {
     pub(crate) place: Place,
+    /// Whether its daemon answers.
+    pub(crate) connected: bool,
     pub(crate) rho: Rho,
     pub(crate) model: Model,
     /// The auth profiles with credentials, by ID.
@@ -165,14 +173,28 @@ impl Step {
     }
 }
 
-/// How far installing rho has come.
+/// How far installing rho has come, as [`Rho`] says, and once it is
+/// there, waiting for Continue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Install {
     Offered,
     Running,
     Installed,
-    /// It failed: the installer's last words.
+    /// It failed: the installer's words.
     Failed(String),
+}
+
+impl Install {
+    /// The step `rho` shows; `None` while it isn't known.
+    fn of(rho: &Rho) -> Option<Self> {
+        match rho {
+            Rho::Missing => Some(Self::Offered),
+            Rho::Installing => Some(Self::Running),
+            Rho::Failed(why) => Some(Self::Failed(why.clone())),
+            Rho::Installed => Some(Self::Installed),
+            Rho::Unknown => None,
+        }
+    }
 }
 
 /// How far signing in has come, by the method's kind.
@@ -243,7 +265,6 @@ pub(crate) enum Event {
     PickProvider(Provider),
     PickMethod(Method),
     PickModel(ModelRef),
-    InstallEnded(Result<(), String>),
     /// The key for `auth` saved, or didn't.
     KeyAnswered {
         auth: String,
@@ -268,7 +289,7 @@ pub(crate) enum Event {
 /// What the owner must do for a move.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Effect {
-    /// Run rho's installer; answer with [`Event::InstallEnded`].
+    /// Run rho's installer, unless one runs; its progress is [`Rho`].
     Install,
     /// Save the key box's text for `auth`; answer with
     /// [`Event::KeyAnswered`] for it.
@@ -340,7 +361,12 @@ impl Journey {
 /// The onboarding a machine needs, from what is true of it: none once its
 /// rho has a model, or while its settings are still being read.
 pub(crate) fn start(facts: &Facts) -> Option<Journey> {
-    if facts.rho == Rho::Installed && facts.model != Model::Unchosen {
+    let needed = match facts.rho {
+        Rho::Installed => facts.model == Model::Unchosen,
+        Rho::Unknown => false,
+        Rho::Missing | Rho::Installing | Rho::Failed(_) => true,
+    };
+    if !needed {
         return None;
     }
     let step = match facts.place {
@@ -357,10 +383,10 @@ pub(crate) fn start(facts: &Facts) -> Option<Journey> {
 /// Where the journey goes after Welcome: to the install, as far as it has
 /// come, while rho is missing; else past it.
 fn to_install(facts: &Facts) -> Option<Step> {
-    match facts.rho {
-        Rho::Missing => Some(Step::Install(Install::Offered)),
-        Rho::Installing => Some(Step::Install(Install::Running)),
-        Rho::Installed => past_install(facts),
+    if facts.rho == Rho::Installed {
+        past_install(facts)
+    } else {
+        Install::of(&facts.rho).map(Step::Install)
     }
 }
 
@@ -425,12 +451,17 @@ pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Op
 fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<Effect>) {
     let to = |step| (Some(step), None);
     match (step, event) {
+        // Its daemon went away: the journey starts again once it is back.
+        // Welcome and the install don't need it, and wait for it.
+        (step, Event::FactsChanged)
+            if !facts.connected && !matches!(step, Step::Welcome | Step::Install(_)) =>
+        {
+            (None, None)
+        }
         // Set up elsewhere, as in the TUI: nothing is left to do, unless the
-        // model being saved or shown is this onboarding's own, or the
-        // installer is running, whose end the step waits for.
+        // model being saved or shown is this onboarding's own.
         (
             step @ (Step::Ready { .. }
-            | Step::Install(Install::Running)
             | Step::Model {
                 save: Save::Saving, ..
             }),
@@ -445,24 +476,20 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
             (None, None)
         }
 
-        (Step::Welcome, Event::Continue) => (to_install(facts), None),
+        // On once rho's state is known, and once installed, its settings.
+        (Step::Welcome, Event::Continue)
+            if facts.rho != Rho::Unknown
+                && (facts.rho != Rho::Installed || facts.model != Model::Unread) =>
+        {
+            (to_install(facts), None)
+        }
 
-        // Installing already, as from the sidebar: it is this one's too.
-        (
-            Step::Install(Install::Offered | Install::Failed(_)),
-            Event::Continue | Event::FactsChanged,
-        ) if facts.rho == Rho::Installing => to(Step::Install(Install::Running)),
+        // The install, wherever it was started, as far as it has come.
+        (Step::Install(install), Event::FactsChanged) => {
+            to(Step::Install(Install::of(&facts.rho).unwrap_or(install)))
+        }
         (Step::Install(Install::Offered | Install::Failed(_)), Event::Continue) => {
             (Some(Step::Install(Install::Running)), Some(Effect::Install))
-        }
-        (Step::Install(Install::Running), Event::InstallEnded(ended)) => to(Step::Install(
-            ended.map_or_else(Install::Failed, |()| Install::Installed),
-        )),
-        // Installed by hand meanwhile.
-        (Step::Install(Install::Offered | Install::Failed(_)), Event::FactsChanged)
-            if facts.rho == Rho::Installed =>
-        {
-            to(Step::Install(Install::Installed))
         }
         // On once the new rho's settings are read, which says where to.
         (Step::Install(Install::Installed), Event::Continue) if facts.model != Model::Unread => {

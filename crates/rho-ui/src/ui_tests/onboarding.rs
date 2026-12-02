@@ -2,6 +2,7 @@
 //! ([`ConversationModel::Unchosen`]): a login or a key, then the model,
 //! which rho-ui writes to the agent setting `model`.
 
+use futures::channel::oneshot;
 use rho_ui_core::fake_daemon::ConversationModel;
 use rho_ui_core::DaemonError;
 
@@ -199,34 +200,47 @@ fn install_at(ui: &mut Harness, want: Install) {
     });
 }
 
+/// Installs rho on this machine in place of rho's installer, which a test
+/// can't run, ending as the sender it returns says.
+fn install_without_installer(ui: &mut Harness) -> oneshot::Sender<Result<(), DaemonError>> {
+    let (end, ended) = oneshot::channel();
+    let run = async move {
+        ended
+            .await
+            .unwrap_or_else(|_| Err(DaemonError::Unreachable("the test ended".to_owned())))
+    };
+    installs(ui, |installs, cx| {
+        installs.install_with(&MachineId::local(), run, cx);
+    });
+    end
+}
+
 /// This machine without rho sets up over the whole window from the
 /// install, in place of the connection's error, whose Retry couldn't help.
-/// An install started elsewhere runs in the step too; one that failed
-/// shows the installer's last words and can be tried again; once rho is
-/// there, the step says which, and waits for its settings. The tests run
-/// no installer, which downloads rho: they start and end one in its place.
+/// The step follows an install wherever it was started: one that failed
+/// shows the installer's words. Once rho is there, a daemon that doesn't
+/// answer says why on the step, whose Try again connects; once it
+/// answers, the setup goes on.
 #[test]
 fn this_machine_installs_rho_first() {
     let dir = tempfile::tempdir().expect("a folder for rho");
     let rho = dir.path().join("bin").join("rho");
-    let target = DaemonTarget::Home {
-        home: dir.path().join("rho-home"),
-        rho: rho.clone(),
-    };
+    let fake = FakeDaemon::start(unset());
+    // No rho runs until it is installed and Try again is clicked.
+    fake.turn_away(usize::MAX);
     let machines = Machines {
         rho: Some(rho.clone()),
         ..Machines::default()
     };
     let local = MachineId::local();
-    let mut ui = Harness::open_with("onboarding-install", target, None, machines);
-    ui.wait_until("the welcome", |window, cx, app| {
-        is_visible(window, "onboarding-continue") && onboarding(cx, app, &local)
+    let mut ui = Harness::open_with("onboarding-install", fake.target(), Some(fake), machines);
+    ui.wait_until("the welcome, with rho missing", |window, cx, app| {
+        onboarding(cx, app, &local)
+            && app.rho_offer(&local, cx) == Some(Offer::Install)
+            && is_visible(window, "onboarding-continue")
     });
     next(&mut ui);
-    ui.wait_until("the install offer", |window, cx, app| {
-        is_visible(window, "onboarding-continue")
-            && app.rho_offer(&local, cx) == Some(Offer::Install)
-    });
+    install_at(&mut ui, Install::Offered);
     ui.act(|window, _| {
         assert!(
             !is_visible(window, "retry-local"),
@@ -235,40 +249,40 @@ fn this_machine_installs_rho_first() {
     });
     ui.shot("offered");
 
-    installs(&mut ui, |installs, cx| {
-        installs.begin_install_without_installer(&local, cx);
-    });
+    let end = install_without_installer(&mut ui);
     install_at(&mut ui, Install::Running);
     ui.shot("running");
-
     let said = "==> Downloading rho 3.10.0 for x86_64-linux\ncurl: (6) Could not resolve host: github.com\nerror: download failed";
-    installs(&mut ui, |installs, cx| {
-        let failed = Err(DaemonError::Unreachable(said.to_owned()));
-        installs.end_install_without_installer(&local, failed, cx);
+    let _ = end.send(Err(DaemonError::Unreachable(said.to_owned())));
+    ui.wait_until("the installer's words", |window, cx, app| {
+        let journey = app.onboarding().read(cx).journey(&MachineId::local());
+        matches!(
+            journey.map(Journey::step),
+            Some(Step::Install(Install::Failed(_)))
+        ) && is_visible(window, "onboarding-problem")
     });
-    shoot_at(&mut ui, "onboarding-problem", "failed");
-    assert_eq!(
-        ui.label("onboarding-continue").as_deref(),
-        Some("Try again")
-    );
+    ui.shot("failed");
 
     // The fake rho is a POSIX sh script.
     if cfg!(windows) {
         return;
     }
-    installs(&mut ui, |installs, cx| {
-        installs.begin_install_without_installer(&local, cx);
-    });
+    let end = install_without_installer(&mut ui);
     install_at(&mut ui, Install::Running);
     std::fs::create_dir_all(rho.parent().expect("rho's folder")).expect("rho's folder");
     write_fake_rho(&rho, "false");
-    installs(&mut ui, |installs, cx| {
-        installs.end_install_without_installer(&local, Ok(()), cx);
-    });
+    let _ = end.send(Ok(()));
     install_at(&mut ui, Install::Installed);
-    ui.wait_until("the version installed", |window, cx, app| {
-        app.installs().read(cx).installed(&local) == Some("3.1.0")
-            && window.find("onboarding-continue").disabled() == Some(true)
+    shoot_at(&mut ui, "onboarding-retry", "unreachable");
+
+    ui.fake().turn_away(0);
+    ui.click("onboarding-retry");
+    ui.wait_until("rho's settings", |window, _, _| {
+        window
+            .try_find("onboarding-continue")
+            .is_some_and(|button| button.disabled() != Some(true))
     });
     ui.shot("installed");
+    next(&mut ui);
+    shoot_at(&mut ui, "onboarding-provider-0", "on");
 }

@@ -125,6 +125,30 @@ impl RhoInstall {
         }
     }
 
+    /// Where [`Self::install`] puts rho: the folder of the program when
+    /// it is a path, else the installer's own folder; `None` where a
+    /// `rho-ui serve` decides, or this machine's installer has no folder.
+    #[must_use]
+    pub fn install_dir(&self) -> Option<std::path::PathBuf> {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Here { rho } if rho.components().count() > 1 => {
+                rho.parent().map(Path::to_path_buf)
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Self::Here { .. } => platform::rho_install_dir(),
+            // As `INSTALL_SCRIPT` places it.
+            #[cfg(not(target_family = "wasm"))]
+            Self::Ssh(target) => Some(std::path::PathBuf::from(
+                target
+                    .rho()
+                    .rsplit_once('/')
+                    .map_or("~/.local/bin", |(dir, _)| dir),
+            )),
+            Self::Server(_) => None,
+        }
+    }
+
     /// Runs `rho update`, which installs the newest release the way rho was
     /// installed. A daemon running the old program upgrades in place once
     /// nothing would be cut short.

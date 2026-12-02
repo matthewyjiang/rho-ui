@@ -96,13 +96,11 @@ impl Offer {
     }
 }
 
-/// Asked of [`crate::app::RhoApp`], which holds each machine's connection,
-/// and told the onboarding.
+/// Asked of [`crate::app::RhoApp`], which holds each machine's connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum InstallsEvent {
-    /// Installing rho on the machine ended: once installed, connect to it
-    /// again; else why not, in the installer's last words.
-    InstallEnded(MachineId, Result<(), SharedString>),
+    /// rho was installed on the machine: connect to it again.
+    Installed(MachineId),
     /// rho was updated under the machine's daemon, which may restart in
     /// place, or stop for the next client to start the new rho, if it
     /// hasn't while rho updated ([`Installs::updating`]).
@@ -144,7 +142,8 @@ impl Installs {
         )
     }
 
-    /// The machines offered rho's install: without it, or installing it.
+    /// The machines offered rho's install: without it, installing it, or
+    /// after an install failed.
     pub(crate) fn offered_installs(&self, cx: &App) -> Vec<MachineId> {
         self.states
             .keys()
@@ -251,27 +250,15 @@ impl Installs {
         }
     }
 
-    /// Where installing rho on `machine` puts it, to show: the folder of
-    /// its program when that is a path, else the installer's; `None` for a
+    /// Where installing rho on `machine` puts it, to show; `None` for a
     /// `rho-ui serve` machine's, which its server decides.
     pub(crate) fn install_dir(&self, machine: &MachineId, cx: &App) -> Option<String> {
-        match self.rho(machine, cx)? {
-            #[cfg(not(target_family = "wasm"))]
-            RhoInstall::Here { rho } if rho.components().count() > 1 => {
-                Some(rho.parent().map_or_default(|dir| dir.display().to_string()))
-            }
-            #[cfg(not(target_family = "wasm"))]
-            RhoInstall::Here { .. } => Some(platform::rho_install_dir().map_or_else(
-                || "rho's install folder".to_owned(),
-                |dir| tilde(&dir, platform::home_dir().as_deref()),
-            )),
-            #[cfg(not(target_family = "wasm"))]
-            RhoInstall::Ssh(target) => Some(match target.rho().rsplit_once('/') {
-                Some((dir, _)) => dir.to_owned(),
-                None => "~/.local/bin".to_owned(),
-            }),
-            RhoInstall::Server(_) => None,
-        }
+        let dir = self.rho(machine, cx)?.install_dir()?;
+        Some(if machine.is_local() {
+            tilde(&dir, platform::home_dir().as_deref())
+        } else {
+            dir.display().to_string()
+        })
     }
 
     /// `machine`'s `rho`, as the settings name it.
@@ -305,26 +292,51 @@ impl Installs {
         self.tasks.insert(machine.clone(), task);
     }
 
-    /// Starts `change` on `machine`, unless one is under way there: the
-    /// onboarding and the sidebar both offer an install.
     fn change(&mut self, machine: &MachineId, change: Change, cx: &mut Context<'_, Self>) {
-        if matches!(self.states.get(machine), Some(State::Changing(_))) {
-            return;
-        }
         let Some(rho) = self.rho(machine, cx) else {
             return;
         };
+        let run = async move {
+            match change {
+                Change::Install => rho.install().await,
+                Change::Update => rho.update().await,
+            }
+        };
+        self.change_with(machine, change, run, cx);
+    }
+
+    /// Makes `change` on `machine` by `run`, unless one is under way there:
+    /// the onboarding and the sidebar both offer an install.
+    fn change_with(
+        &mut self,
+        machine: &MachineId,
+        change: Change,
+        run: impl std::future::Future<Output = Result<(), DaemonError>> + 'static,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if matches!(self.states.get(machine), Some(State::Changing(_))) {
+            return;
+        }
         self.states.insert(machine.clone(), State::Changing(change));
         cx.notify();
         let id = machine.clone();
         let task = cx.spawn(async move |this, cx| {
-            let changed = match change {
-                Change::Install => rho.install().await,
-                Change::Update => rho.update().await,
-            };
+            let changed = run.await;
             let _ = this.update(cx, |this, cx| this.changed(&id, change, changed, cx));
         });
         self.tasks.insert(machine.clone(), task);
+    }
+
+    /// Installs rho on `machine` by `run` in place of rho's installer,
+    /// which a test can't run: it downloads rho.
+    #[cfg(test)]
+    pub(crate) fn install_with(
+        &mut self,
+        machine: &MachineId,
+        run: impl std::future::Future<Output = Result<(), DaemonError>> + 'static,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.change_with(machine, Change::Install, run, cx);
     }
 
     /// `change` on `machine` ended. What is installed changed, so a check
@@ -340,47 +352,18 @@ impl Installs {
         match changed {
             Ok(()) => {
                 cx.emit(match change {
-                    Change::Install => InstallsEvent::InstallEnded(machine.clone(), Ok(())),
+                    Change::Install => InstallsEvent::Installed(machine.clone()),
                     Change::Update => InstallsEvent::Updated(machine.clone()),
                 });
                 self.run_check(machine, cx);
             }
             Err(error) => {
-                let why: SharedString = error.to_string().into();
-                if change == Change::Install {
-                    let ended = Err(last_lines(&why));
-                    cx.emit(InstallsEvent::InstallEnded(machine.clone(), ended));
-                }
+                let why = error.to_string().into();
                 self.states
                     .insert(machine.clone(), State::Failed { change, why });
                 cx.notify();
             }
         }
-    }
-
-    /// Marks an install on `machine` under way, without running rho's
-    /// installer, which a test can't: it downloads rho.
-    #[cfg(test)]
-    pub(crate) fn begin_install_without_installer(
-        &mut self,
-        machine: &MachineId,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.states
-            .insert(machine.clone(), State::Changing(Change::Install));
-        cx.notify();
-    }
-
-    /// Ends the install [`Self::begin_install_without_installer`] began,
-    /// as the installer would have.
-    #[cfg(test)]
-    pub(crate) fn end_install_without_installer(
-        &mut self,
-        machine: &MachineId,
-        ended: Result<(), DaemonError>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.changed(machine, Change::Install, ended, cx);
     }
 }
 

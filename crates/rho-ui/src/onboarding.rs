@@ -23,12 +23,12 @@ use rho_ui_core::agent_settings::{
 use rho_ui_core::{AuthKind, AuthStatus, ModelRef};
 
 use crate::auths::{Auths, AuthsEvent, Profiles};
-use crate::machines::MachineId;
-use crate::rho_install::{Change, Installs, InstallsEvent, Offer};
+use crate::machines::{MachineId, MachineStatus, Machines};
+use crate::rho_install::{last_lines, Change, Installs, Offer};
 use crate::rho_settings::{Loaded, RhoSettings};
 use crate::sign_in::{key_box, save_key};
 use machine::{
-    Effect, Event, Facts, Journey, Method, MethodKind, Model, Place, Provider, Rho, Scope, Step,
+    Effect, Event, Facts, Journey, Method, MethodKind, Model, Place, Provider, Rho, Scope,
 };
 
 /// rho's agent setting for the conversation model, unset until chosen.
@@ -52,6 +52,7 @@ pub(crate) struct Onboarding {
     rho_settings: Entity<RhoSettings>,
     auths: Entity<Auths>,
     installs: Entity<Installs>,
+    machines: Entity<Machines>,
     journeys: Vec<Under>,
     _subscriptions: [Subscription; 5],
 }
@@ -76,6 +77,7 @@ impl Onboarding {
         rho_settings: Entity<RhoSettings>,
         auths: Entity<Auths>,
         installs: Entity<Installs>,
+        machines: Entity<Machines>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -90,17 +92,13 @@ impl Onboarding {
             cx.observe_in(&installs, window, |this, _, window, cx| {
                 this.sync(window, cx);
             }),
-            cx.subscribe_in(&installs, window, |this, _, event, window, cx| {
-                if let InstallsEvent::InstallEnded(machine, ended) = event {
-                    let ended = ended.clone().map_err(String::from);
-                    this.send(machine, Event::InstallEnded(ended), window, cx);
-                }
-            }),
+            cx.observe(&machines, |_, _, cx| cx.notify()),
         ];
         Self {
             rho_settings,
             auths,
             installs,
+            machines,
             journeys: Vec::new(),
             _subscriptions: subscriptions,
         }
@@ -114,6 +112,19 @@ impl Onboarding {
     /// `machine`'s key box.
     pub(crate) fn key(&self, machine: &MachineId) -> Option<&Entity<InputState>> {
         self.under(machine).map(|under| &under.key)
+    }
+
+    /// Why `machine`'s daemon doesn't answer, when rho is there to answer:
+    /// what stops the step before it from going on.
+    pub(crate) fn unreachable(&self, machine: &MachineId, cx: &App) -> Option<SharedString> {
+        let facts = self.facts(machine, cx);
+        if facts.connected || !matches!(facts.rho, Rho::Installed | Rho::Unknown) {
+            return None;
+        }
+        match self.machines.read(cx).status(machine)? {
+            MachineStatus::Failed(why) => Some(why.clone()),
+            _ => None,
+        }
     }
 
     fn under(&self, machine: &MachineId) -> Option<&Under> {
@@ -143,22 +154,26 @@ impl Onboarding {
         }
     }
 
-    /// What is true of `machine` now; `None` while it is neither connected
-    /// nor without rho, unless its journey's install step waits for its
-    /// connection.
-    fn facts(&self, machine: &MachineId, cx: &App) -> Option<Facts> {
-        let rho = match self.installs.read(cx).offer(machine, cx) {
-            Some(Offer::Changing(Change::Install)) => Rho::Installing,
-            Some(offer) if offer.installs() => Rho::Missing,
-            _ => Rho::Installed,
-        };
+    /// What is true of `machine` now.
+    fn facts(&self, machine: &MachineId, cx: &App) -> Facts {
         let loaded = self.rho_settings.read(cx).loaded(machine);
-        let installed_here = self
-            .journey(machine)
-            .is_some_and(|journey| matches!(journey.step(), Step::Install(_)));
-        if loaded.is_none() && rho == Rho::Installed && !installed_here {
-            return None;
-        }
+        let rho = match (loaded, self.installs.read(cx).offer(machine, cx)) {
+            (_, Some(Offer::Changing(Change::Install))) => Rho::Installing,
+            (
+                _,
+                Some(Offer::Failed {
+                    change: Change::Install,
+                    why,
+                }),
+            ) => Rho::Failed(last_lines(&why).to_string()),
+            (_, Some(Offer::Install)) => Rho::Missing,
+            // Its daemon answers, so rho is there.
+            (Some(_), _) => Rho::Installed,
+            (None, _) => match self.installs.read(cx).installed(machine) {
+                Some(_) => Rho::Installed,
+                None => Rho::Unknown,
+            },
+        };
         let model = match loaded {
             None | Some(Loaded::Reading | Loaded::Failed(_)) => Model::Unread,
             Some(Loaded::Ready(settings)) => {
@@ -187,17 +202,18 @@ impl Onboarding {
                 .collect(),
             _ => BTreeSet::new(),
         };
-        Some(Facts {
+        Facts {
             place: if machine.is_local() {
                 Place::Local
             } else {
                 Place::Remote
             },
+            connected: loaded.is_some(),
             rho,
             model,
             signed_in,
             models,
-        })
+        }
     }
 
     /// The providers `machine`'s provider step lists: each of its daemon's
@@ -237,9 +253,10 @@ impl Onboarding {
     /// Whether `event` would move `machine`'s journey, which the views
     /// enable a control by.
     pub(crate) fn moves(&self, machine: &MachineId, event: &Event, cx: &App) -> bool {
-        let (Some(under), Some(facts)) = (self.under(machine), self.facts(machine, cx)) else {
+        let Some(under) = self.under(machine) else {
             return false;
         };
+        let facts = self.facts(machine, cx);
         let step = under.journey.step();
         let (after, effect) = machine::next(step.clone(), event.clone(), &facts);
         effect.is_some() || after.as_ref() != Some(step)
@@ -276,18 +293,11 @@ impl Onboarding {
         listed.unwrap_or_else(|| model.model().to_owned())
     }
 
-    /// Follows what changed: starts the journey of a machine that needs one
-    /// and moves the others, dropping those of machines no longer
-    /// connected or offered rho.
+    /// Follows what changed: moves every journey, which ends those of
+    /// machines set up or gone, and starts the journey of a machine that
+    /// needs one: connected, or offered rho.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let before = self.journeys.len();
-        let gone: Vec<MachineId> = self
-            .journeys
-            .iter()
-            .filter(|under| self.facts(&under.machine, cx).is_none())
-            .map(|under| under.machine.clone())
-            .collect();
-        self.journeys.retain(|under| !gone.contains(&under.machine));
         let machines: Vec<MachineId> = self.journeys.iter().map(|u| u.machine.clone()).collect();
         for machine in &machines {
             self.send(machine, Event::FactsChanged, window, cx);
@@ -298,7 +308,7 @@ impl Onboarding {
             if self.under(&machine).is_some() {
                 continue;
             }
-            let Some(journey) = self.facts(&machine, cx).as_ref().and_then(machine::start) else {
+            let Some(journey) = machine::start(&self.facts(&machine, cx)) else {
                 continue;
             };
             let key = key_box("API key", window, cx);
@@ -364,9 +374,7 @@ impl Onboarding {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(facts) = self.facts(machine, cx) else {
-            return;
-        };
+        let facts = self.facts(machine, cx);
         let Some(ix) = self.journeys.iter().position(|u| u.machine == *machine) else {
             return;
         };
