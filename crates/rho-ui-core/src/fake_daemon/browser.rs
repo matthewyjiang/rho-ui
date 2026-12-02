@@ -11,13 +11,20 @@
 //! Every frame is [`PAGE`], a 1280×800 JPEG of a made-up docs page, the
 //! viewport's size. A watch ends with `rho/browser/unwatch`, when its tab
 //! leaves the session's tabs, and when the browser stops running.
+//!
+//! A person drives as with rho: `rho/browser/control` hands the browser to
+//! them or back, and input, navigate and tab calls are `NotDriver` while
+//! the agent drives. The fake keeps each call ([`FakeDaemon::browser_calls`]);
+//! navigate and tab calls change its tabs as rho's would, and a URL with
+//! "refused" in it is refused, as one the `navigate` tool refuses.
 
 use base64::Engine as _;
 use rho_protocol::{
-    browser_frames, BrowserFrameAckParams, BrowserFrameAckResponse, BrowserFrameParams,
-    BrowserFrameSender, BrowserFrames, BrowserState, BrowserUnwatchParams, BrowserUnwatchResponse,
+    browser_frames, BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserFrameAckParams,
+    BrowserFrameAckResponse, BrowserFrameParams, BrowserFrameSender, BrowserFrames, BrowserInput,
+    BrowserState, BrowserTab, BrowserTabAction, BrowserUnwatchParams, BrowserUnwatchResponse,
     BrowserViewport, BrowserWatchId, BrowserWatchParams, BrowserWatchResponse, ErrorCode, RpcError,
-    SessionBrowser, SessionEvent,
+    SessionBrowser, SessionEvent, SessionId,
 };
 
 use super::{FakeDaemon, State, UiSessionId};
@@ -34,6 +41,8 @@ const VIEWPORT: (u32, u32) = (1280, 800);
 #[derive(Debug, Default)]
 pub(super) struct FakeBrowsers {
     watches: Vec<FakeWatch>,
+    /// A person's calls, in the order they came.
+    calls: Vec<BrowserCall>,
     /// How many watches it has started, for their IDs.
     started: u64,
 }
@@ -73,6 +82,32 @@ impl FakeWatch {
         sent
     }
 }
+
+/// A person's call to a session's browser, as the fake got it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BrowserCall {
+    /// `rho/browser/control`.
+    Control(BrowserControlDriver),
+    /// `rho/browser/input` to a tab.
+    Input(String, BrowserInput),
+    /// `rho/browser/navigate` of a tab.
+    Navigate(String, BrowserDestination),
+    /// `rho/browser/tab`.
+    Tab(BrowserTabAction),
+    /// `rho/browser/close`.
+    Close,
+}
+
+impl BrowserCall {
+    /// Whether rho refuses the call while the agent drives: taking over
+    /// and closing the browser are anyone's.
+    fn needs_driver(&self) -> bool {
+        !matches!(self, Self::Control(_) | Self::Close)
+    }
+}
+
+/// The session's tab limit, rho's.
+const TAB_LIMIT: usize = 10;
 
 /// A watch as the fake saw it, for a test to check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,6 +192,137 @@ impl State {
         }
         BrowserUnwatchResponse::default()
     }
+
+    /// Keeps a person's `call` to session `session`'s browser, and hands
+    /// its running browser to `change`, which may refuse the call; the
+    /// browser it leaves is reported.
+    pub(super) fn drive_browser<T>(
+        &mut self,
+        session: &SessionId,
+        call: BrowserCall,
+        change: impl FnOnce(&mut SessionBrowser) -> Result<T, RpcError>,
+    ) -> Result<T, RpcError> {
+        let driving = call.needs_driver();
+        // rho hands over a browser that unloaded or crashed too.
+        let any_state = matches!(call, BrowserCall::Control(_));
+        self.browsers.calls.push(call);
+        let mut browser = self
+            .session(session)?
+            .browser
+            .clone()
+            .filter(|browser| any_state || browser.state == BrowserState::Running)
+            .ok_or_else(|| {
+                RpcError::new(
+                    ErrorCode::InvalidParams,
+                    format!("session {session}'s browser tools are not running"),
+                )
+            })?;
+        if driving && browser.driver != BrowserDriver::User {
+            return Err(RpcError::new(
+                ErrorCode::NotDriver,
+                format!("the agent drives session {session}'s browser"),
+            ));
+        }
+        let answer = change(&mut browser)?;
+        self.show_browser(session.as_str(), browser);
+        Ok(answer)
+    }
+
+    /// Gives session `id` the browser `browser`, as the daemon reports a
+    /// change to its followers. Watches of a tab it no longer lists end, as
+    /// do all of the session's once it stops running.
+    fn show_browser(&mut self, id: &str, browser: SessionBrowser) {
+        for watch in &mut self.browsers.watches {
+            let listed = browser.state == BrowserState::Running
+                && browser.tabs.iter().any(|tab| tab.tab == watch.params.tab);
+            if watch.session == id && !listed {
+                watch.frames = None;
+            }
+        }
+        if let Some(session) = self.sessions.get_mut(id) {
+            session.show_browser(browser);
+        }
+    }
+}
+
+/// Has `browser` load `to` in tab `tab`, as a person's navigate does.
+pub(super) fn navigate(
+    browser: &mut SessionBrowser,
+    tab: &str,
+    to: &BrowserDestination,
+) -> Result<(), RpcError> {
+    let shown = browser
+        .tabs
+        .iter_mut()
+        .find(|shown| shown.tab == tab)
+        .ok_or_else(|| RpcError::new(ErrorCode::InvalidParams, format!("no tab {tab}")))?;
+    if let BrowserDestination::Url { url } = to {
+        if url.contains("refused") {
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                format!("{url} is not a URL the browser may open"),
+            ));
+        }
+        let url = if url.contains("://") {
+            url.clone()
+        } else {
+            format!("https://{url}")
+        };
+        shown.title.clone_from(&url);
+        shown.url = url;
+    }
+    Ok(())
+}
+
+/// Has `browser` open, close or switch to a tab, as a person's tab call
+/// does; the tab it opened.
+pub(super) fn tab(
+    browser: &mut SessionBrowser,
+    action: &BrowserTabAction,
+) -> Result<Option<String>, RpcError> {
+    let listed = |browser: &SessionBrowser, tab: &str| browser.tabs.iter().any(|t| t.tab == tab);
+    let no_tab = |tab: &str| RpcError::new(ErrorCode::InvalidParams, format!("no tab {tab}"));
+    match action {
+        BrowserTabAction::New => {
+            if browser.tabs.len() == TAB_LIMIT {
+                return Err(RpcError::new(
+                    ErrorCode::InvalidParams,
+                    format!("the session has its limit of {TAB_LIMIT} tabs open"),
+                ));
+            }
+            // Fewer than the limit are open, so one of these is free.
+            let id = (1..=TAB_LIMIT)
+                .map(|n| format!("tab-{n}"))
+                .find(|id| !listed(browser, id))
+                .unwrap_or_default();
+            browser
+                .tabs
+                .push(BrowserTab::new(id.clone(), "New tab", "about:blank", false));
+            browser.current = Some(id.clone());
+            Ok(Some(id))
+        }
+        BrowserTabAction::Close { tab } => {
+            if !listed(browser, tab) {
+                return Err(no_tab(tab));
+            }
+            browser.tabs.retain(|t| t.tab != *tab);
+            if browser.current.as_deref() == Some(tab.as_str()) {
+                browser.current = browser.tabs.last().map(|t| t.tab.clone());
+            }
+            Ok(None)
+        }
+        BrowserTabAction::Activate { tab } => {
+            if !listed(browser, tab) {
+                return Err(no_tab(tab));
+            }
+            browser.current = Some(tab.clone());
+            Ok(None)
+        }
+        _ => Err(RpcError::new(
+            ErrorCode::InvalidParams,
+            "an unknown tab action",
+        )),
+    }
 }
 
 impl FakeDaemon {
@@ -169,14 +335,8 @@ impl FakeDaemon {
     /// If the fake daemon has no session `id`.
     pub fn set_browser(&self, id: &UiSessionId, browser: SessionBrowser) {
         let mut state = self.service.lock();
-        for watch in &mut state.browsers.watches {
-            let listed = browser.state == BrowserState::Running
-                && browser.tabs.iter().any(|tab| tab.tab == watch.params.tab);
-            if watch.session == id.as_str() && !listed {
-                watch.frames = None;
-            }
-        }
-        state.session_mut(id).show_browser(browser);
+        state.session_mut(id);
+        state.show_browser(id.as_str(), browser);
     }
 
     /// Has tab `tab` of session `id` draw a frame, sent to each of its
@@ -191,6 +351,36 @@ impl FakeDaemon {
             .map(FakeWatch::draw)
             .filter(|&sent| sent)
             .count()
+    }
+
+    /// Has session `id`'s agent, in a turn of its own, click in its browser
+    /// while a person drives it: rho's call `call` waits, running, until
+    /// they hand it back, and says nothing more meanwhile.
+    ///
+    /// # Panics
+    ///
+    /// If the fake daemon has no session `id`.
+    pub fn wait_on_browser(&self, id: &UiSessionId, call: &str) {
+        use rho_protocol::{
+            display::ToolFamily, display::ToolHeader, ToolCallId, ToolKind, ToolStatus,
+        };
+        let mut state = self.service.lock();
+        let header = ToolHeader::call("left_click", None);
+        let turn = state.next_turn();
+        let session = state.session_mut(id);
+        session.begin_own_turn(turn);
+        session.tool(
+            &ToolCallId::new(call),
+            ("left_click", ToolKind::Fetch),
+            ToolStatus::InProgress,
+            Vec::new(),
+            super::card(ToolStatus::InProgress, ToolFamily::Default, header),
+        );
+    }
+
+    /// A person's browser calls, in the order they came.
+    pub fn browser_calls(&self) -> Vec<BrowserCall> {
+        self.service.lock().browsers.calls.clone()
     }
 
     /// Every watch clients started, in order.

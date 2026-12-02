@@ -92,8 +92,8 @@ mod sync_secrets;
 mod tree;
 mod worktrees;
 
-pub use browser::BrowserWatch;
 use browser::SharedRoutes;
+pub use browser::{BrowserInputs, BrowserRefusals, BrowserWatch};
 pub use config_files::{HooksFileRead, TableRead};
 pub use hooks_config::HookEditError;
 use jobs::JobChanges;

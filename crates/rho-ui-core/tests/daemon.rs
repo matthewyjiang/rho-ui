@@ -397,6 +397,67 @@ fn a_sessions_browser_streams_a_tab_paced_by_acks() {
     });
 }
 
+/// A person's input goes to the tab in the order sent, without waiting for
+/// each answer, once they take the browser over: while the agent drives,
+/// the daemon refuses it, and the input is dropped without a word.
+#[test]
+fn a_persons_browser_input_keeps_its_order_once_they_drive() {
+    use rho_ui_core::{
+        fake_daemon::BrowserCall, BrowserControlDriver, BrowserDriver, BrowserInput,
+    };
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, mut events) = connect(&fake).await;
+        let mut session = new_session(&daemon).await;
+        daemon
+            .prompt(session.id(), &"browse".into(), &PromptKey::generate())
+            .await
+            .unwrap();
+        until(&mut events, &mut session, |s| {
+            s.browser()
+                .is_some_and(|b| b.state == BrowserState::Running)
+        })
+        .await;
+        let text = |text: &str| BrowserInput::Text { text: text.into() };
+        let (inputs, mut refusals) = daemon.browser_inputs(session.id(), "tab-1");
+        inputs.send(text("ignored"));
+        daemon
+            .control_browser(session.id(), BrowserControlDriver::User)
+            .await
+            .unwrap();
+        until(&mut events, &mut session, |s| {
+            s.browser().is_some_and(|b| b.driver == BrowserDriver::User)
+        })
+        .await;
+        for n in 0..20 {
+            inputs.send(text(&n.to_string()));
+        }
+        inputs.send(text("last"));
+        for _ in 0..500 {
+            if fake.browser_calls().len() == 23 {
+                break;
+            }
+            smol::Timer::after(Duration::from_millis(10)).await;
+        }
+        let sent: Vec<String> = fake
+            .browser_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                BrowserCall::Input(_, BrowserInput::Text { text }) => Some(text),
+                _ => None,
+            })
+            .collect();
+        let mut expected = vec!["ignored".to_owned()];
+        expected.extend((0..20).map(|n| n.to_string()));
+        expected.push("last".to_owned());
+        assert_eq!(sent, expected);
+        assert!(
+            refusals.next_refusal().now_or_never().is_none(),
+            "the agent's refusal is no refusal to show"
+        );
+    });
+}
+
 /// A question with a timeout shows its fallback until a client holds it;
 /// held, it waits for the questionnaire's answer.
 #[test]

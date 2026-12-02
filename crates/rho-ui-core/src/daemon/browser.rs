@@ -9,15 +9,19 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    task::Poll,
 };
 
+use futures::stream::FuturesUnordered;
 use futures::{
     channel::{mpsc, oneshot},
     StreamExt as _,
 };
 use rho_protocol::{
-    methods, BrowserFrameAckParams, BrowserFrameParams, BrowserUnwatchParams, BrowserViewport,
-    BrowserWatchId, BrowserWatchParams, ErrorCode,
+    methods, BrowserCloseParams, BrowserControlDriver, BrowserControlParams, BrowserDestination,
+    BrowserFrameAckParams, BrowserFrameParams, BrowserInput, BrowserInputParams,
+    BrowserNavigateParams, BrowserTabAction, BrowserTabParams, BrowserUnwatchParams,
+    BrowserViewport, BrowserWatchId, BrowserWatchParams, ErrorCode,
 };
 
 use super::{Daemon, DaemonError, SessionId};
@@ -199,5 +203,158 @@ impl Daemon {
             .request::<methods::BrowserFrameAck>(&params)
             .await?;
         Ok(())
+    }
+
+    /// Hands session `session`'s browser to `driver`: a person takes it
+    /// over from the agent, whose browser calls wait, or hands it back.
+    /// The next [`crate::Session::browser`] shows the change. A person's
+    /// control ends with this connection too.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the session's browser isn't running or the connection is
+    /// gone.
+    pub async fn control_browser(
+        &self,
+        session: &SessionId,
+        driver: BrowserControlDriver,
+    ) -> Result<(), DaemonError> {
+        let params = BrowserControlParams::new(session.to_wire(), driver);
+        self.client
+            .request::<methods::BrowserControl>(&params)
+            .await?;
+        Ok(())
+    }
+
+    /// Loads a URL in tab `tab`, as a person typed it, or goes back,
+    /// forward or reloads; answered once the page starts loading. Only
+    /// while a person drives.
+    ///
+    /// # Errors
+    ///
+    /// Fails with rho's reason for a URL it refuses, while the agent
+    /// drives, or if the connection is gone.
+    pub async fn navigate_browser(
+        &self,
+        session: &SessionId,
+        tab: &str,
+        to: BrowserDestination,
+    ) -> Result<(), DaemonError> {
+        let params = BrowserNavigateParams::new(session.to_wire(), tab, to);
+        self.client
+            .request::<methods::BrowserNavigate>(&params)
+            .await?;
+        Ok(())
+    }
+
+    /// Opens, closes or switches to a tab of session `session`'s browser;
+    /// the tab a new one opened. Only while a person drives.
+    ///
+    /// # Errors
+    ///
+    /// Fails past the session's tab limit, for a tab it doesn't have, while
+    /// the agent drives, or if the connection is gone.
+    pub async fn browser_tab(
+        &self,
+        session: &SessionId,
+        action: BrowserTabAction,
+    ) -> Result<Option<String>, DaemonError> {
+        let params = BrowserTabParams::new(session.to_wire(), action);
+        let response = self
+            .client
+            .request::<methods::BrowserTabMethod>(&params)
+            .await?;
+        Ok(response.opened)
+    }
+
+    /// Closes session `session`'s browser, its tabs with it, whoever
+    /// drives. The agent's next browser call opens a new one.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the connection is gone.
+    pub async fn close_browser(&self, session: &SessionId) -> Result<(), DaemonError> {
+        let params = BrowserCloseParams::new(session.to_wire());
+        self.client
+            .request::<methods::BrowserClose>(&params)
+            .await?;
+        Ok(())
+    }
+
+    /// Where a person's input to tab `tab` of session `session`'s browser
+    /// goes, in the order it is sent, without waiting for each answer, and
+    /// why the daemon refused any of it.
+    pub fn browser_inputs(
+        &self,
+        session: &SessionId,
+        tab: &str,
+    ) -> (BrowserInputs, BrowserRefusals) {
+        let (inputs, mut queued) = mpsc::unbounded::<BrowserInput>();
+        let (refusals, refused) = mpsc::unbounded();
+        let (daemon, session, tab) = (self.clone(), session.to_wire(), tab.to_owned());
+        exec::spawn_io(async move {
+            let mut answers = FuturesUnordered::new();
+            loop {
+                futures::select_biased! {
+                    input = queued.next() => {
+                        let Some(input) = input else { break };
+                        let params = BrowserInputParams::new(session.clone(), tab.clone(), input);
+                        let client = Arc::clone(&daemon.client);
+                        let mut answer = Box::pin(async move {
+                            client.request::<methods::BrowserInputMethod>(&params).await
+                        });
+                        // rho-protocol's client queues a request's write on
+                        // its first poll (`Client::request` at rho
+                        // bd8879b, which its docs don't promise), so
+                        // polling each once as it comes writes them in
+                        // order: the daemon runs them in that order.
+                        match futures::poll!(answer.as_mut()) {
+                            Poll::Pending => answers.push(answer),
+                            Poll::Ready(Err(error)) if error.error_code() != Some(ErrorCode::NotDriver) => {
+                                let _ = refusals.unbounded_send(DaemonError::from(error));
+                            }
+                            Poll::Ready(_) => {}
+                        }
+                    }
+                    answer = answers.select_next_some() => {
+                        if let Err(error) = answer {
+                            // While the agent drives, input is dropped: the
+                            // panel catches up with the next browser event.
+                            if error.error_code() != Some(ErrorCode::NotDriver) {
+                                let _ = refusals.unbounded_send(DaemonError::from(error));
+                            }
+                        }
+                    }
+                }
+            }
+            // The last inputs' answers, before the task ends.
+            while answers.next().await.is_some() {}
+        });
+        (BrowserInputs(inputs), BrowserRefusals(refused))
+    }
+}
+
+/// A person's input to one tab, sent in order ([`Daemon::browser_inputs`]).
+/// Dropping it sends no more.
+#[derive(Debug)]
+pub struct BrowserInputs(mpsc::UnboundedSender<BrowserInput>);
+
+impl BrowserInputs {
+    /// Sends `input` after those sent before it.
+    pub fn send(&self, input: BrowserInput) {
+        let _ = self.0.unbounded_send(input);
+    }
+}
+
+/// Why the daemon refused a person's input ([`Daemon::browser_inputs`]).
+#[derive(Debug)]
+pub struct BrowserRefusals(mpsc::UnboundedReceiver<DaemonError>);
+
+impl BrowserRefusals {
+    /// Why the daemon refused an input, as the browser failed, or `None`
+    /// once the inputs are done. Input while the agent drives is dropped
+    /// without one.
+    pub async fn next_refusal(&mut self) -> Option<DaemonError> {
+        self.0.next().await
     }
 }
