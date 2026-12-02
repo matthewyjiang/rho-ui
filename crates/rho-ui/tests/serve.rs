@@ -19,13 +19,12 @@ use futures::{
     executor::block_on,
     future::{select, Either},
 };
-use rho_ui_core::Runtime;
 use rho_ui_core::{
     fake_daemon::{write_program, FakeDaemon, Script},
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     server::wire::{self, SettingsFile, StateWrite},
-    Checkout, Daemon, DaemonError, DaemonTarget, RemoteShell, ServerTarget, ShellError, ShellInput,
-    ShellOutput,
+    Checkout, Daemon, DaemonError, DaemonTarget, RemoteShell, Runtime, ServerTarget, ShellError,
+    ShellInput, ShellOutput,
 };
 
 /// `rho-ui serve`, running until dropped.

@@ -5,7 +5,6 @@
 use std::{path::Path, time::Duration};
 
 use futures::FutureExt;
-use rho_ui_core::Runtime;
 use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
@@ -19,7 +18,7 @@ use rho_ui_core::{
     DaemonEvent, DaemonEvents, DaemonTarget, Detached, Entry, Form, Image, ImageFormat,
     JobActivity, LoginOutcome, ModelRef, NewSessionMark, OptionChange, PermissionMode, Prompt,
     PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost, RewoundConversation,
-    RunState, Session, SessionCompactionReport, SessionContextReport, SessionHooksReport,
+    RunState, Runtime, Session, SessionCompactionReport, SessionContextReport, SessionHooksReport,
     SessionId, SessionMark, SessionProviderContextReport, SessionSummary, StartedMode,
     StartedSessionChange, StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError,
     TreeNodeId, Unsteered, VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,

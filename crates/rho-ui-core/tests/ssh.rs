@@ -5,7 +5,6 @@
 //! daemon's channel to a fake daemon's socket. The live test reaches a real
 //! host with the user's ssh setup.
 
-use rho_ui_core::Runtime;
 use rho_ui_core::{
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     Daemon, DaemonError, DaemonTarget, SshTarget,
@@ -26,7 +25,7 @@ fn a_daemon_over_ssh_runs_sessions_in_the_machines_login_environment() {
 
     use rho_ui_core::{
         fake_daemon::{FakeDaemon, Script},
-        Checkout,
+        Checkout, Runtime,
     };
 
     let dir = tempfile::tempdir().expect("a temporary directory");
