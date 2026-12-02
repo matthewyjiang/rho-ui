@@ -10,7 +10,7 @@ use rho_protocol::{
         NotificationOutcome, NotificationPreview, NotificationSubject, NotificationTone,
         NotificationUrgency, NotificationVisibility, ToolBody, ToolFamily, ToolHeader,
     },
-    methods::{SessionId, ToolCallId},
+    methods::{SessionCall, SessionId, ToolCallId},
     CardTone, DetachReason, JobState, SessionRef, SubagentRef, ToolContent, ToolKind, ToolStatus,
 };
 
@@ -61,7 +61,9 @@ impl FakeSession {
             ToolStatus::Completed,
             vec![
                 text(&format!("{{\"session\":\"{child}\"}}")),
-                ToolContent::Session(SessionRef::new(SessionId::new(child))),
+                ToolContent::Session(
+                    SessionRef::new(SessionId::new(child)).called(SessionCall::Started),
+                ),
             ],
             shown,
         );

@@ -6,7 +6,7 @@
 
 use rho_protocol::{
     display::{ToolBody, ToolFact, ToolFamily, ToolHeader},
-    methods::{SessionId, SessionRef},
+    methods::{SessionCall, SessionId, SessionRef},
     ToolCallId, ToolContent, ToolKind, ToolStatus,
 };
 
@@ -170,9 +170,15 @@ impl FakeSession {
             // What the model read, which the cards stand in for.
             let mut content = vec![text(&format!("{{\"action\":\"{}\"}}", call.action))];
             if call.names_worker {
-                content.push(ToolContent::Session(SessionRef::new(SessionId::new(
-                    WORKER,
-                ))));
+                // As rho says it: `new` started the worker; the rest act on
+                // it.
+                let how = if call.action == "new" {
+                    SessionCall::Started
+                } else {
+                    SessionCall::Named
+                };
+                let named = SessionRef::new(SessionId::new(WORKER)).called(how);
+                content.push(ToolContent::Session(named));
             }
             self.tool(
                 &ToolCallId::new(format!("{id}-{n}")),

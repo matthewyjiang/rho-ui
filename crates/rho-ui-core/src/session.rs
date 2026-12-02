@@ -34,7 +34,7 @@ use rho_protocol::display::{
 };
 use rho_protocol::{
     AnswerStop, CardTone, CompactionStatus, CompactionTrigger, JobState, Replay, Resolution, Seq,
-    SessionActivity, SessionAttachResponse, SessionEvent, SessionEventEnvelope,
+    SessionActivity, SessionAttachResponse, SessionCall, SessionEvent, SessionEventEnvelope,
     SessionOptions as WireOptions, SessionPullRequests, StreamId, ToolCallUpdate, TurnErrorKind,
     TurnOutcome,
 };
@@ -361,7 +361,7 @@ impl ToolCall {
     /// ([`Entry::Child`]).
     pub fn session(&self) -> Option<&SessionId> {
         match self.link.as_ref()? {
-            CallLink::Session(session) => Some(session),
+            CallLink::Started(session) | CallLink::Named(session) => Some(session),
             CallLink::Subagent { .. } => None,
         }
     }
@@ -743,8 +743,8 @@ pub enum Entry {
     /// nowhere.
     Surface(SurfaceRef),
     /// A child a call started, placed after the call: a subagent, or a
-    /// session a call named first, which a view shows only if the session
-    /// started it, as rho doesn't say which call did. Its card shows it.
+    /// session a `sessions` call started, as its
+    /// [`rho_protocol::SessionRef::call`] says. Its card shows it.
     Child(ChildCall),
     /// The daemon began a turn of its own, as it does when the session's
     /// background work finishes or a subagent asks its parent to act, to
@@ -2178,7 +2178,14 @@ impl Session {
                         messages,
                     } => surface = Some((id, messages)),
                     rho_protocol::ToolContent::Session(named) => {
-                        link = Some(CallLink::Session(named.session.into()));
+                        let session = named.session.into();
+                        link = Some(match named.call {
+                            Some(SessionCall::Started) => CallLink::Started(session),
+                            // A kind a newer rho sends, or none from one
+                            // before 3.10, starts no child as far as rho-ui
+                            // knows.
+                            _ => CallLink::Named(session),
+                        });
                     }
                     rho_protocol::ToolContent::Subagent(child) => {
                         link = Some(CallLink::Subagent {

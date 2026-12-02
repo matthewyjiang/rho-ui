@@ -578,12 +578,6 @@ impl Transcript {
         }
     }
 
-    /// Whether `entry` draws nothing: the card of a session the session
-    /// didn't start.
-    fn draws_nothing(&self, entry: &Entry) -> bool {
-        matches!(entry, Entry::Child(call) if !child_card::shows(call, self.linked(call)))
-    }
-
     /// What the sidebar says of the session `call` links, if it lists it.
     fn linked(&self, call: &ChildCall) -> Option<&Linked> {
         self.sessions.get(call.link().session()?)
@@ -809,13 +803,9 @@ impl Transcript {
     /// turn header keeps the gap above itself, so the gap folds away with
     /// the header of a turn that has no working.
     fn keeps_gap_below(&self, row: usize, entries: &[Entry]) -> bool {
-        let empty = matches!(
-            self.timeline.rows().get(row),
-            Some(Row::Message(entry)) if entries.get(*entry).is_some_and(|e| self.draws_nothing(e))
-        );
         let gap_goes_on =
             self.card_at(row + 1, entries).is_some() || self.is_explained_wake(row + 1, entries);
-        !empty && (self.card_at(row, entries).is_none() || !gap_goes_on)
+        self.card_at(row, entries).is_none() || !gap_goes_on
     }
 
     /// Whether `row` is a wake under a card: the run of rail rows right
@@ -1352,7 +1342,6 @@ impl Transcript {
         };
         match drawn {
             Row::Message(entry) => match &entries[*entry] {
-                shown if self.draws_nothing(shown) => div().into_any_element(),
                 Entry::Notice(_) => self.render_card(row, *entry, entries, handlers, cx),
                 Entry::Child(call) => {
                     let excerpt = self

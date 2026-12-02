@@ -132,11 +132,12 @@ fn a_sessions_call_names_its_session_and_where_its_header_says_it() {
     session.apply(update(
         json!({"type": "tool_call", "id": "c1", "title": "prompt 1a2b3c4d",
         "kind": "other", "status": "completed", "display": card,
-        "content": [{"type": "text", "text": "{}"}, {"type": "session", "session": "w1"}]}),
+        "content": [{"type": "text", "text": "{}"},
+            {"type": "session", "session": "w1", "call": "named"}]}),
     ));
     let tool = |session: &Session| match session.entries() {
-        [Entry::Tool(tool), Entry::Child(_)] => tool.clone(),
-        other => panic!("one call and its session's card: {other:?}"),
+        [Entry::Tool(tool)] => tool.clone(),
+        other => panic!("one call, which started no child: {other:?}"),
     };
     let prompted = tool(&session);
     assert_eq!(prompted.session(), Some(&SessionId::from("w1")));
@@ -154,8 +155,10 @@ fn a_sessions_call_names_its_session_and_where_its_header_says_it() {
 }
 
 /// A call that starts a child places its card after it, once per child:
-/// a subagent an `agent` call runs, and the session a `sessions` call names
-/// first, which later calls on it don't place again. The card that
+/// a subagent an `agent` call runs, and a session a `sessions` call
+/// started; a call that names a session there before it places none, as a
+/// lead prompts a worker it started, or one another session started. The
+/// card that
 /// delivers a subagent's result joins its child's card, and stays in the
 /// transcript, as it opens the turn that reads it;
 /// news of the run before it ends, as its asking its parent to act, stays
@@ -165,10 +168,15 @@ fn a_child_shows_once_as_a_card_that_its_result_joins() {
     let mut session = Session::following(SessionId::from("lead"));
     let call = linking_call;
     let subagent = json!({"type": "subagent", "run": "r1", "session": "sub-1"});
-    let worker = json!({"type": "session", "session": "w1"});
+    let started = json!({"type": "session", "session": "w1", "call": "started"});
+    let named = json!({"type": "session", "session": "w1", "call": "named"});
+    let older = json!({"type": "session", "session": "w2"});
     session.apply(call("c1", &subagent));
-    session.apply(call("c2", &worker));
-    session.apply(call("c3", &worker));
+    session.apply(call("c2", &started));
+    session.apply(call("c3", &named));
+    session.apply(call("c4", &older));
+    // A later update of a call that started a child places no second card.
+    session.apply(call("c2", &started));
     session.apply(update(
         json!({"type": "agent_message_chunk", "message": "m1",
         "text": "Both are on it."}),
@@ -189,7 +197,7 @@ fn a_child_shows_once_as_a_card_that_its_result_joins() {
     let rows: Vec<_> = texts(&session).into_iter().map(|(kind, _)| kind).collect();
     assert_eq!(
         rows,
-        ["tool", "child", "tool", "child", "tool", "agent", "notice", "notice"]
+        ["tool", "child", "tool", "child", "tool", "tool", "agent", "notice", "notice"]
     );
     let absorbed: Vec<bool> = session
         .entries()

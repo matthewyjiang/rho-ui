@@ -31,7 +31,7 @@ What the platform allows:
 
 A session's agents fold under it in the sidebar: the subagents its `agent` tool runs, and the sessions it starts with the `sessions` tool. One level deep: what an agent starts folds under the same top session. The fold opens by itself when you open one of them, and stays as you leave it until rho-ui quits.
 
-In the parent's transcript, each has a card after the call that started it, the same for both kinds, and a subagent's result joins its card rather than arriving apart. The card shows the result's first paragraph; the whole of it is in the subagent's session, which is where find searches it. A `sessions` call names any session it acts on, so only sessions this one started get a card.
+In the parent's transcript, each has a card after the call that started it, the same for both kinds, and a subagent's result joins its card rather than arriving apart. The card shows the result's first paragraph; the whole of it is in the subagent's session, which is where find searches it. A session gets a card only from the call that started it, not from later calls that prompt or wait on it.
 
 A subagent's result returns into its parent's turn, and its session belongs to the parent: it shows only under it, and goes when rho no longer lists its run. A started session is kept, and lists on its own once its parent is gone. Once the parent's turn ends, its finished subagents fold away behind **N finished**, which stays open, once you open it, until rho-ui quits. A started session runs as its runtime's own session agent, so rho-ui names its agent only when it is a rho agent other than the default, such as a lead.
 
