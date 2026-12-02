@@ -44,6 +44,11 @@ mod machines;
 mod mcp_status;
 mod model_refresh;
 mod no_project;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the onboarding's views come in the next change")
+)]
+mod onboarding;
 mod parts;
 mod path_links;
 mod pele;
