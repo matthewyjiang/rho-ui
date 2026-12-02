@@ -127,7 +127,7 @@ enum_glob_use = "allow"                  # use Enum::* inside a function that ma
 opt-level = 3
 debug = "line-tables-only"
 
-# rho-protocol 1.10.0 from matthewyjiang/rho#2158 (session runtimes), on
-# rho main, until it merges and rho 3.10.0 publishes it.
+# rho-protocol 1.10.0 from rho main (with matthewyjiang/rho#2158, session
+# runtimes), until rho 3.10.0 publishes it.
 [patch.crates-io]
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "0065a148af33957111dd249d8740ba14fb2af753" }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "265a3ce67167985df091fccf7056199dfff706b0" }
