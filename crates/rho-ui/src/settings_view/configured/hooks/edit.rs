@@ -27,7 +27,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     suggested_hook_id, HookDraft, HookEvent, HookProblem, HooksConfigScope, HooksFileScope,
-    HooksFileStatus, HooksListResponse, TimeUnit,
+    HooksListResponse, HooksProjectTrust, TimeUnit,
 };
 
 use super::HooksPage;
@@ -60,9 +60,9 @@ pub(super) struct FileSpot {
 /// with how to trust them.
 #[derive(Clone)]
 pub(super) enum Trust {
-    /// rho said its file is untrusted.
+    /// rho said it doesn't trust the project, so its sessions skip the file.
     Untrusted(String),
-    /// It has no file yet, of which rho says nothing more.
+    /// rho didn't say, or said what this rho-ui doesn't know.
     Unknown(String),
 }
 
@@ -95,11 +95,12 @@ impl Where {
                     "every project's hooks file",
                 )
             };
-            let trust = match (&file, listed.map(|it| &it.status)) {
-                (HooksConfigScope::User, _) => None,
-                (_, Some(HooksFileStatus::Untrusted { .. })) => Some(Trust::Untrusted(hint())),
-                (_, Some(HooksFileStatus::Absent) | None) => Some(Trust::Unknown(hint())),
-                _ => None,
+            // rho gives `trust` for a project's file only; the user's always
+            // loads.
+            let trust = match (&file, listed.and_then(|it| it.trust)) {
+                (HooksConfigScope::User, _) | (_, Some(HooksProjectTrust::Trusted)) => None,
+                (_, Some(HooksProjectTrust::Untrusted)) => Some(Trust::Untrusted(hint())),
+                _ => Some(Trust::Unknown(hint())),
             };
             Some(FileSpot {
                 path: tilde(&entries.path, page.shown.home),

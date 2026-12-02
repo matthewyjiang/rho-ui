@@ -17,7 +17,8 @@ use gpui_kit::{
 
 use crate::design::space;
 
-/// Whether Save was tried, after which a field left empty says so too.
+/// Whether the user tried to save (or, in the MCP dialog, to test), after
+/// which a field left empty says so too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tried {
     Not,
@@ -29,7 +30,7 @@ pub(super) struct Lines<S>(Vec<(S, String)>);
 
 impl<S: Copy + Eq> Lines<S> {
     /// One line a field, the first of its `problems`: `spot` says where a
-    /// problem shows and whether only once Save was `tried` (a field left
+    /// problem shows and whether only once the user `tried` (a field left
     /// empty isn't wrong while the user is still filling the form in), and
     /// `said` what it says.
     pub(super) fn of<P>(

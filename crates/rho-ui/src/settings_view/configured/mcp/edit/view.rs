@@ -257,7 +257,7 @@ impl Render for ServerForm {
             Test::Said(tested) => Some(tested.alert("mcp-tested", cx)),
             Test::Idle | Test::Running { .. } => None,
         };
-        let refused = match &self.phase {
+        let refusal = match &self.phase {
             Phase::Editing(Some(why)) => Some(refused("mcp-refused", why)),
             _ => None,
         };
@@ -268,7 +268,7 @@ impl Render for ServerForm {
             .child(form)
             .child(saved_in)
             .children(tested)
-            .children(refused)
+            .children(refusal)
             .child(self.footer(cx))
     }
 }

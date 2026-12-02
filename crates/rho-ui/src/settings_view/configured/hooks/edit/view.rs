@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, rems, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Window,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{takes_tools, HookDraft, HookProblem, HooksConfigScope, TimeUnit};
 
@@ -278,32 +278,37 @@ impl Render for HookForm {
             .child(self.name_field(&lines));
         let place = &self.target.place;
         let trust = self.target.spot(&self.file).trust.as_ref().map(|trust| {
-            let alert = match trust {
-                Trust::Untrusted(hint) => Alert::warning(
-                    "hooks-untrusted-alert",
-                    format!(
-                        "Rho on {place} doesn't run project hooks yet. It saves this one, and \
-                         runs it once you {hint}"
+            let (alert, title) = match trust {
+                Trust::Untrusted(hint) => (
+                    Alert::warning(
+                        "hooks-form-untrusted-alert",
+                        format!(
+                            "Rho on {place} doesn't run project hooks yet. It saves this one, and \
+                             runs it once you {hint}"
+                        ),
                     ),
-                )
-                .title("Not trusted yet"),
-                Trust::Unknown(hint) => Alert::info(
-                    "hooks-untrusted-alert",
-                    format!(
-                        "Rho on {place} runs a project's hooks only once project hooks are \
-                         trusted there. If they aren't, {hint}"
+                    "Not trusted yet",
+                ),
+                Trust::Unknown(hint) => (
+                    Alert::info(
+                        "hooks-form-untrusted-alert",
+                        format!(
+                            "Rho on {place} runs a project's hooks only once project hooks are \
+                             trusted there. If they aren't, {hint}"
+                        ),
                     ),
-                )
-                .title("Runs once trusted"),
+                    "Runs once trusted",
+                ),
             };
             // Kit's Alert doesn't register for tests; its wrapper does.
             div()
-                .id("hooks-untrusted")
+                .id("hooks-form-untrusted")
                 .test_support()
-                .child(alert.small())
+                .aria_label(title)
+                .child(alert.title(title).small())
         });
-        let refused = match &self.phase {
-            Phase::Editing(Some(why)) => Some(refused("hooks-refused", why)),
+        let refusal = match &self.phase {
+            Phase::Editing(Some(why)) => Some(refused("hooks-form-refused", why)),
             _ => None,
         };
         v_flex()
@@ -312,7 +317,7 @@ impl Render for HookForm {
             .gap_3()
             .child(form)
             .children(trust)
-            .children(refused)
+            .children(refusal)
             .child(self.footer(cx))
     }
 }

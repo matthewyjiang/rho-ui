@@ -383,7 +383,7 @@ pub use configured::{
 };
 pub use hold::Answers;
 use hold::Holds;
-use hooks_files::FakeHooksFiles;
+use hooks_files::{FakeHooksFiles, Whose};
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
@@ -1355,6 +1355,16 @@ impl FakeDaemon {
     /// The user's hooks file now.
     pub fn hooks_file(&self) -> Option<String> {
         self.service.lock().hooks_files.user()
+    }
+
+    /// Replaces the hooks file of the project in `workspace` with `text`,
+    /// or deletes it when `None`, as a hand edit does.
+    pub fn edit_project_hooks_file(&self, workspace: &Path, text: Option<&str>) {
+        *self
+            .service
+            .lock()
+            .hooks_files
+            .text(Whose::Project(workspace)) = text.map(str::to_owned);
     }
 
     /// The hooks file of the project in `workspace` now.

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rho_protocol::{
     HookConfigEntry, HookContract, HookStatus, HookTools, HookWarning, HooksFile, HooksFileScope,
-    HooksFileStatus, HooksListResponse,
+    HooksFileStatus, HooksListResponse, HooksProjectTrust,
 };
 use serde_json::Value;
 
@@ -23,6 +23,8 @@ struct Read {
     scope: HooksFileScope,
     status: HooksFileStatus,
     hooks: Vec<HookConfigEntry>,
+    /// A project's: whether the client trusts it, file or not.
+    trust: Option<HooksProjectTrust>,
 }
 
 impl FakeHooksFiles {
@@ -49,7 +51,11 @@ impl FakeHooksFiles {
             .into_iter()
             .map(|file| {
                 let hooks = contracts(&file, workspace);
-                HooksFile::new(file.path, file.scope, file.status, hooks)
+                let listed = HooksFile::new(file.path, file.scope, file.status, hooks);
+                match file.trust {
+                    Some(trust) => listed.with_trust(trust),
+                    None => listed,
+                }
             })
             .collect();
         HooksListResponse::new(files)
@@ -59,10 +65,16 @@ impl FakeHooksFiles {
         let programs = self.programs;
         let text = self.text(whose).clone();
         let path = Self::path(whose);
-        let (scope, trusted) = match whose {
-            Whose::User => (HooksFileScope::User, true),
-            Whose::Project(workspace) => (HooksFileScope::Project, Self::trusted(workspace)),
+        // rho says whether it trusts a project's file, file or not; the
+        // user's always loads.
+        let (scope, trust) = match whose {
+            Whose::User => (HooksFileScope::User, None),
+            Whose::Project(workspace) if Self::trusted(workspace) => {
+                (HooksFileScope::Project, Some(HooksProjectTrust::Trusted))
+            }
+            Whose::Project(_) => (HooksFileScope::Project, Some(HooksProjectTrust::Untrusted)),
         };
+        let trusted = trust != Some(HooksProjectTrust::Untrusted);
         let parsed = text
             .as_deref()
             .map_or(Ok(Vec::new()), |text| check::loads(text, whose, programs));
@@ -81,6 +93,7 @@ impl FakeHooksFiles {
             scope,
             status,
             hooks,
+            trust,
         }
     }
 }

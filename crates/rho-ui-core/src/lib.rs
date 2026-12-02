@@ -131,8 +131,8 @@ pub use rho_protocol::{ConfigTable, McpSecretKind, SyncId, TableChange, TableEnt
 /// it, as rho-protocol has it.
 pub use rho_protocol::{
     ConfiguredMcpServer, HookContract, HookEvent, HookStatus, HookTools, HookWarning, HooksFile,
-    HooksFileScope, HooksFileStatus, HooksListResponse, McpListResponse, McpServerSource,
-    McpTransport,
+    HooksFileScope, HooksFileStatus, HooksListResponse, HooksProjectTrust, McpListResponse,
+    McpServerSource, McpTransport,
 };
 /// The entries of `config.toml`'s MCP servers, as [`Daemon::mcp_config`]
 /// reads them for Settings' Edit, as rho-protocol has them.

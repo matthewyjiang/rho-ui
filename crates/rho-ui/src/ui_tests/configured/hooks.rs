@@ -14,11 +14,16 @@ fn retype(ui: &mut Harness, id: &'static str, text: &str) {
 
 /// A hook added to an untrusted project's file names its program by path,
 /// as rho asks of a project's; the dialog says so while it doesn't, and
-/// warns that the project's hooks don't run yet. It saves to the project's
+/// warns that the project's hooks don't run yet, as rho says though the
+/// project has no file yet. It saves to the project's
 /// file, named after its program, and its row shows it untrusted.
 #[test]
 fn a_hook_is_added_to_the_projects_file() {
     let mut ui = open_with_s1("configured-hooks-add", Script::default());
+    ui.fake().edit_project_hooks_file(Path::new("/w/a"), None);
+    ui.click("configured-refresh");
+    reveal(&mut ui, "hooks-file-project");
+    ui.wait_for_label("hooks-file-project", "/w/a/.rho/hooks.toml: No file");
     reveal(&mut ui, "hooks-add");
     ui.click("hooks-add");
     ui.wait_until("the Add hook dialog", |window, _, _| {
@@ -29,8 +34,12 @@ fn a_hook_is_added_to_the_projects_file() {
     // Kit numbers a radio group's radios, so they go by their labels.
     click_label(&mut ui, "The project's, /w/a/.rho/hooks.toml");
     ui.wait_until("the project's warnings", |window, _, _| {
-        is_visible(window, "hooks-untrusted")
+        is_visible(window, "hooks-form-untrusted")
     });
+    assert_eq!(
+        ui.label("hooks-form-untrusted").as_deref(),
+        Some("Not trusted yet")
+    );
     assert!(
         ui.label("hooks-command-line")
             .is_some_and(|line| line.contains("by path")),
