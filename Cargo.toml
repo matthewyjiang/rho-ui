@@ -127,6 +127,19 @@ enum_glob_use = "allow"                  # use Enum::* inside a function that ma
 opt-level = 3
 debug = "line-tables-only"
 
+# What CI builds (.github/workflows/ci.yml): dev without debug info, which
+# CI never reads (a failed assert names its line without it). On GitHub's
+# runners (run 46845503326) it left 4.7 GB in target against 9.3 GB for dev
+# on Linux, and 5.1 against 7.8 GB on Windows, and rebuilt our crates for
+# `cargo test` in 43 s against 55 s on Linux, and 58 s against 81 s on
+# Windows.
+[profile.ci]
+inherits = "dev"
+debug = false
+
+[profile.ci.package."*"]
+debug = false
+
 # rho-protocol 1.10.0 from rho main (with matthewyjiang/rho#2162, child
 # jobs, and #2153, hooks one at a time and a project's trust), until rho
 # 3.10.0 publishes it.
