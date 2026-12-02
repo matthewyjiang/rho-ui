@@ -350,6 +350,7 @@ mod config_files;
 mod configured;
 mod handoff;
 mod hold;
+mod hooks_files;
 mod listener;
 mod mcp;
 mod mcp_probe;
@@ -382,6 +383,7 @@ pub use configured::{
 };
 pub use hold::Answers;
 use hold::Holds;
+use hooks_files::FakeHooksFiles;
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
@@ -1340,19 +1342,19 @@ impl FakeDaemon {
     pub fn edit_hooks_file(&self, text: Option<&str>) {
         self.service
             .lock()
-            .config_files
-            .edit_hooks(text.map(str::to_owned));
+            .hooks_files
+            .edit_user(text.map(str::to_owned));
     }
 
     /// Puts the programs under `/nonexistent/` in place, so a hooks file
     /// that runs them writes.
     pub fn add_hook_programs(&self) {
-        self.service.lock().config_files.add_programs();
+        self.service.lock().hooks_files.add_programs();
     }
 
     /// The user's hooks file now.
     pub fn hooks_file(&self) -> Option<String> {
-        self.service.lock().config_files.hooks()
+        self.service.lock().hooks_files.user()
     }
 
     /// Lists `models`, each a `(model, label)` of provider `fake`, as the
@@ -3203,6 +3205,7 @@ struct State {
     config: FakeConfig,
     /// The `config.toml` tables and the user's hooks file.
     config_files: FakeConfigFiles,
+    hooks_files: FakeHooksFiles,
     /// The live sync recipients, `[mcp.servers]`, and the sync journal.
     secrets: FakeSecrets,
     /// The models a model setting may take, which every client that read
@@ -3387,6 +3390,7 @@ impl State {
             extra_jobs: Vec::new(),
             config: FakeConfig::new(),
             config_files: FakeConfigFiles::default(),
+            hooks_files: FakeHooksFiles::default(),
             secrets: FakeSecrets::new(script.mcp_config),
             models: watch::Sender::new(Arc::new(model_list(&MODELS))),
             model_refresh: models::FakeModelRefresh::default(),

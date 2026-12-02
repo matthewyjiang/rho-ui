@@ -9,19 +9,19 @@
 //! user's plugin `review` adds `review/lint`. The list is the same for
 //! every workspace.
 //!
-//! The user's hooks file defines `user:notify`. Given a workspace, its
-//! project's hooks file defines `project:fmt`, and is untrusted whatever
-//! the client's environment says, so a test doesn't follow the
-//! environment it runs in; but the project's file in
-//! [`INVALID_HOOKS_WORKSPACE`] doesn't parse, which disables the user's.
+//! The hooks files are listed from their text (`fake_daemon/hooks_files.rs`):
+//! the user's defines `user:notify`; given a workspace, its project's
+//! defines `project:fmt`, and is untrusted whatever the client's
+//! environment says, so a test doesn't follow the environment it runs in;
+//! but the project's file in [`INVALID_HOOKS_WORKSPACE`] is trusted, and
+//! doesn't parse, which disables the user's.
 //! With [`Script::configured`] [`ConfiguredMethods::Unserved`] it is a
 //! daemon from before both, which answers `MethodNotFound`.
 
 use std::path::{Path, PathBuf};
 
 use rho_protocol::{
-    ConfiguredMcpServer, ErrorCode, HookContract, HookEvent, HookStatus, HookTools, HookWarning,
-    HooksFile, HooksFileScope, HooksFileStatus, HooksListParams, HooksListResponse, McpListParams,
+    ConfiguredMcpServer, ErrorCode, HooksListParams, HooksListResponse, McpListParams,
     McpListResponse, McpServerSource, McpTransport, PluginStatus, RpcError, HOOKS_LIST, MCP_LIST,
 };
 
@@ -310,83 +310,8 @@ impl State {
             params.workspace.as_deref(),
             HOOKS_LIST,
         )?;
-        let home = rho_home();
-        let user_path = home.join("hooks.toml");
-        let Some(workspace) = &params.workspace else {
-            return Ok(HooksListResponse::new(vec![user_file(
-                user_path,
-                HooksFileStatus::Loaded,
-            )]));
-        };
-        let project_path = in_workspace(workspace, ".rho/hooks.toml");
-        if workspace == Path::new(INVALID_HOOKS_WORKSPACE) {
-            return Ok(HooksListResponse::new(vec![
-                user_file(
-                    user_path,
-                    HooksFileStatus::Disabled {
-                        by: project_path.clone(),
-                    },
-                ),
-                HooksFile::new(
-                    project_path,
-                    HooksFileScope::Project,
-                    HooksFileStatus::Invalid {
-                        error: "expected `=`, found newline at line 3 column 9".to_owned(),
-                    },
-                    Vec::new(),
-                ),
-            ]));
-        }
-        let fmt = HookContract {
-            id: "project:fmt".to_owned(),
-            status: HookStatus::Untrusted,
-            event: HookEvent::BeforeToolUse,
-            tools: HookTools::Matching {
-                patterns: vec!["edit".to_owned(), "write".to_owned()],
-            },
-            command: vec![
-                in_workspace(workspace, "scripts/fmt.sh")
-                    .display()
-                    .to_string(),
-                "--check".to_owned(),
-            ],
-            working_directory: workspace.clone(),
-            timeout_ms: 30_000,
-            environment: vec!["RHO_TOOL_NAME".to_owned()],
-            warnings: vec![HookWarning::MissingEditTools {
-                tools: vec!["apply_patch".to_owned()],
-            }],
-        };
-        Ok(HooksListResponse::new(vec![
-            user_file(user_path, HooksFileStatus::Loaded),
-            HooksFile::new(
-                project_path,
-                HooksFileScope::Project,
-                HooksFileStatus::Untrusted { error: None },
-                vec![fmt],
-            ),
-        ]))
+        Ok(self.hooks_files.list(params.workspace.as_deref()))
     }
-}
-
-/// The user's hooks file at `path`, with `status`, defining `user:notify`.
-fn user_file(path: PathBuf, status: HooksFileStatus) -> HooksFile {
-    let hook_status = match status {
-        HooksFileStatus::Disabled { .. } => HookStatus::Disabled,
-        _ => HookStatus::Active,
-    };
-    let notify = HookContract {
-        id: "user:notify".to_owned(),
-        status: hook_status,
-        event: HookEvent::RunCompleted,
-        tools: HookTools::All,
-        command: vec!["notify-send".to_owned(), "rho: turn done".to_owned()],
-        working_directory: path.parent().map_or_else(PathBuf::new, Path::to_path_buf),
-        timeout_ms: 5_000,
-        environment: Vec::new(),
-        warnings: Vec::new(),
-    };
-    HooksFile::new(path, HooksFileScope::User, status, vec![notify])
 }
 
 impl FakeDaemon {

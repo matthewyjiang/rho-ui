@@ -64,6 +64,7 @@ fn text(value: &str) -> SettingValue {
 fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
     let laptop = FakeDaemon::start(Script::default());
     let target = FakeDaemon::start(Script::default());
+    let target_hooks = target.hooks_file();
     let profile = json!({"base_url": "https://acme.test/v1"});
     laptop.edit_config_table(ConfigTable::Providers, "acme", Some(profile.clone()));
     laptop.edit_agent_setting("general.permission_mode", text("plan"));
@@ -118,7 +119,11 @@ fn a_stale_store_stops_the_sync_and_a_refused_one_fails_alone() {
             failed.iter().map(|key| key.id.as_str()).collect::<Vec<_>>(),
             ["file"]
         );
-        assert_eq!(target.hooks_file(), None);
+        assert_eq!(
+            target.hooks_file(),
+            target_hooks,
+            "the refused file isn't written"
+        );
         assert_eq!(
             target.agent_setting("general.permission_mode"),
             Some(text("plan"))

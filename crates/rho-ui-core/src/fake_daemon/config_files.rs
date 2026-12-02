@@ -1,17 +1,15 @@
-//! The fake daemon's `config.toml` tables (`rho/config/table/*`) and the
-//! user's hooks file (`rho/hooks/file/*`): each its own revision, a digest
-//! of what it holds, which a write must send back, as rho's daemon checks
-//! them.
+//! The fake daemon's `config.toml` tables (`rho/config/table/*`): each its
+//! own revision, a digest of what it holds, which a write must send back,
+//! as rho's daemon checks them.
 
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
 };
 
 use rho_protocol::{
-    ConfigRevision, ConfigTable, ConfigTableGetResponse, ConfigTableSetParams, ErrorCode,
-    HooksFileGetResponse, HooksFileSetParams, RpcError, TableChange, TableEntry,
+    ConfigRevision, ConfigTable, ConfigTableGetResponse, ConfigTableSetParams, ErrorCode, RpcError,
+    TableChange, TableEntry,
 };
 use serde_json::Value;
 
@@ -39,13 +37,10 @@ impl Table {
     }
 }
 
-/// The fake's tables and hooks file.
+/// The fake's tables.
 #[derive(Debug, Default)]
 pub(super) struct FakeConfigFiles {
     tables: HashMap<ConfigTable, Table>,
-    hooks: Option<String>,
-    /// The programs under `/nonexistent/` are there after all.
-    programs_present: bool,
 }
 
 impl FakeConfigFiles {
@@ -125,58 +120,5 @@ impl FakeConfigFiles {
             .iter()
             .find(|entry| entry.key == key)
             .map(|entry| entry.value.clone())
-    }
-
-    /// Answers `rho/hooks/file/get`.
-    pub(super) fn get_hooks(&self) -> HooksFileGetResponse {
-        HooksFileGetResponse::new(
-            PathBuf::from("/home/fake/.rho/hooks.toml"),
-            revision(&self.hooks),
-            self.hooks.clone(),
-        )
-    }
-
-    /// Answers `rho/hooks/file/set`. A hook whose program is under
-    /// `/nonexistent/` is missing here, until [`Self::add_programs`], so
-    /// the file is refused, as rho refuses a program named by a path the
-    /// machine lacks; as there, the text is checked before the revision.
-    pub(super) fn set_hooks(
-        &mut self,
-        params: HooksFileSetParams,
-    ) -> Result<ConfigRevision, RpcError> {
-        if params
-            .text
-            .as_deref()
-            .is_some_and(|text| !self.programs_present && text.contains("/nonexistent/"))
-        {
-            return Err(RpcError::new(
-                ErrorCode::InvalidParams,
-                "a hook's program under /nonexistent/ doesn't exist on this machine",
-            ));
-        }
-        if params.revision != revision(&self.hooks) {
-            return Err(RpcError::new(
-                ErrorCode::ConfigConflict,
-                "the hooks file changed since it was read",
-            ));
-        }
-        self.hooks = params.text;
-        Ok(revision(&self.hooks))
-    }
-
-    /// Replaces the hooks file with `text`, or deletes it, as a hand edit
-    /// does.
-    pub(super) fn edit_hooks(&mut self, text: Option<String>) {
-        self.hooks = text;
-    }
-
-    /// Puts the programs under `/nonexistent/` in place.
-    pub(super) fn add_programs(&mut self) {
-        self.programs_present = true;
-    }
-
-    /// The hooks file's text.
-    pub(super) fn hooks(&self) -> Option<String> {
-        self.hooks.clone()
     }
 }

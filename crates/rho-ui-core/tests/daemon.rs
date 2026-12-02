@@ -1588,3 +1588,32 @@ fn a_test_stores_nothing_and_borrows_no_other_servers_secrets() {
         "nothing stored"
     );
 }
+
+/// A hook's edit writes over the hook its draft was read from, or
+/// nothing: a hand edit made while the form was open is kept.
+#[test]
+fn a_hook_edit_keeps_a_hand_edit_made_since_its_read() {
+    use rho_ui_core::{HookDraft, HookEditError, HookFile, HookSave};
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        let read = daemon
+            .hooks_config(&HookFile::User)
+            .await
+            .expect("it reads")
+            .expect("it serves");
+        let mut draft = HookDraft::from_entry(&read.hooks[0]);
+        draft.timeout = "9".to_owned();
+        fake.edit_hooks_file(Some(HAND_EDITED_HOOKS));
+        let saved = daemon
+            .save_hook(&HookFile::User, &draft, HookSave::Edit)
+            .await;
+        assert!(matches!(saved, Err(HookEditError::Changed(_))), "{saved:?}");
+    });
+    assert_eq!(fake.hooks_file().as_deref(), Some(HAND_EDITED_HOOKS));
+}
+
+/// The user's hooks file after a hand edit of `notify`'s command.
+const HAND_EDITED_HOOKS: &str =
+    "version = 1\n\n[[hook]]\nid = \"notify\"\non = \"run_completed\"\n\
+                                 command = [\"notify-send\", \"done\"]\ntimeout = \"5s\"\n";

@@ -21,36 +21,7 @@ use rho_protocol::{
     AgentRuntime, ApprovalAsk, ApprovalSource, Ask, AuthChooseStoreParams, AuthChooseStoreResponse,
     AuthKeyParams, AuthKeyResponse, AuthListParams, AuthListResponse, AuthLoginCancelParams,
     AuthLoginCancelResponse, AuthLoginParams, AuthLoginResponse, AuthLogoutParams,
-    AuthLogoutResponse, BackgroundStatus, BuildId, CardTone, ChildInfo, ChildRole, ClientInfo,
-    ConfigGetParams, ConfigSchema, ConfigSetParams, ConfigSetResponse, ConfigTableGetParams,
-    ConfigTableGetResponse, ConfigTableSetParams, ConfigTableSetResponse, ConfigWatch,
-    ContentBlock, DaemonEnding, DaemonFeature, DaemonStatus, DaemonStatusAnswer, DetachReason,
-    DetailedSessionSummary, ErrorCode, HooksFileGetParams, HooksFileGetResponse,
-    HooksFileSetParams, HooksFileSetResponse, HooksListParams, HooksListResponse, InputAnswer,
-    InputAsker, InputRequest, InputRequestId, InputTimeout, JobWatch, ListedBackgroundWork,
-    ListedSessionBackground, LoginStream, McpConfigGetParams, McpConfigGetResponse,
-    McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse, McpProbeParams,
-    McpProbeResponse, McpSecretDeleteParams, McpSecretDeleteResponse, McpSecretSetParams,
-    McpSecretSetResponse, ModelListParams, ModelWatch, Operation, PermissionMode, PlanApprovalAsk,
-    PluginsInstallParams, PluginsInstallResponse, PluginsListParams, PluginsListResponse,
-    PluginsRemoveParams, PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse,
-    PluginsUpdateParams, PluginsUpdateResponse, ProtocolVersion, QuestionAsk, ReplaceParams,
-    ReplaceResponse, RestartCost, RpcError, RuntimeListParams, RuntimeListResponse, SecretAsk,
-    Service, SessionAnswerParams, SessionAnswerResponse, SessionAttachParams,
-    SessionAttachResponse, SessionBackgroundListAnswer, SessionBackgroundStopParams,
-    SessionBackgroundStopResponse, SessionCancelParams, SessionCancelResponse, SessionCapability,
-    SessionChange, SessionEvent, SessionForkParams, SessionForkResponse, SessionHoldParams,
-    SessionHoldResponse, SessionHooksReloadParams, SessionHooksReloadResponse,
-    SessionListDetailedResponse, SessionMarkParams, SessionMarkResponse, SessionMcpCatalog,
-    SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse,
-    SessionMcpInventoryAnswer, SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams,
-    SessionMcpResourceParams, SessionMcpResourceResponse, SessionNewParams, SessionNewQuery,
-    SessionNewResponse, SessionProcessesParams, SessionProcessesResponse, SessionPromptParams,
-    SessionPromptResponse, SessionPullRequestLinkParams, SessionPullRequestLinkResponse,
-    SessionPullRequestListParams, SessionPullRequestListResponse, SessionPullRequestShowParams,
-    SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
-    SessionPullRequestUnlinkResponse, SessionSearchParams, SessionSearchResponse,
-    SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams,
+    AuthLogoutResponse, BackgroundStatus, BuildId, CardTone, ChildInfo, ChildRole, ClientInfo, ConfigGetParams, ConfigSchema, ConfigSetParams, ConfigSetResponse, ConfigTableGetParams, ConfigTableGetResponse, ConfigTableSetParams, ConfigTableSetResponse, ConfigWatch, ContentBlock, DaemonEnding, DaemonFeature, DaemonStatus, DaemonStatusAnswer, DetachReason, DetailedSessionSummary, ErrorCode, HooksFileGetParams, HooksFileGetResponse, HooksFileSetParams, HooksFileSetResponse, HooksListParams, HooksListResponse, InputAnswer, InputAsker, InputRequest, InputRequestId, InputTimeout, JobWatch, ListedBackgroundWork, ListedSessionBackground, LoginStream, McpConfigGetParams, McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse, McpProbeParams, McpProbeResponse, McpSecretDeleteParams, McpSecretDeleteResponse, McpSecretSetParams, McpSecretSetResponse, ModelListParams, ModelWatch, Operation, PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse, PluginsListParams, PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse, ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError, RuntimeListParams, RuntimeListResponse, SecretAsk, Service, SessionAnswerParams, SessionAnswerResponse, SessionAttachParams, SessionAttachResponse, SessionBackgroundListAnswer, SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams, SessionCancelResponse, SessionCapability, SessionChange, SessionEvent, SessionForkParams, SessionForkResponse, SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams, SessionHooksReloadResponse, SessionListDetailedResponse, SessionMarkParams, SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse, SessionMcpInventoryAnswer, SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams, SessionMcpResourceParams, SessionMcpResourceResponse, SessionNewParams, SessionNewQuery, SessionNewResponse, SessionProcessesParams, SessionProcessesResponse, SessionPromptParams, SessionPromptResponse, SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams, SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse, SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams, SessionSearchResponse, SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams, HooksConfigGetParams, HooksConfigGetResponse, HooksConfigSetParams, HooksConfigSetResponse,
     SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, Subscription,
     SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
     SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
@@ -1851,15 +1822,30 @@ impl SettingsService for Fake {
         &self,
         _: HooksFileGetParams,
     ) -> Result<HooksFileGetResponse, RpcError> {
-        Ok(self.lock().config_files.get_hooks())
+        Ok(self.lock().hooks_files.get_user_file())
     }
 
     async fn write_hooks_file(
         &self,
         params: HooksFileSetParams,
     ) -> Result<HooksFileSetResponse, RpcError> {
-        let revision = self.lock().config_files.set_hooks(params)?;
+        let revision = self.lock().hooks_files.set_user_file(params)?;
         Ok(HooksFileSetResponse::new(revision))
+    }
+
+    async fn read_hooks_config(
+        &self,
+        params: HooksConfigGetParams,
+    ) -> Result<HooksConfigGetResponse, RpcError> {
+        self.lock().hooks_files.get_config(&params.scope)
+    }
+
+    async fn write_hooks_config(
+        &self,
+        params: HooksConfigSetParams,
+    ) -> Result<HooksConfigSetResponse, RpcError> {
+        let revision = self.lock().hooks_files.set_config(&params)?;
+        Ok(HooksConfigSetResponse::new(revision))
     }
 
     async fn list_models(&self, _: ModelListParams) -> Result<ModelWatch, RpcError> {
