@@ -48,9 +48,17 @@ impl SidebarView {
             return div().h(rems(CHILD_ROW_REMS)).into_any_element();
         };
         let prs = self.prs.read(cx);
+        let (glyph, says) = ends(child.role());
+        let glyph = div()
+            .id(SharedString::from(format!("{}-ends", row.element_id)))
+            .test_support()
+            .aria_label(says)
+            .flex_shrink_0()
+            .child(Icon::new(glyph).xsmall())
+            .into_any_element();
         let meta = child_meta(
             &row.element_id,
-            ends(child),
+            glyph,
             child,
             row.runtime,
             prs.mark(&row.id).as_ref(),
@@ -160,25 +168,23 @@ impl SidebarView {
     }
 }
 
-/// A line nested under a row, named `label`, with `chevron` when a click
-/// opens or closes what it heads.
-/// How `child` ends, as an icon and in words: a subagent's result returns
-/// into its parent's turn; a session its parent started is kept.
-pub(crate) fn ends(child: &Child) -> (Lucide, &'static str) {
-    match child.role() {
+/// How a child of `role` ends, as an icon and in words: a subagent's
+/// result returns into its parent's turn; a session its parent started is
+/// kept.
+pub(crate) fn ends(role: ChildRole) -> (Lucide, &'static str) {
+    match role {
         ChildRole::Delegated => (Lucide::CornerDownLeft, "Result returns here"),
         ChildRole::Started => (Lucide::MessageSquare, "Kept as a session"),
     }
 }
 
 /// What a child is, in one line, as its row and its card in its parent's
-/// transcript say it: `glyph`, an icon and what it says, then the agent it
-/// names, its runtime, a worktree of its own, and a started session's pull
-/// request's state, as `pr` marks it; `id`, its element ID, prefixes
-/// theirs.
+/// transcript say it: `glyph`, then the agent it names, its runtime, a
+/// worktree of its own, and a started session's pull request's state, as
+/// `pr` marks it; `id`, its element ID, prefixes theirs.
 pub(crate) fn child_meta(
     id: &SharedString,
-    (glyph, says): (Lucide, &'static str),
+    glyph: AnyElement,
     child: &Child,
     runtime: Option<Runtime>,
     pr: Option<&Mark<'_>>,
@@ -195,14 +201,7 @@ pub(crate) fn child_meta(
         .gap_1()
         .text_xs()
         .text_color(theme.muted_foreground)
-        .child(
-            div()
-                .id(part("ends"))
-                .test_support()
-                .aria_label(says)
-                .flex_shrink_0()
-                .child(Icon::new(glyph).xsmall()),
-        )
+        .child(glyph)
         .when_some(label, |meta, label| {
             meta.child(
                 div()
@@ -237,6 +236,8 @@ pub(crate) fn child_meta(
         })
 }
 
+/// A line nested under a row, named `label`, with `chevron` when a click
+/// opens or closes what it heads.
 fn nested_line(
     id: SharedString,
     label: String,

@@ -3429,8 +3429,14 @@ impl State {
         newest.max().map_or(now, |newest| now.max(newest + 1))
     }
 
-    /// [`FakeDaemon::start_session`].
-    fn start_session(&mut self, parent: &str, id: &str, title: &str, started: Started) {
+    /// [`FakeDaemon::start_session`]: the session it started.
+    fn start_session(
+        &mut self,
+        parent: &str,
+        id: &str,
+        title: &str,
+        started: Started,
+    ) -> &mut FakeSession {
         let date = self.next_date();
         let cwd = self
             .sessions
@@ -3450,6 +3456,7 @@ impl State {
             session.say(&format!("{id}-m1"), "Started.");
         }
         self.sessions.insert(id.to_owned(), session);
+        self.sessions.get_mut(id).expect("the session just started")
     }
 
     fn next_turn(&mut self) -> Turn {

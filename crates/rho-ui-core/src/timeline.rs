@@ -1,11 +1,11 @@
 //! A transcript's rows and turns. A user message, a reply, a notice, a
-//! compaction or a surface is a row of its own; each run of tool calls and thoughts between
-//! them is one work row, which a UI draws as a single line that expands. A
-//! surface's row comes right after the work row its `ui` call ends, and
-//! lies within its turn's working: a UI that folds the working keeps the
-//! surface showing. Each prompt
-//! starts a turn, as does each turn the daemon began itself
-//! ([`Entry::Wake`]); a UI can fold a turn's working once it finishes.
+//! compaction, a surface or a child's card is a row of its own; each run of
+//! tool calls and thoughts between them is one work row, which a UI draws
+//! as a single line that expands. A surface's row comes right after the
+//! work row its `ui` call ends, and lies within its turn's working: a UI
+//! that folds the working keeps the surface showing. Each prompt starts a
+//! turn, as does each turn the daemon began itself ([`Entry::Wake`]); a UI
+//! can fold a turn's working once it finishes.
 
 use std::{ops::Range, path::Path};
 
@@ -40,8 +40,8 @@ impl Entry {
 /// One transcript row: entry indices into the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
-    /// A user message, a reply, a notice, a compaction, a surface, or a
-    /// turn's wake.
+    /// A user message, a reply, a notice, a compaction, a surface, a
+    /// child's card, or a turn's wake.
     Message(usize),
     /// Consecutive tool calls and thoughts.
     Work(Range<usize>),

@@ -363,11 +363,6 @@ impl ToolCall {
         self.link.as_ref()?.session()
     }
 
-    /// What the call links to, once it finished well.
-    pub fn link(&self) -> Option<&CallLink> {
-        self.link.as_ref()
-    }
-
     /// The file a read names, as its one location from the daemon, which
     /// joins the path the model wrote onto the session's folder, with `.`
     /// and `..` taken by name ([`platform::lexical_path`]); `None` for
@@ -615,7 +610,7 @@ impl Notice {
     }
 
     /// What the notification card as a whole is about, when rho says.
-    pub fn subject(&self) -> Option<&NotificationSubject> {
+    fn subject(&self) -> Option<&NotificationSubject> {
         self.notification.as_ref().map(|info| &info.subject)
     }
 
@@ -745,7 +740,8 @@ pub enum Entry {
     /// nowhere.
     Surface(SurfaceRef),
     /// A child a call started, placed after the call: a subagent, or a
-    /// session the parent started. Its card shows it.
+    /// session a call named first, which a view shows only if the session
+    /// started it, as rho doesn't say which call did. Its card shows it.
     Child(ChildCall),
     /// The daemon began a turn of its own, as it does when the session's
     /// background work finishes or a subagent asks its parent to act, to
@@ -2196,11 +2192,14 @@ impl Session {
             self.show_surface(update.id.as_str(), surface, messages);
         }
         let linked = match &self.entries[at] {
-            Entry::Tool(tool) => tool.link.clone(),
+            Entry::Tool(tool) => tool
+                .link
+                .clone()
+                .map(|link| (link, tool.label().to_owned())),
             _ => None,
         };
-        if let Some(link) = linked {
-            self.place_child(update.id.as_str(), link);
+        if let Some((link, label)) = linked {
+            self.place_child(link, label);
         }
         at
     }

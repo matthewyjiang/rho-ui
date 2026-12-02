@@ -3,6 +3,11 @@
 //! shows as a card after its call ([`Entry::Child`]). A subagent's result,
 //! which rho delivers later as a card, joins its child's card instead of
 //! showing apart.
+//!
+//! rho's [`rho_protocol::SessionRef`] doesn't say whether the call started
+//! the session it names, so the first call naming any session places a
+//! card, and a view shows it only for a session it knows this one started.
+//! A `started` mark there would let only those be placed.
 
 use rho_protocol::display::NotificationSubject;
 
@@ -51,15 +56,16 @@ impl CallLink {
 /// once it returned.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChildCall {
-    call: String,
     link: CallLink,
+    label: String,
     result: Option<ChildResult>,
 }
 
 impl ChildCall {
-    /// The id of the call that started it.
-    pub fn call(&self) -> &str {
-        &self.call
+    /// The call that started it, in one line ([`super::ToolCall::label`]),
+    /// to title it while nothing else does.
+    pub fn label(&self) -> &str {
+        &self.label
     }
 
     /// What the call links to.
@@ -82,27 +88,25 @@ impl ChildCall {
 /// What a subagent returned, from the card that delivered it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChildResult {
-    /// The card's title, such as "Completed · explorer".
-    pub title: String,
     /// What it returned, in Markdown, if anything.
     pub text: Option<String>,
-    /// How it reads: a failure reads as one.
+    /// How the card read: a failed run's reads as an error.
     pub tone: NoticeTone,
 }
 
 impl Session {
-    /// Places a card for the child call `call` links, after it, unless one
-    /// shows that child already: a lead prompts and waits on the same
-    /// worker many times, and its first call names it.
-    pub(super) fn place_child(&mut self, call: &str, link: CallLink) {
+    /// Places a card for the child a call links, `label` in one line, after
+    /// it, unless one shows that child already: a lead prompts and waits on
+    /// the same worker many times, and its first call names it.
+    pub(super) fn place_child(&mut self, link: CallLink, label: String) {
         let placed = self
             .entries
             .iter()
             .any(|entry| matches!(entry, Entry::Child(child) if child.link.same_child(&link)));
         if !placed {
             self.entries.push(Entry::Child(ChildCall {
-                call: call.to_owned(),
                 link,
+                label,
                 result: None,
             }));
         }
@@ -125,7 +129,6 @@ impl Session {
         });
         if let Some(child) = child {
             child.result = Some(ChildResult {
-                title: card.title().to_owned(),
                 text: card.description().map(str::to_owned),
                 tone: card.tone(),
             });

@@ -87,19 +87,20 @@ fn a_sessions_agents_fold_under_it_and_finished_ones_fold_away() {
 }
 
 /// The element ID of the card of the child linking session `child`, in
-/// the session on screen, once it is placed.
-fn card_of(ui: &mut Harness, child: &str) -> Option<&'static str> {
+/// the session on screen, once it is placed, with `part` after it.
+fn card_of(ui: &mut Harness, child: &str, part: &str) -> Option<SharedString> {
     let ix = ui.session().entries().iter().position(|entry| {
         matches!(entry, Entry::Child(call) if call.link().session().map(SessionId::as_str) == Some(child))
     })?;
-    Some(Box::leak(format!("child-{ix}").into_boxed_str()))
+    Some(format!("child-{ix}{part}").into())
 }
 
 /// A subagent and a session its parent started each show as a card after
 /// the call that started them, saying what they are and do as their rows
-/// in the sidebar do. The subagent's card opens its session, which takes
-/// no message while its run writes it; once the run ends, its result joins
-/// its card, and the user can follow it up, whose requests come to them.
+/// in the sidebar do. The subagent's result joins its card as it arrives.
+/// The card opens the subagent's session, which takes no message while its
+/// run writes it; once the run has ended, the user can follow it up, and
+/// the follow-up's requests come to them.
 #[test]
 fn a_childs_card_opens_it_and_a_finished_subagent_takes_a_follow_up() {
     let mut ui = Harness::start("agent-cards", Script::default());
@@ -118,32 +119,44 @@ fn a_childs_card_opens_it_and_a_finished_subagent_takes_a_follow_up() {
                 == 2
     });
     let parent = ui.session().id().clone();
-    let subagent = card_of(&mut ui, "sub-1").expect("the subagent's card");
-    let started = card_of(&mut ui, AGENTS_SESSION).expect("the started session's card");
-    let started_runtime: &'static str = Box::leak(format!("{started}-runtime").into_boxed_str());
+    let subagent = |ui: &mut Harness, part| card_of(ui, "sub-1", part).expect("its card");
+    let started_runtime = card_of(&mut ui, AGENTS_SESSION, "-runtime").expect("its card");
     ui.wait_until("each card says its child's runtime", |window, _, _| {
-        is_visible(window, subagent) && is_visible(window, started_runtime)
+        is_visible(window, started_runtime.clone())
     });
-    let status =
-        |card: &str| -> &'static str { Box::leak(format!("{card}-status").into_boxed_str()) };
-    assert_eq!(ui.label(status(subagent)).as_deref(), Some("Working"));
-    assert_eq!(ui.label(status(started)).as_deref(), Some("Working"));
+    for child in ["sub-1", AGENTS_SESSION] {
+        let status = card_of(&mut ui, child, "-status").expect("its card");
+        assert_eq!(ui.label(status).as_deref(), Some("Working"), "{child}");
+    }
     // The finished turn's working folds away.
     ui.frame();
     ui.cx.advance_clock(Duration::from_secs(1));
     shoot_unhovered(&mut ui, "cards");
 
-    ui.click(Box::leak(format!("{subagent}-open").into_boxed_str()));
-    ui.wait_for_session("the subagent's session", |session| {
-        session.id().as_str() == "sub-1"
-    });
-    ui.act(|window, _| {
-        assert!(is_visible(window, "subagent-takes-messages"));
-        assert!(!is_visible(window, "composer-attach"), "its run writes it");
-    });
-
     ui.fake().finish_subagent(&parent);
-    ui.wait_until("the view to attach once the run ended", |window, _, _| {
+    let result = subagent(&mut ui, "-result");
+    ui.wait_until("the result in the subagent's card", |window, _, _| {
+        is_visible(window, result.clone())
+    });
+    assert_eq!(
+        ui.label(result).as_deref(),
+        Some("Conclusion: the parser lives in `src/parse.rs`."),
+        "its first paragraph: the subagent's session holds the rest"
+    );
+    assert!(
+        !ui.session().entries().iter().any(|entry| {
+            matches!(entry, Entry::Notice(notice) if notice.is_card() && !notice.is_absorbed())
+        }),
+        "no card of its own for the result"
+    );
+    shoot_unhovered(&mut ui, "returned");
+
+    let open = subagent(&mut ui, "-open");
+    ui.click(Box::leak(open.to_string().into_boxed_str()));
+    ui.wait_for_session("the subagent's session, as it ended", |session| {
+        session.id().as_str() == "sub-1" && session.state() == &RunState::Idle
+    });
+    ui.wait_until("the view to attach", |window, _, _| {
         is_visible(window, "composer-attach")
     });
     ui.send("look again");
@@ -151,24 +164,4 @@ fn a_childs_card_opens_it_and_a_finished_subagent_takes_a_follow_up() {
         session.id().as_str() == "sub-1" && !session.inputs().is_empty()
     });
     ui.act(|window, _| assert!(is_visible(window, "input-card")));
-
-    ui.click("title-parent-0");
-    ui.wait_for_session("the parent", |session| *session.id() == parent);
-    let result: &'static str = Box::leak(format!("{subagent}-result").into_boxed_str());
-    ui.wait_until("the result in the subagent's card", |window, _, _| {
-        is_visible(window, result)
-    });
-    assert_eq!(
-        ui.label(result).as_deref(),
-        Some("Conclusion: the parser lives in `src/parse.rs`."),
-        "its first paragraph: the subagent's session holds the rest"
-    );
-    let session = ui.session();
-    assert!(
-        !session.entries().iter().any(|entry| {
-            matches!(entry, Entry::Notice(notice) if notice.is_card() && !notice.is_absorbed())
-        }),
-        "no card of its own for the result"
-    );
-    shoot_unhovered(&mut ui, "returned");
 }

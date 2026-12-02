@@ -188,6 +188,16 @@ enum Role {
     Side(WeakEntity<SessionView>),
 }
 
+/// What a view does once the daemon unloaded its session
+/// ([`SessionView::unloaded`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unloaded {
+    /// Attach to it: the user writes it now.
+    Attach,
+    /// Nothing until it is opened again.
+    Stale,
+}
+
 /// Who writes a subagent's session, as the view follows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Writer {
@@ -869,20 +879,19 @@ impl SessionView {
 
     /// The daemon stopped sending the session's events, as it unloaded
     /// it. An observed subagent's run ended: on rho's own loop, the user
-    /// writes it from here, so the view attaches to it, which it returns
-    /// true for. Otherwise what it shows may be out of date: it is read
-    /// afresh once opened again.
-    pub(crate) fn unload(&mut self, cx: &mut Context<'_, Self>) -> bool {
+    /// writes it from here, so the view is to attach to it. Otherwise what
+    /// it shows may be out of date: it is read afresh once opened again.
+    pub(crate) fn unloaded(&mut self, cx: &mut Context<'_, Self>) -> Unloaded {
         let on_rho = self.on_rho();
         match &mut self.role {
             Role::Subagent(_, writer @ Writer::Run) if on_rho => {
                 *writer = Writer::User;
                 cx.notify();
-                true
+                Unloaded::Attach
             }
             _ => {
                 self.unloaded = true;
-                false
+                Unloaded::Stale
             }
         }
     }

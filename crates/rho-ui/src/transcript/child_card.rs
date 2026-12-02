@@ -15,7 +15,7 @@ use gpui_kit::{
     div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled,
 };
-use rho_ui_core::{CallLink, Child, ChildCall, Runtime};
+use rho_ui_core::{CallLink, Child, ChildCall, ChildRole, NoticeTone, Runtime};
 
 use crate::design::space;
 use crate::rail::{Link, OpenHandler};
@@ -47,13 +47,12 @@ pub(crate) fn shows(call: &ChildCall, linked: Option<&Linked>) -> bool {
 }
 
 /// The card of `call`, entry `ix`, with what the sidebar says of its
-/// session, if it lists it: the call's `fallback` title until it does.
-/// `open` opens its session.
+/// session, if it lists it: titled by the call until it does. `open` opens
+/// its session.
 pub(crate) fn render(
     ix: usize,
     call: &ChildCall,
     linked: Option<&Linked>,
-    fallback: SharedString,
     open: &OpenHandler,
     cx: &App,
 ) -> AnyElement {
@@ -61,22 +60,33 @@ pub(crate) fn render(
     let id = SharedString::from(format!("child-{ix}"));
     let status = linked.and_then(|linked| linked.status);
     let asks = matches!(status, Some(Status::NeedsYou(_)));
-    let title = linked.map_or(fallback, |linked| linked.title.clone());
+    let title = linked.map_or_else(
+        || SharedString::from(call.label().to_owned()),
+        |linked| linked.title.clone(),
+    );
     let child = linked.and_then(|linked| linked.child.as_ref());
     let runtime = linked.and_then(|linked| linked.runtime);
+    let glyph = || {
+        Icon::new(Lucide::Bot)
+            .xsmall()
+            .flex_shrink_0()
+            .into_any_element()
+    };
     let meta = match child {
-        Some(child) => child_meta(&id, (Lucide::Bot, "An agent"), child, runtime, None, theme),
+        Some(child) => child_meta(&id, glyph(), child, runtime, None, theme),
         None => h_flex()
             .gap_1()
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(Icon::new(Lucide::Bot).xsmall()),
+            .child(glyph()),
     };
-    let (ends, ends_says) = match child {
-        Some(child) => sidebar::ends(child),
-        None if call.is_subagent() => (Lucide::CornerDownLeft, "Result returns here"),
-        None => (Lucide::MessageSquare, "Kept as a session"),
+    // A session's card shows only once the sidebar says this one started it.
+    let role = if call.is_subagent() {
+        ChildRole::Delegated
+    } else {
+        ChildRole::Started
     };
+    let (ends, ends_says) = sidebar::ends(role);
     let target = match call.link() {
         CallLink::Subagent { session, .. } => session.clone().map(|session| Link::Subagent {
             session,
@@ -84,10 +94,12 @@ pub(crate) fn render(
         }),
         CallLink::Session(session) => Some(Link::Session(session.clone())),
     };
-    let excerpt = call
-        .result()
+    let result = call.result();
+    let excerpt = result
         .and_then(|result| result.text.as_deref())
         .and_then(excerpt);
+    // As the sidebar says a failed run, should it no longer list it.
+    let failed = result.is_some_and(|result| result.tone == NoticeTone::Error);
     v_flex()
         .id(id.clone())
         .test_support()
@@ -116,7 +128,11 @@ pub(crate) fn render(
                     .test_support()
                     .aria_label(text.clone())
                     .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .text_color(if failed {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    })
                     .line_clamp(2)
                     .child(text),
             )

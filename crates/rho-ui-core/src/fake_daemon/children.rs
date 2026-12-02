@@ -44,9 +44,7 @@ impl FakeSession {
             shown,
         );
     }
-}
 
-impl FakeSession {
     /// Calls `sessions`, as call `call`, to start session `child`, titled
     /// `title`: the call names it once it returns.
     pub(super) fn start_through_sessions(&mut self, call: &str, child: &str, title: &str) {

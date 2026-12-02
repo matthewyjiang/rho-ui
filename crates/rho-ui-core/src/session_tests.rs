@@ -82,7 +82,7 @@ fn texts(session: &Session) -> Vec<(&'static str, String)> {
             Entry::Notice(n) => ("notice", n.title().to_owned()),
             Entry::Compaction(_) => ("compaction", String::new()),
             Entry::Surface(shown) => ("surface", shown.surface().to_owned()),
-            Entry::Child(child) => ("child", child.call().to_owned()),
+            Entry::Child(child) => ("child", child.label().to_owned()),
             Entry::Wake => ("wake", String::new()),
         })
         .collect()

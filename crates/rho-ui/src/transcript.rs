@@ -559,6 +559,12 @@ impl Transcript {
             return false;
         }
         self.sessions = sessions;
+        self.remeasure_children(entries, cx);
+        true
+    }
+
+    /// Measures the children's cards again, as what one says changed.
+    fn remeasure_children(&self, entries: &[Entry], cx: &mut App) {
         for (ix, entry) in entries.iter().enumerate() {
             if matches!(entry, Entry::Child(_)) {
                 if let Some(row) = self.timeline.row_of(ix) {
@@ -566,7 +572,6 @@ impl Transcript {
                 }
             }
         }
-        true
     }
 
     /// Whether `entry` draws nothing: a result its child's
@@ -723,6 +728,13 @@ impl Transcript {
             self.scan(ix, entries, cx);
             let markdown = self.markdown(ix, entry, cx);
             self.markdown.push(markdown);
+        }
+        // A subagent's result that arrived joined its child's card.
+        let absorbed = entries[seen_entries.min(entries.len())..]
+            .iter()
+            .any(|entry| matches!(entry, Entry::Notice(notice) if notice.is_absorbed()));
+        if absorbed {
+            self.remeasure_children(entries, cx);
         }
         let rows = self.timeline.rows().len();
         let counts: Vec<usize> = (rows - synced.added..rows)
@@ -1348,13 +1360,7 @@ impl Transcript {
                 shown if self.draws_nothing(shown) => div().into_any_element(),
                 Entry::Notice(_) => self.render_card(row, *entry, entries, handlers, cx),
                 Entry::Child(call) => {
-                    let started = entries[..*entry].iter().rev().find_map(|e| match e {
-                        Entry::Tool(tool) if tool.id() == call.call() => Some(tool.label()),
-                        _ => None,
-                    });
-                    let fallback = SharedString::from(started.unwrap_or_default().to_owned());
-                    let linked = self.linked(call);
-                    child_card::render(*entry, call, linked, fallback, &handlers.open, cx)
+                    child_card::render(*entry, call, self.linked(call), &handlers.open, cx)
                 }
                 message => {
                     let attachments = self.attachments.get(*entry).map_or(&[][..], Vec::as_slice);

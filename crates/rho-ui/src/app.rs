@@ -92,7 +92,7 @@ use crate::{
     },
     session_list::DraftRow,
     session_search::{self, OpenHit},
-    session_view::{Link, Loading, SessionEvent, SessionView},
+    session_view::{Link, Loading, SessionEvent, SessionView, Unloaded},
     settings::{Appearance, Settings},
     settings_sync::SettingsSync,
     settings_view,
@@ -1229,11 +1229,10 @@ impl RhoApp {
                     Detached::Restarting => self.expect_restart(machine),
                     Detached::Stopping => self.daemon_stopping(machine, cx),
                     Detached::Unloaded => {
-                        let attaches = self
-                            .opened(&session)
-                            .map(|open| open.view.clone())
-                            .is_some_and(|view| view.update(cx, SessionView::unload));
-                        if attaches {
+                        let Some(view) = self.opened(&session).map(|open| open.view.clone()) else {
+                            return;
+                        };
+                        if view.update(cx, SessionView::unloaded) == Unloaded::Attach {
                             self.reattach(&session, window, cx);
                         }
                     }
@@ -2649,7 +2648,7 @@ impl RhoApp {
     /// is the subagent's task, shown until the daemon answers. The view
     /// observes the session while the subagent's run writes it; one whose
     /// run ended unloads at once, and the view attaches to it then
-    /// ([`SessionView::unload`]).
+    /// ([`SessionView::unloaded`]).
     fn open_subagent(
         &mut self,
         parent: &Entity<SessionView>,
