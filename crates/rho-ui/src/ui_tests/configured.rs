@@ -545,6 +545,7 @@ fn a_server_menu_tests_it_as_saved() {
     );
     assert_eq!(notifications(&mut ui), before + 1, "it says it is testing");
     test_docs(&mut ui);
+    ui.shot("mcp-testing");
     ui.fake().release(Answers::McpProbes);
     ui.poll(
         WAIT,
@@ -552,7 +553,6 @@ fn a_server_menu_tests_it_as_saved() {
         |ui| ui.fake().probes().len() == 1,
         Harness::labels_seen,
     );
-    ui.shot("mcp-tested");
     assert_eq!(
         ui.fake().probes(),
         [Probed {
