@@ -7335,6 +7335,7 @@ version = "0.6.0"
 dependencies = [
  "axum",
  "chrono",
+ "dunce",
  "embed-resource",
  "futures",
  "getrandom 0.3.4",

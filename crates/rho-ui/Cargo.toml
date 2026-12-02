@@ -28,6 +28,9 @@ resvg = { version = "0.46", default-features = false, features = ["text", "syste
 # with Zig (see mise.toml). From git until a release with vt-1.0.1 is out.
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "483ea3d5247b214060da58ef6037a95f30ae89fb", default-features = false }
 rho-ui-core = { path = "../rho-ui-core" }
+# Shows a Windows verbatim path (`\\?\C:\...`) as its plain form (see
+# `workspaces::tilde`). Already in the lock, through rho-ui-core.
+dunce = "1"
 # The channel from the terminal's reader thread to the UI, and pele's
 # answers (src/pele.rs).
 futures = "0.3"
