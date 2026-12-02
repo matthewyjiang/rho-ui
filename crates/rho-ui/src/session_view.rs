@@ -54,6 +54,7 @@ pub(crate) use history::{HistoryShown, Moves};
 mod rewind_dialog;
 mod runtime;
 mod side_chat;
+mod subagent;
 
 use std::{collections::HashSet, rc::Rc, time::Duration};
 
@@ -89,6 +90,7 @@ use rho_ui_core::{
 
 use self::find_bar::FindBar;
 use self::side_chat::{side_question, Discarding};
+use self::subagent::Subagent;
 use crate::{
     added_dirs::{AddedDirs, DirsAccess},
     auths::Auths,
@@ -113,7 +115,7 @@ use crate::{
     rail,
     right_panel::Visibility,
     session_list::{Activity, LiveSession, NEW_SESSION, UNTITLED},
-    session_settings::{model_summary, Availability, Scope, SessionSettings, SettingsEvent, Turn},
+    session_settings::{Availability, Scope, SessionSettings, SettingsEvent, Turn},
     sidebar::SidebarView,
     sign_in::SignInSlot,
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
@@ -173,6 +175,10 @@ pub(crate) enum SessionEvent {
     /// Start a new session on `Runtime` in this one's project, as one
     /// whose runtime lost its conversation offers.
     StartFresh(Runtime),
+    /// Follow this session again, as it now does: attached, as the user
+    /// follows up a subagent whose run ended ([`SessionView::follow_up`]),
+    /// or observed, as the daemon refused that.
+    FollowAgain,
 }
 
 /// Who writes the session, and where its view sits.
@@ -180,8 +186,7 @@ enum Role {
     /// A session the user started or opened, in the main pane.
     Main,
     /// A subagent's session, nested under the session that started it.
-    /// Only the subagent writes to it, so the view only watches.
-    Subagent(WeakEntity<SessionView>),
+    Subagent(WeakEntity<SessionView>, Subagent),
     /// A side chat: a fork of the session, shown in a tab of its right
     /// panel.
     Side(WeakEntity<SessionView>),
@@ -301,7 +306,8 @@ pub(crate) struct SessionView {
     /// Where the title bar reads the session's machine.
     machines: Entity<Machines>,
     /// Where the transcript reads what the sessions its steps acted on are
-    /// doing, kept up to date as it changes; see [`Self::with_session_list`].
+    /// doing, and a subagent's session its own runtime, kept up to date as
+    /// it changes; see [`Self::with_session_list`].
     session_list: Option<(Entity<SidebarView>, Subscription)>,
     /// The oldest open request, while there is one, and its events.
     card: Option<(Entity<InputCard>, Subscription)>,
@@ -603,7 +609,7 @@ impl SessionView {
             cx,
         );
         Self {
-            role: Role::Subagent(parent.downgrade()),
+            role: Role::Subagent(parent.downgrade(), Subagent::default()),
             title_bar: TitleBarSources {
                 projects: None,
                 _redraws: renamed,
@@ -727,9 +733,13 @@ impl SessionView {
         sidebar: Entity<SidebarView>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let sync = cx.observe(&sidebar, |this, _, cx| this.sync_sessions(cx));
+        let sync = cx.observe(&sidebar, |this, _, cx| {
+            this.sync_sessions(cx);
+            this.sync_runtime(cx);
+        });
         self.session_list = Some((sidebar, sync));
         self.sync_sessions(cx);
+        self.sync_runtime(cx);
         self
     }
 
@@ -802,7 +812,7 @@ impl SessionView {
     pub(crate) fn parent(&self) -> Option<Entity<SessionView>> {
         match &self.role {
             Role::Main => None,
-            Role::Subagent(parent) | Role::Side(parent) => parent.upgrade(),
+            Role::Subagent(parent, _) | Role::Side(parent) => parent.upgrade(),
         }
     }
 
@@ -813,9 +823,9 @@ impl SessionView {
         Some(SharedString::from(why.to_owned()))
     }
 
-    /// Whether this is a subagent's session, which the view only watches.
+    /// Whether this is a subagent's session, nested under its parent.
     pub(crate) fn is_subagent(&self) -> bool {
-        matches!(self.role, Role::Subagent(_))
+        matches!(self.role, Role::Subagent(..))
     }
 
     /// Whether this is a side chat, in the right panel.
@@ -845,10 +855,12 @@ impl SessionView {
         })
     }
 
-    /// The daemon stopped sending this observed session's events, so what
-    /// it shows may be out of date: observe it again to read it afresh.
-    pub(crate) fn unload(&mut self) {
+    /// The daemon stopped sending this observed session's events, as it
+    /// does once nothing writes it: what it shows is all there is until it
+    /// is observed again. A subagent's run ended.
+    pub(crate) fn unload(&mut self, cx: &mut Context<'_, Self>) {
         self.unloaded = true;
+        self.run_ended(cx);
     }
 
     /// Whether [`Self::unload`] was called, for UI tests.
@@ -951,12 +963,12 @@ impl SessionView {
     }
 
     /// Where the keyboard goes when the session is shown: its composer, or
-    /// for a subagent's, which has none, the view.
+    /// for a subagent's that takes no messages, which has none, the view.
     pub(crate) fn focus_target(&self, cx: &App) -> FocusHandle {
-        if self.is_subagent() {
-            self.focus_handle.clone()
-        } else {
+        if self.takes_messages() {
             self.composer.focus_handle(cx)
+        } else {
+            self.focus_handle.clone()
         }
     }
 
@@ -1019,6 +1031,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.joined(&result, window, cx).is_break() {
+            return;
+        }
         let asked = !self.session.inputs().is_empty();
         let answered = result.is_ok();
         match result {
@@ -1076,6 +1091,7 @@ impl SessionView {
         if !self.follows_again() {
             return None;
         }
+        self.follow_asked();
         self.reported = None;
         // The turn under way, if any, is timed again from what the attach
         // says: it may have ended meanwhile, or another begun.
@@ -1098,7 +1114,7 @@ impl SessionView {
             .update(cx, |composer, _| composer.set_mcp(link));
         Some(Follow {
             cursor: self.session.reattach(),
-            observe: self.is_subagent(),
+            observe: !self.attaches(),
         })
     }
 
@@ -1141,6 +1157,7 @@ impl SessionView {
         match self.outgoing.take() {
             Some(Outgoing::Waiting { prompt, .. }) => {
                 self.give_back(prompt, window, cx);
+                self.unjoin();
                 self.after_change(window, cx);
             }
             other => self.outgoing = other,
@@ -1185,7 +1202,7 @@ impl SessionView {
     fn caught_up(&mut self, cx: &mut Context<'_, Self>) {
         // The daemon has the session loaded now, so it can say how its MCP
         // servers are doing.
-        if self.mcp.is_none() && !self.is_subagent() {
+        if self.mcp.is_none() && self.holds() {
             let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
             let mcp = cx.new(|cx| {
                 let mut mcp = McpStatus::new(daemon, id, cx);
@@ -1366,7 +1383,8 @@ impl SessionView {
         // waits for it (see `send_prompt`): a steer or a side question
         // would go now.
         let prompt_only = match self.link {
-            Link::Following => false,
+            // Not attached yet: the first message attaches it.
+            Link::Following => self.follows_up(),
             Link::Reconnecting | Link::Waiting(_) => true,
             Link::Lost | Link::Refused(_) => return,
         };
@@ -1388,7 +1406,9 @@ impl SessionView {
         let prompt = self
             .composer
             .update(cx, |composer, cx| composer.take(window, cx));
-        if !self.session.state().is_busy() {
+        if self.follows_up() {
+            self.follow_up(prompt, window, cx);
+        } else if !self.session.state().is_busy() {
             self.submit(prompt, window, cx);
         } else if prompt.attachments().is_empty()
             && self.session.held().is_none()
@@ -1414,8 +1434,12 @@ impl SessionView {
         self.send_prompt(prompt, PromptKey::generate(), window, cx);
     }
 
-    /// Sends the prompt that waits for an attach to answer, if one does.
+    /// Sends the prompt that waits for an attach to answer, if one does,
+    /// unless it follows up a subagent the view hasn't attached to yet.
     fn send_waiting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.joins_first(cx) {
+            return;
+        }
         match self.outgoing.take() {
             Some(Outgoing::Waiting { prompt, key }) => self.send_prompt(prompt, key, window, cx),
             other => self.outgoing = other,
@@ -1684,8 +1708,11 @@ impl SessionView {
     }
 
     fn stop(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.withdraw_follow_up(window, cx) {
+            return;
+        }
         // Only its parent stops a subagent's run.
-        if !self.is_busy() || self.is_subagent() {
+        if !self.is_busy() || !self.holds() {
             return;
         }
         self.handoff_stopping();
@@ -1710,13 +1737,13 @@ impl SessionView {
     }
 
     /// Shows the oldest open request in the card, keeping what the user
-    /// filled in while it is the same request. A subagent's session shows
-    /// none: its questions go to its parent.
+    /// filled in while it is the same request. A subagent's session the
+    /// view doesn't hold shows none: its questions go to its parent.
     fn sync_card(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let inputs = if self.is_subagent() {
-            &[]
-        } else {
+        let inputs = if self.holds() {
             self.session.inputs()
+        } else {
+            &[]
         };
         let queue = Queue::of(inputs);
         let shown = self.card.as_ref().map(|(card, _)| card.clone());
@@ -1930,7 +1957,8 @@ impl SessionView {
     /// Shows the session's settings, changeable once the session is open,
     /// and offers its commands and skills in the composer.
     fn sync_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let allowed = if matches!(self.loading, Loading::Ready) {
+        // A subagent's session takes settings once the view holds it.
+        let allowed = if matches!(self.loading, Loading::Ready) && self.holds() {
             Availability::Enabled
         } else {
             Availability::Disabled
@@ -1947,7 +1975,9 @@ impl SessionView {
             settings.set_allowed(allowed, cx);
             settings.set_turn(turn, cx);
         });
-        let dirs_refused = self.unavailable(Capability::AddDirectory);
+        let dirs_refused = self
+            .unavailable(Capability::AddDirectory)
+            .or_else(|| self.unheld_why());
         self.added_dirs
             .update(cx, |dirs, cx| dirs.set_refused(dirs_refused, cx));
         let attach_refused = self.unavailable(Capability::Attachments);
@@ -1979,7 +2009,9 @@ impl SessionView {
             self.added_dirs
                 .update(cx, |dirs, cx| dirs.set_kind(kind, cx));
         }
-        let hint = kind.placeholder_on(self.session.engine().external());
+        let hint = self
+            .follow_up_hint()
+            .unwrap_or_else(|| kind.placeholder_on(self.session.engine().external()));
         if hint != self.hint {
             self.hint = hint.clone();
             let input = self.composer.read(cx).input().clone();
@@ -2146,7 +2178,7 @@ impl SessionView {
             .flex_1()
             .min_h_0()
             // A subagent's session has no composer to quote into.
-            .when(!self.is_subagent(), |this| {
+            .when(self.takes_messages(), |this| {
                 this.capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
                     if event.button == MouseButton::Left {
                         this.offer_quote(event, window, cx);
@@ -2283,9 +2315,11 @@ impl SessionView {
                 .child(content)
                 .into_any_element()
         };
-        if self.is_subagent() {
+        if !self.takes_messages() {
             return wrap(
                 inner
+                    .children(self.render_error(cx))
+                    .children(self.render_kept())
                     .children(self.render_background(cx))
                     .child(self.render_subagent_status(cx)),
             );
@@ -2295,18 +2329,7 @@ impl SessionView {
         let stop_view = send_view.clone();
         wrap(
             inner
-                .when_some(self.error.clone(), |this, message| {
-                    this.child(
-                        div().id("session-error").test_support().child(
-                            Alert::warning("session-error-alert", SharedString::from(message))
-                                .small()
-                                .on_close(cx.listener(|this, _, _, cx| {
-                                    this.error = None;
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                })
+                .children(self.render_error(cx))
                 .children(self.render_history_notice(cx))
                 .children(
                     self.sign_in
@@ -2356,33 +2379,20 @@ impl SessionView {
         )
     }
 
-    /// Where a subagent's session would have its composer: the agent and
-    /// model it runs as and how full its context is. Read-only, as only the
-    /// subagent writes.
-    fn render_subagent_status(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        let label = runs_as(
-            self.session.agent(),
-            self.session.options().and_then(model_summary),
-        );
-        h_flex()
-            .id("subagent-status")
-            .test_support()
-            .gap(space::SIBLING)
-            .px_3()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(Lucide::Bot).xsmall().flex_shrink_0())
-            .child(
-                div()
-                    .id("subagent-runs-as")
-                    .test_support()
-                    .aria_label(label.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(label),
-            )
-            .children(self.usage_ring(cx))
+    /// The failed request's error, if one failed outside a turn, which
+    /// the user can close.
+    fn render_error(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
+        let message = self.error.clone()?;
+        Some(
+            div().id("session-error").test_support().child(
+                Alert::warning("session-error-alert", SharedString::from(message))
+                    .small()
+                    .on_close(cx.listener(|this, _, _, cx| {
+                        this.error = None;
+                        cx.notify();
+                    })),
+            ),
+        )
     }
 
     /// How full the context is, for the composer's footer, which opens the
@@ -2443,7 +2453,7 @@ impl SessionView {
             &self.sources(cx),
             Self::open_handler(cx.entity().downgrade()),
         )?;
-        if self.is_subagent() {
+        if !self.holds() {
             return Some(list);
         }
         Some(list.stoppable(&self.stopping, Self::stop_handler(cx.entity().downgrade())))
@@ -2480,7 +2490,7 @@ impl SessionView {
                 let _ = back.update(cx, Self::unfollow_output);
             }),
         );
-        if this.is_subagent() {
+        if !this.holds() {
             return surface;
         }
         surface.stoppable(&this.stopping, Self::stop_handler(view.downgrade()))
@@ -2890,7 +2900,7 @@ fn held_summary(held: &Prompt) -> String {
 }
 
 /// "explorer · Claude Opus 5.5 · High": the agent a subagent's session runs
-/// as, then its [`model_summary`]. The default agent goes unnamed, as every
+/// as, then its [`crate::session_settings::model_summary`]. The default agent goes unnamed, as every
 /// session the user starts runs as it. "Subagent" while the daemon has said
 /// neither.
 fn runs_as(agent: Option<&str>, model: Option<SharedString>) -> SharedString {

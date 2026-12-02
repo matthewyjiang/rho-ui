@@ -1230,7 +1230,7 @@ impl RhoApp {
                     Detached::Stopping => self.daemon_stopping(machine, cx),
                     Detached::Unloaded => {
                         if let Some(open) = self.opened(&session) {
-                            open.view.update(cx, |view, _| view.unload());
+                            open.view.update(cx, SessionView::unload);
                         }
                     }
                 }
@@ -2391,6 +2391,7 @@ impl RhoApp {
                 self.sidebar
                     .update(cx, |sidebar, cx| sidebar.forget_live(&id, cx));
             }
+            open.view.update(cx, SessionView::let_go);
             self.sessions[ix].let_go = Some(cx.spawn(async move |_, _| {
                 let _ = daemon.detach(&id.id).await;
             }));
@@ -2642,9 +2643,10 @@ impl RhoApp {
 
     /// Opens the session of a subagent that `parent` started, on its
     /// machine, nested under it, or switches to it if it is open. `title`
-    /// is the subagent's task, shown until the daemon answers. Only the
-    /// subagent writes to its session, so the view observes it rather than
-    /// attaching.
+    /// is the subagent's task, shown until the daemon answers. The view
+    /// observes its session, so the parent can still follow it up, and
+    /// attaches only once the user writes to it
+    /// ([`SessionEvent::FollowAgain`]).
     fn open_subagent(
         &mut self,
         parent: &Entity<SessionView>,
@@ -2656,8 +2658,8 @@ impl RhoApp {
         let id = SessionKey::new(parent.read(cx).key().machine, id);
         match self.opened(&id).map(|open| open.view.clone()) {
             // One that couldn't be observed, or whose events stopped as its
-            // run ended, is read afresh.
-            Some(view) if !view.read(cx).follows_again() => {
+            // run ended, is read afresh, unless the user may follow it up.
+            Some(view) if view.read(cx).opens_afresh() => {
                 self.forget_session(&id, window, cx);
             }
             Some(view) => {
@@ -2759,6 +2761,10 @@ impl RhoApp {
                 SessionEvent::NewSession => this.new_session(window, cx),
                 SessionEvent::StartFresh(runtime) => {
                     this.new_draft(Kind::Session, *runtime, window, cx);
+                }
+                SessionEvent::FollowAgain => {
+                    let id = view.read(cx).key();
+                    this.reattach(&id, window, cx);
                 }
                 // And so the panel shows this session's tabs.
                 SessionEvent::ShowPullRequest(id) => {

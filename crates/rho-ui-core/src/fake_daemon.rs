@@ -125,7 +125,8 @@
 //! - The prompt "subagent" starts a subagent, [`SUBAGENT_TASK`], and
 //!   answers at once, leaving it running in a session of its own,
 //!   "sub-N", as agent [`SUBAGENT_AGENT`] on [`SUBAGENT_MODEL`], which
-//!   can be observed but not attached to. Every other session runs as the
+//!   can be observed, and attached to only once its run ended, as a
+//!   person follows a subagent up. Every other session runs as the
 //!   default agent, but for a new one that names its own.
 //!   [`FakeDaemon::finish_subagent`] ends its run: the parent shows its
 //!   whole result as a card, `subagent_result`, and the parent's daemon
@@ -1707,10 +1708,7 @@ impl FakeDaemon {
             .sessions
             .get_mut(child.as_str())
             .expect("a subagent's session outlives its run");
-        child.answer("sub-m2", "Found the parser.");
-        for publisher in child.publishers.drain(..) {
-            publisher.close(DetachReason::NotLoaded);
-        }
+        child.end_run("sub-m2", "Found the parser.");
     }
 }
 
@@ -2051,8 +2049,8 @@ struct FakeSession {
     processes: FakeProcesses,
     /// Whether a prompt "busy" was already refused.
     refused_busy: bool,
-    /// A subagent's session, which only its run writes: observed, never
-    /// attached to.
+    /// A subagent's session, which its run writes: observed, and attached
+    /// to only once the run ended.
     subagent: bool,
     /// For a fork, the session it forked.
     fork_of: Option<String>,
@@ -3165,6 +3163,8 @@ struct State {
     runtime_lists: usize,
     /// The runtime the latest `rho/session/new` named, if it named one.
     asked_runtime: Option<AgentRuntime>,
+    /// The runtime the subagents it starts run on, if not rho's own loop.
+    subagent_engine: Option<AgentRuntime>,
     /// How many of each the daemon has made, for their IDs.
     new_sessions: u64,
     forks: u64,
@@ -3378,6 +3378,7 @@ impl State {
             runtimes: script.runtimes,
             runtime_lists: 0,
             asked_runtime: None,
+            subagent_engine: None,
             new_sessions: 0,
             forks: 0,
             worktrees: 0,

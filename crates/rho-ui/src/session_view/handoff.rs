@@ -213,7 +213,7 @@ impl SessionView {
     /// Whether the view writes the session and follows it, caught up, and
     /// the session's runtime reports its context, which rho's own does.
     fn follows_for_handoff(&self) -> bool {
-        !self.is_subagent()
+        self.holds()
             && self.unavailable(Capability::ContextReports).is_none()
             && matches!(self.loading, Loading::Ready)
             && !self.session.is_replaying()
@@ -287,7 +287,7 @@ impl SessionView {
         report: &SessionProviderContextReport,
     ) -> Option<String> {
         let offer = self.offer(report).filter(|offer| offer.can_compact)?;
-        (!self.is_subagent()).then(|| self.model_label(&offer.writer))
+        self.holds().then(|| self.model_label(&offer.writer))
     }
 
     /// Compacts on the model that wrote the blocks `report` says the

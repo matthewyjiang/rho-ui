@@ -467,6 +467,7 @@ fn delegate(state: &mut State, params: &SessionPromptParams, turn: Turn) -> Resu
     let turn_id = turn.id.clone();
     let child = format!("sub-{}", turn.number);
     let run = state.next_turn();
+    let engine = state.subagent_engine;
     let session = state.session(&params.session)?;
     let cwd = session.cwd.clone();
     session.turn = Some(turn);
@@ -476,6 +477,9 @@ fn delegate(state: &mut State, params: &SessionPromptParams, turn: Turn) -> Resu
     session.delegate(&format!("agent-{turn_id}"), &ran, &child);
     session.start_subagent(ran, &child);
     let mut subagent = FakeSession::subagent(&cwd, run);
+    if let Some(engine) = engine {
+        subagent.run_on(engine);
+    }
     subagent.parent = Some(params.session.as_str().to_owned());
     state.sessions.insert(child, subagent);
     Ok(())
@@ -1305,10 +1309,11 @@ impl Service for Fake {
         let mut state = self.lock();
         let runtimes = state.runtimes;
         let session = state.session(&params.session)?;
-        if session.subagent {
+        // As rho refuses it.
+        if session.subagent && session.turn.is_some() {
             return Err(RpcError::new(
-                ErrorCode::SessionOpenFailed,
-                "a subagent's session is continued only by its parent",
+                ErrorCode::SessionBusy,
+                format!("job job-{0} is writing session {0}", params.session),
             ));
         }
         session.attaches += 1;

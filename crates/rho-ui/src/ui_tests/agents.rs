@@ -2,7 +2,8 @@
 //! its row in the sidebar, drawn alike; once its turn ends, those of its
 //! subagents that finished fold away behind "N finished". In its
 //! transcript, each has a card after the call that started it, which opens
-//! it; a subagent's result joins its card.
+//! it; a subagent's result joins its card. Once a subagent's run ended,
+//! the user can follow it up in its session, on rho's own loop.
 
 use super::*;
 use rho_ui_core::fake_daemon::AGENTS_SESSION;
@@ -155,4 +156,165 @@ fn a_childs_card_shows_what_it_returned_and_opens_it() {
         session.id().as_str() == "sub-1"
     });
     ui.act(|window, _| assert!(is_visible(window, "title-parent-0")));
+}
+
+/// Sends "subagent" in a new session, which starts one and ends its turn
+/// while the subagent's run goes on. Returns the session's id.
+fn start_a_subagent(ui: &mut Harness) -> SessionId {
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.open_draft();
+    ui.send("subagent");
+    ui.wait_for_session("the turn to end with its subagent running", |session| {
+        session.state() == &RunState::Idle && !session.background().is_empty()
+    });
+    ui.session().id().clone()
+}
+
+/// Opens the subagent's session from the list above its parent's
+/// composer.
+fn open_the_subagent(ui: &mut Harness) {
+    ui.click("background-0");
+    ui.wait_for_session("the subagent's session", |session| {
+        session.id().as_str() == "sub-1" && !session.is_replaying()
+    });
+}
+
+/// Ends the subagent's run, and waits for the daemon to end the observe of
+/// its session, as it unloads it.
+fn end_its_run(ui: &mut Harness, parent: &SessionId) {
+    ui.fake().finish_subagent(parent);
+    end_of_observe(ui);
+}
+
+/// Waits for the daemon to end the observe of the subagent's session on
+/// screen, as it unloads it.
+fn end_of_observe(ui: &mut Harness) {
+    let app = ui.app.clone();
+    ui.wait_until("the end of the observe", |_, cx, _| {
+        app.read(cx)
+            .active_session()
+            .is_some_and(|view| view.read(cx).is_unloaded())
+    });
+}
+
+/// While a subagent's run writes its session, its view only watches. Once
+/// the run ended, the view takes a message, still holding nothing, so its
+/// parent can follow the subagent up; the user's message attaches it, and
+/// goes, and the turn's questions come to the user.
+#[test]
+fn a_finished_subagent_takes_a_follow_up_that_attaches_it() {
+    let mut ui = Harness::start("follow-up", Script::default());
+    let parent = start_a_subagent(&mut ui);
+    open_the_subagent(&mut ui);
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "composer-attach"), "its run writes it");
+    });
+
+    end_its_run(&mut ui, &parent);
+    ui.act(|window, _| {
+        assert!(
+            is_visible(window, "composer-attach"),
+            "its run ended, so it takes a message"
+        );
+    });
+    assert_eq!(ui.fake().attaches("sub-1"), 0, "watching holds nothing");
+    ui.shot("ended");
+
+    ui.send("look further");
+    ui.wait_until("the follow-up's question", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    assert_eq!(ui.fake().attaches("sub-1"), 1, "the message attached it");
+    assert_eq!(ui.fake().prompts("sub-1"), 1, "and went once");
+    ui.shot("followed-up");
+
+    // Answered, the turn ends; off screen, the view lets the session go.
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the follow-up's turn to end", |session| {
+        session.state() == &RunState::Idle && session.inputs().is_empty()
+    });
+    ui.click("title-parent-0");
+    ui.wait_for_session("the parent", |session| *session.id() == parent);
+    let open = card_of(&mut ui, "sub-1", "-open").expect("its card");
+    ui.click(Box::leak(open.to_string().into_boxed_str()));
+    // Shown again, it is watched, holding nothing, as the parent may have
+    // followed it up meanwhile.
+    end_of_observe(&mut ui);
+    assert_eq!(ui.fake().attaches("sub-1"), 1, "not attached again");
+    ui.act(|window, _| {
+        assert!(is_visible(window, "composer-attach"), "it takes a message");
+    });
+}
+
+/// A subagent on Claude Code stays read-only once its run ended: the
+/// daemon continues no other runtime's subagent.
+#[test]
+fn a_finished_subagent_on_claude_code_takes_no_message() {
+    let mut ui = Harness::start("follow-up-claude", Script::default());
+    ui.fake().start_subagents_on_claude();
+    let parent = start_a_subagent(&mut ui);
+    let runtime = card_of(&mut ui, "sub-1", "-runtime").expect("its card");
+    ui.wait_until(
+        "the sidebar to say it runs on Claude Code",
+        |window, _, _| is_visible(window, runtime.clone()),
+    );
+    open_the_subagent(&mut ui);
+
+    end_its_run(&mut ui, &parent);
+    ui.act(|window, _| {
+        assert!(
+            !is_visible(window, "composer-attach"),
+            "no box it can't send from"
+        );
+    });
+    assert_eq!(ui.fake().attaches("sub-1"), 0);
+}
+
+/// A follow-up the daemon refuses, as while the parent follows the
+/// subagent up itself, has the view observe the session again, showing
+/// that run; the message goes back in its box, and goes once the run ended.
+#[test]
+fn a_refused_follow_up_waits_out_the_parents() {
+    let mut ui = Harness::start("follow-up-refused", Script::default());
+    let parent = start_a_subagent(&mut ui);
+    open_the_subagent(&mut ui);
+    end_its_run(&mut ui, &parent);
+    let child = SessionId::from("sub-1");
+    ui.fake().follow_up_subagent(&child);
+
+    ui.send("look further");
+    ui.wait_until(
+        "word that its parent's run holds the message back",
+        |window, _, _| is_visible(window, "subagent-kept"),
+    );
+    assert_eq!(
+        ui.session().state(),
+        &RunState::Running,
+        "the parent's run, observed"
+    );
+    ui.act(|window, _| {
+        assert!(
+            !is_visible(window, "composer-attach"),
+            "the parent's run writes it"
+        );
+    });
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "session-error"), "nothing failed");
+    });
+    assert_eq!(ui.fake().prompts("sub-1"), 0);
+    ui.shot("refused");
+
+    ui.fake().end_subagent_follow_up(&child);
+    ui.wait_until("it to take the follow-up again", |window, _, _| {
+        is_visible(window, "composer-attach")
+    });
+    assert_eq!(ui.composer_text(), "look further", "the message is back");
+    ui.send("");
+    ui.wait_until("the follow-up's question", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    assert_eq!(ui.fake().attaches("sub-1"), 1);
+    assert_eq!(ui.fake().prompts("sub-1"), 1);
 }

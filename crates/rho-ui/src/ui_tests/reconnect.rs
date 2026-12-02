@@ -204,6 +204,68 @@ fn a_fresh_link_follows_the_machines_jobs() {
     );
 }
 
+/// A follow-up of a finished subagent sent while the link stalls goes
+/// only once the view attached to the subagent's session, which it asks
+/// for once the link moves again: never to a session nothing here follows,
+/// whose turn's questions would reach no one.
+#[test]
+fn a_follow_up_sent_during_a_stall_attaches_first() {
+    let (_dir, remote, sshd, mut ui, child) = stall_after_a_subagent("reconnect-follow-up");
+    ui.send("look further");
+    assert_eq!(remote.prompts(&child), 0, "nothing reached the daemon");
+    sshd.resume();
+    ui.wait_until("the follow-up's question", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    assert_eq!(remote.attaches(&child), 1, "attached first");
+    assert_eq!(remote.prompts(&child), 1, "then sent once");
+}
+
+/// A follow-up that waits out a stall can be taken back: it goes back in
+/// the box, and nothing attaches once the link moves again.
+#[test]
+fn a_follow_up_waiting_out_a_stall_can_be_taken_back() {
+    let (_dir, remote, sshd, mut ui, child) = stall_after_a_subagent("reconnect-take-back");
+    ui.send("look further");
+    ui.click("composer-stop");
+    assert_eq!(ui.composer_text(), "look further", "the message is back");
+    sshd.resume();
+    ui.wait_until("following again", |window, _, _| {
+        !is_visible(window, "link-notice")
+    });
+    assert_eq!(remote.attaches(&child), 0, "nothing holds it");
+    assert_eq!(remote.prompts(&child), 0);
+}
+
+/// Opens `old` on box, has it start a subagent, opens that, ends its run,
+/// and stalls the link with no fresh one getting through. Returns what
+/// [`open_old_on_box`] does, and the subagent's session.
+fn stall_after_a_subagent(
+    name: &'static str,
+) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness, String) {
+    let (dir, remote, sshd, mut ui) = open_old_on_box(name);
+    let parent = ui.session().id().clone();
+    ui.send("subagent");
+    ui.wait_for_session("the turn to end with its subagent running", |session| {
+        session.state() == &RunState::Idle && !session.background().is_empty()
+    });
+    ui.click("background-0");
+    ui.wait_for_session("the subagent's session", |session| {
+        session.id().as_str().starts_with("sub-") && !session.is_replaying()
+    });
+    let child = ui.session().id().as_str().to_owned();
+    remote.finish_subagent(&parent);
+    ui.wait_until("it to take a follow-up", |window, _, _| {
+        is_visible(window, "composer-attach")
+    });
+    sshd.unreachable();
+    sshd.stall();
+    ui.wait_until("the link waiting", |window, _, _| {
+        is_visible(window, "link-notice")
+    });
+    (dir, remote, sshd, ui, child)
+}
+
 /// Opens UI test `name` with remote machine "box" behind a fake sshd, and
 /// session "old" there open: the fake daemon there, the sshd, and the
 /// folder they live in, which must outlast the test.
