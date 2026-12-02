@@ -69,6 +69,7 @@ use crate::{
 
 mod agents;
 mod agents_tab;
+mod browser;
 mod cards;
 mod configured;
 mod endings;

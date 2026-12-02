@@ -157,6 +157,8 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         ArrowLeftRight,
+        AppWindow,
+        Lock,
         Webhook,
         GitBranch,
         GitFork,

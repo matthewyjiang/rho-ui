@@ -5,8 +5,8 @@
 use gpui_kit::{App, Entity, ScrollHandle, SharedString, Subscription, WeakEntity};
 
 use super::{
-    agents::AgentsSurface, brief::BriefSurface, context::ContextSurface, diff::DiffSurface,
-    files::FilesSurface, history::HistorySurface, hooks::HooksSurface,
+    agents::AgentsSurface, brief::BriefSurface, browser::BrowserSurface, context::ContextSurface,
+    diff::DiffSurface, files::FilesSurface, history::HistorySurface, hooks::HooksSurface,
     pull_request::PullRequestSurface, terminal::TerminalTab, Surface,
 };
 use crate::{leads::Kind, machines::Place, session_view::SessionView};
@@ -46,6 +46,8 @@ pub(super) enum Tab {
     Agents(Entity<AgentsSurface>),
     /// A lead's `brief.md`.
     Brief(Entity<BriefSurface>),
+    /// The session's browser.
+    Browser(Entity<BrowserSurface>),
     /// How full the session's context window is, and what fills it.
     Context(Entity<ContextSurface>),
     /// The hooks the session runs, and their latest runs.
@@ -82,6 +84,7 @@ impl Tab {
             Tab::Files(_) => (Surface::Files, 1),
             Tab::Agents(_) => (Surface::Agents, 1),
             Tab::Brief(_) => (Surface::Brief, 1),
+            Tab::Browser(_) => (Surface::Browser, 1),
             Tab::Context(_) => (Surface::Context, 1),
             Tab::Hooks(_) => (Surface::Hooks, 1),
             Tab::History(_) => (Surface::History, 1),
@@ -111,6 +114,7 @@ impl Tab {
             | Tab::Diff(_)
             | Tab::Files(_)
             | Tab::Brief(_)
+            | Tab::Browser(_)
             | Tab::Context(_)
             | Tab::Hooks(_)
             | Tab::History(_) => self.key().surface.label().into(),
@@ -146,6 +150,10 @@ pub(super) struct TabSet {
     /// ([`super::RightPanel::offer_agents`]), so one the user closed stays
     /// closed.
     pub(super) agents_offered: bool,
+    /// Whether Browser has had a tab: it opens by itself only before
+    /// ([`super::RightPanel::offer_browser`]), so one the user closed stays
+    /// closed.
+    pub(super) browser_offered: bool,
 }
 
 impl TabSet {
@@ -162,6 +170,7 @@ impl TabSet {
             next_side_chat: 1,
             kind: None,
             agents_offered: false,
+            browser_offered: false,
         }
     }
 
@@ -195,16 +204,22 @@ impl TabSet {
     /// runtime can't show it if it can't ([`Self::refused`]): those that
     /// open many, and those without a tab; Side chat while the session can
     /// start one ([`SessionView::side_chat_refusal`]) or its runtime says
-    /// why not; [`Surface::LEAD`] for a lead alone.
+    /// why not; [`Surface::LEAD`] for a lead alone; Browser once the
+    /// session has a browser.
     pub(super) fn openable(&self, cx: &App) -> Vec<(Surface, Option<SharedString>)> {
         let side_chats = self
             .view
             .upgrade()
             .is_some_and(|view| view.read(cx).side_chat_refusal().is_none());
         let lead = self.kind == Some(Kind::Lead);
+        let browses = self
+            .view
+            .upgrade()
+            .is_some_and(|view| view.read(cx).browser().is_some());
         Surface::ALL
             .into_iter()
             .filter(|surface| lead || !Surface::LEAD.contains(surface))
+            .filter(|surface| browses || *surface != Surface::Browser)
             .map(|surface| (surface, self.refused(surface, cx)))
             .filter(|(surface, refused)| match surface {
                 Surface::SideChat => side_chats || refused.is_some(),
@@ -240,6 +255,7 @@ impl TabSet {
             | Surface::Files
             | Surface::Agents
             | Surface::Brief
+            | Surface::Browser
             | Surface::Context
             | Surface::Hooks
             | Surface::History => 1,
@@ -250,6 +266,7 @@ impl TabSet {
     /// Adds `tab` at the end, scrolled into view.
     pub(super) fn push(&mut self, tab: Tab) {
         self.agents_offered |= tab.key().surface == Surface::Agents;
+        self.browser_offered |= tab.key().surface == Surface::Browser;
         self.tabs.push(tab);
         self.scroll.scroll_to_item(self.tabs.len() - 1);
     }

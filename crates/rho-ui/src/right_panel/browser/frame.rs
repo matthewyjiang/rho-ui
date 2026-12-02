@@ -1,0 +1,175 @@
+//! A watched tab's frames on screen: each decoded off the UI thread into a
+//! GPUI [`RenderImage`], drawn until the next replaces it.
+//!
+//! GPU memory is the catch. `img` puts each image in the window's sprite
+//! atlas the first time it paints, and the atlas never evicts: only
+//! `Window::drop_image` takes an image out. So a frame that is replaced is
+//! dropped from the atlas once its replacement has painted, or the panel
+//! would leak a frame's worth of GPU memory at the frame rate. A frame is
+//! acked then too, as the daemon asks: after it is drawn.
+
+use std::{io::Cursor, sync::Arc};
+
+use base64::Engine as _;
+use gpui_kit::{canvas, App, AppContext as _, IntoElement, RenderImage, Styled as _, Window};
+use image::ImageFormat;
+use rho_ui_core::{BrowserFrameParams, BrowserWatchId, Daemon};
+
+/// A frame decoded for GPUI, in BGRA, or `None` for one that isn't a
+/// JPEG, the one kind the daemon sends.
+pub(super) fn decode(frame: &BrowserFrameParams) -> Option<Arc<RenderImage>> {
+    let format = ImageFormat::from_mime_type(&frame.mime).filter(|&f| f == ImageFormat::Jpeg)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&frame.data)
+        .ok()?;
+    let mut pixels = image::load(Cursor::new(bytes), format).ok()?.into_rgba8();
+    // GPUI draws BGRA.
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+}
+
+/// The ack a frame is owed once it has painted.
+pub(super) struct Ack {
+    pub(super) daemon: Daemon,
+    pub(super) watch: BrowserWatchId,
+    pub(super) seq: u64,
+}
+
+/// The frame on screen, of tab `tab`, and the images it replaced, which
+/// the next paint drops from the atlas.
+#[derive(Default)]
+pub(super) struct Frames {
+    shown: Option<(String, Arc<RenderImage>)>,
+    retired: Vec<Arc<RenderImage>>,
+}
+
+impl Frames {
+    /// Shows `image`, a frame of `tab`, in place of the frame on screen.
+    pub(super) fn show(&mut self, tab: &str, image: Arc<RenderImage>) {
+        self.clear();
+        self.shown = Some((tab.to_owned(), image));
+    }
+
+    /// Takes the frame off screen, as its tab is no longer shown.
+    pub(super) fn clear(&mut self) {
+        if let Some((_, image)) = self.shown.take() {
+            self.retired.push(image);
+        }
+    }
+
+    /// Drops every image from every window's atlas, the frame on screen's
+    /// too, as the surface goes or starts over.
+    pub(super) fn release(&mut self, cx: &mut App) {
+        self.clear();
+        for image in self.retired.drain(..) {
+            cx.drop_image(image, None);
+        }
+    }
+
+    /// The frame on screen, if it is of `tab`.
+    pub(super) fn of(&self, tab: &str) -> Option<&Arc<RenderImage>> {
+        self.shown
+            .as_ref()
+            .filter(|(shown, _)| shown == tab)
+            .map(|(_, image)| image)
+    }
+
+    /// The frame on screen, of any tab, for UI tests.
+    #[cfg(test)]
+    pub(super) fn image(&self) -> Option<&Arc<RenderImage>> {
+        self.shown.as_ref().map(|(_, image)| image)
+    }
+
+    /// An element that, as it paints, drops the replaced images from the
+    /// atlas and sends `ack`, the frame on screen's. It goes after the
+    /// frame's own `img`, which has put that frame in the atlas by then.
+    /// Nothing is owed while the panel doesn't draw: the watch stops then.
+    pub(super) fn settle_on_paint(&mut self, ack: Option<Ack>) -> impl IntoElement + use<> {
+        let retired = std::mem::take(&mut self.retired);
+        canvas(
+            |_, _, _| {},
+            move |_, (), window: &mut Window, cx: &mut App| {
+                for image in retired {
+                    // Never fails: it only removes the image's tiles.
+                    let _ = window.drop_image(image);
+                }
+                if let Some(Ack { daemon, watch, seq }) = ack {
+                    // An ack after an unwatch is refused, harmlessly.
+                    cx.background_spawn(async move {
+                        let _ = daemon.ack_browser_frame(&watch, seq).await;
+                    })
+                    .detach();
+                }
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::{
+        div, img, Context, ImageSource, IntoElement, ParentElement as _, Render, RenderImage,
+        Styled as _, TestAppContext, Window,
+    };
+    use image::{Frame, RgbaImage};
+
+    use super::Frames;
+
+    /// Draws the frame on screen, as the surface does: its `img`, then what
+    /// settles it.
+    #[derive(Default)]
+    struct Shown(Frames);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+            let frame = self.0.image().cloned();
+            div()
+                .size_full()
+                .children(frame.map(|frame| img(ImageSource::Render(frame)).size_full()))
+                .child(self.0.settle_on_paint(None))
+        }
+    }
+
+    /// A stream of frames keeps one in the GPU atlas, the one on screen,
+    /// and none once the surface goes: GPUI evicts none itself, so each
+    /// frame replaced would stay there.
+    #[test]
+    fn a_stream_of_frames_keeps_the_atlas_flat() {
+        // With no renderer, a test window's atlas tracks what it holds.
+        let mut cx = TestAppContext::single();
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|_, _| Shown::default());
+        let mut drawn: Vec<Arc<RenderImage>> = Vec::new();
+        for _ in 0..4 {
+            let frame = Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(8, 8))]));
+            view.update(cx, |view, cx| {
+                view.0.show("tab-1", Arc::clone(&frame));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, _| {
+                assert!(
+                    window.has_image_atlas_entry(&frame),
+                    "the frame on screen is drawn"
+                );
+                for old in &drawn {
+                    assert!(!window.has_image_atlas_entry(old), "a replaced frame left");
+                }
+            });
+            drawn.push(frame);
+        }
+        // Gone, the surface takes its frames out too.
+        view.update(cx, |view, cx| view.0.release(cx));
+        cx.update(|window, _| {
+            for old in &drawn {
+                assert!(!window.has_image_atlas_entry(old), "a frame stayed");
+            }
+        });
+    }
+}
