@@ -11,8 +11,8 @@
 //!
 //! Welcome is this machine's alone; a remote machine starts at Install or
 //! Provider. Install is there only while rho is missing. Choosing a
-//! provider and signing in are passed over when the daemon already lists models, or when the
-//! provider picked is signed in.
+//! provider is passed over when the daemon already lists models, and
+//! signing in when the provider picked is signed in.
 
 use std::collections::BTreeSet;
 
@@ -38,8 +38,10 @@ pub(crate) enum Rho {
 /// unchosen until someone picks one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Model {
-    Chosen,
+    /// Its daemon's settings haven't been read.
+    Unread,
     Unchosen,
+    Chosen,
 }
 
 /// What is true of the machine now, which the owner reads off the app each
@@ -48,12 +50,12 @@ pub(crate) enum Model {
 pub(crate) struct Facts {
     pub(crate) place: Place,
     pub(crate) rho: Rho,
-    /// `None` until its daemon's settings are read.
-    pub(crate) model: Option<Model>,
+    pub(crate) model: Model,
     /// The auth profiles with credentials, by ID.
     pub(crate) signed_in: BTreeSet<String>,
     /// The models the daemon lists, in its order: each provider's default
-    /// first among its own.
+    /// first among its own. They are read with the model, and kept current
+    /// as sign-ins change them.
     pub(crate) models: Vec<ModelRef>,
 }
 
@@ -64,8 +66,22 @@ pub(crate) struct Provider {
     pub(crate) id: String,
     /// What a person reads, such as `OpenAI`.
     pub(crate) name: String,
-    /// How to sign in to it, in rho's order of preference; never empty.
-    pub(crate) methods: Vec<Method>,
+    /// How to sign in to it: rho's first preference, then the rest.
+    pub(crate) method: Method,
+    pub(crate) others: Vec<Method>,
+}
+
+impl Provider {
+    /// Every way to sign in to it, in rho's order of preference.
+    pub(crate) fn methods(&self) -> impl Iterator<Item = &Method> {
+        std::iter::once(&self.method).chain(&self.others)
+    }
+
+    /// The way to it that is signed in, if one is.
+    fn signed_in(&self, facts: &Facts) -> Option<&Method> {
+        self.methods()
+            .find(|method| facts.signed_in.contains(&method.auth))
+    }
 }
 
 /// One way to sign in to a [`Provider`].
@@ -112,6 +128,27 @@ pub(crate) enum Step {
     Ready {
         model: ModelRef,
     },
+}
+
+impl Step {
+    /// The provider list, with `picked` picked.
+    fn providers(picked: Option<Provider>) -> Self {
+        Self::Provider {
+            more: false,
+            picked,
+        }
+    }
+
+    /// Whether a login is under way at this step.
+    fn runs_login(&self) -> bool {
+        matches!(
+            self,
+            Self::SignIn {
+                state: SignIn::Login(Login::Starting | Login::Prompted(_)),
+                ..
+            }
+        )
+    }
 }
 
 /// How far installing rho has come.
@@ -177,6 +214,12 @@ impl Scope {
             Self::Provider(provider) => model.provider() == provider,
         }
     }
+
+    /// The first of `models` the step lists: its provider's default, as rho
+    /// lists that first.
+    fn first_in(&self, models: &[ModelRef]) -> Option<ModelRef> {
+        models.iter().find(|model| self.holds(model)).cloned()
+    }
 }
 
 /// Writing the chosen model to the machine's rho.
@@ -202,9 +245,16 @@ pub(crate) enum Event {
     Cancel,
     InstallEnded(Result<(), String>),
     KeyAnswered(Result<(), String>),
-    LoginPrompted(Prompt),
-    /// The login ended; a cancelled one sends nothing.
-    LoginEnded(Result<(), String>),
+    /// The prompt of `auth`'s login arrived.
+    LoginPrompted {
+        auth: String,
+        prompt: Prompt,
+    },
+    /// `auth`'s login ended; a cancelled one sends nothing.
+    LoginEnded {
+        auth: String,
+        ended: Result<(), String>,
+    },
     SaveAnswered(Result<(), String>),
     /// [`Facts`] changed, as when a sign-in elsewhere lands or the model
     /// list arrives.
@@ -218,29 +268,17 @@ pub(crate) enum Effect {
     Install,
     /// Save the key box's text for `auth`; answer with
     /// [`Event::KeyAnswered`].
-    SaveKey {
-        auth: String,
-    },
+    SaveKey { auth: String },
     /// Start `auth`'s login; answer with [`Event::LoginPrompted`] and
     /// [`Event::LoginEnded`].
-    StartLogin {
-        auth: String,
-    },
+    StartLogin { auth: String },
+    /// Stop the login under way, which may have ended already, and send
+    /// nothing more of it.
     CancelLogin,
     /// Set rho's conversation model; answer with [`Event::SaveAnswered`].
+    /// rho's `rho/config/changed` follows a save that lands, so the model
+    /// becomes [`Model::Chosen`] while the daemon stays connected.
     SaveModel(ModelRef),
-}
-
-/// Where a move leads.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "made and taken apart once per event, never kept"
-)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Next {
-    To(Step),
-    /// The machine is set up: the onboarding closes.
-    Finish,
 }
 
 /// The steps one onboarding goes through, fixed when it starts, for its
@@ -252,14 +290,6 @@ pub(crate) struct Path {
 }
 
 impl Path {
-    /// The path an onboarding starting from `facts` takes.
-    pub(crate) fn of(facts: &Facts) -> Self {
-        Self {
-            welcome: facts.place == Place::Local,
-            install: facts.rho == Rho::Missing,
-        }
-    }
-
     /// How many steps the path has, and which of them `step` is.
     pub(crate) fn dots(self, step: &Step) -> (usize, usize) {
         let before = usize::from(self.welcome) + usize::from(self.install);
@@ -294,14 +324,11 @@ impl Journey {
     /// Moves the journey on `event`: the journey after it, `None` once the
     /// machine is set up, and the effect to carry out.
     pub(crate) fn apply(self, event: Event, facts: &Facts) -> (Option<Self>, Option<Effect>) {
-        let (next, effect) = next(self.step, event, facts);
-        let journey = match next {
-            Next::To(step) => Some(Self {
-                step,
-                path: self.path,
-            }),
-            Next::Finish => None,
-        };
+        let (step, effect) = next(self.step, event, facts);
+        let journey = step.map(|step| Self {
+            step,
+            path: self.path,
+        });
         (journey, effect)
     }
 }
@@ -309,51 +336,45 @@ impl Journey {
 /// The onboarding a machine needs, from what is true of it: none once its
 /// rho has a model, or while its settings are still being read.
 pub(crate) fn start(facts: &Facts) -> Option<Journey> {
-    let step = match (facts.rho, facts.model, facts.place) {
-        (Rho::Missing, _, Place::Local) | (Rho::Installed, Some(Model::Unchosen), Place::Local) => {
-            Step::Welcome
-        }
-        (Rho::Missing, _, Place::Remote) => Step::Install(Install::Offered),
-        (Rho::Installed, Some(Model::Unchosen), Place::Remote) => match past_install(facts) {
-            Next::To(step) => step,
-            Next::Finish => return None,
-        },
-        (Rho::Installed, Some(Model::Chosen) | None, _) => return None,
+    if facts.rho == Rho::Installed && facts.model != Model::Unchosen {
+        return None;
+    }
+    let step = match (facts.place, facts.rho) {
+        (Place::Local, _) => Step::Welcome,
+        (Place::Remote, Rho::Missing) => Step::Install(Install::Offered),
+        (Place::Remote, Rho::Installed) => past_install(facts)?,
     };
-    Some(Journey {
-        step,
-        path: Path::of(facts),
-    })
+    let path = Path {
+        welcome: facts.place == Place::Local,
+        install: facts.rho == Rho::Missing,
+    };
+    Some(Journey { step, path })
 }
 
-/// Where the journey goes once rho is there: done if a model is chosen,
-/// to the model if the daemon lists some, else to the providers.
-fn past_install(facts: &Facts) -> Next {
-    if facts.model == Some(Model::Chosen) {
-        Next::Finish
+/// Where the journey goes once rho is there: `None`, done, if a model is
+/// chosen; to the model if the daemon lists some; else to the providers.
+fn past_install(facts: &Facts) -> Option<Step> {
+    if facts.model == Model::Chosen {
+        None
     } else if facts.models.is_empty() {
-        Next::To(Step::Provider {
-            more: false,
-            picked: None,
-        })
+        Some(Step::providers(None))
     } else {
-        Next::To(model_step(Scope::All, facts))
+        Some(model_step(Scope::All, facts))
     }
 }
 
-/// The model step listing `scope`, with its first model picked: the
-/// provider's default, as rho lists it first.
+/// The model step listing `scope`, with its first model picked.
 fn model_step(scope: Scope, facts: &Facts) -> Step {
-    let picked = facts
-        .models
-        .iter()
-        .find(|model| scope.holds(model))
-        .cloned();
     Step::Model {
+        picked: scope.first_in(&facts.models),
         scope,
-        picked,
         save: Save::Idle,
     }
+}
+
+/// The model step for the models `method` reaches, once signed in.
+fn signed_in(method: &Method, facts: &Facts) -> Step {
+    model_step(Scope::Provider(method.provider.clone()), facts)
 }
 
 /// The sign-in step for `method` of `provider`, before anything is sent.
@@ -369,14 +390,27 @@ fn sign_in(provider: Provider, method: Method) -> Step {
     }
 }
 
-/// The one place a step changes: where `event` takes `step`, and what the
-/// owner must do for it. An event that means nothing at `step` leaves it.
+/// The one place a step changes: where `event` takes `step`, `None` once
+/// the machine is set up, and what the owner must do for it. A move that
+/// leaves a running login, other than by its end, stops it.
+pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<Effect>) {
+    let leaves_login = step.runs_login() && !matches!(event, Event::LoginEnded { .. });
+    let (after, effect) = transition(step, event, facts);
+    if leaves_login && !after.as_ref().is_some_and(Step::runs_login) {
+        debug_assert_eq!(effect, None, "a move out of a login asks nothing else");
+        return (after, Some(Effect::CancelLogin));
+    }
+    (after, effect)
+}
+
+/// [`next`], before stopping a login it leaves. An event that means nothing
+/// at `step` leaves it.
 #[expect(
     clippy::too_many_lines,
-    reason = "one exhaustive match over every step and event is the point"
+    reason = "one match over every step and event is the point"
 )]
-pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Next, Option<Effect>) {
-    let to = |step| (Next::To(step), None);
+fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<Effect>) {
+    let to = |step| (Some(step), None);
     match (step, event) {
         // Set up elsewhere, as in the TUI: nothing is left to do, unless the
         // model being saved or shown is this onboarding's own.
@@ -387,21 +421,30 @@ pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Next, Option<Eff
             }),
             Event::FactsChanged,
         ) => to(step),
-        (_, Event::FactsChanged) if facts.model == Some(Model::Chosen) => (Next::Finish, None),
+        // Set up, here or elsewhere. Done waits for the daemon to say the
+        // model is set, so the onboarding can't start again as it closes
+        // (see [`Effect::SaveModel`]).
+        (_, Event::FactsChanged) | (Step::Ready { .. }, Event::Continue)
+            if facts.model == Model::Chosen =>
+        {
+            (None, None)
+        }
 
         (Step::Welcome, Event::Continue) => match facts.rho {
             Rho::Missing => to(Step::Install(Install::Offered)),
             Rho::Installed => (past_install(facts), None),
         },
 
-        (Step::Install(Install::Offered | Install::Failed(_)), Event::Continue) => (
-            Next::To(Step::Install(Install::Running)),
-            Some(Effect::Install),
-        ),
+        (Step::Install(Install::Offered | Install::Failed(_)), Event::Continue) => {
+            (Some(Step::Install(Install::Running)), Some(Effect::Install))
+        }
         (Step::Install(Install::Running), Event::InstallEnded(ended)) => to(Step::Install(
             ended.map_or_else(Install::Failed, |()| Install::Installed),
         )),
-        (Step::Install(Install::Offered), Event::FactsChanged) if facts.rho == Rho::Installed => {
+        // Installed by hand meanwhile.
+        (Step::Install(Install::Offered | Install::Failed(_)), Event::FactsChanged)
+            if facts.rho == Rho::Installed =>
+        {
             to(Step::Install(Install::Installed))
         }
         (Step::Install(Install::Installed), Event::Continue) => (past_install(facts), None),
@@ -426,19 +469,11 @@ pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Next, Option<Eff
             },
             Event::Continue,
         ) => {
-            let signed_in = provider
-                .methods
-                .iter()
-                .find(|method| facts.signed_in.contains(&method.auth));
-            match signed_in {
-                Some(method) => to(model_step(Scope::Provider(method.provider.clone()), facts)),
-                None => match provider.methods.first().cloned() {
-                    Some(method) => to(sign_in(provider, method)),
-                    None => to(Step::Provider {
-                        more: false,
-                        picked: None,
-                    }),
-                },
+            if let Some(method) = provider.signed_in(facts) {
+                to(signed_in(method, facts))
+            } else {
+                let method = provider.method.clone();
+                to(sign_in(provider, method))
             }
         }
         (Step::Provider { .. }, Event::Back) if facts.place == Place::Local => to(Step::Welcome),
@@ -472,7 +507,7 @@ pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Next, Option<Eff
             },
             Event::Continue,
         ) => (
-            Next::To(Step::Model {
+            Some(Step::Model {
                 scope,
                 picked: Some(model.clone()),
                 save: Save::Saving,
@@ -503,76 +538,54 @@ pub(crate) fn next(step: Step, event: Event, facts: &Facts) -> (Next, Option<Eff
             },
             Event::FactsChanged,
         ) => to(Step::Model {
-            picked: facts
-                .models
-                .iter()
-                .find(|model| scope.holds(model))
-                .cloned(),
+            picked: scope.first_in(&facts.models),
             scope,
             save,
         }),
+        // Signed in already, so back to the providers, none picked.
         (
             Step::Model {
                 save: Save::Idle | Save::Failed(_),
                 ..
             },
             Event::Back,
-        ) => to(Step::Provider {
-            more: false,
-            picked: None,
-        }),
+        ) => to(Step::providers(None)),
 
-        // Done waits for the daemon to say the model is set, so the
-        // onboarding can't start again as it closes.
-        (Step::Ready { .. }, Event::Continue) if facts.model == Some(Model::Chosen) => {
-            (Next::Finish, None)
-        }
-        // Anything else means nothing at this step.
         (step, _) => to(step),
     }
 }
 
-/// [`next`] at the sign-in step.
+/// [`transition`] at the sign-in step.
 fn sign_in_next(
     provider: Provider,
     method: Method,
     state: SignIn,
     event: Event,
     facts: &Facts,
-) -> (Next, Option<Effect>) {
-    let signed_in = |method: &Method| model_step(Scope::Provider(method.provider.clone()), facts);
+) -> (Option<Step>, Option<Effect>) {
     let with = |provider, method, state| {
-        Next::To(Step::SignIn {
+        Some(Step::SignIn {
             provider,
             method,
             state,
         })
     };
     match (state, event) {
-        // A sign-in landed elsewhere, as in Settings.
-        (_, Event::FactsChanged) if facts.signed_in.contains(&method.auth) => {
-            (Next::To(signed_in(&method)), None)
-        }
-        (SignIn::Saving, Event::KeyAnswered(Ok(())))
-        | (SignIn::Login(_), Event::LoginEnded(Ok(()))) => (Next::To(signed_in(&method)), None),
+        // A sign-in to the provider landed elsewhere, as in Settings.
+        (state, Event::FactsChanged) => match provider.signed_in(facts) {
+            Some(landed) => (Some(signed_in(landed, facts)), None),
+            None => (with(provider, method, state), None),
+        },
+        (SignIn::Saving, Event::KeyAnswered(Ok(()))) => (Some(signed_in(&method, facts)), None),
 
         (SignIn::Key { .. } | SignIn::Login(Login::Idle { .. }), Event::PickMethod(picked)) => {
-            (Next::To(sign_in(provider, picked)), None)
+            (Some(sign_in(provider, picked)), None)
         }
-        (SignIn::Key { .. } | SignIn::Login(Login::Idle { .. }), Event::Back) => (
-            Next::To(Step::Provider {
-                more: false,
-                picked: Some(provider),
-            }),
-            None,
-        ),
-        (SignIn::Login(Login::Starting | Login::Prompted(_)), Event::Back) => (
-            Next::To(Step::Provider {
-                more: false,
-                picked: Some(provider),
-            }),
-            Some(Effect::CancelLogin),
-        ),
+        (
+            SignIn::Key { .. }
+            | SignIn::Login(Login::Idle { .. } | Login::Starting | Login::Prompted(_)),
+            Event::Back,
+        ) => (Some(Step::providers(Some(provider))), None),
 
         (SignIn::Key { .. }, Event::Continue) => {
             let auth = method.auth.clone();
@@ -593,26 +606,35 @@ fn sign_in_next(
                 Some(Effect::StartLogin { auth }),
             )
         }
-        (SignIn::Login(Login::Starting | Login::Prompted(_)), Event::LoginPrompted(prompt)) => (
-            with(provider, method, SignIn::Login(Login::Prompted(prompt))),
-            None,
-        ),
         (SignIn::Login(Login::Starting | Login::Prompted(_)), Event::Cancel) => (
             with(
                 provider,
                 method,
                 SignIn::Login(Login::Idle { failed: None }),
             ),
-            Some(Effect::CancelLogin),
-        ),
-        (SignIn::Login(Login::Starting | Login::Prompted(_)), Event::LoginEnded(Err(why))) => (
-            with(
-                provider,
-                method,
-                SignIn::Login(Login::Idle { failed: Some(why) }),
-            ),
             None,
         ),
+        (
+            SignIn::Login(Login::Starting | Login::Prompted(_)),
+            Event::LoginPrompted { auth, prompt },
+        ) if auth == method.auth => (
+            with(provider, method, SignIn::Login(Login::Prompted(prompt))),
+            None,
+        ),
+        (
+            SignIn::Login(Login::Starting | Login::Prompted(_)),
+            Event::LoginEnded { auth, ended },
+        ) if auth == method.auth => match ended {
+            Ok(()) => (Some(signed_in(&method, facts)), None),
+            Err(why) => (
+                with(
+                    provider,
+                    method,
+                    SignIn::Login(Login::Idle { failed: Some(why) }),
+                ),
+                None,
+            ),
+        },
 
         (state, _) => (with(provider, method, state), None),
     }
