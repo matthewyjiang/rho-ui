@@ -79,9 +79,8 @@ fn live_daemon() {
     });
     ui.shot("job-attached");
     ui.click("approval-allow-once");
-    ui.wait_within(TURN, "the turn to run on", |_, cx, app| {
-        app.active_session()
-            .is_some_and(|view| view.read(cx).session().state() == &RunState::Running)
+    ui.wait_for_session_within(TURN, "the turn to run on", |session| {
+        session.state() == &RunState::Running
     });
     ui.act(|window, cx| {
         window.input("When you answer, end with the word STEERED.", cx);
