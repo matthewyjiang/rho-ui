@@ -44,7 +44,10 @@ use rho_protocol::{
     SessionUnsteerParams, SettingChange, SignIn, StatusParams, StopParams, TurnOutcome,
     UnsteerOutcome,
 };
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::watch,
+};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
@@ -133,6 +136,16 @@ impl DaemonTarget {
             _ => false,
         }
     }
+
+    /// Whether the connection is an ssh link, which may drop or stall by
+    /// itself, as when a laptop sleeps or a plane's wifi goes.
+    pub fn is_ssh(&self) -> bool {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Ssh(_) => true,
+            _ => false,
+        }
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -173,6 +186,11 @@ pub enum DaemonError {
     /// which is meant for people.
     #[error("{0}")]
     Unreachable(String),
+    /// The machine couldn't be reached over the network, or the link to it
+    /// failed while connecting: trying again may get through, as once a
+    /// plane's wifi is back. Holds the reason, which is meant for people.
+    #[error("{0}")]
+    Offline(String),
     /// The daemon answered a request with an error. Holds its message,
     /// which is meant for people.
     #[error("{0}")]
@@ -531,6 +549,17 @@ pub enum DaemonEvent {
     /// last event, after every [`Self::Detached`]. Only from a daemon that
     /// [`DaemonInfo::says_how_it_ends`].
     Stopping(DaemonEnding),
+    /// Nothing has come over the ssh link for a while, though the host was
+    /// asked to answer: what the daemon sends is held up, maybe for long.
+    /// Connecting again opens a fresh link beside this one, which
+    /// [`Daemon::close`] then lets go of.
+    Stalled {
+        /// How long nothing had come over it, in wall time, so a laptop's
+        /// sleep counts.
+        quiet: Duration,
+    },
+    /// Something came over a stalled link again.
+    Flowing,
 }
 
 /// The daemon's event stream. It ends when the connection does.
@@ -539,6 +568,9 @@ pub struct DaemonEvents {
     /// Where the job list's changes go, to [`Daemon::follow_jobs`]'s feed:
     /// they are no event of their own. Dropping it ends the feed.
     job_changes: mpsc::UnboundedSender<JobChangedParams>,
+    /// Whether the ssh link stalled, for a daemon reached over ssh, until
+    /// the link is gone.
+    stalls: Option<watch::Receiver<Option<Duration>>>,
 }
 
 impl std::fmt::Debug for DaemonEvents {
@@ -547,13 +579,43 @@ impl std::fmt::Debug for DaemonEvents {
     }
 }
 
+/// What [`DaemonEvents::recv`] waited for.
+enum Next {
+    Notification(Option<DaemonNotification>),
+    /// The ssh link stalled after this long quiet, or (`None`) flows again.
+    Stalled(Option<Duration>),
+    /// The ssh link is gone; the notifications say the rest.
+    LinkGone,
+}
+
 impl DaemonEvents {
     /// Waits for the next event; `None` once the connection has closed.
     pub async fn recv(&mut self) -> Option<DaemonEvent> {
         loop {
-            let Some(notification) = self.notifications.recv().await else {
-                self.job_changes.close_channel();
-                return None;
+            let next = match &mut self.stalls {
+                // Both waits are cancel-safe: whichever loses keeps its
+                // message for the next call.
+                Some(stalls) => tokio::select! {
+                    notification = self.notifications.recv() => Next::Notification(notification),
+                    changed = stalls.changed() => match changed {
+                        Ok(()) => Next::Stalled(*stalls.borrow_and_update()),
+                        Err(_) => Next::LinkGone,
+                    },
+                },
+                None => Next::Notification(self.notifications.recv().await),
+            };
+            let notification = match next {
+                Next::Notification(Some(notification)) => notification,
+                Next::Notification(None) => {
+                    self.job_changes.close_channel();
+                    return None;
+                }
+                Next::Stalled(Some(quiet)) => return Some(DaemonEvent::Stalled { quiet }),
+                Next::Stalled(None) => return Some(DaemonEvent::Flowing),
+                Next::LinkGone => {
+                    self.stalls = None;
+                    continue;
+                }
             };
             match notification {
                 DaemonNotification::SessionEventEnvelope(envelope) => {
@@ -771,6 +833,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         home: machine.home,
     };
     let (sender, changes) = mpsc::unbounded();
+    let stalls = machine.link.as_ref().and_then(Link::stalls);
     let daemon = Daemon {
         client: Arc::new(client),
         info: Arc::new(info),
@@ -783,6 +846,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
     let events = DaemonEvents {
         notifications: notifications.with_session_event_envelopes(),
         job_changes: sender,
+        stalls,
     };
     Ok((daemon, events))
 }
@@ -896,6 +960,17 @@ impl Daemon {
     /// ssh or `rho-ui serve`.
     pub fn link(&self) -> Option<&Link> {
         self.link.as_ref()
+    }
+
+    /// Closes the ssh link under this connection, as when a fresh one
+    /// replaced it after it stalled ([`DaemonEvent::Stalled`]): requests
+    /// still waiting on it fail as [`DaemonError::Closed`], and its events
+    /// end. Its scripts end too. Does nothing for a daemon reached another
+    /// way.
+    pub fn close(&self) {
+        if let Some(link) = &self.link {
+            link.close();
+        }
     }
 
     /// Saved sessions in every workspace, newest first, each with the agent

@@ -378,6 +378,9 @@ pub(crate) struct SidebarView {
     viewport: Pixels,
     _subscriptions: [Subscription; 7],
     _tick: Task<()>,
+    /// Redraws every second while a machine's link is down, for how long
+    /// its line says it has been.
+    _outage_tick: Task<()>,
 }
 
 /// The app's models the sidebar reads.
@@ -443,6 +446,17 @@ impl SidebarView {
                 break;
             }
         });
+        let outage_tick = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let tick = this.update(cx, |this, cx| {
+                if this.machines.read(cx).any_outage() {
+                    cx.notify();
+                }
+            });
+            if tick.is_err() {
+                break;
+            }
+        });
         let mut list = SessionList::new(state.unseen);
         list.set_filter(state.filter.filter().clone());
         Self {
@@ -465,6 +479,7 @@ impl SidebarView {
             viewport: Pixels::ZERO,
             _subscriptions: subscriptions,
             _tick: tick,
+            _outage_tick: outage_tick,
         }
     }
 
@@ -1719,14 +1734,9 @@ impl SidebarView {
             | MachineStatus::OlderRho
             | MachineStatus::NewerDaemon
             | MachineStatus::NotBack(_) => return None,
-            MachineStatus::Connecting => h_flex()
-                .px(PANE_INSET)
-                .gap_1()
-                .text_xs()
-                .text_color(muted)
-                .child(Icon::new(Lucide::CircleDashed).xsmall())
-                .child(format!("Connecting to {label}…"))
-                .into_any_element(),
+            MachineStatus::Connecting => {
+                connecting_line(machine, format!("Connecting to {label}…"), muted)
+            }
             MachineStatus::Ready {
                 version,
                 another_build: true,
@@ -1803,7 +1813,10 @@ impl SidebarView {
                         ..
                     }
                 );
-            if !offers_install && !unwarned {
+            if let Some(outage) = machines.outage(machine) {
+                let line = outage.line(&label, cx.background_executor().now());
+                troubles.push(connecting_line(machine, line, muted));
+            } else if !offers_install && !unwarned {
                 let named = (label.as_ref(), on.as_str());
                 let restart_runs = match status {
                     MachineStatus::Ready { version, .. } => installs.restart_runs(machine, version),
@@ -1814,6 +1827,10 @@ impl SidebarView {
         }
         let workspaces = self.workspaces.read(cx);
         for machine in machines.iter() {
+            // While its link is down, its line above says why.
+            if machines.outage(&machine.id).is_some() {
+                continue;
+            }
             let Some(why) = workspaces.unread(&machine.id) else {
                 continue;
             };
@@ -1898,6 +1915,21 @@ fn skew_note(version: &str, restart_runs: Option<&str>) -> String {
 }
 
 /// A small error in the footer, with element ID `id`.
+/// The footer's muted line for `machine` while it connects, saying `text`.
+fn connecting_line(machine: &MachineId, text: String, muted: Hsla) -> AnyElement {
+    h_flex()
+        .id(SharedString::from(format!("machine-connecting-{machine}")))
+        .test_support()
+        .aria_label(text.clone())
+        .px(PANE_INSET)
+        .gap_1()
+        .text_xs()
+        .text_color(muted)
+        .child(Icon::new(Lucide::CircleDashed).xsmall())
+        .child(text)
+        .into_any_element()
+}
+
 fn footer_alert(id: String, title: String, why: SharedString) -> AnyElement {
     div()
         .px_2()

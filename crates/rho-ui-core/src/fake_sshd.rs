@@ -17,6 +17,13 @@
 //! `direct-streamlocal` channel to the local socket it names, such as a
 //! [`FakeDaemon`](crate::fake_daemon::FakeDaemon)'s.
 //!
+//! [`FakeSshd::stall`] makes every connection open then go quiet both
+//! ways, as a link that went dark does, while new ones work, as after a
+//! wifi handoff; [`FakeSshd::resume`] brings them back, and
+//! [`FakeSshd::cut`] drops them. [`FakeSshd::unreachable`] drops each new
+//! connection at once, as a host the network can't reach, until
+//! [`FakeSshd::reachable`].
+//!
 //! [`FakeSshd::target`] reaches it with a client set up as the test asks:
 //! which `known_hosts` file vouches for the host, and which key files it
 //! signs in with. The client uses no key agent.
@@ -25,11 +32,13 @@ use std::{
     ffi::OsString,
     io::{Read as _, Write as _},
     path::{Path, PathBuf},
+    pin::Pin,
     process::Stdio,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
         Arc,
     },
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
@@ -41,7 +50,8 @@ use russh::{
     MethodKind, MethodSet, Pty,
 };
 use tokio::{
-    net::TcpListener,
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    net::{TcpListener, TcpStream},
     runtime::Runtime,
     sync::{mpsc, watch, Mutex, Semaphore},
 };
@@ -49,7 +59,7 @@ use tokio::{
 use crate::{
     hold::{Hold, Wake},
     platform,
-    ssh::{AgentKeys, IdentityAgent, Resolved, SshTarget},
+    ssh::{AgentKeys, Heartbeat, IdentityAgent, Resolved, SshTarget},
 };
 
 /// Which `known_hosts` file the client checks the server's key against.
@@ -118,6 +128,10 @@ pub struct FakeSshd {
     sessions: watch::Sender<Sessions>,
     /// Numbers each target's host, so each gets a connection of its own.
     targets: AtomicUsize,
+    /// The link of each connection it took.
+    links: Arc<std::sync::Mutex<Vec<Arc<LinkState>>>>,
+    /// Whether it drops each new connection at once.
+    unreachable: Arc<AtomicBool>,
     _runtime: Runtime,
 }
 
@@ -190,6 +204,7 @@ impl FakeSshd {
         let (terminal_ended, ends) = mpsc::unbounded_channel();
         let hold_sessions = Hold::default();
         let sessions = watch::Sender::new(Sessions::default());
+        let links: Arc<std::sync::Mutex<Vec<Arc<LinkState>>>> = Arc::default();
         let sshd = Sshd {
             home: home.to_path_buf(),
             accepted: accepted.public_key().clone(),
@@ -201,20 +216,14 @@ impl FakeSshd {
             sessions: sessions.clone(),
             open_sessions: Arc::new(Semaphore::new(MAX_SESSIONS)),
         };
-        runtime.spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let config = Arc::clone(&config);
-                let sshd = Sshd {
-                    open_sessions: Arc::new(Semaphore::new(MAX_SESSIONS)),
-                    ..sshd.clone()
-                };
-                tokio::spawn(async move {
-                    if let Ok(session) = server::run_stream(config, stream, sshd).await {
-                        let _ = session.await;
-                    }
-                });
-            }
-        });
+        let unreachable: Arc<AtomicBool> = Arc::default();
+        runtime.spawn(serve(
+            listener,
+            config,
+            sshd,
+            Arc::clone(&links),
+            Arc::clone(&unreachable),
+        ));
         Self {
             port,
             dir,
@@ -225,8 +234,63 @@ impl FakeSshd {
             hold_sessions,
             sessions,
             targets: AtomicUsize::new(0),
+            links,
+            unreachable,
             _runtime: runtime,
         }
+    }
+
+    /// Makes every connection open now pass nothing either way, as a link
+    /// that went dark, until [`Self::resume`]; connections made after
+    /// work.
+    pub fn stall(&self) {
+        self.set_links(LinkState::DARK);
+    }
+
+    /// Lets every connection [`Self::stall`] darkened pass bytes again.
+    pub fn resume(&self) {
+        self.set_links(LinkState::UP);
+    }
+
+    /// Drops every connection open now, as a link that broke.
+    pub fn cut(&self) {
+        self.set_links(LinkState::CUT);
+    }
+
+    /// Drops each new connection at once, until [`Self::reachable`].
+    pub fn unreachable(&self) {
+        self.unreachable.store(true, Ordering::Relaxed);
+    }
+
+    /// Takes new connections again.
+    pub fn reachable(&self) {
+        self.unreachable.store(false, Ordering::Relaxed);
+    }
+
+    fn set_links(&self, state: u8) {
+        let links = self
+            .links
+            .lock()
+            .expect("the links' mutex is never held across a panic");
+        for link in links.iter() {
+            link.set(state);
+        }
+    }
+
+    /// As [`Self::target`], with a heartbeat that calls a connection
+    /// stalled after 1.5 s with nothing from the server, not 5 s, for a
+    /// test of a stall that doesn't wait out the real one. It asks for an
+    /// answer after 250 ms, so a false stall needs a round trip on this
+    /// machine of over a second.
+    pub fn quick_target(&self) -> SshTarget {
+        self.target_with_heartbeat(
+            HostKey::Known,
+            &[ClientKey::Accepted],
+            Heartbeat {
+                probe_after: Duration::from_millis(250),
+                stall_after: Duration::from_millis(1500),
+            },
+        )
     }
 
     /// Reaches this server as a user whose `known_hosts` lists its key,
@@ -239,6 +303,15 @@ impl FakeSshd {
     /// key files `keys`, in that order. Each target gets a host name, and
     /// so a connection, of its own.
     pub fn target_with(&self, host_key: HostKey, keys: &[ClientKey]) -> SshTarget {
+        self.target_with_heartbeat(host_key, keys, Heartbeat::DEFAULT)
+    }
+
+    fn target_with_heartbeat(
+        &self,
+        host_key: HostKey,
+        keys: &[ClientKey],
+        heartbeat: Heartbeat,
+    ) -> SshTarget {
         let number = self.targets.fetch_add(1, Ordering::Relaxed);
         let route = Resolved {
             hostname: "127.0.0.1".to_owned(),
@@ -253,7 +326,11 @@ impl FakeSshd {
             host_key_alias: None,
             revoked_host_keys: Vec::new(),
         };
-        SshTarget::routed(format!("fake-sshd-{}-{number}", self.port), route)
+        SshTarget::routed(
+            format!("fake-sshd-{}-{number}", self.port),
+            route,
+            heartbeat,
+        )
     }
 
     /// The port it listens on, at 127.0.0.1: for an ssh config that
@@ -323,6 +400,39 @@ impl FakeSshd {
         let mut sessions = self.sessions.subscribe();
         // The sender lives as long as `self`.
         let _ = sessions.wait_for(want).await;
+    }
+}
+
+/// Takes each connection to `listener`, through a link of its own that
+/// `links` keeps, and serves it as `sshd`; drops it at once while
+/// `unreachable`.
+async fn serve(
+    listener: TcpListener,
+    config: Arc<server::Config>,
+    sshd: Sshd,
+    links: Arc<std::sync::Mutex<Vec<Arc<LinkState>>>>,
+    unreachable: Arc<AtomicBool>,
+) {
+    while let Ok((stream, _)) = listener.accept().await {
+        if unreachable.load(Ordering::Relaxed) {
+            continue;
+        }
+        let config = Arc::clone(&config);
+        let sshd = Sshd {
+            open_sessions: Arc::new(Semaphore::new(MAX_SESSIONS)),
+            ..sshd.clone()
+        };
+        let link = Arc::new(LinkState::default());
+        links
+            .lock()
+            .expect("the links' mutex is never held across a panic")
+            .push(Arc::clone(&link));
+        let stream = FakeLink { stream, link };
+        tokio::spawn(async move {
+            if let Ok(session) = server::run_stream(config, stream, sshd).await {
+                let _ = session.await;
+            }
+        });
     }
 }
 
@@ -673,5 +783,90 @@ fn pty_size(columns: u32, rows: u32) -> PtySize {
         cols: u16::try_from(columns).unwrap_or(u16::MAX),
         pixel_width: 0,
         pixel_height: 0,
+    }
+}
+
+/// Whether one connection's link passes bytes ([`FakeSshd::stall`]).
+#[derive(Debug, Default)]
+struct LinkState {
+    state: AtomicU8,
+    /// The reads and writes waiting for a dark link to come back.
+    waiting: std::sync::Mutex<Vec<Waker>>,
+}
+
+impl LinkState {
+    const UP: u8 = 0;
+    const DARK: u8 = 1;
+    const CUT: u8 = 2;
+
+    fn set(&self, state: u8) {
+        // A cut link stays cut.
+        if self.state.load(Ordering::Relaxed) == Self::CUT {
+            return;
+        }
+        self.state.store(state, Ordering::Relaxed);
+        let waiting = std::mem::take(
+            &mut *self
+                .waiting
+                .lock()
+                .expect("the link's mutex is never held across a panic"),
+        );
+        for waker in waiting {
+            waker.wake();
+        }
+    }
+
+    /// `Ready` with what to do now, or `Pending` until the link is up
+    /// again.
+    fn poll(&self, cx: &Context<'_>) -> Poll<std::io::Result<()>> {
+        let mut waiting = self
+            .waiting
+            .lock()
+            .expect("the link's mutex is never held across a panic");
+        match self.state.load(Ordering::Relaxed) {
+            Self::UP => Poll::Ready(Ok(())),
+            Self::DARK => {
+                waiting.push(cx.waker().clone());
+                Poll::Pending
+            }
+            _ => Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into())),
+        }
+    }
+}
+
+/// A connection's stream, which passes bytes only while its link is up.
+struct FakeLink {
+    stream: TcpStream,
+    link: Arc<LinkState>,
+}
+
+impl AsyncRead for FakeLink {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        std::task::ready!(self.link.poll(cx))?;
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for FakeLink {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        std::task::ready!(self.link.poll(cx))?;
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        std::task::ready!(self.link.poll(cx))?;
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }

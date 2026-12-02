@@ -397,9 +397,10 @@ fn the_folder_chooser_lists_again_when_its_machine_reconnects() {
     ui.act(|window, cx| window.press("down", cx));
     ui.wait_until("wiki, selected", adds_path(&wiki));
 
-    // box's daemon goes, and with it the connection; a folder appears
-    // there meanwhile.
+    // box's daemon goes, and with it the connection, and isn't back when
+    // rho-ui dials box again; a folder appears there meanwhile.
     std::fs::create_dir(&www).expect("www");
+    on.daemon.turn_away(1);
     on.daemon.crash();
     let away = |window: &Window| {
         window

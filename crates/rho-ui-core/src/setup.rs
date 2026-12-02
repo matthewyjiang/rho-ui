@@ -32,7 +32,7 @@ const ENV_MARKER: &str = "rho-ui-login-environment-4f1c9a";
 const SETUP_MARKER: &str = "rho-ui-setup-7d2e40";
 
 /// What the setup script reported.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Setup {
     /// The daemon's Unix socket on the host, as its own `rho daemon
     /// status` says: a path there, whatever this machine's paths are like.

@@ -1,0 +1,252 @@
+//! A remote machine's ssh link that stalls or drops, as on a plane's wifi.
+//! Unix only: the fake sshd runs the machine's `rho`, a shell script.
+
+#![cfg(unix)]
+
+use super::*;
+use crate::{
+    app::REDIAL_WAIT,
+    machines::{MachineId, MachineStatus, RemoteMachine},
+};
+use rho_ui_core::fake_sshd::FakeSshd;
+
+/// An open session on a remote machine carries on across its ssh link
+/// stalling and then dropping, with no Retry. A stalled link gets a fresh
+/// connection beside it; a dropped one is dialed again for as long as the
+/// network fails. Each time the session follows again from where its
+/// events left off rather than replaying whole. A message sent while the
+/// link is down waits, and runs once when it is back.
+#[test]
+fn a_remote_session_carries_on_across_a_stalled_and_a_dropped_link() {
+    let (_dir, remote, sshd, mut ui) = open_old_on_box("reconnect");
+    let there = MachineId::remote("box");
+    let entries = ui.session().entries().len();
+    let waiting = |ui: &mut Harness| {
+        ui.cx
+            .update_window(ui.window, |_, window, _| is_visible(window, "link-notice"))
+            .expect("the window is open")
+    };
+
+    // Nothing comes over the link: a fresh one takes over.
+    sshd.stall();
+    ui.wait_until("following again over a fresh link", |_, _, _| {
+        remote.attaches("old") == 2
+    });
+    ui.wait_for_session("caught up", |session| !session.is_replaying());
+    assert!(!waiting(&mut ui), "it follows the session again");
+    assert_eq!(remote.tails("old"), 1, "it resumed rather than replayed");
+    assert_eq!(sshd.sign_ins(), 2, "one fresh link");
+
+    // The link drops while the host can't be reached: a message sent
+    // meanwhile waits.
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("the link gone", |_, cx, app| {
+        app.machine_status(&there, cx) == Some(MachineStatus::Connecting)
+    });
+    assert!(waiting(&mut ui), "it waits for the link");
+    let card = ui.label("link-notice").unwrap_or_default();
+    assert!(card.contains("picks up where it left off"), "{card}");
+    ui.send("still there?");
+    // A few tries the network fails, on the test's clock, then past the
+    // 60 s rho keeps a session loaded, as on the mockup's 1m 20s.
+    for _ in 0..3 {
+        ui.cx.advance_clock(REDIAL_WAIT);
+        ui.frame();
+    }
+    ui.cx
+        .advance_clock(Duration::from_secs(80).saturating_sub(3 * REDIAL_WAIT));
+    ui.frame();
+    assert_eq!(
+        ui.label("machine-connecting-box").as_deref(),
+        Some("Reconnecting to box · offline 1m 20s")
+    );
+    let card = ui.label("link-notice").unwrap_or_default();
+    assert!(card.starts_with("Reconnecting to box:"), "{card}");
+    assert!(card.contains("reloads once it's back"), "{card}");
+    ui.shot("dropped");
+    assert_eq!(remote.prompts("old"), 0, "nothing reached the daemon");
+    sshd.reachable();
+    ui.poll(
+        WAIT,
+        "following again once the host is back",
+        |ui| {
+            ui.cx.advance_clock(REDIAL_WAIT);
+            ui.frame();
+            remote.prompts("old") == 1
+        },
+        Harness::labels_seen,
+    );
+    ui.wait_for_session("the message's turn", |session| {
+        session
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::User(user) if user.text() == "still there?"))
+    });
+    assert_eq!(remote.attaches("old"), 3);
+    assert_eq!(remote.tails("old"), 2, "it resumed rather than replayed");
+    assert_eq!(remote.prompts("old"), 1, "the message ran once");
+    assert_eq!(ui.label("machine-connecting-box"), None);
+    let sent = ui
+        .session()
+        .entries()
+        .iter()
+        .filter(|entry| matches!(entry, Entry::User(user) if user.text() == "still there?"))
+        .count();
+    assert_eq!(sent, 1);
+    assert!(ui.session().entries().len() > entries);
+    assert!(matches!(
+        ui.cx
+            .update(|cx| ui.app.read(cx).machine_status(&there, cx)),
+        Some(MachineStatus::Ready { .. })
+    ));
+}
+
+/// A stall that clears by itself before a fresh link gets through leaves
+/// the session on its link, and a message sent during it goes once, on
+/// that link, once it moves again.
+#[test]
+fn a_message_sent_during_a_stall_goes_once_the_link_moves_again() {
+    let (_dir, remote, sshd, mut ui) = open_old_on_box("reconnect-stall");
+
+    // No fresh link gets through: the redial waits on the test's clock.
+    sshd.unreachable();
+    sshd.stall();
+    ui.wait_until("the session waiting", |window, _, _| {
+        is_visible(window, "link-notice")
+    });
+    // It counts from the last word from the host, 1.5 s before the stall
+    // here, and within rho's 60 s of keeping the session loaded, promises
+    // it picks up where it left off.
+    let line = ui.label("machine-connecting-box").unwrap_or_default();
+    assert!(line.starts_with("Reconnecting to box · quiet "), "{line}");
+    assert_ne!(line, "Reconnecting to box · quiet 0s");
+    let card = ui.label("link-notice").unwrap_or_default();
+    assert!(card.starts_with("Waiting on box:"), "{card}");
+    assert!(card.contains("picks up where it left off"), "{card}");
+    ui.shot("stalled");
+    ui.send("still there?");
+    assert_eq!(remote.prompts("old"), 0, "nothing reached the daemon");
+    sshd.resume();
+    ui.wait_until("the message's turn", |_, _, _| remote.prompts("old") == 1);
+    ui.wait_until("following again", |window, _, _| {
+        !is_visible(window, "link-notice")
+    });
+    ui.wait_for_session("the message", |session| {
+        session
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::User(user) if user.text() == "still there?"))
+    });
+    assert_eq!(remote.prompts("old"), 1, "the message ran once");
+    assert_eq!(remote.attaches("old"), 1, "on the link it had");
+    assert_eq!(sshd.sign_ins(), 1);
+    assert_eq!(ui.label("machine-connecting-box"), None);
+}
+
+/// The sidebar follows a remote machine's jobs on the connection that took
+/// over from a stalled one: a turn that ends after the take-over leaves
+/// its row, where a feed left on the stalled connection would keep it
+/// working.
+#[test]
+fn a_fresh_link_follows_the_machines_jobs() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let remote = FakeDaemon::start(Script {
+        tui_job: TuiJob::Running,
+        ..Script::default()
+    });
+    install_rho(&home, &remote);
+    let sshd = FakeSshd::start(&home);
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("box")];
+    let local = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open_with(
+        "reconnect-jobs",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_ssh: vec![("box".to_owned(), sshd.quick_target())],
+            ..Machines::default()
+        },
+    );
+    let busy = |window: &Window| {
+        window
+            .try_find("session-box-tui-1-busy")
+            .and_then(|status| status.label().map(|label| label.starts_with("Working")))
+            .unwrap_or(false)
+    };
+    ui.wait_until("the box's job at work", |window, _, _| busy(window));
+
+    sshd.stall();
+    ui.wait_until("a fresh link", |_, _, _| sshd.sign_ins() == 2);
+    ui.wait_until("the box ready again", |_, cx, app| {
+        matches!(
+            app.machine_status(&MachineId::remote("box"), cx),
+            Some(MachineStatus::Ready { .. })
+        )
+    });
+    ui.send_on(remote.target(), TUI_SESSION, "wrap up", Send::Steer);
+    ui.poll(
+        WAIT,
+        "the turn over",
+        |ui| {
+            ui.cx.advance_clock(crate::app::JOB_POLL);
+            ui.frame();
+            ui.cx
+                .update_window(ui.window, |_, window, _| {
+                    is_visible(window, "session-box-tui-1") && !busy(window)
+                })
+                .expect("the window is open")
+        },
+        Harness::labels_seen,
+    );
+}
+
+/// Opens UI test `name` with remote machine "box" behind a fake sshd, and
+/// session "old" there open: the fake daemon there, the sshd, and the
+/// folder they live in, which must outlast the test.
+fn open_old_on_box(name: &'static str) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let remote = FakeDaemon::start(Script::default());
+    install_rho(&home, &remote);
+    let sshd = FakeSshd::start(&home);
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("box")];
+    let local = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open_with(
+        name,
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_ssh: vec![("box".to_owned(), sshd.quick_target())],
+            ..Machines::default()
+        },
+    );
+    ui.wait_until("the settled entry", |window, _, _| {
+        is_visible(window, "toggle-settled")
+    });
+    ui.click("toggle-settled");
+    ui.wait_until("box's sessions", |window, _, _| {
+        is_visible(window, "session-box-old")
+    });
+    ui.click("session-box-old");
+    ui.wait_for_session("the replayed history", |session| !session.is_replaying());
+    (dir, remote, sshd, ui)
+}
+
+/// Gives the machine whose home is `home` a `rho` whose
+/// `daemon status --json` reports `fake`'s socket.
+fn install_rho(home: &std::path::Path, fake: &FakeDaemon) {
+    std::fs::create_dir_all(home.join(".local/bin")).expect("a home");
+    rho_ui_core::fake_daemon::write_program(
+        &home.join(".local/bin/rho"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n  'daemon status --json') printf '{{\"pid\": 7, \"socket\": \"%s\"}}\\n' '{}' ;;\nesac\n",
+            fake.socket().display()
+        ),
+    );
+}

@@ -28,6 +28,29 @@ pub enum Link {
 }
 
 impl Link {
+    /// How long nothing had moved over the link when it stalled, now and
+    /// as it changes (`None` while it flows): an ssh link's heartbeat;
+    /// `None` for a link that has none.
+    pub(crate) fn stalls(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Option<std::time::Duration>>> {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Ssh(ssh) => Some(ssh.stalls()),
+            Self::Server(_) => None,
+        }
+    }
+
+    /// Closes an ssh link at once, as one a fresh link replaced after it
+    /// stalled; a server's link closes with its last user.
+    pub(crate) fn close(&self) {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Ssh(ssh) => ssh.close(),
+            Self::Server(_) => {}
+        }
+    }
+
     /// The machine, as messages name it: its ssh host, or the server's
     /// address.
     pub fn name(&self) -> &str {

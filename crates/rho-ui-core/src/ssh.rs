@@ -19,6 +19,12 @@
 //! terminals, while the app uses the host and the link stays up; a
 //! connection nothing uses closes 10 minutes later.
 //!
+//! The daemon's connection has a heartbeat: one nothing comes over for a
+//! while is stalled ([`crate::DaemonEvent::Stalled`]), and connecting
+//! again then opens a fresh connection beside it. Connecting again without
+//! starting the daemon goes straight to the socket the last setup script
+//! reported, and runs the script only if nothing listens there.
+//!
 //! The connection follows the user's ssh config as `ssh -G` resolves it
 //! ([`config`]), checks the host's key against `known_hosts` and
 //! `RevokedHostKeys` without ever adding to them ([`host_key`]), and
@@ -29,13 +35,15 @@
 mod auth;
 mod config;
 mod connection;
+mod heartbeat;
 mod host_key;
 mod script;
 mod shell;
 
 use std::{
+    collections::HashMap,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll},
     time::Duration,
 };
@@ -48,13 +56,14 @@ pub(crate) use config::Resolved;
 pub(crate) use config::{AgentKeys, IdentityAgent};
 pub use connection::MAX_SHELLS;
 use connection::{Lease, Purpose};
+pub(crate) use heartbeat::Heartbeat;
 
 use crate::{
     daemon::{handshake, DaemonError, Machine, Start},
     exec::on_io,
     link::{Link, ScriptError},
     server::wire,
-    setup,
+    setup::{self, Setup},
 };
 
 /// A rho daemon on another machine, reached over ssh.
@@ -65,6 +74,8 @@ pub struct SshTarget {
     /// How to reach the host, when not as the user's ssh config says: a
     /// test's own server.
     route: Option<Box<Resolved>>,
+    /// When its connection counts as stalled.
+    heartbeat: Heartbeat,
 }
 
 impl SshTarget {
@@ -76,17 +87,19 @@ impl SshTarget {
             host: host.into(),
             rho: "rho".to_owned(),
             route: None,
+            heartbeat: Heartbeat::DEFAULT,
         }
     }
 
     /// The daemon on `host`, reached as `route` says rather than as the
-    /// user's ssh config does: `fake_sshd`'s server.
+    /// user's ssh config does, with `heartbeat`: `fake_sshd`'s server.
     #[cfg(feature = "test-support")]
-    pub(crate) fn routed(host: String, route: Resolved) -> Self {
+    pub(crate) fn routed(host: String, route: Resolved, heartbeat: Heartbeat) -> Self {
         Self {
             host,
             rho: "rho".to_owned(),
             route: Some(Box::new(route)),
+            heartbeat,
         }
     }
 
@@ -123,7 +136,13 @@ impl SshTarget {
                 "{host:?} is not an ssh destination"
             )));
         }
-        let lease = connection::shared(host, self.route.as_deref(), Purpose::Daemon).await?;
+        let lease = connection::shared(
+            host,
+            self.route.as_deref(),
+            Purpose::Daemon,
+            Some(self.heartbeat),
+        )
+        .await?;
         Ok(SshLink {
             lease: Arc::new(lease),
         })
@@ -133,6 +152,11 @@ impl SshTarget {
 /// Connects to the daemon `target` names, starting it there first if none
 /// runs and `start` says to, and completes the handshake as `hello`. Runs
 /// on the I/O runtime.
+///
+/// Without `start`, as when connecting again, it opens the socket the last
+/// setup script on the host reported, and sessions get the login
+/// environment it read; it runs the script again only if nothing listens
+/// there. That saves the script's round trips on a slow link.
 pub(crate) async fn connect(
     target: &SshTarget,
     hello: ClientHello,
@@ -141,20 +165,78 @@ pub(crate) async fn connect(
     let link = target.open_link().await?;
     let connection = Arc::clone(link.lease.connection());
     let link = Link::Ssh(link);
-    let setup = setup::run(&link, &target.rho, start).await?;
-    let stream = connection.daemon(&setup.socket).await?;
-    let (client, notifications, hello) = handshake(
-        stream,
-        hello,
-        &format!("on {} at {}", connection.host(), setup.socket),
-    )
-    .await?;
+    let learned = (start == Start::Never)
+        .then(|| learned_setups().get(target))
+        .flatten();
+    let reached = async {
+        let opened = match learned {
+            Some(setup) => connection
+                .daemon(&setup.socket)
+                .await
+                .ok()
+                .map(|stream| (setup, stream)),
+            None => None,
+        };
+        let (setup, stream) = if let Some(opened) = opened {
+            opened
+        } else {
+            let setup = setup::run(&link, &target.rho, start).await?;
+            let stream = connection.daemon(&setup.socket).await?;
+            learned_setups().learn(target, setup.clone());
+            (setup, stream)
+        };
+        let (client, notifications, hello) = handshake(
+            stream,
+            hello,
+            &format!("on {} at {}", connection.host(), setup.socket),
+        )
+        .await?;
+        Ok((client, notifications, hello, setup))
+    };
+    // The one place a failure past signing in is told apart: the link
+    // failed under the script or the handshake.
+    let (client, notifications, hello, setup) = reached.await.map_err(|error| match error {
+        DaemonError::Unreachable(why)
+            if connection.is_closed() || connection.pulse().is_stalled() =>
+        {
+            DaemonError::Offline(why)
+        }
+        other => other,
+    })?;
     let machine = Machine {
         environment: setup.environment,
         home: Some(setup.home),
         link: Some(link),
     };
     Ok((client, notifications, hello, machine))
+}
+
+/// What the last setup script on each host reported, for connecting again
+/// without running it ([`connect`]).
+#[derive(Default)]
+struct LearnedSetups(Mutex<HashMap<(String, String), Setup>>);
+
+impl LearnedSetups {
+    fn get(&self, target: &SshTarget) -> Option<Setup> {
+        self.0
+            .lock()
+            .expect("the learned setups' mutex is never held across a panic")
+            .get(&(target.host.clone(), target.rho.clone()))
+            .cloned()
+    }
+
+    fn learn(&self, target: &SshTarget, setup: Setup) {
+        self.0
+            .lock()
+            .expect("the learned setups' mutex is never held across a panic")
+            .insert((target.host.clone(), target.rho.clone()), setup);
+    }
+}
+
+/// This process's [`LearnedSetups`].
+fn learned_setups() -> &'static LearnedSetups {
+    static LEARNED: OnceLock<LearnedSetups> = OnceLock::new();
+    LEARNED.get_or_init(LearnedSetups::default)
 }
 
 /// Runs `work`, which reads files, on Tokio's blocking threads, so the
@@ -204,6 +286,17 @@ impl SshLink {
     /// The host, as the user named it.
     pub(crate) fn host(&self) -> &str {
         self.lease.connection().host()
+    }
+
+    /// Closes the connection, as one a fresh connection replaced.
+    pub(crate) fn close(&self) {
+        self.lease.connection().close();
+    }
+
+    /// How long nothing had moved when the connection stalled, now and as
+    /// it changes; `None` while it flows.
+    pub(crate) fn stalls(&self) -> tokio::sync::watch::Receiver<Option<Duration>> {
+        self.lease.connection().pulse().watch()
     }
 
     /// Runs `input` with `sh -s` on the host, on the I/O runtime, within
