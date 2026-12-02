@@ -1,13 +1,16 @@
 //! What the page's add and edit dialogs, an MCP server's and a hook's,
 //! share: the line under a field saying what it lacks, which lines show,
 //! and the alert saying why the daemon refused a save. Rows share the
-//! confirmation of a removal.
+//! confirmation of a removal, and the page its alerts ([`alerted`]).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::Alert, button::ButtonVariant, dialog::DialogEntrance, form::Field, h_flex,
-    ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+    alert::{Alert, AlertVariant},
+    button::ButtonVariant,
+    dialog::DialogEntrance,
+    form::Field,
+    h_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -91,17 +94,41 @@ pub(super) fn lined(
     })
 }
 
+/// A small alert of `variant` saying `text`, under `title` if it has one,
+/// in a box `id` that UI tests find, labelled as the alert reads: Kit's
+/// Alert doesn't register for tests.
+pub(super) fn alerted(
+    id: &'static str,
+    variant: AlertVariant,
+    title: Option<&str>,
+    text: impl Into<SharedString>,
+) -> impl IntoElement {
+    let text = text.into();
+    let alert_id = ElementId::from(SharedString::from(format!("{id}-alert")));
+    // Each of Kit's constructors gives its variant its icon; `new` gives
+    // every variant the Info one.
+    let alert = match variant {
+        AlertVariant::Info => Alert::info(alert_id, text.clone()),
+        AlertVariant::Success => Alert::success(alert_id, text.clone()),
+        AlertVariant::Warning => Alert::warning(alert_id, text.clone()),
+        AlertVariant::Error => Alert::error(alert_id, text.clone()),
+        AlertVariant::Default => Alert::new(alert_id, text.clone()),
+    };
+    let (alert, label) = match title {
+        Some(title) => (alert.title(title.to_owned()), format!("{title}: {text}")),
+        None => (alert, text.to_string()),
+    };
+    div()
+        .id(id)
+        .w_full()
+        .aria_label(label)
+        .child(alert.small())
+        .test_support()
+}
+
 /// The alert `id` of why the daemon refused a save.
 pub(super) fn refused(id: &'static str, why: &SharedString) -> impl IntoElement {
-    // Kit's Alert doesn't register for tests; its wrapper does.
-    div().id(id).test_support().child(
-        Alert::error(
-            ElementId::from(SharedString::from(format!("{id}-alert"))),
-            why.clone(),
-        )
-        .title("Not saved")
-        .small(),
-    )
+    alerted(id, AlertVariant::Error, Some("Not saved"), why.clone())
 }
 
 /// Asks before removing `name`, saying what that does (`effect`); `remove`

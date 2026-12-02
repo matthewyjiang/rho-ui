@@ -30,7 +30,7 @@ use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 use super::tested::Tested;
 use crate::settings_view::configured::form::Tried;
 use crate::{
-    configured::{Configured, McpOutcome},
+    configured::{Configured, Outcome},
     machines::MachineId,
 };
 use values::{Held, Rows, Source};
@@ -316,20 +316,20 @@ impl ServerForm {
             let outcome = task.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 match outcome {
-                    McpOutcome::Done(_) if this.closed => {}
+                    Outcome::Done(_) if this.closed => {}
                     // The notice heads the group with what it did.
-                    McpOutcome::Done(_) => {
+                    Outcome::Done(_) => {
                         this.closed = true;
                         window.close_dialog(cx);
                     }
-                    McpOutcome::Failed(why) if this.closed => {
+                    Outcome::Failed(why) if this.closed => {
                         // The dialog is gone; say it somewhere.
                         window.push_notification(
                             Notification::error(why).title("Couldn't save the server"),
                             cx,
                         );
                     }
-                    McpOutcome::Failed(why) => this.phase = Phase::Editing(Some(why)),
+                    Outcome::Failed(why) => this.phase = Phase::Editing(Some(why)),
                 }
                 cx.notify();
             });

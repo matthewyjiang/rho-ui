@@ -26,7 +26,7 @@ use super::tested::Tested;
 use super::{reach, standing, McpPage};
 use crate::settings_view::configured::form::confirm_removal;
 use crate::{
-    configured::{Configured, McpChange, McpChangeState},
+    configured::{ChangeState, Configured, McpChange},
     design::space,
     machines::MachineId,
     settings_view::{described, status_mark, CONTROL_REMS},
@@ -108,7 +108,7 @@ impl Edit {
 pub(super) fn server_item(
     server: &ConfiguredMcpServer,
     live: Option<&SessionMcpServerAnswer>,
-    change: Option<&McpChangeState>,
+    change: Option<&ChangeState<McpChange>>,
     config: &str,
     page: &McpPage<'_>,
     edit: Option<Edit>,
@@ -132,9 +132,7 @@ pub(super) fn server_item(
     let held = page.held;
     let removal = removal(config, &page.shown.place());
     let enabled = match change {
-        Some(McpChangeState::Busy(McpChange::Set(enablement))) => {
-            *enablement == Enablement::Enabled
-        }
+        Some(ChangeState::Busy(McpChange::Set(enablement))) => *enablement == Enablement::Enabled,
         _ => server.enabled,
     };
     let needs_key =

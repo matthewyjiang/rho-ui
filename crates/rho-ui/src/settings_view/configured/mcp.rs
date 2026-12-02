@@ -37,7 +37,7 @@ use rho_ui_core::{
 
 use super::{redacted_url, unlisted, Shown};
 use crate::{
-    configured::{Answer, Configured, McpChange, McpChangeState, McpOutcome},
+    configured::{Answer, ChangeState, Configured, McpChange, Outcome},
     design::space,
     mcp_status::McpStatus,
     settings_view::Mark,
@@ -215,7 +215,7 @@ struct Standing {
 fn standing(
     server: &ConfiguredMcpServer,
     live: Option<&SessionMcpServerAnswer>,
-    change: Option<&McpChangeState>,
+    change: Option<&ChangeState<McpChange>>,
 ) -> Standing {
     let plain = |mark, text: &str, why: Option<&String>| Standing {
         mark,
@@ -224,7 +224,7 @@ fn standing(
         busy: false,
     };
     match change {
-        Some(McpChangeState::Busy(change)) => {
+        Some(ChangeState::Busy(change)) => {
             let text = match change {
                 McpChange::Set(Enablement::Enabled) => "Turning on…",
                 McpChange::Set(Enablement::Disabled) => "Turning off…",
@@ -238,7 +238,7 @@ fn standing(
             };
         }
         // A save that failed says so in its dialog, and changed nothing.
-        Some(McpChangeState::Settled(change, McpOutcome::Failed(why)))
+        Some(ChangeState::Settled(change, Outcome::Failed(why)))
             if !matches!(change, McpChange::Save(_)) =>
         {
             let text = match change {

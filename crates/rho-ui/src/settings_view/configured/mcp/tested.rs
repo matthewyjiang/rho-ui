@@ -3,15 +3,12 @@
 //! row's menu pushes: how it connected, or what stopped it, with the end
 //! of what a command wrote to its standard error.
 
-use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    alert::Alert, notification::Notification, v_flex, ActiveTheme as _, Sizable as _,
-};
-use gpui_kit::{
-    div, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _,
-};
+use gpui_kit::component::alert::AlertVariant;
+use gpui_kit::component::{notification::Notification, v_flex, ActiveTheme as _};
+use gpui_kit::{div, App, IntoElement, ParentElement as _, SharedString, Styled as _};
 use rho_ui_core::{McpProbeError, McpProbeOutcome};
+
+use crate::settings_view::configured::form::alerted;
 
 /// How many tools a result names before it says how many more.
 const TOOLS_NAMED: usize = 4;
@@ -135,11 +132,10 @@ impl Tested {
 
     /// Its alert, `id`, labelled with its title and text for tests.
     pub(super) fn alert(&self, id: &'static str, cx: &App) -> impl IntoElement {
-        let alert_id = SharedString::from(format!("{id}-alert"));
-        let alert = match self.tone {
-            Tone::Good => Alert::success(alert_id, self.text.clone()),
-            Tone::Missing => Alert::warning(alert_id, self.text.clone()),
-            Tone::Bad => Alert::error(alert_id, self.text.clone()),
+        let variant = match self.tone {
+            Tone::Good => AlertVariant::Success,
+            Tone::Missing => AlertVariant::Warning,
+            Tone::Bad => AlertVariant::Error,
         };
         // Kit has no block of preformatted output.
         let tail = self.tail.clone().map(|tail| {
@@ -152,13 +148,9 @@ impl Tested {
                 .font_family(cx.theme().mono_font_family.clone())
                 .child(tail)
         });
-        // Kit's Alert doesn't register for tests; its wrapper does.
         v_flex()
-            .id(id)
-            .test_support()
-            .aria_label(format!("{}: {}", self.title, self.text))
             .gap_2()
-            .child(alert.title(self.title.clone()).small())
+            .child(alerted(id, variant, Some(&self.title), self.text.clone()))
             .children(tail)
     }
 

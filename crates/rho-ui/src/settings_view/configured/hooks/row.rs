@@ -26,7 +26,7 @@ use super::edit::{self, Opened, Where};
 use super::HooksPage;
 use crate::settings_view::configured::form::confirm_removal;
 use crate::{
-    configured::{warning_line, Configured, HookChange, HookChangeState, HookKey, HookResult},
+    configured::{warning_line, ChangeState, Configured, HookChange, HookKey, Outcome},
     design::space,
     machines::MachineId,
     settings_view::{described, status_mark, Mark, CONTROL_REMS},
@@ -104,7 +104,7 @@ pub(super) fn hook_item(
         // From its table, not its status: a hook of a file that doesn't
         // run lists as the file stands, on or off.
         let on = match change {
-            Some(HookChangeState::Busy(HookChange::Set(enablement))) => enablement,
+            Some(ChangeState::Busy(HookChange::Set(enablement))) => enablement,
             _ => draft.enablement(),
         } == Enablement::Enabled;
         let opened = edit.cloned().map(|place| (place, draft));
@@ -205,7 +205,7 @@ struct Standing {
 
 /// How `hook` stands: a change on its way or that failed first, then what
 /// its file says of it.
-fn standing(hook: &HookContract, change: Option<&HookChangeState>) -> Standing {
+fn standing(hook: &HookContract, change: Option<&ChangeState<HookChange>>) -> Standing {
     let busy = |text: &'static str| Standing {
         mark: Mark::Off,
         text: text.into(),
@@ -213,16 +213,16 @@ fn standing(hook: &HookContract, change: Option<&HookChangeState>) -> Standing {
         busy: true,
     };
     match change {
-        Some(HookChangeState::Busy(HookChange::Set(Enablement::Enabled))) => {
+        Some(ChangeState::Busy(HookChange::Set(Enablement::Enabled))) => {
             return busy("Turning on…");
         }
-        Some(HookChangeState::Busy(HookChange::Set(Enablement::Disabled))) => {
+        Some(ChangeState::Busy(HookChange::Set(Enablement::Disabled))) => {
             return busy("Turning off…");
         }
-        Some(HookChangeState::Busy(HookChange::Remove)) => return busy("Removing…"),
-        Some(HookChangeState::Busy(HookChange::Save)) => return busy("Saving…"),
+        Some(ChangeState::Busy(HookChange::Remove)) => return busy("Removing…"),
+        Some(ChangeState::Busy(HookChange::Save)) => return busy("Saving…"),
         // A failed save said so in its dialog.
-        Some(HookChangeState::Settled(change, HookResult::Failed(why)))
+        Some(ChangeState::Settled(change, Outcome::Failed(why)))
             if !matches!(change, HookChange::Save) =>
         {
             return Standing {
