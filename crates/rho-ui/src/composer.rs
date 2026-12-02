@@ -728,9 +728,10 @@ pub(crate) enum ComposerMode {
     /// The session's history is still loading: the box takes typing, and
     /// Send is off, saying why, until it is all in.
     Loading,
-    /// The session takes no more turns, as one whose runtime lost its
-    /// conversation: the box and Send are disabled.
-    Closed,
+    /// The session takes no more turns, for the reason it holds, as one
+    /// whose runtime lost its conversation or that couldn't be opened: the
+    /// box and Send are disabled, and Send says why.
+    Closed(&'static str),
 }
 
 impl ComposerMode {
@@ -740,6 +741,15 @@ impl ComposerMode {
             self,
             ComposerMode::Send | ComposerMode::Stop | ComposerMode::Loading
         )
+    }
+
+    /// Why Send is off, whatever the box holds.
+    fn send_refusal(self) -> Option<&'static str> {
+        match self {
+            ComposerMode::Loading => Some("Loading session…"),
+            ComposerMode::Closed(why) => Some(why),
+            ComposerMode::Send | ComposerMode::Starting | ComposerMode::Stop => None,
+        }
     }
 }
 
@@ -1086,7 +1096,6 @@ impl RenderOnce for Composer {
         let menu = self.render_menu(cx);
         let unsendable = !self.state.read(cx).can_send(cx);
         let starting = self.mode == ComposerMode::Starting;
-        let loading = self.mode == ComposerMode::Loading;
         let takes_input = self.mode.takes_input();
         let text_box = self.render_text_box(cx);
         let attach = self.render_attach(cx);
@@ -1108,11 +1117,7 @@ impl RenderOnce for Composer {
                 .icon(IconName::ArrowUp)
                 .rounded(ButtonRounded::Large)
                 .accessibility_label("Send")
-                .tooltip(if loading {
-                    "Loading session…"
-                } else {
-                    "Send (Enter)"
-                })
+                .tooltip(self.mode.send_refusal().unwrap_or("Send (Enter)"))
                 .disabled(unsendable || self.mode != ComposerMode::Send)
                 .loading(starting)
                 .on_click(move |_, window, cx| on_send(window, cx))

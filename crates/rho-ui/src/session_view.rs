@@ -992,6 +992,22 @@ impl SessionView {
         self.outgoing.is_some() || self.session.state().is_busy()
     }
 
+    /// What the composer offers: `send` takes nothing unless it is Send or
+    /// Stop.
+    fn composer_mode(&self) -> ComposerMode {
+        if self.not_restored().is_some() {
+            return ComposerMode::Closed("Couldn't restore this conversation");
+        }
+        match self.loading {
+            Loading::Failed(_) => ComposerMode::Closed("Couldn't open this session"),
+            // Until the replay is in, the session has no state yet, or a
+            // past turn's, so a busy state is no turn to stop.
+            Loading::Attaching | Loading::Replaying(_) => ComposerMode::Loading,
+            Loading::Ready if self.is_busy() => ComposerMode::Stop,
+            Loading::Ready => ComposerMode::Send,
+        }
+    }
+
     fn activity(&self) -> Activity {
         // What the view knows of the session is stale until a connection
         // follows it again.
@@ -1278,6 +1294,28 @@ impl SessionView {
         }
     }
 
+    /// Takes the message out of the composer, as from a view that couldn't
+    /// open, for the one that tries again ([`Self::carry_message`]).
+    pub(crate) fn take_message(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Prompt {
+        self.composer
+            .update(cx, |composer, cx| composer.take(window, cx))
+    }
+
+    /// Puts in the composer the message [`Self::take_message`] took.
+    pub(crate) fn carry_message(
+        &mut self,
+        message: Prompt,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.composer
+            .update(cx, |composer, cx| composer.give_back(message, window, cx));
+    }
+
     /// Puts `prompt` back in the composer, before anything typed or pasted
     /// since.
     fn give_back(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1423,8 +1461,10 @@ impl SessionView {
             Link::Lost | Link::Refused(_) => return,
         };
         if self.outgoing.is_some()
-            || !matches!(self.loading, Loading::Ready)
-            || self.not_restored().is_some()
+            || !matches!(
+                self.composer_mode(),
+                ComposerMode::Send | ComposerMode::Stop
+            )
             || !self.composer.read(cx).can_send(cx)
         {
             return;
@@ -2358,7 +2398,6 @@ impl SessionView {
                     .child(self.render_subagent_status(cx)),
             );
         }
-        let busy = self.is_busy();
         let send_view = cx.entity().downgrade();
         let stop_view = send_view.clone();
         wrap(
@@ -2391,19 +2430,7 @@ impl SessionView {
                 .child(
                     Composer::new(
                         &self.composer,
-                        if self.not_restored().is_some() {
-                            ComposerMode::Closed
-                        } else if matches!(self.loading, Loading::Attaching | Loading::Replaying(_))
-                        {
-                            // Until the replay is in, the session has no state
-                            // yet, or a past turn's, so `send` takes nothing
-                            // and a busy state is no turn to stop.
-                            ComposerMode::Loading
-                        } else if busy {
-                            ComposerMode::Stop
-                        } else {
-                            ComposerMode::Send
-                        },
+                        self.composer_mode(),
                         move |window, cx| {
                             let _ = send_view.update(cx, |this, cx| this.send(window, cx));
                         },

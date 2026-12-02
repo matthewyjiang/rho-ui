@@ -2547,17 +2547,20 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        match self.opened(&id).map(|open| open.view.clone()) {
-            // A click on a session that couldn't be opened tries again.
+        let carried = match self.opened(&id).map(|open| open.view.clone()) {
+            // A click on a session that couldn't be opened tries again, with
+            // what was typed in its closed composer.
             Some(view) if view.read(cx).failed_to_attach() => {
+                let typed = view.update(cx, |view, cx| view.take_message(window, cx));
                 self.forget_session(&id, window, cx);
+                Some(typed)
             }
             Some(view) => {
                 self.show(Pane::Session(view), window, cx);
                 return;
             }
-            None => {}
-        }
+            None => None,
+        };
         let Some((daemon, epoch)) = self.ready(&id.machine) else {
             self.not_connected(&id.machine, "Couldn't open the session", window, cx);
             return;
@@ -2588,6 +2591,9 @@ impl RhoApp {
             .with_pull_requests(prs, cx)
             .with_session_list(sidebar, cx)
         });
+        if let Some(typed) = carried {
+            view.update(cx, |view, cx| view.carry_message(typed, window, cx));
+        }
         self.insert_session(id.clone(), view.clone(), window, cx);
         self.show(Pane::Session(view), window, cx);
 
