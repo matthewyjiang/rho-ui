@@ -7,7 +7,7 @@
 //! `SELECT_LAVAPIPE`); on macOS, on Metal.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, LazyLock},
@@ -1139,6 +1139,62 @@ fn a_loading_session_holds_send_until_its_history_is_in() {
     ui.fake().release(Answers::Attaches);
     ui.click("composer-send");
     ui.wait_for_daemon("the message sent", |fake| fake.prompts("old") == 1);
+}
+
+/// A session that couldn't be opened says why, and closes its composer:
+/// Send is off, saying why, rather than taking a message nowhere. A click
+/// on it tries again, with what was typed.
+#[test]
+fn a_session_that_fails_to_open_closes_its_composer() {
+    let mut ui = Harness::start("open-failed", Script::default());
+    ui.fake().hold(Answers::Attaches);
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-old")
+    });
+    ui.click("session-local-old");
+    ui.wait_for_daemon("the attach waiting", |fake| {
+        fake.waiting(Answers::Attaches) == 1
+    });
+    ui.type_in("hello");
+    // Deleted by another client before the attach answers, which then
+    // finds no session.
+    let (target, deleted) = (ui.target.clone(), Rc::new(Cell::new(false)));
+    let done = Rc::clone(&deleted);
+    ui.cx.update(|cx| {
+        cx.spawn(async move |_| {
+            let (daemon, _events) = Daemon::connect(target)
+                .await
+                .expect("the other client connects");
+            daemon
+                .delete_session(&SessionId::from("old"))
+                .await
+                .expect("the other client deletes it");
+            done.set(true);
+        })
+        .detach();
+    });
+    ui.wait_until("the session deleted", |_, _, _| deleted.get());
+    ui.fake().release(Answers::Attaches);
+    ui.wait_until("why, and the composer closed", |window, _, _| {
+        is_visible(window, "attach-error-notice")
+            && is_visible(window, "composer-send")
+            && !is_usable(window, "composer-send")
+    });
+    assert_eq!(ui.fake().prompts("old"), 0, "nothing is sent");
+    ui.act(|window, cx| window.hover("composer-send", cx));
+    // Past the tooltip's delay, so the shot shows why Send is off.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("closed");
+
+    let app = ui.app.clone();
+    let failed = ui.cx.update(|cx| app.read(cx).active_session());
+    ui.click("session-local-old");
+    ui.wait_until("another try, failed too", |window, cx, app| {
+        app.active_session()
+            .is_some_and(|view| Some(&view) != failed.as_ref() && view.read(cx).failed_to_attach())
+            && is_visible(window, "attach-error-notice")
+    });
+    assert_eq!(ui.composer_text(), "hello", "what was typed comes along");
 }
 
 /// While the provider makes the turn wait, the turn's header says why and
