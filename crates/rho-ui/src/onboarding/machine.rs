@@ -139,6 +139,17 @@ impl Step {
         }
     }
 
+    /// Whether the step shows the key box.
+    pub(crate) fn takes_key(&self) -> bool {
+        matches!(
+            self,
+            Self::SignIn {
+                state: SignIn::Key { .. } | SignIn::Saving,
+                ..
+            }
+        )
+    }
+
     /// Whether a login is under way at this step.
     fn runs_login(&self) -> bool {
         matches!(
@@ -244,7 +255,7 @@ pub(crate) enum Event {
         auth: String,
         prompt: LoginPrompt,
     },
-    /// `auth`'s login ended; a cancelled one sends nothing.
+    /// `auth`'s login ended: signed in, or why not, as when cancelled.
     LoginEnded {
         auth: String,
         ended: Result<(), String>,
@@ -266,8 +277,8 @@ pub(crate) enum Effect {
     /// Start `auth`'s login; answer with [`Event::LoginPrompted`] and
     /// [`Event::LoginEnded`].
     StartLogin { auth: String },
-    /// Stop the login under way, which may have ended already, and send
-    /// nothing more of it.
+    /// Stop the login under way, which may have ended already. Its end
+    /// may still arrive, once the step has left it.
     CancelLogin,
     /// Set rho's conversation model; answer with [`Event::SaveAnswered`].
     /// rho's `rho/config/changed` follows a save that lands, so the model

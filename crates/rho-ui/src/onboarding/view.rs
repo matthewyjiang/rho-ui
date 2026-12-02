@@ -7,13 +7,12 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    clipboard::Clipboard,
     h_flex,
     input::Input,
     radio::Radio,
     spinner::Spinner,
     tab::{Tab, TabBar},
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -23,62 +22,65 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-use rho_ui_core::{LoginPrompt, ModelRef};
+use rho_ui_core::ModelRef;
 
 use super::machine::{Event, Install, Login, Method, Provider, Save, Scope, SignIn, Step};
-use super::{Choice, Onboarding};
-use crate::auths::login_page;
+use super::{Choice, Listing, Onboarding};
 use crate::design::space;
 use crate::machines::MachineId;
+use crate::sign_in::prompt_details;
 
 /// The app's icon, in colour, as the welcome and the last step show it.
 const APP_ICON: &str = "onboarding/icon.svg";
 
-/// The bundled files the onboarding draws, by asset path: the app's icon
-/// and each provider's logo (lobe-icons, MIT, `assets/logos`).
-pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
-    let bytes: &'static [u8] = match path {
-        APP_ICON => include_bytes!("../../../../assets/icon.svg"),
-        "logos/anthropic.svg" => include_bytes!("../../../../assets/logos/anthropic.svg"),
-        "logos/gemini.svg" => include_bytes!("../../../../assets/logos/gemini.svg"),
-        "logos/githubcopilot.svg" => include_bytes!("../../../../assets/logos/githubcopilot.svg"),
-        "logos/kimi.svg" => include_bytes!("../../../../assets/logos/kimi.svg"),
-        "logos/meta.svg" => include_bytes!("../../../../assets/logos/meta.svg"),
-        "logos/minimax.svg" => include_bytes!("../../../../assets/logos/minimax.svg"),
-        "logos/mistral.svg" => include_bytes!("../../../../assets/logos/mistral.svg"),
-        "logos/moonshot.svg" => include_bytes!("../../../../assets/logos/moonshot.svg"),
-        "logos/ollama.svg" => include_bytes!("../../../../assets/logos/ollama.svg"),
-        "logos/openai.svg" => include_bytes!("../../../../assets/logos/openai.svg"),
-        "logos/opencode.svg" => include_bytes!("../../../../assets/logos/opencode.svg"),
-        "logos/openrouter.svg" => include_bytes!("../../../../assets/logos/openrouter.svg"),
-        "logos/poolside.svg" => include_bytes!("../../../../assets/logos/poolside.svg"),
-        "logos/qwen.svg" => include_bytes!("../../../../assets/logos/qwen.svg"),
-        "logos/xai.svg" => include_bytes!("../../../../assets/logos/xai.svg"),
-        _ => return None,
+/// One bundled logo: the rho provider IDs it stands for, and its file
+/// in `assets/logos` (lobe-icons, MIT).
+macro_rules! logos {
+    ($([$($id:literal),+] => $file:literal,)+) => {
+        const LOGOS: &[(&[&str], &str, &[u8])] = &[$((
+            &[$($id),+],
+            concat!("logos/", $file),
+            include_bytes!(concat!("../../../../assets/logos/", $file)),
+        ),)+];
     };
-    Some(bytes)
+}
+
+logos! {
+    ["anthropic"] => "anthropic.svg",
+    ["openai", "openai-codex"] => "openai.svg",
+    ["google", "gemini"] => "gemini.svg",
+    ["github-copilot"] => "githubcopilot.svg",
+    ["kimi-code"] => "kimi.svg",
+    ["meta"] => "meta.svg",
+    ["minimax"] => "minimax.svg",
+    ["mistral"] => "mistral.svg",
+    ["moonshot"] => "moonshot.svg",
+    ["ollama", "ollama-cloud"] => "ollama.svg",
+    ["opencode-go"] => "opencode.svg",
+    ["openrouter"] => "openrouter.svg",
+    ["poolside"] => "poolside.svg",
+    ["qwen-token-plan"] => "qwen.svg",
+    ["xai"] => "xai.svg",
+}
+
+/// The bundled files the onboarding draws, by asset path: the app's icon
+/// and each provider's logo.
+pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
+    if path == APP_ICON {
+        return Some(include_bytes!("../../../../assets/icon.svg"));
+    }
+    LOGOS
+        .iter()
+        .find(|(_, logo, _)| *logo == path)
+        .map(|(_, _, bytes)| *bytes)
 }
 
 /// The logo of rho provider `id`, if one is bundled.
 fn logo(id: &str) -> Option<&'static str> {
-    Some(match id {
-        "anthropic" => "logos/anthropic.svg",
-        "openai" | "openai-codex" => "logos/openai.svg",
-        "google" | "gemini" => "logos/gemini.svg",
-        "github-copilot" => "logos/githubcopilot.svg",
-        "kimi-code" => "logos/kimi.svg",
-        "meta" => "logos/meta.svg",
-        "minimax" => "logos/minimax.svg",
-        "mistral" => "logos/mistral.svg",
-        "moonshot" => "logos/moonshot.svg",
-        "ollama" | "ollama-cloud" => "logos/ollama.svg",
-        "opencode-go" => "logos/opencode.svg",
-        "openrouter" => "logos/openrouter.svg",
-        "poolside" => "logos/poolside.svg",
-        "qwen-token-plan" => "logos/qwen.svg",
-        "xai" => "logos/xai.svg",
-        _ => return None,
-    })
+    LOGOS
+        .iter()
+        .find(|(ids, _, _)| ids.contains(&id))
+        .map(|(_, logo, _)| *logo)
 }
 
 /// The column every step's content sits in.
@@ -105,7 +107,7 @@ pub(crate) fn render(
     let body = match &step {
         Step::Welcome => ui.welcome(cx),
         Step::Install(install) => ui.install(install, cx),
-        Step::Provider { .. } => ui.providers(&step, cx),
+        Step::Provider { more, picked } => ui.providers(*more, picked.as_ref(), cx),
         Step::SignIn {
             provider,
             method,
@@ -240,12 +242,20 @@ impl Ui {
             .into_any_element()
     }
 
-    fn providers(&self, step: &Step, cx: &App) -> AnyElement {
-        let Step::Provider { more, picked } = step else {
-            return gpui_kit::Empty.into_any_element();
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "`more` is the step's own field, drawn as it is"
+    )]
+    fn providers(&self, more: bool, picked: Option<&Provider>, cx: &App) -> AnyElement {
+        let choices = match self.onboarding.read(cx).providers(&self.machine, cx) {
+            Listing::Ready(choices) => choices,
+            Listing::Reading => return listing_pending("Choose a provider", None, cx),
+            Listing::Failed(why) => return listing_pending("Choose a provider", Some(why), cx),
         };
-        let (more, picked) = (*more, picked.as_ref());
-        let choices = self.onboarding.read(cx).providers(&self.machine, cx);
+        if choices.is_empty() {
+            let none = "This rho has no provider to sign in to.".into();
+            return listing_pending("Choose a provider", Some(none), cx);
+        }
         let others = choices.iter().any(|choice| !choice.popular);
         let rows = choices
             .into_iter()
@@ -319,8 +329,10 @@ impl Ui {
         let methods: Vec<&Method> = provider.methods().collect();
         let tabs = (methods.len() > 1).then(|| {
             let selected = methods.iter().position(|m| m.auth == method.auth);
-            let (onboarding, machine) = (self.onboarding.clone(), self.machine.clone());
-            let picks: Vec<Method> = methods.iter().map(|m| (*m).clone()).collect();
+            let picks: Vec<Pick> = methods
+                .iter()
+                .map(|m| self.send(Event::PickMethod((*m).clone())))
+                .collect();
             h_flex().child(
                 TabBar::new("onboarding-method")
                     .segmented()
@@ -331,10 +343,8 @@ impl Ui {
                             .map(|m| Tab::new().label(SharedString::from(m.label.clone()))),
                     )
                     .on_click(move |ix: &usize, window, cx| {
-                        if let Some(method) = picks.get(*ix).cloned() {
-                            onboarding.update(cx, |onboarding, cx| {
-                                onboarding.send(&machine, Event::PickMethod(method), window, cx);
-                            });
+                        if let Some(pick) = picks.get(*ix) {
+                            pick(window, cx);
                         }
                     }),
             )
@@ -352,7 +362,17 @@ impl Ui {
                 )
                 .into_any_element(),
             SignIn::Login(Login::Starting) => waiting("Starting…", cx).into_any_element(),
-            SignIn::Login(Login::Prompted(prompt)) => login_prompt(prompt, cx),
+            SignIn::Login(Login::Prompted(prompt)) => v_flex()
+                .gap(rems(1.25))
+                .child(prompt_details(
+                    "onboarding",
+                    &self.machine,
+                    prompt,
+                    Size::Large,
+                    cx,
+                ))
+                .child(waiting("Waiting for the browser…", cx))
+                .into_any_element(),
         };
         v_flex()
             .gap(rems(1.25))
@@ -404,7 +424,11 @@ impl Ui {
     ) -> AnyElement {
         let onboarding = self.onboarding.read(cx);
         let saving = *save == Save::Saving;
-        let models = onboarding.models(&self.machine, scope, cx);
+        let models = match onboarding.models(&self.machine, scope, cx) {
+            Listing::Ready(models) => models,
+            Listing::Reading => Vec::new(),
+            Listing::Failed(why) => return listing_pending("Choose a model", Some(why), cx),
+        };
         let rows = models.into_iter().enumerate().map(|(ix, (model, label))| {
             let mark = if picked == Some(&model) {
                 Mark::Picked
@@ -485,6 +509,19 @@ impl Ui {
             .child(self.primary("Done", cx))
             .into_any_element()
     }
+}
+
+/// A step whose list the daemon hasn't given: a spinner while it reads,
+/// else why it couldn't.
+fn listing_pending(title: &'static str, failed: Option<SharedString>, cx: &App) -> AnyElement {
+    v_flex()
+        .gap(rems(1.25))
+        .child(heading(title))
+        .map(|this| match failed {
+            Some(why) => this.child(problem(why.to_string(), cx)),
+            None => this.child(waiting("Loading…", cx)),
+        })
+        .into_any_element()
 }
 
 /// A primary button whose request is on its way.
@@ -607,88 +644,6 @@ fn option_row(
         .into_any_element()
 }
 
-/// What a login asks: the code to enter and where, or the page to finish
-/// on, with a button that opens it again, while it waits.
-fn login_prompt(prompt: &LoginPrompt, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let page = SharedString::from(login_page(prompt).to_owned());
-    let host = host(&prompt.url);
-    let open = {
-        let page = page.clone();
-        Button::new("onboarding-open-page")
-            .outline()
-            .label(format!("Open {host}"))
-            .child(Icon::new(Lucide::ArrowUpRight).small())
-            .on_click(move |_, _, cx| cx.open_url(&page))
-    };
-    v_flex()
-        .gap(rems(1.))
-        .map(|this| match prompt.user_code.clone() {
-            Some(code) => {
-                let code = SharedString::from(code);
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("Enter this code at {}", shown_url(&prompt.url))),
-                )
-                .child(
-                    h_flex()
-                        .gap(space::GROUP)
-                        .child(
-                            div()
-                                .id("onboarding-code")
-                                .test_support()
-                                .text_3xl()
-                                .font_weight(FontWeight::BOLD)
-                                .font_family(theme.mono_font_family.clone())
-                                .child(code.clone()),
-                        )
-                        .child(
-                            Clipboard::new("onboarding-copy-code")
-                                .value(code)
-                                .tooltip("Copy the code"),
-                        ),
-                )
-            }
-            None => this.child(
-                h_flex()
-                    .gap(space::SIBLING)
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(div().min_w_0().truncate().child(shown_url(&prompt.url)))
-                    .child(
-                        Clipboard::new("onboarding-copy-page")
-                            .value(page.clone())
-                            .tooltip("Copy the page's address"),
-                    ),
-            ),
-        })
-        .child(
-            h_flex()
-                .gap(rems(1.))
-                .child(open)
-                .child(waiting("Waiting for the browser…", cx)),
-        )
-        .into_any_element()
-}
-
-/// `url` as a person reads it: no scheme.
-fn shown_url(url: &str) -> SharedString {
-    let bare = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .unwrap_or(url);
-    SharedString::from(bare.to_owned())
-}
-
-/// The host `url` names, for "Open github.com".
-fn host(url: &str) -> SharedString {
-    let bare = shown_url(url);
-    let host = bare.split('/').next().unwrap_or_default();
-    SharedString::from(host.to_owned())
-}
-
 /// The progress dots: `count` steps, the one at `at` drawn long.
 fn progress((count, at): (usize, usize), cx: &App) -> impl IntoElement {
     let theme = cx.theme();
@@ -727,38 +682,4 @@ fn machine_chip(name: SharedString, cx: &App) -> impl IntoElement {
             .child(Icon::new(Lucide::Server).xsmall())
             .child(name),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every logo a provider maps to is bundled: one left out draws an
-    /// empty tile, without a word.
-    #[test]
-    fn every_logo_is_bundled() {
-        let ids = [
-            "anthropic",
-            "openai",
-            "openai-codex",
-            "google",
-            "github-copilot",
-            "kimi-code",
-            "meta",
-            "minimax",
-            "mistral",
-            "moonshot",
-            "ollama",
-            "opencode-go",
-            "openrouter",
-            "poolside",
-            "qwen-token-plan",
-            "xai",
-        ];
-        for id in ids {
-            let path = logo(id).expect("a logo");
-            assert!(asset(path).is_some(), "{id}'s {path} is bundled");
-        }
-        assert!(asset(APP_ICON).is_some());
-    }
 }

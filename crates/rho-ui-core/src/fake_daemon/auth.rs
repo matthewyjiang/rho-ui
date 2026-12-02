@@ -130,6 +130,26 @@ impl FakeAuth {
     }
 
     /// Signs [`LOGIN_AUTH`] in, as a finished login does.
+    /// Starts a login of [`LOGIN_AUTH`] for a client elsewhere, as rho's
+    /// terminal UI does: the next login is refused as busy until
+    /// [`Self::end_login_elsewhere`].
+    pub(super) fn login_elsewhere(&mut self) {
+        self.logins += 1;
+        let (relay, _stream) = login_relay();
+        self.login = Some(Login {
+            id: LoginId::new(format!("login-{}", self.logins)),
+            auth: LOGIN_AUTH,
+            relay,
+        });
+    }
+
+    /// The login under way elsewhere is cancelled there.
+    pub(super) fn end_login_elsewhere(&mut self) {
+        if let Some(login) = self.login.take() {
+            login.relay.finish(LoginOutcome::Cancelled);
+        }
+    }
+
     pub(super) fn sign_in_login(&mut self) {
         self.credentials
             .insert(LOGIN_AUTH.to_owned(), Credential::Login);

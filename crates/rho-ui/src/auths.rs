@@ -68,6 +68,14 @@ impl Login {
         }
     }
 
+    /// Whether `login` is this one, by its ID.
+    fn is_exactly(&self, login: &LoginId) -> bool {
+        match &self.phase {
+            Phase::Starting { .. } => false,
+            Phase::Started(id) | Phase::Prompted(id, _) => id == login,
+        }
+    }
+
     /// Whether `login` is this one, as far as is known.
     fn is(&self, login: &LoginId) -> bool {
         match &self.phase {
@@ -115,8 +123,8 @@ pub(crate) enum AuthsEvent {
         auth: String,
         prompt: LoginPrompt,
     },
-    /// `auth`'s login signed in, or didn't start or failed. One cancelled
-    /// sends nothing.
+    /// `auth`'s login signed in, or didn't start, failed or was
+    /// cancelled.
     LoginEnded {
         machine: MachineId,
         auth: String,
@@ -315,6 +323,13 @@ impl Auths {
         send: impl AsyncFnOnce(Daemon, String) -> Result<Option<UncheckedKey>, DaemonError> + 'static,
     ) {
         if self.is_busy(machine, auth) {
+            if let Request::SaveKey = request {
+                cx.emit(AuthsEvent::KeyAnswered {
+                    machine: machine.clone(),
+                    auth: auth.to_owned(),
+                    answer: Err("A sign-in to this provider is under way. Try again.".into()),
+                });
+            }
             return;
         }
         let Some(entry) = self.entry_mut(machine) else {
@@ -405,7 +420,8 @@ impl Auths {
                             }
                         }
                     }
-                    // As one still ending, which the daemon calls busy.
+                    // As one still ending, which the daemon calls busy: the
+                    // user may try again.
                     Err(error) => {
                         entry.login = None;
                         let why = SharedString::from(error.to_string());
@@ -503,25 +519,23 @@ impl Auths {
         let Some(ended) = entry.login.take() else {
             return;
         };
-        let ended = match outcome {
-            LoginOutcome::Succeeded => Some(Ok(())),
+        let result = match outcome {
+            LoginOutcome::Succeeded => Ok(()),
             LoginOutcome::Failed { message } => {
                 let why = SharedString::from(message);
                 entry
                     .notes
                     .insert(ended.auth.clone(), Note::Failed(why.clone()));
-                Some(Err(why))
+                Err(why)
             }
-            _ => None,
-        }
-        .map(|result| AuthsEvent::LoginEnded {
+            LoginOutcome::Cancelled => Err("The sign-in was cancelled.".into()),
+            _ => Err("The sign-in ended.".into()),
+        };
+        cx.emit(AuthsEvent::LoginEnded {
             machine: machine.clone(),
             auth: ended.auth,
             ended: result,
         });
-        if let Some(event) = ended {
-            cx.emit(event);
-        }
         self.refresh(machine, cx);
         cx.notify();
     }
@@ -577,7 +591,8 @@ fn stop(daemon: &Daemon, machine: &MachineId, login: LoginId, cx: &mut Context<'
         if daemon.cancel_login(&login).await.is_err() {
             let _ = this.update(cx, |this, cx| {
                 if let Some(entry) = this.entry_mut(&machine) {
-                    if Auths::is_current(entry, &login) {
+                    // Not one started since, still unnamed.
+                    if entry.login.as_ref().is_some_and(|l| l.is_exactly(&login)) {
                         entry.login = None;
                         this.refresh(&machine, cx);
                         cx.notify();

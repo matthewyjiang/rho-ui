@@ -2902,12 +2902,7 @@ impl RhoApp {
         let onboarding = match &self.pane {
             Pane::Draft(view) => {
                 let machine = &view.read(cx).request().0.machine;
-                let chip = cx
-                    .global::<Settings>()
-                    .machines
-                    .iter()
-                    .find(|remote| remote.id() == *machine)
-                    .map(|remote| SharedString::from(remote.shown_label().to_owned()));
+                let chip = (!machine.is_local()).then(|| self.machines.read(cx).label(machine));
                 onboarding::view::render(&self.onboarding, machine, chip, cx)
             }
             Pane::Empty => {

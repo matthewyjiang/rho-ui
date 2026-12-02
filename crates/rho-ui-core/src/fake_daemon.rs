@@ -811,6 +811,18 @@ impl FakeDaemon {
         state.signed_in();
     }
 
+    /// Starts a login in another client, as rho's terminal UI does: a
+    /// login asked for here is refused as busy until
+    /// [`Self::end_login_elsewhere`].
+    pub fn login_elsewhere(&self) {
+        self.service.lock().auth.login_elsewhere();
+    }
+
+    /// The login [`Self::login_elsewhere`] started is cancelled.
+    pub fn end_login_elsewhere(&self) {
+        self.service.lock().auth.end_login_elsewhere();
+    }
+
     /// Signs [`LOGIN_AUTH`] in, as a login finished earlier would have.
     pub fn sign_in_login(&self) {
         self.service.lock().auth.sign_in_login();

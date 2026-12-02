@@ -49,7 +49,7 @@ pub(crate) fn key_box(
 
 /// Saves the key in `key` for `auth` on `machine`, and empties the box;
 /// unless the box is empty, or a request for `auth` is on its way, which
-/// leaves the box as it is.
+/// leaves the box as it is and says why.
 pub(crate) fn save_key(
     auths: &Entity<Auths>,
     machine: &MachineId,
@@ -57,13 +57,17 @@ pub(crate) fn save_key(
     key: &Entity<InputState>,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Result<(), &'static str> {
     let text = key.read(cx).value().to_string();
-    if text.trim().is_empty() || auths.read(cx).is_busy(machine, auth) {
-        return;
+    if text.trim().is_empty() {
+        return Err("Enter a key.");
+    }
+    if auths.read(cx).is_busy(machine, auth) {
+        return Err("A sign-in to this provider is under way. Try again.");
     }
     key.update(cx, |key, cx| key.set_value("", window, cx));
     auths.update(cx, |auths, cx| auths.save_key(machine, auth, text, cx));
+    Ok(())
 }
 
 /// The controls that sign `profile` in on `machine`, by its kind: `key`
@@ -104,7 +108,8 @@ pub(crate) fn controls(
                         .disabled(busy)
                         .loading(busy)
                         .on_click(move |_, window, cx| {
-                            save_key(&auths, &machine, &auth, &key_state, window, cx);
+                            // The disabled button and the empty box say why.
+                            let _ = save_key(&auths, &machine, &auth, &key_state, window, cx);
                         }),
                 )
                 .into_any_element()
@@ -224,6 +229,29 @@ fn login_progress(
             .child(cancel)
             .into_any_element();
     };
+    prompt_details(ids, machine, prompt, size, cx)
+        .child(
+            h_flex()
+                .gap(space::SIBLING)
+                .justify_between()
+                .child(waiting("Waiting for you to finish in the browser…"))
+                .child(cancel),
+        )
+        .into_any_element()
+}
+
+/// What a login's `prompt` asks, for `machine`'s daemon: what to do, the
+/// page with a button to copy it, any code to enter there, also to copy,
+/// and why a browser here may not finish it. Its buttons take `size`, and
+/// a large one draws the code large.
+pub(crate) fn prompt_details(
+    ids: &str,
+    machine: &MachineId,
+    prompt: &LoginPrompt,
+    size: Size,
+    cx: &App,
+) -> impl gpui_kit::ParentElement + IntoElement {
+    let muted = cx.theme().muted_foreground;
     let elsewhere = (prompt.user_code.is_none())
         .then(|| browser_elsewhere(machine))
         .flatten();
@@ -247,7 +275,13 @@ fn login_progress(
                         div()
                             .id(SharedString::from(format!("{ids}-code")))
                             .test_support()
-                            .text_lg()
+                            .map(|code| {
+                                if size == Size::Large {
+                                    code.text_3xl()
+                                } else {
+                                    code.text_lg()
+                                }
+                            })
                             .font_weight(FontWeight::SEMIBOLD)
                             .font_family(cx.theme().mono_font_family.clone())
                             .child(code.clone()),
@@ -262,14 +296,6 @@ fn login_progress(
         .when_some(elsewhere, |this, elsewhere| {
             this.child(div().text_sm().text_color(muted).child(elsewhere))
         })
-        .child(
-            h_flex()
-                .gap(space::SIBLING)
-                .justify_between()
-                .child(waiting("Waiting for you to finish in the browser…"))
-                .child(cancel),
-        )
-        .into_any_element()
 }
 
 /// What came of the user's last request for a profile, on one line.
@@ -318,7 +344,7 @@ impl SignInSlot {
                 move |view, key, event: &InputEvent, window, cx| {
                     if let (InputEvent::PressEnter { .. }, Some(auth)) = (event, auth(view)) {
                         let auth = auth.to_owned();
-                        save_key(&saved_auths, &saved_machine, &auth, key, window, cx);
+                        let _ = save_key(&saved_auths, &saved_machine, &auth, key, window, cx);
                     }
                 },
             ),

@@ -49,8 +49,9 @@ fn wait_for_models(ui: &mut Harness) {
 }
 
 /// This machine, the only one, sets up over the whole window. A login
-/// starts only from Continue in browser and waits for it; Back stops it,
-/// so another can start. The model picked is written to rho, and Done
+/// starts only from Continue in browser and waits for it; one the daemon
+/// refuses, as busy with another client's, can be tried again; Back stops
+/// it, so another can start. The model picked is written to rho, and Done
 /// returns to the app.
 #[test]
 fn this_machine_sets_up_with_a_login() {
@@ -73,8 +74,13 @@ fn this_machine_sets_up_with_a_login() {
 
     next(&mut ui);
     shoot_at(&mut ui, "onboarding-continue", "login");
+    // A login under way in another client refuses this one, to try again.
+    ui.fake().login_elsewhere();
     next(&mut ui);
-    shoot_at(&mut ui, "onboarding-open-page", "login-prompted");
+    shoot_at(&mut ui, "onboarding-problem", "login-busy");
+    ui.fake().end_login_elsewhere();
+    next(&mut ui);
+    shoot_at(&mut ui, "onboarding-prompt", "login-prompted");
 
     ui.click("onboarding-back");
     ui.wait_until("the login stopped", |window, cx, app| {
@@ -84,7 +90,7 @@ fn this_machine_sets_up_with_a_login() {
     next(&mut ui);
     next(&mut ui);
     ui.wait_until("the login's page", |window, _, _| {
-        is_visible(window, "onboarding-open-page")
+        is_visible(window, "onboarding-prompt")
     });
     ui.fake().approve_login();
     wait_for_models(&mut ui);
