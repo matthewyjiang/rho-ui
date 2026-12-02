@@ -211,7 +211,7 @@ impl HookDraft {
         match shell_words::split(&self.command) {
             Ok(words) => match words.first() {
                 None => problems.push(HookProblem::CommandMissing),
-                Some(_) if drops_backslash(&self.command, &words) => {
+                Some(_) if drops_backslash(&self.command) => {
                     problems.push(HookProblem::CommandBackslash);
                 }
                 Some(program)
@@ -309,17 +309,46 @@ fn owns(event: HookEvent, key: &str) -> bool {
     OWNED.contains(&key) && !(event == HookEvent::Unknown && matches!(key, "on" | "tools"))
 }
 
-/// Whether splitting `command` into `words` drops a backslash before a
+/// Whether `command`, split as a shell would, drops a backslash before a
 /// letter, digit or `.`, which no one escapes on purpose: an unquoted
-/// Windows path.
-fn drops_backslash(command: &str, words: &[String]) -> bool {
-    let count = |text: &str| text.matches('\\').count();
-    let kept: usize = words.iter().map(|word| count(word)).sum();
-    let escapes_a_name = command
-        .split('\\')
-        .skip(1)
-        .any(|after| after.starts_with(|it: char| it.is_ascii_alphanumeric() || it == '.'));
-    kept < count(command) && escapes_a_name
+/// Windows path, as `C:\Tools\hook.exe`. A backslash in quotes, or one
+/// escaping a backslash, a quote or a space, is meant.
+fn drops_backslash(command: &str) -> bool {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
+    let mut quote = Quote::None;
+    let mut chars = command.chars();
+    while let Some(it) = chars.next() {
+        match (quote, it) {
+            (Quote::Single, '\'') | (Quote::Double, '"') => quote = Quote::None,
+            (Quote::None, '\'') => quote = Quote::Single,
+            (Quote::None, '"') => quote = Quote::Double,
+            (Quote::None, '\\') => {
+                if chars
+                    .next()
+                    .is_some_and(|next| next.is_ascii_alphanumeric() || next == '.')
+                {
+                    return true;
+                }
+            }
+            // In double quotes a backslash escapes only these, and stays
+            // before anything else.
+            (Quote::Double, '\\')
+                if chars
+                    .clone()
+                    .next()
+                    .is_some_and(|next| "\"\\$`".contains(next)) =>
+            {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether a program is named by a path, as a project's hook must name it.

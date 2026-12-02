@@ -116,6 +116,15 @@ fn a_draft_says_what_it_lacks() {
             vec![],
         ),
         (
+            "an unquoted path with its backslashes escaped",
+            HookDraft {
+                command: r"C:\\Tools\\hook.exe --all".into(),
+                ..base()
+            },
+            USER,
+            vec![],
+        ),
+        (
             "a bare name in a project's",
             HookDraft {
                 command: "lint.sh".into(),
@@ -256,5 +265,25 @@ fn a_name_is_suggested_from_the_program() {
     ];
     for (command, want) in cases {
         assert_eq!(suggested_id(command), want, "{command}");
+    }
+}
+
+/// A hook read from its file splits back to what it was, so an edit that
+/// leaves the command be saves it, quotes and backslashes and all.
+#[test]
+fn a_read_command_saves_as_it_was() {
+    let commands = [
+        json!(["sh", "-c", "printf 'done\\n'"]),
+        json!(["grep", "-q", "a\\.b", "it's done"]),
+        json!(["C:\\Tools\\hook.exe", "--all"]),
+    ];
+    for command in commands {
+        let entry = HookConfigEntry::new(
+            "x".to_owned(),
+            json!({"on": "run_completed", "command": command, "timeout": "5s"}),
+        );
+        let draft = HookDraft::from_entry(&entry);
+        let value = draft.write(&USER).expect("it writes");
+        assert_eq!(value["command"], command, "{}", draft.command);
     }
 }
