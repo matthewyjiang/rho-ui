@@ -113,7 +113,7 @@ impl BrowserSurface {
     pub(super) fn navigate(&mut self, to: BrowserDestination, cx: &mut Context<'_, Self>) {
         let Some(tab) = self
             .browser(cx)
-            .and_then(|browser| Self::shown_tab(&browser))
+            .and_then(|browser| self.shown_tab(&browser))
         else {
             return;
         };
@@ -127,8 +127,10 @@ impl BrowserSurface {
     }
 
     /// Opens, closes or switches to a tab. The panel follows the
-    /// browser's current tab, which a new one becomes.
+    /// browser's current tab again, which a new one becomes, though a
+    /// browser call's Show asked for another.
     pub(super) fn tab(&mut self, action: BrowserTabAction, cx: &mut Context<'_, Self>) {
+        self.viewing = None;
         self.act(Refusal::Status, cx, move |daemon, session| async move {
             daemon.browser_tab(&session, action).await.map(drop)
         });
@@ -178,7 +180,7 @@ impl BrowserSurface {
     fn send(&mut self, input: BrowserInput, cx: &mut Context<'_, Self>) {
         let Some(tab) = self
             .browser(cx)
-            .and_then(|browser| Self::shown_tab(&browser))
+            .and_then(|browser| self.shown_tab(&browser))
         else {
             return;
         };
@@ -249,6 +251,21 @@ impl BrowserSurface {
         Some((viewport, (x, y)))
     }
 
+    /// Where in the window point `(x, y)` of the page is drawn, in CSS
+    /// pixels of viewport `of`, or of the live watch's when `None`: the
+    /// reverse of [`Self::to_page`].
+    pub(super) fn on_screen(
+        &self,
+        (x, y): (f64, f64),
+        of: Option<BrowserViewport>,
+    ) -> Option<Point<Pixels>> {
+        let (viewport, scale, origin) = self.drawn()?;
+        let of = of.unwrap_or(viewport);
+        let x = x * scale * f64::from(viewport.width) / f64::from(of.width.max(1));
+        let y = y * scale * f64::from(viewport.height) / f64::from(of.height.max(1));
+        Some(origin + point(window_pixels(x), window_pixels(y)))
+    }
+
     /// The live watch's viewport, the scale its frame is drawn at, and
     /// where it is drawn.
     fn drawn(&self) -> Option<(BrowserViewport, f64, Point<Pixels>)> {
@@ -262,14 +279,9 @@ impl BrowserSurface {
         );
         let scale = (width / f64::from(viewport.width.max(1)))
             .min(height / f64::from(viewport.height.max(1)));
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::as_conversions,
-            reason = "a frame's side in window pixels"
-        )]
         let drawn = size(
-            Pixels::from((f64::from(viewport.width) * scale) as f32),
-            Pixels::from((f64::from(viewport.height) * scale) as f32),
+            window_pixels(f64::from(viewport.width) * scale),
+            window_pixels(f64::from(viewport.height) * scale),
         );
         // At the top, centered across, as the view draws it.
         let origin = point(
@@ -654,6 +666,16 @@ impl BrowserSurface {
             .as_ref()
             .map_or(0, |marked| marked.encode_utf16().count())
     }
+}
+
+/// `length` in window pixels, as GPUI lays them out.
+fn window_pixels(length: f64) -> Pixels {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a length in the window, far inside f32"
+    )]
+    Pixels::from(length as f32)
 }
 
 #[cfg(test)]

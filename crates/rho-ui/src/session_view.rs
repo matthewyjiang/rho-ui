@@ -83,9 +83,10 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     surface::SurfaceAction, Answer, Attached, Attachment, BackgroundId, BackgroundKind,
-    BackgroundWork, BrowserDriver, Capability, Continuity, Cursor, Daemon, DaemonError, Delay,
-    Entry, InputId, JobActivity, Location, Prompt, PromptKey, PullRequestId, Run, RunState,
-    Runtime, Session, SessionId, SessionUpdate, SteerId, SurfaceActionError, TurnId, Unsteered,
+    BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
+    DaemonError, Delay, Entry, InputId, JobActivity, Location, Prompt, PromptKey, PullRequestId,
+    Run, RunState, Runtime, Session, SessionId, SessionUpdate, SteerId, SurfaceActionError, TurnId,
+    Unsteered,
 };
 
 use self::find_bar::FindBar;
@@ -124,7 +125,7 @@ use crate::{
         find::Direction, ActionHandler, Handlers, ItemContent, Linked, MoveHandler, Transcript,
     },
     usage::UsageRing,
-    work::{BrowserCalls, Disclosure},
+    work::{BrowserCalls, Browsing, Disclosure},
     workspaces::{Workspace, WorkspaceRef},
     FindInTranscript, StopTurn,
 };
@@ -155,6 +156,9 @@ pub(crate) enum SessionEvent {
     /// Show this session's pull request in the right panel, from the
     /// title bar.
     ShowPullRequest(PullRequestId),
+    /// Show this tab of the session's browser in the panel, as a browser
+    /// call's Show asks.
+    ShowBrowserTab(String),
     /// Show this session's Background surface in the right panel, which
     /// shows the output of the process a row opened.
     ShowBackground,
@@ -809,6 +813,11 @@ impl SessionView {
         self.session.browser()
     }
 
+    /// Where the session's newest browser call acted on its page.
+    pub(crate) fn browser_mark(&self) -> Option<rho_ui_core::BrowserMark<'_>> {
+        self.session.browser_mark()
+    }
+
     /// The session, and the machine it is on.
     pub(crate) fn key(&self) -> SessionKey {
         SessionKey::new(self.cwd.machine.clone(), self.session.id().clone())
@@ -1299,15 +1308,19 @@ impl SessionView {
             self.find_pending(cx);
             self.surfaces.sync(&mut self.session, window, cx);
             self.transcript.set_delay(self.session.delay());
+            let browser = self.session.browser();
             // rho keeps a person driving through an unload or a crash.
-            let driving = self
-                .session
-                .browser()
-                .is_some_and(|browser| browser.driver == BrowserDriver::User);
-            self.transcript.set_browser_calls(if driving {
-                BrowserCalls::Wait
-            } else {
-                BrowserCalls::Run
+            let driving = browser.is_some_and(|browser| browser.driver == BrowserDriver::User);
+            let tabs = browser
+                .filter(|browser| browser.state == BrowserState::Running)
+                .map(|browser| browser.tabs.iter().map(|tab| tab.tab.clone()).collect());
+            self.transcript.set_browsing(Browsing {
+                calls: if driving {
+                    BrowserCalls::Wait
+                } else {
+                    BrowserCalls::Run
+                },
+                tabs: (!self.is_side()).then(|| tabs.unwrap_or_default()),
             });
         }
         self.sync_settings(window, cx);
@@ -2561,9 +2574,10 @@ impl SessionView {
         Handlers { act, open, moves }
     }
 
-    /// Opens what a card on the rail is about: a session, or a pull request
-    /// in the right panel while the session links it, else in the browser,
-    /// since the panel shows only the session's.
+    /// Opens what a card on the rail or a transcript step links: a session,
+    /// a tab of the session's browser in the right panel, or a pull request
+    /// in the right panel while the session links it, else in the system's
+    /// browser, since the panel shows only the session's.
     fn open_link(&self, link: rail::Link, cx: &mut Context<'_, Self>) {
         let event = match link {
             rail::Link::PullRequest { id, url } => {
@@ -2580,6 +2594,7 @@ impl SessionView {
                 SessionEvent::ShowPullRequest(id)
             }
             rail::Link::Session(id) => SessionEvent::GoToSession(id),
+            rail::Link::BrowserTab(tab) => SessionEvent::ShowBrowserTab(tab),
             rail::Link::Subagent { session, title } => {
                 SessionEvent::OpenSubagent { session, title }
             }

@@ -13,6 +13,7 @@ use web_time::Instant;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{TestSupportExt as _, TextSelection};
 use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
     collapsible::Collapsible,
     diff::{Diff, DiffFile, DiffFileStatus, DiffState},
     h_flex,
@@ -23,7 +24,7 @@ use gpui_kit::component::{
     spinner::Spinner,
     text::{RenderedText, TextView, TextViewState, TextViewStyle},
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -394,6 +395,17 @@ impl BodyView {
     }
 }
 
+/// What the transcript needs of the session's browser for its browser
+/// calls: whether they wait, and the tabs Show can show.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Browsing {
+    pub(crate) calls: BrowserCalls,
+    /// The tabs of the running browser; `None` where Show has no panel to
+    /// show them in: a side chat's browser is its own, and the panel shows
+    /// the session's.
+    pub(crate) tabs: Option<Vec<String>>,
+}
+
 /// What the session's running browser calls do: rho holds them while a
 /// person drives the session's browser.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -426,7 +438,7 @@ pub(crate) struct WorkRow<'a> {
     /// Opens a session a step links to.
     pub(crate) open: &'a OpenHandler,
     pub(crate) phase: Phase,
-    pub(crate) browser_calls: BrowserCalls,
+    pub(crate) browsing: &'a Browsing,
     pub(crate) on_fold: FoldHandler,
 }
 
@@ -444,7 +456,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         sessions,
         open,
         phase,
-        browser_calls,
+        browsing,
         on_fold,
     } = row;
     let live = phase == Phase::Live;
@@ -466,7 +478,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
                     links,
                     sessions,
                     open,
-                    browser_calls,
+                    browsing,
                 };
                 Some(step(entry.as_step()?, state, &on_fold, cx))
             })
@@ -481,7 +493,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         // below, so the line sums up the row instead.
         Some(newest) if live && !listed.is_open() => (
             Spinner::new().xsmall().into_any_element(),
-            waiting_label(newest, browser_calls, cx)
+            waiting_label(newest, browsing.calls, cx)
                 .unwrap_or_else(|| ShimmerText::new(step_label(newest)).into_any_element()),
         ),
         _ if live => (
@@ -537,7 +549,7 @@ struct StepState<'a> {
     links: &'a Entity<PathLinks>,
     sessions: &'a HashMap<SessionId, Linked>,
     open: &'a OpenHandler,
-    browser_calls: BrowserCalls,
+    browsing: &'a Browsing,
 }
 
 impl StepState<'_> {
@@ -576,13 +588,23 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
         Step::Tool(tool) => line_facts(tool, cx),
         Step::Thought(_) => None,
     };
+    let facts = match show_button(step, state) {
+        Some(show) => Some(
+            h_flex()
+                .gap(space::PART)
+                .children(facts)
+                .child(show)
+                .into_any_element(),
+        ),
+        None => facts,
+    };
     // An open thought's text is right below, so its line just says so.
     let label = match step {
         Step::Thought(_) if details.is_open() => "Thought".into(),
         _ => step_label(step),
     };
     let marks = state.find.marks(ix, Field::Line, cx);
-    let label = if let Some(waiting) = waiting_label(step, state.browser_calls, cx) {
+    let label = if let Some(waiting) = waiting_label(step, state.browsing.calls, cx) {
         waiting
     } else if newest && is_running(step) {
         ShimmerText::new(label).into_any_element()
@@ -1032,13 +1054,43 @@ fn full_title(tool: &ToolCall) -> Option<&str> {
         .then_some(title)
 }
 
+/// Show, after a finished browser call's line, which shows the tab it
+/// acted in in the panel; greyed out once the tab closed.
+fn show_button(step: Step<'_>, state: StepState<'_>) -> Option<AnyElement> {
+    let Step::Tool(tool) = step else {
+        return None;
+    };
+    let tab = tool.browser_step()?.tab()?.to_owned();
+    let listed = state.browsing.tabs.as_ref()?.contains(&tab);
+    let (open, target) = (Rc::clone(state.open), rail::Link::BrowserTab(tab));
+    Some(
+        Button::new("browser-show")
+            .ghost()
+            .xsmall()
+            .icon(Lucide::PanelRight)
+            .label("Show")
+            .disabled(!listed)
+            .tooltip(if listed {
+                "Show this tab in the panel"
+            } else {
+                "This tab closed"
+            })
+            .on_click(move |_, window, cx| {
+                // The line's own click would open its details.
+                cx.stop_propagation();
+                open(&target, window, cx);
+            })
+            .into_any_element(),
+    )
+}
+
 /// What a browser call running while a person drives the browser says in
 /// place of its label: rho holds it until they hand the browser back.
 fn waiting_label(step: Step<'_>, calls: BrowserCalls, cx: &App) -> Option<AnyElement> {
     let Step::Tool(tool) = step else {
         return None;
     };
-    let waits = calls == BrowserCalls::Wait && is_running(step) && tool.is_browser();
+    let waits = calls == BrowserCalls::Wait && is_running(step) && tool.browser_step().is_some();
     waits.then(|| {
         h_flex()
             .id("browser-call-waiting")

@@ -2339,7 +2339,8 @@ impl FakeSession {
     /// lists the work as it is now, without work whose result the model
     /// has. Nor do they hold pull requests, which a client asks for,
     /// marks, which the list reports, or changes to the choice for started
-    /// sessions. Nor does it mark steers, as rho's doesn't. Nor do they hold
+    /// sessions. Nor does it mark steers, or name a browser call's tab or
+    /// element, as rho's doesn't. Nor do they hold
     /// turn starts or ends, a compaction's start, or provider requests and
     /// retries: rho replays those only after its last save, which leaves
     /// the latest turn's end, until a restart or an unload. Nor, once saved,
@@ -2388,8 +2389,20 @@ impl FakeSession {
                 if ix < self.saved_events {
                     sent.at = sent.at.map(|at| at / 1000 * 1000);
                 }
-                if let SessionEvent::UserMessage { steer, .. } = &mut sent.event {
-                    *steer = None;
+                match &mut sent.event {
+                    SessionEvent::UserMessage { steer, .. } => *steer = None,
+                    // rho sends a browser call's tab and element live only.
+                    SessionEvent::ToolCall(update) => {
+                        if let Some(content) = &mut update.content {
+                            content.retain(|item| {
+                                !matches!(
+                                    item,
+                                    ToolContent::Browser { .. } | ToolContent::BrowserElement(_)
+                                )
+                            });
+                        }
+                    }
+                    _ => {}
                 }
                 sent
             });

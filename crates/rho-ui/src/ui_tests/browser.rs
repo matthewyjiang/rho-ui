@@ -1,11 +1,12 @@
 //! The right panel's Browser surface (`right_panel/browser.rs`): the
 //! session's browser as its daemon reports and streams it.
 
-use gpui_kit::{point, DevicePixels, MouseMoveEvent, ScrollDelta};
+use gpui_kit::{point, DevicePixels, MouseMoveEvent, Pixels, Point, ScrollDelta};
 use rho_ui_core::{
     fake_daemon::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL},
-    BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserInput, BrowserKeyAction,
-    BrowserMouseAction, BrowserState, BrowserTab, BrowserTabAction, SessionBrowser,
+    BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserElement, BrowserInput,
+    BrowserKeyAction, BrowserMouseAction, BrowserRect, BrowserState, BrowserTab, BrowserTabAction,
+    BrowserViewport, SessionBrowser,
 };
 
 use super::*;
@@ -507,7 +508,9 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
     ui.wait_until("the ring and the address field", |window, _, _| {
         is_visible(window, "browser-url-field")
     });
-    ui.fake().wait_on_browser(&key.id, "click-1");
+    let middle = serde_json::json!({"target": {"type": "coordinate", "x": 640, "y": 400}});
+    ui.fake()
+        .call_browser(&key.id, "click-1", "left_click", &middle, None);
     ui.wait_until("the agent's call waiting", |window, _, _| {
         is_visible(window, "browser-call-waiting")
     });
@@ -632,5 +635,108 @@ fn a_person_drives_the_address_and_the_tabs() {
     ui.click("browser-open-tab");
     ui.wait_until("the new tab's frame", |window, _, _| {
         is_visible(window, "browser-frame")
+    });
+}
+
+/// Whether `a` and `b` are within a pixel of each other.
+fn near(a: Point<Pixels>, b: Point<Pixels>) -> bool {
+    (a.x - b.x).abs() < px(1.) && (a.y - b.y).abs() < px(1.)
+}
+
+/// The newest browser call marks where it acted: a click by coordinate
+/// pings its point on the page as soon as it runs, a finished click by
+/// ref outlines the element in the box rho measured, and the next browser
+/// call clears the mark.
+#[test]
+fn the_agents_newest_browser_call_marks_where_it_acted() {
+    let (mut ui, key) = browse("browser-marks");
+    widen_panel(&mut ui);
+    let middle = serde_json::json!({"target": {"type": "coordinate", "x": 640, "y": 400}});
+    ui.fake()
+        .call_browser(&key.id, "click-1", "left_click", &middle, None);
+    ui.wait_until("the click's ping", |window, _, _| {
+        is_visible(window, "browser-ping")
+    });
+    let frame = ui.bounds_of("browser-frame");
+    let ping = ui.bounds_of("browser-ping");
+    assert!(
+        near(ping.center(), frame.center()),
+        "the ping on the page's middle: {ping:?} in {frame:?}"
+    );
+    park_pointer(&mut ui);
+    ui.shot("ping");
+
+    // Get started, where the fake's page draws it.
+    let rect = BrowserRect::new(308, 236, 132, 38);
+    let element = BrowserElement::new("tab-1", "ref_12", rect, BrowserViewport::new(1280, 800));
+    let input = serde_json::json!({"target": {"type": "ref", "ref": "ref_12"}});
+    let finished = Some(("tab-1", Some(element)));
+    ui.fake()
+        .call_browser(&key.id, "click-2", "left_click", &input, finished);
+    ui.wait_until("the element's outline alone", |window, _, _| {
+        is_visible(window, "browser-outline") && !is_visible(window, "browser-ping")
+    });
+    let scale = (frame.size.width / px(1280.)).min(frame.size.height / px(800.));
+    let page = frame.center() - point(px(640.), px(400.)) * scale;
+    let outline = ui.bounds_of("browser-outline");
+    assert!(
+        near(outline.origin, page + point(px(308.), px(236.)) * scale)
+            && near(
+                point(outline.size.width, outline.size.height),
+                point(px(132.), px(38.)) * scale
+            ),
+        "the outline on the element's box: {outline:?}"
+    );
+    park_pointer(&mut ui);
+    ui.shot("outline");
+
+    let input = serde_json::json!({ "filter": "interactive" });
+    ui.fake()
+        .call_browser(&key.id, "read-3", "read_page", &input, None);
+    ui.wait_until("no mark", |window, _, _| {
+        !is_visible(window, "browser-outline") && !is_visible(window, "browser-ping")
+    });
+    assert!(ui.session().browser_mark().is_none());
+}
+
+/// Show on a finished browser call's line shows the tab the call acted
+/// in while the agent works in another, and the status line says where
+/// the agent is; a click there follows the agent again, as the panel does
+/// by itself once the agent moves. Once the tab closes, Show is greyed out.
+#[test]
+fn show_views_the_tab_a_browser_call_acted_in() {
+    let (mut ui, key) = browse("browser-show");
+    widen_panel(&mut ui);
+    let fake = |ui: &Harness, browser| ui.fake().set_browser(&key.id, browser);
+    fake(&ui, running(&["tab-1", "tab-2"], "tab-1"));
+    let input = serde_json::json!({"target": {"type": "coordinate", "x": 640, "y": 400}});
+    let finished = Some(("tab-2", None));
+    ui.fake()
+        .call_browser(&key.id, "click-1", "left_click", &input, finished);
+    let show = |ui: &mut Harness| {
+        ui.wait_until("Show", |window, _, _| is_visible(window, "browser-show"));
+        ui.click("browser-show");
+        wait_for_watch(ui, "tab-2");
+        ui.wait_until("where the agent is", |window, _, _| {
+            is_visible(window, "browser-agent-elsewhere") && is_visible(window, "browser-frame")
+        });
+    };
+    show(&mut ui);
+    park_pointer(&mut ui);
+    ui.shot("show");
+    ui.click("browser-agent-elsewhere");
+    wait_for_watch(&mut ui, "tab-1");
+
+    // The agent moves: the panel follows it.
+    show(&mut ui);
+    fake(&ui, running(&["tab-1", "tab-2", "tab-3"], "tab-3"));
+    wait_for_watch(&mut ui, "tab-3");
+    ui.wait_until("the agent's tab", |window, _, _| {
+        !is_visible(window, "browser-agent-elsewhere")
+    });
+
+    fake(&ui, running(&["tab-1", "tab-3"], "tab-3"));
+    ui.wait_until("Show greyed out", |window, _, _| {
+        window.find("browser-show").disabled() == Some(true)
     });
 }

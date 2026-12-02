@@ -1813,3 +1813,83 @@ fn a_notice_of_several_lines_keeps_the_rest_as_its_detail() {
         ]
     );
 }
+
+/// The session's browser, running tab `tab-1`.
+fn browsing(session: &mut Session) {
+    let tab = rho_protocol::BrowserTab::new("tab-1", "Docs", "https://docs.test/", false);
+    let browser = rho_protocol::SessionBrowser::new(
+        rho_protocol::BrowserState::Running,
+        vec![tab],
+        Some("tab-1".to_owned()),
+        rho_protocol::BrowserDriver::Agent,
+    );
+    session.apply(SessionUpdate {
+        seq: Seq(0),
+        event: SessionEvent::Browser {
+            browser: Box::new(browser),
+        },
+        at: None,
+        notification: None,
+    });
+}
+
+/// A browser call's line and point come from its input, which rho sends
+/// once: an update that says its title again, then its finish, which says
+/// the tab, keep them.
+#[test]
+fn a_browser_calls_step_outlives_its_later_updates() {
+    let mut session = session();
+    browsing(&mut session);
+    session.apply(update(json!({"type": "tool_call", "id": "c1",
+        "title": "left_click", "kind": "fetch", "status": "pending"})));
+    session.apply(update(json!({"type": "tool_call", "id": "c1",
+        "title": "left_click", "status": "in_progress",
+        "raw_input": {"target": {"type": "coordinate", "x": 320, "y": 145}}})));
+    session.apply(update(
+        json!({"type": "tool_call", "id": "c1", "title": "left_click"}),
+    ));
+    session.apply(update(
+        json!({"type": "tool_call", "id": "c1", "status": "completed",
+        "content": [{"type": "browser", "tab": "tab-1"}]}),
+    ));
+    let Some(Entry::Tool(tool)) = session.entries().last() else {
+        panic!("the call");
+    };
+    assert_eq!(tool.label(), "Click (320, 145)");
+    assert_eq!(
+        tool.browser_step().and_then(BrowserStep::tab),
+        Some("tab-1")
+    );
+    assert_eq!(
+        session.browser_mark(),
+        Some(BrowserMark {
+            tab: "tab-1",
+            at: crate::MarkAt::Point(320., 145.)
+        })
+    );
+}
+
+/// A click by coordinate that failed acted on no page rho says, so it
+/// marks none, nor does a call before it.
+#[test]
+fn a_failed_browser_call_marks_nothing() {
+    let mut session = session();
+    browsing(&mut session);
+    let click = |id: &str| {
+        update(json!({"type": "tool_call", "id": id, "title": "left_click",
+            "kind": "fetch", "status": "in_progress",
+            "raw_input": {"target": {"type": "coordinate", "x": 10, "y": 20}}}))
+    };
+    session.apply(click("c1"));
+    session.apply(update(
+        json!({"type": "tool_call", "id": "c1", "status": "completed",
+        "content": [{"type": "browser", "tab": "tab-1"}]}),
+    ));
+    session.apply(click("c2"));
+    assert!(session.browser_mark().is_some(), "a running click marks");
+    session.apply(update(
+        json!({"type": "tool_call", "id": "c2", "status": "failed",
+        "content": [{"type": "text", "text": "no such tab"}]}),
+    ));
+    assert_eq!(session.browser_mark(), None);
+}

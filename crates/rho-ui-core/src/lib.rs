@@ -3,6 +3,7 @@
 
 pub mod agent_settings;
 mod background;
+mod browser_step;
 mod child;
 mod completion;
 mod daemon;
@@ -42,6 +43,7 @@ mod tool_diff;
 
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
+pub use browser_step::{BrowserMark, BrowserStep, MarkAt};
 pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
 pub use daemon::{
@@ -124,12 +126,14 @@ pub use rho_protocol::{
     PullRequestThreadState, PullRequestTrouble, PullRequestVerdict, SessionPullRequestLinkResponse,
     SessionPullRequestShowResponse, SessionPullRequests,
 };
-/// A session's browser, as [`Session::browser`] keeps it, and a watch's
-/// frames, as [`BrowserWatch`] hands them on, as rho-protocol has them.
+/// A session's browser, as [`Session::browser`] keeps it, a watch's frames,
+/// as [`BrowserWatch`] hands them on, and the element a browser call acted
+/// on ([`MarkAt::Element`]), as rho-protocol has them.
 pub use rho_protocol::{
-    BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserFrameParams, BrowserInput,
-    BrowserKeyAction, BrowserModifiers, BrowserMouseAction, BrowserMouseButton, BrowserState,
-    BrowserTab, BrowserTabAction, BrowserViewport, BrowserWatchId, SessionBrowser,
+    BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserElement, BrowserFrameParams,
+    BrowserInput, BrowserKeyAction, BrowserModifiers, BrowserMouseAction, BrowserMouseButton,
+    BrowserRect, BrowserState, BrowserTab, BrowserTabAction, BrowserViewport, BrowserWatchId,
+    SessionBrowser,
 };
 /// The tables of `config.toml` [`Daemon::config_table`] reads and
 /// [`Daemon::set_config_table`] writes, as rho-protocol has them.
