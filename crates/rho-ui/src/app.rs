@@ -2773,6 +2773,11 @@ impl RhoApp {
                         panel.show_pull_request(id, window, cx);
                     });
                 }
+                SessionEvent::ShowBrowserTab(tab) => {
+                    PanelLayout::show(cx);
+                    this.panel
+                        .update(cx, |panel, cx| panel.show_browser_tab(tab, window, cx));
+                }
                 SessionEvent::ShowBackground => {
                     PanelLayout::show(cx);
                     this.panel

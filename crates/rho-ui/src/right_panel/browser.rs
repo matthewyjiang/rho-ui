@@ -5,7 +5,9 @@
 //! fit. While the browser starts, after it unloaded or crashed, or with no
 //! tab open, it says so instead.
 //!
-//! The surface shows the browser's current tab. While the agent drives, it
+//! The surface shows the browser's current tab, or one a browser call's
+//! Show in the transcript asked for, until the agent moves, and marks where
+//! the agent's newest call acted ([`marks`]). While the agent drives, it
 //! is read-only: taking the browser over is always an explicit act (Take
 //! over), and then the person drives it from here ([`drive`]). The surface
 //! watches its tab only while it is on screen and the browser runs, as a
@@ -15,19 +17,21 @@
 mod chrome;
 mod drive;
 mod frame;
+mod marks;
 
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
     h_flex,
     input::{InputState, Paste},
     progress::Progress,
     skeleton::Skeleton,
     spinner::Spinner,
-    v_flex, ActiveTheme as _, Icon,
+    v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -79,6 +83,8 @@ pub(crate) struct BrowserSurface {
     /// Syncs as the session view changes.
     observing: Option<Subscription>,
     driving: drive::Driving,
+    /// A tab a browser call's Show asked for, shown until the agent moves.
+    viewing: Option<Viewing>,
     /// The address field while the person drives, made the first time.
     url: Option<Entity<InputState>>,
     url_typed: Option<Subscription>,
@@ -94,6 +100,13 @@ struct Watching {
     state: Watch,
     /// Asks for the watch, then decodes its frames as they come.
     _task: Task<()>,
+}
+
+/// A tab a browser call's Show asked for, and the agent's tab when it
+/// did: the panel follows the agent again once it moves.
+struct Viewing {
+    tab: String,
+    agent_on: Option<String>,
 }
 
 enum Watch {
@@ -123,6 +136,7 @@ impl BrowserSurface {
             resize: None,
             observing: observed,
             driving: drive::Driving::new(cx),
+            viewing: None,
             url: None,
             url_typed: None,
         }
@@ -154,18 +168,34 @@ impl BrowserSurface {
         self.view.upgrade()?.read(cx).browser().cloned()
     }
 
-    /// The tab to show of `browser`, while it runs: the agent's, else the
-    /// first.
-    fn shown_tab(browser: &SessionBrowser) -> Option<String> {
+    /// The tab to show of `browser`, while it runs: the one a browser
+    /// call's Show asked for until the agent moves, else the agent's, else
+    /// the first.
+    fn shown_tab(&self, browser: &SessionBrowser) -> Option<String> {
         if browser.state != BrowserState::Running {
             return None;
         }
         let listed = |tab: &String| browser.tabs.iter().any(|listed| listed.tab == *tab);
-        browser
-            .current
-            .clone()
+        let viewed = self.viewing.as_ref().map(|viewing| viewing.tab.clone());
+        viewed
             .filter(listed)
+            .or_else(|| browser.current.clone().filter(listed))
             .or_else(|| browser.tabs.first().map(|tab| tab.tab.clone()))
+    }
+
+    /// Follows the browser's current tab again, as the agent-elsewhere
+    /// note asks.
+    fn follow_agent(&mut self, cx: &mut Context<'_, Self>) {
+        self.viewing = None;
+        self.sync(cx);
+    }
+
+    /// Shows tab `tab`, as a browser call's Show asks, until the agent
+    /// moves to another tab. The agent's tab stays its own.
+    pub(super) fn view_tab(&mut self, tab: String, cx: &mut Context<'_, Self>) {
+        let agent_on = self.browser(cx).and_then(|browser| browser.current);
+        self.viewing = Some(Viewing { tab, agent_on });
+        self.sync(cx);
     }
 
     /// Watches the tab to show, as the browser, the panel and the
@@ -175,9 +205,17 @@ impl BrowserSurface {
         if !self.driving(cx) {
             self.stop_driving();
         }
-        let tab = self
-            .browser(cx)
-            .and_then(|browser| Self::shown_tab(&browser));
+        let browser = self.browser(cx);
+        // The agent moved: the panel follows it again.
+        let agent_on = browser.as_ref().map(|browser| &browser.current);
+        if self
+            .viewing
+            .as_ref()
+            .is_some_and(|viewing| agent_on != Some(&viewing.agent_on))
+        {
+            self.viewing = None;
+        }
+        let tab = browser.and_then(|browser| self.shown_tab(&browser));
         if self.frames.of(tab.as_deref().unwrap_or_default()).is_none() {
             self.frames.clear();
         }
@@ -489,8 +527,11 @@ impl BrowserSurface {
                     .test_support()
                     .relative()
                     .size_full()
+                    // A mark off the page stays off screen.
+                    .overflow_hidden()
                     .child(measure)
-                    .child(content),
+                    .child(content)
+                    .children(self.mark(tab, window, cx)),
             )
             .into_any_element()
     }
@@ -610,40 +651,17 @@ fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>) -> AnyE
     }
 }
 
-impl Render for BrowserSurface {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let browser = self.browser(cx);
-        let line = IconLine::of(rems(0.875), window, cx);
-        let shown = browser.as_ref().and_then(Self::shown_tab);
-        let tab = browser
-            .as_ref()
-            .zip(shown.as_deref())
-            .and_then(|(browser, shown)| browser.tabs.iter().find(|tab| tab.tab == shown));
-        let running = browser
-            .as_ref()
-            .filter(|browser| browser.state == BrowserState::Running);
-        let driving = self.driving(cx);
-        // Who drives shows while the browser runs, and while the person
-        // drives, which rho keeps through an unload or a crash: Hand back
-        // lets the agent's waiting call go on.
-        let driver = browser
-            .as_ref()
-            .filter(|browser| browser.state == BrowserState::Running || driving)
-            .map(|browser| browser.driver);
-        let loading = tab.is_some_and(|tab| tab.loading);
-        let tab = tab.cloned();
-        let toolbar = self.toolbar(tab.as_ref(), driver, line, window, cx);
-        let chips = running
-            .filter(|browser| !browser.tabs.is_empty())
-            .map(|browser| {
-                let shown = shown.as_deref().unwrap_or_default();
-                Self::chips(browser, shown, window, cx)
-            });
+impl BrowserSurface {
+    /// The line under the tab: its stream, a refused action, and, on a tab
+    /// Show asked for, where the agent is meanwhile.
+    fn status_line(
+        &self,
+        running: Option<&SessionBrowser>,
+        shown: Option<&str>,
+        cx: &Context<'_, Self>,
+    ) -> Option<impl IntoElement> {
         let state = self.watch.as_ref().map(|watch| &watch.state);
-        let body = match shown.as_deref() {
-            Some(tab) => self.view(tab, driver.unwrap_or(BrowserDriver::Agent), window, cx),
-            None => no_tab(browser.as_ref(), driving.then(|| Self::open_tab_button(cx))),
-        };
+        let driving = self.driving(cx);
         let theme = cx.theme();
         let refused = self.driving.refused.clone().map(|why| {
             div()
@@ -654,10 +672,15 @@ impl Render for BrowserSurface {
                 .text_color(theme.danger)
                 .child(why)
         });
-        let status = (shown.is_some() || refused.is_some()).then(|| {
-            let drawn = shown
-                .as_deref()
-                .is_some_and(|tab| self.frames.of(tab).is_some());
+        // A tab Show asked for: where the agent is meanwhile.
+        let elsewhere = running.and_then(|browser| {
+            let current = browser.current.as_deref()?;
+            (shown != Some(current)).then_some(())?;
+            let tab = browser.tabs.iter().find(|tab| tab.tab == current)?;
+            Some(chrome::title(tab).to_owned())
+        });
+        (shown.is_some() || refused.is_some()).then(|| {
+            let drawn = shown.is_some_and(|tab| self.frames.of(tab).is_some());
             let said = match state {
                 Some(Watch::Live(viewport)) if drawn && driving => format!(
                     "Live · {}×{} · your input goes to the page",
@@ -682,7 +705,55 @@ impl Render for BrowserSurface {
                 .text_color(theme.muted_foreground)
                 .when(shown.is_some(), |line| line.child(said))
                 .children(refused)
-        });
+                .children(elsewhere.map(|title| {
+                    div().ml_auto().min_w_0().child(
+                        Button::new("browser-agent-elsewhere")
+                            .ghost()
+                            .xsmall()
+                            .icon(Lucide::Bot)
+                            .label(format!("The agent is on {title}"))
+                            .tooltip("Show the agent's tab")
+                            .on_click(cx.listener(|this, _, _, cx| this.follow_agent(cx))),
+                    )
+                }))
+        })
+    }
+}
+
+impl Render for BrowserSurface {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let browser = self.browser(cx);
+        let line = IconLine::of(rems(0.875), window, cx);
+        let shown = browser.as_ref().and_then(|browser| self.shown_tab(browser));
+        let tab = browser
+            .as_ref()
+            .zip(shown.as_deref())
+            .and_then(|(browser, shown)| browser.tabs.iter().find(|tab| tab.tab == shown));
+        let running = browser
+            .as_ref()
+            .filter(|browser| browser.state == BrowserState::Running);
+        let driving = self.driving(cx);
+        // Who drives shows while the browser runs, and while the person
+        // drives, which rho keeps through an unload or a crash: Hand back
+        // lets the agent's waiting call go on.
+        let driver = browser
+            .as_ref()
+            .filter(|browser| browser.state == BrowserState::Running || driving)
+            .map(|browser| browser.driver);
+        let loading = tab.is_some_and(|tab| tab.loading);
+        let tab = tab.cloned();
+        let toolbar = self.toolbar(tab.as_ref(), driver, line, window, cx);
+        let chips = running
+            .filter(|browser| !browser.tabs.is_empty())
+            .map(|browser| {
+                let shown = shown.as_deref().unwrap_or_default();
+                Self::chips(browser, shown, window, cx)
+            });
+        let body = match shown.as_deref() {
+            Some(tab) => self.view(tab, driver.unwrap_or(BrowserDriver::Agent), window, cx),
+            None => no_tab(browser.as_ref(), driving.then(|| Self::open_tab_button(cx))),
+        };
+        let status = self.status_line(running, shown.as_deref(), cx);
         v_flex()
             .id("browser")
             .test_support()

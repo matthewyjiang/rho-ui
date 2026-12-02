@@ -41,6 +41,7 @@ use rho_protocol::{
 
 use crate::{
     background::{BackgroundKind, BackgroundStatus, BackgroundWork},
+    browser_step::{BrowserMark, BrowserStep},
     daemon::{Location, SessionId, SessionMark},
     input::{InputId, InputRequest},
     options::{commands, CommandInfo, SessionOptions, StartedSessionDefaults},
@@ -320,6 +321,9 @@ pub struct ToolCall {
     card: Option<ToolCard>,
     link: Option<CallLink>,
     file: Option<PathBuf>,
+    /// What a call of one of rho's browser tools did, boxed: most calls
+    /// aren't.
+    browser: Option<Box<BrowserStep>>,
 }
 
 impl ToolCall {
@@ -376,8 +380,12 @@ impl ToolCall {
         self.file.as_deref()
     }
 
-    /// The call in one line: its card's header, or else its title.
+    /// The call in one line: a browser call's own (rho's card for one is
+    /// its bare tool name), else its card's header, or else its title.
     pub fn label(&self) -> &str {
+        if let Some(step) = &self.browser {
+            return step.line();
+        }
         self.card
             .as_ref()
             .map(ToolCard::header)
@@ -385,41 +393,12 @@ impl ToolCall {
             .unwrap_or(&self.title)
     }
 
-    /// Whether it is a call of one of rho's browser tools, which waits
-    /// while a person drives the session's browser.
-    pub fn is_browser(&self) -> bool {
-        BROWSER_TOOLS.contains(&self.title.as_str())
+    /// What a call of one of rho's browser tools did: one line, the tab it
+    /// acted in, and where on the page; `None` for any other call.
+    pub fn browser_step(&self) -> Option<&BrowserStep> {
+        self.browser.as_deref()
     }
 }
-
-/// The names of rho's browser tools, each a call's title (rho's
-/// `tools/browser/schema.rs`, `Action::name`): no other rho tool has one.
-const BROWSER_TOOLS: &[&str] = &[
-    "navigate",
-    "read_page",
-    "find",
-    "get_page_text",
-    "screenshot",
-    "zoom",
-    "scroll",
-    "scroll_to",
-    "left_click",
-    "right_click",
-    "middle_click",
-    "double_click",
-    "triple_click",
-    "hover",
-    "type",
-    "key",
-    "form_input",
-    "wait",
-    "new_tab",
-    "list_tabs",
-    "switch_tab",
-    "close_tab",
-    "javascript_exec",
-    "file_upload",
-];
 
 /// What the user sent: Markdown text and what was attached to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -764,7 +743,7 @@ pub enum Entry {
     /// The agent's visible reasoning.
     Thought(Message),
     /// A tool call.
-    Tool(ToolCall),
+    Tool(Box<ToolCall>),
     /// A notice from the agent.
     Notice(Notice),
     /// The model's context was compacted: what came before it reaches the
@@ -1430,6 +1409,22 @@ impl Session {
     /// whose browser tools never ran, or a daemon without a browser.
     pub fn browser(&self) -> Option<&rho_protocol::SessionBrowser> {
         self.browser.as_ref()
+    }
+
+    /// Where the session's newest browser call acted on its page, if rho
+    /// says: the panel marks it until the next browser call, as the page
+    /// may have changed since.
+    pub fn browser_mark(&self) -> Option<BrowserMark<'_>> {
+        let (tool, step) = self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Tool(tool) => Some((tool, tool.browser_step()?)),
+            _ => None,
+        })?;
+        // Only a call that runs, or finished well, which rho says by its tab:
+        // a failed call's point, or a replayed one's from hours ago, would
+        // mark a page it may never have acted on.
+        let running = matches!(tool.status(), ToolStatus::Pending | ToolStatus::Running);
+        (running || step.tab().is_some()).then_some(())?;
+        step.mark(self.browser.as_ref()?)
     }
 
     /// Whether background work the session waits on runs: some of its
@@ -2216,7 +2211,7 @@ impl Session {
             .iter()
             .rposition(|entry| matches!(entry, Entry::Tool(tool) if tool.id == id));
         let at = found.unwrap_or_else(|| {
-            self.entries.push(Entry::Tool(ToolCall {
+            self.entries.push(Entry::Tool(Box::new(ToolCall {
                 id: id.to_owned(),
                 title: String::new(),
                 kind: ToolKind::Other,
@@ -2225,7 +2220,8 @@ impl Session {
                 card: None,
                 link: None,
                 file: None,
-            }));
+                browser: None,
+            })));
             self.entries.len() - 1
         });
         match &mut self.entries[at] {
@@ -2240,7 +2236,16 @@ impl Session {
         let workspace = self.workspace.clone();
         let (at, tool) = self.tool_mut(update.id.as_str());
         if let Some(title) = update.title {
+            // A browser tool's title is its bare name (rho's
+            // `tools/browser/schema.rs`, `Action::name`); an update that
+            // says it again keeps what the call's input said.
+            if title != tool.title {
+                tool.browser = BrowserStep::new(&title).map(Box::new);
+            }
             tool.title = title;
+        }
+        if let (Some(step), Some(input)) = (&mut tool.browser, &update.raw_input) {
+            step.read_input(input);
         }
         if let Some(kind) = update.kind {
             tool.kind = match kind {
@@ -2273,6 +2278,7 @@ impl Session {
         if let Some(content) = update.content {
             let mut kept = Vec::new();
             let mut link = None;
+            let (mut browser_tab, mut element) = (None, None);
             for content in content {
                 match content {
                     rho_protocol::ToolContent::Surface {
@@ -2289,6 +2295,8 @@ impl Session {
                             _ => CallLink::Named(session),
                         });
                     }
+                    rho_protocol::ToolContent::Browser { tab } => browser_tab = Some(tab),
+                    rho_protocol::ToolContent::BrowserElement(acted_on) => element = Some(acted_on),
                     rho_protocol::ToolContent::Subagent(child) => {
                         link = Some(CallLink::Subagent {
                             run: child.run,
@@ -2301,6 +2309,9 @@ impl Session {
             tool.content = tool_diff::tool_contents(kept, workspace.as_deref());
             // Content replaces the call's whole content, its link included.
             tool.link = link;
+            if let Some(step) = &mut tool.browser {
+                step.finished(browser_tab, element);
+            }
         }
         if let Some(display) = update.display {
             tool.card = Some(ToolCard::from_wire(display));

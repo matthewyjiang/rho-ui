@@ -202,7 +202,7 @@ pub(crate) struct Ends {
     pub(crate) last: bool,
 }
 
-/// What clicking a card's subject opens.
+/// What clicking a card's subject, or a link in a transcript step, opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Link {
     /// A pull request, in the session's Pull request surface, or at `url`
@@ -210,6 +210,8 @@ pub(crate) enum Link {
     PullRequest { id: PullRequestId, url: String },
     /// Another session, such as one this one started.
     Session(SessionId),
+    /// A tab of the session's browser, to show in the panel.
+    BrowserTab(String),
     /// A subagent's session, with the line that names it, its title until
     /// the session says.
     Subagent {

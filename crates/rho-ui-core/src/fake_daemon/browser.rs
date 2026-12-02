@@ -20,11 +20,11 @@
 
 use base64::Engine as _;
 use rho_protocol::{
-    browser_frames, BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserFrameAckParams,
-    BrowserFrameAckResponse, BrowserFrameParams, BrowserFrameSender, BrowserFrames, BrowserInput,
-    BrowserState, BrowserTab, BrowserTabAction, BrowserUnwatchParams, BrowserUnwatchResponse,
-    BrowserViewport, BrowserWatchId, BrowserWatchParams, BrowserWatchResponse, ErrorCode, RpcError,
-    SessionBrowser, SessionEvent, SessionId,
+    browser_frames, BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserElement,
+    BrowserFrameAckParams, BrowserFrameAckResponse, BrowserFrameParams, BrowserFrameSender,
+    BrowserFrames, BrowserInput, BrowserState, BrowserTab, BrowserTabAction, BrowserUnwatchParams,
+    BrowserUnwatchResponse, BrowserViewport, BrowserWatchId, BrowserWatchParams,
+    BrowserWatchResponse, ErrorCode, RpcError, SessionBrowser, SessionEvent, SessionId,
 };
 
 use super::{FakeDaemon, State, UiSessionId};
@@ -353,29 +353,29 @@ impl FakeDaemon {
             .count()
     }
 
-    /// Has session `id`'s agent, in a turn of its own, click in its browser
-    /// while a person drives it: rho's call `call` waits, running, until
-    /// they hand it back, and says nothing more meanwhile.
+    /// Has session `id`'s agent call browser tool `tool` with `input`, as
+    /// call `call`, in a turn of its own unless one runs: running, which a
+    /// call waits as while a person drives the browser, or `finished` in a
+    /// tab, with the element it acted on by ref, if it did.
     ///
     /// # Panics
     ///
     /// If the fake daemon has no session `id`.
-    pub fn wait_on_browser(&self, id: &UiSessionId, call: &str) {
-        use rho_protocol::{
-            display::ToolFamily, display::ToolHeader, ToolCallId, ToolKind, ToolStatus,
-        };
+    pub fn call_browser(
+        &self,
+        id: &UiSessionId,
+        call: &str,
+        tool: &str,
+        input: &serde_json::Value,
+        finished: Option<(&str, Option<BrowserElement>)>,
+    ) {
         let mut state = self.service.lock();
-        let header = ToolHeader::call("left_click", None);
         let turn = state.next_turn();
         let session = state.session_mut(id);
-        session.begin_own_turn(turn);
-        session.tool(
-            &ToolCallId::new(call),
-            ("left_click", ToolKind::Fetch),
-            ToolStatus::InProgress,
-            Vec::new(),
-            super::card(ToolStatus::InProgress, ToolFamily::Default, header),
-        );
+        if session.turn.is_none() {
+            session.begin_own_turn(turn);
+        }
+        session.browser_call(call, tool, input, finished);
     }
 
     /// A person's browser calls, in the order they came.
@@ -403,6 +403,47 @@ impl FakeDaemon {
 }
 
 impl super::FakeSession {
+    /// Publishes call `call` of browser tool `tool` with `input`, as rho
+    /// does: its card's header is the bare tool name, and once `finished`
+    /// in a tab its content names the tab, then the element it acted on by
+    /// ref, if it did.
+    pub(super) fn browser_call(
+        &mut self,
+        call: &str,
+        tool: &str,
+        input: &serde_json::Value,
+        finished: Option<(&str, Option<BrowserElement>)>,
+    ) {
+        use rho_protocol::{
+            display::{ToolFamily, ToolHeader},
+            ToolCallId, ToolCallUpdate, ToolContent, ToolKind, ToolStatus,
+        };
+        let (status, content) = match finished {
+            None => (ToolStatus::InProgress, None),
+            Some((tab, element)) => {
+                let mut content = vec![
+                    super::text(&format!("{tool} done")),
+                    ToolContent::Browser {
+                        tab: tab.to_owned(),
+                    },
+                ];
+                content.extend(element.map(ToolContent::BrowserElement));
+                (ToolStatus::Completed, Some(content))
+            }
+        };
+        let card = super::card(status, ToolFamily::Default, ToolHeader::call(tool, None));
+        self.publish(SessionEvent::tool_call(ToolCallUpdate {
+            id: ToolCallId::new(call),
+            title: Some(tool.to_owned()),
+            kind: Some(ToolKind::Fetch),
+            status: Some(status),
+            raw_input: Some(input.clone()),
+            content,
+            locations: None,
+            display: Some(card.into()),
+        }));
+    }
+
     /// Reports `browser` to the session's followers, and keeps it for the
     /// next attach's replay.
     pub(super) fn show_browser(&mut self, browser: SessionBrowser) {
@@ -414,12 +455,11 @@ impl super::FakeSession {
 }
 
 /// The prompt "browse"'s call, `id`: a `navigate` that starts the browser
-/// and opens [`BROWSE_URL`] in its first tab.
+/// and opens [`BROWSE_URL`] in its first tab, as rho's does: the call runs,
+/// the browser starts and runs, then the call finishes in the tab.
 pub(super) fn browse(session: &mut super::FakeSession, id: &str) {
-    use rho_protocol::{
-        display::{ToolFamily, ToolHeader},
-        BrowserDriver, BrowserTab, ToolCallId, ToolContent, ToolKind, ToolStatus,
-    };
+    let input = serde_json::json!({ "url": BROWSE_URL });
+    session.browser_call(id, "navigate", &input, None);
     let starting = SessionBrowser::new(
         BrowserState::Starting,
         Vec::new(),
@@ -435,19 +475,7 @@ pub(super) fn browse(session: &mut super::FakeSession, id: &str) {
         BrowserDriver::Agent,
     );
     session.show_browser(running);
-    let header = ToolHeader::call("navigate", Some(BROWSE_URL.to_owned()));
-    session.tool(
-        &ToolCallId::new(id),
-        ("navigate", ToolKind::Fetch),
-        ToolStatus::Completed,
-        vec![
-            super::text(&format!("Opened {BROWSE_URL}: {BROWSE_TITLE}")),
-            ToolContent::Browser {
-                tab: "tab-1".to_owned(),
-            },
-        ],
-        super::card(ToolStatus::Completed, ToolFamily::Web, header),
-    );
+    session.browser_call(id, "navigate", &input, Some(("tab-1", None)));
 }
 
 /// The page the prompt "browse" opens.

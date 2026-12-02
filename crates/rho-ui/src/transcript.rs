@@ -71,9 +71,7 @@ use crate::{
     surface_view::Surfaces,
     turn_times::TurnTimes,
     usage,
-    work::{
-        self, BodyView, BrowserCalls, DiffView, Disclosure, Fold, FoldHandler, Header, WorkRow,
-    },
+    work::{self, BodyView, Browsing, DiffView, Disclosure, Fold, FoldHandler, Header, WorkRow},
     workspaces::Workspaces,
 };
 pub(crate) use child_card::Linked;
@@ -336,7 +334,7 @@ pub(crate) struct Transcript {
     /// What holds up the running turn, which its header says.
     delay: Option<Delay>,
     /// What the session's running browser calls do.
-    browser_calls: BrowserCalls,
+    browsing: Browsing,
     /// Diff viewers, made when a step with patches first opens.
     diffs: Vec<DiffView>,
     /// Text views of steps' Markdown details, made when they first open.
@@ -390,7 +388,7 @@ impl Transcript {
             took: Vec::new(),
             running: None,
             delay: None,
-            browser_calls: BrowserCalls::Run,
+            browsing: Browsing::default(),
             diffs: Vec::new(),
             bodies: Vec::new(),
             find: Find::default(),
@@ -1034,10 +1032,11 @@ impl Transcript {
         self.delay = delay;
     }
 
-    /// What the session's running browser calls do: while a person
-    /// drives its browser they wait, and their steps say so.
-    pub(crate) fn set_browser_calls(&mut self, calls: BrowserCalls) {
-        self.browser_calls = calls;
+    /// What the session's browser says for its browser calls: while a
+    /// person drives it they wait, and their steps say so; a call's Show
+    /// shows its tab while the browser lists it.
+    pub(crate) fn set_browsing(&mut self, browsing: Browsing) {
+        self.browsing = browsing;
     }
 
     /// A turn began `since`, here or in another client: it is the next
@@ -1426,7 +1425,7 @@ impl Transcript {
                         sessions: &self.sessions,
                         open: &handlers.open,
                         phase,
-                        browser_calls: self.browser_calls,
+                        browsing: &self.browsing,
                         on_fold,
                     },
                     cx,

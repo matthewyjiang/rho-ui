@@ -304,7 +304,7 @@ impl BrowserSurface {
 }
 
 /// What a chip calls its tab: its title, else its address.
-fn title(tab: &BrowserTab) -> &str {
+pub(super) fn title(tab: &BrowserTab) -> &str {
     if tab.title.is_empty() {
         &tab.url
     } else {

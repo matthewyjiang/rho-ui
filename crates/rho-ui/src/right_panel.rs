@@ -926,6 +926,27 @@ impl RightPanel {
         self.show(key, cx);
     }
 
+    /// Shows tab `tab` of the session's browser, as a browser call's Show
+    /// asks: its Browser tab opens if it wasn't, showing `tab` until the
+    /// agent moves to another.
+    pub(crate) fn show_browser_tab(
+        &mut self,
+        tab: &str,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(key) = self.tab_for(Surface::Browser, window, cx) else {
+            return;
+        };
+        if let Some(Tab::Browser(browser)) = self.tab(key) {
+            let tab = tab.to_owned();
+            browser
+                .clone()
+                .update(cx, |browser, cx| browser.view_tab(tab, cx));
+        }
+        self.show(key, cx);
+    }
+
     /// Shows the Background surface of the session on screen, opening its
     /// tab if it wasn't, as a background process's row asks to show the
     /// process's output there.
