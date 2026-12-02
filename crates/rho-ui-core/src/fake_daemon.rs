@@ -384,7 +384,7 @@ use auth::FakeAuth;
 pub use auth::{
     KEY_AUTH, LOGIN_AUTH, LOGIN_CODE, LOGIN_URL, REFUSED_KEY, SAVED_KEY, UNCHECKED_KEY,
 };
-pub use browser::{SeenWatch, BROWSE_TITLE, BROWSE_URL};
+pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL};
 pub use cards::{FakeCard, FakeSubject, CARDS};
 use config::FakeConfig;
 use config_files::FakeConfigFiles;

@@ -45,13 +45,14 @@ pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundW
 pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
 pub use daemon::{
-    BrowserWatch, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo,
-    DaemonStatus, DaemonTarget, Detached, Enablement, Excerpt, ExcerptRole, HookEditError,
-    HooksFileRead, IfExists, JobFeed, LeftSecret, Location, McpEditError, McpProbeError, McpSave,
-    PendingUpgrade, PluginError, PromptKey, PullRequestError, Report, ReportError,
-    ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview, SearchHit, SearchPage,
-    SecretStep, SessionId, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead,
-    TreeError, Unsteered, VersionFix, VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    BrowserInputs, BrowserRefusals, BrowserWatch, Daemon, DaemonEnding, DaemonError, DaemonEvent,
+    DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached, Enablement, Excerpt,
+    ExcerptRole, HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, Location,
+    McpEditError, McpProbeError, McpSave, PendingUpgrade, PluginError, PromptKey, PullRequestError,
+    Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview,
+    SearchHit, SearchPage, SecretStep, SessionId, SessionMark, SessionSummary, Start,
+    SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, LEAD_AGENT,
+    MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
@@ -126,8 +127,9 @@ pub use rho_protocol::{
 /// A session's browser, as [`Session::browser`] keeps it, and a watch's
 /// frames, as [`BrowserWatch`] hands them on, as rho-protocol has them.
 pub use rho_protocol::{
-    BrowserDriver, BrowserFrameParams, BrowserState, BrowserTab, BrowserViewport, BrowserWatchId,
-    SessionBrowser,
+    BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserFrameParams, BrowserInput,
+    BrowserKeyAction, BrowserModifiers, BrowserMouseAction, BrowserMouseButton, BrowserState,
+    BrowserTab, BrowserTabAction, BrowserViewport, BrowserWatchId, SessionBrowser,
 };
 /// The tables of `config.toml` [`Daemon::config_table`] reads and
 /// [`Daemon::set_config_table`] writes, as rho-protocol has them.

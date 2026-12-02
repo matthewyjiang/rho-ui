@@ -384,7 +384,42 @@ impl ToolCall {
             .filter(|header| !header.is_empty())
             .unwrap_or(&self.title)
     }
+
+    /// Whether it is a call of one of rho's browser tools, which waits
+    /// while a person drives the session's browser.
+    pub fn is_browser(&self) -> bool {
+        BROWSER_TOOLS.contains(&self.title.as_str())
+    }
 }
+
+/// The names of rho's browser tools, each a call's title (rho's
+/// `tools/browser/schema.rs`, `Action::name`): no other rho tool has one.
+const BROWSER_TOOLS: &[&str] = &[
+    "navigate",
+    "read_page",
+    "find",
+    "get_page_text",
+    "screenshot",
+    "zoom",
+    "scroll",
+    "scroll_to",
+    "left_click",
+    "right_click",
+    "middle_click",
+    "double_click",
+    "triple_click",
+    "hover",
+    "type",
+    "key",
+    "form_input",
+    "wait",
+    "new_tab",
+    "list_tabs",
+    "switch_tab",
+    "close_tab",
+    "javascript_exec",
+    "file_upload",
+];
 
 /// What the user sent: Markdown text and what was attached to it.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -61,11 +61,15 @@ use rho_protocol::{
 };
 
 use rho_protocol::{
-    BrowserFrameAckParams, BrowserFrameAckResponse, BrowserFrames, BrowserUnwatchParams,
+    BrowserCloseParams, BrowserCloseResponse, BrowserControlDriver, BrowserControlParams,
+    BrowserControlResponse, BrowserDriver, BrowserFrameAckParams, BrowserFrameAckResponse,
+    BrowserFrames, BrowserInputParams, BrowserInputResponse, BrowserNavigateParams,
+    BrowserNavigateResponse, BrowserTabParams, BrowserTabResponse, BrowserUnwatchParams,
     BrowserUnwatchResponse, BrowserWatchParams, BrowserWatchResponse,
 };
 
 use super::{
+    browser::BrowserCall,
     hold::{self, Answers},
     report,
     runtimes::{self, RuntimeMethods},
@@ -1628,6 +1632,68 @@ impl Service for Fake {
         params: BrowserUnwatchParams,
     ) -> Result<BrowserUnwatchResponse, RpcError> {
         Ok(self.lock().unwatch_browser(&params))
+    }
+
+    async fn control_browser(
+        &self,
+        params: BrowserControlParams,
+    ) -> Result<BrowserControlResponse, RpcError> {
+        let driver = match params.driver {
+            BrowserControlDriver::User => BrowserDriver::User,
+            _ => BrowserDriver::Agent,
+        };
+        let call = BrowserCall::Control(params.driver);
+        self.lock()
+            .drive_browser(&params.session, call, |browser| {
+                browser.driver = driver;
+                Ok(())
+            })?;
+        Ok(BrowserControlResponse::default())
+    }
+
+    async fn browser_input(
+        &self,
+        params: BrowserInputParams,
+    ) -> Result<BrowserInputResponse, RpcError> {
+        let call = BrowserCall::Input(params.tab, params.input);
+        self.lock()
+            .drive_browser(&params.session, call, |_| Ok(()))?;
+        Ok(BrowserInputResponse::default())
+    }
+
+    async fn navigate_browser(
+        &self,
+        params: BrowserNavigateParams,
+    ) -> Result<BrowserNavigateResponse, RpcError> {
+        let call = BrowserCall::Navigate(params.tab.clone(), params.to.clone());
+        self.lock()
+            .drive_browser(&params.session, call, |browser| {
+                super::browser::navigate(browser, &params.tab, &params.to)
+            })?;
+        Ok(BrowserNavigateResponse::default())
+    }
+
+    async fn browser_tab(&self, params: BrowserTabParams) -> Result<BrowserTabResponse, RpcError> {
+        let call = BrowserCall::Tab(params.action.clone());
+        let opened = self
+            .lock()
+            .drive_browser(&params.session, call, |browser| {
+                super::browser::tab(browser, &params.action)
+            })?;
+        Ok(BrowserTabResponse::new(opened))
+    }
+
+    async fn close_browser(
+        &self,
+        params: BrowserCloseParams,
+    ) -> Result<BrowserCloseResponse, RpcError> {
+        self.lock()
+            .drive_browser(&params.session, BrowserCall::Close, |browser| {
+                browser.tabs.clear();
+                browser.current = None;
+                Ok(())
+            })?;
+        Ok(BrowserCloseResponse::default())
     }
 
     async fn list_session_pull_requests(
