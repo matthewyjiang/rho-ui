@@ -82,10 +82,10 @@ use gpui_kit::{
     Window,
 };
 use rho_ui_core::{
-    surface::SurfaceAction, Answer, Attached, Attachment, BackgroundId, Capability, Continuity,
-    Cursor, Daemon, DaemonError, Entry, InputId, JobActivity, Location, Prompt, PromptKey,
-    PullRequestId, Run, RunState, Runtime, Session, SessionId, SessionUpdate, SteerId,
-    SurfaceActionError, TurnId, Unsteered,
+    surface::SurfaceAction, Answer, Attached, Attachment, BackgroundId, BackgroundKind,
+    BackgroundWork, Capability, Continuity, Cursor, Daemon, DaemonError, Entry, InputId,
+    JobActivity, Location, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session,
+    SessionId, SessionUpdate, SteerId, SurfaceActionError, TurnId, Unsteered,
 };
 
 use self::find_bar::FindBar;
@@ -109,7 +109,7 @@ use crate::{
     path_links::{LinksEvent, Located, PathLinks},
     pictures::PictureRead,
     plan::PlanList,
-    pr_mark::{pr_pill_as, Watched},
+    pr_mark::{pr_pill, Watched},
     projects::Projects,
     pull_requests::PullRequests,
     rail,
@@ -2476,13 +2476,20 @@ impl SessionView {
 
     /// The session's background work, running and ended, for the right
     /// panel's Background surface, which may show a process's output in
-    /// its place. A subagent's session can't stop its own.
+    /// its place: its processes and workflows, as its subagents show in
+    /// the panel's Agents. A subagent's session can't stop its own.
     pub(crate) fn background_surface(view: &Entity<Self>, cx: &App) -> BackgroundSurface {
         let this = view.read(cx);
         let back = view.downgrade();
+        let no_subagents = |work: &[BackgroundWork]| -> Vec<BackgroundWork> {
+            work.iter()
+                .filter(|work| work.kind() != BackgroundKind::Subagent)
+                .cloned()
+                .collect()
+        };
         let surface = BackgroundSurface::new(
-            this.session.background(),
-            this.session.ended_background(),
+            &no_subagents(this.session.background()),
+            &no_subagents(this.session.ended_background()),
             &this.sources(cx),
             &this.processes,
             Self::open_handler(view.downgrade()),
@@ -2609,7 +2616,7 @@ impl SessionView {
             Watched::Words
         };
         Some(
-            pr_pill_as("title-pr", &mark, watched, cx.theme()).on_click(cx.listener(
+            pr_pill("title-pr", &mark, watched, cx.theme()).on_click(cx.listener(
                 move |_, _, _, cx| {
                     cx.emit(SessionEvent::ShowPullRequest(id.clone()));
                 },

@@ -18,7 +18,7 @@ pub(crate) enum Step {
     Whole,
     /// The chips go compact: a lead's projects button counts its projects,
     /// as a session's counts its directories ("2" for "2 projects"), and
-    /// the PR pill marks a watched PR with an eye, as the Work list does,
+    /// the PR pill marks a watched PR with an eye, as the Agents list does,
     /// for "| watched".
     Compact,
     /// The title gives up its least, down to a few characters.

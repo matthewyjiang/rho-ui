@@ -11,8 +11,9 @@
 //! and follows (see [`crate::session_view`]); closing its tab deletes the
 //! fork. Pull request opens one, named for the number of the PR it shows,
 //! and switches between the session's PRs in place; the others open one.
-//! Work and Brief are a lead's alone ([`crate::leads::Kind`]): what it
-//! started, and its `brief.md`. Context shows how full the session's
+//! Agents lists the session's children, the subagents it runs and the
+//! sessions it started, and a lead's pull requests below them. Brief is a
+//! lead's alone ([`crate::leads::Kind`]): its `brief.md`. Context shows how full the session's
 //! context window is and what fills it, and opens from the context ring in
 //! its composer too ([`RightPanel::show_context`]). Hooks shows the hooks
 //! the session runs and reloads them. History shows the session's
@@ -20,7 +21,8 @@
 //! surfaces to open; + in the header opens a menu of the rest. Each
 //! session has its own tabs ([`TabSet`]): switching sessions switches
 //! tabs, and a session's first time on screen it has none, but a lead's
-//! has Work and Brief, Work showing.
+//! has Agents and Brief, Agents showing. Any other session's Agents opens
+//! by itself once the session has an agent ([`TabSet::agents_offered`]).
 //!
 //! Ghostty's shortcuts for tabs and splits ([`TerminalShortcut`]) act on
 //! the terminal with the keyboard, or else the one under the pointer.
@@ -30,13 +32,13 @@
 //! such as [`diff::DiffSurface`], is a view of its own, made when its tab
 //! opens ([`Tab`]) for the session the tab belongs to.
 
+mod agents;
 mod brief;
 mod context;
 mod diff;
 mod files;
 mod history;
 mod hooks;
-mod lead_work;
 mod pull_request;
 mod report_read;
 mod tabs;
@@ -66,6 +68,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{Capability, Daemon, PullRequestId, SessionId};
 
+use self::agents::AgentsSurface;
 use self::brief::BriefSurface;
 use self::context::ContextSurface;
 use self::diff::DiffSurface;
@@ -74,7 +77,6 @@ use self::history::HistorySurface;
 #[cfg(test)]
 pub(crate) use self::hooks::HooksRead;
 use self::hooks::{HooksSurface, Why};
-use self::lead_work::WorkSurface;
 pub(crate) use self::pull_request::bind_pull_request_keys;
 use self::pull_request::PullRequestSurface;
 use self::tabs::{Tab, TabKey, TabSet};
@@ -134,8 +136,9 @@ pub(crate) enum Surface {
     Terminal,
     /// A side conversation: a fork of the session.
     SideChat,
-    /// A lead's work: the sessions it started and the PRs linked to it.
-    Work,
+    /// The session's agents: the subagents it runs and the sessions it
+    /// started, and a lead's PRs.
+    Agents,
     /// A lead's `brief.md`, which it keeps current and rereads after compaction.
     Brief,
     /// How full the session's context window is, and what fills it.
@@ -148,10 +151,10 @@ pub(crate) enum Surface {
 }
 
 impl Surface {
-    /// Every surface, in the order the panel lists them: a lead's own
-    /// first.
+    /// Every surface, in the order the panel lists them: Agents and a
+    /// lead's own first.
     const ALL: [Surface; 11] = [
-        Surface::Work,
+        Surface::Agents,
         Surface::Brief,
         Surface::Files,
         Surface::Terminal,
@@ -164,9 +167,8 @@ impl Surface {
         Surface::History,
     ];
 
-    /// A lead's own surfaces, which no other session offers, in the order
-    /// its tabs open them.
-    const LEAD: [Surface; 2] = [Surface::Work, Surface::Brief];
+    /// A lead's own surfaces, which no other session offers.
+    const LEAD: [Surface; 1] = [Surface::Brief];
 
     /// The surface's part of its elements' IDs.
     fn id(self) -> &'static str {
@@ -177,7 +179,7 @@ impl Surface {
             Surface::PullRequest => "pull-request",
             Surface::Terminal => "terminal",
             Surface::SideChat => "side-chat",
-            Surface::Work => "work",
+            Surface::Agents => "agents",
             Surface::Brief => "brief",
             Surface::Context => "context",
             Surface::Hooks => "hooks",
@@ -193,7 +195,7 @@ impl Surface {
             Surface::PullRequest => "Pull request",
             Surface::Terminal => "Terminal",
             Surface::SideChat => "Side chat",
-            Surface::Work => "Work",
+            Surface::Agents => "Agents",
             Surface::Brief => "Brief",
             Surface::Context => "Context",
             Surface::Hooks => "Hooks",
@@ -209,7 +211,7 @@ impl Surface {
             Surface::PullRequest => Lucide::GitPullRequest,
             Surface::Terminal => Lucide::SquareTerminal,
             Surface::SideChat => Lucide::MessagesSquare,
-            Surface::Work => Lucide::LayoutList,
+            Surface::Agents => Lucide::Bot,
             Surface::Brief => Lucide::NotebookText,
             Surface::Context => Lucide::Gauge,
             Surface::Hooks => Lucide::Webhook,
@@ -238,7 +240,7 @@ impl Surface {
             | Surface::Files
             | Surface::PullRequest
             | Surface::Terminal
-            | Surface::Work
+            | Surface::Agents
             | Surface::Brief => None,
         }
     }
@@ -468,24 +470,19 @@ pub(crate) struct RightPanel {
     session: Option<(SessionKey, Subscription)>,
     /// The tab under the pointer, which shows × in place of its icon.
     hovered: Option<TabKey>,
-    /// What the Pull request and Work surfaces read PRs through.
+    /// What the Pull request and Agents surfaces read PRs through.
     prs: Entity<PullRequests>,
-    /// What the Work surface reads a lead's sessions through, and opens
-    /// them with.
+    /// What the Agents surface reads a session's children through, and
+    /// opens them with.
     sidebar: Entity<SidebarView>,
     /// The panel's, around every surface: whether it holds the keyboard
     /// says whether something in the panel does.
     focus: FocusHandle,
     /// Tells the Pull request surface when the panel shows or hides.
     _layout: Subscription,
-}
-
-/// What a lead's own surfaces ([`Surface::LEAD`]) read through, the
-/// panel's.
-struct LeadSources<'a> {
-    workspaces: &'a Entity<Workspaces>,
-    prs: &'a Entity<PullRequests>,
-    sidebar: &'a Entity<SidebarView>,
+    /// Redraws the Agents tab's count, and opens a session's Agents as it
+    /// starts its first agent.
+    _children: Subscription,
 }
 
 impl RightPanel {
@@ -497,6 +494,10 @@ impl RightPanel {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let layout = cx.observe_global::<PanelLayout>(|this, cx| this.sync_shown(cx));
+        let children = cx.observe(&sidebar, |this, _, cx| {
+            this.offer_agents(cx);
+            cx.notify();
+        });
         Self {
             workspaces,
             shell,
@@ -507,6 +508,7 @@ impl RightPanel {
             sidebar,
             focus: cx.focus_handle(),
             _layout: layout,
+            _children: children,
         }
     }
 
@@ -658,8 +660,9 @@ impl RightPanel {
     }
 
     /// Decides `session`'s kind ([`TabSet::kind`]) if its view now knows
-    /// it, and for a lead opens [`Surface::LEAD`], the first showing unless
-    /// another tab is.
+    /// it. Its Agents, if open already, shows what that kind shows; a lead
+    /// opens Agents and Brief, and any other session Agents once it has an
+    /// agent ([`Self::offer_agents`]).
     fn decide_kind(&mut self, session: &SessionKey, cx: &mut Context<'_, Self>) {
         let Some(set) = self.sets.get_mut(session) else {
             return;
@@ -667,20 +670,51 @@ impl RightPanel {
         if set.kind.is_some() {
             return;
         }
-        set.kind = set.known_kind(cx);
-        if set.kind != Some(Kind::Lead) {
+        let Some(kind) = set.known_kind(cx) else {
+            return;
+        };
+        set.kind = Some(kind);
+        if let Some(Tab::Agents(agents)) = set.tab(TabKey::of(Surface::Agents)) {
+            agents.update(cx, |agents, cx| agents.set_kind(kind, cx));
+        }
+        self.offer_agents(cx);
+        let Some(set) = self.sets.get_mut(session) else {
+            return;
+        };
+        if kind == Kind::Lead && set.tab(TabKey::of(Surface::Brief)).is_none() {
+            let (workspaces, place) = (self.workspaces.clone(), set.place.clone());
+            let brief = Tab::Brief(cx.new(|cx| BriefSurface::new(workspaces, place, cx)));
+            set.active = set.active.or(Some(brief.key()));
+            set.push(brief);
+            self.sync_shown(cx);
+            cx.notify();
+        }
+    }
+
+    /// Opens Agents, showing unless another tab is, for each session that
+    /// never had it once it is a lead or the sidebar lists a child of it,
+    /// whether or not its kind is known: one whose daemon never says its
+    /// agent is a plain session. Once opened, a tab the user closes stays
+    /// closed.
+    fn offer_agents(&mut self, cx: &mut Context<'_, Self>) {
+        let sidebar = self.sidebar.read(cx);
+        let due: Vec<(SessionKey, Kind)> = self
+            .sets
+            .iter()
+            .filter(|(_, set)| !set.agents_offered)
+            .map(|(key, set)| (key, set.kind.unwrap_or(Kind::Session)))
+            .filter(|(key, kind)| *kind == Kind::Lead || sidebar.children_of(key).next().is_some())
+            .map(|(key, kind)| (key.clone(), kind))
+            .collect();
+        if due.is_empty() {
             return;
         }
-        // Borrowed apart from the set, which stays borrowed.
-        let sources = LeadSources {
-            workspaces: &self.workspaces,
-            prs: &self.prs,
-            sidebar: &self.sidebar,
-        };
-        for surface in Surface::LEAD {
-            let tab = Self::lead_tab(surface, session, &set.place, &sources, cx);
-            set.active = set.active.or(Some(tab.key()));
-            set.push(tab);
+        for (key, kind) in due {
+            let tab = self.agents_tab(&key, kind, cx);
+            if let Some(set) = self.sets.get_mut(&key) {
+                set.active = set.active.or(Some(tab.key()));
+                set.push(tab);
+            }
         }
         self.sync_shown(cx);
         cx.notify();
@@ -756,7 +790,7 @@ impl RightPanel {
                     history.update(cx, |history, cx| history.follow(&set.view, cx));
                 }
                 Tab::Background
-                | Tab::Work(_)
+                | Tab::Agents(_)
                 | Tab::PullRequest { .. }
                 | Tab::Terminal { .. }
                 | Tab::SideChat { .. } => {}
@@ -952,47 +986,22 @@ impl RightPanel {
                     .map_or_else(WeakEntity::new_invalid, |set| set.view.clone());
                 Tab::History(cx.new(|cx| HistorySurface::new(&view, cx)))
             }
-            Surface::Work | Surface::Brief => {
-                let sources = LeadSources {
-                    workspaces: &self.workspaces,
-                    prs: &self.prs,
-                    sidebar: &self.sidebar,
-                };
-                Self::lead_tab(key.surface, session, &place, &sources, cx)
+            Surface::Agents => {
+                // A session's kind until it is decided, which corrects it.
+                let kind = self.sets.get(session).and_then(|set| set.kind);
+                self.agents_tab(session, kind.unwrap_or(Kind::Session), cx)
             }
+            Surface::Brief => Tab::Brief(cx.new(|cx| BriefSurface::new(workspaces, place, cx))),
         }
     }
 
-    /// A new tab of `surface`, one of [`Surface::LEAD`], of lead `lead`,
-    /// which works in `place`. It needs no window: a lead's tabs open as
-    /// its kind is decided, where there is none.
-    fn lead_tab(
-        surface: Surface,
-        lead: &SessionKey,
-        place: &Place,
-        sources: &LeadSources<'_>,
-        cx: &mut Context<'_, Self>,
-    ) -> Tab {
-        match surface {
-            Surface::Work => {
-                let (sidebar, prs) = (sources.sidebar.clone(), sources.prs.clone());
-                let (lead, panel) = (lead.clone(), cx.entity().downgrade());
-                Tab::Work(cx.new(|cx| WorkSurface::new(lead, sidebar, prs, panel, cx)))
-            }
-            Surface::Brief => {
-                let (workspaces, place) = (sources.workspaces.clone(), place.clone());
-                Tab::Brief(cx.new(|cx| BriefSurface::new(workspaces, place, cx)))
-            }
-            Surface::Background
-            | Surface::Diff
-            | Surface::Files
-            | Surface::PullRequest
-            | Surface::Terminal
-            | Surface::SideChat
-            | Surface::Context
-            | Surface::Hooks
-            | Surface::History => unreachable!("{surface:?} is not a lead's own"),
-        }
+    /// A new Agents tab of `session`, of `kind`. It needs no window: it
+    /// opens as the session's kind is decided, or as it starts an agent,
+    /// where there is none.
+    fn agents_tab(&self, session: &SessionKey, kind: Kind, cx: &mut Context<'_, Self>) -> Tab {
+        let (sidebar, prs) = (self.sidebar.clone(), self.prs.clone());
+        let (session, panel) = (session.clone(), cx.entity().downgrade());
+        Tab::Agents(cx.new(|cx| AgentsSurface::new(session, kind, sidebar, prs, panel, cx)))
     }
 
     /// Opens a tab for `view`, a side chat of `session`, the app made, and
@@ -1517,7 +1526,7 @@ impl RightPanel {
             ),
             Tab::Diff(diff) => diff.clone().into_any_element(),
             Tab::Files(files) => files.clone().into_any_element(),
-            Tab::Work(work) => work.clone().into_any_element(),
+            Tab::Agents(agents) => agents.clone().into_any_element(),
             Tab::Brief(brief) => brief.clone().into_any_element(),
             Tab::Context(context) => context.clone().into_any_element(),
             Tab::Hooks(hooks) => hooks.clone().into_any_element(),

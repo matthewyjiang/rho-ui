@@ -380,7 +380,7 @@ pub(crate) enum Status {
 }
 
 impl Status {
-    /// The word the sidebar's row says it with, and the Work surface's.
+    /// The word the sidebar's row says it with, and the Agents surface's.
     pub(crate) fn word(self) -> SharedString {
         match self {
             Status::Working(_) => "Working".into(),
@@ -1334,15 +1334,15 @@ impl SessionList {
         counts
     }
 
-    /// The rows of the sessions `starter` started itself with session
-    /// control, not its subagents nor those they started in turn, in the
+    /// The rows of `parent`'s children: the subagents it runs and the
+    /// sessions it started itself, not those they started in turn, in the
     /// list's order, whatever the search and the filter show.
-    pub(crate) fn started_by<'a>(
+    pub(crate) fn children_of<'a>(
         &'a self,
-        starter: &'a SessionKey,
+        parent: &'a SessionKey,
     ) -> impl Iterator<Item = &'a Row> + 'a {
         self.rows()
-            .filter(move |row| row.parent_id() == Some(starter) && !row.is_delegated())
+            .filter(move |row| row.parent_id() == Some(parent))
     }
 
     /// How many sessions wait for a person and how many are working,

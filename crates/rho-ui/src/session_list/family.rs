@@ -551,11 +551,11 @@ mod tests {
         assert_eq!(starters(&rows), expected);
     }
 
-    /// A session's started sessions are those it started itself, not those
-    /// they started in turn, which fold under the same top row; a starter
+    /// A session's children are those it started itself, not those they
+    /// started in turn, which fold under the same top row; a starter
     /// another session started has its own.
     #[test]
-    fn started_by_lists_only_the_sessions_a_session_started_itself() {
+    fn children_of_lists_only_the_sessions_a_session_started_itself() {
         let mut list = SessionList::default();
         list.set_saved(
             &here(),
@@ -569,7 +569,7 @@ mod tests {
         let table: [(&str, &[&str]); 2] = [("lead", &["w2", "w1"]), ("w1", &["leaf"])];
         for (starter, expected) in table {
             let got: Vec<SessionKey> = list
-                .started_by(&id(starter))
+                .children_of(&id(starter))
                 .map(|row| row.id.clone())
                 .collect();
             let expected: Vec<SessionKey> = expected.iter().copied().map(id).collect();

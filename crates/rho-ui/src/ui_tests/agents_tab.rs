@@ -1,0 +1,211 @@
+//! A session's Agents tab (`right_panel/agents.rs`): when it opens, what
+//! leaves the Background tab for it, and its rows.
+
+use rho_ui_core::fake_daemon::AGENTS_SESSION;
+
+use super::*;
+use crate::design;
+
+/// A session's title wider than the panel.
+const LONG_TITLE: &str =
+    "Test the parser against every grammar in the corpus and report each failure";
+
+/// The row of session `id` in the Agents tab.
+fn agent_row(id: &str) -> String {
+    format!("agents-item-local-{id}")
+}
+
+/// The row of PR `number` in a lead's Agents tab.
+fn pr_row(number: u32) -> String {
+    format!("agents-pr-acme/widgets#{number}")
+}
+
+/// Waits until each of `ids` shows, advancing the app's clock a second at a
+/// time, as the daemon's jobs are polled each second.
+fn wait_for_rows(ui: &mut Harness, what: &str, ids: &[String]) {
+    advance_until(ui, Duration::from_secs(1), what, |ui| {
+        ui.cx
+            .update_window(ui.window, |_, window, _| {
+                ids.iter().all(|id| is_visible(window, id.clone()))
+            })
+            .expect("window is open")
+    });
+}
+
+/// A session that isn't a lead opens Agents by itself with its first agent,
+/// counting them in its tab: a subagent and a session it started on Claude
+/// Code, each with what it runs in. A subagent whose run ends folds away
+/// behind "Finished · 1", and leaves the panel's Background tab, which
+/// keeps only processes and workflows. Once the user closes Agents, it
+/// stays closed.
+#[test]
+fn a_sessions_agents_open_with_its_first_agent() {
+    let mut ui = Harness::start("agents-tab", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.open_draft();
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.send("agents");
+    ui.wait_for_session("the turn to end with both children working", |session| {
+        session.state() == &RunState::Idle
+            && session
+                .entries()
+                .iter()
+                .filter(|entry| matches!(entry, Entry::Child(_)))
+                .count()
+                == 2
+    });
+    let parent = ui.session().id().clone();
+    let rows = [agent_row("sub-1"), agent_row(AGENTS_SESSION)];
+    wait_for_rows(&mut ui, "both agents", &rows);
+    let app = ui.app.clone();
+    ui.act(|_, cx| assert_eq!(app.read(cx).panel_tabs(cx), [Surface::Agents]));
+    assert_eq!(ui.label("panel-tab-agents").as_deref(), Some("Agents · 2"));
+    let runtime = format!("{}-runtime", agent_row(AGENTS_SESSION));
+    ui.act(|window, _| assert!(is_visible(window, runtime), "Claude Code's chip"));
+    ui.shot("working");
+
+    ui.fake().finish_subagent(&parent);
+    ui.wait_for_label("agents-finished", "Finished · 1");
+    ui.act(|window, _| {
+        assert!(!is_visible(window, agent_row("sub-1")), "folded away");
+    });
+    ui.shot("finished");
+
+    ui.click("panel-surfaces");
+    click_label(&mut ui, "Background work");
+    let ended = ui.session().ended_background().to_vec();
+    assert!(
+        ended
+            .iter()
+            .any(|work| work.kind() == BackgroundKind::Subagent),
+        "the session's ended work holds the subagent"
+    );
+    ui.act(|window, _| {
+        assert!(is_visible(window, "panel-tab-background"));
+        assert!(
+            !is_visible(window, "panel-ended-0"),
+            "its Background tab doesn't"
+        );
+    });
+
+    // Closed, Agents stays closed as the sidebar changes and the user comes
+    // back.
+    ui.act(|window, cx| window.hover("panel-tab-agents", cx));
+    ui.click("close-panel-tab-agents");
+    ui.click("session-local-s1");
+    ui.wait_for_session("s1", |session| session.id().as_str() == "s1");
+    ui.click(Box::leak(
+        format!("session-local-{parent}").into_boxed_str(),
+    ));
+    ui.wait_for_session("back", |session| session.id() == &parent);
+    ui.act(|_, cx| {
+        assert_eq!(app.read(cx).panel_tabs(cx), [Surface::Background]);
+    });
+}
+
+/// Every row of a lead's Agents tab is one line of [`design::LIST_ROW`],
+/// whatever it holds; an agent's title starts at the same edge as the
+/// other agents', and a long one is cut before its status. Below them, the
+/// lead's PRs show once each, its sessions' first: an eye marks each one
+/// the agent watches, and no other.
+#[test]
+fn a_leads_agents_rows_share_one_height() {
+    use PullRequestRollup::{Failing, Passing, Pending};
+    use PullRequestState::{Draft, Open};
+    let (mut ui, _rho_home) = start_lead("agents-rows");
+    let lead = SessionKey::local("new-2");
+    let fake = ui.fake();
+    fake.start_session("new-2", "w1", "Write the parser", Started::Working);
+    fake.start_session("new-2", "w2", LONG_TITLE, Started::Working);
+    fake.start_session("new-2", "w3", "Read the lexer's issues", Started::Idle);
+    ui.wait_until("the approval card", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the lead's turn to end", |session| {
+        session.state() == &RunState::Idle
+    });
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    wait_for_rows(&mut ui, "the agents", &["w1", "w2", "w3"].map(agent_row));
+    ui.wait_for_label("agents-item-local-w1-status", "Working");
+    // A title wider than the row is cut, and its state stays in the row.
+    ui.act(|window, _| {
+        let id = agent_row("w2");
+        let row = window.find(id.clone()).bounds();
+        let title = window.find(format!("{id}-title")).bounds();
+        let state = window.find(format!("{id}-status")).bounds();
+        assert!(title.right() <= state.left(), "{title:?} {state:?}");
+        assert!(state.right() <= row.right(), "{state:?} {row:?}");
+    });
+
+    // A session that has its own PR, which the lead links too; one at rest
+    // that watches its own PR, which the lead doesn't link; and PRs the
+    // lead links that no session has: a draft, one failing, one watched.
+    ui.fake()
+        .start_session("new-2", "w4", "Ship the parser", Started::Working);
+    ui.fake()
+        .start_session("new-2", "w5", "Fix the lexer", Started::Idle);
+    let pr = |number, title, state, rollup| {
+        let mut link = linked_pr("github.com", number, title, PullRequestLinkOrigin::Agent);
+        let summary = link.summary.as_mut().expect("a read link");
+        (summary.state, summary.rollup) = (state, rollup);
+        link
+    };
+    let own = pr(14, "Ship the parser", Open, Passing);
+    let mut watched = pr(17, "Speed up the lexer", Open, Passing);
+    watched.watched = true;
+    let links = [
+        own.clone(),
+        pr(15, "Draft the grammar", Draft, Pending),
+        pr(16, "Fix the tokenizer", Open, Failing),
+        watched,
+    ];
+    let mut watched_own = pr(18, "Fix the lexer", Open, Pending);
+    watched_own.watched = true;
+    ui.fake()
+        .edit_pull_requests(&SessionKey::local("w4").id, |set| set.linked.push(own));
+    ui.fake()
+        .edit_pull_requests(&SessionKey::local("w5").id, |set| {
+            set.linked.push(watched_own);
+        });
+    ui.fake()
+        .edit_pull_requests(&lead.id, |set| set.linked.extend(links));
+    let agents = ["w1", "w2", "w3", "w4", "w5"].map(agent_row);
+    let prs = [14, 18, 15, 16, 17].map(pr_row);
+    wait_for_rows(
+        &mut ui,
+        "the agents and PRs",
+        &[&agents[..], &prs[..]].concat(),
+    );
+    ui.act(|window, _| {
+        let height = design::LIST_ROW.to_pixels(window.rem_size());
+        let title_left = |id: &String| window.find(format!("{id}-title")).bounds().left();
+        for id in agents.iter().chain(&prs) {
+            let row = window.find(id.clone()).bounds();
+            assert_eq!(row.size.height, height, "{id} is one row tall");
+        }
+        for id in &agents {
+            assert_eq!(title_left(id), title_left(&agents[0]), "{id}'s title");
+        }
+        // The sessions' PRs, then the lead's own.
+        let top = |id: &String| window.find(id.clone()).bounds().top();
+        let (sessions, leads) = prs.split_at(2);
+        let last_session = sessions.iter().map(top).max();
+        assert!(leads.iter().all(|id| Some(top(id)) > last_session));
+        for id in agents.iter().chain(&prs) {
+            let eye = is_visible(window, format!("{id}-watched"));
+            assert_eq!(eye, [pr_row(18), pr_row(17)].contains(id), "{id}'s eye");
+        }
+    });
+
+    for (shot, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        ui.cx.update(|cx| {
+            let mut settings = cx.global::<Settings>().clone();
+            settings.appearance = appearance;
+            settings.apply(cx);
+        });
+        ui.shot(shot);
+    }
+}

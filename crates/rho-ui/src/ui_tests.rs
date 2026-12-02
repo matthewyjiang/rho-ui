@@ -68,6 +68,7 @@ use crate::{
 };
 
 mod agents;
+mod agents_tab;
 mod cards;
 mod configured;
 mod endings;
@@ -76,7 +77,6 @@ mod folder_chooser;
 mod handoff;
 mod history;
 mod lead_draft;
-mod lead_work;
 mod live;
 mod machines;
 mod mcp;
@@ -2293,16 +2293,18 @@ fn a_session_in_no_project_starts_in_a_scratch_folder() {
     });
 }
 
-/// A lead's panel starts on Work, beside Brief. Work lists the sessions
-/// the lead started and the PRs linked to it, its finished part folded
-/// until its header opens it, and a session's row opens that session,
-/// whose panel offers neither. Coming back, the finished part is as the
-/// user left it. Brief reads the lead's `brief.md` again as its turn ends.
+/// A lead's panel starts on Agents, beside Brief. Agents lists the
+/// sessions the lead started, its finished part folded until its header
+/// opens it, then its pull requests, the merged ones folded as well; a
+/// session's row opens that session,
+/// whose panel offers Agents but not Brief. Coming back, the finished part
+/// is as the user left it. Brief reads the lead's `brief.md` again as its
+/// turn ends.
 #[test]
-fn a_leads_panel_shows_its_work_and_brief() {
+fn a_leads_panel_shows_its_agents_and_brief() {
     let (mut ui, _rho_home) = start_lead("lead-view");
     ui.wait_until("the lead's tabs", |_, cx, app| {
-        app.panel_tabs(cx) == [Surface::Work, Surface::Brief]
+        app.panel_tabs(cx) == [Surface::Agents, Surface::Brief]
     });
     let app = ui.app.clone();
     ui.act(|_, cx| {
@@ -2314,8 +2316,8 @@ fn a_leads_panel_shows_its_work_and_brief() {
     });
 
     // In its first turn the lead writes its brief, starts a session that
-    // works and one that has finished its turn, and links a PR open and one
-    // merged.
+    // works and one whose PR merged, and links a PR open and the merged
+    // one.
     let lead = SessionKey::local("new-2");
     let folder = ui.fake().cwd("new-2").expect("the lead's folder");
     let brief = "# Fix the parser\n\nOne session writes it, one tests it.\n";
@@ -2324,21 +2326,19 @@ fn a_leads_panel_shows_its_work_and_brief() {
         .start_session("new-2", "w1", "Write the parser", Started::Working);
     ui.fake()
         .start_session("new-2", "w2", "Test the parser", Started::Idle);
-    let open = linked_pr(
-        "github.com",
-        14,
-        "Ship the parser",
-        PullRequestLinkOrigin::Agent,
-    );
-    let mut merged = linked_pr(
-        "github.com",
-        15,
-        "Fix the lexer",
-        PullRequestLinkOrigin::Agent,
-    );
-    if let Some(summary) = &mut merged.summary {
-        summary.state = PullRequestState::Merged;
-    }
+    let pr = |number, title, state| {
+        let mut link = linked_pr("github.com", number, title, PullRequestLinkOrigin::Agent);
+        link.summary
+            .iter_mut()
+            .for_each(|summary| summary.state = state);
+        link
+    };
+    let open = pr(14, "Ship the parser", PullRequestState::Open);
+    let merged = pr(15, "Fix the lexer", PullRequestState::Merged);
+    ui.fake()
+        .edit_pull_requests(&SessionKey::local("w2").id, |set| {
+            set.linked.push(merged.clone());
+        });
     ui.fake()
         .edit_pull_requests(&lead.id, |set| set.linked.extend([open, merged]));
     // Its turn ends after the brief is written, which the panel reads.
@@ -2351,18 +2351,19 @@ fn a_leads_panel_shows_its_work_and_brief() {
     });
 
     ui.act(|window, cx| window.press("secondary-alt-b", cx));
-    ui.wait_until("Work showing, beside Brief", |window, cx, app| {
-        is_visible(window, "lead-work") && app.panel_tabs(cx) == [Surface::Work, Surface::Brief]
+    ui.wait_until("Agents showing, beside Brief", |window, cx, app| {
+        is_visible(window, "agents") && app.panel_tabs(cx) == [Surface::Agents, Surface::Brief]
     });
     let items = [
-        "lead-work-item-local-w1",
-        "lead-work-item-local-w2",
-        "lead-work-item-acme/widgets#14",
-        "lead-work-finished",
+        "agents-item-local-w1",
+        "agents-finished",
+        "agents-pr-acme/widgets#14",
+        "agents-merged",
     ];
-    let finished = "lead-work-item-acme/widgets#15";
+    let finished = "agents-item-local-w2";
+    let merged = "agents-pr-acme/widgets#15";
     // The daemon's jobs, polled each second, list the sessions it started.
-    advance_until(&mut ui, Duration::from_secs(1), "the lead's work", |ui| {
+    advance_until(&mut ui, Duration::from_secs(1), "the lead's agents", |ui| {
         ui.cx
             .update_window(ui.window, |_, window, _| {
                 items.iter().all(|id| is_visible(window, *id))
@@ -2371,19 +2372,23 @@ fn a_leads_panel_shows_its_work_and_brief() {
     });
     // The jobs also say which of them works, which the shot shows.
     ui.wait_for_label("session-local-new-2-fold", "2 agents · 1 working");
-    // The merged PR is finished, folded under a header that counts it.
-    ui.wait_for_label("lead-work-finished", "Finished · 1");
-    ui.act(|window, _| assert!(!is_visible(window, finished), "finished starts folded"));
-    ui.shot("work");
+    // The session whose PR merged is finished, folded under a header that
+    // counts it.
+    ui.wait_for_label("agents-finished", "Finished · 1");
+    ui.wait_for_label("agents-merged", "Merged · 1");
+    ui.shot("agents");
 
-    // Its header opens the finished part, folds it, and opens it again.
-    for shows in [true, false, true] {
-        ui.click("lead-work-finished");
-        ui.wait_until("the finished part to open or fold", |window, _, _| {
-            is_visible(window, finished) == shows
-        });
+    // Each part starts folded: its header opens it, folds it, and opens it
+    // again.
+    for (header, row) in [("agents-finished", finished), ("agents-merged", merged)] {
+        for shows in [true, false, true] {
+            ui.click(header);
+            ui.wait_until("the part to open or fold", |window, _, _| {
+                is_visible(window, row) == shows
+            });
+        }
     }
-    ui.shot("work-finished-open");
+    ui.shot("agents-finished-open");
 
     ui.click("panel-tab-brief");
     ui.wait_until("the lead's brief", |window, cx, app| {
@@ -2391,17 +2396,16 @@ fn a_leads_panel_shows_its_work_and_brief() {
     });
     ui.shot("brief");
 
-    ui.click("panel-tab-work");
-    ui.click("lead-work-item-local-w1");
+    ui.click("panel-tab-agents");
+    ui.click("agents-item-local-w1");
     ui.wait_for_session("the started session open", |session| {
         session.id().as_str() == "w1"
     });
     ui.wait_until(
-        "its panel, offering no lead's surfaces",
+        "its panel, offering Agents but no brief",
         |window, cx, app| {
             app.panel_tabs(cx).is_empty()
-                && is_visible(window, "open-surface-files")
-                && !is_visible(window, "open-surface-work")
+                && is_visible(window, "open-surface-agents")
                 && !is_visible(window, "open-surface-brief")
         },
     );
@@ -2409,8 +2413,8 @@ fn a_leads_panel_shows_its_work_and_brief() {
     // Back on the lead, its finished part is still open.
     ui.click("session-local-new-2");
     ui.wait_for_session("the lead open", |session| session.id().as_str() == "new-2");
-    ui.wait_until("Work, its finished part open", |window, _, _| {
-        is_visible(window, "lead-work") && is_visible(window, finished)
+    ui.wait_until("Agents, its finished part open", |window, _, _| {
+        is_visible(window, "agents") && is_visible(window, finished)
     });
 }
 
