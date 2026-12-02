@@ -30,20 +30,15 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Our own crates' debug info: line tables only, as the dependencies'
-  # ([profile.dev.package."*"]), so a backtrace still names file and line.
-  # Full debug info made rebuilding rho-ui for `cargo test` take 27 s,
-  # against 20 s with line tables (4 jobs, Linux). The dependencies don't
-  # change, but rust-cache keys on CARGO_* variables, so changing this
-  # starts the cache over.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
-# One job per OS, sharing their steps (`steps: *steps`). macOS runs on
-# pushes to main only, after Linux passes: the account runs at most 5 macOS
-# jobs at once, shared with rho, and GitHub's arm64 runners were short
-# enough to drop about 8 PR jobs in a day, each after about 20 min queued.
-# A PR is checked on Linux and Windows; what breaks on macOS alone turns
-# main red, for a fix PR. Windows has no such limit and runs beside Linux.
+# One job per OS, sharing their steps (`steps: *steps`), except Windows,
+# which splits its tests over two jobs. macOS runs on pushes to main only:
+# the account runs at most 5 macOS jobs at once, shared with rho, and
+# GitHub's arm64 runners were short enough to drop about 8 PR jobs in a
+# day, each after about 20 min queued. A PR is checked on Linux and
+# Windows; what breaks on macOS alone turns main red, for a fix PR. On
+# main, macOS starts beside the others rather than after Linux, so a run
+# takes as long as its slowest job, not Linux's and macOS's together.
 #
 # Each job stops at 90 min, not GitHub's 6 h: about twice the slowest job
 # measured, a cold Windows build of 44 min (runs 46395969979, 46399343753);
@@ -54,6 +49,9 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-24.04]
+        # 0: one job runs everything. Windows splits its tests over shards 1
+        # and 2; shard 2 runs only tests, shard 1 the rest of the checks too.
+        shard: [0]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps: &steps
@@ -65,7 +63,7 @@ jobs:
         if: runner.os == 'Linux'
         run: shellcheck scripts/install.sh
       - name: Check install.ps1
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.shard != 2
         shell: powershell
         run: |
           $errors = $null
@@ -81,19 +79,38 @@ jobs:
 
       # rust-cache restores its exact key, else the newest cache whose key
       # starts with the same prefix: `key` below, the OS, and a hash of the
-      # Rust version and CARGO_*/RUST* variables (CARGO_PROFILE_DEV_DEBUG
-      # above too). The rest of the exact key hashes Cargo.lock and the
-      # member crates' manifests, so a dependency edit restores main's last
-      # cache and rebuilds what changed. The root manifest is in neither, so
-      # its [profile] sections, which change how every dependency builds,
-      # go into the prefix here. Only they do: the whole file sent every
-      # version bump or dependency edit to a cold build on every OS. Their
-      # settings only, without blank or comment lines: a comment above the
-      # next section, such as a [patch] after them, falls in their span.
+      # Rust versions and CARGO_*/RUST* variables. The rest of the exact key
+      # hashes Cargo.lock and the member crates' manifests, so a dependency
+      # edit restores main's last cache and rebuilds what changed. The root
+      # manifest is in neither, so its [profile] sections, which change how
+      # every dependency builds, go into the prefix here. Only they do: the
+      # whole file sent every version bump or dependency edit to a cold
+      # build on every OS. Their settings only, without blank or comment
+      # lines: a comment above the next section, such as a [patch] after
+      # them, falls in their span.
       - name: Hash the root's [profile] sections
         id: profile
         shell: bash
         run: echo "hash=$(awk '/^\[/ { p = /^\[profile/ } p && !/^[[:space:]]*(#|$)/' Cargo.toml | tr -d '\r' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      # rust-cache's key hashes every installed toolchain, the runner's
+      # own stable too, so each runner image that moved it went cold: image
+      # 20261129 took stable from 1.100.0 to 1.100.1, and every OS built
+      # from nothing for 24 to 34 min (Linux in runs 46787920368 and
+      # 46834675602). While an image rolls out, runs alternate between the
+      # two keys. Only the toolchain mise.toml pins builds here, which
+      # mise-action names in RUSTUP_TOOLCHAIN; the uninstall takes under a
+      # second (run 46845503326).
+      - name: Remove the runner's other Rust toolchains
+        shell: bash
+        run: |
+          : "${RUSTUP_TOOLCHAIN:?mise-action sets it to the Rust mise.toml pins}"
+          for toolchain in $(rustup toolchain list --quiet | awk '{print $1}'); do
+            case "$toolchain" in
+              "$RUSTUP_TOOLCHAIN"-*) ;;
+              *) rustup toolchain uninstall "$toolchain" ;;
+            esac
+          done
 
       # A cold build takes 8 to 13 minutes a step, almost all of it
       # dependencies, so keep them even when a test fails. Bump the key's v
@@ -109,17 +126,51 @@ jobs:
       # `shared-key` rather than `key` and the job's id, which differs per OS
       # now: it spells the key those gave, `…-check-<OS>-…`, so the caches
       # main saved stay its own.
+      #
+      # Windows's second shard saves nothing: its build is the first's,
+      # without clippy's.
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
           shared-key: v2-profile-${{ steps.profile.outputs.hash }}-check
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard != 2 }}
 
+      # Builds use the ci profile (Cargo.toml): dev without debug info.
       - run: cargo fmt --all --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked --no-fail-fast
+      - name: Clippy
+        if: matrix.shard != 2
+        run: cargo clippy --locked --profile ci --all-targets -- -D warnings
+      # Windows's UI tests take 63 to 205 s on one runner (25 runs), most
+      # of a Windows job, so two jobs split them: shard 1 runs the tests of
+      # ui_tests' submodules, beside clippy, and shard 2 everything else,
+      # about twice as long (runs 46864895725 attempts 2 and 3: 76 tests of
+      # the rho-ui binary against 281). Each name is in exactly one: shard 2
+      # skips what shard 1 matches. The split follows the code's layout, so
+      # moving tests between ui_tests.rs and its submodules moves the load.
+      - name: Test${{ matrix.shard && format(' (shard {0} of 2)', matrix.shard) || '' }}
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          test=(cargo test --locked --profile ci)
+          filters=()
+          if [ "$SHARD" != 0 ]; then
+            list=$("${test[@]}" -q -- --list --format terse)
+            mapfile -t modules < <(printf '%s\n' "$list" | tr -d '\r' | sed -n 's/^\(ui_tests::[a-z0-9_]*::\).*: test$/\1/p' | sort -u)
+            if [ "${#modules[@]}" = 0 ]; then
+              echo "::error::no ui_tests submodule tests to split: update the Test step in ci.yml"
+              exit 1
+            fi
+            for module in "${modules[@]}"; do
+              if [ "$SHARD" = 1 ]; then filters+=("$module"); else filters+=(--skip "$module"); fi
+            done
+          fi
+          "${test[@]}" --no-fail-fast -- "${filters[@]}"
       # The web build (docs/architecture.md, "In a browser"). One OS is
-      # enough: the target is the same everywhere.
+      # enough: the target is the same everywhere. xtask builds in the dev
+      # profile: alone (`-p xtask`) its dependencies take other features
+      # than in the workspace's ci build, so they wouldn't be shared anyway,
+      # and main's cache holds them (9 to 12 s warm, run 46868464891).
       - name: Clippy for the browser
         if: runner.os == 'Linux'
         run: cargo xtask clippy-web
@@ -128,16 +179,21 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ui-shots-${{ matrix.os }}
+          name: ui-shots-${{ matrix.os }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
           path: target/ui-shots/
           retention-days: 14
           if-no-files-found: ignore
 
   windows:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.os }} (${{ matrix.shard }}/2)
     strategy:
+      # A failed test in one shard mustn't cancel the other: its results
+      # would go unseen, and on main a cancelled shard 1 would save a
+      # half-built cache under the exact key.
+      fail-fast: false
       matrix:
         os: [windows-2025]
+        shard: [1, 2]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps: *steps
@@ -147,10 +203,10 @@ jobs:
   macos:
     name: macos-15
     if: github.event_name == 'push'
-    needs: linux
     strategy:
       matrix:
         os: [macos-15]
+        shard: [0]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps: *steps
