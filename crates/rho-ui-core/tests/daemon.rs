@@ -10,18 +10,18 @@ use rho_ui_core::{
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
         tree_start, tree_turn, FakeDaemon, PullRequestMethods, ReportMethod, Script, SessionLists,
-        Started, TreeChange, TuiJob, KEY_AUTH, LOGIN_AUTH, LOGIN_URL, TUI_SESSION,
+        Started, TreeChange, TuiJob, BROWSE_URL, KEY_AUTH, LOGIN_AUTH, LOGIN_URL, TUI_SESSION,
     },
     surface::{Node, SurfaceStore},
     AgentSettings, Answer, Attachment, AuthStatus, BackgroundKind, BackgroundStatus,
-    BackgroundWork, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
-    DaemonEvent, DaemonEvents, DaemonTarget, Detached, Entry, Form, Image, ImageFormat,
-    JobActivity, LoginOutcome, ModelRef, NewSessionMark, OptionChange, PermissionMode, Prompt,
-    PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost, RewoundConversation,
-    RunState, Runtime, Session, SessionCompactionReport, SessionContextReport, SessionHooksReport,
-    SessionId, SessionMark, SessionProviderContextReport, SessionSummary, StartedMode,
-    StartedSessionChange, StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError,
-    TreeNodeId, Unsteered, VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
+    BackgroundWork, BrowserState, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding,
+    DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, Detached, Entry, Form, Image,
+    ImageFormat, JobActivity, LoginOutcome, ModelRef, NewSessionMark, OptionChange, PermissionMode,
+    Prompt, PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost,
+    RewoundConversation, RunState, Runtime, Session, SessionCompactionReport, SessionContextReport,
+    SessionHooksReport, SessionId, SessionMark, SessionProviderContextReport, SessionSummary,
+    StartedMode, StartedSessionChange, StartedSessionDefaults, SurfaceActionError, ToolStatus,
+    TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use smol::block_on;
 
@@ -316,6 +316,84 @@ fn a_prompt_runs_a_turn_through_an_approval() {
         let usage = session.usage().unwrap();
         assert_eq!((usage.used(), usage.size()), (2500, Some(10_000)));
         assert_eq!(usage.cost_usd(), Some(0.01));
+    });
+}
+
+/// A session's browser follows its `browser` events and comes back with
+/// the next attach. A watch of its tab gets frames past the event stream,
+/// even those read before the watch's answer, in order and no more than
+/// the acks allow, until it is dropped, which ends it on the daemon; a tab
+/// the browser doesn't list is refused.
+#[test]
+fn a_sessions_browser_streams_a_tab_paced_by_acks() {
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, mut events) = connect(&fake).await;
+        let mut session = new_session(&daemon).await;
+        assert_eq!(session.browser(), None, "no browser call came yet");
+        daemon
+            .prompt(session.id(), &"browse".into(), &PromptKey::generate())
+            .await
+            .unwrap();
+        until(&mut events, &mut session, |s| {
+            s.browser()
+                .is_some_and(|b| b.state == BrowserState::Running)
+        })
+        .await;
+        let browser = session.browser().unwrap().clone();
+        assert_eq!(browser.current.as_deref(), Some("tab-1"));
+        assert_eq!(browser.tabs[0].url, BROWSE_URL);
+        until(&mut events, &mut session, |s| !s.state().is_busy()).await;
+
+        // Another client's attach replays it.
+        let (other, mut other_events) = connect(&fake).await;
+        let mut again = Session::new(session.id().clone());
+        again.attached(other.attach(session.id(), None).await.unwrap());
+        until(&mut other_events, &mut again, |s| !s.is_replaying()).await;
+        assert_eq!(again.browser(), Some(&browser));
+
+        // From here frames are all the events: drain them as the app does.
+        smol::spawn(async move { while events.recv().await.is_some() {} }).detach();
+        let refused = daemon.watch_browser(session.id(), "tab-9", 640, 400).await;
+        assert!(
+            matches!(refused, Err(DaemonError::Refused(_))),
+            "{refused:?}"
+        );
+        let mut watch = daemon
+            .watch_browser(session.id(), "tab-1", 640, 400)
+            .await
+            .unwrap()
+            .expect("the fake streams its browser");
+        assert_eq!(
+            (watch.viewport().width, watch.viewport().height),
+            (1280, 800)
+        );
+        let first = watch
+            .next_frame()
+            .await
+            .expect("the screencast's first frame");
+        assert_eq!((first.seq, first.mime.as_str()), (1, "image/jpeg"));
+        // One more goes ahead of the acks, then none until an ack.
+        assert_eq!(fake.draw_browser(session.id(), "tab-1"), 1);
+        assert_eq!(fake.draw_browser(session.id(), "tab-1"), 0);
+        assert_eq!(watch.next_frame().await.unwrap().seq, 2);
+        daemon.ack_browser_frame(watch.id(), 2).await.unwrap();
+        assert_eq!(fake.draw_browser(session.id(), "tab-1"), 1);
+        assert_eq!(watch.next_frame().await.unwrap().seq, 3);
+
+        // Dropped, the watch ends on the daemon.
+        drop(watch);
+        for _ in 0..500 {
+            if !fake.browser_watches()[0].open {
+                break;
+            }
+            smol::Timer::after(Duration::from_millis(10)).await;
+        }
+        let seen = &fake.browser_watches()[0];
+        assert_eq!(
+            (seen.max_width, seen.max_height, seen.open),
+            (640, 400, false)
+        );
     });
 }
 
