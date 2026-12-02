@@ -53,7 +53,7 @@ use crate::{
     tool_diff,
 };
 
-pub use children::{CallLink, ChildCall, ChildResult};
+pub use children::{CallLink, ChildCall, ChildResult, Wake};
 
 /// An opaque event for one session. Only [`Session::apply`] reads it.
 #[derive(Clone, Debug)]
@@ -753,7 +753,7 @@ pub enum Entry {
     /// since a replay of saved turns marks no turn starts or ends, the
     /// result's card after the agent's reply does, live or replayed alike:
     /// rho delivers every result as a card.
-    Wake,
+    Wake(Wake),
 }
 
 impl Entry {
@@ -767,7 +767,7 @@ impl Entry {
             | Self::Compaction(_)
             | Self::Surface(_)
             | Self::Child(_)
-            | Self::Wake => None,
+            | Self::Wake(_) => None,
         }
     }
 
@@ -790,7 +790,7 @@ impl Entry {
             | Self::Compaction(_)
             | Self::Surface(_)
             | Self::Child(_)
-            | Self::Wake => {}
+            | Self::Wake(_) => {}
         }
     }
 }
@@ -962,11 +962,8 @@ pub struct Session {
     /// The turn that last ended, so [`Self::turn_began`] can tell an answer
     /// that arrives after its whole turn.
     ended_turn: Option<TurnId>,
-    /// The next turn, or the one under way, has not opened: since a turn
-    /// began or ended, as the session's state says, or a card came after
-    /// the agent's reply, nothing [`opening`] reads has arrived. Its prompt
-    /// opens it, or else an [`Entry::Wake`] does.
-    unopened: bool,
+    /// How far the next turn, or the one under way, has opened.
+    opening: TurnOpening,
     /// The directory the session works in, once attached. Diffs name their
     /// files relative to it.
     workspace: Option<PathBuf>,
@@ -1046,7 +1043,7 @@ impl Session {
             early_steers: Vec::new(),
             early_deliveries: Vec::new(),
             ended_turn: None,
-            unopened: false,
+            opening: TurnOpening::Opened,
             workspace: None,
             sync: Sync::Attaching(Vec::new()),
             stream: None,
@@ -1168,7 +1165,7 @@ impl Session {
         }
         self.turn = LiveTurn::default();
         self.reply = StreamedReply::default();
-        self.unopened = false;
+        self.opening = TurnOpening::Opened;
         self.plan.clear();
         self.inputs.clear();
         self.placed_surfaces.clear();
@@ -1689,7 +1686,7 @@ impl Session {
                 // work of its own: the next turn, or the rest of this one
                 // once the model reads it, which a replay can't tell apart.
                 if self.answered() {
-                    self.unopened = true;
+                    self.unopen();
                 }
                 // Joined to its child's card, it changes that card.
                 let joined = self.absorb_result(&mut card, body);
@@ -1837,7 +1834,7 @@ impl Session {
             | Entry::Compaction(_)
             | Entry::Surface(_)
             | Entry::Child(_)
-            | Entry::Wake => false,
+            | Entry::Wake(_) => false,
         };
         let Some(first) = self.entries[start..].iter().position(streamed) else {
             return;
@@ -1915,10 +1912,45 @@ impl Session {
     /// message.
     fn open_turn(&mut self, event: &SessionEvent) {
         if let Some(opening) = opening(event) {
-            if std::mem::take(&mut self.unopened) && opening == Opening::Wake {
-                self.entries.push(Entry::Wake);
+            if let Some(wake) = self.open(opening) {
+                self.entries.push(Entry::Wake(wake));
             }
         }
+    }
+
+    /// Marks the next turn unopened as a turn ends: results that came in
+    /// it, after its reply, opened nothing, as it ended before any output.
+    fn ended_opening(&mut self) {
+        self.opening = TurnOpening::Unopened {
+            returned: Vec::new(),
+        };
+    }
+
+    /// Marks the next turn unopened: a turn began, or a result came after
+    /// the agent's reply. Results that came for it already stay.
+    fn unopen(&mut self) {
+        if !matches!(self.opening, TurnOpening::Unopened { .. }) {
+            self.opening = TurnOpening::Unopened {
+                returned: Vec::new(),
+            };
+        }
+    }
+
+    /// Opens the turn with `opening`. Returns the wake that opens it, if
+    /// the turn was unopened and the daemon began it.
+    fn open(&mut self, opening: Opening) -> Option<Wake> {
+        let was = std::mem::replace(&mut self.opening, TurnOpening::Opened);
+        let opened = matches!(was, TurnOpening::Opened);
+        let wake = match was {
+            TurnOpening::Unopened { returned } if opening != Opening::Prompt => {
+                Some(Wake { returned })
+            }
+            _ => None,
+        };
+        if opening == Opening::Compaction && !opened {
+            self.opening = TurnOpening::Compacting;
+        }
+        wake
     }
 
     /// Whether the agent's reply is the conversation's latest entry but for
@@ -2011,7 +2043,11 @@ impl Session {
         let was_busy = self.state.is_busy();
         self.settle(state);
         if self.state.is_busy() != was_busy {
-            self.unopened = true;
+            if was_busy {
+                self.ended_opening();
+            } else {
+                self.unopen();
+            }
         }
     }
 
@@ -2025,8 +2061,8 @@ impl Session {
         missing: &MissingReply,
         arrived: Option<DateTime<Utc>>,
     ) -> usize {
-        let woke = std::mem::take(&mut self.unopened).then(|| {
-            self.entries.push(Entry::Wake);
+        let woke = self.open(Opening::Wake).map(|wake| {
+            self.entries.push(Entry::Wake(wake));
             self.entries.len() - 1
         });
         let id = match &missing.continues {
@@ -2039,7 +2075,7 @@ impl Session {
 
     fn end_turn(&mut self, outcome: TurnOutcome) {
         self.turn = LiveTurn::default();
-        self.unopened = true;
+        self.ended_opening();
         self.state = match outcome {
             TurnOutcome::Answered { stop, .. } => match stop {
                 AnswerStop::Refusal => RunState::Failed("the model refused".to_owned()),
@@ -2282,6 +2318,22 @@ impl Session {
     }
 }
 
+/// How far a turn has opened ([`Session::open_turn`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TurnOpening {
+    /// Its prompt or wake came, and model output after a wake.
+    Opened,
+    /// A turn began or ended, as the session's state says, or a card came
+    /// after the agent's reply, and nothing [`opening`] reads has arrived
+    /// since. Its prompt opens it, or else an [`Entry::Wake`] that names
+    /// the subagent runs whose results came meanwhile, `returned`.
+    Unopened { returned: Vec<String> },
+    /// A wake opened it with a compaction and no model output came since:
+    /// a result that comes now is that wake's, as rho compacts before it
+    /// delivers.
+    Compacting,
+}
+
 /// What opens an unopened turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Opening {
@@ -2292,6 +2344,9 @@ enum Opening {
     /// Model output before any user message: the daemon began the turn
     /// itself.
     Wake,
+    /// A compaction before any user message, which opens a turn the daemon
+    /// began as model output does, before it delivers what the turn reads.
+    Compaction,
 }
 
 /// Whether `event` opens an unopened turn, and how. A notice or card does
@@ -2303,11 +2358,11 @@ fn opening(event: &SessionEvent) -> Option<Opening> {
         SessionEvent::UserMessage { .. } => Some(Opening::Prompt),
         SessionEvent::AgentMessageChunk { .. }
         | SessionEvent::ThoughtChunk { .. }
-        | SessionEvent::ToolCall(_)
-        | SessionEvent::Compaction {
+        | SessionEvent::ToolCall(_) => Some(Opening::Wake),
+        SessionEvent::Compaction {
             status: CompactionStatus::Completed { .. },
             ..
-        } => Some(Opening::Wake),
+        } => Some(Opening::Compaction),
         _ => None,
     }
 }

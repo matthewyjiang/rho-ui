@@ -34,7 +34,7 @@ impl Entry {
             | Entry::Compaction(_)
             | Entry::Surface(_)
             | Entry::Child(_)
-            | Entry::Wake => None,
+            | Entry::Wake(_) => None,
         }
     }
 }
@@ -107,7 +107,7 @@ impl Timeline {
                 }
                 _ if is_work(entry) => self.rows.push(Row::Work(ix..ix + 1)),
                 _ => {
-                    if matches!(entry, Entry::User(_) | Entry::Wake) {
+                    if matches!(entry, Entry::User(_) | Entry::Wake(_)) {
                         self.turns.push(self.rows.len());
                     }
                     self.rows.push(Row::Message(ix));

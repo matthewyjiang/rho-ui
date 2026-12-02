@@ -8,7 +8,7 @@
 
 use rho_protocol::display::{NotificationOutcome, NotificationSubject};
 
-use super::{Entry, Notice, NoticeTone, Session};
+use super::{Entry, Notice, NoticeTone, Session, TurnOpening};
 use crate::SessionId;
 
 /// What a call links to, as rho names it once the call finished.
@@ -84,6 +84,32 @@ impl ChildCall {
     }
 }
 
+/// A turn the daemon began itself ([`Entry::Wake`]), and the subagent
+/// runs whose results opened it, which their cards show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wake {
+    pub(super) returned: Vec<String>,
+}
+
+impl Wake {
+    /// How many subagents' results opened the turn; none for a turn that
+    /// something else began, such as background work's end.
+    pub fn returned(&self) -> usize {
+        self.returned.len()
+    }
+
+    /// The cards, among `entries`, of the subagents whose results opened
+    /// the turn, in the order the results came.
+    pub fn children<'a>(&'a self, entries: &'a [Entry]) -> impl Iterator<Item = &'a ChildCall> {
+        self.returned.iter().filter_map(|run| {
+            entries.iter().rev().find_map(|entry| match entry {
+                Entry::Child(child) if matches!(&child.link, CallLink::Subagent { run: ran, .. } if ran == run) => Some(child),
+                _ => None,
+            })
+        })
+    }
+}
+
 /// What a subagent returned, from the card that delivered it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChildResult {
@@ -130,6 +156,7 @@ impl Session {
         let Some(NotificationSubject::Subagent { run, .. }) = card.subject() else {
             return None;
         };
+        let run = run.clone();
         let ended =
             !card.items().is_empty() && card.items().iter().all(|item| ends_a_run(item.outcome));
         if !ended {
@@ -143,23 +170,45 @@ impl Session {
             .enumerate()
             .rev()
             .find_map(|(ix, entry)| match entry {
-                Entry::Child(child)
-                    if matches!(
-                        &child.link,
-                        CallLink::Subagent { run: ran, session: Some(_) } if ran == run
-                    ) =>
-                {
-                    Some((ix, child))
-                }
+                Entry::Child(ChildCall {
+                    link:
+                        CallLink::Subagent {
+                            run: ran,
+                            session: Some(_),
+                        },
+                    result,
+                    ..
+                }) if *ran == run => Some((ix, result)),
                 _ => None,
             });
-        let (ix, child) = child?;
-        child.result = Some(ChildResult {
+        let (ix, result) = child?;
+        *result = Some(ChildResult {
             text: body.or_else(|| card.description().map(str::to_owned)),
             tone: card.tone(),
         });
         card.absorbed = true;
+        self.credit_return(run);
         Some(ix)
+    }
+
+    /// Names subagent `run`, whose result just came, in the turn it
+    /// opens: the wake of the unopened turn, or the wake its card follows,
+    /// whose turn has only compacted, as rho does before it delivers. A
+    /// result that comes mid-turn opens nothing.
+    fn credit_return(&mut self, run: String) {
+        let wake = match &mut self.opening {
+            TurnOpening::Unopened { returned } => Some(returned),
+            TurnOpening::Compacting => {
+                self.entries.iter_mut().rev().find_map(|entry| match entry {
+                    Entry::Wake(wake) => Some(&mut wake.returned),
+                    _ => None,
+                })
+            }
+            TurnOpening::Opened => None,
+        };
+        if let Some(returned) = wake.filter(|returned| !returned.contains(&run)) {
+            returned.push(run);
+        }
     }
 }
 

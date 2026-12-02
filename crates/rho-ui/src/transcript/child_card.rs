@@ -36,6 +36,14 @@ pub(crate) struct Linked {
     pub(crate) child: Option<Child>,
 }
 
+/// What `call`'s child is called: as the sidebar titles its session, else
+/// as the call does until it lists it.
+pub(crate) fn title(call: &ChildCall, linked: Option<&Linked>) -> SharedString {
+    linked
+        .and_then(|linked| linked.title.clone())
+        .unwrap_or_else(|| SharedString::from(call.label().to_owned()))
+}
+
 /// The card of `call`, entry `ix`, with what the sidebar says of its
 /// session, if it lists it: titled by the call until it does. It shows
 /// [`excerpt`] of a result. `open` opens its session.
@@ -51,9 +59,7 @@ pub(crate) fn render(
     let id = SharedString::from(format!("child-{ix}"));
     let status = linked.and_then(|linked| linked.status);
     let asks = matches!(status, Some(Status::NeedsYou(_)));
-    let title = linked
-        .and_then(|linked| linked.title.clone())
-        .unwrap_or_else(|| SharedString::from(call.label().to_owned()));
+    let title = title(call, linked);
     let child = linked.and_then(|linked| linked.child.as_ref());
     let runtime = linked.and_then(|linked| linked.runtime);
     let glyph = || {

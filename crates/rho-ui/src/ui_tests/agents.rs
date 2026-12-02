@@ -148,6 +148,23 @@ fn a_childs_card_shows_what_it_returned_and_opens_it() {
         }),
         "no card of its own for the result"
     );
+    // The turn rho begins to read it says whose result it reads.
+    ui.wait_for_session("rho's turn to read it", |session| {
+        session
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::Wake(_)))
+    });
+    let session = ui.session();
+    let ix = session
+        .entries()
+        .iter()
+        .position(|entry| matches!(entry, Entry::Wake(_)));
+    let wake = SharedString::from(format!("wake-{}", ix.expect("a wake")));
+    ui.wait_until("the wake's line", |window, _, _| {
+        is_visible(window, wake.clone())
+    });
+    assert_eq!(ui.label(wake).as_deref(), Some("Read the parser returned"));
     shoot_unhovered(&mut ui, "returned");
 
     let open = subagent(&mut ui, "-open");

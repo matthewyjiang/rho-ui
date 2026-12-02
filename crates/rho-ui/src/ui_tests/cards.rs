@@ -242,7 +242,7 @@ fn an_older_rhos_cards_sit_on_the_rail_by_their_tone() {
     // The model answers after the cards as a turn of their own, opened
     // with its wake, as the conversation replays.
     let after = cards[cards.len() - 1].0 + 1;
-    assert!(matches!(session.entries()[after], Entry::Wake));
+    assert!(matches!(session.entries()[after], Entry::Wake(_)));
     ui.shot("folded");
 
     ui.click(fold.to_string().leak());

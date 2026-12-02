@@ -477,7 +477,7 @@ impl Transcript {
     fn opens(&self, turn: usize, entries: &[Entry]) -> Opens {
         match self.opener(turn, entries) {
             Some(Entry::User(message)) if self.marks.contains_key(message.id()) => Opens::Row,
-            Some(Entry::Wake) => Opens::Within,
+            Some(Entry::Wake(_)) => Opens::Within,
             _ => Opens::Unknown,
         }
     }
@@ -680,7 +680,7 @@ impl Transcript {
     fn is_wake_row(&self, row: usize, entries: &[Entry]) -> bool {
         matches!(
             self.timeline.rows().get(row),
-            Some(Row::Message(entry)) if matches!(entries.get(*entry), Some(Entry::Wake))
+            Some(Row::Message(entry)) if matches!(entries.get(*entry), Some(Entry::Wake(_)))
         )
     }
 
@@ -745,7 +745,7 @@ impl Transcript {
                 _ => None,
             };
             self.took[turn] = prompt.and_then(|prompt| cx.global::<TurnTimes>().get(prompt.id()));
-            if prompt.is_some_and(UserMessage::is_steer) || matches!(opener, Some(Entry::Wake)) {
+            if prompt.is_some_and(UserMessage::is_steer) || matches!(opener, Some(Entry::Wake(_))) {
                 self.split(turn, entries, cx);
             }
         }
@@ -1343,6 +1343,12 @@ impl Transcript {
         match drawn {
             Row::Message(entry) => match &entries[*entry] {
                 Entry::Notice(_) => self.render_card(row, *entry, entries, handlers, cx),
+                Entry::Wake(wake) => {
+                    let titles: Vec<_> = (wake.children(entries))
+                        .map(|call| child_card::title(call, self.linked(call)))
+                        .collect();
+                    wake_line(*entry, wake.returned(), &titles, cx)
+                }
                 Entry::Child(call) => {
                     let excerpt = self
                         .excerpts
@@ -1627,7 +1633,7 @@ fn markdown_parts(entry: &Entry) -> Vec<&str> {
         | Entry::Compaction(_)
         | Entry::Surface(_)
         | Entry::Child(_)
-        | Entry::Wake => None,
+        | Entry::Wake(_) => None,
     };
     whole.into_iter().collect()
 }
@@ -1771,8 +1777,34 @@ fn hover_time(
         .group_hover(MESSAGE_GROUP, |style| style.opacity(1.))
 }
 
-/// Builds the row for a user message, a reply, a wake no card explains
-/// ([`Transcript::is_explained_wake`]), or a compaction:
+/// A wake no card above explains ([`Transcript::is_explained_wake`]),
+/// entry `ix`: named by the `returned` agents whose results opened its
+/// turn, as their cards title them, `titles`, or else a turn rho began of
+/// its own.
+fn wake_line(ix: usize, returned: usize, titles: &[SharedString], cx: &App) -> AnyElement {
+    let (icon, text): (_, SharedString) = match (returned, titles) {
+        (0, _) => (Lucide::Bell, "Rho continued on its own".into()),
+        (1, [title]) => (Lucide::CornerDownLeft, format!("{title} returned").into()),
+        (1, _) => (Lucide::CornerDownLeft, "An agent returned".into()),
+        (several, _) => (
+            Lucide::CornerDownLeft,
+            format!("{several} agents returned").into(),
+        ),
+    };
+    h_flex()
+        .id(SharedString::from(format!("wake-{ix}")))
+        .test_support()
+        .aria_label(text.clone())
+        .min_w_0()
+        .gap_2()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(icon).xsmall().flex_shrink_0())
+        .child(div().min_w_0().truncate().child(text))
+        .into_any_element()
+}
+
+/// Builds the row for a user message, a reply, or a compaction:
 /// entry `ix`, with what `shown` holds, and the moves `offer` holds along the
 /// session's tree. Tool calls and thoughts are drawn by [`crate::work`].
 fn render_message(
@@ -1861,22 +1893,15 @@ fn render_message(
                 .into_any_element()
         }
         Entry::Agent(message) => reply_part(ix, message.arrived(), shown, offer, cx),
-        Entry::Wake => h_flex()
-            .id(SharedString::from(format!("wake-{ix}")))
-            .test_support()
-            .gap_2()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(Lucide::Bell).xsmall())
-            .child("Rho continued on its own")
-            .into_any_element(),
         Entry::Compaction(compaction) => compaction_divider(ix, *compaction, cx),
         // The timeline puts these in work rows, never message rows, and
-        // the transcript draws notices, surfaces and children itself.
+        // the transcript draws notices, surfaces, children and wakes
+        // itself.
         Entry::Thought(_)
         | Entry::Tool(_)
         | Entry::Notice(_)
         | Entry::Surface(_)
-        | Entry::Child(_) => div().into_any_element(),
+        | Entry::Child(_)
+        | Entry::Wake(_) => div().into_any_element(),
     }
 }
