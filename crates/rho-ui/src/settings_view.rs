@@ -58,6 +58,7 @@ use crate::{
     projects::Projects,
     rho_install::Installs,
     rho_settings::RhoSettings,
+    session_view::SessionView,
     settings::{
         update, Notifications, Settings, SmoothScroll, UiScale, DEFAULT_CODE_FONT, DEFAULT_UI_FONT,
     },
@@ -140,6 +141,10 @@ pub(crate) struct AppState {
     /// The project of the session or draft on screen, whose MCP servers
     /// and hooks show first.
     pub(crate) project: Option<Place>,
+    /// The session on screen, in `project`, whose MCP mark says how it
+    /// sees each server, which MCP & hooks shows until rho says how
+    /// sessions saw each.
+    pub(crate) session: Option<Entity<SessionView>>,
     /// The user's projects, to read MCP servers and hooks for.
     pub(crate) projects: Entity<Projects>,
     /// The listed sessions, whose titles name their worktrees.
@@ -247,6 +252,7 @@ impl SettingsView {
             worktrees,
             configured,
             project,
+            session,
             projects,
             sidebar,
             workspaces,
@@ -275,6 +281,7 @@ impl SettingsView {
                 &machines,
                 configured,
                 project,
+                session,
                 projects,
                 workspaces.clone(),
                 cx,

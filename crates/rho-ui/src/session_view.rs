@@ -849,6 +849,11 @@ impl SessionView {
         }
     }
 
+    /// The mark of the session's MCP servers, once it is loaded.
+    pub(crate) fn mcp_status(&self) -> Option<&Entity<McpStatus>> {
+        self.mcp.as_ref()
+    }
+
     /// The projects the session works in, as its title bar names them: a
     /// subagent's are those of the session it runs under, whose work it
     /// does.

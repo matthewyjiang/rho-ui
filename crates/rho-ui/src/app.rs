@@ -1282,6 +1282,10 @@ impl RhoApp {
             worktrees: self.worktrees.clone(),
             configured: self.configured.clone(),
             project: self.shown_project(cx),
+            session: match &self.pane {
+                Pane::Session(view) => Some(view.clone()),
+                Pane::Draft(_) | Pane::Empty => None,
+            },
             projects: self.projects.clone(),
             sidebar: self.sidebar.clone(),
             workspaces: self.workspaces.clone(),

@@ -1,10 +1,13 @@
 //! What the fake daemon's configuration sets up, read without a session:
 //! `rho/mcp/list` and `rho/hooks/list`, made up but shaped as rho's are.
 //!
-//! Its `config.toml` configures [`MCP_DOCS`] (stdio), [`MCP_GITHUB`]
-//! (HTTP), [`MCP_NOTES`] (disabled) and `broken`, whose configuration is
-//! invalid; the user's plugin `review` adds `review/lint`. The list is the
-//! same for every workspace.
+//! Its `config.toml` lists the servers of `[mcp.servers]`, which
+//! `rho/mcp/config/*` reads and writes (`fake_daemon/secrets.rs`). With
+//! [`McpConfigSeed::Listed`] they start as [`MCP_DOCS`] (stdio),
+//! [`MCP_GITHUB`] (HTTP, its key not stored), [`MCP_NOTES`] (disabled, its
+//! `NOTES_TOKEN` stored) and `broken`, whose configuration is invalid. The
+//! user's plugin `review` adds `review/lint`. The list is the same for
+//! every workspace.
 //!
 //! The user's hooks file defines `user:notify`. Given a workspace, its
 //! project's hooks file defines `project:fmt`, and is untrusted whatever
@@ -22,8 +25,94 @@ use rho_protocol::{
     McpListResponse, McpServerSource, McpTransport, PluginStatus, RpcError, HOOKS_LIST, MCP_LIST,
 };
 
-use super::{FakeDaemon, Script, State, MCP_DOCS, MCP_GITHUB, MCP_NOTES};
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+
+use super::{FakeDaemon, Script, State, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_NOTES};
 use crate::platform;
+
+/// Which MCP servers the fake's `config.toml` starts with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum McpConfigSeed {
+    /// None.
+    #[default]
+    Empty,
+    /// docs, github, notes and broken, as the module says.
+    Listed,
+}
+
+/// The secret notes reads, which [`McpConfigSeed::Listed`] stores.
+pub const MCP_NOTES_SECRET: &str = "NOTES_TOKEN";
+
+/// The servers `seed` starts with, by identity, as `rho/mcp/config/get`
+/// gives them.
+pub(super) fn seeded_servers(seed: McpConfigSeed) -> Vec<(String, Value)> {
+    match seed {
+        McpConfigSeed::Empty => Vec::new(),
+        McpConfigSeed::Listed => vec![
+            (
+                MCP_DOCS.to_owned(),
+                json!({"transport": "stdio", "command": "npx", "args": ["-y", "@acme/docs-mcp"]}),
+            ),
+            (
+                MCP_GITHUB.to_owned(),
+                json!({
+                    "transport": "streamable_http",
+                    "url": "https://api.githubcopilot.com/mcp/",
+                    "headers_from_secret": [MCP_GITHUB_SECRET],
+                }),
+            ),
+            (
+                MCP_NOTES.to_owned(),
+                json!({
+                    "transport": "stdio",
+                    "command": "notes-mcp",
+                    "args": ["--stdio"],
+                    "enabled": false,
+                    "env_from_secret": [MCP_NOTES_SECRET],
+                }),
+            ),
+            ("broken".to_owned(), json!({})),
+        ],
+    }
+}
+
+/// The stored secrets `seed` starts with, by server and name.
+pub(super) fn seeded_secrets(seed: McpConfigSeed) -> BTreeMap<(String, String), String> {
+    match seed {
+        McpConfigSeed::Empty => BTreeMap::new(),
+        McpConfigSeed::Listed => BTreeMap::from([(
+            (MCP_NOTES.to_owned(), MCP_NOTES_SECRET.to_owned()),
+            "notes-token".to_owned(),
+        )]),
+    }
+}
+
+/// Server `identity` of `[mcp.servers]` as `rho/mcp/list` lists it: an
+/// entry without a command or URL is invalid, and starts in no session.
+fn listed(identity: String, value: &Value) -> ConfiguredMcpServer {
+    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let transport = match text("transport").as_deref() {
+        Some("stdio") => text("command").map(|command| McpTransport::Stdio {
+            command,
+            args: value
+                .get("args")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|arg| arg.as_str().map(str::to_owned))
+                .collect(),
+        }),
+        Some("streamable_http") => text("url").map(|url| McpTransport::StreamableHttp { url }),
+        _ => None,
+    };
+    let error = transport
+        .is_none()
+        .then(|| format!("mcp.servers.{identity}: set `command` or `url`"));
+    let enabled = transport.is_some() && value.get("enabled") != Some(&Value::Bool(false));
+    ConfiguredMcpServer::new(identity, McpServerSource::Config, enabled, transport, error)
+}
 
 /// The workspace whose project's hooks file is invalid.
 pub const INVALID_HOOKS_WORKSPACE: &str = "/w/b";
@@ -115,7 +204,6 @@ impl State {
     ) -> Result<McpListResponse, RpcError> {
         self.configured
             .read(ConfiguredList::Mcp, params.workspace.as_deref(), MCP_LIST)?;
-        let config = || McpServerSource::Config;
         let stdio = |command: &str, args: &[&str]| {
             Some(McpTransport::Stdio {
                 command: command.to_owned(),
@@ -148,43 +236,13 @@ impl State {
                     .collect::<Vec<_>>()
             })
             .collect();
+        let config = self.secrets.mcp_config().servers.into_iter();
         Ok(McpListResponse::new(
             rho_home().join("config.toml"),
-            vec![
-                server(
-                    MCP_DOCS.to_owned(),
-                    config(),
-                    true,
-                    stdio("npx", &["-y", "@acme/docs-mcp"]),
-                    None,
-                ),
-                server(
-                    MCP_GITHUB.to_owned(),
-                    config(),
-                    true,
-                    Some(McpTransport::StreamableHttp {
-                        url: "https://api.githubcopilot.com/mcp/".to_owned(),
-                    }),
-                    None,
-                ),
-                server(
-                    MCP_NOTES.to_owned(),
-                    config(),
-                    false,
-                    stdio("notes-mcp", &["--stdio"]),
-                    None,
-                ),
-                server(
-                    "broken".to_owned(),
-                    config(),
-                    false,
-                    None,
-                    Some("mcp.servers.broken: set `command` or `url`".to_owned()),
-                ),
-            ]
-            .into_iter()
-            .chain(plugin_servers)
-            .collect(),
+            config
+                .map(|entry| listed(entry.identity, &entry.value))
+                .chain(plugin_servers)
+                .collect(),
         ))
     }
 

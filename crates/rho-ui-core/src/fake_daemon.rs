@@ -213,7 +213,9 @@
 //!   process, so two fakes in one test exchange bundles as two daemons do.
 //!   It journals the last sync's writes for `rho/sync/revert`.
 //!   `rho/mcp/config/*` reads and writes the `[mcp.servers]` that
-//!   [`FakeDaemon::edit_mcp_server`] edits by hand; it starts empty.
+//!   [`FakeDaemon::edit_mcp_server`] edits by hand, and `rho/mcp/list`
+//!   lists; it starts empty, or as [`Script::mcp_config`] says.
+//!   `rho/mcp/secret/delete` deletes what `rho/mcp/secret/set` stored.
 //! - `rho/session/mcp` reports three MCP servers for every session: two
 //!   connected and one disabled ([`MCP_DOCS`], [`MCP_GITHUB`],
 //!   [`MCP_NOTES`]). With [`Script::mcp`] [`McpStartup::Connecting`], the
@@ -346,7 +348,10 @@ pub use cards::{FakeCard, FakeSubject, CARDS};
 use config::FakeConfig;
 use config_files::FakeConfigFiles;
 use configured::FakeConfigured;
-pub use configured::{ConfiguredList, ConfiguredMethods, ConfiguredRead, INVALID_HOOKS_WORKSPACE};
+pub use configured::{
+    ConfiguredList, ConfiguredMethods, ConfiguredRead, McpConfigSeed, INVALID_HOOKS_WORKSPACE,
+    MCP_NOTES_SECRET,
+};
 pub use hold::Answers;
 use hold::Holds;
 use listener::Listener;
@@ -571,6 +576,8 @@ pub struct Script {
     /// Whether the daemon lists its configured MCP servers and hooks, or
     /// is from before that.
     pub configured: ConfiguredMethods,
+    /// Which MCP servers its `config.toml` starts with.
+    pub mcp_config: McpConfigSeed,
     /// Whether "old"'s replay ends with [`CARDS`] and a reply, as rho saved
     /// them.
     pub old_cards: bool,
@@ -3280,7 +3287,7 @@ impl State {
             worktrees: 0,
             session_worktrees: Vec::new(),
             session_holds: 0,
-            asked_secrets: BTreeMap::new(),
+            asked_secrets: configured::seeded_secrets(script.mcp_config),
             upgrade: None,
             in_progress: 0,
             clients: None,
@@ -3299,7 +3306,7 @@ impl State {
             extra_jobs: Vec::new(),
             config: FakeConfig::new(),
             config_files: FakeConfigFiles::default(),
-            secrets: FakeSecrets::default(),
+            secrets: FakeSecrets::new(script.mcp_config),
             models: watch::Sender::new(Arc::new(model_list(&MODELS))),
             model_refresh: models::FakeModelRefresh::default(),
             auth: FakeAuth::new(&script),
