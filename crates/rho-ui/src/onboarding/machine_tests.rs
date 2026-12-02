@@ -1,0 +1,517 @@
+use super::*;
+
+fn method(auth: &str, kind: MethodKind) -> Method {
+    Method {
+        auth: auth.to_owned(),
+        provider: auth.to_owned(),
+        label: auth.to_owned(),
+        kind,
+    }
+}
+
+fn key() -> Method {
+    method("openai", MethodKind::Key)
+}
+
+/// A login that reaches another rho provider's models than [`key`].
+fn login() -> Method {
+    method("openai-codex", MethodKind::Login)
+}
+
+/// `openai`, signed in to with [`key`] or [`login`].
+fn openai() -> Provider {
+    Provider {
+        id: "openai".to_owned(),
+        name: "OpenAI".to_owned(),
+        method: key(),
+        others: vec![login()],
+    }
+}
+
+fn model(provider: &str, id: &str) -> ModelRef {
+    ModelRef::new(provider, id)
+}
+
+/// Every provider's models, each default first.
+fn models() -> Vec<ModelRef> {
+    vec![
+        model("anthropic", "claude-opus"),
+        model("openai", "gpt-5.5"),
+        model("openai", "gpt-5.5-mini"),
+        model("openai-codex", "gpt-5.5-codex"),
+    ]
+}
+
+/// A machine with rho and no model, nothing signed in, on `place`.
+fn fresh(place: Place) -> Facts {
+    Facts {
+        place,
+        rho: Rho::Installed,
+        model: Model::Unchosen,
+        signed_in: BTreeSet::new(),
+        models: Vec::new(),
+    }
+}
+
+fn providers() -> Step {
+    Step::providers(None)
+}
+
+fn picked() -> Step {
+    Step::providers(Some(openai()))
+}
+
+fn signing(method: Method, state: SignIn) -> Step {
+    Step::SignIn {
+        provider: openai(),
+        method,
+        state,
+    }
+}
+
+fn keying() -> Step {
+    signing(key(), SignIn::Key { refused: None })
+}
+
+fn logging_in(login_state: Login) -> Step {
+    signing(login(), SignIn::Login(login_state))
+}
+
+fn choosing(scope: Scope, picked: Option<ModelRef>, save: Save) -> Step {
+    Step::Model {
+        scope,
+        picked,
+        save,
+    }
+}
+
+fn openai_models(picked: &str, save: Save) -> Step {
+    choosing(
+        Scope::Provider("openai".to_owned()),
+        Some(model("openai", picked)),
+        save,
+    )
+}
+
+fn prompt() -> Prompt {
+    Prompt {
+        instruction: "Enter the code".to_owned(),
+        url: "https://auth.openai.com/device".to_owned(),
+        url_with_code: None,
+        code: Some("ABCD-1234".to_owned()),
+    }
+}
+
+fn prompted(auth: &str) -> Event {
+    Event::LoginPrompted {
+        auth: auth.to_owned(),
+        prompt: prompt(),
+    }
+}
+
+fn login_ended(auth: &str, ended: Result<(), String>) -> Event {
+    Event::LoginEnded {
+        auth: auth.to_owned(),
+        ended,
+    }
+}
+
+/// One onboarding, moved by events as the owner would.
+struct Walk {
+    facts: Facts,
+    journey: Option<Journey>,
+}
+
+impl Walk {
+    fn start(facts: Facts) -> Self {
+        let journey = start(&facts);
+        assert!(journey.is_some(), "{facts:?} needs an onboarding");
+        Self { facts, journey }
+    }
+
+    /// Sends `event`, then checks the effect asked for and the step it
+    /// lands on, `None` once finished.
+    fn go(&mut self, event: &Event, effect: Option<&Effect>, step: Option<&Step>) {
+        let journey = self.journey.take().expect("the onboarding is under way");
+        let (journey, asked) = journey.apply(event.clone(), &self.facts);
+        assert_eq!(asked.as_ref(), effect, "the effect of {event:?}");
+        assert_eq!(
+            journey.as_ref().map(Journey::step),
+            step,
+            "the step after {event:?}"
+        );
+        self.journey = journey;
+    }
+}
+
+/// Where each machine's onboarding starts, if it needs one: none while
+/// its settings are unread or once a model is chosen, so a configured
+/// machine never sees it.
+#[test]
+fn start_follows_the_machine() {
+    let missing = |place| Facts {
+        rho: Rho::Missing,
+        model: Model::Unread,
+        ..fresh(place)
+    };
+    let with_model = |model| Facts {
+        model,
+        ..fresh(Place::Local)
+    };
+    let cases = [
+        (fresh(Place::Local), Some(Step::Welcome)),
+        (missing(Place::Local), Some(Step::Welcome)),
+        (with_model(Model::Unread), None),
+        (with_model(Model::Chosen), None),
+        (
+            missing(Place::Remote),
+            Some(Step::Install(Install::Offered)),
+        ),
+        (fresh(Place::Remote), Some(providers())),
+        (
+            Facts {
+                models: models(),
+                ..fresh(Place::Remote)
+            },
+            Some(choosing(
+                Scope::All,
+                Some(model("anthropic", "claude-opus")),
+                Save::Idle,
+            )),
+        ),
+        (
+            Facts {
+                model: Model::Chosen,
+                ..fresh(Place::Remote)
+            },
+            None,
+        ),
+    ];
+    for (facts, step) in cases {
+        assert_eq!(
+            start(&facts).as_ref().map(Journey::step),
+            step.as_ref(),
+            "{facts:?}"
+        );
+    }
+}
+
+/// The dots count the steps the onboarding started with, and a step
+/// passed over still counts.
+#[test]
+fn dots_count_the_path_taken() {
+    let missing = Facts {
+        rho: Rho::Missing,
+        ..fresh(Place::Local)
+    };
+    let cases = [
+        (&missing, Step::Welcome, (6, 0)),
+        (&missing, Step::Install(Install::Running), (6, 1)),
+        (&missing, providers(), (6, 2)),
+        (&missing, openai_models("gpt-5.5", Save::Idle), (6, 4)),
+        (&fresh(Place::Local), providers(), (5, 1)),
+        (&fresh(Place::Remote), providers(), (4, 0)),
+        (
+            &fresh(Place::Remote),
+            Step::Ready {
+                model: model("openai", "gpt-5.5"),
+            },
+            (4, 3),
+        ),
+    ];
+    for (facts, step, dots) in cases {
+        let path = start(facts).expect("an onboarding").path();
+        assert_eq!(path.dots(&step), dots, "{facts:?} at {step:?}");
+    }
+}
+
+/// A key: the provider picked under More stays picked, a refusal keeps
+/// the box with why, a saved one lists the provider's models with its
+/// default picked, a refused model stays pickable, and Done waits for rho
+/// to say the model is set.
+#[test]
+fn a_key_signs_in_and_a_model_is_saved() {
+    let mut walk = Walk::start(fresh(Place::Local));
+    walk.go(&Event::Continue, None, Some(&providers()));
+    let more = |picked| Step::Provider { more: true, picked };
+    walk.go(&Event::ToggleMore, None, Some(&more(None)));
+    walk.go(
+        &Event::PickProvider(openai()),
+        None,
+        Some(&more(Some(openai()))),
+    );
+    walk.go(&Event::Continue, None, Some(&keying()));
+    let save = Effect::SaveKey {
+        auth: "openai".to_owned(),
+    };
+    let saving = signing(key(), SignIn::Saving);
+    walk.go(&Event::Continue, Some(&save), Some(&saving));
+    walk.go(
+        &Event::KeyAnswered(Err("invalid key".to_owned())),
+        None,
+        Some(&signing(
+            key(),
+            SignIn::Key {
+                refused: Some("invalid key".to_owned()),
+            },
+        )),
+    );
+    walk.go(&Event::Continue, Some(&save), Some(&saving));
+    walk.facts.signed_in.insert("openai".to_owned());
+    walk.facts.models = models();
+    walk.go(
+        &Event::KeyAnswered(Ok(())),
+        None,
+        Some(&openai_models("gpt-5.5", Save::Idle)),
+    );
+    walk.go(
+        &Event::PickModel(model("openai", "gpt-5.5-mini")),
+        None,
+        Some(&openai_models("gpt-5.5-mini", Save::Idle)),
+    );
+    let mini = Effect::SaveModel(model("openai", "gpt-5.5-mini"));
+    walk.go(
+        &Event::Continue,
+        Some(&mini),
+        Some(&openai_models("gpt-5.5-mini", Save::Saving)),
+    );
+    walk.go(
+        &Event::SaveAnswered(Err("conflict".to_owned())),
+        None,
+        Some(&openai_models(
+            "gpt-5.5-mini",
+            Save::Failed("conflict".to_owned()),
+        )),
+    );
+    walk.go(
+        &Event::Continue,
+        Some(&mini),
+        Some(&openai_models("gpt-5.5-mini", Save::Saving)),
+    );
+    let ready = Step::Ready {
+        model: model("openai", "gpt-5.5-mini"),
+    };
+    walk.go(&Event::SaveAnswered(Ok(())), None, Some(&ready));
+    walk.go(&Event::Continue, None, Some(&ready));
+    walk.facts.model = Model::Chosen;
+    walk.go(&Event::FactsChanged, None, Some(&ready));
+    walk.go(&Event::Continue, None, None);
+}
+
+/// A login starts only on Continue, takes its own prompt and end, not
+/// another profile's, and lands on its own provider's models; Cancel stops it,
+/// and a failure keeps the step with why.
+#[test]
+fn a_login_signs_in_cancels_and_fails() {
+    let mut walk = Walk::start(fresh(Place::Remote));
+    walk.go(&Event::PickProvider(openai()), None, Some(&picked()));
+    walk.go(&Event::Continue, None, Some(&keying()));
+    let idle = |failed| logging_in(Login::Idle { failed });
+    walk.go(&Event::PickMethod(login()), None, Some(&idle(None)));
+    let start = Effect::StartLogin {
+        auth: "openai-codex".to_owned(),
+    };
+    let starting = logging_in(Login::Starting);
+    let shown = logging_in(Login::Prompted(prompt()));
+
+    walk.go(&Event::Continue, Some(&start), Some(&starting));
+    walk.go(&prompted("openai"), None, Some(&starting));
+    walk.go(&prompted("openai-codex"), None, Some(&shown));
+    walk.go(
+        &Event::Cancel,
+        Some(&Effect::CancelLogin),
+        Some(&idle(None)),
+    );
+
+    walk.go(&Event::Continue, Some(&start), Some(&starting));
+    walk.go(
+        &login_ended("openai", Err("other".to_owned())),
+        None,
+        Some(&starting),
+    );
+    walk.go(
+        &login_ended("openai-codex", Err("expired".to_owned())),
+        None,
+        Some(&idle(Some("expired".to_owned()))),
+    );
+
+    walk.go(&Event::Continue, Some(&start), Some(&starting));
+    walk.go(&prompted("openai-codex"), None, Some(&shown));
+    walk.facts.signed_in.insert("openai-codex".to_owned());
+    walk.facts.models = models();
+    walk.go(
+        &login_ended("openai-codex", Ok(())),
+        None,
+        Some(&choosing(
+            Scope::Provider("openai-codex".to_owned()),
+            Some(model("openai-codex", "gpt-5.5-codex")),
+            Save::Idle,
+        )),
+    );
+}
+
+/// What changes elsewhere do to each step: a model chosen elsewhere ends
+/// the onboarding, except over this one's own save or a running install;
+/// a sign-in to the provider elsewhere moves past signing in; rho
+/// installed by hand ends the install; and the model list arriving picks
+/// the first model in scope. Leaving a running login stops it.
+#[test]
+fn changes_elsewhere_move_the_step() {
+    let chosen = Facts {
+        model: Model::Chosen,
+        ..fresh(Place::Local)
+    };
+    let signed_in = Facts {
+        signed_in: BTreeSet::from(["openai".to_owned()]),
+        models: models(),
+        ..fresh(Place::Local)
+    };
+    let listed = Facts {
+        models: models(),
+        ..fresh(Place::Local)
+    };
+    let installed = fresh(Place::Local);
+    let saving = openai_models("gpt-5.5", Save::Saving);
+    let ready = Step::Ready {
+        model: model("openai", "gpt-5.5"),
+    };
+    let to_openai = openai_models("gpt-5.5", Save::Idle);
+    let stop = Some(Effect::CancelLogin);
+    let running = Step::Install(Install::Running);
+    let cases = [
+        (running.clone(), &chosen, Some(running), None),
+        (providers(), &chosen, None, None),
+        (keying(), &chosen, None, None),
+        (
+            logging_in(Login::Prompted(prompt())),
+            &chosen,
+            None,
+            stop.clone(),
+        ),
+        (saving.clone(), &chosen, Some(saving), None),
+        (ready.clone(), &chosen, Some(ready), None),
+        (keying(), &signed_in, Some(to_openai.clone()), None),
+        (
+            logging_in(Login::Starting),
+            &signed_in,
+            Some(to_openai),
+            stop,
+        ),
+        (
+            choosing(Scope::Provider("openai".to_owned()), None, Save::Idle),
+            &listed,
+            Some(openai_models("gpt-5.5", Save::Idle)),
+            None,
+        ),
+        (
+            Step::Install(Install::Failed("exit 1".to_owned())),
+            &installed,
+            Some(Step::Install(Install::Installed)),
+            None,
+        ),
+    ];
+    for (step, facts, after, effect) in cases {
+        let moved = next(step.clone(), Event::FactsChanged, facts);
+        assert_eq!(moved, (after, effect), "{step:?} with {facts:?}");
+    }
+}
+
+/// A second Continue while a step's request is on its way sends nothing:
+/// a double click never installs, saves or starts a login twice.
+#[test]
+fn continue_waits_for_the_request_under_way() {
+    let facts = fresh(Place::Local);
+    let steps = [
+        Step::Install(Install::Running),
+        signing(key(), SignIn::Saving),
+        logging_in(Login::Starting),
+        logging_in(Login::Prompted(prompt())),
+        openai_models("gpt-5.5", Save::Saving),
+    ];
+    for step in steps {
+        let moved = next(step.clone(), Event::Continue, &facts);
+        assert_eq!(moved, (Some(step.clone()), None), "{step:?}");
+    }
+}
+
+/// Back leads to the step before, never to Welcome on a remote machine,
+/// and never away from a request on its way, except a login, which it
+/// stops.
+#[test]
+fn back_leads_to_the_step_before() {
+    let saving = openai_models("gpt-5.5", Save::Saving);
+    let ready = Step::Ready {
+        model: model("openai", "gpt-5.5"),
+    };
+    let offered = Step::Install(Install::Offered);
+    let cases = [
+        (offered.clone(), Place::Local, Step::Welcome, None),
+        (offered.clone(), Place::Remote, offered, None),
+        (providers(), Place::Local, Step::Welcome, None),
+        (providers(), Place::Remote, providers(), None),
+        (keying(), Place::Remote, picked(), None),
+        (
+            logging_in(Login::Prompted(prompt())),
+            Place::Remote,
+            picked(),
+            Some(Effect::CancelLogin),
+        ),
+        (
+            openai_models("gpt-5.5", Save::Idle),
+            Place::Remote,
+            providers(),
+            None,
+        ),
+        (saving.clone(), Place::Remote, saving, None),
+        (ready.clone(), Place::Remote, ready, None),
+    ];
+    for (step, place, after, effect) in cases {
+        let moved = next(step.clone(), Event::Back, &fresh(place));
+        assert_eq!(moved, (Some(after), effect), "{step:?} on {place:?}");
+    }
+}
+
+/// A failed install can be tried again; once rho is there, a provider
+/// already signed in skips signing in.
+#[test]
+fn an_install_retries_then_skips_a_signed_in_provider() {
+    let mut walk = Walk::start(Facts {
+        rho: Rho::Missing,
+        model: Model::Unread,
+        ..fresh(Place::Local)
+    });
+    walk.go(
+        &Event::Continue,
+        None,
+        Some(&Step::Install(Install::Offered)),
+    );
+    let running = Step::Install(Install::Running);
+    walk.go(&Event::Continue, Some(&Effect::Install), Some(&running));
+    walk.go(
+        &Event::InstallEnded(Err("curl: no network".to_owned())),
+        None,
+        Some(&Step::Install(Install::Failed(
+            "curl: no network".to_owned(),
+        ))),
+    );
+    walk.go(&Event::Continue, Some(&Effect::Install), Some(&running));
+    walk.go(
+        &Event::InstallEnded(Ok(())),
+        None,
+        Some(&Step::Install(Install::Installed)),
+    );
+    walk.facts.rho = Rho::Installed;
+    walk.facts.model = Model::Unchosen;
+    walk.facts.signed_in.insert("openai".to_owned());
+    walk.go(&Event::Continue, None, Some(&providers()));
+    walk.go(&Event::PickProvider(openai()), None, Some(&picked()));
+    walk.go(
+        &Event::Continue,
+        None,
+        Some(&choosing(
+            Scope::Provider("openai".to_owned()),
+            None,
+            Save::Idle,
+        )),
+    );
+}
