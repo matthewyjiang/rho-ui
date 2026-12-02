@@ -213,17 +213,31 @@ pub(crate) fn child_meta(
                     .child(label),
             )
         })
-        .children(runtime_chip(id, runtime, theme))
-        .when(child.worktree(), |meta| {
-            meta.child(
-                div()
-                    .id(part("worktree"))
-                    .test_support()
-                    .aria_label("In a worktree of its own")
-                    .flex_shrink_0()
-                    .child(Icon::new(Lucide::GitBranch).xsmall()),
-            )
-        })
+        .children(child_chips(id, child, runtime, theme))
+}
+
+/// What a child runs in, after its name wherever it is drawn: its runtime,
+/// unless it is rho's own loop, and a worktree of its own; `id`, its element
+/// ID, prefixes theirs.
+pub(crate) fn child_chips(
+    id: &SharedString,
+    child: &Child,
+    runtime: Option<Runtime>,
+    theme: &Theme,
+) -> impl Iterator<Item = AnyElement> {
+    let worktree = child.worktree().then(|| {
+        div()
+            .id(SharedString::from(format!("{id}-worktree")))
+            .test_support()
+            .aria_label("In a worktree of its own")
+            .flex_shrink_0()
+            .child(Icon::new(Lucide::GitBranch).xsmall())
+            .into_any_element()
+    });
+    runtime_chip(id, runtime, theme)
+        .map(IntoElement::into_any_element)
+        .into_iter()
+        .chain(worktree)
 }
 
 /// A line nested under a row, named `label`, with `chevron` when a click

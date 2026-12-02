@@ -5,8 +5,8 @@
 use gpui_kit::{App, Entity, ScrollHandle, SharedString, Subscription, WeakEntity};
 
 use super::{
-    brief::BriefSurface, context::ContextSurface, diff::DiffSurface, files::FilesSurface,
-    history::HistorySurface, hooks::HooksSurface, lead_work::WorkSurface,
+    agents::AgentsSurface, brief::BriefSurface, context::ContextSurface, diff::DiffSurface,
+    files::FilesSurface, history::HistorySurface, hooks::HooksSurface,
     pull_request::PullRequestSurface, terminal::TerminalTab, Surface,
 };
 use crate::{leads::Kind, machines::Place, session_view::SessionView};
@@ -22,6 +22,11 @@ pub(super) struct TabKey {
 }
 
 impl TabKey {
+    /// The one tab of `surface`, which opens one.
+    pub(super) fn of(surface: Surface) -> Self {
+        Self { surface, number: 1 }
+    }
+
     /// The tab's part of its elements' IDs: its surface's, and its number
     /// after the first, as in `terminal-2`.
     pub(super) fn id(self) -> String {
@@ -37,8 +42,8 @@ pub(super) enum Tab {
     Background,
     Diff(Entity<DiffSurface>),
     Files(Entity<FilesSurface>),
-    /// A lead's work: the sessions it started and the PRs linked to it.
-    Work(Entity<WorkSurface>),
+    /// The session's agents, and a lead's PRs.
+    Agents(Entity<AgentsSurface>),
     /// A lead's `brief.md`.
     Brief(Entity<BriefSurface>),
     /// How full the session's context window is, and what fills it.
@@ -75,7 +80,7 @@ impl Tab {
             Tab::Background => (Surface::Background, 1),
             Tab::Diff(_) => (Surface::Diff, 1),
             Tab::Files(_) => (Surface::Files, 1),
-            Tab::Work(_) => (Surface::Work, 1),
+            Tab::Agents(_) => (Surface::Agents, 1),
             Tab::Brief(_) => (Surface::Brief, 1),
             Tab::Context(_) => (Surface::Context, 1),
             Tab::Hooks(_) => (Surface::Hooks, 1),
@@ -88,8 +93,8 @@ impl Tab {
     }
 
     /// What the tab says: a terminal's names the program it runs, as `vim`,
-    /// a PR's its number, as `#12`, and a side chat after the first its
-    /// own, as `Side chat 2`.
+    /// a PR's its number, as `#12`, a side chat after the first its own, as
+    /// `Side chat 2`, and Agents how many, as `Agents · 5`.
     pub(super) fn label(&self, cx: &App) -> SharedString {
         match self {
             Tab::Terminal { view, .. } => view
@@ -97,6 +102,7 @@ impl Tab {
                 .program(cx)
                 .unwrap_or_else(|| Surface::Terminal.label().into()),
             Tab::PullRequest { view, .. } => view.read(cx).label(cx),
+            Tab::Agents(agents) => agents.read(cx).label(cx),
             Tab::SideChat { number: 1, .. } => Surface::SideChat.label().into(),
             Tab::SideChat { number, .. } => {
                 format!("{} {number}", Surface::SideChat.label()).into()
@@ -104,7 +110,6 @@ impl Tab {
             Tab::Background
             | Tab::Diff(_)
             | Tab::Files(_)
-            | Tab::Work(_)
             | Tab::Brief(_)
             | Tab::Context(_)
             | Tab::Hooks(_)
@@ -132,11 +137,15 @@ pub(super) struct TabSet {
     next_terminal: u32,
     /// The number the next side chat's tab gets.
     next_side_chat: u32,
-    /// The session's own kind: a lead alone offers [`Surface::LEAD`],
-    /// which open as that is decided. `None` until its agent is known,
+    /// The session's own kind: a lead alone offers [`Surface::LEAD`], and
+    /// Agents and Brief open as a lead's is decided. `None` until its agent is known,
     /// which may be after the set is made; decided once, so tabs the user
     /// closed stay closed.
     pub(super) kind: Option<Kind>,
+    /// Whether Agents has had a tab: it opens by itself only before
+    /// ([`super::RightPanel::offer_agents`]), so one the user closed stays
+    /// closed.
+    pub(super) agents_offered: bool,
 }
 
 impl TabSet {
@@ -152,6 +161,7 @@ impl TabSet {
             next_terminal: 1,
             next_side_chat: 1,
             kind: None,
+            agents_offered: false,
         }
     }
 
@@ -228,7 +238,7 @@ impl TabSet {
             | Surface::Background
             | Surface::Diff
             | Surface::Files
-            | Surface::Work
+            | Surface::Agents
             | Surface::Brief
             | Surface::Context
             | Surface::Hooks
@@ -239,6 +249,7 @@ impl TabSet {
 
     /// Adds `tab` at the end, scrolled into view.
     pub(super) fn push(&mut self, tab: Tab) {
+        self.agents_offered |= tab.key().surface == Surface::Agents;
         self.tabs.push(tab);
         self.scroll.scroll_to_item(self.tabs.len() - 1);
     }

@@ -112,20 +112,15 @@ pub(crate) fn pr_mark(mark: &Mark<'_>, theme: &Theme) -> Div {
 pub(crate) enum Watched {
     /// "| watched", as the Pull request surface says it.
     Words,
-    /// An eye, as the Work list marks it, where the title bar is short of
-    /// room.
+    /// An eye, as the Agents list marks it, where the title bar is short
+    /// of room.
     Eye,
 }
 
 /// `mark` as the title bar's button `id`: [`pr_mark`] in a pill that says
-/// "watched" while the agent watches the PR, as the Pull request surface
-/// does, with the PR's state and title for a tooltip.
-pub(crate) fn pr_pill(id: impl Into<ElementId>, mark: &Mark<'_>, theme: &Theme) -> Button {
-    pr_pill_as(id, mark, Watched::Words, theme)
-}
-
-/// [`pr_pill`], saying a watched PR is as `watched` says.
-pub(crate) fn pr_pill_as(
+/// "watched" as `watched` says while the agent watches the PR, with the
+/// PR's state and title for a tooltip.
+pub(crate) fn pr_pill(
     id: impl Into<ElementId>,
     mark: &Mark<'_>,
     watched: Watched,

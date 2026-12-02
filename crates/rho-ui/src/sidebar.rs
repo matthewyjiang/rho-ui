@@ -139,7 +139,7 @@ fn top_row() -> Rems {
 }
 
 mod children;
-pub(crate) use children::{child_meta, ends};
+pub(crate) use children::{child_chips, child_meta, ends};
 mod filter;
 mod rail;
 
@@ -658,14 +658,12 @@ impl SidebarView {
         self.list.row(id)
     }
 
-    /// The rows of the sessions `starter` started itself with session
-    /// control, not its subagents, in the list's order, whatever the search
-    /// and the filter show.
-    pub(crate) fn started_by<'a>(
+    /// The rows of `parent`'s children ([`SessionList::children_of`]).
+    pub(crate) fn children_of<'a>(
         &'a self,
-        starter: &'a SessionKey,
+        parent: &'a SessionKey,
     ) -> impl Iterator<Item = &'a Row> + 'a {
-        self.list.started_by(starter)
+        self.list.children_of(parent)
     }
 
     /// The session on screen has no Done to show while the window has the

@@ -43,7 +43,7 @@ pub(crate) const PANE_INSET: Rems = space::SIBLING;
 pub(crate) const CONTENT_WIDTH: Rems = Rems(48.);
 
 /// A one-line row in a list of mixed rows, all as tall, whatever they
-/// hold: the lead's Work surface. 32 px: its small title's line is 22.5 px
+/// hold: the Agents surface. 32 px: its small title's line is 22.5 px
 /// (measured) and a PR's pill [`pill::HEIGHT`], so the line keeps more
 /// than [`space::PART`] above and below it.
 pub(crate) const LIST_ROW: Rems = Rems(2.);

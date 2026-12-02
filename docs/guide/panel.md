@@ -1,6 +1,6 @@
 # The right panel
 
-The panel beside the transcript (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd>) holds a terminal, side chats, the session's files, its diff, its pull request, its background work, what fills its context, and its hooks, and for a lead, its work and its brief (see [Leads](./sessions#leads)). Each session has its own tabs, and they stay alive while you look at another session, terminal shells included, until rho-ui quits. Everything in the panel runs on the session's machine.
+The panel beside the transcript (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd>) holds a terminal, side chats, the session's files, its diff, its pull request, its agents, its background work, what fills its context, and its hooks, and for a lead, its brief (see [Leads](./sessions#leads)). Each session has its own tabs, and they stay alive while you look at another session, terminal shells included, until rho-ui quits. Everything in the panel runs on the session's machine.
 
 ![A pull request in the panel, beside its session](/shots/pull-request-pr.webp)
 
@@ -23,6 +23,10 @@ A side chat asks something aside without changing the session. Start one with `/
 - **It asks before it acts.** It opens in Supervised mode, or Plan if the session is in Plan, and rho tells its model it's a side chat that should leave the workspace alone. Change its mode in its footer if you want it to edit.
 - **Closing its tab deletes it**, stopping its turn and background work first. The panel's Files and Diff tabs reload when the session's turn ends, not a side chat's. Side chats don't come back after rho-ui quits: rho keeps them, unlisted, until you delete their session, which deletes them too.
 - **A session forks once its first message is sent.** A side chat can't start another, and neither can a subagent's session. It needs rho 3.5 or newer; an older rho refuses.
+
+## Agents
+
+**Agents** lists the session's children: the subagents it runs and the sessions it started, not the ones those started. It opens by itself the first time a session has one, and a lead's opens with the lead. Once you close it, it stays closed until you open it again from **+**. Subagents show here, not in **Background work**, which keeps the session's processes and workflow runs.
 
 ## Files and Diff
 

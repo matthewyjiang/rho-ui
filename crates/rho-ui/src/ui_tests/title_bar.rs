@@ -190,7 +190,7 @@ fn open_the_lead() -> (Harness, FakeDaemon) {
 }
 
 /// The right panel's tabs for a lead.
-const TABS: [&str; 2] = ["panel-tab-work", "panel-tab-brief"];
+const TABS: [&str; 2] = ["panel-tab-agents", "panel-tab-brief"];
 
 /// The parts `step` shows, every one inside the title bar and no two
 /// overlapping, and those it gives up gone; the bar ends where the right
