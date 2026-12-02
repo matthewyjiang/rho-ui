@@ -10,8 +10,16 @@
 //! `config.toml` says. Once a change lands, a notice heads the group with
 //! what it means for sessions, and offers to reload the session on screen,
 //! which keeps the servers it started with until then.
+//!
+//! With a rho that reads servers' entries (`rho/mcp/config/get`), Add
+//! server… and Paste config… add one, and a row's Edit… changes it
+//! ([`edit`], [`paste`]); a server waiting for a key offers Add key, which
+//! opens Edit… on it.
 
+mod actions;
+mod edit;
 mod notice;
+mod paste;
 mod row;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -22,8 +30,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{App, Entity, FontWeight, InteractiveElement as _, ParentElement as _, Styled as _};
 use rho_ui_core::{
-    ConfiguredMcpServer, Enablement, McpListResponse, McpServerSource, McpTransport,
-    SessionMcpServerAnswer, SessionMcpStatus,
+    ConfiguredMcpServer, Enablement, McpConfigGetResponse, McpListResponse, McpSave,
+    McpServerDraft, McpServerSource, McpTransport, SessionMcpServerAnswer, SessionMcpStatus,
 };
 
 use super::{redacted_url, unlisted, Shown};
@@ -46,6 +54,9 @@ pub(super) struct McpPage<'a> {
     /// Whether a change to one of its servers is on its way, which holds
     /// back the next ([`Configured::mcp_busy`]).
     pub(super) held: bool,
+    /// The entries of its `config.toml`'s servers, which adding and
+    /// editing need.
+    pub(super) entries: &'a Answer<McpConfigGetResponse>,
 }
 
 /// The group: the notice of the latest change, if open, then the servers,
@@ -71,9 +82,34 @@ pub(super) fn mcp_group(
     ));
     let state = page.configured.read(cx);
     let group = group.items(notice::item(state, page, cx));
+    let entries = match page.entries {
+        Answer::Listed(entries) => Some(entries),
+        Answer::TooOld | Answer::Failed(_) => None,
+    };
+    // Its servers list, so this isn't too old: say why they can't change.
+    let group = match page.entries {
+        Answer::Failed(_) => group.items(unlisted(
+            page.entries,
+            "servers to change",
+            page.shown.label,
+        )),
+        _ => group,
+    };
+    let target = entries.map(|entries| edit::Where {
+        machine: page.shown.machine.clone(),
+        place: page.shown.place(),
+        config: config.clone(),
+        taken: entries
+            .servers
+            .iter()
+            .map(|it| it.identity.clone())
+            .collect(),
+        configured: page.configured.clone(),
+    });
     if list.servers.is_empty() {
-        return group.item(empty(&page.shown.place(), &config));
+        return group.item(empty(&page.shown.place(), &config, target));
     }
+    let group = group.items(target.clone().map(actions::item));
     let live = page.session.map(|session| session.read(cx).servers());
     let mut seen = false;
     let items: Vec<SettingItem> = list
@@ -91,7 +127,26 @@ pub(super) fn mcp_group(
                 .filter(|it| it.server.enabled && server.enabled);
             seen |= live.is_some();
             let change = state.mcp_change_state(page.shown.machine, &server.identity);
-            server_item(server, live, change.as_ref(), &config, page)
+            let edit = target.as_ref().and_then(|target| {
+                let entry = entries?
+                    .servers
+                    .iter()
+                    .find(|entry| entry.identity == server.identity)?;
+                let missing = live
+                    .map(|it| {
+                        it.missing_secrets
+                            .iter()
+                            .map(|slot| slot.name.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(row::Edit {
+                    target: target.clone(),
+                    draft: McpServerDraft::from_entry(entry),
+                    missing,
+                })
+            });
+            server_item(server, live, change.as_ref(), &config, page, edit)
         })
         .collect();
     let group = group.items(items);
@@ -101,14 +156,21 @@ pub(super) fn mcp_group(
     group.footer(|_, _| "Status as the session on screen sees it.")
 }
 
-/// What the group says with no server.
-fn empty(machine: &str, config: &str) -> SettingItem {
+/// What the group says with no server, with Add server… and Paste
+/// config… when `target` takes them.
+fn empty(machine: &str, config: &str, target: Option<edit::Where>) -> SettingItem {
     let title = format!("No MCP servers on {machine}");
-    let about = format!(
-        "An MCP server gives sessions more tools: your docs, GitHub, a database. Add one in \
-         {config}, or with a plugin."
-    );
-    SettingItem::render(move |_, _, cx| {
+    let about = match target {
+        Some(_) => format!(
+            "An MCP server gives sessions more tools: your docs, GitHub, a database. Sessions \
+             on {machine} start the ones you add here."
+        ),
+        None => format!(
+            "An MCP server gives sessions more tools: your docs, GitHub, a database. Add one \
+             in {config}, or with a plugin."
+        ),
+    };
+    SettingItem::render(move |options, _, cx| {
         v_flex()
             .id("mcp-none")
             .test_support()
@@ -126,6 +188,11 @@ fn empty(machine: &str, config: &str) -> SettingItem {
                 div_text(about.clone())
                     .text_sm()
                     .text_color(cx.theme().muted_foreground),
+            )
+            .children(
+                target
+                    .as_ref()
+                    .map(|target| actions::buttons(target, options.size())),
             )
     })
 }
@@ -161,16 +228,21 @@ fn standing(
                 McpChange::Set(Enablement::Enabled) => "Turning on…",
                 McpChange::Set(Enablement::Disabled) => "Turning off…",
                 McpChange::Remove => "Removing…",
+                McpChange::Save(McpSave::Add) => "Adding…",
+                McpChange::Save(McpSave::Edit) => "Saving…",
             };
             return Standing {
                 busy: true,
                 ..plain(Mark::Off, text, None)
             };
         }
-        Some(McpChangeState::Settled(change, McpOutcome::Failed(why))) => {
+        // A save that failed says so in its dialog, and changed nothing.
+        Some(McpChangeState::Settled(change, McpOutcome::Failed(why)))
+            if !matches!(change, McpChange::Save(_)) =>
+        {
             let text = match change {
-                McpChange::Set(_) => "Not changed",
                 McpChange::Remove => "Not removed",
+                _ => "Not changed",
             };
             return plain(Mark::Bad, text, Some(&why.to_string()));
         }

@@ -279,6 +279,7 @@ impl SettingsView {
                 configured: &fields.configured,
                 session,
                 held: fields.configured.read(cx).mcp_busy(&machine),
+                entries: &reading.mcp_entries,
             },
             cx,
         );

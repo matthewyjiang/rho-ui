@@ -1,5 +1,5 @@
-//! Changes Settings asks of a machine's MCP servers: turning one on or
-//! off, and removing it. As a plugin's change, each stays busy until a
+//! Changes Settings asks of a machine's MCP servers: adding or editing
+//! one, turning it on or off, and removing it. As a plugin's change, each stays busy until a
 //! read sent after the daemon answered answers in turn, so its row never
 //! shows the server as it was; then what it said stays until the server's
 //! next change.
@@ -10,8 +10,12 @@
 //! What the user did with the notice of the latest change lives here too,
 //! so it outlasts Settings closing.
 
-use gpui_kit::{Context, SharedString};
-use rho_ui_core::{Enablement, LeftSecret};
+use std::future::Future;
+
+use gpui_kit::{Context, SharedString, Task};
+use rho_ui_core::{
+    Daemon, Enablement, LeftSecret, McpEditError, McpSave, McpServerDraft, SecretStep,
+};
 
 use super::{Configured, Stage};
 use crate::machines::MachineId;
@@ -21,6 +25,8 @@ use crate::machines::MachineId;
 pub(crate) enum McpChange {
     Set(Enablement),
     Remove,
+    /// Its whole entry, from Add or Edit.
+    Save(McpSave),
 }
 
 /// What the user did with the notice of a change.
@@ -98,7 +104,8 @@ impl Configured {
         })
     }
 
-    /// The latest of `machine`'s changes to have settled, if any.
+    /// The latest of `machine`'s changes to have settled, if any, but for
+    /// a save that failed, which its dialog said.
     pub(crate) fn settled_mcp_change(&self, machine: &MachineId) -> Option<Settled<'_>> {
         let entry = self.entry(machine)?;
         entry
@@ -106,6 +113,12 @@ impl Configured {
             .iter()
             .filter_map(|change| {
                 let outcome = change.stage.settled(entry.read.as_ref()).ok()??;
+                if matches!(
+                    (change.change, &outcome),
+                    (McpChange::Save(_), McpOutcome::Failed(_))
+                ) {
+                    return None;
+                }
                 let notice = match entry.mcp_notice {
                     Some((id, notice)) if id == change.id => notice,
                     _ => Notice::Open,
@@ -135,47 +148,108 @@ impl Configured {
         }
     }
 
-    /// Asks `machine`'s daemon for `change` to server `identity` of its
-    /// `config.toml`, in place of what its last change said; then reads it
-    /// all again. Ignored while another is on its way ([`Self::mcp_busy`]).
-    pub(crate) fn change_mcp_server(
+    /// Asks `machine`'s daemon to turn server `identity` of its
+    /// `config.toml` on or off ([`Self::track`]).
+    pub(crate) fn set_mcp_server_enabled(
+        &mut self,
+        machine: &MachineId,
+        identity: String,
+        enablement: Enablement,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let asked = identity.clone();
+        let change = McpChange::Set(enablement);
+        let task = self.track(
+            machine,
+            identity,
+            change,
+            cx,
+            async move |daemon: Daemon| {
+                daemon
+                    .set_mcp_server_enabled(&asked, enablement)
+                    .await
+                    .map(|()| Vec::new())
+            },
+        );
+        if let Some(task) = task {
+            task.detach();
+        }
+    }
+
+    /// Asks `machine`'s daemon to remove server `identity` from its
+    /// `config.toml`, with the secrets it stored ([`Self::track`]).
+    pub(crate) fn remove_mcp_server(
+        &mut self,
+        machine: &MachineId,
+        identity: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let asked = identity.clone();
+        let task = self.track(
+            machine,
+            identity,
+            McpChange::Remove,
+            cx,
+            async move |daemon| daemon.remove_mcp_server(&asked).await,
+        );
+        if let Some(task) = task {
+            task.detach();
+        }
+    }
+
+    /// Asks `machine`'s daemon to write `draft` to its `config.toml`
+    /// ([`Self::track`]); answers with what came of it, for the dialog.
+    pub(crate) fn save_mcp_server(
+        &mut self,
+        machine: &MachineId,
+        draft: McpServerDraft,
+        save: McpSave,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Task<McpOutcome>> {
+        let identity = draft.identity.trim().to_owned();
+        self.track(
+            machine,
+            identity,
+            McpChange::Save(save),
+            cx,
+            async move |daemon: Daemon| daemon.save_mcp_server(&draft, save).await,
+        )
+    }
+
+    /// Runs `run` on `machine`'s daemon for `change` to server `identity`,
+    /// in place of what its last change said; then reads it all again.
+    /// `None`, sending nothing, while another change is on its way
+    /// ([`Self::mcp_busy`]) or the machine is gone.
+    fn track<F>(
         &mut self,
         machine: &MachineId,
         identity: String,
         change: McpChange,
         cx: &mut Context<'_, Self>,
-    ) {
+        run: impl FnOnce(Daemon) -> F + 'static,
+    ) -> Option<Task<McpOutcome>>
+    where
+        F: Future<Output = Result<Vec<LeftSecret>, McpEditError>> + 'static,
+    {
         if self.mcp_busy(machine) {
-            return;
+            return None;
         }
         self.asks += 1;
         let id = self.asks;
-        let Some(entry) = self.entry_mut(machine) else {
-            return;
-        };
+        let entry = self.entry_mut(machine)?;
         let daemon = entry.daemon.clone();
         entry.mcp_changes.retain(|it| it.identity != identity);
         entry.mcp_changes.push(ServerChange {
             id,
-            identity: identity.clone(),
+            identity,
             change,
             stage: Stage::Asked,
         });
         cx.notify();
         let machine = machine.clone();
-        cx.spawn(async move |this, cx| {
-            let outcome = match change {
-                McpChange::Set(enablement) => daemon
-                    .set_mcp_server_enabled(&identity, enablement)
-                    .await
-                    .map(|()| None),
-                McpChange::Remove => daemon
-                    .remove_mcp_server(&identity)
-                    .await
-                    .map(|left| left_over(&left)),
-            };
-            let outcome = match outcome {
-                Ok(left) => McpOutcome::Done(left),
+        Some(cx.spawn(async move |this, cx| {
+            let outcome = match run(daemon).await {
+                Ok(left) => McpOutcome::Done(left_over(&left)),
                 Err(error) => McpOutcome::Failed(error.to_string().into()),
             };
             let _ = this.update(cx, |this, cx| {
@@ -188,26 +262,36 @@ impl Configured {
                 if let Some(latest) = latest {
                     latest.stage = Stage::Answered {
                         read,
-                        said: Some(outcome),
+                        said: Some(outcome.clone()),
                     };
                 }
                 cx.notify();
             });
-        })
-        .detach();
+            outcome
+        }))
     }
 }
 
-/// What a removal left behind, in a sentence, if anything.
+/// What a change left undone with stored secrets, in a sentence or two,
+/// if anything.
 fn left_over(left: &[LeftSecret]) -> Option<SharedString> {
-    let first = left.first()?;
-    let names: Vec<&str> = left.iter().map(|it| it.name.as_str()).collect();
-    Some(
-        format!(
-            "Couldn't delete its stored {}: {}",
-            names.join(", "),
-            first.error
-        )
-        .into(),
-    )
+    let said: Vec<String> = [SecretStep::Store, SecretStep::Delete]
+        .into_iter()
+        .filter_map(|step| {
+            let of: Vec<&LeftSecret> = left.iter().filter(|it| it.step == step).collect();
+            let first = of.first()?;
+            let names: Vec<&str> = of.iter().map(|it| it.name.as_str()).collect();
+            let names = names.join(", ");
+            Some(match step {
+                SecretStep::Store => format!(
+                    "Couldn't store {names}: {}. The server waits for it; type it again in Edit.",
+                    first.error
+                ),
+                SecretStep::Delete => {
+                    format!("Couldn't delete its stored {names}: {}", first.error)
+                }
+            })
+        })
+        .collect();
+    (!said.is_empty()).then(|| said.join(" ").into())
 }

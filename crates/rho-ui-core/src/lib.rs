@@ -15,6 +15,7 @@ mod hold;
 mod input;
 mod jobs;
 mod link;
+mod mcp_draft;
 mod options;
 pub mod platform;
 mod process_log;
@@ -42,11 +43,11 @@ pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, 
 pub use daemon::{
     Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus,
     DaemonTarget, Detached, Enablement, Excerpt, ExcerptRole, HooksFileRead, IfExists, JobFeed,
-    LeftSecret, Location, McpEditError, PendingUpgrade, PluginError, PromptKey, PullRequestError,
-    Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview,
-    SearchHit, SearchPage, SessionId, SessionMark, SessionSummary, Start, SurfaceActionError,
-    TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, LEAD_AGENT,
-    MAX_RESOURCE_TEXT_BYTES,
+    LeftSecret, Location, McpEditError, McpSave, PendingUpgrade, PluginError, PromptKey,
+    PullRequestError, Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost,
+    RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionMark, SessionSummary,
+    Start, SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix, VersionMismatch,
+    LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use input::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, QuestionChoice,
@@ -54,6 +55,10 @@ pub use input::{
 };
 pub use jobs::{Job, JobActivity, Jobs, Run, RunStatus, Runs};
 pub use link::Link;
+pub use mcp_draft::{
+    paste as paste_mcp_config, DraftProblem, DraftSource, DraftValue, McpRuns, McpServerDraft,
+    PasteError,
+};
 pub use options::{
     Choices, CommandInfo, CommandKind, ModelChoice, ModelOptions, ModelRef, OptionChange,
     PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedSessionChange,
@@ -122,6 +127,9 @@ pub use rho_protocol::{
     HooksFileScope, HooksFileStatus, HooksListResponse, McpListResponse, McpServerSource,
     McpTransport,
 };
+/// The entries of `config.toml`'s MCP servers, as [`Daemon::mcp_config`]
+/// reads them for Settings' Edit, as rho-protocol has them.
+pub use rho_protocol::{McpConfigGetResponse, McpServerEntry};
 /// A session's MCP servers, as [`Daemon::mcp_servers`] reports them and
 /// [`Daemon::reload_mcp_servers`] reloads them, and
 /// what they offer, as [`Daemon::mcp_catalog`] lists it, as rho-protocol

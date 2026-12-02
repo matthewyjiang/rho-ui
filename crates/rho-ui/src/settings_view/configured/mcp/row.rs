@@ -14,11 +14,15 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
-    rems, Anchor, App, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    rems, Anchor, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use rho_ui_core::{ConfiguredMcpServer, Enablement, McpServerSource, SessionMcpServerAnswer};
+use rho_ui_core::{
+    ConfiguredMcpServer, Enablement, McpServerDraft, McpServerSource, SessionMcpServerAnswer,
+    SessionMcpStatus,
+};
 
+use super::edit::{self, Opened, Where};
 use super::{reach, standing, McpPage};
 use crate::{
     configured::{Configured, McpChange, McpChangeState},
@@ -36,22 +40,50 @@ struct Target {
 }
 
 impl Target {
-    fn send(&self, change: McpChange, cx: &mut App) {
+    fn set_enabled(&self, enablement: Enablement, cx: &mut App) {
         self.configured.update(cx, |configured, cx| {
-            configured.change_mcp_server(&self.machine, self.identity.clone(), change, cx);
+            configured.set_mcp_server_enabled(&self.machine, self.identity.clone(), enablement, cx);
         });
+    }
+
+    fn remove(&self, cx: &mut App) {
+        self.configured.update(cx, |configured, cx| {
+            configured.remove_mcp_server(&self.machine, self.identity.clone(), cx);
+        });
+    }
+}
+
+/// What Edit… opens on, for a server of `config.toml` its rho reads the
+/// entry of.
+#[derive(Clone)]
+pub(super) struct Edit {
+    pub(super) target: Where,
+    pub(super) draft: McpServerDraft,
+    /// The stored values a session found it lacks.
+    pub(super) missing: Vec<String>,
+}
+
+impl Edit {
+    fn open(&self, window: &mut Window, cx: &mut App) {
+        let opened = Opened::Edit {
+            draft: self.draft.clone(),
+            missing: self.missing.clone(),
+        };
+        edit::open(self.target.clone(), opened, window, cx);
     }
 }
 
 /// `server`'s row, as `live` sees it and its latest `change` left it; its
 /// controls wait while a change to any server of its machine is on its
-/// way.
+/// way. With `edit`, its menu offers Edit…, and Add key when a session
+/// found a key missing.
 pub(super) fn server_item(
     server: &ConfiguredMcpServer,
     live: Option<&SessionMcpServerAnswer>,
     change: Option<&McpChangeState>,
     config: &str,
     page: &McpPage<'_>,
+    edit: Option<Edit>,
 ) -> SettingItem {
     let standing = standing(server, live, change);
     let lines: Vec<String> = reach(server)
@@ -76,6 +108,9 @@ pub(super) fn server_item(
         }
         _ => server.enabled,
     };
+    let needs_key =
+        !standing.busy && live.is_some_and(|it| it.server.status == SessionMcpStatus::NeedsSecret);
+    let add_key = edit.clone().filter(|_| needs_key);
     let field = SettingField::render(move |options, _, cx| {
         let id = |part: &str| SharedString::from(format!("mcp-{part}-{identity}"));
         let label = format!("{identity}: {}", standing.text);
@@ -91,14 +126,24 @@ pub(super) fn server_item(
                 .child(standing.text.clone())
                 .into_any_element()
         } else {
-            status_mark(
-                id("config"),
-                label,
-                standing.mark,
-                standing.text.clone(),
-                cx,
-            )
-            .into_any_element()
+            h_flex()
+                .gap(space::PART)
+                .child(status_mark(
+                    id("config"),
+                    label,
+                    standing.mark,
+                    standing.text.clone(),
+                    cx,
+                ))
+                .children(add_key.clone().map(|edit| {
+                    Button::new(id("add-key"))
+                        .ghost()
+                        .xsmall()
+                        .label("Add key")
+                        .disabled(held)
+                        .on_click(move |_, window, cx| edit.open(window, cx))
+                }))
+                .into_any_element()
         };
         let toggle = toggles.then(|| {
             let target = target.clone();
@@ -113,26 +158,15 @@ pub(super) fn server_item(
                     } else {
                         Enablement::Disabled
                     };
-                    target.send(McpChange::Set(enablement), cx);
+                    target.set_enabled(enablement, cx);
                 })
         });
         let menu = own.then(|| {
-            let (target, removal) = (target.clone(), removal.clone());
-            Button::new(id("menu"))
+            let button = Button::new(id("menu"))
                 .ghost()
                 .with_size(options.size())
-                .icon(Lucide::Ellipsis)
-                .accessibility_label(format!("{identity} actions"))
-                .tooltip("More actions")
-                .disabled(held)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    let (target, removal) = (target.clone(), removal.clone());
-                    menu.item(
-                        PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
-                            confirm_removal(&target, &removal, window, cx);
-                        }),
-                    )
-                })
+                .disabled(held);
+            menu(button, &identity, &target, &removal, edit.clone())
         });
         h_flex()
             .w(rems(CONTROL_REMS))
@@ -144,6 +178,37 @@ pub(super) fn server_item(
         SettingItem::new(server.identity.clone(), field),
         (!lines.is_empty()).then(|| lines.join("\n")),
     )
+}
+
+/// `button` as a row's … menu: Edit…, when its rho reads the entry, and
+/// Remove….
+fn menu(
+    button: Button,
+    identity: &str,
+    target: &Target,
+    removal: &SharedString,
+    edit: Option<Edit>,
+) -> impl IntoElement {
+    let (target, removal) = (target.clone(), removal.clone());
+    button
+        .icon(Lucide::Ellipsis)
+        .accessibility_label(format!("{identity} actions"))
+        .tooltip("More actions")
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let (target, removal) = (target.clone(), removal.clone());
+            let menu = match edit.clone() {
+                Some(edit) => menu.item(
+                    PopupMenuItem::new("Edit…")
+                        .on_click(move |_, window, cx| edit.open(window, cx)),
+                ),
+                None => menu,
+            };
+            menu.item(
+                PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
+                    confirm_removal(&target, &removal, window, cx);
+                }),
+            )
+        })
 }
 
 /// What removing a server of `config` on `machine` does, in the words of
@@ -171,7 +236,7 @@ fn confirm_removal(target: &Target, effect: &SharedString, window: &mut Window, 
             .ok_text("Remove")
             .ok_variant(ButtonVariant::Danger)
             .on_ok(move |_, _, cx| {
-                target.send(McpChange::Remove, cx);
+                target.remove(cx);
                 true
             })
     });

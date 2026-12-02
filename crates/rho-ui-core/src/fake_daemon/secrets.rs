@@ -367,7 +367,7 @@ impl FakeSecrets {
                     identity.clone(),
                     server.value.clone(),
                     slots.collect(),
-                    None,
+                    super::configured::load_error(identity, &server.value),
                 )
             })
             .collect();
@@ -405,6 +405,10 @@ impl FakeSecrets {
             let before = servers.get(&identity).cloned();
             match change {
                 McpServerChange::Put { value, secrets, .. } => {
+                    // As rho's loader refuses it.
+                    if let Some(error) = super::configured::load_error(&identity, &value) {
+                        return Err(invalid(format!("mcp.servers.{identity}: {error}")));
+                    }
                     let server = put(&identity, before.as_ref(), value, secrets, &mut sealed)?;
                     servers.insert(identity.clone(), server);
                 }

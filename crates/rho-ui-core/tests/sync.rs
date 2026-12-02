@@ -173,7 +173,7 @@ fn secrets_sync_sealed_and_revert_through_the_journal() {
     let laptop = FakeDaemon::start(Script::default());
     let target = FakeDaemon::start(Script::default());
     laptop.set_api_key(KEY_AUTH, Some("laptop-key"));
-    let docs = json!({"command": "docs-mcp"});
+    let docs = json!({"transport": "stdio", "command": "docs-mcp"});
     let env = |key| {
         [
             (McpSecretKind::Env, "TOKEN", "same"),
