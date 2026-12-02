@@ -3222,7 +3222,8 @@ struct State {
     config_files: FakeConfigFiles,
     /// The user's hooks file and each project's.
     hooks_files: FakeHooksFiles,
-    /// The live sync recipients, `[mcp.servers]`, and the sync journal.
+    /// The live sync recipients, `[mcp.servers]` and how each was last
+    /// seen started, and the sync journal.
     secrets: FakeSecrets,
     /// The models a model setting may take, which every client that read
     /// them follows.

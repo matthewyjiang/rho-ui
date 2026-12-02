@@ -116,6 +116,7 @@ impl State {
                 "the credential store is locked",
             ));
         }
+        self.secrets.forget_seen(&params.server);
         self.asked_secrets
             .insert((params.server, params.name), params.value);
         Ok(())
@@ -124,9 +125,13 @@ impl State {
     /// `rho/mcp/secret/delete`: deletes the stored secret; says whether
     /// one was stored.
     pub(super) fn delete_mcp_secret(&mut self, params: McpSecretDeleteParams) -> bool {
-        self.asked_secrets
-            .remove(&(params.server, params.name))
-            .is_some()
+        let deleted = self
+            .asked_secrets
+            .remove(&(params.server.clone(), params.name))
+            .is_some();
+        // rho forgets on any delete it's asked, stored or not.
+        self.secrets.forget_seen(&params.server);
+        deleted
     }
 
     /// `rho/session/mcp`: the inventory of a session the daemon holds.

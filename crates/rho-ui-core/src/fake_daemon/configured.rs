@@ -7,7 +7,11 @@
 //! [`MCP_GITHUB`] (HTTP, its key not stored), [`MCP_NOTES`] (disabled, its
 //! `NOTES_TOKEN` stored) and `broken`, whose configuration is invalid. The
 //! user's plugin `review` adds `review/lint`. The list is the same for
-//! every workspace.
+//! every workspace. As if a session had started them three hours before
+//! the fake did, docs is seen connected with 6 tools and github waiting
+//! for its key ([`seeded_seen`]): said while a server's entry stays as it
+//! was, until one of its stored secrets changes, as rho does. The fake's
+//! sessions record no start, so nothing brings it back.
 //!
 //! The hooks files are listed from their text (`fake_daemon/hooks_files.rs`):
 //! the user's defines `user:notify`; given a workspace, its project's
@@ -22,7 +26,8 @@ use std::path::{Path, PathBuf};
 
 use rho_protocol::{
     ConfiguredMcpServer, ErrorCode, HooksListParams, HooksListResponse, McpListParams,
-    McpListResponse, McpServerSource, McpTransport, PluginStatus, RpcError, HOOKS_LIST, MCP_LIST,
+    McpListResponse, McpSecretKind, McpSecretSlot, McpSeenOutcome, McpServerSeen, McpServerSource,
+    McpTransport, PluginStatus, RpcError, HOOKS_LIST, MCP_LIST,
 };
 
 use std::collections::BTreeMap;
@@ -78,6 +83,31 @@ pub(super) fn seeded_servers(seed: McpConfigSeed) -> Vec<(String, Value)> {
     }
 }
 
+/// How `seed`'s servers were last seen started, by identity, as of `now`
+/// (Unix seconds).
+pub(super) fn seeded_seen(seed: McpConfigSeed, now: u64) -> BTreeMap<String, McpServerSeen> {
+    // An age that reads the same for an hour, however slow a test runs.
+    let at = now.saturating_sub(3 * 3600);
+    match seed {
+        McpConfigSeed::Empty => BTreeMap::new(),
+        McpConfigSeed::Listed => BTreeMap::from([
+            (
+                MCP_DOCS.to_owned(),
+                McpServerSeen::new(McpSeenOutcome::Connected { tool_count: 6 }, at),
+            ),
+            (
+                MCP_GITHUB.to_owned(),
+                McpServerSeen::new(
+                    McpSeenOutcome::NeedsSecret {
+                        missing: vec![McpSecretSlot::new(McpSecretKind::Header, MCP_GITHUB_SECRET)],
+                    },
+                    at,
+                ),
+            ),
+        ]),
+    }
+}
+
 /// The stored secrets `seed` starts with, by server and name.
 pub(super) fn seeded_secrets(seed: McpConfigSeed) -> BTreeMap<(String, String), String> {
     match seed {
@@ -91,7 +121,7 @@ pub(super) fn seeded_secrets(seed: McpConfigSeed) -> BTreeMap<(String, String), 
 
 /// Server `identity` of `[mcp.servers]` as `rho/mcp/list` lists it: one
 /// that doesn't load ([`load_error`]) starts in no session.
-fn listed(identity: String, value: &Value) -> ConfiguredMcpServer {
+fn listed(identity: String, value: &Value, seen: Option<McpServerSeen>) -> ConfiguredMcpServer {
     let error = load_error(&identity, value);
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     let transport = match text("transport").as_deref() {
@@ -110,7 +140,12 @@ fn listed(identity: String, value: &Value) -> ConfiguredMcpServer {
         _ => None,
     };
     let enabled = error.is_none() && value.get("enabled") != Some(&Value::Bool(false));
-    ConfiguredMcpServer::new(identity, McpServerSource::Config, enabled, transport, error)
+    let server =
+        ConfiguredMcpServer::new(identity, McpServerSource::Config, enabled, transport, error);
+    match seen {
+        Some(seen) => server.with_seen(seen),
+        None => server,
+    }
 }
 
 /// Why rho wouldn't load server `identity` as `value`, as far as the fake
@@ -294,7 +329,10 @@ impl State {
         Ok(McpListResponse::new(
             rho_home().join("config.toml"),
             config
-                .map(|entry| listed(entry.identity, &entry.value))
+                .map(|entry| {
+                    let seen = self.secrets.seen(&entry.identity);
+                    listed(entry.identity, &entry.value, seen)
+                })
                 .chain(plugin_servers)
                 .collect(),
         ))
