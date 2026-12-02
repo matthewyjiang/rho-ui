@@ -130,7 +130,13 @@ fn the_agents_page_streams_into_the_panel_paced_by_acks() {
         vec![Surface::Browser]
     );
     let watch = wait_for_watch(&mut ui, "tab-1");
-    let area = ui.bounds_of("browser-frame");
+    let area = ui.bounds_of("browser-area");
+    let frame = ui.bounds_of("browser-frame");
+    assert_eq!(
+        (frame.origin.y, frame.center().x),
+        (area.origin.y, area.center().x),
+        "the frame at the top, centered across"
+    );
     let scale = ui
         .cx
         .update_window(ui.window, |_, window, _| window.scale_factor())

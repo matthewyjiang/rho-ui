@@ -30,10 +30,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, img, rems, AnyElement, AppContext as _, AsyncApp, Context, DevicePixels,
+    canvas, div, img, rems, size, AnyElement, AppContext as _, AsyncApp, Context, DevicePixels,
     ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
-    Task, WeakEntity, Window,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
+    Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     BrowserDriver, BrowserState, BrowserViewport, BrowserWatch, Daemon, SessionBrowser, SessionId,
@@ -441,7 +441,8 @@ impl BrowserSurface {
             .into_any_element()
     }
 
-    /// The tab's frame, scaled to fit and centered, or while none has come,
+    /// The tab's frame, scaled to fit, at the top and centered across, as a
+    /// page reads from its top, or while none has come,
     /// a skeleton of it, or why it can't come. It notes the area it is laid
     /// out in.
     fn view(&self, tab: &str, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
@@ -468,11 +469,20 @@ impl BrowserSurface {
         .size_full();
         let state = self.watch.as_ref().map(|watch| &watch.state);
         let content = match (self.frames.of(tab), state) {
-            (Some(image), _) => img(ImageSource::Render(Arc::clone(image)))
-                .object_fit(ObjectFit::Contain)
-                .size_full()
-                .id("browser-frame")
-                .test_support()
+            // A box of the frame's shape at the top, as wide as the area
+            // unless that makes it too tall; `Contain` centers the frame in
+            // it.
+            (Some(image), _) => div()
+                .w_full()
+                .max_h_full()
+                .aspect_ratio(aspect(image.size(0)))
+                .child(
+                    img(ImageSource::Render(Arc::clone(image)))
+                        .object_fit(ObjectFit::Contain)
+                        .size_full()
+                        .id("browser-frame")
+                        .test_support(),
+                )
                 .into_any_element(),
             (None, Some(Watch::Failed(why))) => state_of(
                 "browser-refused",
@@ -481,12 +491,10 @@ impl BrowserSurface {
                 why.clone(),
             ),
             (None, Some(Watch::Live(viewport))) => {
-                #[expect(
-                    clippy::cast_precision_loss,
-                    clippy::as_conversions,
-                    reason = "a viewport's sides are far below 2^24"
-                )]
-                let ratio = viewport.width.max(1) as f32 / viewport.height.max(1) as f32;
+                let ratio = aspect(size(
+                    DevicePixels(i32::try_from(viewport.width).unwrap_or(i32::MAX)),
+                    DevicePixels(i32::try_from(viewport.height).unwrap_or(i32::MAX)),
+                ));
                 div()
                     .id("browser-waiting")
                     .test_support()
@@ -512,7 +520,15 @@ impl BrowserSurface {
             .min_h_0()
             .p(space::SIBLING)
             .bg(theme.muted)
-            .child(div().relative().size_full().child(measure).child(content))
+            .child(
+                div()
+                    .id("browser-area")
+                    .test_support()
+                    .relative()
+                    .size_full()
+                    .child(measure)
+                    .child(content),
+            )
             .into_any_element()
     }
 }
@@ -666,4 +682,15 @@ impl Render for BrowserSurface {
             // Drops replaced frames and acks in every state, a tab's or not.
             .child(self.frames.settle_on_paint(self.owed.take()))
     }
+}
+
+/// The width over the height of a frame of `sides`.
+fn aspect(sides: Size<DevicePixels>) -> f32 {
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a frame's sides are far below 2^24"
+    )]
+    let side = |side: DevicePixels| side.0.max(1) as f32;
+    side(sides.width) / side(sides.height)
 }
