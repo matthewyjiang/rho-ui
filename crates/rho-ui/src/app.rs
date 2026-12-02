@@ -1229,8 +1229,12 @@ impl RhoApp {
                     Detached::Restarting => self.expect_restart(machine),
                     Detached::Stopping => self.daemon_stopping(machine, cx),
                     Detached::Unloaded => {
-                        if let Some(open) = self.opened(&session) {
-                            open.view.update(cx, |view, _| view.unload());
+                        let attaches = self
+                            .opened(&session)
+                            .map(|open| open.view.clone())
+                            .is_some_and(|view| view.update(cx, SessionView::unload));
+                        if attaches {
+                            self.reattach(&session, window, cx);
                         }
                     }
                 }
@@ -2642,9 +2646,10 @@ impl RhoApp {
 
     /// Opens the session of a subagent that `parent` started, on its
     /// machine, nested under it, or switches to it if it is open. `title`
-    /// is the subagent's task, shown until the daemon answers. Only the
-    /// subagent writes to its session, so the view observes it rather than
-    /// attaching.
+    /// is the subagent's task, shown until the daemon answers. The view
+    /// observes the session while the subagent's run writes it; one whose
+    /// run ended unloads at once, and the view attaches to it then
+    /// ([`SessionView::unload`]).
     fn open_subagent(
         &mut self,
         parent: &Entity<SessionView>,

@@ -20,6 +20,7 @@
 //! each of its parts ([`crate::parts`]), so the scroller draws only the
 //! parts near the window.
 
+mod child_card;
 pub(crate) mod find;
 pub(crate) mod moves;
 
@@ -53,8 +54,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, Compaction, Delay, Entry, Notice, Row, SessionId, Step, Timeline,
-    ToolContent, UserMessage,
+    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Notice, Row, SessionId, Step,
+    Timeline, ToolContent, UserMessage,
 };
 
 use crate::design::CONTENT_WIDTH;
@@ -67,13 +68,13 @@ use crate::{
     path_links::{self, PathLinks},
     pictures::{self, PictureRead, Pictures},
     rail::{self, Card},
-    session_list::Status,
     surface_view::Surfaces,
     turn_times::TurnTimes,
     usage,
     work::{self, BodyView, DiffView, Disclosure, Fold, FoldHandler, Header, WorkRow},
     workspaces::Workspaces,
 };
+pub(crate) use child_card::Linked;
 use find::{CardPart, Field, Find};
 pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
 use moves::{Moves, Offer};
@@ -342,9 +343,9 @@ pub(crate) struct Transcript {
     pictures: Entity<Pictures>,
     /// The paths the session mentions, and which are files.
     links: Entity<PathLinks>,
-    /// What the sessions its steps acted on are doing, as the sidebar says
-    /// ([`Self::set_sessions`]).
-    sessions: HashMap<SessionId, Status>,
+    /// The sessions its steps and children's cards link to, as the
+    /// sidebar says them ([`Self::set_sessions`]).
+    sessions: HashMap<SessionId, Linked>,
     /// Per entry: a message's text, or a card's body, with one for each
     /// part of a reply; none for anything else.
     markdown: Vec<Vec<Markdown>>,
@@ -545,12 +546,42 @@ impl Transcript {
         &self.links
     }
 
-    /// The sessions the steps acted on are doing what `sessions` says, those
-    /// at rest left out; whether that changed what the steps show.
-    pub(crate) fn set_sessions(&mut self, sessions: HashMap<SessionId, Status>) -> bool {
-        let changed = self.sessions != sessions;
+    /// The sessions the steps and children's cards link to are as
+    /// `sessions` says; whether that changed what they show. A child's card
+    /// is measured again, as what it says can change its height.
+    pub(crate) fn set_sessions(
+        &mut self,
+        sessions: HashMap<SessionId, Linked>,
+        entries: &[Entry],
+        cx: &mut App,
+    ) -> bool {
+        if self.sessions == sessions {
+            return false;
+        }
         self.sessions = sessions;
-        changed
+        for (ix, entry) in entries.iter().enumerate() {
+            if matches!(entry, Entry::Child(_)) {
+                if let Some(row) = self.timeline.row_of(ix) {
+                    self.remeasure(row..row + 1, cx);
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether `entry` draws nothing: a result its child's
+    /// card shows, or the card of a session the session didn't start.
+    fn draws_nothing(&self, entry: &Entry) -> bool {
+        match entry {
+            Entry::Notice(notice) => notice.is_absorbed(),
+            Entry::Child(call) => !child_card::shows(call, self.linked(call)),
+            _ => false,
+        }
+    }
+
+    /// What the sidebar says of the session `call` links, if it lists it.
+    fn linked(&self, call: &ChildCall) -> Option<&Linked> {
+        self.sessions.get(call.link().session()?)
     }
 
     /// Messages `found` mention paths now known to be files: they link
@@ -623,14 +654,18 @@ impl Transcript {
         }
     }
 
-    /// Whether row `row` is a compaction's. It stays out of its turn's
-    /// folded working: the model sees what came before it only as a
-    /// summary, which matters after the turn too.
     /// Whether `row` of `turn` folds behind the turn's "Worked for" line
-    /// once the turn ends.
+    /// once the turn ends. A compaction stays out, as the model sees what
+    /// came before it only as a summary, which matters after the turn too;
+    /// so does a child's card, as the child goes on after the turn.
     fn folds_in_working(&self, turn: usize, row: usize, entries: &[Entry]) -> bool {
         let working = self.timeline.working(turn);
-        working.is_some_and(|rows| rows.contains(&row)) && !self.is_compaction_row(row, entries)
+        let stays = matches!(
+            self.timeline.rows().get(row),
+            Some(Row::Message(entry))
+                if matches!(entries.get(*entry), Some(Entry::Compaction(_) | Entry::Child(_)))
+        );
+        working.is_some_and(|rows| rows.contains(&row)) && !stays
     }
 
     /// Unfolds the run of cards whose first is entry `first`; whether it
@@ -641,13 +676,6 @@ impl Transcript {
             self.placed.get_mut().clear();
         }
         folded
-    }
-
-    fn is_compaction_row(&self, row: usize, entries: &[Entry]) -> bool {
-        matches!(
-            self.timeline.rows().get(row),
-            Some(Row::Message(entry)) if matches!(entries.get(*entry), Some(Entry::Compaction(_)))
-        )
     }
 
     fn is_wake_row(&self, row: usize, entries: &[Entry]) -> bool {
@@ -750,7 +778,7 @@ impl Transcript {
             return None;
         };
         match entries.get(*entry)? {
-            Entry::Notice(notice) => Some((*entry, notice)),
+            Entry::Notice(notice) if !notice.is_absorbed() => Some((*entry, notice)),
             _ => None,
         }
     }
@@ -776,9 +804,13 @@ impl Transcript {
     /// turn header keeps the gap above itself, so the gap folds away with
     /// the header of a turn that has no working.
     fn keeps_gap_below(&self, row: usize, entries: &[Entry]) -> bool {
+        let empty = matches!(
+            self.timeline.rows().get(row),
+            Some(Row::Message(entry)) if entries.get(*entry).is_some_and(|e| self.draws_nothing(e))
+        );
         let gap_goes_on =
             self.card_at(row + 1, entries).is_some() || self.is_explained_wake(row + 1, entries);
-        self.card_at(row, entries).is_none() || !gap_goes_on
+        !empty && (self.card_at(row, entries).is_none() || !gap_goes_on)
     }
 
     /// Whether `row` is a wake under a card: the run of rail rows right
@@ -1313,7 +1345,17 @@ impl Transcript {
         };
         match drawn {
             Row::Message(entry) => match &entries[*entry] {
+                shown if self.draws_nothing(shown) => div().into_any_element(),
                 Entry::Notice(_) => self.render_card(row, *entry, entries, handlers, cx),
+                Entry::Child(call) => {
+                    let started = entries[..*entry].iter().rev().find_map(|e| match e {
+                        Entry::Tool(tool) if tool.id() == call.call() => Some(tool.label()),
+                        _ => None,
+                    });
+                    let fallback = SharedString::from(started.unwrap_or_default().to_owned());
+                    let linked = self.linked(call);
+                    child_card::render(*entry, call, linked, fallback, &handlers.open, cx)
+                }
                 message => {
                     let attachments = self.attachments.get(*entry).map_or(&[][..], Vec::as_slice);
                     let shown = Shown {
@@ -1587,6 +1629,7 @@ fn markdown_parts(entry: &Entry) -> Vec<&str> {
         | Entry::Tool(_)
         | Entry::Compaction(_)
         | Entry::Surface(_)
+        | Entry::Child(_)
         | Entry::Wake => None,
     };
     whole.into_iter().collect()
@@ -1832,9 +1875,11 @@ fn render_message(
             .into_any_element(),
         Entry::Compaction(compaction) => compaction_divider(ix, *compaction, cx),
         // The timeline puts these in work rows, never message rows, and
-        // the transcript draws notices and surfaces itself.
-        Entry::Thought(_) | Entry::Tool(_) | Entry::Notice(_) | Entry::Surface(_) => {
-            div().into_any_element()
-        }
+        // the transcript draws notices, surfaces and children itself.
+        Entry::Thought(_)
+        | Entry::Tool(_)
+        | Entry::Notice(_)
+        | Entry::Surface(_)
+        | Entry::Child(_) => div().into_any_element(),
     }
 }

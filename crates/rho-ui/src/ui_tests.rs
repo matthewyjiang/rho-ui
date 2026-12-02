@@ -8035,10 +8035,12 @@ fn the_sidebar_resizes_from_its_edge() {
 
 /// A subagent's row in the background work opens its session, nested under
 /// its parent in the title bar: the subagent's messages as they come, and
-/// no composer, as only the subagent writes there. The parent's step in the
-/// title bar leads back. Once the run ends, its row in the ended work opens
-/// the session as saved, and still does after a restart, when neither the
-/// daemon's list nor its replay of the parent holds the run.
+/// no composer, as only its run writes there; once the run ends, the view
+/// attaches to it, and the composer shows. The parent's step in the title
+/// bar leads back.
+/// The run's row in the ended work opens the session as saved, and still
+/// does after a restart, when neither the daemon's list nor its replay of
+/// the parent holds the run.
 #[test]
 fn a_subagents_session_opens_nested_under_its_parent() {
     let mut ui = Harness::start("subagent", Script::default());
@@ -8098,11 +8100,8 @@ fn a_subagents_session_opens_nested_under_its_parent() {
         session.state() == &RunState::Idle
             && matches!(session.entries().last(), Some(Entry::Agent(m)) if m.text() == "Found the parser.")
     });
-    let app = ui.app.clone();
-    ui.wait_until("the end of the observe", |_, cx, _| {
-        app.read(cx)
-            .active_session()
-            .is_some_and(|view| view.read(cx).is_unloaded())
+    ui.wait_until("the view to attach once the run ended", |window, _, _| {
+        is_visible(window, "composer-attach") && !is_visible(window, "subagent-status")
     });
     ui.shot("ended");
 
@@ -8126,10 +8125,6 @@ fn a_subagents_session_opens_nested_under_its_parent() {
     });
     ui.click("background-ended-0");
     ui.wait_for_session("the subagent's session as saved", subagent_saved);
-    assert_eq!(
-        ui.label("subagent-runs-as"),
-        Some(format!("{SUBAGENT_AGENT} · {SUBAGENT_MODEL}"))
-    );
     ui.shot("reopened");
     restart_and_open_the_ended_run(ui, &parent);
 }

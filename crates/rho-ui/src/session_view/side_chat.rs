@@ -32,7 +32,7 @@ impl SessionView {
         }
         let why = match self.role {
             Role::Side(_) => Some("A side chat can't start another side chat."),
-            Role::Subagent(_) => Some("A subagent's session can't start a side chat."),
+            Role::Subagent(..) => Some("A subagent's session can't start a side chat."),
             Role::Main if !self.prompted => {
                 Some("A side chat starts after the session's first message.")
             }

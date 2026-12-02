@@ -131,6 +131,9 @@
 //!   whole result as a card, `subagent_result`, and the parent's daemon
 //!   turn tells the model, as for a process; a turn the parent runs reads
 //!   it instead, and says what it found.
+//! - The prompt "agents" splits the work as a lead does: it starts a
+//!   subagent as "subagent" does, and session [`AGENTS_SESSION`] on Claude
+//!   Code through a `sessions` call, then answers at once while both work.
 //! - [`FakeDaemon::deliver`] runs a turn of the daemon's own to its end,
 //!   as rho's daemon does to deliver work that finished while the session
 //!   was idle: a card, a read, and a reply.
@@ -345,6 +348,8 @@ use crate::{agent_settings::SettingValue, DaemonTarget, SessionId as UiSessionId
 
 mod auth;
 mod cards;
+mod children;
+pub use children::{AGENTS_SESSION, AGENTS_SESSION_TITLE};
 mod config;
 mod config_files;
 mod configured;
@@ -1166,26 +1171,9 @@ impl FakeDaemon {
     ///
     /// If the daemon has no session `parent`: the test has a bug.
     pub fn start_session(&self, parent: &str, id: &str, title: &str, started: Started) {
-        let mut state = self.service.lock();
-        let date = state.next_date();
-        let cwd = state
-            .sessions
-            .get(parent)
-            .unwrap_or_else(|| panic!("the fake daemon has no session {parent}"))
-            .cwd
-            .to_string_lossy()
-            .into_owned();
-        let mut session = FakeSession::new(&cwd, Some(title), date);
-        session.parent = Some(parent.to_owned());
-        if started == Started::Working {
-            session.turn = Some(state.next_turn());
-            session.state(JobState::Running);
-        }
-        session.publish(user_message(&format!("{id}-u1"), title));
-        if started == Started::Idle {
-            session.say(&format!("{id}-m1"), "Started.");
-        }
-        state.sessions.insert(id.to_owned(), session);
+        self.service
+            .lock()
+            .start_session(parent, id, title, started);
     }
 
     /// Gives session `id` a saved choice for the sessions it starts that
@@ -1683,23 +1671,21 @@ impl FakeDaemon {
             .unwrap_or_else(|| panic!("session runs no subagent to finish"));
         work.status = BackgroundStatus::Completed;
         let BackgroundItem::Subagent {
+            run,
             session: Some(child),
-            ..
         } = work.item.clone()
         else {
             panic!("the fake's subagents open their session as they start");
         };
         parent.report_background();
-        let result = Card::new(
-            &format!("Completed · {SUBAGENT_TASK}"),
-            &subagent_result(),
-            CardTone::Neutral,
-        );
+        let title = format!("Completed · {SUBAGENT_TASK}");
+        let result = Card::new(&title, &subagent_result(), CardTone::Neutral)
+            .about(children::result_info(&run, child.as_str(), &title));
         if parent.turn.is_none() {
             parent.wake(turn, &result, "The subagent found the parser.");
         } else {
             // The running turn reads it at its next boundary, and answers.
-            parent.publish(result.event());
+            parent.publish_card(&result);
             parent.say("m-sub-told", "The subagent found the parser.");
         }
         let child = state
@@ -1718,6 +1704,8 @@ pub(crate) struct Card {
     title: String,
     text: String,
     tone: CardTone,
+    /// What it is about, as a typed notification says.
+    about: Option<Box<NotificationInfo>>,
 }
 
 impl Card {
@@ -1726,6 +1714,15 @@ impl Card {
             title: title.to_owned(),
             text: text.to_owned(),
             tone,
+            about: None,
+        }
+    }
+
+    /// The card, about what `about` says.
+    fn about(self, about: Box<NotificationInfo>) -> Self {
+        Self {
+            about: Some(about),
+            ..self
         }
     }
 
@@ -2348,6 +2345,12 @@ impl FakeSession {
         self.publish_as(event, Stamp::Timed(None));
     }
 
+    /// Records result `card` and sends it to every attached client, with
+    /// what it is about when it says.
+    fn publish_card(&mut self, card: &Card) {
+        self.publish_as(card.event(), Stamp::Timed(card.about.clone()));
+    }
+
     /// Records notification card `card` and sends it to every attached
     /// client, as `sender` does.
     fn notify(&mut self, card: &FakeCard, sender: cards::Sender) {
@@ -2638,7 +2641,7 @@ impl FakeSession {
     /// about background work that ended. It runs until a steer ends it.
     fn wake(&mut self, turn: Turn, result: &Card, told: &str) {
         let id = self.begin_own_turn(turn);
-        self.publish(result.event());
+        self.publish_card(result);
         self.publish(SessionEvent::ThoughtChunk {
             message: MessageId::new(format!("th-{id}")),
             text: "Reading what ended.".to_owned(),
@@ -3424,6 +3427,29 @@ impl State {
         let newest = self.sessions.values().map(|session| session.updated_at);
         let now = unix_now();
         newest.max().map_or(now, |newest| now.max(newest + 1))
+    }
+
+    /// [`FakeDaemon::start_session`].
+    fn start_session(&mut self, parent: &str, id: &str, title: &str, started: Started) {
+        let date = self.next_date();
+        let cwd = self
+            .sessions
+            .get(parent)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {parent}"))
+            .cwd
+            .to_string_lossy()
+            .into_owned();
+        let mut session = FakeSession::new(&cwd, Some(title), date);
+        session.parent = Some(parent.to_owned());
+        if started == Started::Working {
+            session.turn = Some(self.next_turn());
+            session.state(JobState::Running);
+        }
+        session.publish(user_message(&format!("{id}-u1"), title));
+        if started == Started::Idle {
+            session.say(&format!("{id}-m1"), "Started.");
+        }
+        self.sessions.insert(id.to_owned(), session);
     }
 
     fn next_turn(&mut self) -> Turn {

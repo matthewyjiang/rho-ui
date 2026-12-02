@@ -30,7 +30,7 @@ The agent can ask you for a secret one of rho's MCP servers reads, such as an AP
 
 Processes, workflow runs and subagents a turn starts can outlive the turn. When one finishes, the daemon starts a turn of its own to give the model the result. rho-ui keeps a history of the work that ended, across restarts. Work that started and ended while rho-ui was closed isn't in it.
 
-A subagent's session opens read-only: only the subagent writes to it, and its questions come to the session that started it.
+A subagent's session is read-only while its run is under way: only the subagent writes to it, and its questions come to the session that started it. Once the run ends, you can follow it up there: on rho's own loop, the session takes your messages, and their questions come to you. The parent doesn't see that follow-up, and a subagent on Claude Code or Antigravity can't be continued.
 
 A process's output opens in the panel's Background tab.
 

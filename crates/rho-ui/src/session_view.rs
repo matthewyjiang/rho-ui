@@ -118,7 +118,9 @@ use crate::{
     sign_in::SignInSlot,
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
-    transcript::{find::Direction, ActionHandler, Handlers, ItemContent, MoveHandler, Transcript},
+    transcript::{
+        find::Direction, ActionHandler, Handlers, ItemContent, Linked, MoveHandler, Transcript,
+    },
     usage::UsageRing,
     work::Disclosure,
     workspaces::{Workspace, WorkspaceRef},
@@ -178,11 +180,22 @@ enum Role {
     /// A session the user started or opened, in the main pane.
     Main,
     /// A subagent's session, nested under the session that started it.
-    /// Only the subagent writes to it, so the view only watches.
-    Subagent(WeakEntity<SessionView>),
+    /// While its run writes it, the view only watches; once the run ended,
+    /// the user can follow it up.
+    Subagent(WeakEntity<SessionView>, Writer),
     /// A side chat: a fork of the session, shown in a tab of its right
     /// panel.
     Side(WeakEntity<SessionView>),
+}
+
+/// Who writes a subagent's session, as the view follows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Writer {
+    /// Its run: the view observes it, and takes no messages.
+    Run,
+    /// The user, once the run ended: the view attaches to it, on rho's own
+    /// loop, as the daemon continues no other runtime's.
+    User,
 }
 
 /// How the session's events reach the view, as its machine's connection
@@ -601,7 +614,7 @@ impl SessionView {
             cx,
         );
         Self {
-            role: Role::Subagent(parent.downgrade()),
+            role: Role::Subagent(parent.downgrade(), Writer::Run),
             title_bar: TitleBarSources {
                 projects: None,
                 _redraws: renamed,
@@ -731,9 +744,10 @@ impl SessionView {
         self
     }
 
-    /// Tells the transcript what the sessions its steps acted on are doing,
-    /// redrawing only when that changed: the sidebar changes far more often
-    /// than any one session.
+    /// Tells the transcript what the sessions its steps and children's
+    /// cards link to are and do, as their rows say, redrawing only when
+    /// that changed: the sidebar changes far more often than any one
+    /// session.
     fn sync_sessions(&mut self, cx: &mut Context<'_, Self>) {
         let Some((sidebar, _)) = &self.session_list else {
             return;
@@ -749,14 +763,30 @@ impl SessionView {
                 _ => None,
             })
             .collect();
+        let here = self.key();
         let sessions = named
             .into_iter()
             .filter_map(|id| {
                 let key = SessionKey::new(self.cwd.machine.clone(), id.clone());
-                Some((id.clone(), sidebar.session_status(&key)?))
+                let row = sidebar.row(&key)?;
+                let child = row
+                    .parent
+                    .as_ref()
+                    .filter(|parent| parent.id == here)
+                    .map(|parent| parent.child.clone());
+                let linked = Linked {
+                    title: row.title(),
+                    status: row.status(),
+                    runtime: row.runtime,
+                    child,
+                };
+                Some((id.clone(), linked))
             })
             .collect();
-        if self.transcript.set_sessions(sessions) {
+        if self
+            .transcript
+            .set_sessions(sessions, self.session.entries(), cx)
+        {
             cx.notify();
         }
     }
@@ -782,7 +812,7 @@ impl SessionView {
     pub(crate) fn parent(&self) -> Option<Entity<SessionView>> {
         match &self.role {
             Role::Main => None,
-            Role::Subagent(parent) | Role::Side(parent) => parent.upgrade(),
+            Role::Subagent(parent, _) | Role::Side(parent) => parent.upgrade(),
         }
     }
 
@@ -793,9 +823,21 @@ impl SessionView {
         Some(SharedString::from(why.to_owned()))
     }
 
-    /// Whether this is a subagent's session, which the view only watches.
+    /// Whether this is a subagent's session, nested under its parent.
     pub(crate) fn is_subagent(&self) -> bool {
-        matches!(self.role, Role::Subagent(_))
+        matches!(self.role, Role::Subagent(..))
+    }
+
+    /// Whether rho's own loop runs the session, as far as the daemon says:
+    /// only it continues a subagent's session once its run ended.
+    fn on_rho(&self) -> bool {
+        matches!(self.session.engine().runtime(), None | Some(Runtime::Rho))
+    }
+
+    /// Whether the view only watches the session, as a subagent's run
+    /// writes it: no composer, and the run's questions go to its parent.
+    pub(crate) fn observes(&self) -> bool {
+        matches!(self.role, Role::Subagent(_, Writer::Run))
     }
 
     /// Whether this is a side chat, in the right panel.
@@ -825,16 +867,24 @@ impl SessionView {
         })
     }
 
-    /// The daemon stopped sending this observed session's events, so what
-    /// it shows may be out of date: observe it again to read it afresh.
-    pub(crate) fn unload(&mut self) {
-        self.unloaded = true;
-    }
-
-    /// Whether [`Self::unload`] was called, for UI tests.
-    #[cfg(test)]
-    pub(crate) fn is_unloaded(&self) -> bool {
-        self.unloaded
+    /// The daemon stopped sending the session's events, as it unloaded
+    /// it. An observed subagent's run ended: on rho's own loop, the user
+    /// writes it from here, so the view attaches to it, which it returns
+    /// true for. Otherwise what it shows may be out of date: it is read
+    /// afresh once opened again.
+    pub(crate) fn unload(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let on_rho = self.on_rho();
+        match &mut self.role {
+            Role::Subagent(_, writer @ Writer::Run) if on_rho => {
+                *writer = Writer::User;
+                cx.notify();
+                true
+            }
+            _ => {
+                self.unloaded = true;
+                false
+            }
+        }
     }
 
     /// Whether the attach failed, so the view shows only why.
@@ -933,7 +983,7 @@ impl SessionView {
     /// Where the keyboard goes when the session is shown: its composer, or
     /// for a subagent's, which has none, the view.
     pub(crate) fn focus_target(&self, cx: &App) -> FocusHandle {
-        if self.is_subagent() {
+        if self.observes() {
             self.focus_handle.clone()
         } else {
             self.composer.focus_handle(cx)
@@ -1078,7 +1128,7 @@ impl SessionView {
             .update(cx, |composer, _| composer.set_mcp(link));
         Some(Follow {
             cursor: self.session.reattach(),
-            observe: self.is_subagent(),
+            observe: self.observes(),
         })
     }
 
@@ -1165,7 +1215,7 @@ impl SessionView {
     fn caught_up(&mut self, cx: &mut Context<'_, Self>) {
         // The daemon has the session loaded now, so it can say how its MCP
         // servers are doing.
-        if self.mcp.is_none() && !self.is_subagent() {
+        if self.mcp.is_none() && !self.observes() {
             let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
             let mcp = cx.new(|cx| {
                 let mut mcp = McpStatus::new(daemon, id, cx);
@@ -1665,7 +1715,7 @@ impl SessionView {
 
     fn stop(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // Only its parent stops a subagent's run.
-        if !self.is_busy() || self.is_subagent() {
+        if !self.is_busy() || self.observes() {
             return;
         }
         self.handoff_stopping();
@@ -1693,7 +1743,7 @@ impl SessionView {
     /// filled in while it is the same request. A subagent's session shows
     /// none: its questions go to its parent.
     fn sync_card(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let inputs = if self.is_subagent() {
+        let inputs = if self.observes() {
             &[]
         } else {
             self.session.inputs()
@@ -1959,7 +2009,11 @@ impl SessionView {
             self.added_dirs
                 .update(cx, |dirs, cx| dirs.set_kind(kind, cx));
         }
-        let hint = kind.placeholder_on(self.session.engine().external());
+        let hint = if self.is_subagent() {
+            SharedString::from("Message this agent")
+        } else {
+            kind.placeholder_on(self.session.engine().external())
+        };
         if hint != self.hint {
             self.hint = hint.clone();
             let input = self.composer.read(cx).input().clone();
@@ -2125,8 +2179,8 @@ impl SessionView {
         div()
             .flex_1()
             .min_h_0()
-            // A subagent's session has no composer to quote into.
-            .when(!self.is_subagent(), |this| {
+            // An observed session has no composer to quote into.
+            .when(!self.observes(), |this| {
                 this.capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
                     if event.button == MouseButton::Left {
                         this.offer_quote(event, window, cx);
@@ -2263,7 +2317,7 @@ impl SessionView {
                 .child(content)
                 .into_any_element()
         };
-        if self.is_subagent() {
+        if self.observes() {
             return wrap(
                 inner
                     .children(self.render_background(cx))
@@ -2336,9 +2390,9 @@ impl SessionView {
         )
     }
 
-    /// Where a subagent's session would have its composer: the agent and
-    /// model it runs as and how full its context is. Read-only, as only the
-    /// subagent writes.
+    /// Where an observed subagent's session would have its composer: the
+    /// agent and model it runs as, that it takes messages once its run
+    /// ends, when it will, and how full its context is.
     fn render_subagent_status(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let label = runs_as(
             self.session.agent(),
@@ -2362,6 +2416,16 @@ impl SessionView {
                     .truncate()
                     .child(label),
             )
+            .when(self.on_rho(), |this| {
+                this.child(
+                    div()
+                        .id("subagent-takes-messages")
+                        .test_support()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .child("Message it once its run ends"),
+                )
+            })
             .children(self.usage_ring(cx))
     }
 
@@ -2423,7 +2487,7 @@ impl SessionView {
             &self.sources(cx),
             Self::open_handler(cx.entity().downgrade()),
         )?;
-        if self.is_subagent() {
+        if self.observes() {
             return Some(list);
         }
         Some(list.stoppable(&self.stopping, Self::stop_handler(cx.entity().downgrade())))
@@ -2460,7 +2524,7 @@ impl SessionView {
                 let _ = back.update(cx, Self::unfollow_output);
             }),
         );
-        if this.is_subagent() {
+        if this.observes() {
             return surface;
         }
         surface.stoppable(&this.stopping, Self::stop_handler(view.downgrade()))
@@ -2899,6 +2963,7 @@ fn first_prompt(session: &Session) -> Option<String> {
         | Entry::Notice(_)
         | Entry::Compaction(_)
         | Entry::Surface(_)
+        | Entry::Child(_)
         | Entry::Wake => None,
     })?;
     let mut line: String = text

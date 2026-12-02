@@ -139,6 +139,7 @@ fn top_row() -> Rems {
 }
 
 mod children;
+pub(crate) use children::{child_meta, ends};
 mod filter;
 mod rail;
 
@@ -655,11 +656,6 @@ impl SidebarView {
     /// Session `id`'s row, if it is listed.
     pub(crate) fn row(&self, id: &SessionKey) -> Option<&Row> {
         self.list.row(id)
-    }
-
-    /// What session `id`'s row says of it, if it is listed and not at rest.
-    pub(crate) fn session_status(&self, id: &SessionKey) -> Option<Status> {
-        self.list.row(id)?.status()
     }
 
     /// The rows of the sessions `starter` started itself with session

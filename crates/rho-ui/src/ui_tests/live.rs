@@ -393,6 +393,7 @@ fn kinds(session: &Session, from: usize) -> Vec<&'static str> {
             Entry::Notice(_) => "notice",
             Entry::Compaction(_) => "compaction",
             Entry::Surface(_) => "surface",
+            Entry::Child(_) => "child",
             Entry::Wake => "wake",
         })
         .collect()

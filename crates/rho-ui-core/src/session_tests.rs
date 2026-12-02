@@ -82,6 +82,7 @@ fn texts(session: &Session) -> Vec<(&'static str, String)> {
             Entry::Notice(n) => ("notice", n.title().to_owned()),
             Entry::Compaction(_) => ("compaction", String::new()),
             Entry::Surface(shown) => ("surface", shown.surface().to_owned()),
+            Entry::Child(child) => ("child", child.call().to_owned()),
             Entry::Wake => ("wake", String::new()),
         })
         .collect()
@@ -134,8 +135,8 @@ fn a_sessions_call_names_its_session_and_where_its_header_says_it() {
         "content": [{"type": "text", "text": "{}"}, {"type": "session", "session": "w1"}]}),
     ));
     let tool = |session: &Session| match session.entries() {
-        [Entry::Tool(tool)] => tool.clone(),
-        other => panic!("one call: {other:?}"),
+        [Entry::Tool(tool), Entry::Child(_)] => tool.clone(),
+        other => panic!("one call and its session's card: {other:?}"),
     };
     let prompted = tool(&session);
     assert_eq!(prompted.session(), Some(&SessionId::from("w1")));
@@ -150,6 +151,64 @@ fn a_sessions_call_names_its_session_and_where_its_header_says_it() {
     session.apply(update(json!({"type": "tool_call", "id": "c1",
         "content": [{"type": "text", "text": "{}"}]})));
     assert_eq!(tool(&session).session(), None);
+}
+
+/// A call that starts a child places its card after it, once per child:
+/// a subagent an `agent` call runs, and the session a `sessions` call names
+/// first, which later calls on it don't place again. The card that
+/// delivers a subagent's result joins its child's card, and stays in the
+/// transcript, drawn by the child's, as it opens the turn that reads it.
+#[test]
+fn a_child_shows_once_as_a_card_that_its_result_joins() {
+    let mut session = Session::following(SessionId::from("lead"));
+    let call = |id: &str, link: serde_json::Value| {
+        update(
+            json!({"type": "tool_call", "id": id, "title": "agent", "kind": "other",
+            "status": "completed", "content": [{"type": "text", "text": "{}"}, link]}),
+        )
+    };
+    let subagent = json!({"type": "subagent", "run": "r1", "session": "sub-1"});
+    let worker = json!({"type": "session", "session": "w1"});
+    session.apply(call("c1", subagent));
+    session.apply(call("c2", worker.clone()));
+    session.apply(call("c3", worker));
+    session.apply(update(
+        json!({"type": "agent_message_chunk", "message": "m1",
+        "text": "Both are on it."}),
+    ));
+    let result = SessionUpdate {
+        notification: Some(
+            serde_json::from_value(json!({"id": "n-1", "urgency": "routine",
+                "subject": {"kind": "subagent", "run": "r1", "session": "sub-1"},
+                "items": [{"outcome": "succeeded",
+                    "subject": {"kind": "subagent", "run": "r1", "session": "sub-1"},
+                    "text": "Completed · explorer"}]}))
+            .expect("a valid notification"),
+        ),
+        ..update(json!({"type": "card", "title": "Completed · explorer",
+            "markdown": "14 callers in 6 files.", "plain": "", "tone": "success"}))
+    };
+    session.apply(result);
+    let rows: Vec<_> = texts(&session).into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(
+        rows,
+        ["tool", "child", "tool", "child", "tool", "agent", "notice"]
+    );
+    let children: Vec<&ChildCall> = session
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Child(child) => Some(child),
+            _ => None,
+        })
+        .collect();
+    let result = children[0].result().expect("the result joined its card");
+    assert_eq!(result.text.as_deref(), Some("14 callers in 6 files."));
+    assert!(children[1].result().is_none());
+    assert!(matches!(
+        session.entries().last(),
+        Some(Entry::Notice(notice)) if notice.is_absorbed()
+    ));
 }
 
 /// The replay can reach the UI before the attach response does. Nothing of

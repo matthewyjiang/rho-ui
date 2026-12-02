@@ -31,6 +31,7 @@ impl Entry {
             | Entry::Notice(_)
             | Entry::Compaction(_)
             | Entry::Surface(_)
+            | Entry::Child(_)
             | Entry::Wake => None,
         }
     }
