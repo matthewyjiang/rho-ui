@@ -6,7 +6,9 @@
 //!
 //! The dialog says what a field lacks beside it once the user typed there
 //! or tried to save; what the daemon refused, it says above its buttons.
-//! Test connection waits for rho to offer `rho/mcp/probe`.
+//! Test connection starts the server as the fields hold it
+//! (`rho/mcp/probe`), saving nothing; its result shows until a field
+//! changes.
 
 mod values;
 mod view;
