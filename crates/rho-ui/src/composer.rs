@@ -725,6 +725,9 @@ pub(crate) enum ComposerMode {
     Starting,
     /// A turn is running: Stop replaces Send, and Enter steers the turn.
     Stop,
+    /// The session's history is still loading: the box takes typing, and
+    /// Send is off, saying why, until it is all in.
+    Loading,
     /// The session takes no more turns, as one whose runtime lost its
     /// conversation: the box and Send are disabled.
     Closed,
@@ -733,7 +736,10 @@ pub(crate) enum ComposerMode {
 impl ComposerMode {
     /// Whether the box takes what the user types and attaches.
     fn takes_input(self) -> bool {
-        matches!(self, ComposerMode::Send | ComposerMode::Stop)
+        matches!(
+            self,
+            ComposerMode::Send | ComposerMode::Stop | ComposerMode::Loading
+        )
     }
 }
 
@@ -1080,6 +1086,7 @@ impl RenderOnce for Composer {
         let menu = self.render_menu(cx);
         let unsendable = !self.state.read(cx).can_send(cx);
         let starting = self.mode == ComposerMode::Starting;
+        let loading = self.mode == ComposerMode::Loading;
         let takes_input = self.mode.takes_input();
         let text_box = self.render_text_box(cx);
         let attach = self.render_attach(cx);
@@ -1101,8 +1108,12 @@ impl RenderOnce for Composer {
                 .icon(IconName::ArrowUp)
                 .rounded(ButtonRounded::Large)
                 .accessibility_label("Send")
-                .tooltip("Send (Enter)")
-                .disabled(unsendable || !self.mode.takes_input())
+                .tooltip(if loading {
+                    "Loading session…"
+                } else {
+                    "Send (Enter)"
+                })
+                .disabled(unsendable || self.mode != ComposerMode::Send)
                 .loading(starting)
                 .on_click(move |_, window, cx| on_send(window, cx))
         };

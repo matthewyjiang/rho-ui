@@ -2393,6 +2393,12 @@ impl SessionView {
                         &self.composer,
                         if self.not_restored().is_some() {
                             ComposerMode::Closed
+                        } else if matches!(self.loading, Loading::Attaching | Loading::Replaying(_))
+                        {
+                            // Until the replay is in, the session has no state
+                            // yet, or a past turn's, so `send` takes nothing
+                            // and a busy state is no turn to stop.
+                            ComposerMode::Loading
                         } else if busy {
                             ComposerMode::Stop
                         } else {

@@ -1110,6 +1110,37 @@ fn last_reply(ui: &mut Harness) -> String {
     }
 }
 
+/// A saved session takes typing while its history loads, but Send is off
+/// until the replay is in, so Enter can't drop the message unsaid; then
+/// it goes.
+#[test]
+fn a_loading_session_holds_send_until_its_history_is_in() {
+    let mut ui = Harness::start("loading-send", Script::default());
+    ui.fake().hold(Answers::Attaches);
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-old")
+    });
+    ui.click("session-local-old");
+    ui.wait_for_daemon("the attach waiting", |fake| {
+        fake.waiting(Answers::Attaches) == 1
+    });
+    ui.type_in("hello");
+    ui.wait_until("Send off while the session loads", |window, _, _| {
+        is_visible(window, "composer-send") && !is_usable(window, "composer-send")
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    assert_eq!(ui.composer_text(), "hello", "Enter keeps the message");
+    assert_eq!(ui.fake().prompts("old"), 0, "nothing is sent");
+    ui.act(|window, cx| window.hover("composer-send", cx));
+    // Past the tooltip's delay, so the shot shows why Send is off.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("loading");
+
+    ui.fake().release(Answers::Attaches);
+    ui.click("composer-send");
+    ui.wait_for_daemon("the message sent", |fake| fake.prompts("old") == 1);
+}
+
 /// While the provider makes the turn wait, the turn's header says why and
 /// for how long, and the agent's plan shows above the composer, folded
 /// until its heading is clicked. A response the provider discarded leaves
