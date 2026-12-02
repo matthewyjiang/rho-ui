@@ -347,7 +347,7 @@ pub(crate) struct Transcript {
     /// The paths the session mentions, and which are files.
     links: Entity<PathLinks>,
     /// The sessions its steps and children's cards link to, as the
-    /// sidebar says them ([`Self::set_sessions`]).
+    /// sidebar says or last said them ([`Self::set_sessions`]).
     sessions: HashMap<SessionId, Linked>,
     /// Per entry: a message's text, or a card's body, with one for each
     /// part of a reply; none for anything else.
@@ -551,14 +551,23 @@ impl Transcript {
     }
 
     /// The sessions the steps and children's cards link to are as
-    /// `sessions` says; whether that changed what they show. A child's card
-    /// is measured again, as what it says can change its height.
+    /// `sessions` says; whether that changed what they show. One it no
+    /// longer lists, as rho stops listing a subagent's run a while after it
+    /// ended, keeps the title it last had, at rest. A child's card is
+    /// measured again, as what it says can change its height.
     pub(crate) fn set_sessions(
         &mut self,
-        sessions: HashMap<SessionId, Linked>,
+        mut sessions: HashMap<SessionId, Linked>,
         entries: &[Entry],
         cx: &mut App,
     ) -> bool {
+        for (id, gone) in &self.sessions {
+            sessions.entry(id.clone()).or_insert_with(|| Linked {
+                status: None,
+                listed: false,
+                ..gone.clone()
+            });
+        }
         if self.sessions == sessions {
             return false;
         }
@@ -578,7 +587,8 @@ impl Transcript {
         }
     }
 
-    /// What the sidebar says of the session `call` links, if it lists it.
+    /// What the sidebar says or last said of the session `call` links, if
+    /// it ever listed it.
     fn linked(&self, call: &ChildCall) -> Option<&Linked> {
         self.sessions.get(call.link().session()?)
     }

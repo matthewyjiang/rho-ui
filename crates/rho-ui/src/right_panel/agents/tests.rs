@@ -68,10 +68,11 @@ fn titles(section: &Section<'_, '_>) -> Vec<String> {
 }
 
 /// An agent waiting for the user, or that can't go on without them, needs
-/// you; a subagent whose run is over, or a session whose PR merged or
-/// closed, is finished; the rest are in progress, a session at rest with
-/// an open PR or none among them. Each part keeps the sidebar's order, and
-/// an empty part is left out.
+/// you; a subagent whose run is over, a session whose PR merged or closed,
+/// or one at rest with no PR is finished, and works its way back to in
+/// progress; the rest are in progress, a session at rest with an open PR
+/// among them. Each part keeps the sidebar's order, and an empty part is
+/// left out.
 #[test]
 fn agents_fall_in_parts_by_what_they_need() {
     use PullRequestState::{Closed, Merged, Open};
@@ -86,6 +87,9 @@ fn agents_fall_in_parts_by_what_they_need() {
         started("s4", Some(Status::Done), Some(&closed)),
         subagent("a3", Some(Status::Queued(None))),
         subagent("a4", Some(Status::Ended(RunEnd::Done))),
+        started("s5", Some(Status::Done), None),
+        started("s6", None, None),
+        started("s7", Some(Status::Working(now)), None),
     ];
     let got: Vec<(Stage, Vec<String>)> = sections(&agents)
         .iter()
@@ -93,8 +97,8 @@ fn agents_fall_in_parts_by_what_they_need() {
         .collect();
     let want = [
         (Stage::NeedsYou, vec!["s1", "s3"]),
-        (Stage::InProgress, vec!["a1", "s2", "a3"]),
-        (Stage::Finished, vec!["a2", "s4", "a4"]),
+        (Stage::InProgress, vec!["a1", "s2", "a3", "s7"]),
+        (Stage::Finished, vec!["a2", "s4", "a4", "s5", "s6"]),
     ]
     .map(|(stage, titles)| (stage, titles.into_iter().map(String::from).collect()));
     assert_eq!(got, want);
