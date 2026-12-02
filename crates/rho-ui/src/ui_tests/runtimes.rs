@@ -1,0 +1,237 @@
+//! Sessions on another runtime than rho's own loop: the composer's model
+//! picker, grouped by runtime, which opens a new session on Claude Code;
+//! what such a session greys out; and the one whose conversation Claude
+//! Code couldn't restore (`fake_daemon/runtimes.rs`).
+
+use rho_ui_core::fake_daemon::{runtimes::LOST_PROMPT, RuntimeMethods};
+use rho_ui_core::Runtime;
+
+use super::*;
+
+/// Claude Code's model `name`, as rho-ui names it.
+fn claude(name: &str) -> ModelRef {
+    ModelRef::new("claude-code", name)
+}
+
+/// Shoots the window as `step` once the search field's spinner, which
+/// GPUI Kit keeps for 100 ms after each search, is gone.
+fn shoot_settled(ui: &mut Harness, step: &str) {
+    ui.cx.advance_clock(Duration::from_millis(200));
+    ui.frame();
+    ui.shot(step);
+}
+
+/// The draft's session, once it is followed on `runtime` with `model`.
+fn wait_for_draft_on(ui: &mut Harness, runtime: Runtime, model: Option<&ModelRef>) {
+    ui.wait_until("the draft's session on the runtime", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            draft.read(cx).session().is_some_and(|session| {
+                !session.is_replaying()
+                    && session.engine().runtime() == Some(runtime)
+                    && model.is_none_or(|model| {
+                        session
+                            .options()
+                            .is_some_and(|options| options.model().current() == model)
+                    })
+            })
+        })
+    });
+}
+
+/// Opens a new session's draft, and from its picker moves it to Claude
+/// Code's model `name`, found by searching for it.
+fn draft_on_claude(ui: &mut Harness, name: &str) {
+    ui.open_draft();
+    ui.click("config-panel");
+    ui.wait_until("the runtimes", |window, _, _| {
+        is_visible(window, "model-runtime-claude-code")
+    });
+    ui.act(|window, cx| window.input(name, cx));
+    ui.wait_until("the match", |window, _, _| {
+        is_visible(window, format!("model-claude-code/{name}"))
+            && !is_visible(window, "model-fake/small")
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    wait_for_draft_on(ui, Runtime::ClaudeCode, Some(&claude(name)));
+}
+
+/// A new session's picker lists each runtime's models under its heading,
+/// one this machine can't run greyed out with the daemon's reason; picking
+/// one of Claude Code's reopens the draft's session there, with that model,
+/// and the message sent from it runs there. That session greys out what
+/// only rho's loop does: Edit on its messages, attaching, rho's models,
+/// its reasoning; another of Claude Code's models switches it.
+#[test]
+fn a_claude_code_model_starts_a_claude_code_session() {
+    let mut ui = Harness::start("runtime-picker", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.open_draft();
+    ui.click("config-panel");
+    ui.wait_until("every runtime", |window, _, _| {
+        ["model-runtime-rho", "model-runtime-claude-code"]
+            .into_iter()
+            .all(|header| is_visible(window, header))
+            && is_visible(window, "model-fake/small")
+    });
+    ui.act(|window, _| {
+        assert!(is_visible(window, "model-reason-antigravity"));
+        assert!(!is_visible(window, "model-antigravity-default"));
+    });
+    assert_eq!(ui.fake().runtime_lists(), 1);
+    shoot_settled(&mut ui, "draft");
+
+    // Searching keeps the headings over their matches.
+    ui.act(|window, cx| window.input("opus", cx));
+    ui.wait_until("the match", |window, _, _| {
+        is_visible(window, "model-claude-code/opus") && !is_visible(window, "model-fake/small")
+    });
+    shoot_settled(&mut ui, "search");
+    ui.act(|window, cx| window.press("enter", cx));
+    wait_for_draft_on(&mut ui, Runtime::ClaudeCode, Some(&claude("opus")));
+    assert_eq!(ui.fake().asked_runtime(), Some(Runtime::ClaudeCode));
+    ui.wait_until("the panel closed", |window, _, _| {
+        !is_visible(window, "model-runtime-claude-code")
+    });
+    shoot_settled(&mut ui, "picked");
+
+    ui.send("Plan the port of lex.rs to logos.");
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the reply", |session| {
+        session.engine().runtime() == Some(Runtime::ClaudeCode)
+            && !session.state().is_busy()
+            && matches!(session.entries().last(), Some(Entry::Agent(_)))
+    });
+    let session = ui.session();
+    assert_eq!(
+        ui.fake().engine(session.id().as_str()),
+        Some(Runtime::ClaudeCode)
+    );
+    let prompt = session
+        .entries()
+        .iter()
+        .position(|entry| matches!(entry, Entry::User(_)))
+        .expect("the prompt");
+    let edit = SharedString::from(format!("edit-{prompt}"));
+    ui.wait_until("Edit greyed out", |window, _, _| {
+        window.try_find(edit.clone()).is_some() && !is_usable(window, edit.clone())
+    });
+    ui.act(|window, _| {
+        assert!(is_visible(window, "runtime-note"));
+        assert!(is_visible(window, "title-runtime"));
+        assert!(!is_usable(window, "composer-attach"));
+    });
+
+    // The runtime is fixed: rho's models are greyed out, Claude Code's
+    // switch.
+    ui.click("config-panel");
+    ui.wait_until("the open session's picker", |window, _, _| {
+        is_visible(window, "model-claude-code/sonnet") && is_visible(window, "model-reason-rho")
+    });
+    // Claude Code sets its own reasoning: the panel says so.
+    ui.act(|window, _| assert!(is_visible(window, "config-model-settings-fixed")));
+    shoot_settled(&mut ui, "open");
+    // A greyed-out row takes no pick: the panel stays open on it.
+    ui.click("model-fake/small");
+    ui.act(|window, _| assert!(is_visible(window, "model-claude-code/sonnet")));
+    ui.click("model-claude-code/sonnet");
+    let sonnet = claude("sonnet");
+    ui.wait_for_session("Sonnet", |session| {
+        session
+            .options()
+            .is_some_and(|options| options.model().current() == &sonnet)
+    });
+}
+
+/// A Claude Code session whose own copy of the conversation is gone takes
+/// no more turns: it says so, and Start fresh opens a new draft on Claude
+/// Code in the same project.
+#[test]
+fn a_lost_conversation_starts_fresh_on_the_same_runtime() {
+    let mut ui = Harness::start("runtime-lost", Script::default());
+    draft_on_claude(&mut ui, "default");
+    ui.send(LOST_PROMPT);
+    ui.wait_for_session("the lost conversation", |session| {
+        matches!(session.state(), RunState::NotRestored(_))
+    });
+    ui.wait_until("the card, the composer off", |window, _, _| {
+        is_visible(window, "not-restored") && !is_usable(window, "composer-send")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "turn-error")));
+    ui.shot("lost");
+
+    let lost = ui.session().id().clone();
+    ui.click("start-fresh");
+    wait_for_draft_on(&mut ui, Runtime::ClaudeCode, None);
+    assert_eq!(ui.fake().asked_runtime(), Some(Runtime::ClaudeCode));
+    ui.wait_until("a new draft", |_, cx, app| {
+        app.draft()
+            .and_then(|draft| draft.read(cx).session().map(|session| session.id().clone()))
+            .is_some_and(|id| id != lost)
+    });
+}
+
+/// A daemon from before runtimes lists none: the picker is rho's models
+/// alone, as it was, and a session opens without naming a runtime.
+#[test]
+fn an_older_daemon_lists_rho_models_alone() {
+    let script = Script {
+        runtimes: RuntimeMethods::Absent,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("runtime-absent", script);
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.open_draft();
+    ui.click("config-panel");
+    ui.wait_until("rho's models", |window, _, _| {
+        is_visible(window, "model-fake/small")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "model-runtime-rho")));
+    assert_eq!(ui.fake().asked_runtime(), None);
+}
+
+/// A draft moved to another machine opens there on rho's own loop: the
+/// runtime picked may not run there, and a rho from before runtimes would
+/// ignore it and run its own loop under the picked runtime's name.
+#[test]
+fn a_draft_moved_to_another_machine_opens_on_rho() {
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script {
+        runtimes: RuntimeMethods::Absent,
+        ..Script::default()
+    });
+    let DaemonTarget::Socket(remote_socket) = remote.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("box")];
+    let mut ui = Harness::open_with(
+        "runtime-moved",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_sockets: vec![("box".to_owned(), remote_socket)],
+            ..Machines::default()
+        },
+    );
+    draft_on_claude(&mut ui, "opus");
+    ui.click("project-machine");
+    click_menu_item(&mut ui, "box");
+    ui.wait_until("the draft on the box, on rho", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.cwd().machine == MachineId::remote("box")
+                && draft.runtime() == Runtime::Rho
+                && draft
+                    .session()
+                    .is_some_and(|session| !session.is_replaying())
+        })
+    });
+    assert_eq!(remote.asked_runtime(), None, "no runtime goes to the box");
+    // The box's daemon lasts the test.
+    drop(remote);
+}

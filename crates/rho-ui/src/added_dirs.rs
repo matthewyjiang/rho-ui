@@ -95,6 +95,9 @@ pub(crate) struct AddedDirs {
     kind: Kind,
     /// `None` in a view that only lists them; see [`DirsAccess`].
     form: Option<AddForm>,
+    /// Why the session's runtime can't reach another directory, as the
+    /// daemon says: the list shows it in place of the form.
+    refused: Option<SharedString>,
     /// The title bar the button sits in, whose step says whether a lead's
     /// button counts its projects. The view the bar is in redraws this as
     /// the step changes.
@@ -207,6 +210,7 @@ impl AddedDirs {
             indices: Vec::new(),
             kind,
             form,
+            refused: None,
             title_fit: None,
         };
         this.reindex(cx);
@@ -272,6 +276,19 @@ impl AddedDirs {
     pub(crate) fn set_kind(&mut self, kind: Kind, cx: &mut Context<'_, Self>) {
         if self.kind != kind {
             self.kind = kind;
+            cx.notify();
+        }
+    }
+
+    /// Says why the session's runtime can't reach another directory, from
+    /// its engine; `None` when it can.
+    pub(crate) fn set_refused(
+        &mut self,
+        refused: Option<SharedString>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.refused != refused {
+            self.refused = refused;
             cx.notify();
         }
     }
@@ -370,21 +387,34 @@ impl AddedDirs {
             .w(rems(26.))
             .gap(space::SIBLING)
             .child(section(heading(dirs.kind), dirs.render_listed(cx), cx))
-            .when_some(dirs.form.as_ref(), |content, form| {
-                content
-                    .children(dirs.render_offer(this, form, cx))
-                    .child(render_box(this, form))
-                    .when_some(form.error.clone(), |content, why| {
-                        content.child(
-                            div()
-                                .id("added-dirs-error")
-                                .test_support()
-                                .text_xs()
-                                .text_color(cx.theme().danger)
-                                .child(why),
-                        )
-                    })
+            .when_some(dirs.refused.clone(), |content, why| {
+                content.child(
+                    div()
+                        .id("added-dirs-refused")
+                        .test_support()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(why),
+                )
             })
+            .when_some(
+                dirs.form.as_ref().filter(|_| dirs.refused.is_none()),
+                |content, form| {
+                    content
+                        .children(dirs.render_offer(this, form, cx))
+                        .child(render_box(this, form))
+                        .when_some(form.error.clone(), |content, why| {
+                            content.child(
+                                div()
+                                    .id("added-dirs-error")
+                                    .test_support()
+                                    .text_xs()
+                                    .text_color(cx.theme().danger)
+                                    .child(why),
+                            )
+                        })
+                },
+            )
             .into_any_element()
     }
 

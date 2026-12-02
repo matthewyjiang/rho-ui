@@ -52,6 +52,7 @@ mod handoff;
 mod history;
 pub(crate) use history::{HistoryShown, Moves};
 mod rewind_dialog;
+mod runtime;
 mod side_chat;
 
 use std::{collections::HashSet, rc::Rc, time::Duration};
@@ -80,9 +81,10 @@ use gpui_kit::{
     Window,
 };
 use rho_ui_core::{
-    surface::SurfaceAction, Answer, Attached, Attachment, BackgroundId, Continuity, Cursor, Daemon,
-    DaemonError, Entry, InputId, JobActivity, Location, Prompt, PromptKey, PullRequestId, Run,
-    RunState, Session, SessionId, SessionUpdate, SteerId, SurfaceActionError, TurnId, Unsteered,
+    surface::SurfaceAction, Answer, Attached, Attachment, BackgroundId, Capability, Continuity,
+    Cursor, Daemon, DaemonError, Entry, InputId, JobActivity, Location, Prompt, PromptKey,
+    PullRequestId, Run, RunState, Runtime, Session, SessionId, SessionUpdate, SteerId,
+    SurfaceActionError, TurnId, Unsteered,
 };
 
 use self::find_bar::FindBar;
@@ -111,7 +113,7 @@ use crate::{
     rail,
     right_panel::Visibility,
     session_list::{Activity, LiveSession, NEW_SESSION, UNTITLED},
-    session_settings::{model_summary, Availability, SessionSettings, SettingsEvent, Turn},
+    session_settings::{model_summary, Availability, Scope, SessionSettings, SettingsEvent, Turn},
     sidebar::SidebarView,
     sign_in::SignInSlot,
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
@@ -166,6 +168,9 @@ pub(crate) enum SessionEvent {
     SideChat(Option<Prompt>),
     /// This side chat's tab closed and its turn has ended: delete it.
     Discard,
+    /// Start a new session on `Runtime` in this one's project, as one
+    /// whose runtime lost its conversation offers.
+    StartFresh(Runtime),
 }
 
 /// Who writes the session, and where its view sits.
@@ -331,9 +336,10 @@ pub(crate) struct SessionView {
     /// `None` once the view follows the session again, so the app hears of
     /// it when it has caught up, whatever changed.
     reported: Option<LiveSession>,
-    /// The kind of session the composer's placeholder and the added
-    /// directories are worded for.
+    /// The kind of session the added directories are worded for.
     kind: Kind,
+    /// What the empty composer reads, for the session's kind and runtime.
+    hint: SharedString,
     /// A request failed outside a turn, such as a settings change.
     error: Option<String>,
     /// The surfaces the session's `ui` calls showed.
@@ -423,6 +429,7 @@ impl SessionView {
                 daemon.clone(),
                 session.id().clone(),
                 session.options(),
+                Scope::Session,
                 window,
                 cx,
             )
@@ -484,6 +491,7 @@ impl SessionView {
             waiting_since: None,
             reported: None,
             kind: Kind::Session,
+            hint: Kind::Session.placeholder().into(),
             error: None,
             surfaces: Surfaces::default(),
             plan: Disclosure::default(),
@@ -778,6 +786,13 @@ impl SessionView {
         }
     }
 
+    /// Why the session's runtime can't do `capability`, as the daemon
+    /// says; `None` when it can, or before the daemon says.
+    pub(crate) fn unavailable(&self, capability: Capability) -> Option<SharedString> {
+        let why = self.session.engine().unavailable(capability)?;
+        Some(SharedString::from(why.to_owned()))
+    }
+
     /// Whether this is a subagent's session, which the view only watches.
     pub(crate) fn is_subagent(&self) -> bool {
         matches!(self.role, Role::Subagent(_))
@@ -841,6 +856,7 @@ impl SessionView {
                 .session
                 .options()
                 .map(|_| self.session.added_dirs().to_vec()),
+            runtime: self.session.engine().runtime(),
         }
     }
 
@@ -933,6 +949,9 @@ impl SessionView {
         // follows it again.
         if matches!(self.link, Link::Lost | Link::Refused(_)) {
             return Activity::Idle;
+        }
+        if self.not_restored().is_some() {
+            return Activity::Lost;
         }
         match (self.waiting_since, self.busy_since) {
             (Some(since), _) => Activity::Waiting(since),
@@ -1276,6 +1295,8 @@ impl SessionView {
             _ => {}
         }
         if let Some(mcp) = &self.mcp {
+            let refused = self.unavailable(Capability::McpReload);
+            mcp.update(cx, |mcp, cx| mcp.set_reload_refused(refused, cx));
             if busy {
                 mcp.update(cx, McpStatus::turn_began);
             } else {
@@ -1331,6 +1352,7 @@ impl SessionView {
         };
         if self.outgoing.is_some()
             || !matches!(self.loading, Loading::Ready)
+            || self.not_restored().is_some()
             || !self.composer.read(cx).can_send(cx)
         {
             return;
@@ -1348,10 +1370,14 @@ impl SessionView {
             .update(cx, |composer, cx| composer.take(window, cx));
         if !self.session.state().is_busy() {
             self.submit(prompt, window, cx);
-        } else if prompt.attachments().is_empty() && self.session.held().is_none() {
+        } else if prompt.attachments().is_empty()
+            && self.session.held().is_none()
+            && self.unavailable(Capability::Steer).is_none()
+        {
             self.steer(prompt.into_parts().0, window, cx);
         } else {
-            // After a held message, a steer would reach the model first.
+            // After a held message, a steer would reach the model first; a
+            // runtime that takes no input mid-turn reads it after the turn.
             let ended = self.session.ended_turn().cloned();
             self.hold(prompt, ended, window, cx);
         }
@@ -1896,12 +1922,18 @@ impl SessionView {
         };
         self.settings.update(cx, |settings, cx| {
             settings.sync(self.session.options(), window, cx);
+            settings.set_engine(self.session.engine(), window, cx);
             settings.sync_started(self.session.started_session_defaults(), cx);
             settings.set_allowed(allowed, cx);
             settings.set_turn(turn, cx);
         });
+        let dirs_refused = self.unavailable(Capability::AddDirectory);
+        self.added_dirs
+            .update(cx, |dirs, cx| dirs.set_refused(dirs_refused, cx));
+        let attach_refused = self.unavailable(Capability::Attachments);
         self.composer.update(cx, |composer, cx| {
             composer.set_commands(self.session.commands(), cx);
+            composer.set_attach_refused(attach_refused, cx);
         });
         self.added_dirs.update(cx, |dirs, cx| {
             dirs.sync(self.session.added_dirs(), cx);
@@ -1922,16 +1954,17 @@ impl SessionView {
     /// learn as its replay says its agent.
     fn sync_kind(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let kind = self.kind(cx);
-        if kind == self.kind {
-            return;
+        if kind != self.kind {
+            self.kind = kind;
+            self.added_dirs
+                .update(cx, |dirs, cx| dirs.set_kind(kind, cx));
         }
-        self.kind = kind;
-        self.added_dirs
-            .update(cx, |dirs, cx| dirs.set_kind(kind, cx));
-        let input = self.composer.read(cx).input().clone();
-        input.update(cx, |input, cx| {
-            input.set_placeholder(kind.placeholder(), window, cx);
-        });
+        let hint = kind.placeholder_on(self.session.engine().external());
+        if hint != self.hint {
+            self.hint = hint.clone();
+            let input = self.composer.read(cx).input().clone();
+            input.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+        }
     }
 
     /// Paths the transcript names turned out to be files, or a link to one
@@ -1967,6 +2000,9 @@ impl SessionView {
                 self.session.set_options(options.clone());
             }
             SettingsEvent::Failed(message) => self.error = Some(message.clone()),
+            // An open session's runtime is fixed: its picker offers no
+            // other runtime's models.
+            SettingsEvent::Runtime { .. } => {}
         }
         self.after_change(window, cx);
     }
@@ -2273,10 +2309,14 @@ impl SessionView {
                 }))
                 .children(self.render_steers(cx))
                 .children(self.render_held(cx))
+                .children(self.render_not_restored(cx))
+                .children(self.render_runtime_note(cx))
                 .child(
                     Composer::new(
                         &self.composer,
-                        if busy {
+                        if self.not_restored().is_some() {
+                            ComposerMode::Closed
+                        } else if busy {
                             ComposerMode::Stop
                         } else {
                             ComposerMode::Send
@@ -2330,7 +2370,8 @@ impl SessionView {
     /// the panel it sits in shows the session it forks.
     fn usage_ring(&self, cx: &Context<'_, Self>) -> Option<UsageRing> {
         let ring = UsageRing::new(self.session.usage()?.clone());
-        if self.is_side() {
+        // A runtime that reports no context has no Context surface to open.
+        if self.is_side() || self.unavailable(Capability::ContextReports).is_some() {
             return Some(ring);
         }
         let view = cx.entity().downgrade();
@@ -2557,7 +2598,9 @@ impl SessionView {
             above.push(view);
         }
         let tag = self.machines.read(cx).remote_tag(&self.key().machine);
-        let mut bar = TitleBar::new(&self.projects(cx), self.title()).machine(tag);
+        let mut bar = TitleBar::new(&self.projects(cx), self.title())
+            .machine(tag)
+            .runtime(self.session.engine().external());
         let this = cx.entity().downgrade();
         if !self.in_no_project(cx) {
             bar = bar.on_project({

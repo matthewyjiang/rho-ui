@@ -1,10 +1,12 @@
 //! The session settings in the composer footer, laid out by what rho lets a
 //! session change. The permission mode sits on the left as a menu. On the
-//! right, one button names the model and its reasoning and opens a panel: the
-//! model list with search, beside the reasoning levels and fast mode. A search
-//! that matches no model offers to refresh the model lists, which the
-//! session's daemon fetches again; the new models then join the list, still
-//! searched for what was typed. Under
+//! right, one button names the model and its reasoning, and the runtime
+//! when it isn't rho's, and opens a panel: the model list with search,
+//! grouped by runtime (see [`model_list`]), beside the reasoning levels and
+//! fast mode. A search that matches no model offers to refresh the model
+//! lists, which the session's daemon fetches again; the new models then
+//! join the list, still searched for what was typed. What the session's
+//! runtime can't do is greyed out with the daemon's reason. Under
 //! them, once the session has said what they open with, the mode and model of
 //! the sessions it starts.
 //!
@@ -17,6 +19,7 @@
 //! [`SessionSettings::sync_started`], not in the answer, and the section says
 //! when a change to it waits for the turn.
 
+mod model_list;
 mod started;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -24,30 +27,29 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    label::Label,
-    list::{List, ListDelegate, ListEvent, ListItem, ListState},
+    list::{List, ListEvent, ListItem, ListState},
     menu::{DropdownMenu as _, PopupMenuItem},
     popover::Popover,
     separator::Separator,
     switch::Switch,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _,
-    StyledExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, Anchor, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Subscription, Task, WeakEntity, Window,
+    div, rems, Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
+    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Choices, Daemon, ModelChoice, ModelListKind, ModelRef, ModelRefreshOutcome,
-    ModelRefreshResponse, OptionChange, PermissionMode, ReasoningLevel, SessionId, SessionOptions,
-    StartedSessionChange, StartedSessionDefaults,
+    Capability, Choices, Daemon, Engine, ModelChoice, ModelRef, OptionChange, PermissionMode,
+    ReasoningLevel, Runtime, RuntimeInfo, SessionId, SessionOptions, StartedSessionChange,
+    StartedSessionDefaults,
 };
 
-use crate::design::{ghost_on_secondary, space, CHROME, TOOL};
-use crate::model_refresh::{sentence, ModelRefresh};
-use crate::session_list::contains_ignore_case;
+use crate::design::{ghost_on_secondary, space, CHROME};
+use crate::model_refresh::ModelRefresh;
+pub(crate) use model_list::Scope;
+use model_list::{set_refresh, Catalog, ModelList, Pick, Runtimes, SearchRefresh};
 use started::Applies;
 
 /// Whether the user can change settings right now.
@@ -75,6 +77,13 @@ pub(crate) enum SettingsEvent {
     /// The daemon refused it, in these words; the controls show the old
     /// values again.
     Failed(String),
+    /// In a draft, the user picked a model of another runtime: open the
+    /// draft's session again on `runtime`, then switch it to `model`, or
+    /// leave it on the runtime's default with `None`.
+    Runtime {
+        runtime: Runtime,
+        model: Option<ModelRef>,
+    },
 }
 
 /// The settings controls for one session, shared by its session view or draft.
@@ -100,8 +109,25 @@ pub(crate) struct SessionSettings {
     /// The model picker list, kept so its search and scroll survive a value
     /// update.
     models: Option<ModelPicker>,
+    /// Where the picker is, which says what it does with another runtime's
+    /// models.
+    scope: Scope,
+    /// The runtimes the daemon listed, with rho's own models; `None` until
+    /// it answers, and from a daemon before rho 3.10, which lists none.
+    runtimes: Option<Listed>,
+    /// What runs the session, and what it can't do, as it last said.
+    engine: Engine,
+    /// The runtime the session was opened on, until its engine says.
+    opened_on: Runtime,
     /// Whether the settings panel is open.
     open: bool,
+}
+
+/// What the daemon listed for a picker grouped by runtime.
+struct Listed {
+    runtimes: Vec<RuntimeInfo>,
+    /// rho's own models, for a session on another runtime.
+    rho_models: Vec<ModelChoice>,
 }
 
 struct ModelPicker {
@@ -112,10 +138,13 @@ struct ModelPicker {
 impl EventEmitter<SettingsEvent> for SessionSettings {}
 
 impl SessionSettings {
+    /// The controls for `session`, whose picker is in `scope`; see
+    /// [`Self::scope`].
     pub(crate) fn new(
         daemon: Daemon,
         session: SessionId,
         options: Option<&SessionOptions>,
+        scope: Scope,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -130,10 +159,116 @@ impl SessionSettings {
             started: None,
             started_shown: None,
             models: None,
+            scope,
+            runtimes: None,
+            engine: Engine::default(),
+            opened_on: Runtime::Rho,
             open: false,
         };
         settings.sync(options, window, cx);
+        settings.list_runtimes(window, cx);
         settings
+    }
+
+    /// Asks the daemon for its runtimes and rho's own models, for a picker
+    /// grouped by runtime. A daemon before rho 3.10 lists none, and the
+    /// picker keeps the session's own models alone; a failed list does too.
+    fn list_runtimes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.scope == Scope::Lead {
+            return;
+        }
+        let daemon = self.daemon.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Some(runtimes)) = daemon.list_runtimes().await else {
+                return;
+            };
+            // Without rho's models, rho's group lists the session's own on
+            // rho, and none beside a session on another runtime.
+            let models = daemon.list_models().await.unwrap_or_default();
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.runtimes = Some(Listed {
+                    runtimes,
+                    rho_models: models,
+                });
+                this.show_catalog(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Says what runs the session, and what it can't do; the picker and
+    /// controls follow.
+    pub(crate) fn set_engine(
+        &mut self,
+        engine: &Engine,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if &self.engine != engine {
+            self.engine = engine.clone();
+            self.show_catalog(window, cx);
+        }
+    }
+
+    /// Says which runtime the session was opened on, which the picker
+    /// groups it under until its engine says.
+    pub(crate) fn set_opened_on(
+        &mut self,
+        runtime: Runtime,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.opened_on != runtime {
+            self.opened_on = runtime;
+            self.show_catalog(window, cx);
+        }
+    }
+
+    /// Switches the session to `model`, as picking it does.
+    pub(crate) fn choose_model(
+        &mut self,
+        model: ModelRef,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.request(Change::Own(OptionChange::Model(model)), window, cx);
+    }
+
+    /// The session's runtime: as its engine says, else the one it was
+    /// opened on.
+    fn runtime(&self) -> Runtime {
+        self.engine.runtime().unwrap_or(self.opened_on)
+    }
+
+    /// What the picker lists, from the options shown; `None` before they
+    /// arrive.
+    fn catalog(&self) -> Option<Catalog> {
+        let model = self.shown.as_ref()?.model();
+        let runtimes = self.runtimes.as_ref().map(|listed| Runtimes {
+            listed: listed.runtimes.clone(),
+            rho_models: listed.rho_models.clone(),
+            engine: self.engine.clone(),
+            own: self.runtime(),
+            scope: self.scope,
+        });
+        Some(Catalog {
+            current: model.current().clone(),
+            own: model.available().to_vec(),
+            runtimes,
+        })
+    }
+
+    /// Makes the picker list what [`Self::catalog`] says.
+    fn show_catalog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.notify();
+        let Some(catalog) = self.catalog() else {
+            self.models = None;
+            return;
+        };
+        match &self.models {
+            Some(picker) => set_catalog(&picker.list, catalog, window, cx),
+            None => self.models = Some(new_model_picker(catalog, window, cx)),
+        }
     }
 
     /// Sends changes to `daemon` from now on, as once the session's
@@ -186,34 +321,16 @@ impl SessionSettings {
         if self.synced.as_ref() == options && self.shown.as_ref() == options {
             return;
         }
-        cx.notify();
         self.synced = options.cloned();
         self.shown = options.cloned();
-        let Some(options) = options else {
-            self.models = None;
-            return;
-        };
-        let model = options.model();
-        match &self.models {
-            Some(picker) => {
-                set_choices(&picker.list, model.available(), window, cx);
-                set_current_model(&picker.list, model.current(), window, cx);
-            }
-            None => {
-                self.models = Some(new_model_picker(
-                    model.current(),
-                    model.available(),
-                    window,
-                    cx,
-                ));
-            }
-        }
+        self.show_catalog(window, cx);
     }
 
     /// Has the session's daemon fetch the model lists again, for the
     /// search that found no model. The session's options bring any new
-    /// models; the picker says how the fetches went.
-    fn refresh_models(&mut self, cx: &mut Context<'_, Self>) {
+    /// models of its own runtime, and listing the runtimes again the
+    /// others'; the picker says how the fetches went.
+    fn refresh_models(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(picker) = &self.models else {
             return;
         };
@@ -235,9 +352,12 @@ impl SessionSettings {
         };
         set_refresh(&list, refresh(ModelRefresh::Running), cx);
         let daemon = self.daemon.clone();
-        cx.spawn(async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let done = ModelRefresh::finish(daemon.refresh_models()).await;
-            cx.update(|cx| set_refresh(&list, refresh(done), cx));
+            let _ = this.update_in(cx, |this, window, cx| {
+                set_refresh(&list, refresh(done), cx);
+                this.list_runtimes(window, cx);
+            });
         })
         .detach();
     }
@@ -333,13 +453,17 @@ impl SessionSettings {
     pub(crate) fn render_mode(this: &Entity<Self>, cx: &App) -> impl IntoElement {
         let settings = this.read(cx);
         let availability = settings.availability();
+        let fixed = settings
+            .engine
+            .unavailable(Capability::PermissionMode)
+            .map(|why| SharedString::from(why.to_owned()));
         let weak = this.downgrade();
         h_flex().gap_1().children(
             settings
                 .shown
                 .as_ref()
                 .and_then(SessionOptions::permission_mode)
-                .map(|modes| mode_menu(modes, availability, &weak, cx)),
+                .map(|modes| mode_menu(modes, availability, fixed, &weak, cx)),
         )
     }
 
@@ -349,7 +473,14 @@ impl SessionSettings {
     pub(crate) fn render_panel_button(this: &Entity<Self>, cx: &App) -> Option<impl IntoElement> {
         let settings = this.read(cx);
         let options = settings.shown.clone()?;
-        let started = settings.started_shown.clone();
+        // An agent of another runtime starts none of rho's sessions.
+        let started = settings.started_shown.clone().filter(|_| {
+            settings
+                .engine
+                .unavailable(Capability::Delegation)
+                .is_none()
+        });
+        let runtime = settings.runtime();
         let applies = settings.started_applies();
         let list = settings.models.as_ref()?.list.clone();
         let focus = list.focus_handle(cx);
@@ -374,7 +505,7 @@ impl SessionSettings {
                         .when(options.fast_mode() == Some(true), |this| {
                             this.icon(Lucide::Zap).tooltip("Fast mode")
                         })
-                        .label(summary(&options))
+                        .label(summary(runtime, &options))
                         .dropdown_caret(true)
                         .disabled(availability == Availability::Disabled),
                 )
@@ -393,10 +524,15 @@ impl SessionSettings {
     }
 }
 
-/// The panel button's label: [`model_summary`], or "Settings" when there is
-/// none.
-fn summary(options: &SessionOptions) -> SharedString {
-    model_summary(options).unwrap_or_else(|| "Settings".into())
+/// The panel button's label: [`model_summary`], after the runtime's name
+/// when it isn't rho's, or "Settings" when there is none.
+fn summary(runtime: Runtime, options: &SessionOptions) -> SharedString {
+    let model = model_summary(options);
+    match (runtime, model) {
+        (Runtime::Rho, model) => model.unwrap_or_else(|| "Settings".into()),
+        (runtime, Some(model)) => format!("{} · {model}", runtime.label()).into(),
+        (runtime, None) => runtime.label().into(),
+    }
 }
 
 /// "Claude Opus 5.5 · High": the model and its reasoning level, when the
@@ -489,14 +625,27 @@ fn choice_menu(
 }
 
 /// A footer button naming the current permission mode, opening a menu of the
-/// others.
+/// others; with `fixed`, why the session can't switch, a button that only
+/// says so.
 fn mode_menu(
     modes: &Choices<PermissionMode>,
     availability: Availability,
+    fixed: Option<SharedString>,
     settings: &WeakEntity<SessionSettings>,
     cx: &App,
-) -> impl IntoElement {
+) -> AnyElement {
     let current = modes.current();
+    if let Some(why) = fixed {
+        return Button::new("config-mode")
+            .custom(ghost_on_secondary(cx))
+            .with_size(CHROME)
+            .icon(Lucide::Shield)
+            .label(current.label())
+            .accessibility_label("Mode")
+            .tooltip(why)
+            .disabled(true)
+            .into_any_element();
+    }
     let choices = modes
         .available()
         .iter()
@@ -518,6 +667,7 @@ fn mode_menu(
         choices,
         settings,
     )
+    .into_any_element()
 }
 
 /// The panel's content: models on the left, reasoning and fast mode on the
@@ -547,7 +697,8 @@ fn render_panel(
         })
 }
 
-/// The session's own model, reasoning and fast mode.
+/// The session's own model, reasoning and fast mode; the latter two
+/// greyed out, saying why, on a runtime that chooses them itself.
 fn render_own(
     models: &Entity<ListState<ModelList>>,
     options: &SessionOptions,
@@ -558,13 +709,25 @@ fn render_own(
     let reasoning = options.reasoning();
     let fast_mode = options.fast_mode();
     let has_side = reasoning.is_some() || fast_mode.is_some();
+    let fixed = settings.upgrade().and_then(|settings| {
+        let why = settings
+            .read(cx)
+            .engine
+            .unavailable(Capability::ModelSettings)?;
+        Some(SharedString::from(why.to_owned()))
+    });
+    let availability = if fixed.is_some() {
+        Availability::Disabled
+    } else {
+        availability
+    };
     let disabled = availability == Availability::Disabled;
     h_flex()
         .items_stretch()
         .gap(space::GROUP)
         // Ten rows of about two rem each, under the search field.
         .child(
-            v_flex().w(rems(18.)).h(rems(22.)).child(
+            v_flex().w(rems(20.)).h(rems(22.)).child(
                 List::new(models)
                     .small()
                     .search_placeholder("Search models"),
@@ -576,6 +739,17 @@ fn render_own(
                 v_flex()
                     .w(rems(13.))
                     .gap(space::SIBLING)
+                    .when_some(fixed, |this, why| {
+                        this.child(
+                            div()
+                                .id("config-model-settings-fixed")
+                                .test_support()
+                                .px_3()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(why),
+                        )
+                    })
                     .when_some(reasoning, |this, reasoning| {
                         this.child(render_reasoning(reasoning, availability, settings, cx))
                     })
@@ -657,24 +831,31 @@ fn render_reasoning(
 }
 
 fn new_model_picker(
-    current: &ModelRef,
-    choices: &[ModelChoice],
+    catalog: Catalog,
     window: &mut Window,
     cx: &mut Context<'_, SessionSettings>,
 ) -> ModelPicker {
-    let delegate = ModelList::new(choices.to_vec(), current.clone(), cx.weak_entity());
+    let current = catalog.current.clone();
+    let delegate = ModelList::new(catalog, cx.weak_entity());
     let list = cx.new(|cx| ListState::new(delegate, window, cx).searchable(true));
-    set_current_model(&list, current, window, cx);
+    set_current_model(&list, &current, window, cx);
     let subscription = cx.subscribe_in(
         &list,
         window,
         |this: &mut SessionSettings, list, event: &ListEvent, window, cx| match event {
             ListEvent::Confirm(ix) => {
-                let Some(model) = list.read(cx).delegate().model_at(*ix).cloned() else {
+                let Some(pick) = list.read(cx).delegate().pick_at(*ix) else {
                     return;
                 };
                 this.close_panel(cx);
-                this.request(Change::Own(OptionChange::Model(model)), window, cx);
+                match pick {
+                    Pick::Model(model) => {
+                        this.request(Change::Own(OptionChange::Model(model)), window, cx);
+                    }
+                    Pick::Runtime { runtime, model } => {
+                        cx.emit(SettingsEvent::Runtime { runtime, model });
+                    }
+                }
             }
             ListEvent::Cancel => this.close_panel(cx),
             ListEvent::Select(_) => {}
@@ -686,34 +867,19 @@ fn new_model_picker(
     }
 }
 
-/// Lists `choices` in place of the picker's, if they differ, searched again
-/// for what was typed.
-fn set_choices(
+/// Lists `catalog` in place of the picker's, if it differs, searched again
+/// for what was typed, with its model the one in use.
+fn set_catalog(
     list: &Entity<ListState<ModelList>>,
-    choices: &[ModelChoice],
+    catalog: Catalog,
     window: &mut Window,
     cx: &mut App,
 ) {
-    list.update(cx, |list, cx| {
-        if list.delegate().choices == choices {
-            return;
-        }
-        let delegate = list.delegate_mut();
-        delegate.choices = choices.to_vec();
-        // Not `ListState::set_query`, which would write the query back into
-        // the field the user may be typing in.
-        let query = delegate.query.clone();
-        drop(delegate.perform_search(&query, window, cx));
-        cx.notify();
-    });
-}
-
-/// Shows how the picker's refresh of the model lists stands.
-fn set_refresh(list: &Entity<ListState<ModelList>>, refresh: Option<SearchRefresh>, cx: &mut App) {
-    list.update(cx, |list, cx| {
-        list.delegate_mut().refresh = refresh;
-        cx.notify();
-    });
+    let current = catalog.current.clone();
+    let changed = list.update(cx, |list, _| list.delegate_mut().set_catalog(catalog));
+    if changed {
+        set_current_model(list, &current, window, cx);
+    }
 }
 
 /// Marks `model` as the model in use and moves the keyboard selection to it,
@@ -725,230 +891,13 @@ fn set_current_model(
     cx: &mut App,
 ) {
     list.update(cx, |list, cx| {
-        list.delegate_mut().current.clone_from(model);
+        if &list.delegate().catalog().current != model {
+            let mut catalog = list.delegate().catalog().clone();
+            catalog.current = model.clone();
+            list.delegate_mut().set_catalog(catalog);
+        }
         let row = list.delegate().row_of(model);
         list.set_selected_index(row, window, cx);
         cx.notify();
     });
-}
-
-/// What the picker says of a refresh that found no match, and whether it
-/// is a problem: the first list or catalog that failed, or why the request
-/// did.
-fn refresh_note(answer: &Result<ModelRefreshResponse, SharedString>) -> (String, bool) {
-    let answer = match answer {
-        Ok(answer) => answer,
-        Err(why) => return (format!("Couldn't refresh the model lists: {why}"), true),
-    };
-    let chat_failure = answer.lists.iter().find_map(|list| match &list.outcome {
-        ModelRefreshOutcome::Failed { message } if list.list == ModelListKind::Chat => Some(
-            format!("{}'s list didn't refresh: {message}", list.provider),
-        ),
-        _ => None,
-    });
-    let catalog_failure = match &answer.catalog {
-        Some(ModelRefreshOutcome::Failed { message }) => {
-            Some(format!("The models.dev catalog didn't refresh: {message}"))
-        }
-        _ => None,
-    };
-    if let Some(failure) = chat_failure.or(catalog_failure) {
-        return (
-            format!(
-                "{} Settings → Providers shows each list.",
-                sentence(&failure)
-            ),
-            true,
-        );
-    }
-    let note = if answer.lists.is_empty() {
-        "Refreshed, but no provider Rho is signed in to here lists its models."
-    } else {
-        "Refreshed: no list has a match."
-    };
-    (note.to_owned(), false)
-}
-
-/// The model choices for a searchable [`List`].
-struct ModelList {
-    choices: Vec<ModelChoice>,
-    /// Indices into `choices` that match the search, in order.
-    matches: Vec<usize>,
-    /// The model in use.
-    current: ModelRef,
-    /// What was searched for last.
-    query: String,
-    /// The last refresh of the model lists a search with no match made.
-    refresh: Option<SearchRefresh>,
-    /// The settings that run that refresh.
-    settings: WeakEntity<SessionSettings>,
-}
-
-/// A refresh of the model lists, and the search it was made for: how it
-/// went shows only while that search is on.
-struct SearchRefresh {
-    query: String,
-    refresh: ModelRefresh,
-}
-
-impl ModelList {
-    fn new(
-        choices: Vec<ModelChoice>,
-        current: ModelRef,
-        settings: WeakEntity<SessionSettings>,
-    ) -> Self {
-        Self {
-            matches: (0..choices.len()).collect(),
-            choices,
-            current,
-            query: String::new(),
-            refresh: None,
-            settings,
-        }
-    }
-
-    fn choice_at(&self, ix: IndexPath) -> Option<&ModelChoice> {
-        self.choices.get(*self.matches.get(ix.row)?)
-    }
-
-    fn model_at(&self, ix: IndexPath) -> Option<&ModelRef> {
-        self.choice_at(ix).map(ModelChoice::model)
-    }
-
-    /// Where `model` is among the matches.
-    fn row_of(&self, model: &ModelRef) -> Option<IndexPath> {
-        self.matches
-            .iter()
-            .position(|&ix| self.choices[ix].model() == model)
-            .map(|row| IndexPath::default().row(row))
-    }
-}
-
-impl ListDelegate for ModelList {
-    type Item = ListItem;
-
-    /// Matches the label or `provider/model`.
-    fn perform_search(
-        &mut self,
-        query: &str,
-        _: &mut Window,
-        _: &mut Context<'_, ListState<Self>>,
-    ) -> Task<()> {
-        query.clone_into(&mut self.query);
-        self.matches = self
-            .choices
-            .iter()
-            .enumerate()
-            .filter(|(_, choice)| {
-                contains_ignore_case(choice.label(), query)
-                    || contains_ignore_case(&choice.model().to_string(), query)
-            })
-            .map(|(ix, _)| ix)
-            .collect();
-        Task::ready(())
-    }
-
-    fn items_count(&self, _: usize, _: &App) -> usize {
-        self.matches.len()
-    }
-
-    fn render_item(
-        &mut self,
-        ix: IndexPath,
-        _: &mut Window,
-        cx: &mut Context<'_, ListState<Self>>,
-    ) -> Option<ListItem> {
-        let choice = self.choice_at(ix)?;
-        Some(
-            ListItem::new(SharedString::from(format!("model-{}", choice.model())))
-                .rounded(cx.theme().radius)
-                .check_icon(IconName::Check)
-                .confirmed(choice.model() == &self.current)
-                .accessibility_label(choice.label().to_owned())
-                .child(Label::new(choice.label().to_owned()).truncate()),
-        )
-    }
-
-    /// What no match offers: refreshing the model lists, as for a model
-    /// released since they were fetched.
-    fn render_empty(
-        &mut self,
-        _: &mut Window,
-        cx: &mut Context<'_, ListState<Self>>,
-    ) -> impl IntoElement {
-        let theme = cx.theme();
-        let heading = if self.query.is_empty() {
-            "No models to pick.".to_owned()
-        } else {
-            format!("No model matches “{}”.", self.query)
-        };
-        let refresh = self.refresh.as_ref();
-        let running = refresh.is_some_and(|r| r.refresh.is_running());
-        let answer = refresh
-            .filter(|r| r.query == self.query)
-            .and_then(|r| match &r.refresh {
-                ModelRefresh::Done(answer) => Some(answer),
-                ModelRefresh::Running => None,
-            });
-        let (note, problem) = match answer {
-            Some(answer) => refresh_note(answer),
-            None => (
-                "Rho lists the models each provider had when it last fetched them.".to_owned(),
-                false,
-            ),
-        };
-        let color = if problem {
-            theme.danger
-        } else {
-            theme.muted_foreground
-        };
-        let settings = self.settings.clone();
-        v_flex()
-            .id("model-none")
-            .test_support()
-            .size_full()
-            .items_start()
-            .gap(space::SIBLING)
-            .px_3()
-            .py_2()
-            .text_sm()
-            .child(div().text_color(theme.muted_foreground).child(heading))
-            .child(
-                Button::new("model-refresh")
-                    .outline()
-                    .with_size(TOOL)
-                    .icon(Lucide::RotateCw)
-                    .label(if running {
-                        "Refreshing…"
-                    } else {
-                        "Refresh model lists"
-                    })
-                    .loading(running)
-                    .disabled(running)
-                    .on_click(move |_, _, cx| {
-                        let _ = settings.update(cx, SessionSettings::refresh_models);
-                    }),
-            )
-            .child(
-                div()
-                    .id(if problem {
-                        "model-refresh-problem"
-                    } else {
-                        "model-refresh-note"
-                    })
-                    .test_support()
-                    .text_xs()
-                    .text_color(color)
-                    .child(note),
-            )
-    }
-
-    fn set_selected_index(
-        &mut self,
-        _: Option<IndexPath>,
-        _: &mut Window,
-        _: &mut Context<'_, ListState<Self>>,
-    ) {
-        // ListState keeps the selection; rows read it when it renders them.
-    }
 }

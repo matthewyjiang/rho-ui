@@ -32,7 +32,8 @@ use rho_protocol::display::{
 use rho_protocol::{
     AnswerStop, CardTone, CompactionStatus, CompactionTrigger, JobState, Replay, Resolution, Seq,
     SessionActivity, SessionAttachResponse, SessionEvent, SessionEventEnvelope,
-    SessionOptions as WireOptions, SessionPullRequests, StreamId, ToolCallUpdate, TurnOutcome,
+    SessionOptions as WireOptions, SessionPullRequests, StreamId, ToolCallUpdate, TurnErrorKind,
+    TurnOutcome,
 };
 
 use crate::{
@@ -42,6 +43,7 @@ use crate::{
     options::{commands, CommandInfo, SessionOptions, StartedSessionDefaults},
     platform,
     prompt::{Attachment, Image, Prompt},
+    runtime::Engine,
     streamed_reply::{MissingReply, StreamedReply},
     surface::{PlacedSurface, SurfaceRef},
     tool_card::ToolCard,
@@ -211,6 +213,11 @@ pub enum RunState {
     Cancelled,
     /// The last turn failed.
     Failed(String),
+    /// The last turn failed because the agent of another runtime running
+    /// the session couldn't bring back its own copy of the conversation;
+    /// every later turn fails the same way, so the session can only be
+    /// read, or started afresh. Holds the daemon's message.
+    NotRestored(String),
 }
 
 impl RunState {
@@ -873,6 +880,9 @@ pub struct Session {
     options: Option<SessionOptions>,
     /// The agent the session runs as, by id, as the daemon last said.
     agent: Option<String>,
+    /// What runs the session, and what it can't do, as the daemon last
+    /// said.
+    engine: Engine,
     /// What the sessions it starts open with, as the daemon last said.
     started_defaults: Option<StartedSessionDefaults>,
     commands: Vec<CommandInfo>,
@@ -972,6 +982,7 @@ impl Session {
             usage: None,
             options: None,
             agent: None,
+            engine: Engine::default(),
             started_defaults: None,
             commands: Vec::new(),
             added_dirs: Vec::new(),
@@ -1260,6 +1271,13 @@ impl Session {
     /// prompt changes it; a daemon older than rho-protocol 1.4 never does.
     pub fn agent(&self) -> Option<&str> {
         self.agent.as_deref()
+    }
+
+    /// What runs the session, and what it can't do and why. The daemon
+    /// says it at the start of every replay; one before rho 3.10 never
+    /// does, and runs every session on rho's loop, which can do anything.
+    pub fn engine(&self) -> &Engine {
+        &self.engine
     }
 
     /// What a person chose for the sessions this one starts through session
@@ -1625,20 +1643,10 @@ impl Session {
             | SessionEvent::TitleChanged { .. }
             | SessionEvent::Agent { .. }
             | SessionEvent::Activity { .. }
-            | SessionEvent::StartedSessionDefaults(_)) => {
+            | SessionEvent::StartedSessionDefaults(_)
+            | SessionEvent::Engine { .. }
+            | SessionEvent::Usage { .. }) => {
                 self.track_settings(event);
-                None
-            }
-            SessionEvent::Usage {
-                used_tokens,
-                window_tokens,
-                cost_usd_micros,
-            } => {
-                self.usage = Some(Usage {
-                    used: used_tokens,
-                    size: window_tokens,
-                    cost_usd: cost_usd_micros.map(usd),
-                });
                 None
             }
             event @ (SessionEvent::InputRequested { .. }
@@ -1663,8 +1671,8 @@ impl Session {
     }
 
     /// Keeps what the session says of itself beside its transcript: its
-    /// plan, options, title, agent, activity, and the choice for the
-    /// sessions it starts.
+    /// plan, options, title, agent, activity, the choice for the sessions
+    /// it starts, what runs it, and its usage.
     fn track_settings(&mut self, event: SessionEvent) {
         match event {
             SessionEvent::Plan { entries } => {
@@ -1676,6 +1684,21 @@ impl Session {
             SessionEvent::Activity { state } => self.activity = state,
             SessionEvent::StartedSessionDefaults(defaults) => {
                 self.started_defaults = Some(StartedSessionDefaults::from_wire(&defaults));
+            }
+            SessionEvent::Engine {
+                engine,
+                capabilities,
+            } => self.engine = Engine::from_wire(engine, &capabilities),
+            SessionEvent::Usage {
+                used_tokens,
+                window_tokens,
+                cost_usd_micros,
+            } => {
+                self.usage = Some(Usage {
+                    used: used_tokens,
+                    size: window_tokens,
+                    cost_usd: cost_usd_micros.map(usd),
+                });
             }
             _ => {}
         }
@@ -1956,7 +1979,10 @@ impl Session {
                 "timed out after {:?}",
                 Duration::from_millis(timeout_ms)
             )),
-            TurnOutcome::Failed { error } => RunState::Failed(error.message),
+            TurnOutcome::Failed { error } => match error.kind {
+                TurnErrorKind::ConversationNotRestored => RunState::NotRestored(error.message),
+                _ => RunState::Failed(error.message),
+            },
             _ => RunState::Idle,
         };
         // The daemon drops a steer its turn never read.

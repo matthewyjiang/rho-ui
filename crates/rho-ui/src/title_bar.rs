@@ -35,6 +35,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled, Window,
 };
 
+use rho_ui_core::Runtime;
+
 use crate::{
     design::{pill, space, IconLine, OnIconLine as _, Pill as _, PANE_INSET, TOOL},
     machines::MachineTag,
@@ -100,6 +102,12 @@ const REPO_REMS: f32 = 1.75;
 /// rem) and its 1 px border; 34 px at a 16 px rem.
 const MACHINE_LEAST_REMS: f32 = 0.5 + 2. * pill::PAD_X.0 + 0.75 + 0.125;
 
+/// The runtime's tag after the title, whole, and the gap before it
+/// (`gap_2`): the pill's padding either side, its 1 px border, and the
+/// longest label, 11 characters ("Claude Code", "Antigravity") as long as
+/// "Workstation", measured at 68.5 px at a 16 px rem (4.28 rem).
+const RUNTIME_REMS: f32 = 0.5 + 2. * pill::PAD_X.0 + 4.3 + 0.125;
+
 /// How much harder than the title the project names and the machine's
 /// label give way, each by its length: the badges stand for the names, as
 /// the tag's icon does for the label, each whole in a tooltip.
@@ -140,6 +148,9 @@ struct Path {
     /// The machine the session runs on, after the title, when it isn't
     /// this one.
     machine: Option<MachineTag>,
+    /// What runs the session, after the title, when it isn't rho's own
+    /// loop.
+    runtime: Option<Runtime>,
 }
 
 /// The projects at the head of the bar.
@@ -172,6 +183,7 @@ impl TitleBar {
                 parents: Vec::new(),
                 title: title.into(),
                 machine: None,
+                runtime: None,
             },
             mark: None,
             tools: Vec::new(),
@@ -200,6 +212,13 @@ impl TitleBar {
     /// Names the machine the session runs on after the title.
     pub(crate) fn machine(mut self, machine: Option<MachineTag>) -> Self {
         self.path.machine = machine;
+        self
+    }
+
+    /// Names what runs the session after the title: a runtime other than
+    /// rho's own loop ([`Runtime::external`]).
+    pub(crate) fn runtime(mut self, runtime: Option<Runtime>) -> Self {
+        self.path.runtime = runtime;
         self
     }
 
@@ -293,7 +312,8 @@ impl Path {
     /// The least of the title and the machine's tag after it, at `step`.
     fn title_least(&self, step: Step) -> Rems {
         let machine = self.machine.as_ref().map_or(0., |_| MACHINE_LEAST_REMS);
-        Rems(title_keeps(&self.title, step).width().0 + machine)
+        let runtime = self.runtime.map_or(0., |_| RUNTIME_REMS);
+        Rems(title_keeps(&self.title, step).width().0 + machine + runtime)
     }
 
     /// The path, taking the bar's room up to the mark: only the room, to
@@ -315,6 +335,7 @@ impl Path {
             parents,
             title,
             machine,
+            runtime,
         } = self;
         let theme = cx.theme();
         let (muted, foreground) = (theme.muted_foreground, theme.foreground);
@@ -393,6 +414,7 @@ impl Path {
                     .when(shown, |row| {
                         let text = div().id("title-text").on_icon_line(line);
                         row.child(keeps.apply(whole_on_hover(text, title)).test_support())
+                            .children(runtime.map(|runtime| runtime_tag(runtime, line, cx.theme())))
                             .children(machine.map(|tag| machine_tag(tag, line, cx.theme())))
                     }),
             )
@@ -551,6 +573,18 @@ fn machine_tag(
                         .child(label),
                 ),
         )
+}
+
+/// The tag after the title naming what runs the session, kept whole.
+fn runtime_tag(runtime: Runtime, line: IconLine, theme: &Theme) -> impl IntoElement {
+    Tag::secondary().pill(theme).flex_shrink_0().child(
+        div()
+            .id("title-runtime")
+            .test_support()
+            .aria_label(format!("Runs on {}", runtime.label()))
+            .on_icon_line(line)
+            .child(runtime.label()),
+    )
 }
 
 /// `text` in `line`, cut with an ellipsis where the bar has no room for

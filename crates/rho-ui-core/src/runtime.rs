@@ -1,0 +1,233 @@
+//! What runs a session's turns: rho's own loop, or Claude Code or
+//! Antigravity over ACP. [`crate::Daemon::list_runtimes`] lists the
+//! runtimes a new session may run on, each with the models it offers and
+//! why this machine can't run it, if it can't (`rho/runtime/list`). A
+//! loaded session says what runs it, and what it can't do and why, in its
+//! [`Engine`], which [`crate::Session::engine`] keeps.
+//!
+//! The wire names a runtime by a typed value and never by a display name:
+//! [`Runtime::label`] is rho-ui's own.
+
+use std::collections::HashMap;
+
+use rho_protocol::{AgentRuntime, SessionCapability, SessionCapabilityStatus};
+
+use crate::{ModelChoice, ModelRef};
+
+/// What runs a session's turns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Runtime {
+    /// rho's own loop, on any model the session's auth reaches.
+    Rho,
+    /// Claude Code, running rho's built-in session agent for it.
+    ClaudeCode,
+    /// Antigravity, running rho's built-in session agent for it.
+    Antigravity,
+}
+
+impl Runtime {
+    /// The runtime's name, for people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rho => "Rho",
+            Self::ClaudeCode => "Claude Code",
+            Self::Antigravity => "Antigravity",
+        }
+    }
+
+    /// The runtime, unless it is rho's own loop: what rho-ui names where a
+    /// session shows what runs it.
+    pub fn external(self) -> Option<Self> {
+        (self != Self::Rho).then_some(self)
+    }
+
+    /// `None` for a runtime a newer daemon added.
+    pub(crate) fn from_wire(runtime: AgentRuntime) -> Option<Self> {
+        match runtime {
+            AgentRuntime::Rho => Some(Self::Rho),
+            AgentRuntime::ClaudeCli => Some(Self::ClaudeCode),
+            AgentRuntime::Antigravity => Some(Self::Antigravity),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn to_wire(self) -> AgentRuntime {
+        match self {
+            Self::Rho => AgentRuntime::Rho,
+            Self::ClaudeCode => AgentRuntime::ClaudeCli,
+            Self::Antigravity => AgentRuntime::Antigravity,
+        }
+    }
+}
+
+/// One runtime a new session may run on, as `rho/runtime/list` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeInfo {
+    runtime: Runtime,
+    unavailable: Option<String>,
+    models: RuntimeModels,
+}
+
+impl RuntimeInfo {
+    /// Which runtime it is.
+    pub fn runtime(&self) -> Runtime {
+        self.runtime
+    }
+
+    /// Why this machine can't run a session on it, in the daemon's words;
+    /// `None` when it can.
+    pub fn unavailable(&self) -> Option<&str> {
+        self.unavailable.as_deref()
+    }
+
+    /// The models a session on it may run.
+    pub fn models(&self) -> &RuntimeModels {
+        &self.models
+    }
+
+    /// `None` for a runtime a newer daemon added, or whose models it lists
+    /// in a way this build can't read.
+    pub(crate) fn from_wire(info: &rho_protocol::RuntimeInfo) -> Option<Self> {
+        let models = match &info.models {
+            rho_protocol::RuntimeModels::ModelList => RuntimeModels::Session,
+            rho_protocol::RuntimeModels::Static { models, default } => RuntimeModels::Listed {
+                models: models.iter().map(ModelChoice::from_wire).collect(),
+                default: ModelRef::from_wire(default),
+            },
+            rho_protocol::RuntimeModels::Unlisted => RuntimeModels::Unlisted,
+            _ => return None,
+        };
+        Some(Self {
+            runtime: Runtime::from_wire(info.runtime)?,
+            unavailable: info.unavailable.clone(),
+            models,
+        })
+    }
+}
+
+/// The models a session on a runtime may run, as far as the daemon knows
+/// them before such a session opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeModels {
+    /// rho's own: the models a session on rho lists in its options.
+    Session,
+    /// A list that ships with rho; a new session opens on `default`, and
+    /// takes another as a model change once it opened.
+    Listed {
+        /// Every model on the list, `default` first.
+        models: Vec<ModelChoice>,
+        /// The one a new session opens on.
+        default: ModelRef,
+    },
+    /// Known only once a session on the runtime runs, which opens on the
+    /// runtime's own default.
+    Unlisted,
+}
+
+/// Something a session may do that the runtime running it may not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Capability {
+    /// Read the conversation's tree and rewind the workspace.
+    Rewind,
+    /// Continue the conversation from an earlier message.
+    Fork,
+    /// Open a side chat beside the session.
+    SideChat,
+    /// Run rho's `/compact`.
+    Compact,
+    /// Switch to another model of the same runtime.
+    SwitchModel,
+    /// Change the model's reasoning or fast mode, or read the model lists
+    /// again.
+    ModelSettings,
+    /// Switch the permission mode.
+    PermissionMode,
+    /// Let the session's tools reach another directory.
+    AddDirectory,
+    /// Add context without a turn.
+    AddContext,
+    /// Start rho's subagents and sessions.
+    Delegation,
+    /// Reload its MCP servers.
+    McpReload,
+    /// Run rho's hooks.
+    Hooks,
+    /// Report on its context and provider requests.
+    ContextReports,
+    /// Take images in a prompt.
+    Attachments,
+    /// Take input while a turn runs.
+    Steer,
+    /// Switch to a model of another runtime, which no session can.
+    SwitchRuntime,
+}
+
+impl Capability {
+    /// `None` for a capability a newer daemon added.
+    fn from_wire(capability: SessionCapability) -> Option<Self> {
+        Some(match capability {
+            SessionCapability::Rewind => Self::Rewind,
+            SessionCapability::Fork => Self::Fork,
+            SessionCapability::SideChat => Self::SideChat,
+            SessionCapability::Compact => Self::Compact,
+            SessionCapability::SwitchModel => Self::SwitchModel,
+            SessionCapability::ModelSettings => Self::ModelSettings,
+            SessionCapability::PermissionMode => Self::PermissionMode,
+            SessionCapability::AddDirectory => Self::AddDirectory,
+            SessionCapability::AddContext => Self::AddContext,
+            SessionCapability::Delegation => Self::Delegation,
+            SessionCapability::McpReload => Self::McpReload,
+            SessionCapability::Hooks => Self::Hooks,
+            SessionCapability::ContextReports => Self::ContextReports,
+            SessionCapability::Attachments => Self::Attachments,
+            SessionCapability::Steer => Self::Steer,
+            SessionCapability::SwitchRuntime => Self::SwitchRuntime,
+            _ => return None,
+        })
+    }
+}
+
+/// What runs a loaded session, and what it can't do, each with why.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Engine {
+    runtime: Option<Runtime>,
+    unavailable: HashMap<Capability, String>,
+}
+
+impl Engine {
+    /// What runs the session; `None` until the daemon says, as a daemon
+    /// before rho 3.10 never does: it runs every session on rho's loop.
+    pub fn runtime(&self) -> Option<Runtime> {
+        self.runtime
+    }
+
+    /// What runs the session when it isn't rho's own loop; `None` for
+    /// rho's, or before the daemon says.
+    pub fn external(&self) -> Option<Runtime> {
+        self.runtime.and_then(Runtime::external)
+    }
+
+    /// Why the session can't do `capability`, in the daemon's words;
+    /// `None` when it can, as everything can on a daemon that doesn't say.
+    pub fn unavailable(&self, capability: Capability) -> Option<&str> {
+        self.unavailable.get(&capability).map(String::as_str)
+    }
+
+    /// From `SessionEvent::Engine`. A runtime a newer daemon added is kept
+    /// as unknown, and its capabilities still read.
+    pub(crate) fn from_wire(
+        engine: AgentRuntime,
+        capabilities: &[SessionCapabilityStatus],
+    ) -> Self {
+        Self {
+            runtime: Runtime::from_wire(engine),
+            unavailable: capabilities
+                .iter()
+                .filter_map(|status| {
+                    let why = status.unavailable.clone()?;
+                    Some((Capability::from_wire(status.capability)?, why))
+                })
+                .collect(),
+        }
+    }
+}

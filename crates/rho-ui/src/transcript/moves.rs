@@ -6,6 +6,9 @@
 //! under its time. The transcript draws them; the session view reads the
 //! tree and carries out the [`Move`] a click asks for.
 //!
+//! A session whose runtime keeps its own conversation has no tree: its user
+//! messages show Edit and Rewind greyed out, with the daemon's reason.
+//!
 //! While a turn runs, or until the tree is read again after it may have
 //! changed, the moves wait: the hover actions hide, the switcher stays in
 //! place disabled, and Continue keeps its place hidden, so no row changes
@@ -83,10 +86,20 @@ pub(super) struct Offer<'a> {
     pub(super) marks: Marks,
     /// The ID of the user message of the prompt the moves are of.
     pub(super) prompt: SharedString,
-    /// No turn runs and the tree is as the daemon has it, so the moves
-    /// take clicks.
-    pub(super) live: bool,
+    pub(super) moves: Moves<'a>,
     pub(super) on_move: &'a MoveHandler,
+}
+
+/// Whether a message's moves take clicks now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Moves<'a> {
+    /// No turn runs and the tree is as the daemon has it.
+    Live,
+    /// A turn runs, or the tree may have changed since it was read.
+    Waiting,
+    /// The session has no moves at all, as when its runtime keeps its own
+    /// conversation: they show greyed out, saying why.
+    Refused(&'a SharedString),
 }
 
 impl Offer<'_> {
@@ -107,9 +120,12 @@ impl Offer<'_> {
             .ghost()
             .xsmall()
             .icon(icon)
-            .tooltip(tip)
+            .tooltip(match self.moves {
+                Moves::Refused(why) => why.clone(),
+                Moves::Live | Moves::Waiting => tip.into(),
+            })
             .accessibility_label(tip)
-            .disabled(!self.live)
+            .disabled(self.moves != Moves::Live)
             .on_click(move |_, window, cx| on_move(action.clone(), window, cx))
     }
 }
@@ -117,7 +133,7 @@ impl Offer<'_> {
 /// User message `ix`'s actions, left of its time: shown while the pointer
 /// is on the message, as the time is, and while no turn runs.
 pub(super) fn user_actions(ix: usize, offer: &Offer<'_>) -> Option<AnyElement> {
-    offer.live.then(|| {
+    (offer.moves != Moves::Waiting).then(|| {
         h_flex()
             .gap_0p5()
             .opacity(0.)
@@ -190,7 +206,7 @@ pub(super) fn switcher(
 /// the pointer is on the reply and the moves take clicks. Its place stays while it
 /// hides, so the reply keeps its height.
 pub(super) fn continue_button(ix: usize, offer: &Offer<'_>) -> AnyElement {
-    let live = offer.live;
+    let live = offer.moves == Moves::Live;
     div()
         .opacity(0.)
         .when(live, |this| {

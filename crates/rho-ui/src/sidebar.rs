@@ -52,6 +52,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
+    tag::Tag,
     v_flex, v_virtual_list, ActiveTheme as _, Icon, IconName, InteractiveElementExt as _,
     Sizable as _, Size, StyledExt, Theme, VirtualListScrollHandle, WindowExt as _,
 };
@@ -63,11 +64,11 @@ use gpui_kit::{
     Render, ScrollStrategy, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
     Subscription, Task, WeakEntity, Window,
 };
-use rho_ui_core::{Job, NewSessionMark, SessionMark, SessionSummary};
+use rho_ui_core::{Job, NewSessionMark, Runtime, SessionMark, SessionSummary};
 
 use crate::{
     badge::{Badge, Mark},
-    design::{space, IconLine, OnIconLine as _, CHROME, FIELD, PANE_INSET, TOOL},
+    design::{space, IconLine, OnIconLine as _, Pill as _, CHROME, FIELD, PANE_INSET, TOOL},
     leads::Kind,
     machines::{
         self, DaemonAction, MachineId, MachineStatus, MachineTag, Machines, Place, SessionKey,
@@ -507,6 +508,7 @@ impl SidebarView {
                             .parent()
                             .map(|parent| SessionKey::new(machine.clone(), parent.clone())),
                         kind: session.agent().map_or(Kind::Session, Kind::of),
+                        runtime: session.runtime(),
                         mark: session.mark(),
                     }
                 })
@@ -1107,12 +1109,7 @@ impl SidebarView {
                 project_line(&row.element_id, projects, surface(state, theme), theme).child(right),
             )
             .child(self.rename_box(row, cx).unwrap_or_else(|| {
-                div()
-                    .h(rems(TITLE_REMS))
-                    .truncate()
-                    .text_sm()
-                    .when(state.active, StyledExt::font_medium)
-                    .child(row.title())
+                title_line(&row.element_id, row.title(), row.runtime, state, theme)
                     .into_any_element()
             }))
             .child(branch_line(
@@ -1179,14 +1176,13 @@ impl SidebarView {
                 project_line(&draft.element_id, projects, surface(state, theme), theme)
                     .child(right),
             )
-            .child(
-                div()
-                    .h(rems(TITLE_REMS))
-                    .truncate()
-                    .text_sm()
-                    .when(state.active, StyledExt::font_medium)
-                    .child(title),
-            )
+            .child(title_line(
+                &draft.element_id,
+                title,
+                draft.runtime,
+                state,
+                theme,
+            ))
             .child(branch_line(
                 workspace.and_then(|workspace| workspace.branch.clone()),
                 None,
@@ -1373,15 +1369,15 @@ impl SidebarView {
                 .when(!(state.active || state.hovered), ProjectStack::receded),
             )
             .child(self.rename_box(row, cx).unwrap_or_else(|| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(rems(TITLE_REMS))
-                    .truncate()
-                    .text_sm()
-                    .when(state.active, StyledExt::font_medium)
-                    .child(card.title.clone())
-                    .into_any_element()
+                title_line(
+                    &row.element_id,
+                    card.title.clone(),
+                    row.runtime,
+                    state,
+                    theme,
+                )
+                .flex_1()
+                .into_any_element()
             }))
             .child(
                 h_flex()
@@ -2250,6 +2246,50 @@ impl Card {
     }
 }
 
+/// A row's title, cut with an ellipsis where the row has no room for it,
+/// then the chip naming its runtime when that isn't rho's own.
+fn title_line(
+    element_id: &SharedString,
+    title: SharedString,
+    runtime: Option<Runtime>,
+    state: RowState,
+    theme: &Theme,
+) -> gpui_kit::Div {
+    h_flex()
+        .h(rems(TITLE_REMS))
+        .min_w_0()
+        .gap(space::SIBLING)
+        .child(
+            div()
+                .h(rems(TITLE_REMS))
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .when(state.active, StyledExt::font_medium)
+                .child(title),
+        )
+        .children(runtime_chip(element_id, runtime, theme))
+}
+
+/// The chip naming what runs row `element_id`'s session, kept whole; none
+/// for rho's own loop, or when the runtime is unknown.
+fn runtime_chip(
+    element_id: &SharedString,
+    runtime: Option<Runtime>,
+    theme: &Theme,
+) -> Option<impl IntoElement> {
+    let runtime = runtime.and_then(Runtime::external)?;
+    Some(
+        Tag::secondary().pill(theme).flex_shrink_0().child(
+            div()
+                .id(SharedString::from(format!("{element_id}-runtime")))
+                .test_support()
+                .aria_label(format!("Runs on {}", runtime.label()))
+                .child(runtime.label()),
+        ),
+    )
+}
+
 /// The branch, when the workspace is a git repository, then the session's
 /// `pr` mark, and at the right the machine's icon and label, when there is
 /// more than one machine, as its element ID and its tag.
@@ -2286,7 +2326,8 @@ fn branch_line(
 }
 
 /// "Working 24m", "Needs you 9m", "Waiting" on background work, "Watching"
-/// while its agent watches a pull request, "Done", or the age: "3h", after
+/// while its agent watches a pull request, "Done", "Can't restore" once its
+/// runtime lost the conversation, or the age: "3h", after
 /// a pin on a pinned row. Icons are static: an animated one would redraw
 /// the whole sidebar every frame. So Working gets a symmetric dashed
 /// circle, not a spinner frozen mid-turn.
@@ -2316,6 +2357,7 @@ pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
         Status::Background => (Lucide::Hourglass, theme.muted_foreground),
         Status::Watching => (Lucide::Eye, theme.muted_foreground),
         Status::Done => (Lucide::CircleCheck, theme.success),
+        Status::CantRestore => (Lucide::TriangleAlert, theme.warning),
     };
     (Icon::new(icon), color)
 }
@@ -2351,40 +2393,31 @@ fn activity(row: &Row, clock: Clock, theme: &Theme) -> AnyElement {
     };
     let word = status.word();
     let (icon, color) = status_icon(status, theme);
+    // A status with no clock, as element `{row}-{suffix}`.
+    let still = |icon: Icon, suffix: &str, aria: &'static str| {
+        h_flex()
+            .id(SharedString::from(format!("{}-{suffix}", row.element_id)))
+            .test_support()
+            .aria_label(aria)
+            .flex_shrink_0()
+            .gap_1()
+            .text_color(color)
+            .child(icon.xsmall())
+            .child(word)
+            .into_any_element()
+    };
     match status {
         Status::Working(since) | Status::NeedsYou(since) => busy(color, icon, label(word, since)),
-        Status::Background => h_flex()
-            .id(SharedString::from(format!("{}-background", row.element_id)))
-            .test_support()
-            .aria_label("Waiting on background work")
-            .flex_shrink_0()
-            .gap_1()
-            .text_color(color)
-            .child(icon.xsmall())
-            .child(word)
-            .into_any_element(),
+        Status::Background => still(icon, "background", "Waiting on background work"),
         // Its agent wakes when the PR changes: no turn runs, but it isn't
         // done. The row's mark below says which PR.
-        Status::Watching => h_flex()
-            .id(SharedString::from(format!("{}-watching", row.element_id)))
-            .test_support()
-            .aria_label("Watching a pull request")
-            .flex_shrink_0()
-            .gap_1()
-            .text_color(color)
-            .child(icon.xsmall())
-            .child(word)
-            .into_any_element(),
-        Status::Done => h_flex()
-            .id(SharedString::from(format!("{}-done", row.element_id)))
-            .test_support()
-            .aria_label(word)
-            .flex_shrink_0()
-            .gap_1()
-            .text_color(color)
-            .child(icon.xsmall())
-            .child(word)
-            .into_any_element(),
+        Status::Watching => still(icon, "watching", "Watching a pull request"),
+        Status::Done => still(icon, "done", word),
+        Status::CantRestore => still(
+            icon,
+            "cant-restore",
+            "Can't restore: its runtime lost the conversation",
+        ),
     }
 }
 
@@ -2625,6 +2658,7 @@ mod tests {
             added: Vec::new(),
             parent: parent.map(SessionKey::local),
             kind: Kind::Session,
+            runtime: None,
         };
         let mut list = SessionList::default();
         let sessions = vec![
@@ -2649,6 +2683,7 @@ mod tests {
                 activity,
                 kind: Some(Kind::Session),
                 added_dirs: None,
+                runtime: None,
             };
             list.set_live(live, 0, None, 1);
         }

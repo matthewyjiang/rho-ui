@@ -13,7 +13,7 @@ use rho_protocol::{
     SessionEvent, SessionSearchHit, SessionSearchParams, SessionSearchResponse,
 };
 
-use super::{service::detailed, FakeSession, State};
+use super::{runtimes::RuntimeMethods, service::detailed, FakeSession, State};
 
 /// Sessions on a page, as rho's when the request doesn't say: rho-ui
 /// doesn't.
@@ -55,7 +55,7 @@ impl State {
         let hits: Vec<SessionSearchHit> = self
             .saved()
             .into_iter()
-            .filter_map(|(id, session)| hit(id, session, &words))
+            .filter_map(|(id, session)| hit(id, session, &words, self.runtimes))
             .collect();
         let total = u64::try_from(hits.len()).expect("a fake's sessions fit in u64");
         let page = hits.into_iter().take(PAGE).collect();
@@ -63,8 +63,14 @@ impl State {
     }
 }
 
-/// Session `id` as a hit for `words`, if a message of it holds them all.
-fn hit(id: &str, session: &FakeSession, words: &[Regex]) -> Option<SessionSearchHit> {
+/// Session `id` as a hit for `words`, if a message of it holds them all,
+/// listed as `rho/session/list_detailed` lists it.
+fn hit(
+    id: &str,
+    session: &FakeSession,
+    words: &[Regex],
+    runtimes: RuntimeMethods,
+) -> Option<SessionSearchHit> {
     let matching: Vec<Message> = messages(session)
         .into_iter()
         .filter(|message| words.iter().all(|word| word.is_match(&message.text)))
@@ -79,7 +85,7 @@ fn hit(id: &str, session: &FakeSession, words: &[Regex]) -> Option<SessionSearch
         .map(|message| excerpt(message, words))
         .collect();
     Some(SessionSearchHit::new(
-        detailed(id, session),
+        detailed(id, session, runtimes),
         count,
         excerpts,
     ))
@@ -90,6 +96,7 @@ fn hit(id: &str, session: &FakeSession, words: &[Regex]) -> Option<SessionSearch
 fn messages(session: &FakeSession) -> Vec<Message> {
     let mut messages: Vec<Message> = Vec::new();
     let mut agent: BTreeMap<MessageId, usize> = BTreeMap::new();
+    // Its engine is no message.
     for sent in session.transcript() {
         let saved_at = sent.at.map(|at| at / 1000);
         match sent.event {

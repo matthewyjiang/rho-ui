@@ -170,7 +170,7 @@ impl ModelRef {
         &self.model
     }
 
-    fn from_wire(model: &rho_protocol::ModelRef) -> Self {
+    pub(crate) fn from_wire(model: &rho_protocol::ModelRef) -> Self {
         Self {
             provider: model.provider.clone(),
             model: model.model.clone(),
@@ -207,6 +207,13 @@ impl ModelChoice {
     /// Short display label, unique within [`ModelOptions::available`].
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    pub(crate) fn from_wire(choice: &rho_protocol::ModelChoice) -> Self {
+        Self {
+            model: ModelRef::from_wire(&choice.model),
+            label: choice.label.clone(),
+        }
     }
 }
 
@@ -316,10 +323,7 @@ impl SessionOptions {
                 .model
                 .available
                 .iter()
-                .map(|choice| ModelChoice {
-                    model: ModelRef::from_wire(&choice.model),
-                    label: choice.label.clone(),
-                })
+                .map(ModelChoice::from_wire)
                 .collect(),
         };
         let reasoning = options.reasoning.as_ref().and_then(|reasoning| {

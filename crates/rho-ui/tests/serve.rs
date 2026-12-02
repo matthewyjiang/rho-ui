@@ -19,6 +19,7 @@ use futures::{
     executor::block_on,
     future::{select, Either},
 };
+use rho_ui_core::Runtime;
 use rho_ui_core::{
     fake_daemon::{write_program, FakeDaemon, Script},
     fake_sshd::{ClientKey, FakeSshd, HostKey},
@@ -250,7 +251,7 @@ fn a_daemon_through_the_server_runs_sessions_scripts_and_shells_on_its_machine()
         assert_eq!(printed.matches('#').count(), 3 * wire::SHELL_WINDOW);
 
         daemon
-            .new_session(&home, Checkout::Local)
+            .new_session(&home, Checkout::Local, Runtime::Rho)
             .await
             .expect("a new session");
     });
@@ -465,7 +466,7 @@ fn a_remote_machine_through_the_server_runs_sessions_scripts_and_shells_there() 
         }
 
         daemon
-            .new_session(&remote, Checkout::Local)
+            .new_session(&remote, Checkout::Local, Runtime::Rho)
             .await
             .expect("a new session on the remote machine");
     });

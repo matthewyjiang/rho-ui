@@ -5,6 +5,7 @@
 use std::{path::Path, time::Duration};
 
 use futures::FutureExt;
+use rho_ui_core::Runtime;
 use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
@@ -177,7 +178,7 @@ fn agent_settings_follow_writes_and_refuse_stale_ones() {
 /// Opens a new session and follows it.
 async fn new_session(daemon: &Daemon) -> Session {
     let setup = daemon
-        .new_session(Path::new("/w/a"), Checkout::Local)
+        .new_session(Path::new("/w/a"), Checkout::Local, Runtime::Rho)
         .await
         .expect("the fake opens a session");
     let mut session = Session::from_setup(setup);
@@ -393,7 +394,7 @@ fn a_session_takes_another_sessions_settings() {
             .await
             .expect("the fake takes plan mode");
         let setup = daemon
-            .new_session(Path::new("/w/a"), Checkout::NewWorktree)
+            .new_session(Path::new("/w/a"), Checkout::NewWorktree, Runtime::Rho)
             .await
             .expect("the fake opens a session");
         let worktree = setup

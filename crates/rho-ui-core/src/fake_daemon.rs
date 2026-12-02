@@ -3,7 +3,31 @@
 //! rho-ui-core's daemon tests and rho-ui's headless UI tests both run it.
 //!
 //! - `rho/session/new` returns "new-1", "new-2", ..., each as the agent
-//!   it names, else `default` ([`FakeDaemon::agent`]).
+//!   it names, else `default` ([`FakeDaemon::agent`]), on the runtime it
+//!   names ([`FakeDaemon::asked_runtime`]), else rho's own loop. On Claude
+//!   Code or Antigravity, the session runs as the runtime's built-in agent,
+//!   on its models, as `fake_daemon/runtimes.rs` says
+//!   ([`FakeDaemon::engine`]); another agent with that runtime is
+//!   `InvalidParams`.
+//! - `rho/runtime/list` lists rho's own loop, Claude Code with
+//!   [`runtimes::CLAUDE_MODELS`], and Antigravity, unavailable as
+//!   [`runtimes::ANTIGRAVITY_UNAVAILABLE`] says, with no models listed.
+//!   [`FakeDaemon::runtime_lists`] counts the requests. With
+//!   [`Script::runtimes`] [`RuntimeMethods::Absent`], the daemon is from
+//!   before 3.10: the list answers `MethodNotFound`, `rho/session/new`
+//!   ignores the runtime it names and opens on rho's own loop, and
+//!   sessions send no `engine` and list none.
+//! - Every reset replay sends the session's `engine` right after the
+//!   choice for the sessions it starts: every capability, each its runtime
+//!   can't do with why ([`runtimes::capabilities`]). Rho's own loop can do
+//!   all but switch runtime; Claude Code can switch among its own models
+//!   alone. A request for something the engine can't do is refused as
+//!   `EngineUnsupported`, with [`runtimes::unavailable`]'s reason: the tree
+//!   and rewinds, side chats, a prompt with an image, steers, reports,
+//!   hook and MCP reloads, and the session changes rho asks a capability
+//!   for, a model of another runtime's provider being a switch of runtime.
+//!   `rho/session/list_detailed` and search hits name each session's
+//!   engine.
 //! - `rho/session/fork` returns "fork-1", "fork-2", ...: a saved session
 //!   in supervised mode that replays its parent's conversation. The list
 //!   leaves forks out, and deleting a session deletes its forks. Forking a fork, a subagent's session or one that
@@ -37,7 +61,9 @@
 //!   calls, an edit, and a Markdown answer.
 //! - A prompt asks to run `ls`, then answers "you chose" and the answer,
 //!   with a denial's reason after a colon. The prompt "fail" is refused,
-//!   and "slow" is taken half a second late.
+//!   and "slow" is taken half a second late. The prompt "lost"
+//!   ([`runtimes::LOST_PROMPT`]) is saved, then its turn fails as its agent
+//!   could not resume its conversation ([`runtimes::LOST_CONVERSATION`]).
 //! - The prompt "questions" asks [`questions`]: a required single-choice
 //!   question that takes the user's own text, and an optional
 //!   multiple-choice one that suggests "test". It answers "you answered"
@@ -298,11 +324,11 @@ use rho_protocol::{
         SessionWorktree, StartedSessionDefaults, SteerId, StreamId, ToolCallId, ToolCallUpdate,
         TurnId,
     },
-    serve_connection, subscription_of, AnswerStop, BuildId, CardTone, Choice, ClientEnvironment,
-    CommandAudience, CommandKind, CompactionCounts, CompactionId, CompactionStatus,
-    CompactionTrigger, ConfigTable, ContentBlock, Cursor, DaemonEnding, DaemonEndpoint, DaemonInfo,
-    DefaultAnswer, DefaultStyle, DetachReason, ErrorCode, InputRequest, McpSecretKind,
-    McpSecretSlot, ModelList, PermissionMode, PlanEntry, PlanStatus, ProcessStream,
+    serve_connection, subscription_of, AgentRuntime, AnswerStop, BuildId, CardTone, Choice,
+    ClientEnvironment, CommandAudience, CommandKind, CompactionCounts, CompactionId,
+    CompactionStatus, CompactionTrigger, ConfigTable, ContentBlock, Cursor, DaemonEnding,
+    DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, ErrorCode, InputRequest,
+    McpSecretKind, McpSecretSlot, ModelList, PermissionMode, PlanEntry, PlanStatus, ProcessStream,
     ProtocolVersion, Published, Publisher, Question, Resolution, RestartCost, RetryReason,
     RpcError, Selection, SessionActivity, SessionAttachResponse, SessionEvent, StreamEvent,
     Subscription, ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionMismatch, WorktreeReport,
@@ -332,6 +358,7 @@ mod processes;
 mod pull_requests;
 mod recorded;
 mod reports;
+pub mod runtimes;
 mod search;
 mod secrets;
 mod service;
@@ -368,6 +395,7 @@ pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY};
 pub use recorded::{RecordedChange, RecordedSession, RecordedTurn, Recorder, Recording};
 use reports::FakeReports;
 pub use reports::{ProjectHooks, ReportMethod};
+pub use runtimes::RuntimeMethods;
 use secrets::FakeSecrets;
 use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
@@ -584,6 +612,9 @@ pub struct Script {
     /// Whether the daemon pushes what changes in its job list, or is from
     /// before that.
     pub jobs: JobLists,
+    /// Whether the daemon runs sessions on Claude Code and Antigravity as
+    /// well as rho's own loop, or is from before that.
+    pub runtimes: RuntimeMethods,
 }
 
 /// Whether the fake daemon follows its job list for a client that asks
@@ -1767,6 +1798,10 @@ fn model_list(models: &[(&str, &str)]) -> ModelList {
 /// A session's settings, as `rho/session/configure` changes them.
 #[derive(Clone, Debug)]
 struct Settings {
+    /// What runs the session's turns: rho's own loop, unless
+    /// [`FakeSession::run_on`] put it on an agent's runtime, whose
+    /// options [`runtimes::agent_options`] reports.
+    engine: AgentRuntime,
     mode: PermissionMode,
     model: ModelRef,
     reasoning: ReasoningLevel,
@@ -1783,6 +1818,7 @@ struct Settings {
 impl Settings {
     fn new() -> Self {
         Self {
+            engine: AgentRuntime::Rho,
             mode: PermissionMode::Auto,
             model: model("small"),
             reasoning: ReasoningLevel::Medium,
@@ -1828,6 +1864,9 @@ impl Settings {
     fn options(&self) -> SessionOptions {
         if let Some(recorded) = &self.recorded {
             return SessionOptions::clone(recorded);
+        }
+        if self.engine != AgentRuntime::Rho {
+            return runtimes::agent_options(self);
         }
         SessionOptions {
             model: ModelOptions {
@@ -2119,16 +2158,23 @@ impl FakeSession {
         &mut self,
         stream: StreamId,
         after: Option<&Cursor>,
+        runtimes: RuntimeMethods,
     ) -> (SessionAttachResponse, Publisher, Subscription) {
         let tail = after
             .filter(|after| after.stream == stream && after.seq.0 <= self.live_seq)
             .map(|after| after.seq.0);
-        let (replay, mut replayed) = match tail {
-            Some(after) => {
-                self.tails += 1;
-                (Replay::Tail, self.tail(after))
+        let (replay, mut replayed) = if let Some(after) = tail {
+            self.tails += 1;
+            (Replay::Tail, self.tail(after))
+        } else {
+            let mut replayed = self.transcript();
+            // After the agent, unless the daemon is from before `runtimes`:
+            // what runs the session, which no saved transcript holds.
+            if runtimes == RuntimeMethods::Listed {
+                let engine = runtimes::engine_event(self.engine());
+                replayed.insert(1, StreamEvent::new(Seq(0), engine));
             }
-            None => (Replay::Reset, self.transcript()),
+            (Replay::Reset, replayed)
         };
         // A replay ends with the session's activity, under the stream's
         // last seq, as rho's does; a subagent's stream sends none.
@@ -2224,6 +2270,7 @@ impl FakeSession {
                     | SessionEvent::Activity { .. }
                     | SessionEvent::PullRequests { .. }
                     | SessionEvent::StartedSessionDefaults(_)
+                    | SessionEvent::Engine { .. }
                     | SessionEvent::MarkChanged { .. } => false,
                     _ => true,
                 }
@@ -3077,6 +3124,12 @@ struct State {
     job_pushes: JobLists,
     /// How many job lists it answered, followed or not.
     job_lists: usize,
+    /// Whether it runs sessions on other runtimes than rho's own loop.
+    runtimes: RuntimeMethods,
+    /// How many `rho/runtime/list` requests it got, each refusal one.
+    runtime_lists: usize,
+    /// The runtime the latest `rho/session/new` named, if it named one.
+    asked_runtime: Option<AgentRuntime>,
     /// How many of each the daemon has made, for their IDs.
     new_sessions: u64,
     forks: u64,
@@ -3282,6 +3335,9 @@ impl State {
             process_reads: 0,
             job_pushes: script.jobs,
             job_lists: 0,
+            runtimes: script.runtimes,
+            runtime_lists: 0,
+            asked_runtime: None,
             new_sessions: 0,
             forks: 0,
             worktrees: 0,

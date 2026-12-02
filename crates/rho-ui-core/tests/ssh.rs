@@ -5,6 +5,7 @@
 //! daemon's channel to a fake daemon's socket. The live test reaches a real
 //! host with the user's ssh setup.
 
+use rho_ui_core::Runtime;
 use rho_ui_core::{
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     Daemon, DaemonError, DaemonTarget, SshTarget,
@@ -70,7 +71,7 @@ fn a_daemon_over_ssh_runs_sessions_in_the_machines_login_environment() {
         assert_eq!(titles, [Some("first"), None]);
 
         daemon
-            .new_session(Path::new("/w/a"), Checkout::Local)
+            .new_session(Path::new("/w/a"), Checkout::Local, Runtime::Rho)
             .await
             .expect("a new session");
         drop(daemon);

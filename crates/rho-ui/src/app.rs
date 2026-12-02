@@ -51,8 +51,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     Attached, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, Detached,
-    Job, Jobs, NewSessionMark, PendingUpgrade, Prompt, Session, SessionId, Start, VersionFix,
-    VersionMismatch, LEAD_AGENT,
+    Job, Jobs, NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, Start,
+    VersionFix, VersionMismatch, LEAD_AGENT,
 };
 
 mod attention;
@@ -1655,17 +1655,23 @@ impl RhoApp {
     /// Shows a draft for a new session and opens the session right away; see
     /// [`DraftView`].
     pub(crate) fn new_session(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.new_draft(Kind::Session, window, cx);
+        self.new_draft(Kind::Session, Runtime::Rho, window, cx);
     }
 
     /// Shows a draft for a new lead and opens its session right away.
     fn new_lead(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.new_draft(Kind::Lead, window, cx);
+        self.new_draft(Kind::Lead, Runtime::Rho, window, cx);
     }
 
-    /// Shows a draft of `kind` and opens its session right away: a lead's
-    /// on the machine a new session would start on.
-    fn new_draft(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// Shows a draft of `kind` and opens its session right away, on
+    /// `runtime`: a lead's on the machine a new session would start on.
+    fn new_draft(
+        &mut self,
+        kind: Kind,
+        runtime: Runtime,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         // A clone or a folder made since the last New session is a project
         // now, for a session to start in or a lead to work in.
         for connection in &self.connections {
@@ -1678,7 +1684,8 @@ impl RhoApp {
         if let Pane::Draft(view) = &self.pane {
             let draft = view.read(cx);
             let scratch = draft.no_project_root(cx) == Some(Root::Scratch);
-            if draft.kind() == kind && !draft.has_message(cx) && !scratch {
+            let same_runtime = draft.runtime() == runtime;
+            if draft.kind() == kind && !draft.has_message(cx) && !scratch && same_runtime {
                 let view = view.clone();
                 self.show(Pane::Draft(view), window, cx);
                 return;
@@ -1729,6 +1736,9 @@ impl RhoApp {
             listed: false,
             _subscriptions: subscriptions,
         });
+        if runtime != Runtime::Rho {
+            view.update(cx, |draft, cx| draft.set_runtime(runtime, window, cx));
+        }
         self.open_draft_session(&view, window, cx);
         self.show(Pane::Draft(view), window, cx);
     }
@@ -1790,6 +1800,7 @@ impl RhoApp {
                     draft.title(cx),
                     draft.workspace_index(),
                     draft.added_indices(cx),
+                    draft.runtime().external(),
                 )
             })
             .collect();
@@ -2695,6 +2706,9 @@ impl RhoApp {
                 // Only the session on screen shows its title bar, so the
                 // new one starts in its project.
                 SessionEvent::NewSession => this.new_session(window, cx),
+                SessionEvent::StartFresh(runtime) => {
+                    this.new_draft(Kind::Session, *runtime, window, cx);
+                }
                 // And so the panel shows this session's tabs.
                 SessionEvent::ShowPullRequest(id) => {
                     PanelLayout::show(cx);

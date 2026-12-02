@@ -36,7 +36,8 @@ use crate::{
 /// What a session wants of the user, as its sidebar row says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Call {
-    /// It asks a question or waits for an approval.
+    /// It asks a question or waits for an approval, or its runtime
+    /// couldn't restore the conversation.
     NeedsYou,
     /// Its turn ended since the user last saw it.
     Done,
@@ -46,7 +47,7 @@ impl Call {
     /// What a row whose status is `status` wants, if anything.
     pub(crate) fn of(status: Option<Status>) -> Option<Self> {
         match status {
-            Some(Status::NeedsYou(_)) => Some(Call::NeedsYou),
+            Some(Status::NeedsYou(_) | Status::CantRestore) => Some(Call::NeedsYou),
             Some(Status::Done) => Some(Call::Done),
             Some(Status::Working(_) | Status::Background | Status::Watching) | None => None,
         }

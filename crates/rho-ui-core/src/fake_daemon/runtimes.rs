@@ -1,0 +1,493 @@
+//! The runtimes the fake daemon runs sessions on, as rho #2158's daemon
+//! does: `rho/runtime/list`, what each runtime's sessions can do, and the
+//! refusals of what they can't.
+//!
+//! - `rho/runtime/list` lists rho's own loop, on `rho/model/list`'s
+//!   models; Claude Code, on [`claude_models`]; and Antigravity, which is
+//!   not installed ([`ANTIGRAVITY_UNAVAILABLE`]) and lists no models.
+//! - A session on Claude Code or Antigravity runs as the runtime's
+//!   built-in agent ([`CLAUDE_AGENT`], [`ANTIGRAVITY_AGENT`]), on its
+//!   default model, with the reasoning it runs at, which rho can't change
+//!   ([`SessionCapability::ModelSettings`]), rho's permission modes, and no
+//!   fast mode or commands.
+//! - [`capabilities`] is what every reset replay's `engine` event lists,
+//!   and [`unavailable`] why a refusal ([`ErrorCode::EngineUnsupported`])
+//!   says it can't, from one table, so the two cannot disagree.
+
+use rho_protocol::{
+    methods::{
+        ModelChoice, ModelOptions, ModelRef, PermissionMode, PermissionModeOptions,
+        ReasoningOptions, SessionOptions,
+    },
+    AgentRuntime, ContentBlock, EngineUnsupported, ErrorCode, JobState, RpcError, RuntimeInfo,
+    RuntimeListResponse, RuntimeModels, SessionCapability, SessionCapabilityStatus, SessionChange,
+    SessionEvent, SessionId, TurnError, TurnErrorKind, TurnOutcome,
+};
+
+use super::{FakeDaemon, FakeSession, Settings, State, Turn};
+use crate::Runtime;
+
+/// Whether the fake daemon runs sessions on other runtimes than rho's own
+/// loop ([`super::Script::runtimes`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RuntimeMethods {
+    /// As rho #2158's daemon: it lists its runtimes, opens a session on
+    /// each, sends each session's `engine` in every reset replay, and lists
+    /// each session's engine.
+    #[default]
+    Listed,
+    /// As a daemon from before 3.10: `rho/runtime/list` answers
+    /// `MethodNotFound`, sessions send no `engine` and list none, and
+    /// `rho/session/new` ignores the runtime it names, as an older rho
+    /// reads no such field, and opens on rho's own loop.
+    Absent,
+}
+
+/// The provider Claude Code's models are named under.
+pub const CLAUDE_PROVIDER: &str = "claude-code";
+
+/// The built-in agent a Claude Code session runs as: the runtime's name.
+pub const CLAUDE_AGENT: &str = "claude-cli";
+
+/// Claude Code's models, `(model, label)`, its default first, as
+/// `rho/runtime/list` lists them and a Claude Code session offers them.
+pub const CLAUDE_MODELS: [(&str, &str); 3] = [
+    ("default", "Default"),
+    ("opus", "Opus"),
+    ("sonnet", "Sonnet"),
+];
+
+/// The provider Antigravity's models are named under.
+pub const ANTIGRAVITY_PROVIDER: &str = "antigravity";
+
+/// The built-in agent an Antigravity session runs as: the runtime's name.
+pub const ANTIGRAVITY_AGENT: &str = "antigravity";
+
+/// Why `rho/runtime/list` says this machine can't run Antigravity.
+pub const ANTIGRAVITY_UNAVAILABLE: &str = "Antigravity isn't installed on this machine.";
+
+/// The prompt whose turn fails as its agent could not resume its
+/// conversation ([`TurnErrorKind::ConversationNotRestored`]).
+pub const LOST_PROMPT: &str = "lost";
+
+/// The error of the turn [`LOST_PROMPT`] fails.
+pub const LOST_CONVERSATION: &str = "Claude Code couldn't resume its session 7f3c9a: not found";
+
+/// Claude Code's model `name`.
+pub fn claude_model(name: &str) -> ModelRef {
+    ModelRef {
+        provider: CLAUDE_PROVIDER.to_owned(),
+        model: name.to_owned(),
+    }
+}
+
+/// [`CLAUDE_MODELS`] as choices.
+pub fn claude_models() -> Vec<ModelChoice> {
+    CLAUDE_MODELS
+        .iter()
+        .map(|(name, label)| ModelChoice {
+            model: claude_model(name),
+            label: (*label).to_owned(),
+        })
+        .collect()
+}
+
+/// The model a Claude Code session opens on.
+pub fn claude_default() -> ModelRef {
+    claude_model(CLAUDE_MODELS[0].0)
+}
+
+/// The one model an Antigravity session offers, which it opens on.
+fn antigravity_default() -> ModelRef {
+    ModelRef {
+        provider: ANTIGRAVITY_PROVIDER.to_owned(),
+        model: "default".to_owned(),
+    }
+}
+
+/// The agent a session on `runtime` runs as, built in; `None` for rho's
+/// own loop, which runs the agent the session names.
+fn built_in_agent(runtime: AgentRuntime) -> Option<&'static str> {
+    match runtime {
+        AgentRuntime::ClaudeCli => Some(CLAUDE_AGENT),
+        AgentRuntime::Antigravity => Some(ANTIGRAVITY_AGENT),
+        _ => None,
+    }
+}
+
+/// The provider `runtime` names its models under; `None` for rho's own
+/// loop, which runs any provider's.
+fn model_provider(runtime: AgentRuntime) -> Option<&'static str> {
+    match runtime {
+        AgentRuntime::ClaudeCli => Some(CLAUDE_PROVIDER),
+        AgentRuntime::Antigravity => Some(ANTIGRAVITY_PROVIDER),
+        _ => None,
+    }
+}
+
+/// The runtime that runs `model`: the agent's whose provider names it,
+/// else rho's own loop.
+fn model_runtime(model: &ModelRef) -> AgentRuntime {
+    [AgentRuntime::ClaudeCli, AgentRuntime::Antigravity]
+        .into_iter()
+        .find(|runtime| model_provider(*runtime) == Some(model.provider.as_str()))
+        .unwrap_or(AgentRuntime::Rho)
+}
+
+/// The models a session on `runtime`, an agent's, offers, its default
+/// first; none for rho's own loop, whose options list its own.
+fn offered(runtime: AgentRuntime) -> Vec<ModelChoice> {
+    match runtime {
+        AgentRuntime::ClaudeCli => claude_models(),
+        AgentRuntime::Antigravity => vec![ModelChoice {
+            model: antigravity_default(),
+            label: "Default".to_owned(),
+        }],
+        _ => Vec::new(),
+    }
+}
+
+/// What `rho/runtime/list` answers: every runtime, rho's first.
+fn runtime_list() -> RuntimeListResponse {
+    let claude = RuntimeModels::Static {
+        models: claude_models(),
+        default: claude_default(),
+    };
+    RuntimeListResponse::new(vec![
+        RuntimeInfo::new(AgentRuntime::Rho, None, RuntimeModels::ModelList),
+        RuntimeInfo::new(AgentRuntime::ClaudeCli, None, claude),
+        RuntimeInfo::new(
+            AgentRuntime::Antigravity,
+            Some(ANTIGRAVITY_UNAVAILABLE.to_owned()),
+            RuntimeModels::Unlisted,
+        ),
+    ])
+}
+
+/// Every capability, in the order the `engine` event lists them, as rho's.
+const ALL: [SessionCapability; 16] = [
+    SessionCapability::Rewind,
+    SessionCapability::Fork,
+    SessionCapability::SideChat,
+    SessionCapability::Compact,
+    SessionCapability::SwitchModel,
+    SessionCapability::ModelSettings,
+    SessionCapability::PermissionMode,
+    SessionCapability::AddDirectory,
+    SessionCapability::AddContext,
+    SessionCapability::Delegation,
+    SessionCapability::McpReload,
+    SessionCapability::Hooks,
+    SessionCapability::ContextReports,
+    SessionCapability::Attachments,
+    SessionCapability::Steer,
+    SessionCapability::SwitchRuntime,
+];
+
+/// Why a session on rho's own loop can't switch runtime, which no session
+/// can; it can do everything else.
+const RHO_SWITCH_RUNTIME: &str =
+    "A session's runtime is fixed once it opens; start a new session to use another runtime's models.";
+
+/// Defines `$name`, why a session an agent of `$agent` runs can't do a
+/// capability, or `None` when it can: it can switch among its runtime's
+/// models and its permission mode, and nothing else rho does for it.
+macro_rules! agent_reasons {
+    ($name:ident, $agent:literal) => {
+        fn $name(capability: SessionCapability) -> Option<&'static str> {
+            use SessionCapability as Can;
+            Some(match capability {
+                Can::SwitchModel | Can::PermissionMode => return None,
+                Can::ModelSettings => concat!($agent, " sets its own reasoning and fast mode."),
+                Can::Rewind => concat!($agent, " keeps this conversation, so rho can't rewind it."),
+                Can::Fork => concat!(
+                    $agent,
+                    " keeps this conversation, so rho can't continue it from an earlier message."
+                ),
+                Can::SideChat => concat!(
+                    $agent,
+                    " keeps this conversation, so rho can't open a side chat beside it."
+                ),
+                Can::Compact => concat!($agent, " compacts its own conversation."),
+                Can::AddDirectory => {
+                    concat!($agent, " reaches only the directories it opened with.")
+                }
+                Can::AddContext => concat!($agent, " reads only what its prompts say."),
+                Can::Delegation => concat!($agent, " can't start rho's subagents or sessions."),
+                Can::McpReload => concat!($agent, " runs its own MCP servers."),
+                Can::Hooks => concat!("Rho's hooks don't run inside ", $agent, "."),
+                Can::ContextReports => {
+                    concat!($agent, " keeps its own context, which rho can't report on.")
+                }
+                Can::Attachments => concat!($agent, " takes text prompts only."),
+                Can::Steer => concat!($agent, " takes a message only between its turns."),
+                Can::SwitchRuntime => concat!(
+                    "This session runs on ",
+                    $agent,
+                    ". Start a new session to use another runtime's models."
+                ),
+                // `Unknown`, which the fake never asks about.
+                _ => concat!($agent, " can't do that."),
+            })
+        }
+    };
+}
+
+agent_reasons!(claude_code_reason, "Claude Code");
+agent_reasons!(antigravity_reason, "Antigravity");
+
+/// Why a session `engine` runs can't do `capability`, for a person, as the
+/// `engine` event and the refusal say it; `None` when it can.
+pub fn unavailable(engine: AgentRuntime, capability: SessionCapability) -> Option<&'static str> {
+    match engine {
+        AgentRuntime::ClaudeCli => claude_code_reason(capability),
+        AgentRuntime::Antigravity => antigravity_reason(capability),
+        _ => (capability == SessionCapability::SwitchRuntime).then_some(RHO_SWITCH_RUNTIME),
+    }
+}
+
+/// What a session `engine` runs can do: every capability, each it can't
+/// with why, as its `engine` event lists them.
+pub fn capabilities(engine: AgentRuntime) -> Vec<SessionCapabilityStatus> {
+    ALL.into_iter()
+        .map(|capability| {
+            let reason = unavailable(engine, capability).map(str::to_owned);
+            SessionCapabilityStatus::new(capability, reason)
+        })
+        .collect()
+}
+
+/// The `engine` event of a session `engine` runs.
+pub(super) fn engine_event(engine: AgentRuntime) -> SessionEvent {
+    SessionEvent::Engine {
+        engine,
+        capabilities: capabilities(engine),
+    }
+}
+
+/// `Ok` when a session `engine` runs can do `capability`, else rho's typed
+/// refusal: the reason, with the capability and the engine as its data.
+fn require(engine: AgentRuntime, capability: SessionCapability) -> Result<(), RpcError> {
+    let Some(reason) = unavailable(engine, capability) else {
+        return Ok(());
+    };
+    let data = serde_json::to_value(EngineUnsupported::new(capability, engine))
+        .expect("an engine refusal is JSON");
+    Err(RpcError::new(ErrorCode::EngineUnsupported, reason).with_data(data))
+}
+
+/// The capability a session `engine` runs needs to take `change`, as rho
+/// asks: a model of another runtime is a switch of runtime.
+fn change_needs(engine: AgentRuntime, change: &SessionChange) -> Option<SessionCapability> {
+    use SessionCapability as Needs;
+    use SessionChange as Change;
+    Some(match change {
+        Change::Model { model, .. } | Change::ModelAfterCompaction { model, .. }
+            if model_runtime(model) != engine =>
+        {
+            Needs::SwitchRuntime
+        }
+        Change::Model { .. } | Change::ModelAfterCompaction { .. } => Needs::SwitchModel,
+        Change::Reasoning { .. } | Change::FastMode { .. } | Change::ModelCatalog => {
+            Needs::ModelSettings
+        }
+        Change::PermissionMode { .. } => Needs::PermissionMode,
+        Change::StartedSessionPermissionMode { .. }
+        | Change::StartedSessionModel { .. }
+        | Change::AgentCatalog => Needs::Delegation,
+        Change::Context { .. } => Needs::AddContext,
+        Change::AddDirectory { .. } => Needs::AddDirectory,
+        Change::SelectNode { .. } => Needs::Fork,
+        Change::RewindWorkspace { .. } => Needs::Rewind,
+        _ => return None,
+    })
+}
+
+/// What a lost conversation fails a turn with.
+fn lost_conversation() -> TurnOutcome {
+    TurnOutcome::Failed {
+        error: TurnError {
+            kind: TurnErrorKind::ConversationNotRestored,
+            message: LOST_CONVERSATION.to_owned(),
+        },
+    }
+}
+
+/// The options of a session on an agent's runtime, as rho reports one: its
+/// runtime's models, signed in as their provider, the reasoning it runs at
+/// alone, rho's permission modes, and no fast mode or commands.
+pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
+    SessionOptions {
+        model: ModelOptions {
+            current: settings.model.clone(),
+            // The runtime signs in itself; rho names its provider.
+            auth: model_provider(settings.engine)
+                .unwrap_or_default()
+                .to_owned(),
+            available: offered(settings.engine),
+        },
+        reasoning: Some(ReasoningOptions {
+            current: settings.reasoning,
+            available: vec![settings.reasoning],
+        }),
+        fast_mode: None,
+        permission_mode: PermissionModeOptions {
+            current: settings.mode,
+            available: vec![
+                PermissionMode::Auto,
+                PermissionMode::Plan,
+                PermissionMode::AllowEdits,
+                PermissionMode::Supervised,
+            ],
+        },
+        commands: Vec::new(),
+        added_dirs: settings.added_dirs.clone(),
+    }
+}
+
+/// The runtime a `rho/session/new` that names `asked` and `agent` opens
+/// its session on, as rho picks it: an agent's runtime runs only its
+/// built-in agent, and rho's own loop any agent but those; with no
+/// runtime, the agent's own, rho's for any but a built-in one.
+pub(super) fn opened_on(
+    asked: Option<AgentRuntime>,
+    agent: Option<&str>,
+) -> Result<AgentRuntime, RpcError> {
+    // The runtime whose built-in agent `agent` is, if it is one.
+    let agents_runtime = agent.and_then(|agent| {
+        [AgentRuntime::ClaudeCli, AgentRuntime::Antigravity]
+            .into_iter()
+            .find(|runtime| built_in_agent(*runtime) == Some(agent))
+    });
+    match (asked, agents_runtime) {
+        (None, by_agent) => Ok(by_agent.unwrap_or(AgentRuntime::Rho)),
+        (Some(AgentRuntime::Rho), None) => Ok(AgentRuntime::Rho),
+        (Some(AgentRuntime::Rho), Some(own)) => Err(RpcError::new(
+            ErrorCode::InvalidParams,
+            format!("a built-in agent runs only on its own runtime, {own:?}"),
+        )),
+        (Some(runtime @ (AgentRuntime::ClaudeCli | AgentRuntime::Antigravity)), _) => match agent {
+            Some(agent) if built_in_agent(runtime) != Some(agent) => Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                format!(
+                    "a session on {runtime:?} runs as its built-in agent {}, not {agent}",
+                    built_in_agent(runtime).unwrap_or_default()
+                ),
+            )),
+            _ => Ok(runtime),
+        },
+        _ => Err(RpcError::new(
+            ErrorCode::InvalidParams,
+            "this daemon does not know that runtime",
+        )),
+    }
+}
+
+impl State {
+    /// Answers `rho/runtime/list`, which a daemon from before runtimes
+    /// does not serve; counts each request.
+    pub(super) fn list_runtimes(&mut self) -> Result<RuntimeListResponse, RpcError> {
+        self.runtime_lists += 1;
+        if self.runtimes == RuntimeMethods::Absent {
+            return Err(RpcError::new(
+                ErrorCode::MethodNotFound,
+                "this rho daemon does not serve rho/runtime/list",
+            ));
+        }
+        Ok(runtime_list())
+    }
+
+    /// Refuses, typed, what session `id`'s engine can't do. It leaves a
+    /// session it doesn't have to the method's own answer.
+    pub(super) fn require(
+        &self,
+        id: &SessionId,
+        capability: SessionCapability,
+    ) -> Result<(), RpcError> {
+        self.sessions
+            .get(id.as_str())
+            .map_or(Ok(()), |session| session.require(capability))
+    }
+
+    /// Refuses, typed, `change` where session `id`'s engine can't take it.
+    /// A daemon from before runtimes refuses none.
+    pub(super) fn allow_change(
+        &self,
+        id: &SessionId,
+        change: &SessionChange,
+    ) -> Result<(), RpcError> {
+        if self.runtimes == RuntimeMethods::Absent {
+            return Ok(());
+        }
+        let Some(engine) = self.sessions.get(id.as_str()).map(FakeSession::engine) else {
+            return Ok(());
+        };
+        // rho's switch back after a `/compact` belongs to its compaction too.
+        if matches!(change, SessionChange::ModelAfterCompaction { .. }) {
+            require(engine, SessionCapability::Compact)?;
+        }
+        change_needs(engine, change).map_or(Ok(()), |needs| require(engine, needs))
+    }
+}
+
+impl FakeSession {
+    /// What runs the session's turns.
+    pub(super) fn engine(&self) -> AgentRuntime {
+        self.settings.engine
+    }
+
+    /// Runs the session on `engine`: an agent's runtime runs it as its
+    /// built-in agent, on the runtime's default model.
+    pub(super) fn run_on(&mut self, engine: AgentRuntime) {
+        self.settings.engine = engine;
+        if let Some(agent) = built_in_agent(engine) {
+            agent.clone_into(&mut self.agent);
+        }
+        if let Some(model) = offered(engine).into_iter().next() {
+            self.settings.model = model.model;
+        }
+    }
+
+    /// Refuses, typed, what the session's engine can't do.
+    pub(super) fn require(&self, capability: SessionCapability) -> Result<(), RpcError> {
+        require(self.engine(), capability)
+    }
+
+    /// Refuses a prompt with an image where the engine takes text only.
+    pub(super) fn allow_prompt(&self, content: &[ContentBlock]) -> Result<(), RpcError> {
+        if content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Image { .. }))
+        {
+            self.require(SessionCapability::Attachments)?;
+        }
+        Ok(())
+    }
+
+    /// Runs `turn` for [`LOST_PROMPT`]: the prompt, `echo`, is saved, then
+    /// the turn fails, as its agent could not resume its conversation.
+    pub(super) fn lose_conversation(&mut self, turn: Turn, echo: SessionEvent) {
+        self.turn = Some(turn);
+        self.state(JobState::Running);
+        self.publish(echo);
+        self.end_turn(lost_conversation(), JobState::Failed);
+    }
+}
+
+impl FakeDaemon {
+    /// How many `rho/runtime/list` requests the daemon got, each refusal
+    /// one.
+    pub fn runtime_lists(&self) -> usize {
+        self.service.lock().runtime_lists
+    }
+
+    /// What runs session `id`'s turns.
+    pub fn engine(&self, id: &str) -> Option<Runtime> {
+        Runtime::from_wire(self.service.lock().sessions.get(id)?.engine())
+    }
+
+    /// The runtime the latest `rho/session/new` asked for, if it named one.
+    pub fn asked_runtime(&self) -> Option<Runtime> {
+        Runtime::from_wire(self.service.lock().asked_runtime?)
+    }
+}
