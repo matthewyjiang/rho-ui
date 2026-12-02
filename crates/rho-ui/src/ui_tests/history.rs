@@ -33,8 +33,16 @@ fn open_with_tree(
         is_visible(window, "session-local-old")
     });
     ui.click("session-local-old");
+    // Both turns: the first's reply may come before the second replays.
     ui.wait_for_session("the replayed turns", |session| {
+        let replayed = |id: &str| {
+            session
+                .entries()
+                .iter()
+                .any(|entry| matches!(entry, Entry::User(message) if message.id() == id))
+        };
         session.state() == &RunState::Idle
+            && replayed("u1")
             && matches!(session.entries().last(), Some(Entry::Agent(_)))
     });
     let entries = ui.session().entries().to_vec();
