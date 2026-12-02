@@ -87,6 +87,10 @@
 //! - The prompt "pictures" reads an image, whose call carries it, and
 //!   answers with two images by path, `plot.png` and `missing.png`, from
 //!   the session's folder.
+//! - The prompt "browse" starts the session's browser and opens
+//!   [`BROWSE_URL`] in its first tab, with a `navigate` call that names
+//!   the tab. [`FakeDaemon::set_browser`] reports any other browser, and
+//!   watches of its tabs stream a page as `fake_daemon/browser.rs` says.
 //! - The prompt "move" moves `src/old.rs` to `src/new.rs` with
 //!   `apply_patch`, reported as rho reports a move: the source deleted,
 //!   the new file, and the move naming both.
@@ -348,6 +352,7 @@ use tokio::{
 use crate::{agent_settings::SettingValue, DaemonTarget, SessionId as UiSessionId, SessionMark};
 
 mod auth;
+mod browser;
 mod cards;
 mod children;
 pub use children::{AGENTS_SESSION, AGENTS_SESSION_TITLE};
@@ -379,6 +384,7 @@ use auth::FakeAuth;
 pub use auth::{
     KEY_AUTH, LOGIN_AUTH, LOGIN_CODE, LOGIN_URL, REFUSED_KEY, SAVED_KEY, UNCHECKED_KEY,
 };
+pub use browser::{SeenWatch, BROWSE_TITLE, BROWSE_URL};
 pub use cards::{FakeCard, FakeSubject, CARDS};
 use config::FakeConfig;
 use config_files::FakeConfigFiles;
@@ -2063,6 +2069,8 @@ struct FakeSession {
     handoff: handoff::Handoff,
     /// Its conversation tree, once a test set one.
     tree: tree::FakeTree,
+    /// Its browser, as its latest `browser` event said, once it has one.
+    browser: Option<rho_protocol::SessionBrowser>,
 }
 
 impl FakeSession {
@@ -2139,6 +2147,7 @@ impl FakeSession {
             surface_actions: Vec::new(),
             handoff: handoff::Handoff::default(),
             tree: tree::FakeTree::default(),
+            browser: None,
         }
     }
 
@@ -2212,6 +2221,15 @@ impl FakeSession {
                 ..
             })
         );
+        // The browser as it is now, just before the trailing activity,
+        // as rho replays it, in a tail too.
+        if let Some(browser) = &self.browser {
+            let event = SessionEvent::Browser {
+                browser: Box::new(browser.clone()),
+            };
+            let at = replayed.len() - usize::from(ends_with_activity);
+            replayed.insert(at, StreamEvent::new(Seq(0), event));
+        }
         if !self.subagent && !ends_with_activity {
             let activity = SessionEvent::Activity {
                 state: self.activity(),
@@ -2298,6 +2316,7 @@ impl FakeSession {
                     | SessionEvent::PullRequests { .. }
                     | SessionEvent::StartedSessionDefaults(_)
                     | SessionEvent::Engine { .. }
+                    | SessionEvent::Browser { .. }
                     | SessionEvent::MarkChanged { .. } => false,
                     _ => true,
                 }
@@ -3228,6 +3247,7 @@ struct State {
     model_refresh: models::FakeModelRefresh,
     auth: FakeAuth,
     pull_requests: FakePullRequests,
+    browsers: browser::FakeBrowsers,
     reports: FakeReports,
     mcp: FakeMcp,
     /// The answers a test holds; see [`FakeDaemon::hold`].
@@ -3410,6 +3430,7 @@ impl State {
             model_refresh: models::FakeModelRefresh::default(),
             auth: FakeAuth::new(&script),
             pull_requests: FakePullRequests::new(script.pull_requests),
+            browsers: browser::FakeBrowsers::default(),
             reports: FakeReports::new(script.reports),
             mcp: FakeMcp::new(&script),
             answer_holds: Holds::default(),

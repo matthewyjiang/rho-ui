@@ -60,6 +60,11 @@ use rho_protocol::{
     WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
 };
 
+use rho_protocol::{
+    BrowserFrameAckParams, BrowserFrameAckResponse, BrowserFrames, BrowserUnwatchParams,
+    BrowserUnwatchResponse, BrowserWatchParams, BrowserWatchResponse,
+};
+
 use super::{
     hold::{self, Answers},
     report,
@@ -373,12 +378,14 @@ fn starts_process(prompt: &str) -> Option<(StartProcess, &'static str)> {
 type Call = fn(&mut FakeSession, &str);
 
 /// The calls and the reply of a prompt whose turn is just those:
-/// "pictures" reads an image, "move" moves a file, "sessions" works with
+/// "pictures" reads an image, "browse" opens a page in the session's
+/// browser ([`super::browser`]), "move" moves a file, "sessions" works with
 /// another session ([`super::sessions`]), and a prompt starting "paths"
 /// reads and edits files its reply names in many ways ([`PATHS`]).
 fn one_call(prompt: &str) -> Option<(Call, &'static str)> {
     match prompt {
         "pictures" => Some((FakeSession::read_image, PICTURES)),
+        "browse" => Some((super::browser::browse, "The docs are open.")),
         "move" => Some((FakeSession::move_file, "Moved.")),
         "sessions" => Some((FakeSession::sessions_calls, "Fix fold jump is done.")),
         paths if paths.starts_with("paths") => Some((FakeSession::read_and_edit, PATHS)),
@@ -1600,6 +1607,27 @@ impl Service for Fake {
         Ok(AuthChooseStoreResponse {
             credential_store: self.lock().auth.choose_store(params.store),
         })
+    }
+
+    async fn watch_browser(
+        &self,
+        params: BrowserWatchParams,
+    ) -> Result<(BrowserWatchResponse, BrowserFrames), RpcError> {
+        self.lock().watch_browser(params)
+    }
+
+    async fn ack_browser_frame(
+        &self,
+        params: BrowserFrameAckParams,
+    ) -> Result<BrowserFrameAckResponse, RpcError> {
+        self.lock().ack_browser_frame(&params)
+    }
+
+    async fn unwatch_browser(
+        &self,
+        params: BrowserUnwatchParams,
+    ) -> Result<BrowserUnwatchResponse, RpcError> {
+        Ok(self.lock().unwatch_browser(&params))
     }
 
     async fn list_session_pull_requests(

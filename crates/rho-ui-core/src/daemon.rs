@@ -73,6 +73,7 @@ use crate::{
 };
 
 mod auth;
+mod browser;
 mod config_files;
 mod configured;
 mod hooks_config;
@@ -91,6 +92,8 @@ mod sync_secrets;
 mod tree;
 mod worktrees;
 
+pub use browser::BrowserWatch;
+use browser::SharedRoutes;
 pub use config_files::{HooksFileRead, TableRead};
 pub use hooks_config::HookEditError;
 use jobs::JobChanges;
@@ -584,6 +587,9 @@ pub struct DaemonEvents {
     /// Where the job list's changes go, to [`Daemon::follow_jobs`]'s feed:
     /// they are no event of their own. Dropping it ends the feed.
     job_changes: mpsc::UnboundedSender<JobChangedParams>,
+    /// Where each browser watch's frames go: they are no event of their
+    /// own either.
+    browser_frames: SharedRoutes,
     /// Whether the ssh link stalled, for a daemon reached over ssh, until
     /// the link is gone.
     stalls: Option<watch::Receiver<Option<Duration>>>,
@@ -624,6 +630,7 @@ impl DaemonEvents {
                 Next::Notification(Some(notification)) => notification,
                 Next::Notification(None) => {
                     self.job_changes.close_channel();
+                    self.browser_frames.close();
                     return None;
                 }
                 Next::Stalled(Some(quiet)) => return Some(DaemonEvent::Stalled { quiet }),
@@ -684,6 +691,9 @@ impl DaemonEvents {
                 DaemonNotification::JobChanged(changed) => {
                     let _ = self.job_changes.unbounded_send(changed);
                 }
+                DaemonNotification::BrowserFrame(frame) => {
+                    self.browser_frames.route(frame);
+                }
                 // Other clients' settings, which this client does not use.
                 _ => {}
             }
@@ -707,6 +717,8 @@ pub struct Daemon {
     plain_lists: Arc<AtomicBool>,
     /// The job list's changes, for [`Self::follow_jobs`] to take.
     job_changes: JobChanges,
+    /// Where the frames of this connection's browser watches go.
+    browser_frames: SharedRoutes,
 }
 
 /// The machine the daemon runs on, as the sessions this client opens see it.
@@ -850,6 +862,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
     };
     let (sender, changes) = mpsc::unbounded();
     let stalls = machine.link.as_ref().and_then(Link::stalls);
+    let browser_frames = SharedRoutes::default();
     let daemon = Daemon {
         client: Arc::new(client),
         info: Arc::new(info),
@@ -857,11 +870,13 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         link: machine.link,
         plain_lists: Arc::default(),
         job_changes: Arc::new(Mutex::new(Some(changes))),
+        browser_frames: browser_frames.clone(),
     };
     // Each event with when it happened, and a card with what it is about.
     let events = DaemonEvents {
         notifications: notifications.with_session_event_envelopes(),
         job_changes: sender,
+        browser_frames,
         stalls,
     };
     Ok((daemon, events))
@@ -965,6 +980,12 @@ impl Daemon {
         target: DaemonTarget,
     ) -> Result<(Daemon, DaemonEvents), DaemonError> {
         exec::on_io(open(target, Start::Never)).await?
+    }
+
+    /// Whether `other` is this same connection, not one made since: a
+    /// browser watch lives only as long as the connection that made it.
+    pub fn is_same_connection(&self, other: &Daemon) -> bool {
+        Arc::ptr_eq(&self.client, &other.client)
     }
 
     /// Who answered `rho/hello`.

@@ -931,6 +931,9 @@ pub struct Session {
     steers: Vec<PendingSteer>,
     /// Background work, as the daemon last listed it.
     background: Vec<BackgroundWork>,
+    /// The session's browser, as its latest `browser` event said; `None`
+    /// while its browser tools never ran.
+    browser: Option<rho_protocol::SessionBrowser>,
     /// Whether the session is settled, as its `activity` event last said;
     /// unknown until it says, as from a daemon that doesn't.
     activity: SessionActivity,
@@ -1026,6 +1029,7 @@ impl Session {
             inputs: Vec::new(),
             steers: Vec::new(),
             background: Vec::new(),
+            browser: None,
             activity: SessionActivity::Unknown,
             ended_background: Vec::new(),
             remembered_running: Vec::new(),
@@ -1160,6 +1164,8 @@ impl Session {
         self.plan.clear();
         self.inputs.clear();
         self.placed_surfaces.clear();
+        // The replay says it again if the browser ran.
+        self.browser = None;
         self.seq = Seq(0);
         shown
     }
@@ -1372,6 +1378,13 @@ impl Session {
     /// whose result the model has yet to be given, with how it ended.
     pub fn background(&self) -> &[BackgroundWork] {
         &self.background
+    }
+
+    /// The session's browser, as the daemon last said: its state, tabs,
+    /// the agent's current tab, and who drives it. `None` for a session
+    /// whose browser tools never ran, or a daemon without a browser.
+    pub fn browser(&self) -> Option<&rho_protocol::SessionBrowser> {
+        self.browser.as_ref()
     }
 
     /// Whether background work the session waits on runs: some of its
@@ -1697,6 +1710,10 @@ impl Session {
             | SessionEvent::InputTimeoutStarted { .. }) => self.track_input(event, arrived),
             SessionEvent::Background { work } => {
                 self.set_background(work);
+                None
+            }
+            SessionEvent::Browser { browser } => {
+                self.browser = Some(*browser);
                 None
             }
             SessionEvent::SteeringDelivered { id } => self.steer_delivered(&id),
