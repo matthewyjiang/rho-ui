@@ -12,15 +12,14 @@ mod row;
 
 use std::path::Path;
 
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
     setting::{SettingField, SettingGroup, SettingItem},
     Disableable as _, Sizable as _,
 };
-use gpui_kit::{div, rems, App, Entity, InteractiveElement as _, ParentElement as _, Styled as _};
+use gpui_kit::{rems, App, Entity, ParentElement as _, Styled as _};
 use rho_ui_core::{
     HookContract, HookEvent, HookStatus, HooksConfigGetResponse, HooksConfigScope, HooksFile,
     HooksFileScope, HooksFileStatus, HooksListResponse,
@@ -29,6 +28,7 @@ use rho_ui_core::{
 use super::{status_item, trust_hint, unlisted, Shown};
 use crate::{
     configured::{Answer, Configured, HookEntries},
+    settings_view::configured::form::alerted,
     settings_view::{described, status_mark, Mark, CONTROL_REMS},
     workspaces::tilde,
 };
@@ -71,25 +71,25 @@ impl HooksPage<'_> {
 }
 
 /// The events, in the order a session meets them, each with how a group
-/// of its hooks is headed.
+/// of its hooks is headed. Settings' page list ([`super::super::PAGES_REMS`]
+/// wide) names each group by its heading on one line: at the default UI
+/// scale the headless shots fit "Before a tool runs" (18 characters) and
+/// cut "Workflow step starts" (20).
 const EVENTS: [(HookEvent, &str); 14] = [
-    (HookEvent::SessionStarted, "When a session starts"),
+    (HookEvent::SessionStarted, "Session starts"),
     (HookEvent::BeforeToolUse, "Before a tool runs"),
     (HookEvent::AfterToolUse, "After a tool runs"),
-    (HookEvent::InputRequested, "When a run waits for you"),
-    (HookEvent::RunCompleted, "When a run ends"),
-    (HookEvent::RunFailed, "When a run fails"),
-    (HookEvent::SessionCompleted, "When a session ends"),
-    (HookEvent::SessionFailed, "When a session fails"),
-    (HookEvent::WorkflowStarted, "When a workflow starts"),
-    (
-        HookEvent::WorkflowNodeStarted,
-        "When a workflow step starts",
-    ),
-    (HookEvent::WorkflowNodeFinished, "When a workflow step ends"),
-    (HookEvent::WorkflowCompleted, "When a workflow ends"),
-    (HookEvent::WorkflowFailed, "When a workflow fails"),
-    (HookEvent::WorkflowCancelled, "When a workflow is cancelled"),
+    (HookEvent::InputRequested, "Run waits for you"),
+    (HookEvent::RunCompleted, "Run ends"),
+    (HookEvent::RunFailed, "Run fails"),
+    (HookEvent::SessionCompleted, "Session ends"),
+    (HookEvent::SessionFailed, "Session fails"),
+    (HookEvent::WorkflowStarted, "Workflow starts"),
+    (HookEvent::WorkflowNodeStarted, "Step starts"),
+    (HookEvent::WorkflowNodeFinished, "Step ends"),
+    (HookEvent::WorkflowCompleted, "Workflow ends"),
+    (HookEvent::WorkflowFailed, "Workflow fails"),
+    (HookEvent::WorkflowCancelled, "Workflow cancelled"),
 ];
 
 /// How `event` is named in a heading or a menu.
@@ -174,12 +174,7 @@ fn broken(list: &HooksListResponse, shown: &Shown<'_>) -> Option<SettingItem> {
         shown.place()
     );
     Some(SettingItem::render(move |_, _, _| {
-        // Kit's Alert doesn't register for tests; its wrapper does.
-        div()
-            .id("hooks-broken")
-            .test_support()
-            .w_full()
-            .child(Alert::warning("hooks-broken-alert", text.clone()).small())
+        alerted("hooks-broken", AlertVariant::Warning, None, text.clone())
     }))
 }
 

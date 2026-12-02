@@ -33,7 +33,7 @@ use rho_ui_core::{
 use super::HooksPage;
 use crate::settings_view::configured::form::Tried;
 use crate::{
-    configured::{Configured, HookResult},
+    configured::{Configured, Outcome},
     machines::MachineId,
     workspaces::tilde,
 };
@@ -385,19 +385,19 @@ impl HookForm {
             let result = task.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 match result {
-                    HookResult::Done if this.closed => {}
-                    HookResult::Done => {
+                    Outcome::Done(_) if this.closed => {}
+                    Outcome::Done(_) => {
                         this.closed = true;
                         window.close_dialog(cx);
                     }
-                    HookResult::Failed(why) if this.closed => {
+                    Outcome::Failed(why) if this.closed => {
                         // The dialog is gone; say it somewhere.
                         window.push_notification(
                             Notification::error(why).title("Couldn't save the hook"),
                             cx,
                         );
                     }
-                    HookResult::Failed(why) => this.phase = Phase::Editing(Some(why)),
+                    Outcome::Failed(why) => this.phase = Phase::Editing(Some(why)),
                 }
                 cx.notify();
             });

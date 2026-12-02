@@ -1,8 +1,6 @@
 //! Changes Settings asks of a machine's hooks: adding or editing one,
-//! turning it on or off, and removing it. As an MCP server's change, each
-//! stays busy until a read sent after the daemon answered answers in turn,
-//! so its row never shows the hook as it was; then what it said stays
-//! until the hook's next change.
+//! turning it on or off, and removing it, kept as [`super::changes`] keeps
+//! each kind's; and Edit file…, which writes the user's file whole.
 //!
 //! A machine takes one hooks change at a time ([`Configured::hooks_busy`]):
 //! each writes its file against the revision it read, so a second sent to
@@ -10,12 +8,12 @@
 
 use std::future::Future;
 
-use gpui_kit::{Context, SharedString, Task};
+use gpui_kit::{Context, Task};
 use rho_ui_core::{
     Daemon, DaemonError, Enablement, HookDraft, HookEditError, HooksConfigScope, HooksFileRead,
 };
 
-use super::{Configured, Stage};
+use super::{ChangeState, Changes, Configured, MachineConfig, Outcome};
 use crate::machines::MachineId;
 
 /// A hook, by its file and its name there.
@@ -34,40 +32,12 @@ pub(crate) enum HookChange {
     Save,
 }
 
-/// What a change came to, once its read is in.
-#[derive(Clone, Debug)]
-pub(crate) enum HookResult {
-    Done,
-    /// It didn't land, and why.
-    Failed(SharedString),
-}
-
-/// Where a hook's latest change stands.
-#[derive(Clone, Debug)]
-pub(crate) enum HookChangeState {
-    Busy(HookChange),
-    Settled(HookChange, HookResult),
-}
-
-/// One hook's latest change.
-pub(super) struct HookTracked {
-    /// Tells it from a later change of any hook.
-    id: u64,
-    key: HookKey,
-    change: HookChange,
-    stage: Stage<HookResult>,
-}
-
 impl Configured {
     /// Whether a change to one of `machine`'s hooks is on its way, which
     /// holds back the next.
     pub(crate) fn hooks_busy(&self, machine: &MachineId) -> bool {
-        self.entry(machine).is_some_and(|entry| {
-            entry
-                .hook_changes
-                .iter()
-                .any(|change| change.stage.settled(entry.read.as_ref()).is_err())
-        })
+        self.entry(machine)
+            .is_some_and(|entry| entry.hook_changes.busy(entry.latest()))
     }
 
     /// Where the latest change to hook `key` of `machine` stands, if any.
@@ -75,16 +45,9 @@ impl Configured {
         &self,
         machine: &MachineId,
         key: &HookKey,
-    ) -> Option<HookChangeState> {
+    ) -> Option<ChangeState<HookChange>> {
         let entry = self.entry(machine)?;
-        let latest = entry
-            .hook_changes
-            .iter()
-            .find(|change| change.key == *key)?;
-        Some(match latest.stage.settled(entry.read.as_ref()) {
-            Ok(result) => HookChangeState::Settled(latest.change, result?),
-            Err(()) => HookChangeState::Busy(latest.change),
-        })
+        entry.hook_changes.state(key, entry.latest())
     }
 
     /// Asks `machine`'s daemon to turn hook `key` on or off.
@@ -132,7 +95,7 @@ impl Configured {
         file: HooksConfigScope,
         draft: HookDraft,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Task<HookResult>> {
+    ) -> Option<Task<Outcome>> {
         let key = HookKey {
             file: file.clone(),
             id: draft.id.trim().to_owned(),
@@ -165,7 +128,7 @@ impl Configured {
         read: &HooksFileRead,
         text: String,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Task<HookResult>> {
+    ) -> Option<Task<Outcome>> {
         if self.hooks_busy(machine) {
             return None;
         }
@@ -173,26 +136,25 @@ impl Configured {
         let machine = machine.clone();
         let revision = read.revision.clone();
         Some(cx.spawn(async move |this, cx| {
-            let result = match daemon.set_hooks_file(revision, Some(text)).await {
-                Ok(()) => HookResult::Done,
-                Err(DaemonError::Conflict(_)) => HookResult::Failed(
+            let outcome = match daemon.set_hooks_file(revision, Some(text)).await {
+                Ok(()) => Outcome::Done(None),
+                Err(DaemonError::Conflict(_)) => Outcome::Failed(
                     "The file changed since this opened. Copy your text, then cancel and open \
                      Edit file… again to start from what it holds now."
                         .into(),
                 ),
-                Err(error) => HookResult::Failed(error.to_string().into()),
+                Err(error) => Outcome::Failed(error.to_string().into()),
             };
-            if let HookResult::Done = result {
+            if let Outcome::Done(_) = outcome {
                 let _ = this.update(cx, |this, cx| this.read_again(&machine, None, cx));
             }
-            result
+            outcome
         }))
     }
 
-    /// Runs `run` on `machine`'s daemon for `change` to hook `key`, in place
-    /// of what its last change said; then reads it all again. `None`,
-    /// sending nothing, while another change is on its way
-    /// ([`Self::hooks_busy`]) or the machine is gone.
+    /// Runs `run` on `machine`'s daemon for `change` to hook `key`
+    /// ([`Configured::track`]), unless a change is on its way
+    /// ([`Self::hooks_busy`]).
     fn track_hook<F>(
         &mut self,
         machine: &MachineId,
@@ -200,47 +162,25 @@ impl Configured {
         change: HookChange,
         cx: &mut Context<'_, Self>,
         run: impl FnOnce(Daemon) -> F + 'static,
-    ) -> Option<Task<HookResult>>
+    ) -> Option<Task<Outcome>>
     where
         F: Future<Output = Result<(), HookEditError>> + 'static,
     {
+        fn changes(entry: &mut MachineConfig) -> &mut Changes<HookKey, HookChange> {
+            &mut entry.hook_changes
+        }
         if self.hooks_busy(machine) {
             return None;
         }
-        self.asks += 1;
-        let id = self.asks;
-        let entry = self.entry_mut(machine)?;
-        let daemon = entry.daemon.clone();
-        entry.hook_changes.retain(|it| it.key != key);
-        entry.hook_changes.push(HookTracked {
-            id,
-            key,
-            change,
-            stage: Stage::Asked,
-        });
-        cx.notify();
-        let machine = machine.clone();
-        Some(cx.spawn(async move |this, cx| {
-            let result = match run(daemon).await {
-                Ok(()) => HookResult::Done,
-                Err(error) => HookResult::Failed(error.to_string().into()),
-            };
-            let _ = this.update(cx, |this, cx| {
-                let Some(read) = this.read_again(&machine, None, cx) else {
-                    return;
-                };
-                let latest = this
-                    .entry_mut(&machine)
-                    .and_then(|entry| entry.hook_changes.iter_mut().find(|it| it.id == id));
-                if let Some(latest) = latest {
-                    latest.stage = Stage::Answered {
-                        read,
-                        said: Some(result.clone()),
-                    };
-                }
-                cx.notify();
-            });
-            result
-        }))
+        self.track(
+            machine,
+            changes,
+            (key, change, None),
+            cx,
+            async move |daemon| match run(daemon).await {
+                Ok(()) => Outcome::Done(None),
+                Err(error) => Outcome::Failed(error.to_string().into()),
+            },
+        )
     }
 }

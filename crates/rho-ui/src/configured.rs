@@ -12,10 +12,8 @@
 //! each change to a plugin, which it also sends. The latest read wins: an
 //! earlier one still on its way, for another project, answers for nothing.
 //!
-//! A plugin's change, an MCP server's ([`mcp`]) or a hook's ([`hooks`])
-//! stays busy until a read sent after the daemon answered it answers in
-//! turn, so its row never shows it as it was; then what it said, a failure
-//! or an update's outcome, stays until its next change.
+//! A change to a plugin, an MCP server ([`mcp`]) or a hook ([`hooks`]) is
+//! kept as [`changes`] keeps each kind's.
 
 use std::{collections::BTreeSet, path::PathBuf};
 
@@ -29,11 +27,14 @@ use rho_ui_core::{
 
 use crate::machines::MachineId;
 
+mod changes;
 mod hooks;
 mod mcp;
 
-pub(crate) use hooks::{HookChange, HookChangeState, HookKey, HookResult};
-pub(crate) use mcp::{McpChange, McpChangeState, McpOutcome, Notice as McpNotice};
+pub(crate) use changes::{ChangeState, Outcome};
+use changes::{Changes, Stage};
+pub(crate) use hooks::{HookChange, HookKey};
+pub(crate) use mcp::{McpChange, Notice as McpNotice};
 
 /// What one listing said.
 pub(crate) enum Answer<T> {
@@ -89,17 +90,31 @@ struct MachineConfig {
     /// about. What was read stays until it answers.
     asking: Option<(u64, Option<PathBuf>)>,
     /// The latest change to each plugin, by the workspace it was asked for.
-    changes: Vec<PluginChange>,
+    plugin_changes: Changes<PluginKey, Change>,
     /// The latest Update all, by the workspace it was asked for.
     update_all: Option<UpdateAll>,
     /// The latest change to each MCP server of its `config.toml`.
-    mcp_changes: Vec<mcp::ServerChange>,
+    mcp_changes: Changes<String, McpChange>,
     /// What the user did with the notice of a change, by its id.
     mcp_notice: Option<(u64, McpNotice)>,
     /// The servers of its `config.toml` their rows are testing.
     mcp_tests: BTreeSet<String>,
     /// The latest change to each hook of its hooks files.
-    hook_changes: Vec<hooks::HookTracked>,
+    hook_changes: Changes<HookKey, HookChange>,
+}
+
+impl MachineConfig {
+    /// The number of its latest read that answered.
+    fn latest(&self) -> Option<u64> {
+        self.read.as_ref().map(|it| it.ask)
+    }
+}
+
+/// A plugin, by the workspace its change was asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PluginKey {
+    workspace: Option<PathBuf>,
+    target: PluginTarget,
 }
 
 /// A change the Plugins page asks of a daemon for one plugin.
@@ -112,17 +127,6 @@ pub(crate) enum Change {
     Remove,
 }
 
-/// Where a plugin's latest change stands, for its row.
-#[derive(Clone, Debug)]
-pub(crate) enum ChangeState {
-    /// On its way.
-    Busy(Change),
-    /// It failed, and why.
-    Failed(Change, SharedString),
-    /// What an update did.
-    Updated(SharedString),
-}
-
 /// Where Update all stands, for the page.
 #[derive(Clone, Debug)]
 pub(crate) enum UpdateAllState {
@@ -130,38 +134,6 @@ pub(crate) enum UpdateAllState {
     /// Done; what it says, such as why it failed or which plugins it
     /// skipped.
     Said(SharedString),
-}
-
-/// What a change, or Update all, came to.
-#[derive(Clone, Debug)]
-enum Stage<T> {
-    /// The daemon hasn't answered yet.
-    Asked,
-    /// It answered; read number `read` shows its effect. What it said
-    /// shows once that read is in.
-    Answered { read: u64, said: Option<T> },
-}
-
-impl<T: Clone> Stage<T> {
-    /// What it said, once the read after it answered; `Err` while busy.
-    fn settled(&self, reading: Option<&Reading>) -> Result<Option<T>, ()> {
-        match self {
-            Self::Answered { read, said } if reading.is_some_and(|it| it.ask >= *read) => {
-                Ok(said.clone())
-            }
-            _ => Err(()),
-        }
-    }
-}
-
-/// One plugin's latest change.
-struct PluginChange {
-    /// Tells it from a later change of the same plugin.
-    id: u64,
-    workspace: Option<PathBuf>,
-    target: PluginTarget,
-    change: Change,
-    stage: Stage<ChangeState>,
 }
 
 struct UpdateAll {
@@ -214,12 +186,12 @@ impl Configured {
             daemon,
             read: None,
             asking: None,
-            changes: Vec::new(),
+            plugin_changes: Changes::default(),
             update_all: None,
-            mcp_changes: Vec::new(),
+            mcp_changes: Changes::default(),
             mcp_notice: None,
             mcp_tests: BTreeSet::new(),
-            hook_changes: Vec::new(),
+            hook_changes: Changes::default(),
         });
         cx.notify();
     }
@@ -342,16 +314,13 @@ impl Configured {
         machine: &MachineId,
         workspace: Option<&PathBuf>,
         target: &PluginTarget,
-    ) -> Option<ChangeState> {
+    ) -> Option<ChangeState<Change>> {
         let entry = self.entry(machine)?;
-        let latest = entry
-            .changes
-            .iter()
-            .find(|change| change.workspace.as_ref() == workspace && change.target == *target)?;
-        latest
-            .stage
-            .settled(entry.read.as_ref())
-            .unwrap_or(Some(ChangeState::Busy(latest.change)))
+        let key = PluginKey {
+            workspace: workspace.cloned(),
+            target: target.clone(),
+        };
+        entry.plugin_changes.state(&key, entry.latest())
     }
 
     /// Where the latest Update all of `machine` in `workspace` stands, if
@@ -366,14 +335,15 @@ impl Configured {
             .update_all
             .as_ref()
             .filter(|all| all.workspace.as_ref() == workspace)?;
-        match all.stage.settled(entry.read.as_ref()) {
+        match all.stage.settled(entry.latest()) {
             Ok(said) => said.map(UpdateAllState::Said),
             Err(()) => Some(UpdateAllState::Running),
         }
     }
 
-    /// Asks `machine`'s daemon for `change` to `target`, in place of what
-    /// its last change said; then reads it all again.
+    /// Asks `machine`'s daemon for `change` to `target` in `workspace`
+    /// ([`Configured::track`]). Plugins take their changes at once: each
+    /// names its own plugin.
     pub(crate) fn change_plugin(
         &mut self,
         machine: &MachineId,
@@ -382,28 +352,17 @@ impl Configured {
         change: Change,
         cx: &mut Context<'_, Self>,
     ) {
-        self.asks += 1;
-        let id = self.asks;
-        let Some(entry) = self.entry_mut(machine) else {
-            return;
-        };
-        let daemon = entry.daemon.clone();
-        entry
-            .changes
-            .retain(|it| !(it.workspace == workspace && it.target == target));
-        entry.changes.push(PluginChange {
-            id,
+        fn changes(entry: &mut MachineConfig) -> &mut Changes<PluginKey, Change> {
+            &mut entry.plugin_changes
+        }
+        let key = PluginKey {
             workspace: workspace.clone(),
             target: target.clone(),
-            change,
-            stage: Stage::Asked,
-        });
-        cx.notify();
-        let machine = machine.clone();
-        cx.spawn(async move |this, cx| {
+        };
+        let run = async move |daemon: Daemon| {
             let place = workspace.as_deref();
             let asked = target.clone();
-            let said: Result<Option<ChangeState>, PluginError> = match change {
+            let done = match change {
                 Change::Enable | Change::Disable => {
                     let enablement = if change == Change::Enable {
                         Enablement::Enabled
@@ -413,31 +372,23 @@ impl Configured {
                     daemon
                         .set_plugin_enabled(asked, enablement, place)
                         .await
-                        .map(|_| None)
+                        .map(|_| Outcome::Done(None))
                 }
-                Change::Remove => daemon.remove_plugin(asked, place).await.map(|_| None),
+                Change::Remove => daemon
+                    .remove_plugin(asked, place)
+                    .await
+                    .map(|_| Outcome::Done(None)),
                 Change::Update => daemon
                     .update_plugins(Some(asked), place)
                     .await
                     .map(|answer| update_state(&answer, &target)),
             };
-            let said = said.unwrap_or_else(|error| {
-                Some(ChangeState::Failed(change, error.to_string().into()))
-            });
-            let _ = this.update(cx, |this, cx| {
-                let Some(read) = this.read_again(&machine, workspace, cx) else {
-                    return;
-                };
-                let entry = this.entry_mut(&machine);
-                if let Some(latest) =
-                    entry.and_then(|entry| entry.changes.iter_mut().find(|change| change.id == id))
-                {
-                    latest.stage = Stage::Answered { read, said };
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+            done.unwrap_or_else(|error| Outcome::Failed(error.to_string().into()))
+        };
+        let changed = key.workspace.clone();
+        if let Some(task) = self.track(machine, changes, (key, change, changed), cx, run) {
+            task.detach();
+        }
     }
 
     /// Fetches every git install of `machine` again, the user's and
@@ -458,25 +409,17 @@ impl Configured {
         let daemon = entry.daemon.clone();
         // A change still on its way keeps its row: its answer says more
         // than the update's.
-        let running: Vec<PluginTarget> = entry
-            .changes
+        let keys: Vec<PluginKey> = git
             .iter()
-            .filter(|it| it.workspace == workspace && matches!(it.stage, Stage::Asked))
-            .map(|it| it.target.clone())
-            .collect();
-        let git: Vec<&PluginTarget> = git.iter().filter(|it| !running.contains(it)).collect();
-        entry
-            .changes
-            .retain(|it| !(it.workspace == workspace && git.contains(&&it.target)));
-        entry
-            .changes
-            .extend(git.into_iter().map(|target| PluginChange {
-                id,
+            .map(|target| PluginKey {
                 workspace: workspace.clone(),
                 target: target.clone(),
-                change: Change::Update,
-                stage: Stage::Asked,
-            }));
+            })
+            .filter(|key| !entry.plugin_changes.asked().any(|it| it == key))
+            .collect();
+        for key in keys {
+            entry.plugin_changes.start(id, key, Change::Update);
+        }
         entry.update_all = Some(UpdateAll {
             id,
             workspace: workspace.clone(),
@@ -493,13 +436,11 @@ impl Configured {
                 let Some(entry) = this.entry_mut(&machine) else {
                     return;
                 };
-                for change in entry.changes.iter_mut().filter(|change| change.id == id) {
-                    let said = match &answer {
-                        Ok(answer) => update_state(answer, &change.target),
-                        Err(_) => None,
-                    };
-                    change.stage = Stage::Answered { read, said };
-                }
+                entry.plugin_changes.answer(id, read, |key| match &answer {
+                    Ok(answer) => update_state(answer, &key.target),
+                    // Update all says why it failed.
+                    Err(_) => Outcome::Done(None),
+                });
                 if let Some(all) = entry.update_all.as_mut().filter(|all| all.id == id) {
                     let said = match &answer {
                         Ok(answer) if answer.untrusted.is_empty() => None,
@@ -542,23 +483,25 @@ impl Configured {
     }
 }
 
-/// What an update said of `target`, if it fetched it.
-fn update_state(answer: &PluginsUpdateResponse, target: &PluginTarget) -> Option<ChangeState> {
-    let update = answer
+/// What an update came to for `target`: nothing to say when it didn't
+/// fetch it.
+fn update_state(answer: &PluginsUpdateResponse, target: &PluginTarget) -> Outcome {
+    let Some(update) = answer
         .results
         .iter()
-        .find(|update| update.plugin == *target)?;
+        .find(|update| update.plugin == *target)
+    else {
+        return Outcome::Done(None);
+    };
     match &update.outcome {
-        PluginUpdateOutcome::Updated { previous, current } => Some(ChangeState::Updated(
+        PluginUpdateOutcome::Updated { previous, current } => Outcome::Done(Some(
             format!("Updated from {} to {}.", short(previous), short(current)).into(),
         )),
-        PluginUpdateOutcome::UpToDate { commit } => Some(ChangeState::Updated(
-            format!("Up to date at {}.", short(commit)).into(),
-        )),
-        PluginUpdateOutcome::Failed { message, .. } => {
-            Some(ChangeState::Failed(Change::Update, message.clone().into()))
+        PluginUpdateOutcome::UpToDate { commit } => {
+            Outcome::Done(Some(format!("Up to date at {}.", short(commit)).into()))
         }
-        _ => None,
+        PluginUpdateOutcome::Failed { message, .. } => Outcome::Failed(message.clone().into()),
+        _ => Outcome::Done(None),
     }
 }
 

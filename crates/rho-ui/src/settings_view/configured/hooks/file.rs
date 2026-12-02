@@ -5,8 +5,8 @@
 //! it, and the dialog shows why it refused.
 
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     dialog::{DialogEntrance, DialogFooter},
     input::{Textarea, TextareaState},
@@ -19,8 +19,9 @@ use gpui_kit::{
 use rho_ui_core::HooksFileRead;
 
 use crate::{
-    configured::{Configured, HookResult},
+    configured::{Configured, Outcome},
     machines::MachineId,
+    settings_view::configured::form::alerted,
 };
 
 /// The dialog's width, in rems: a hook's `command` line without wrapping.
@@ -142,12 +143,12 @@ impl FileEditor {
                     return;
                 };
                 match result {
-                    HookResult::Done if this.closed => {}
-                    HookResult::Done => {
+                    Outcome::Done(_) if this.closed => {}
+                    Outcome::Done(_) => {
                         this.closed = true;
                         window.close_dialog(cx);
                     }
-                    HookResult::Failed(why) => this.phase = Phase::Editing(read, Some(why)),
+                    Outcome::Failed(why) => this.phase = Phase::Editing(read, Some(why)),
                 }
                 cx.notify();
             });
@@ -194,13 +195,16 @@ impl Render for FileEditor {
                     }),
             );
         let said = said.map(|(text, bad)| {
-            let alert = if bad {
-                Alert::error("hooks-file-said-alert", text).title("Not saved")
+            if bad {
+                alerted(
+                    "hooks-file-said",
+                    AlertVariant::Error,
+                    Some("Not saved"),
+                    text,
+                )
             } else {
-                Alert::info("hooks-file-said-alert", text)
-            };
-            // Kit's Alert doesn't register for tests; its wrapper does.
-            div().id("hooks-file-said").test_support().child(alert)
+                alerted("hooks-file-said", AlertVariant::Info, None, text)
+            }
         });
         v_flex()
             .id("hooks-file")

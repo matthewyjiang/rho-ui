@@ -40,7 +40,7 @@ use super::{
     CONTROL_REMS,
 };
 use crate::{
-    configured::{short, Answer, Change, ChangeState, Configured, UpdateAllState},
+    configured::{short, Answer, Change, ChangeState, Configured, Outcome, UpdateAllState},
     design::space,
     machines::{unreachable_note, MachineId},
     workspaces::tilde,
@@ -343,7 +343,7 @@ impl Rows<'_> {
     /// What the row says under its name: what the plugin is, why it doesn't
     /// load, where it came from, what it brings, its problems, and how its
     /// last change went.
-    fn lines(&self, plugin: &Plugin, state: Option<&ChangeState>) -> Vec<String> {
+    fn lines(&self, plugin: &Plugin, state: Option<&ChangeState<Change>>) -> Vec<String> {
         let home = self.shown.home;
         let about = match (&plugin.version, &plugin.description) {
             (Some(version), Some(description)) => Some(format!("{version} · {description}")),
@@ -384,8 +384,12 @@ impl Rows<'_> {
             _ => format!("In {}", tilde(&plugin.path, home)),
         };
         let outcome = match state {
-            Some(ChangeState::Failed(_, why) | ChangeState::Updated(why)) => Some(why.to_string()),
-            Some(ChangeState::Busy(_)) | None => None,
+            Some(ChangeState::Settled(_, Outcome::Failed(why) | Outcome::Done(Some(why)))) => {
+                Some(why.to_string())
+            }
+            Some(ChangeState::Busy(_) | ChangeState::Settled(_, Outcome::Done(None))) | None => {
+                None
+            }
         };
         about
             .into_iter()
@@ -462,7 +466,7 @@ fn row_field(
     plugin: &Plugin,
     row: Row,
     unreachable: Option<Unreachable>,
-    state: Option<&ChangeState>,
+    state: Option<&ChangeState<Change>>,
     shown: &Shown<'_>,
     configured: Entity<Configured>,
 ) -> SettingField<SharedString> {
@@ -483,7 +487,7 @@ fn row_field(
             };
             (true, enabled, (Mark::Off, running(change)))
         }
-        Some(&ChangeState::Failed(change, _)) => {
+        Some(&ChangeState::Settled(change, Outcome::Failed(_))) => {
             (false, plugin.enabled, (Mark::Bad, failed(change)))
         }
         _ => (false, plugin.enabled, status_of(plugin.status)),

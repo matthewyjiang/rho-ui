@@ -3,8 +3,8 @@
 //! the daemon refused, and its buttons.
 
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     form::{field, h_form, Field},
@@ -12,17 +12,17 @@ use gpui_kit::component::{
     input::Input,
     menu::{DropdownMenu as _, PopupMenuItem},
     radio::{Radio, RadioGroup},
-    v_flex, Disableable as _, Sizable as _,
+    v_flex, Disableable as _,
 };
 use gpui_kit::{
     div, rems, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    Styled as _, Window,
 };
 use rho_ui_core::{takes_tools, HookDraft, HookProblem, HooksConfigScope, TimeUnit};
 
 use super::{HookForm, Phase, Trust, LABEL_REMS};
 use crate::design::space;
-use crate::settings_view::configured::form::{lined, refused, Lines};
+use crate::settings_view::configured::form::{alerted, lined, refused, Lines};
 use crate::settings_view::configured::hooks::{heading, EVENTS};
 
 /// Which field a problem shows by.
@@ -278,34 +278,25 @@ impl Render for HookForm {
             .child(self.name_field(&lines));
         let place = &self.target.place;
         let trust = self.target.spot(&self.file).trust.as_ref().map(|trust| {
-            let (alert, title) = match trust {
+            let (variant, title, text) = match trust {
                 Trust::Untrusted(hint) => (
-                    Alert::warning(
-                        "hooks-form-untrusted-alert",
-                        format!(
-                            "Rho on {place} doesn't run project hooks yet. It saves this one, and \
-                             runs it once you {hint}"
-                        ),
-                    ),
+                    AlertVariant::Warning,
                     "Not trusted yet",
+                    format!(
+                        "Rho on {place} doesn't run project hooks yet. It saves this one, and \
+                         runs it once you {hint}"
+                    ),
                 ),
                 Trust::Unknown(hint) => (
-                    Alert::info(
-                        "hooks-form-untrusted-alert",
-                        format!(
-                            "Rho on {place} runs a project's hooks only once project hooks are \
-                             trusted there. If they aren't, {hint}"
-                        ),
-                    ),
+                    AlertVariant::Info,
                     "Runs once trusted",
+                    format!(
+                        "Rho on {place} runs a project's hooks only once project hooks are \
+                         trusted there. If they aren't, {hint}"
+                    ),
                 ),
             };
-            // Kit's Alert doesn't register for tests; its wrapper does.
-            div()
-                .id("hooks-form-untrusted")
-                .test_support()
-                .aria_label(title)
-                .child(alert.title(title).small())
+            alerted("hooks-form-untrusted", variant, Some(title), text)
         });
         let refusal = match &self.phase {
             Phase::Editing(Some(why)) => Some(refused("hooks-form-refused", why)),

@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use super::McpPage;
 use crate::{
-    configured::{Configured, McpChange, McpNotice, McpOutcome},
+    configured::{Configured, McpChange, McpNotice, Outcome},
     design::space,
     machines::MachineId,
     mcp_status::{McpStatus, RELOAD_WAITS},
@@ -43,7 +43,7 @@ enum Reload {
 /// row says, or the user closed it.
 pub(super) fn item(state: &Configured, page: &McpPage<'_>, cx: &App) -> Option<SettingItem> {
     let settled = state.settled_mcp_change(page.shown.machine)?;
-    let McpOutcome::Done(left) = settled.outcome else {
+    let Outcome::Done(left) = settled.outcome else {
         return None;
     };
     if settled.notice == McpNotice::Closed {

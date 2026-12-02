@@ -36,9 +36,11 @@ fn a_hook_is_added_to_the_projects_file() {
     ui.wait_until("the project's warnings", |window, _, _| {
         is_visible(window, "hooks-form-untrusted")
     });
-    assert_eq!(
-        ui.label("hooks-form-untrusted").as_deref(),
-        Some("Not trusted yet")
+    assert!(
+        ui.label("hooks-form-untrusted")
+            .is_some_and(|it| it.starts_with("Not trusted yet: ")),
+        "{:?}",
+        ui.label("hooks-form-untrusted")
     );
     assert!(
         ui.label("hooks-command-line")
