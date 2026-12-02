@@ -4,7 +4,8 @@
 //!
 //! - `rho/runtime/list` lists rho's own loop, on `rho/model/list`'s
 //!   models; Claude Code, on [`claude_models`]; and Antigravity, which is
-//!   not installed ([`ANTIGRAVITY_UNAVAILABLE`]) and lists no models.
+//!   not installed ([`ANTIGRAVITY_UNAVAILABLE`]), lists no models, and
+//!   opens no session.
 //! - A session on Claude Code or Antigravity runs as the runtime's
 //!   built-in agent ([`CLAUDE_AGENT`], [`ANTIGRAVITY_AGENT`]), on its
 //!   default model, with the reasoning it runs at, which rho can't change
@@ -348,11 +349,25 @@ pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
 /// The runtime a `rho/session/new` that names `asked` and `agent` opens
 /// its session on, as rho picks it: an agent's runtime runs only its
 /// built-in agent, and rho's own loop any agent but those; with no
-/// runtime, the agent's own, rho's for any but a built-in one.
+/// runtime, the agent's own, rho's for any but a built-in one. One this
+/// machine can't run is refused, as rho #2197 does, with why the runtime
+/// list says.
 pub(super) fn opened_on(
     asked: Option<AgentRuntime>,
     agent: Option<&str>,
 ) -> Result<AgentRuntime, RpcError> {
+    let runtime = picked(asked, agent)?;
+    if runtime == AgentRuntime::Antigravity {
+        return Err(RpcError::new(
+            ErrorCode::SessionOpenFailed,
+            format!("could not open session: {ANTIGRAVITY_UNAVAILABLE}"),
+        ));
+    }
+    Ok(runtime)
+}
+
+/// The runtime [`opened_on`] picks, whether or not it can run.
+fn picked(asked: Option<AgentRuntime>, agent: Option<&str>) -> Result<AgentRuntime, RpcError> {
     // The runtime whose built-in agent `agent` is, if it is one.
     let agents_runtime = agent.and_then(|agent| {
         [AgentRuntime::ClaudeCli, AgentRuntime::Antigravity]
