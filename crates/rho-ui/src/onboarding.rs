@@ -23,7 +23,7 @@ use rho_ui_core::agent_settings::{
 use rho_ui_core::{AuthKind, AuthStatus, ModelRef};
 
 use crate::auths::{Auths, AuthsEvent, Profiles};
-use crate::machines::{MachineId, MachineStatus, Machines};
+use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
 use crate::rho_install::{last_lines, Change, Installs, Offer};
 use crate::rho_settings::{Loaded, RhoSettings};
 use crate::sign_in::{key_box, save_key};
@@ -114,17 +114,28 @@ impl Onboarding {
         self.under(machine).map(|under| &under.key)
     }
 
-    /// Why `machine`'s daemon doesn't answer, when rho is there to answer:
-    /// what stops the step before it from going on.
-    pub(crate) fn unreachable(&self, machine: &MachineId, cx: &App) -> Option<SharedString> {
+    /// Why `machine`'s daemon doesn't answer, when rho is there to answer
+    /// and the daemon isn't on its way: what stops the step from going on,
+    /// and what to ask of it.
+    pub(crate) fn unreachable(
+        &self,
+        machine: &MachineId,
+        cx: &App,
+    ) -> Option<(String, Option<DaemonAction>)> {
         let facts = self.facts(machine, cx);
         if facts.connected || !matches!(facts.rho, Rho::Installed | Rho::Unknown) {
             return None;
         }
-        match self.machines.read(cx).status(machine)? {
-            MachineStatus::Failed(why) => Some(why.clone()),
-            _ => None,
-        }
+        let machines = self.machines.read(cx);
+        let action = match machines.status(machine)? {
+            MachineStatus::Ready { .. } | MachineStatus::Connecting => return None,
+            MachineStatus::Failed(_) | MachineStatus::NotBack(_) | MachineStatus::Stopped => {
+                Some(DaemonAction::Connect(machine.clone()))
+            }
+            MachineStatus::OlderDaemon { .. } => Some(DaemonAction::Restart(machine.clone())),
+            MachineStatus::OlderRho | MachineStatus::NewerDaemon => None,
+        };
+        Some((machines::unreachable_note(machines, machine)?, action))
     }
 
     fn under(&self, machine: &MachineId) -> Option<&Under> {

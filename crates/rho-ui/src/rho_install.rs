@@ -142,6 +142,17 @@ impl Installs {
         )
     }
 
+    /// Forgets `machine`, gone from the settings, and stops its check or
+    /// change.
+    pub(crate) fn forget(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let known = self.states.remove(machine).is_some();
+        self.upgrades.remove(machine);
+        self.tasks.remove(machine);
+        if known {
+            cx.notify();
+        }
+    }
+
     /// The machines offered rho's install: without it, installing it, or
     /// after an install failed.
     pub(crate) fn offered_installs(&self, cx: &App) -> Vec<MachineId> {

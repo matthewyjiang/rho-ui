@@ -218,7 +218,8 @@ fn install_without_installer(ui: &mut Harness) -> oneshot::Sender<Result<(), Dae
 /// This machine without rho sets up over the whole window from the
 /// install, in place of the connection's error, whose Retry couldn't help.
 /// The step follows an install wherever it was started: one that failed
-/// shows the installer's words. Once rho is there, a daemon that doesn't
+/// shows the installer's words, and Settings stays in reach. Once rho is
+/// there, a daemon that doesn't
 /// answer says why on the step, whose Try again connects; once it
 /// answers, the setup goes on.
 #[test]
@@ -262,6 +263,12 @@ fn this_machine_installs_rho_first() {
         ) && is_visible(window, "onboarding-problem")
     });
     ui.shot("failed");
+    // Settings is in reach, as for adding a remote machine instead.
+    ui.click("onboarding-settings");
+    ui.wait_until("the settings dialog", |window, _, _| {
+        is_visible(window, "setting-ui-font")
+    });
+    close_dialogs(&mut ui);
 
     // The fake rho is a POSIX sh script.
     if cfg!(windows) {

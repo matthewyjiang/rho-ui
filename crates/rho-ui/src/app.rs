@@ -669,6 +669,8 @@ impl RhoApp {
             self.prs.update(cx, |prs, cx| prs.forget(&gone.machine, cx));
             self.forges
                 .update(cx, |forges, cx| forges.forget(&gone.machine, cx));
+            self.installs
+                .update(cx, |installs, cx| installs.forget(&gone.machine, cx));
             self.projects.update(cx, |projects, cx| {
                 if projects.set_found(&gone.machine, Vec::new()) {
                     cx.notify();
@@ -2851,7 +2853,11 @@ impl RhoApp {
 
     /// This machine's onboarding over the whole window, with the window's
     /// own controls, while it is the only machine.
-    fn render_window_onboarding(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+    fn render_window_onboarding(
+        &self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
         if !cx.global::<Settings>().machines.is_empty() {
             return None;
         }
@@ -2874,9 +2880,9 @@ impl RhoApp {
                                 .small()
                                 .icon(IconName::Settings)
                                 .tooltip("Settings")
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(OpenSettings), cx);
-                                }),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings(window, cx);
+                                })),
                         ),
                 )
                 .children(window_chrome::top_strip(window, cx))

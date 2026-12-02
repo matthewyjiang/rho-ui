@@ -229,22 +229,26 @@ impl Ui {
     /// there: then why, and Try again, which connects again.
     fn or_unreachable(&self, primary: Button, cx: &App) -> AnyElement {
         let onboarding = self.onboarding.read(cx);
-        let Some(why) = onboarding.unreachable(&self.machine, cx) else {
+        let Some((why, action)) = onboarding.unreachable(&self.machine, cx) else {
             return primary.into_any_element();
         };
-        let (machines, machine) = (onboarding.machines.clone(), self.machine.clone());
+        let machines = onboarding.machines.clone();
         v_flex()
             .items_center()
             .gap(rems(1.25))
-            .child(problem(why.to_string(), cx))
-            .child(
-                Button::new("onboarding-retry")
-                    .primary()
-                    .label("Try again")
-                    .on_click(move |_, _, cx| {
-                        machines::ask(&machines, DaemonAction::Connect(machine.clone()), cx);
-                    }),
-            )
+            .child(problem(why, cx))
+            .when_some(action, |this, action| {
+                let label = match action {
+                    DaemonAction::Restart(_) => "Restart Rho",
+                    _ => "Try again",
+                };
+                this.child(
+                    Button::new("onboarding-retry")
+                        .primary()
+                        .label(label)
+                        .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx)),
+                )
+            })
             .into_any_element()
     }
 
@@ -269,7 +273,9 @@ impl Ui {
                                 ),
                         )
                     })
-                    .child(self.primary(label, cx).when(running, busy_button))
+                    .child(
+                        self.or_unreachable(self.primary(label, cx).when(running, busy_button), cx),
+                    )
             }
             Install::Installed => {
                 let title = installs.installed(&self.machine).map_or_else(

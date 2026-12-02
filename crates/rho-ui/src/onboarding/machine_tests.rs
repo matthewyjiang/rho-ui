@@ -190,6 +190,13 @@ fn start_follows_the_machine() {
             },
             Some(Step::Install(Install::Failed("exit 1".to_owned()))),
         ),
+        (
+            Facts {
+                rho: Rho::Unknown,
+                ..missing(Place::Local)
+            },
+            None,
+        ),
         (fresh(Place::Remote), Some(providers())),
         (
             Facts {
@@ -428,6 +435,12 @@ fn changes_elsewhere_move_the_step() {
             None,
         ),
         (
+            running.clone(),
+            &unconnected(Rho::Unknown),
+            Some(running.clone()),
+            None,
+        ),
+        (
             running,
             &failed,
             Some(Step::Install(Install::Failed("exit 1".to_owned()))),
@@ -493,22 +506,36 @@ fn continue_waits_for_the_request_under_way() {
     }
 }
 
-/// Once rho is installed, Continue waits for its settings, which say
-/// whether it has a model and so where to go.
+/// Welcome and the installed step go on only once rho's state is known,
+/// and once it is there, its settings, which say whether it has a model
+/// and so where to go.
 #[test]
-fn the_installed_step_waits_for_rhos_settings() {
+fn continue_waits_until_rho_is_known() {
     let installed = Step::Install(Install::Installed);
-    let unread = Facts {
+    let unconnected = |rho| Facts {
+        connected: false,
+        rho,
         model: Model::Unread,
         ..fresh(Place::Local)
     };
     let cases = [
-        (&unread, Some(installed.clone())),
-        (&fresh(Place::Local), Some(providers())),
+        (Step::Welcome, unconnected(Rho::Unknown), Step::Welcome),
+        (Step::Welcome, unconnected(Rho::Installed), Step::Welcome),
+        (
+            Step::Welcome,
+            unconnected(Rho::Missing),
+            Step::Install(Install::Offered),
+        ),
+        (
+            installed.clone(),
+            unconnected(Rho::Installed),
+            installed.clone(),
+        ),
+        (installed, fresh(Place::Local), providers()),
     ];
-    for (facts, after) in cases {
-        let moved = next(installed.clone(), Event::Continue, facts);
-        assert_eq!(moved, (after, None), "{facts:?}");
+    for (step, facts, after) in cases {
+        let moved = next(step.clone(), Event::Continue, &facts);
+        assert_eq!(moved, (Some(after), None), "{step:?} with {facts:?}");
     }
 }
 
