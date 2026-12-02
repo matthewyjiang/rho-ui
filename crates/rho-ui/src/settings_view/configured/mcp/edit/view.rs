@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
-use super::{Phase, ServerForm, LABEL_REMS, NO_PROBE};
+use super::{Phase, ServerForm, Test, LABEL_REMS};
 use crate::design::space;
 
 /// Which field a problem shows by.
@@ -232,7 +232,12 @@ impl ServerForm {
     /// Test connection, Cancel and Save.
     fn footer(&self, cx: &mut Context<'_, Self>) -> DialogFooter {
         let saving = matches!(self.phase, Phase::Saving);
-        let (cancel, submit) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (cancel, submit, test) = (
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+        );
+        let testing = matches!(self.test, Test::Running { .. });
         let label = match self.save {
             McpSave::Edit => "Save",
             McpSave::Add => "Add server",
@@ -243,8 +248,12 @@ impl ServerForm {
                     .outline()
                     .icon(Lucide::Play)
                     .label("Test connection")
-                    .disabled(true)
-                    .tooltip(NO_PROBE),
+                    .loading(testing)
+                    .disabled(saving || testing)
+                    .tooltip("Starts it as a session would, lists its tools, and stops it. Saves nothing.")
+                    .on_click(move |_, _, cx| {
+                        let _ = test.update(cx, ServerForm::test_connection);
+                    }),
             )
             .child(div().flex_1())
             .child(
@@ -296,6 +305,10 @@ impl Render for ServerForm {
                 "Saved in {} on {}. Every session there can use it.",
                 self.target.config, self.target.place
             ));
+        let tested = match &self.test {
+            Test::Said(tested) => Some(tested.alert("mcp-tested", cx)),
+            Test::Idle | Test::Running { .. } => None,
+        };
         let refused = match &self.phase {
             Phase::Editing(Some(why)) => Some(
                 // Kit's Alert doesn't register for tests; its wrapper does.
@@ -313,6 +326,7 @@ impl Render for ServerForm {
             .gap_3()
             .child(form)
             .child(saved_in)
+            .children(tested)
             .children(refused)
             .child(self.footer(cx))
     }

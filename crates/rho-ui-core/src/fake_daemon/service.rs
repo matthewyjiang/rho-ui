@@ -29,9 +29,9 @@ use rho_protocol::{
     HooksListParams, HooksListResponse, InputAnswer, InputAsker, InputRequest, InputRequestId,
     InputTimeout, JobWatch, ListedBackgroundWork, ListedSessionBackground, LoginStream,
     McpConfigGetParams, McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse,
-    McpListParams, McpListResponse, McpSecretDeleteParams, McpSecretDeleteResponse,
-    McpSecretSetParams, McpSecretSetResponse, ModelListParams, ModelWatch, Operation,
-    PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse,
+    McpListParams, McpListResponse, McpProbeParams, McpProbeResponse, McpSecretDeleteParams,
+    McpSecretDeleteResponse, McpSecretSetParams, McpSecretSetResponse, ModelListParams, ModelWatch,
+    Operation, PermissionMode, PlanApprovalAsk, PluginsInstallParams, PluginsInstallResponse,
     PluginsListParams, PluginsListResponse, PluginsRemoveParams, PluginsRemoveResponse,
     PluginsSetEnabledParams, PluginsSetEnabledResponse, PluginsUpdateParams, PluginsUpdateResponse,
     ProtocolVersion, QuestionAsk, ReplaceParams, ReplaceResponse, RestartCost, RpcError,
@@ -1976,6 +1976,12 @@ impl SettingsService for Fake {
         Ok(McpSecretDeleteResponse::new(
             self.lock().delete_mcp_secret(params),
         ))
+    }
+
+    async fn mcp_probe(&self, params: McpProbeParams) -> Result<McpProbeResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::McpProbes).arrive();
+        hold::released(wait).await?;
+        self.lock().probe_mcp(params)
     }
 
     async fn mcp_config_get(

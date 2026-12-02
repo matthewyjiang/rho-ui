@@ -16,7 +16,7 @@
 //! never shows it as it was; then what it said, a failure or an update's
 //! outcome, stays until its next change.
 
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
@@ -82,6 +82,8 @@ struct MachineConfig {
     mcp_changes: Vec<mcp::ServerChange>,
     /// What the user did with the notice of a change, by its id.
     mcp_notice: Option<(u64, McpNotice)>,
+    /// The servers of its `config.toml` their rows are testing.
+    mcp_tests: BTreeSet<String>,
 }
 
 /// A change the Plugins page asks of a daemon for one plugin.
@@ -200,6 +202,7 @@ impl Configured {
             update_all: None,
             mcp_changes: Vec::new(),
             mcp_notice: None,
+            mcp_tests: BTreeSet::new(),
         });
         cx.notify();
     }

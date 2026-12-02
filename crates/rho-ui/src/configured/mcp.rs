@@ -1,5 +1,6 @@
 //! Changes Settings asks of a machine's MCP servers: adding or editing
-//! one, turning it on or off, and removing it. As a plugin's change, each stays busy until a
+//! one, turning it on or off, and removing it; and a test of one, which
+//! changes nothing. As a plugin's change, each change stays busy until a
 //! read sent after the daemon answered answers in turn, so its row never
 //! shows the server as it was; then what it said stays until the server's
 //! next change.
@@ -14,7 +15,8 @@ use std::future::Future;
 
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
-    Daemon, Enablement, LeftSecret, McpEditError, McpSave, McpServerDraft, SecretStep,
+    Daemon, Enablement, LeftSecret, McpEditError, McpProbeError, McpProbeOutcome, McpSave,
+    McpServerDraft, SecretStep,
 };
 
 use super::{Configured, Stage};
@@ -91,6 +93,51 @@ impl Configured {
             Ok(outcome) => McpChangeState::Settled(latest.change, outcome?),
             Err(()) => McpChangeState::Busy(latest.change),
         })
+    }
+
+    /// Tests `draft` on `machine` as it would be saved (`rho/mcp/probe`).
+    /// A test changes nothing, so it waits for no change and holds none
+    /// back. `None` once the machine is gone.
+    pub(crate) fn probe_mcp_draft(
+        &self,
+        machine: &MachineId,
+        draft: McpServerDraft,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Task<Result<McpProbeOutcome, McpProbeError>>> {
+        let daemon = self.entry(machine)?.daemon.clone();
+        Some(cx.spawn(async move |_, _| daemon.probe_mcp_draft(&draft).await))
+    }
+
+    /// Tests server `identity` of `machine`'s `config.toml` as saved, as
+    /// [`Self::probe_mcp_draft`] tests a draft, marked as testing until it
+    /// answers ([`Self::mcp_testing`]). `None` once the machine is gone.
+    pub(crate) fn probe_mcp_server(
+        &mut self,
+        machine: &MachineId,
+        identity: String,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Task<Result<McpProbeOutcome, McpProbeError>>> {
+        let entry = self.entry_mut(machine)?;
+        entry.mcp_tests.insert(identity.clone());
+        let (daemon, machine) = (entry.daemon.clone(), machine.clone());
+        cx.notify();
+        Some(cx.spawn(async move |this, cx| {
+            let answer = daemon.probe_mcp_server(&identity).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(entry) = this.entry_mut(&machine) {
+                    entry.mcp_tests.remove(&identity);
+                }
+                cx.notify();
+            });
+            answer
+        }))
+    }
+
+    /// Whether server `identity` of `machine`'s `config.toml` is being
+    /// tested from its row.
+    pub(crate) fn mcp_testing(&self, machine: &MachineId, identity: &str) -> bool {
+        self.entry(machine)
+            .is_some_and(|entry| entry.mcp_tests.contains(identity))
     }
 
     /// Whether a change to one of `machine`'s servers is on its way, which

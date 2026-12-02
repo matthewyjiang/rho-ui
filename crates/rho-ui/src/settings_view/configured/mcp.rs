@@ -1,7 +1,7 @@
 //! The MCP servers group of MCP & hooks: a row per server, saying how a
 //! session reaches it and how it stands, with a switch that turns a
-//! server of `config.toml` on or off and a menu that removes it (asked
-//! first). A plugin's server is the plugin's to turn off, so its row has
+//! server of `config.toml` on or off and a menu that tests it ([`tested`])
+//! and removes it (asked first). A plugin's server is the plugin's to turn off, so its row has
 //! neither.
 //!
 //! How a server stands comes from the session on screen, when it runs on
@@ -13,14 +13,15 @@
 //!
 //! With a rho that reads servers' entries (`rho/mcp/config/get`), Add
 //! server… and Paste config… add one, and a row's Edit… changes it
-//! ([`edit`], [`paste`]); a server waiting for a key offers Add key, which
-//! opens Edit… on it.
+//! ([`edit`], [`paste`]), with a Test connection of its own; a server
+//! waiting for a key offers Add key, which opens Edit… on it.
 
 mod actions;
 mod edit;
 mod notice;
 mod paste;
 mod row;
+mod tested;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;

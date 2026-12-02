@@ -1523,3 +1523,68 @@ fn an_edit_keeps_a_hand_edit_made_since_its_read() {
         assert_eq!(value, edited);
     });
 }
+
+/// Test connection starts a draft with the values typed for it and stores
+/// none of them. A new server under a name another server has goes
+/// unnamed, so it can't borrow that server's stored secrets; an edited one
+/// keeps its name, and so its own.
+#[test]
+fn a_test_stores_nothing_and_borrows_no_other_servers_secrets() {
+    use rho_ui_core::fake_daemon::{McpConfigSeed, Probed, MCP_NOTES, MCP_NOTES_SECRET};
+    use rho_ui_core::{DraftSource, DraftValue, McpRuns, McpServerDraft};
+    let fake = FakeDaemon::start(Script {
+        mcp_config: McpConfigSeed::Listed,
+        ..Script::default()
+    });
+    let stored = fake.asked_secret(MCP_NOTES, MCP_NOTES_SECRET);
+    assert!(stored.is_some(), "notes has its key stored");
+    let added = |source: DraftSource| {
+        let mut draft = McpServerDraft::default();
+        MCP_NOTES.clone_into(&mut draft.identity);
+        draft.runs = McpRuns::Url;
+        "https://notes.test/mcp".clone_into(&mut draft.url);
+        draft.values = vec![DraftValue {
+            name: MCP_NOTES_SECRET.to_owned(),
+            source,
+        }];
+        draft
+    };
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        for draft in [
+            added(DraftSource::Secret(None)),
+            added(DraftSource::Secret(Some("typed".to_owned()))),
+        ] {
+            daemon.probe_mcp_draft(&draft).await.expect("it tests");
+        }
+        let read = daemon
+            .mcp_config()
+            .await
+            .expect("it reads")
+            .expect("rho reads entries");
+        let notes = read
+            .servers
+            .iter()
+            .find(|it| it.identity == MCP_NOTES)
+            .expect("notes is saved");
+        let edited = McpServerDraft::from_entry(notes);
+        daemon.probe_mcp_draft(&edited).await.expect("it tests");
+    });
+    let probed = |identity: Option<&str>, typed: &[&str]| Probed {
+        identity: identity.map(str::to_owned),
+        typed: typed.iter().map(|it| (*it).to_owned()).collect(),
+    };
+    assert_eq!(
+        fake.probes(),
+        [
+            probed(None, &[]),
+            probed(None, &[MCP_NOTES_SECRET]),
+            probed(Some(MCP_NOTES), &[]),
+        ]
+    );
+    assert_eq!(
+        fake.asked_secret(MCP_NOTES, MCP_NOTES_SECRET),
+        stored,
+        "nothing stored"
+    );
+}

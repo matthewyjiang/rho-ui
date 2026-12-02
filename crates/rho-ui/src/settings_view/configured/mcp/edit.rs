@@ -6,7 +6,9 @@
 //!
 //! The dialog says what a field lacks beside it once the user typed there
 //! or tried to save; what the daemon refused, it says above its buttons.
-//! Test connection waits for rho to offer `rho/mcp/probe`.
+//! Test connection starts the server as the fields hold it
+//! (`rho/mcp/probe`), saving nothing; its result shows until a field
+//! changes.
 
 mod values;
 mod view;
@@ -21,10 +23,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
-    Subscription, Window,
+    Subscription, Task, Window,
 };
 use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
+use super::tested::Tested;
 use crate::{
     configured::{Configured, McpOutcome},
     machines::MachineId,
@@ -37,10 +40,6 @@ const WIDTH_REMS: f32 = 38.;
 
 /// The width of the form's labels, in rems.
 const LABEL_REMS: f32 = 6.;
-
-/// Why Test connection waits.
-const NO_PROBE: &str = "Rho can't test a server yet. Save it, then a session's MCP mark says how \
-                        it connects.";
 
 /// Where the dialog writes: the page's machine and its `config.toml`.
 #[derive(Clone)]
@@ -76,6 +75,16 @@ enum Phase {
     Saving,
 }
 
+/// Where Test connection stands.
+enum Test {
+    Idle,
+    /// On its way; dropping it, as an edit does, drops its answer.
+    Running {
+        _task: Task<()>,
+    },
+    Said(Tested),
+}
+
 /// The dialog's content.
 pub(super) struct ServerForm {
     target: Where,
@@ -95,6 +104,7 @@ pub(super) struct ServerForm {
     tried: bool,
     /// Whether the dialog closed, so a late answer doesn't close another.
     closed: bool,
+    test: Test,
     _edits: Vec<Subscription>,
 }
 
@@ -184,6 +194,7 @@ impl ServerForm {
             phase: Phase::Editing(None),
             tried: false,
             closed: false,
+            test: Test::Idle,
             _edits: edits,
         }
     }
@@ -206,6 +217,8 @@ impl ServerForm {
     /// A field changed: what the daemon said of the last save no longer
     /// applies.
     fn edited(&mut self, cx: &mut Context<'_, Self>) {
+        // A test's result is of what the fields held then.
+        self.test = Test::Idle;
         if let Phase::Editing(Some(_)) = self.phase {
             self.phase = Phase::Editing(None);
         }
@@ -320,6 +333,37 @@ impl ServerForm {
             });
         })
         .detach();
+    }
+
+    /// Starts the server as the fields hold it (`rho/mcp/probe`), unless it
+    /// lacks what it needs to start, which then shows by its fields. Its
+    /// answer shows until a field changes.
+    fn test_connection(&mut self, cx: &mut Context<'_, Self>) {
+        let draft = self.draft(cx);
+        if !draft.start_problems().is_empty() {
+            self.tried = true;
+            cx.notify();
+            return;
+        }
+        let machine = self.target.machine.clone();
+        let task = self.target.configured.update(cx, |configured, cx| {
+            configured.probe_mcp_draft(&machine, draft, cx)
+        });
+        let place = self.target.place.clone();
+        let Some(task) = task else {
+            self.test = Test::Said(Tested::unreachable(&place));
+            cx.notify();
+            return;
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let answer = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.test = Test::Said(Tested::of(&answer, &place));
+                cx.notify();
+            });
+        });
+        self.test = Test::Running { _task: task };
+        cx.notify();
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
