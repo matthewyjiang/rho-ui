@@ -14,24 +14,83 @@ runs:
   steps:
     # GPUI's build dependencies, from GPUI Kit's installation guide, less
     # what this app doesn't link (WebKit, ALSA, OpenSSL, zstd).
-    - name: Install system packages
+    #
+    # The .deb files apt fetches are cached, keyed on the runner image,
+    # which fixes what is already installed, and on the package list. A hit
+    # installs them with no apt-get update and no download, in 4 to 18 s
+    # (9 runs of PR #244). Without, the mirror crawled at 70 to 440 kB/s in
+    # 13 of 85 Linux jobs and the step took 2 to 7 min there (median 24 s;
+    # CI runs 46731161250 to 46875980983). Only main saves, as for the
+    # Rust cache: a new runner image misses once, then main saves its own.
+    # That is CI's key, with lavapipe; a release, without, always fetches.
+    # Bump the key's v when the install changes, or to drop a bad entry.
+    - name: Name the system packages
       if: runner.os == 'Linux'
+      id: apt
       shell: bash
       env:
         LAVAPIPE: ${{ inputs.lavapipe }}
       run: |
-        packages=(libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev)
+        packages="libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev"
         if [ "$LAVAPIPE" = true ]; then
-          packages+=(libvulkan1 mesa-vulkan-drivers)
+          packages="$packages libvulkan1 mesa-vulkan-drivers"
+        fi
+        {
+          echo "packages=$packages"
+          echo "dir=$RUNNER_TEMP/apt-debs"
+          echo "key=apt-v1-${ImageOS:?the runner names its image}-$RUNNER_ARCH-${ImageVersion:?the runner names its image}-$(printf '%s' "$packages" | sha256sum | cut -c1-16)"
+        } >> "$GITHUB_OUTPUT"
+    - name: Restore the system packages
+      if: runner.os == 'Linux'
+      id: apt-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.apt.outputs.dir }}
+        key: ${{ steps.apt.outputs.key }}
+    - name: Install system packages
+      if: runner.os == 'Linux'
+      id: apt-install
+      shell: bash
+      env:
+        PACKAGES: ${{ steps.apt.outputs.packages }}
+        DIR: ${{ steps.apt.outputs.dir }}
+        KEY: ${{ steps.apt.outputs.key }}
+        HIT: ${{ steps.apt-cache.outputs.cache-hit }}
+      run: |
+        if [ "$HIT" = true ]; then
+          # dpkg, not apt: without `apt-get update`, apt still wanted to
+          # fetch archives for these files (run 46884631963). They are the
+          # very files apt installed on this image, so dpkg needs no more.
+          if ! sudo timeout 10m dpkg -i "$DIR"/*.deb; then
+            echo "::error::the cached packages ($KEY) don't install: delete the entry (gh cache delete $KEY) or bump the key's v"
+            exit 1
+          fi
+          exit 0
         fi
         # Bounded, as apt isn't: a mirror that stopped answering held one
         # `apt-get update` with no output until GitHub ended the job at 6 h
         # (run 46698837168). Each fetch gives up after 30 s without data and
-        # tries 3 times more; `timeout` ends whatever still hangs. The step
-        # takes 11 to 35 s (16 runs before #183).
+        # tries 3 times more; `timeout` ends whatever still hangs.
         apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+        read -ra packages <<< "$PACKAGES"
+        sudo mkdir -p "$DIR/partial"
         sudo timeout 10m apt-get "${apt_options[@]}" update
-        sudo timeout 10m apt-get "${apt_options[@]}" install -y --no-install-recommends "${packages[@]}"
+        sudo timeout 10m apt-get "${apt_options[@]}" -o Dir::Cache::Archives="$DIR" install -y --no-install-recommends "${packages[@]}"
+        # apt's lock and partial downloads are root's alone; the cache
+        # saves as the runner's user.
+        sudo rm -rf "$DIR/lock" "$DIR/partial"
+        sudo chown -R "$USER" "$DIR"
+        # An image that already has every package leaves nothing to cache,
+        # and an empty entry would fail every hit.
+        if compgen -G "$DIR/*.deb" > /dev/null; then
+          echo "fetched=true" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Save the system packages
+      if: runner.os == 'Linux' && steps.apt-install.outputs.fetched == 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ steps.apt.outputs.dir }}
+        key: ${{ steps.apt.outputs.key }}
 
     # GPUI has no offscreen renderer for Windows, so there the UI tests
     # draw with its wgpu one on Mesa lavapipe, as on Linux. Windows has no
