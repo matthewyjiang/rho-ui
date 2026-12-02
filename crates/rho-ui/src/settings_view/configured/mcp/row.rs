@@ -4,14 +4,13 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariant, ButtonVariants as _},
-    dialog::DialogEntrance,
+    button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     setting::{SettingField, SettingItem},
     spinner::Spinner,
     switch::Switch,
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     rems, Anchor, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -25,6 +24,7 @@ use rho_ui_core::{
 use super::edit::{self, Opened, Where};
 use super::tested::Tested;
 use super::{reach, standing, McpPage};
+use crate::settings_view::configured::form::confirm_removal;
 use crate::{
     configured::{Configured, McpChange, McpChangeState},
     design::space,
@@ -243,7 +243,14 @@ fn menu(
             };
             menu.item(
                 PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
-                    confirm_removal(&target, &removal, window, cx);
+                    let removed = target.clone();
+                    confirm_removal(
+                        &target.identity,
+                        &removal,
+                        move |cx| removed.remove(cx),
+                        window,
+                        cx,
+                    );
                 }),
             )
         })
@@ -257,25 +264,4 @@ fn removal(config: &str, machine: &str) -> SharedString {
          Sessions already open keep it until they reload."
     )
     .into()
-}
-
-/// Asks before removing `target`'s server; the daemon removes it only once
-/// the user confirms.
-fn confirm_removal(target: &Target, effect: &SharedString, window: &mut Window, cx: &mut App) {
-    let (target, effect) = (target.clone(), effect.clone());
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let target = target.clone();
-        alert
-            .entrance(DialogEntrance::Fade)
-            .icon(Icon::new(Lucide::Trash).text_color(cx.theme().danger))
-            .title(format!("Remove {}?", target.identity))
-            .description(effect.clone())
-            .confirm()
-            .ok_text("Remove")
-            .ok_variant(ButtonVariant::Danger)
-            .on_ok(move |_, _, cx| {
-                target.remove(cx);
-                true
-            })
-    });
 }

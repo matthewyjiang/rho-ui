@@ -1,8 +1,13 @@
 //! A hooks file's text as its hooks, checked as rho's loader checks them
-//! (`hooks/config.rs`) as far as the tests need, with its words: the keys
-//! a hook takes, a known event, tools only on a tool event, a command, a
-//! project's program by path, a timeout above zero and at most ten
-//! minutes, variables without values, and no name twice.
+//! (`hooks/config.rs`) as far as the tests need, with its words: schema
+//! version 1, the keys a hook takes, a known event, tools only on a tool
+//! event, a command, a project's program by path, a timeout above zero and
+//! at most ten minutes, variables without values, and no name twice.
+//!
+//! It reads a timeout with the form's own parser
+//! ([`crate::hook_draft::timeout_millis`]), so a duration the form misreads
+//! the fake misreads alike: no test here catches the form disagreeing with
+//! rho's `humantime` on duration syntax.
 
 use rho_protocol::{HookConfigEntry, HookEvent};
 use serde_json::{Map, Value};
@@ -47,6 +52,25 @@ pub(super) fn entries(text: Option<&str>) -> Result<Vec<HookConfigEntry>, String
             Ok(HookConfigEntry::new(id.clone(), Value::Object(value)))
         })
         .collect()
+}
+
+/// The hooks of `whose` file `text` as a session loads it: its schema
+/// `version`, which rho requires be 1, then its hooks. `Err` says why it
+/// wouldn't load.
+pub(super) fn loads(
+    text: &str,
+    whose: Whose<'_>,
+    programs: Programs,
+) -> Result<Vec<HookConfigEntry>, String> {
+    let root: toml::Value = toml::from_str(text).map_err(|error| error.message().to_owned())?;
+    match root.get("version").and_then(toml::Value::as_integer) {
+        Some(1) => {}
+        Some(version) => return Err(format!("unsupported hooks schema version {version}")),
+        None => return Err("missing field `version`".to_owned()),
+    }
+    let hooks = entries(Some(text))?;
+    file(&hooks, whose, programs)?;
+    Ok(hooks)
 }
 
 /// Why `hooks` wouldn't load as `whose` file, if they wouldn't.

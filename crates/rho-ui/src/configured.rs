@@ -2,7 +2,8 @@
 //! sessions, for Settings → MCP & hooks and Plugins: the MCP servers of
 //! its `config.toml` and plugins, its hooks files with the hooks they
 //! define, and its agent plugins, as a session in one workspace would see
-//! them. All three are read at once, since a plugin brings MCP servers.
+//! them, with the entries of its `config.toml` and hooks files that the
+//! dialogs edit. All are read at once, since a plugin brings MCP servers.
 //! How hooks are worded, which the panel's Hooks surface shares, is here
 //! too.
 //!
@@ -11,18 +12,19 @@
 //! each change to a plugin, which it also sends. The latest read wins: an
 //! earlier one still on its way, for another project, answers for nothing.
 //!
-//! A plugin's change, or an MCP server's ([`mcp`]), stays busy until a
-//! read sent after the daemon answered it answers in turn, so its row
-//! never shows it as it was; then what it said, a failure or an update's
-//! outcome, stays until its next change.
+//! A plugin's change, an MCP server's ([`mcp`]) or a hook's ([`hooks`])
+//! stays busy until a read sent after the daemon answered it answers in
+//! turn, so its row never shows it as it was; then what it said, a failure
+//! or an update's outcome, stays until its next change.
 
 use std::{collections::BTreeSet, path::PathBuf};
 
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
-    Daemon, DaemonError, Enablement, HookEvent, HookFile, HookWarning, HooksConfigGetResponse,
-    HooksListResponse, IfExists, McpConfigGetResponse, McpListResponse, Plugin, PluginError,
-    PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome, PluginsUpdateResponse,
+    Daemon, DaemonError, Enablement, HookEvent, HookWarning, HooksConfigGetResponse,
+    HooksConfigScope, HooksListResponse, IfExists, McpConfigGetResponse, McpListResponse, Plugin,
+    PluginError, PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome,
+    PluginsUpdateResponse,
 };
 
 use crate::machines::MachineId;
@@ -269,7 +271,9 @@ impl Configured {
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
             let place = workspace.as_deref();
-            let project = place.map(|it| HookFile::Project(it.to_path_buf()));
+            let project = place.map(|it| HooksConfigScope::Project {
+                workspace: it.to_path_buf(),
+            });
             let project_hooks = async {
                 match &project {
                     Some(file) => Some(daemon.hooks_config(file).await),
@@ -281,7 +285,7 @@ impl Configured {
                 daemon.mcp_config(),
                 daemon.configured_hooks(place),
                 daemon.plugins(place),
-                daemon.hooks_config(&HookFile::User),
+                daemon.hooks_config(&HooksConfigScope::User),
                 project_hooks,
             );
             let _ = this.update(cx, |this, cx| {

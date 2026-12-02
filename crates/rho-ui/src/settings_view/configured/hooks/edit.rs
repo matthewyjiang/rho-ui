@@ -26,11 +26,12 @@ use gpui_kit::{
     Subscription, Window,
 };
 use rho_ui_core::{
-    suggested_hook_id, HookDraft, HookEvent, HookFile, HookProblem, HookSave, HooksFileScope,
+    suggested_hook_id, HookDraft, HookEvent, HookProblem, HooksConfigScope, HooksFileScope,
     HooksFileStatus, HooksListResponse, TimeUnit,
 };
 
-use super::{HooksPage, Shown};
+use super::HooksPage;
+use crate::settings_view::configured::form::Tried;
 use crate::{
     configured::{Configured, HookResult},
     machines::MachineId,
@@ -46,13 +47,23 @@ const LABEL_REMS: f32 = 6.;
 /// One hooks file a hook can go in.
 #[derive(Clone)]
 pub(super) struct FileSpot {
-    pub(super) file: HookFile,
+    pub(super) file: HooksConfigScope,
     /// Its path, `~` for its home.
     pub(super) path: String,
     /// The names its hooks have, which a new one can't take.
     pub(super) taken: Vec<String>,
-    /// How to trust project hooks on the machine, while they aren't.
-    pub(super) untrusted: Option<String>,
+    /// What to say of project hooks not running, when they may not.
+    pub(super) trust: Option<Trust>,
+}
+
+/// Whether sessions run a project's hooks, when that needs saying; each
+/// with how to trust them.
+#[derive(Clone)]
+pub(super) enum Trust {
+    /// rho said its file is untrusted.
+    Untrusted(String),
+    /// It has no file yet, of which rho says nothing more.
+    Unknown(String),
 }
 
 /// Where the dialog writes: the page's machine and its hooks files.
@@ -63,55 +74,64 @@ pub(super) struct Where {
     pub(super) place: String,
     pub(super) user: FileSpot,
     /// The project's file, when the page reads for one whose file its rho
-    /// reads.
-    pub(super) project: Option<FileSpot>,
+    /// reads; else why a hook can't go there.
+    pub(super) project: Result<FileSpot, &'static str>,
     pub(super) configured: Entity<Configured>,
 }
 
 impl Where {
     /// Where the page's hooks go, when its rho reads the user's file.
     pub(super) fn of(list: &HooksListResponse, page: &HooksPage<'_>) -> Option<Self> {
-        let spot = |file: HookFile| {
+        let spot = |file: HooksConfigScope| {
             let entries = page.entries(&file)?;
             let listed = list.files.iter().find(|it| match file {
-                HookFile::User => it.scope == HooksFileScope::User,
-                HookFile::Project(_) => it.scope == HooksFileScope::Project,
+                HooksConfigScope::User => it.scope == HooksFileScope::User,
+                HooksConfigScope::Project { .. } => it.scope == HooksFileScope::Project,
             });
-            let untrusted = listed
-                .filter(|it| matches!(it.status, HooksFileStatus::Untrusted { .. }))
-                .map(|_| untrusted_hint(page.shown));
+            let hint = || {
+                super::trust_hint(
+                    page.shown,
+                    "RHO_TRUST_PROJECT_HOOKS",
+                    "every project's hooks file",
+                )
+            };
+            let trust = match (&file, listed.map(|it| &it.status)) {
+                (HooksConfigScope::User, _) => None,
+                (_, Some(HooksFileStatus::Untrusted { .. })) => Some(Trust::Untrusted(hint())),
+                (_, Some(HooksFileStatus::Absent) | None) => Some(Trust::Unknown(hint())),
+                _ => None,
+            };
             Some(FileSpot {
                 path: tilde(&entries.path, page.shown.home),
                 taken: entries.hooks.iter().map(|it| it.id.clone()).collect(),
-                untrusted,
+                trust,
                 file,
             })
+        };
+        let project = match page.workspace {
+            None => Err("pick a project above"),
+            Some(workspace) => spot(HooksConfigScope::Project {
+                workspace: workspace.to_path_buf(),
+            })
+            .ok_or("its file doesn't load; fix it in the project"),
         };
         Some(Self {
             machine: page.shown.machine.clone(),
             place: page.shown.place(),
-            user: spot(HookFile::User)?,
-            project: page
-                .workspace
-                .and_then(|it| spot(HookFile::Project(it.to_path_buf()))),
+            user: spot(HooksConfigScope::User)?,
+            project,
             configured: page.configured.clone(),
         })
     }
 
-    fn spot(&self, file: &HookFile) -> &FileSpot {
+    /// The spot of `file`: the dialog offers the project's only while it
+    /// has one.
+    fn spot(&self, file: &HooksConfigScope) -> &FileSpot {
         match (file, &self.project) {
-            (HookFile::Project(_), Some(project)) => project,
+            (HooksConfigScope::Project { .. }, Ok(project)) => project,
             _ => &self.user,
         }
     }
-}
-
-fn untrusted_hint(shown: &Shown<'_>) -> String {
-    super::trust_hint(
-        shown,
-        "RHO_TRUST_PROJECT_HOOKS",
-        "every project's hooks file",
-    )
 }
 
 /// The row heading the group, with Add hook….
@@ -133,8 +153,7 @@ pub(super) fn item(target: Where) -> SettingItem {
                 .on_click(move |_, window, cx| {
                     let opened = Opened {
                         draft: HookDraft::default(),
-                        file: HookFile::User,
-                        save: HookSave::Add,
+                        file: HooksConfigScope::User,
                     };
                     open(target.clone(), opened, window, cx);
                 }),
@@ -143,12 +162,12 @@ pub(super) fn item(target: Where) -> SettingItem {
     SettingItem::new("Add a hook", field).description(about)
 }
 
-/// What the dialog opens on.
+/// What the dialog opens on: a new draft adds a hook, one read from its
+/// file edits it ([`HookDraft::is_new`]).
 pub(super) struct Opened {
     pub(super) draft: HookDraft,
     /// The file it's in, or goes in first.
-    pub(super) file: HookFile,
-    pub(super) save: HookSave,
+    pub(super) file: HooksConfigScope,
 }
 
 /// Where the dialog stands.
@@ -161,10 +180,9 @@ enum Phase {
 /// The dialog's content.
 pub(super) struct HookForm {
     target: Where,
-    save: HookSave,
     /// The draft it opened on, which keeps the keys the form doesn't show.
     base: HookDraft,
-    file: HookFile,
+    file: HooksConfigScope,
     event: HookEvent,
     unit: TimeUnit,
     name: Entity<InputState>,
@@ -177,7 +195,7 @@ pub(super) struct HookForm {
     named: bool,
     phase: Phase,
     /// Whether Save was tried, after which every problem shows.
-    tried: bool,
+    tried: Tried,
     /// Whether the dialog closed, so a late answer doesn't close another.
     closed: bool,
     _edits: Vec<Subscription>,
@@ -185,9 +203,10 @@ pub(super) struct HookForm {
 
 /// Opens the dialog over Settings, the command focused for a new hook.
 pub(super) fn open(target: Where, opened: Opened, window: &mut Window, cx: &mut App) {
-    let title = match opened.save {
-        HookSave::Add => format!("Add hook on {}", target.place),
-        HookSave::Edit => format!("Edit {}", opened.draft.id),
+    let title = if opened.draft.is_new() {
+        format!("Add hook on {}", target.place)
+    } else {
+        format!("Edit {}", opened.draft.id)
     };
     let view = cx.new(|cx| HookForm::new(target, opened, window, cx));
     let focus = view.read(cx).command.clone();
@@ -220,7 +239,7 @@ pub(super) fn open(target: Where, opened: Opened, window: &mut Window, cx: &mut 
 
 impl HookForm {
     fn new(target: Where, opened: Opened, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
-        let Opened { draft, file, save } = opened;
+        let Opened { draft, file } = opened;
         let mut input = |text: &str, placeholder: &str| {
             let (text, placeholder) = (text.to_owned(), placeholder.to_owned());
             cx.new(|cx| {
@@ -260,8 +279,7 @@ impl HookForm {
         );
         Self {
             target,
-            named: save == HookSave::Edit || !draft.id.is_empty(),
-            save,
+            named: !draft.id.is_empty(),
             event: draft.event,
             unit: draft.unit,
             base: draft,
@@ -272,7 +290,7 @@ impl HookForm {
             timeout,
             env,
             phase: Phase::Editing(None),
-            tried: false,
+            tried: Tried::Not,
             closed: false,
             _edits: edits,
         }
@@ -308,7 +326,7 @@ impl HookForm {
         self.edited(cx);
     }
 
-    fn set_file(&mut self, file: HookFile, cx: &mut Context<'_, Self>) {
+    fn set_file(&mut self, file: HooksConfigScope, cx: &mut Context<'_, Self>) {
         self.file = file;
         self.edited(cx);
     }
@@ -328,7 +346,7 @@ impl HookForm {
     }
 
     fn problems(&self, draft: &HookDraft) -> Vec<HookProblem> {
-        let adding = self.save == HookSave::Add;
+        let adding = self.base.is_new();
         let taken = &self.target.spot(&self.file).taken;
         draft.problems(&self.file, |id| adding && taken.iter().any(|it| it == id))
     }
@@ -340,17 +358,17 @@ impl HookForm {
         }
         let draft = self.draft(cx);
         if !self.problems(&draft).is_empty() {
-            self.tried = true;
+            self.tried = Tried::Yes;
             cx.notify();
             return;
         }
-        let (machine, file, save) = (self.target.machine.clone(), self.file.clone(), self.save);
+        let (machine, file) = (self.target.machine.clone(), self.file.clone());
         let task = self.target.configured.update(cx, |configured, cx| {
-            configured.save_hook(&machine, file, draft, save, cx)
+            configured.save_hook(&machine, file, draft, cx)
         });
         let Some(task) = task else {
             let said = format!(
-                "Another change to a hook on {} is on its way; save once it lands.",
+                "A change to a hook on {} is still landing; save again in a moment.",
                 self.target.place
             );
             self.phase = Phase::Editing(Some(said.into()));

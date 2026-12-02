@@ -5,38 +5,18 @@
 //! and the variables it may read (`env`). Every other key it has, its
 //! `enabled` and any a newer rho reads, stays as it was.
 
-use std::path::PathBuf;
-
 use rho_protocol::{HookConfigEntry, HookEvent, HooksConfigScope};
 use serde_json::{Map, Value};
 
-/// The keys the form owns.
+use crate::Enablement;
+
+/// The keys the form owns, but `on` and `tools` of a hook on an event
+/// this rho-ui doesn't know ([`owns`]).
 const OWNED: [&str; 5] = ["on", "tools", "command", "timeout", "env"];
 
 /// rho's longest timeout, in milliseconds (`MAX_HOOK_TIMEOUT`, ten
 /// minutes).
 const MAX_TIMEOUT_MS: u64 = 600_000;
-
-/// Which hooks file a hook is in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HookFile {
-    /// The user's `~/.rho/hooks.toml`, which every session loads.
-    User,
-    /// The `.rho/hooks.toml` of the project this directory is in, which
-    /// its sessions load once project hooks are trusted.
-    Project(PathBuf),
-}
-
-impl HookFile {
-    pub(crate) fn scope(&self) -> HooksConfigScope {
-        match self {
-            Self::User => HooksConfigScope::User,
-            Self::Project(workspace) => HooksConfigScope::Project {
-                workspace: workspace.clone(),
-            },
-        }
-    }
-}
 
 /// The unit a timeout is typed in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +33,16 @@ pub enum TimeUnit {
 impl TimeUnit {
     /// Every unit, shortest first.
     pub const ALL: [Self; 3] = [Self::Milliseconds, Self::Seconds, Self::Minutes];
+
+    /// `ms` as an amount of the largest unit that holds it whole.
+    pub fn whole(ms: u64) -> (u64, Self) {
+        let unit = Self::ALL
+            .into_iter()
+            .rev()
+            .find(|unit| ms.is_multiple_of(unit.millis()))
+            .unwrap_or(Self::Milliseconds);
+        (ms / unit.millis(), unit)
+    }
 
     fn millis(self) -> u64 {
         match self {
@@ -128,6 +118,9 @@ pub enum HookProblem {
     ToolInvalid(String),
     /// It has no command.
     CommandMissing,
+    /// A backslash the command's split would drop, as in an unquoted
+    /// Windows path: `C:\Tools\hook.exe` splits to `C:Toolshook.exe`.
+    CommandBackslash,
     /// The command doesn't split, and why: an unclosed quote.
     CommandUnsplit(String),
     /// A project's hook names its program by a bare name, which rho
@@ -157,7 +150,7 @@ impl HookDraft {
         let rest = match value {
             Value::Object(fields) => fields
                 .iter()
-                .filter(|(key, _)| !owned(event).contains(&key.as_str()))
+                .filter(|(key, _)| !owns(event, key))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
             _ => Map::new(),
@@ -175,14 +168,29 @@ impl HookDraft {
         }
     }
 
-    /// The hook it edits, as it was read.
+    /// The hook it edits, as it was read; `None` for a new one.
     pub(crate) fn origin(&self) -> Option<&HookConfigEntry> {
         self.origin.as_ref()
     }
 
+    /// Whether it adds a hook, rather than editing one it was read from.
+    pub fn is_new(&self) -> bool {
+        self.origin.is_none()
+    }
+
+    /// Whether its file runs it: `enabled = false` turns it off whatever
+    /// the file's own standing.
+    pub fn enablement(&self) -> Enablement {
+        Enablement::from(self.rest.get("enabled") != Some(&Value::Bool(false)))
+    }
+
     /// What it lacks to go in `file`, `taken` saying whether another hook
     /// there has a name.
-    pub fn problems(&self, file: &HookFile, taken: impl Fn(&str) -> bool) -> Vec<HookProblem> {
+    pub fn problems(
+        &self,
+        file: &HooksConfigScope,
+        taken: impl Fn(&str) -> bool,
+    ) -> Vec<HookProblem> {
         let mut problems = Vec::new();
         let id = self.id.trim();
         if id.is_empty() {
@@ -203,7 +211,12 @@ impl HookDraft {
         match shell_words::split(&self.command) {
             Ok(words) => match words.first() {
                 None => problems.push(HookProblem::CommandMissing),
-                Some(program) if matches!(file, HookFile::Project(_)) && !by_path(program) => {
+                Some(_) if drops_backslash(&self.command, &words) => {
+                    problems.push(HookProblem::CommandBackslash);
+                }
+                Some(program)
+                    if matches!(file, HooksConfigScope::Project { .. }) && !by_path(program) =>
+                {
                     problems.push(HookProblem::CommandNotByPath);
                 }
                 Some(_) => {}
@@ -229,19 +242,23 @@ impl HookDraft {
     /// # Errors
     ///
     /// What it lacks, but for a taken name: the form says so first.
-    pub(crate) fn write(&self, file: &HookFile) -> Result<Value, Vec<HookProblem>> {
+    pub(crate) fn write(&self, file: &HooksConfigScope) -> Result<Value, Vec<HookProblem>> {
         let problems = self.problems(file, |_| false);
         if !problems.is_empty() {
             return Err(problems);
         }
-        let mut fields = Map::new();
+        // The keys it doesn't own first, which a known event then
+        // overrides: a hook read on an unknown one may hold `on` and
+        // `tools` there.
+        let mut fields = self.rest.clone();
         if self.event != HookEvent::Unknown {
+            fields.remove("tools");
             let on = serde_json::to_value(self.event).unwrap_or(Value::Null);
             fields.insert("on".into(), on);
-        }
-        let tools = list(&self.tools);
-        if takes_tools(self.event) && !tools.is_empty() {
-            fields.insert("tools".into(), tools.into());
+            let tools = list(&self.tools);
+            if takes_tools(self.event) && !tools.is_empty() {
+                fields.insert("tools".into(), tools.into());
+            }
         }
         let command = shell_words::split(&self.command)
             .map_err(|error| vec![HookProblem::CommandUnsplit(error.to_string())])?;
@@ -249,10 +266,11 @@ impl HookDraft {
         let timeout = format!("{}{}", self.timeout.trim(), self.unit.suffix());
         fields.insert("timeout".into(), timeout.into());
         let env = list(&self.env);
-        if !env.is_empty() {
+        if env.is_empty() {
+            fields.remove("env");
+        } else {
             fields.insert("env".into(), env.into());
         }
-        fields.extend(self.rest.clone());
         Ok(Value::Object(fields))
     }
 
@@ -284,14 +302,24 @@ pub fn takes_tools(event: HookEvent) -> bool {
     matches!(event, HookEvent::BeforeToolUse | HookEvent::AfterToolUse)
 }
 
-/// The keys the form owns of a hook on `event`: all of them, but `on` for
-/// an event this rho-ui doesn't know, which stays as written.
-fn owned(event: HookEvent) -> &'static [&'static str] {
-    if event == HookEvent::Unknown {
-        &OWNED[1..]
-    } else {
-        &OWNED
-    }
+/// Whether the form owns `key` of a hook on `event`: on an event this
+/// rho-ui doesn't know, `on` and `tools` stay as written, since the form
+/// can't say whether that event takes tools.
+fn owns(event: HookEvent, key: &str) -> bool {
+    OWNED.contains(&key) && !(event == HookEvent::Unknown && matches!(key, "on" | "tools"))
+}
+
+/// Whether splitting `command` into `words` drops a backslash before a
+/// letter, digit or `.`, which no one escapes on purpose: an unquoted
+/// Windows path.
+fn drops_backslash(command: &str, words: &[String]) -> bool {
+    let count = |text: &str| text.matches('\\').count();
+    let kept: usize = words.iter().map(|word| count(word)).sum();
+    let escapes_a_name = command
+        .split('\\')
+        .skip(1)
+        .any(|after| after.starts_with(|it: char| it.is_ascii_alphanumeric() || it == '.'));
+    kept < count(command) && escapes_a_name
 }
 
 /// Whether a program is named by a path, as a project's hook must name it.
@@ -358,12 +386,8 @@ pub(crate) fn timeout_millis(raw: &str) -> Option<u64> {
 /// whole; `None` for one this doesn't read, which the form then shows as
 /// written.
 fn timeout_of(raw: &str) -> Option<(String, TimeUnit)> {
-    let total = timeout_millis(raw)?;
-    let unit = TimeUnit::ALL
-        .into_iter()
-        .rev()
-        .find(|unit| total % unit.millis() == 0)?;
-    Some(((total / unit.millis()).to_string(), unit))
+    let (amount, unit) = TimeUnit::whole(timeout_millis(raw)?);
+    Some((amount.to_string(), unit))
 }
 
 #[cfg(test)]

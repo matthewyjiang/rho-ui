@@ -141,8 +141,7 @@ impl FakeHooksFiles {
             ));
         }
         if let Some(text) = params.text.as_deref() {
-            let hooks = check::entries(Some(text)).map_err(invalid_params)?;
-            check::file(&hooks, Whose::User, self.programs).map_err(invalid_params)?;
+            check::loads(text, Whose::User, self.programs).map_err(invalid_params)?;
         }
         self.user = params.text;
         Ok(revision(self.user.as_deref()))
@@ -159,12 +158,12 @@ impl FakeHooksFiles {
         self.user.clone()
     }
 
-    /// Puts the programs under `/nonexistent/` in place.
     /// The project's file in `workspace`, as a read of it finds it.
     pub(super) fn project(&mut self, workspace: &Path) -> Option<String> {
         self.text(Whose::Project(workspace)).clone()
     }
 
+    /// Puts the programs under `/nonexistent/` in place.
     pub(super) fn add_programs(&mut self) {
         self.programs = Programs::Present;
     }

@@ -46,15 +46,15 @@ pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
 pub use daemon::{
     Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus,
-    DaemonTarget, Detached, Enablement, Excerpt, ExcerptRole, HookEditError, HookSave,
-    HooksFileRead, IfExists, JobFeed, LeftSecret, Location, McpEditError, McpProbeError, McpSave, PendingUpgrade,
+    DaemonTarget, Detached, Enablement, Excerpt, ExcerptRole, HookEditError, HooksFileRead,
+    IfExists, JobFeed, LeftSecret, Location, McpEditError, McpProbeError, McpSave, PendingUpgrade,
     PluginError, PromptKey, PullRequestError, Report, ReportError, ReportedWorktree,
     ResourceAttachment, RestartCost, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId,
     SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered,
     VersionFix, VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
-    suggested_id as suggested_hook_id, takes_tools, HookDraft, HookFile, HookProblem, TimeUnit,
+    suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
 };
 pub use input::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, QuestionChoice,
@@ -137,7 +137,8 @@ pub use rho_protocol::{
 /// The entries of `config.toml`'s MCP servers, as [`Daemon::mcp_config`]
 /// reads them for Settings' Edit, as rho-protocol has them.
 pub use rho_protocol::{
-    HookConfigEntry, HooksConfigGetResponse, McpConfigGetResponse, McpProbeOutcome, McpServerEntry,
+    HookConfigEntry, HooksConfigGetResponse, HooksConfigScope, McpConfigGetResponse,
+    McpProbeOutcome, McpServerEntry,
 };
 /// A session's MCP servers, as [`Daemon::mcp_servers`] reports them and
 /// [`Daemon::reload_mcp_servers`] reloads them, and

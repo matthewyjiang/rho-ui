@@ -2,9 +2,10 @@
 //! up for a session in the chosen project (see [`crate::configured`]). Its
 //! MCP servers, from `config.toml` and the plugins that apply, each with
 //! how a session reaches it and how it stands, which `config.toml`'s can
-//! be turned on or off and removed ([`mcp`]); then its hooks files, the
-//! user's and the project's, each saying whether it loads and, when it
-//! doesn't, why and what to do, with the hooks it defines.
+//! be added, edited, turned on or off and removed ([`mcp`]); then its
+//! hooks files, the user's and the project's, each saying whether it loads
+//! and, when it doesn't, why and what to do, and their hooks by event,
+//! which can be added, edited, turned on or off and removed ([`hooks`]).
 //!
 //! A project's plugins and hooks file apply only to sessions in it, so the
 //! page reads them for one project: the one of the session or draft on
@@ -13,6 +14,7 @@
 //! machine's other projects. Opening Settings, or picking a machine or a
 //! project, reads afresh; the refresh beside the title reads again.
 
+mod form;
 mod hooks;
 mod mcp;
 

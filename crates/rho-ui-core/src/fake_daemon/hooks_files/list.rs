@@ -63,10 +63,9 @@ impl FakeHooksFiles {
             Whose::User => (HooksFileScope::User, true),
             Whose::Project(workspace) => (HooksFileScope::Project, Self::trusted(workspace)),
         };
-        let parsed = check::entries(text.as_deref()).and_then(|hooks| {
-            check::file(&hooks, whose, programs)?;
-            Ok(hooks)
-        });
+        let parsed = text
+            .as_deref()
+            .map_or(Ok(Vec::new()), |text| check::loads(text, whose, programs));
         let (status, hooks) = match (text, parsed) {
             (None, _) => (HooksFileStatus::Absent, Vec::new()),
             (Some(_), Ok(hooks)) if trusted => (HooksFileStatus::Loaded, hooks),

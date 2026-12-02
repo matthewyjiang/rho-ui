@@ -92,7 +92,7 @@ mod tree;
 mod worktrees;
 
 pub use config_files::{HooksFileRead, TableRead};
-pub use hooks_config::{HookEditError, HookSave};
+pub use hooks_config::HookEditError;
 use jobs::JobChanges;
 pub use jobs::JobFeed;
 pub use marks::SessionMark;

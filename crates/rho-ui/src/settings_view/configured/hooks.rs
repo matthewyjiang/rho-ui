@@ -22,7 +22,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{div, rems, App, Entity, InteractiveElement as _, ParentElement as _, Styled as _};
 use rho_ui_core::{
-    HookContract, HookEvent, HookFile, HookStatus, HooksConfigGetResponse, HooksFile,
+    HookContract, HookEvent, HookStatus, HooksConfigGetResponse, HooksConfigScope, HooksFile,
     HooksFileScope, HooksFileStatus, HooksListResponse,
 };
 
@@ -47,10 +47,10 @@ pub(super) struct HooksPage<'a> {
 
 impl HooksPage<'_> {
     /// The hooks `file` holds, when its rho read them.
-    fn entries(&self, file: &HookFile) -> Option<&HooksConfigGetResponse> {
+    fn entries(&self, file: &HooksConfigScope) -> Option<&HooksConfigGetResponse> {
         let answer = match file {
-            HookFile::User => Some(&self.entries.user),
-            HookFile::Project(_) => self.entries.project.as_ref(),
+            HooksConfigScope::User => Some(&self.entries.user),
+            HooksConfigScope::Project { .. } => self.entries.project.as_ref(),
         };
         match answer? {
             Answer::Listed(entries) => Some(entries),
@@ -59,10 +59,12 @@ impl HooksPage<'_> {
     }
 
     /// The file a listed hooks file is.
-    fn file_of(&self, scope: HooksFileScope) -> Option<HookFile> {
+    fn file_of(&self, scope: HooksFileScope) -> Option<HooksConfigScope> {
         match scope {
-            HooksFileScope::User => Some(HookFile::User),
-            HooksFileScope::Project => self.workspace.map(|it| HookFile::Project(it.to_path_buf())),
+            HooksFileScope::User => Some(HooksConfigScope::User),
+            HooksFileScope::Project => self.workspace.map(|it| HooksConfigScope::Project {
+                workspace: it.to_path_buf(),
+            }),
             _ => None,
         }
     }

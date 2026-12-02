@@ -12,7 +12,7 @@ use std::future::Future;
 
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
-    Daemon, DaemonError, Enablement, HookDraft, HookEditError, HookFile, HookSave, HooksFileRead,
+    Daemon, DaemonError, Enablement, HookDraft, HookEditError, HooksConfigScope, HooksFileRead,
 };
 
 use super::{Configured, Stage};
@@ -21,7 +21,7 @@ use crate::machines::MachineId;
 /// A hook, by its file and its name there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HookKey {
-    pub(crate) file: HookFile,
+    pub(crate) file: HooksConfigScope,
     pub(crate) id: String,
 }
 
@@ -31,7 +31,7 @@ pub(crate) enum HookChange {
     Set(Enablement),
     Remove,
     /// The whole hook, from Add or Edit.
-    Save(HookSave),
+    Save,
 }
 
 /// What a change came to, once its read is in.
@@ -129,17 +129,16 @@ impl Configured {
     pub(crate) fn save_hook(
         &mut self,
         machine: &MachineId,
-        file: HookFile,
+        file: HooksConfigScope,
         draft: HookDraft,
-        save: HookSave,
         cx: &mut Context<'_, Self>,
     ) -> Option<Task<HookResult>> {
         let key = HookKey {
             file: file.clone(),
             id: draft.id.trim().to_owned(),
         };
-        self.track_hook(machine, key, HookChange::Save(save), cx, {
-            async move |daemon: Daemon| daemon.save_hook(&file, &draft, save).await
+        self.track_hook(machine, key, HookChange::Save, cx, {
+            async move |daemon: Daemon| daemon.save_hook(&file, &draft).await
         })
     }
 
@@ -156,6 +155,10 @@ impl Configured {
     /// Writes the user's hooks file on `machine` as `text`, against the
     /// revision of `read`, then reads it all again. `None`, sending
     /// nothing, while a change to a hook is on its way.
+    ///
+    /// It isn't tracked as a hook's change is: its dialog stays open and
+    /// busy until it lands, and a row's change sent meanwhile is refused
+    /// for the revision it read, not lost.
     pub(crate) fn save_hooks_file(
         &mut self,
         machine: &MachineId,
@@ -172,6 +175,11 @@ impl Configured {
         Some(cx.spawn(async move |this, cx| {
             let result = match daemon.set_hooks_file(revision, Some(text)).await {
                 Ok(()) => HookResult::Done,
+                Err(DaemonError::Conflict(_)) => HookResult::Failed(
+                    "The file changed since this opened. Copy your text, then cancel and open \
+                     Edit file… again to start from what it holds now."
+                        .into(),
+                ),
                 Err(error) => HookResult::Failed(error.to_string().into()),
             };
             if let HookResult::Done = result {

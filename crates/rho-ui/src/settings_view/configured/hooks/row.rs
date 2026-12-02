@@ -6,25 +6,25 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariant, ButtonVariants as _},
-    dialog::DialogEntrance,
+    button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     setting::{SettingField, SettingItem},
     spinner::Spinner,
     switch::Switch,
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
     rems, Anchor, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use rho_ui_core::{
-    Enablement, HookContract, HookDraft, HookSave, HookStatus, HookTools, HooksFile,
+    Enablement, HookContract, HookDraft, HookStatus, HookTools, HooksFile, HooksFileScope, TimeUnit,
 };
 
 use super::edit::{self, Opened, Where};
 use super::HooksPage;
+use crate::settings_view::configured::form::confirm_removal;
 use crate::{
     configured::{warning_line, Configured, HookChange, HookChangeState, HookKey, HookResult},
     design::space,
@@ -64,6 +64,8 @@ pub(super) fn hook_item(
     edit: Option<&Where>,
     cx: &App,
 ) -> SettingItem {
+    // `rho/hooks/list` names it after its file, as `user:lint`; the file
+    // itself, by its name there.
     let bare = hook
         .id
         .split_once(':')
@@ -86,25 +88,25 @@ pub(super) fn hook_item(
             .hook_change_state(page.shown.machine, key)
     });
     let standing = standing(hook, change.as_ref());
-    let mut lines = vec![whose(target.as_ref().map(|(_, draft)| draft), hook)];
+    let mut lines = vec![whose(file, target.as_ref().map(|(_, draft)| draft), hook)];
     lines.extend(hook.warnings.iter().filter_map(warning_line));
     lines.extend(standing.why.clone());
     let label = format!("{}: {}", hook.id, standing.text);
     let id = |part: &str| SharedString::from(format!("hook-{part}{}", hook.id));
     let (status_id, switch_id, menu_id) = (id(""), id("enabled-"), id("menu-"));
-    let held = page.held || standing.busy;
+    let held = page.held;
     let controls = target.map(|(key, draft)| {
         let target = Target {
             machine: page.shown.machine.clone(),
             key,
             configured: page.configured.clone(),
         };
+        // From its table, not its status: a hook of a file that doesn't
+        // run lists as the file stands, on or off.
         let on = match change {
-            Some(HookChangeState::Busy(HookChange::Set(enablement))) => {
-                enablement == Enablement::Enabled
-            }
-            _ => hook.status != HookStatus::Off,
-        };
+            Some(HookChangeState::Busy(HookChange::Set(enablement))) => enablement,
+            _ => draft.enablement(),
+        } == Enablement::Enabled;
         let opened = edit.cloned().map(|place| (place, draft));
         (target, on, opened)
     });
@@ -160,10 +162,11 @@ pub(super) fn hook_item(
     described(SettingItem::new(title, field), Some(lines.join("\n")))
 }
 
-/// Whose it is, then what it runs on, its command and its timeout.
-fn whose(draft: Option<&HookDraft>, hook: &HookContract) -> String {
-    let owner = match hook.id.split_once(':') {
-        Some(("project", _)) => "The project's",
+/// Whose it is, by its `file`, then what it runs on, its command and its
+/// timeout.
+fn whose(file: &HooksFile, draft: Option<&HookDraft>, hook: &HookContract) -> String {
+    let owner = match file.scope {
+        HooksFileScope::Project => "The project's",
         _ => "Yours",
     };
     let mut parts = vec![owner.to_owned()];
@@ -183,11 +186,13 @@ fn whose(draft: Option<&HookDraft>, hook: &HookContract) -> String {
 
 /// A timeout, in the largest unit that holds it whole.
 fn timeout(ms: u64) -> String {
-    match ms {
-        ms if ms % 60_000 == 0 => format!("{} min", ms / 60_000),
-        ms if ms % 1_000 == 0 => format!("{} s", ms / 1_000),
-        ms => format!("{ms} ms"),
-    }
+    let (amount, unit) = TimeUnit::whole(ms);
+    let unit = match unit {
+        TimeUnit::Milliseconds => "ms",
+        TimeUnit::Seconds => "s",
+        TimeUnit::Minutes => "min",
+    };
+    format!("{amount} {unit}")
 }
 
 /// How a row's hook stands, and why, when that needs saying.
@@ -215,10 +220,10 @@ fn standing(hook: &HookContract, change: Option<&HookChangeState>) -> Standing {
             return busy("Turning off…");
         }
         Some(HookChangeState::Busy(HookChange::Remove)) => return busy("Removing…"),
-        Some(HookChangeState::Busy(HookChange::Save(_))) => return busy("Saving…"),
+        Some(HookChangeState::Busy(HookChange::Save)) => return busy("Saving…"),
         // A failed save said so in its dialog.
         Some(HookChangeState::Settled(change, HookResult::Failed(why)))
-            if !matches!(change, HookChange::Save(_)) =>
+            if !matches!(change, HookChange::Save) =>
         {
             return Standing {
                 mark: Mark::Bad,
@@ -267,7 +272,6 @@ fn menu(
                         let opened = Opened {
                             draft: draft.clone(),
                             file: file.clone(),
-                            save: HookSave::Edit,
                         };
                         edit::open(place.clone(), opened, window, cx);
                     }))
@@ -276,7 +280,14 @@ fn menu(
             };
             menu.item(
                 PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
-                    confirm_removal(&target, &removal, window, cx);
+                    let removed = target.clone();
+                    confirm_removal(
+                        &target.key.id,
+                        &removal,
+                        move |cx| removed.remove(cx),
+                        window,
+                        cx,
+                    );
                 }),
             )
         })
@@ -290,25 +301,4 @@ fn removal(path: &str, place: &str) -> SharedString {
          hooks."
     )
     .into()
-}
-
-/// Asks before removing `target`'s hook; the daemon removes it only once
-/// the user confirms.
-fn confirm_removal(target: &Target, effect: &SharedString, window: &mut Window, cx: &mut App) {
-    let (target, effect) = (target.clone(), effect.clone());
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let target = target.clone();
-        alert
-            .entrance(DialogEntrance::Fade)
-            .icon(Icon::new(Lucide::Trash).text_color(cx.theme().danger))
-            .title(format!("Remove {}?", target.key.id))
-            .description(effect.clone())
-            .confirm()
-            .ok_text("Remove")
-            .ok_variant(ButtonVariant::Danger)
-            .on_ok(move |_, _, cx| {
-                target.remove(cx);
-                true
-            })
-    });
 }

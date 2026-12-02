@@ -1,12 +1,16 @@
 use std::path::PathBuf;
 
-use rho_protocol::{HookConfigEntry, HookEvent};
+use rho_protocol::{HookConfigEntry, HookEvent, HooksConfigScope};
 use serde_json::json;
 
-use super::{suggested_id, HookDraft, HookFile, HookProblem, TimeUnit};
+use super::{suggested_id, HookDraft, HookProblem, TimeUnit};
 
-fn project() -> HookFile {
-    HookFile::Project(PathBuf::from("/w/a"))
+const USER: HooksConfigScope = HooksConfigScope::User;
+
+fn project() -> HooksConfigScope {
+    HooksConfigScope::Project {
+        workspace: PathBuf::from("/w/a"),
+    }
 }
 
 /// Each problem names its field, so the form puts it there; a draft
@@ -18,7 +22,7 @@ fn a_draft_says_what_it_lacks() {
         command: "./lint.sh --changed".to_owned(),
         ..HookDraft::default()
     };
-    let cases: Vec<(&str, HookDraft, HookFile, Vec<HookProblem>)> = vec![
+    let cases: Vec<(&str, HookDraft, HooksConfigScope, Vec<HookProblem>)> = vec![
         ("complete", base(), project(), vec![]),
         (
             "no name",
@@ -26,7 +30,7 @@ fn a_draft_says_what_it_lacks() {
                 id: " ".into(),
                 ..base()
             },
-            HookFile::User,
+            USER,
             vec![HookProblem::IdMissing],
         ),
         (
@@ -35,7 +39,7 @@ fn a_draft_says_what_it_lacks() {
                 id: "my lint".into(),
                 ..base()
             },
-            HookFile::User,
+            USER,
             vec![HookProblem::IdInvalid],
         ),
         (
@@ -44,7 +48,7 @@ fn a_draft_says_what_it_lacks() {
                 id: "fmt".into(),
                 ..base()
             },
-            HookFile::User,
+            USER,
             vec![HookProblem::IdTaken],
         ),
         (
@@ -53,7 +57,7 @@ fn a_draft_says_what_it_lacks() {
                 tools: "edit, mcp/*/x".into(),
                 ..base()
             },
-            HookFile::User,
+            USER,
             vec![HookProblem::ToolInvalid("mcp/*/x".into())],
         ),
         (
@@ -63,7 +67,7 @@ fn a_draft_says_what_it_lacks() {
                 tools: "mcp/*/x".into(),
                 ..base()
             },
-            HookFile::User,
+            USER,
             vec![],
         ),
         (
@@ -72,7 +76,7 @@ fn a_draft_says_what_it_lacks() {
                 command: String::new(),
                 ..base()
             },
-            HookFile::User,
+            USER,
             vec![HookProblem::CommandMissing],
         ),
         (
@@ -81,7 +85,7 @@ fn a_draft_says_what_it_lacks() {
                 command: "./lint.sh 'x".into(),
                 ..base()
             },
-            HookFile::User,
+            USER,
             vec![HookProblem::CommandUnsplit("missing closing quote".into())],
         ),
         (
@@ -90,7 +94,25 @@ fn a_draft_says_what_it_lacks() {
                 command: "cargo fmt".into(),
                 ..base()
             },
-            HookFile::User,
+            USER,
+            vec![],
+        ),
+        (
+            "an unquoted Windows path, whose split drops its backslashes",
+            HookDraft {
+                command: r"C:\Tools\hook.exe --all".into(),
+                ..base()
+            },
+            USER,
+            vec![HookProblem::CommandBackslash],
+        ),
+        (
+            "a quoted one",
+            HookDraft {
+                command: r#""C:\Tools\hook.exe" --all"#.into(),
+                ..base()
+            },
+            USER,
             vec![],
         ),
         (
@@ -108,7 +130,7 @@ fn a_draft_says_what_it_lacks() {
                 timeout: "0".into(),
                 ..base()
             },
-            HookFile::User,
+            USER,
             vec![HookProblem::TimeoutInvalid],
         ),
         (
@@ -118,7 +140,7 @@ fn a_draft_says_what_it_lacks() {
                 unit: TimeUnit::Minutes,
                 ..base()
             },
-            HookFile::User,
+            USER,
             vec![HookProblem::TimeoutTooLong],
         ),
         (
@@ -127,7 +149,7 @@ fn a_draft_says_what_it_lacks() {
                 env: "CARGO_HOME, TOKEN=x".into(),
                 ..base()
             },
-            HookFile::User,
+            USER,
             vec![HookProblem::VariableInvalid("TOKEN=x".into())],
         ),
     ];
@@ -162,6 +184,37 @@ fn an_edit_keeps_what_the_form_does_not_show() {
             "on": "run_completed", "command": ["./fmt.sh", "all files"],
             "timeout": "90s", "env": ["CARGO_HOME"], "enabled": false, "retries": 2,
         })
+    );
+}
+
+/// A hook on an event this rho-ui doesn't know keeps its event and its
+/// tools through an edit of what the form shows; picking a known event
+/// writes that one instead.
+#[test]
+fn an_edit_keeps_an_unknown_event_and_its_tools() {
+    let entry = HookConfigEntry::new(
+        "gate".to_owned(),
+        json!({
+            "on": "before_plan_use", "tools": ["plan"],
+            "command": ["./gate.sh"], "timeout": "5s",
+        }),
+    );
+    let mut draft = HookDraft::from_entry(&entry);
+    assert_eq!(draft.event, HookEvent::Unknown);
+    draft.timeout = "9".to_owned();
+    let kept = draft.write(&project()).expect("it writes");
+    assert_eq!(
+        kept,
+        json!({
+            "on": "before_plan_use", "tools": ["plan"],
+            "command": ["./gate.sh"], "timeout": "9s",
+        })
+    );
+    draft.event = HookEvent::RunCompleted;
+    let picked = draft.write(&project()).expect("it writes");
+    assert_eq!(
+        picked,
+        json!({"on": "run_completed", "command": ["./gate.sh"], "timeout": "9s"})
     );
 }
 

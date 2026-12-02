@@ -1593,24 +1593,41 @@ fn a_test_stores_nothing_and_borrows_no_other_servers_secrets() {
 /// nothing: a hand edit made while the form was open is kept.
 #[test]
 fn a_hook_edit_keeps_a_hand_edit_made_since_its_read() {
-    use rho_ui_core::{HookDraft, HookEditError, HookFile, HookSave};
+    use rho_ui_core::{HookDraft, HookEditError, HooksConfigScope};
     let fake = FakeDaemon::start(Script::default());
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
         let read = daemon
-            .hooks_config(&HookFile::User)
+            .hooks_config(&HooksConfigScope::User)
             .await
             .expect("it reads")
             .expect("it serves");
         let mut draft = HookDraft::from_entry(&read.hooks[0]);
         draft.timeout = "9".to_owned();
         fake.edit_hooks_file(Some(HAND_EDITED_HOOKS));
-        let saved = daemon
-            .save_hook(&HookFile::User, &draft, HookSave::Edit)
-            .await;
+        let saved = daemon.save_hook(&HooksConfigScope::User, &draft).await;
         assert!(matches!(saved, Err(HookEditError::Changed(_))), "{saved:?}");
     });
     assert_eq!(fake.hooks_file().as_deref(), Some(HAND_EDITED_HOOKS));
+}
+
+/// A new hook takes no name its file has: adding one over a hook of the
+/// same name, as another client or a hand edit may have added since the
+/// form read the file, is refused and leaves the file be.
+#[test]
+fn a_new_hook_does_not_replace_one_of_its_name() {
+    use rho_ui_core::{HookDraft, HookEditError, HooksConfigScope};
+    let fake = FakeDaemon::start(Script::default());
+    let before = fake.hooks_file();
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        let mut draft = HookDraft::default();
+        "notify".clone_into(&mut draft.id);
+        "say done".clone_into(&mut draft.command);
+        let saved = daemon.save_hook(&HooksConfigScope::User, &draft).await;
+        assert!(matches!(saved, Err(HookEditError::Taken(_))), "{saved:?}");
+    });
+    assert_eq!(fake.hooks_file(), before);
 }
 
 /// The user's hooks file after a hand edit of `notify`'s command.

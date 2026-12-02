@@ -8,12 +8,12 @@
 
 use rho_protocol::{
     methods, ErrorCode, HookConfigChange, HookConfigEntry, HooksConfigGetParams,
-    HooksConfigGetResponse, HooksConfigSetParams,
+    HooksConfigGetResponse, HooksConfigScope, HooksConfigSetParams,
 };
 use serde_json::Value;
 
 use super::{Daemon, DaemonError, Enablement};
-use crate::hook_draft::{HookDraft, HookFile, HookProblem};
+use crate::hook_draft::{HookDraft, HookProblem};
 
 /// Why a change to a hook didn't land.
 #[derive(Debug, thiserror::Error)]
@@ -42,15 +42,6 @@ pub enum HookEditError {
     Daemon(#[from] DaemonError),
 }
 
-/// Whether a save adds a hook or edits one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HookSave {
-    /// A new hook, whose name its file must not have.
-    Add,
-    /// The hook of its name, which its file must have.
-    Edit,
-}
-
 impl Daemon {
     /// The hooks of `file`, each with what it sets, and its revision;
     /// `None` from a daemon that predates `rho/hooks/config/get`.
@@ -62,9 +53,9 @@ impl Daemon {
     /// gone.
     pub async fn hooks_config(
         &self,
-        file: &HookFile,
+        file: &HooksConfigScope,
     ) -> Result<Option<HooksConfigGetResponse>, DaemonError> {
-        let params = HooksConfigGetParams::new(file.scope());
+        let params = HooksConfigGetParams::new(file.clone());
         match self
             .client
             .request::<methods::HooksConfigGet>(&params)
@@ -76,7 +67,8 @@ impl Daemon {
         }
     }
 
-    /// Writes `draft` to `file` as a new hook or over the one of its name.
+    /// Writes `draft` to `file`: a new hook, whose name the file must not
+    /// have, or over the hook it was read from ([`HookDraft::is_new`]).
     ///
     /// # Errors
     ///
@@ -87,9 +79,8 @@ impl Daemon {
     /// gone.
     pub async fn save_hook(
         &self,
-        file: &HookFile,
+        file: &HooksConfigScope,
         draft: &HookDraft,
-        save: HookSave,
     ) -> Result<(), HookEditError> {
         let id = draft.id.trim();
         let read = self
@@ -97,10 +88,10 @@ impl Daemon {
             .await?
             .ok_or(HookEditError::TooOld)?;
         let before = read.hooks.iter().find(|hook| hook.id == id);
-        match (save, before) {
-            (HookSave::Add, Some(_)) => return Err(HookEditError::Taken(id.to_owned())),
-            (HookSave::Edit, None) => return Err(HookEditError::Missing(id.to_owned())),
-            (HookSave::Edit, before) if before != draft.origin() => {
+        match (draft.origin(), before) {
+            (None, Some(_)) => return Err(HookEditError::Taken(id.to_owned())),
+            (Some(_), None) => return Err(HookEditError::Missing(id.to_owned())),
+            (Some(origin), Some(before)) if origin != before => {
                 return Err(HookEditError::Changed(id.to_owned()));
             }
             _ => {}
@@ -121,7 +112,7 @@ impl Daemon {
     /// draft.
     pub async fn set_hook_enabled(
         &self,
-        file: &HookFile,
+        file: &HooksConfigScope,
         id: &str,
         enablement: Enablement,
     ) -> Result<(), HookEditError> {
@@ -151,7 +142,11 @@ impl Daemon {
     /// # Errors
     ///
     /// As [`Self::set_hook_enabled`].
-    pub async fn remove_hook(&self, file: &HookFile, id: &str) -> Result<(), HookEditError> {
+    pub async fn remove_hook(
+        &self,
+        file: &HooksConfigScope,
+        id: &str,
+    ) -> Result<(), HookEditError> {
         let (revision, _) = self.hook(file, id).await?;
         let change = HookConfigChange::Remove { id: id.to_owned() };
         self.set_hooks_config(file, revision, change).await
@@ -160,7 +155,7 @@ impl Daemon {
     /// `file`'s revision, and its hook `id`.
     async fn hook(
         &self,
-        file: &HookFile,
+        file: &HooksConfigScope,
         id: &str,
     ) -> Result<(rho_protocol::ConfigRevision, HookConfigEntry), HookEditError> {
         let read = self
@@ -177,11 +172,11 @@ impl Daemon {
 
     async fn set_hooks_config(
         &self,
-        file: &HookFile,
+        file: &HooksConfigScope,
         revision: rho_protocol::ConfigRevision,
         change: HookConfigChange,
     ) -> Result<(), HookEditError> {
-        let params = HooksConfigSetParams::new(file.scope(), revision, vec![change]);
+        let params = HooksConfigSetParams::new(file.clone(), revision, vec![change]);
         self.client
             .request::<methods::HooksConfigSet>(&params)
             .await

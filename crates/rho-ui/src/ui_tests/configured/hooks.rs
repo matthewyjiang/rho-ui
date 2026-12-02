@@ -112,6 +112,40 @@ fn a_hook_row_edits_turns_off_and_removes_its_hook() {
     );
 }
 
+/// A hook of an untrusted project lists as untrusted, on or off: its
+/// switch says what its file sets, so it turns back on after being turned
+/// off.
+#[test]
+fn a_hook_of_an_untrusted_project_turns_off_and_back_on() {
+    let mut ui = open_with_s1("configured-hooks-trust", Script::default());
+    let switch = "hook-enabled-project:fmt";
+    let fmt_file = |ui: &mut Harness| {
+        ui.fake()
+            .project_hooks_file(Path::new("/w/a"))
+            .unwrap_or_default()
+    };
+    let checked = |ui: &mut Harness| {
+        ui.cx
+            .update_window(ui.window, |_, window, _| window.find(switch).checked())
+            .expect("window is open")
+    };
+    reveal(&mut ui, switch);
+    ui.click(switch);
+    // Untrusted again once the read after it is in: its file's standing.
+    ui.wait_for_label("hook-project:fmt", "project:fmt: Untrusted");
+    assert!(fmt_file(&mut ui).contains("enabled = false"), "saved off");
+    assert_eq!(checked(&mut ui), Some(false), "the switch says off");
+    ui.click(switch);
+    ui.wait_for_daemon("saved on", |fake| {
+        !fake
+            .project_hooks_file(Path::new("/w/a"))
+            .unwrap_or_default()
+            .contains("enabled")
+    });
+    ui.wait_for_label("hook-project:fmt", "project:fmt: Untrusted");
+    assert_eq!(checked(&mut ui), Some(true), "the switch says on");
+}
+
 /// A user file that doesn't load stops every hook; Edit file… shows it as
 /// text, says why rho refuses it as it is, and saves it once it's fixed.
 #[test]

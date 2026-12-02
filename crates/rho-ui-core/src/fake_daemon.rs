@@ -3208,8 +3208,9 @@ struct State {
     extra_jobs: Vec<JobSummary>,
     /// rho's own settings.
     config: FakeConfig,
-    /// The `config.toml` tables and the user's hooks file.
+    /// The `config.toml` tables.
     config_files: FakeConfigFiles,
+    /// The user's hooks file and each project's.
     hooks_files: FakeHooksFiles,
     /// The live sync recipients, `[mcp.servers]`, and the sync journal.
     secrets: FakeSecrets,

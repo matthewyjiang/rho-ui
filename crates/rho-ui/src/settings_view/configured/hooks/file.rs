@@ -55,6 +55,8 @@ struct FileEditor {
     opens: Opens,
     text: Entity<TextareaState>,
     phase: Phase,
+    /// Whether the dialog closed, so a late answer doesn't close another.
+    closed: bool,
 }
 
 impl Opens {
@@ -65,6 +67,7 @@ impl Opens {
             opens: self.clone(),
             text: text.clone(),
             phase: Phase::Reading,
+            closed: false,
         });
         let read = self.configured.update(cx, |configured, cx| {
             configured.read_hooks_file(&self.machine, cx)
@@ -92,12 +95,21 @@ impl Opens {
             })
             .detach();
         let title = self.title.clone();
-        window.open_dialog(cx, move |dialog, window, _| {
-            let content = view.clone();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let (content, closing) = (view.clone(), view.downgrade());
+            // A save under way can't be cancelled: it closes the dialog
+            // itself, or says why it failed there.
+            let saving = matches!(view.read(cx).phase, Phase::Saving(_));
             dialog
+                .keyboard(!saving)
+                .overlay_closable(!saving)
+                .close_button(!saving)
                 .entrance(DialogEntrance::Fade)
                 .title(title.clone())
                 .w(window.rem_size() * WIDTH_REMS)
+                .on_close(move |_, _, cx| {
+                    let _ = closing.update(cx, |this, _| this.closed = true);
+                })
                 .content(move |body, _, _| body.child(content.clone()))
         });
     }
@@ -130,7 +142,11 @@ impl FileEditor {
                     return;
                 };
                 match result {
-                    HookResult::Done => window.close_dialog(cx),
+                    HookResult::Done if this.closed => {}
+                    HookResult::Done => {
+                        this.closed = true;
+                        window.close_dialog(cx);
+                    }
                     HookResult::Failed(why) => this.phase = Phase::Editing(read, Some(why)),
                 }
                 cx.notify();
@@ -161,7 +177,10 @@ impl Render for FileEditor {
                     .label("Cancel")
                     .disabled(saving)
                     .on_click(move |_, window, cx| {
-                        let _ = cancel.update(cx, |_, cx| window.close_dialog(cx));
+                        let _ = cancel.update(cx, |this, cx| {
+                            this.closed = true;
+                            window.close_dialog(cx);
+                        });
                     }),
             )
             .child(

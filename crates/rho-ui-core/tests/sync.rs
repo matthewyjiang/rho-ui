@@ -153,7 +153,7 @@ fn revert_after_a_retry_restores_what_the_retry_overwrote() {
         // It landed nothing, so the retry is a sync of its own.
         assert!(!written.wrote());
 
-        target.edit_hooks_file(Some("# mine\n"));
+        target.edit_hooks_file(Some("version = 1\n# mine\n"));
         target.add_hook_programs();
         let retried = sync::retry(machines(&from, &to), failure, &sync_id()).await;
         assert!(retried.failed.is_empty());
@@ -165,7 +165,10 @@ fn revert_after_a_retry_restores_what_the_retry_overwrote() {
         let plan = review.plan(&BTreeSet::new());
         let reverted = sync::apply(reverting(&to), plan, &sync_id()).await;
         assert!(reverted.failed.is_empty() && !reverted.stale);
-        assert_eq!(target.hooks_file().as_deref(), Some("# mine\n"));
+        assert_eq!(
+            target.hooks_file().as_deref(),
+            Some("version = 1\n# mine\n")
+        );
     });
 }
 
