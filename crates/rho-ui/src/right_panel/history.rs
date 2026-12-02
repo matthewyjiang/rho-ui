@@ -20,6 +20,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     list::ListItem,
+    scroll::ScrollableElement as _,
     spinner::Spinner,
     tag::Tag,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
@@ -260,8 +261,10 @@ impl HistorySurface {
         div()
             .id("history-page")
             .test_support()
+            .relative()
             .size_full()
             .child(list(self.list.clone(), render).size_full())
+            .vertical_scrollbar(&self.list)
             .into_any_element()
     }
 

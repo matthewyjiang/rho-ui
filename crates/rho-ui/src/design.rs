@@ -13,7 +13,7 @@
 //! the comments are at the default 16 px rem.
 
 use gpui_kit::component::{button::ButtonCustomVariant, ActiveTheme as _, Size, Theme};
-use gpui_kit::{font, App, Pixels, Rems, Styled, Window};
+use gpui_kit::{font, App, Pixels, Rems, StyleRefinement, Styled, Window};
 
 /// Space by the relationship it expresses.
 pub(crate) mod space {
@@ -76,6 +76,19 @@ pub(crate) fn ghost_on_secondary(cx: &App) -> ButtonCustomVariant {
     ButtonCustomVariant::new(cx)
         .hover(foreground.alpha(0.08))
         .active(foreground.alpha(0.12))
+}
+
+/// A round button that floats over what scrolls under it: the
+/// transcript's Jump to latest (Kit's `MessageScroller`, through
+/// `with_jump_button_style`) and the PR page's Back to top. Kit draws Jump
+/// to latest in the page's own background, so over text it reads as a
+/// hole; this raises it onto the popover surface with Kit's small shadow.
+/// Both take this one style, so the two can't drift apart.
+pub(crate) fn floating_button(cx: &App) -> StyleRefinement {
+    let theme = cx.theme();
+    StyleRefinement::default()
+        .bg(theme.popover)
+        .shadow(theme.shadow_tokens().sm)
 }
 
 /// What a clickable that isn't a button (a chip in a line, a placeholder

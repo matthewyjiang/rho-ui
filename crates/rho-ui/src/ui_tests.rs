@@ -83,6 +83,7 @@ mod message_times;
 mod models;
 mod path_links;
 mod plugins;
+mod pr_scroll;
 mod project_icons;
 mod reconnect;
 mod recorded;

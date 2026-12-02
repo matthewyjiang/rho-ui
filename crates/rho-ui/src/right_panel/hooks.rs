@@ -15,14 +15,14 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     accordion::Accordion, alert::Alert, button::Button, description_list::DescriptionList, h_flex,
     tag::Tag, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme,
 };
 use gpui_kit::{
     div, rems, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    Window,
+    ParentElement as _, Render, SharedString, Styled as _, Task, Window,
 };
 use rho_ui_core::{
     Daemon, HookActivityRecord, HookContract, HookEvent, HookOutcome, HookStatus, HookTools,
@@ -442,11 +442,11 @@ impl Render for HooksSurface {
             ));
         }
         let runs = recent_runs(&report.recent_activity, cx);
-        v_flex()
+        // Kit's scrollbar takes the scrolled element's ID: the page's, which
+        // UI tests find, goes inside it.
+        let page = v_flex()
             .id("hooks-page")
-            .overflow_y_scroll()
             .test_support()
-            .size_full()
             .px_4()
             .py_3()
             .gap_4()
@@ -454,7 +454,11 @@ impl Render for HooksSurface {
             .child(self.render_summary(read, cx))
             .children(self.render_files(read))
             .child(self.render_hooks(read, cx))
-            .children(runs)
+            .children(runs);
+        div()
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(page)
             .into_any_element()
     }
 }

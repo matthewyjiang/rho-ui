@@ -96,7 +96,7 @@ use crate::{
     },
     background_log::{BackgroundLog, Recorded},
     composer::{Composer, ComposerMode, ComposerState, McpLink},
-    design::{space, CONTENT_WIDTH, TOOL},
+    design::{self, space, CONTENT_WIDTH, TOOL},
     input_card::{InputCard, InputCardEvent, Queue},
     leads::Kind,
     machines::{Hold, Machines, Notice, Place, SessionKey},
@@ -2120,6 +2120,7 @@ impl SessionView {
                 // spaces its own rows, so a folded row can take no space.
                 .with_row_style(StyleRefinement::default().pb_0())
                 .with_bottom_fade(cx.theme().background)
+                .with_jump_button_style(design::floating_button(cx))
                 .size_full(),
             )
             .into_any_element()

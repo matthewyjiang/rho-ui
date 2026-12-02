@@ -9,7 +9,8 @@
 //! web on the session's machine. It asks the
 //! daemon to keep reading the PR only while it shows; the session's turn
 //! ending reads it again, and so does Refresh. What it shows is
-//! [`PullRequests::reading`]'s to say; the surface draws it.
+//! [`PullRequests::reading`]'s to say; the surface draws it. It scrolls
+//! under Kit's scrollbar, with a way back to its top ([`scroll`]).
 
 mod actions;
 mod checks;
@@ -17,6 +18,9 @@ mod conversation;
 mod diagrams;
 mod header;
 mod link;
+mod scroll;
+
+pub(crate) use self::scroll::bind_pull_request_keys;
 
 use std::collections::{HashMap, HashSet};
 
@@ -45,6 +49,7 @@ use self::{
     diagrams::DiagramState,
     header::{identity, toolbar, web_url},
     link::{link_button, LinkForm, Unlinking},
+    scroll::PageScroll,
 };
 use super::{message_with_action, Visibility};
 use crate::design::space;
@@ -81,6 +86,7 @@ pub(super) struct PullRequestSurface {
     pr: PrState,
     /// The form to link a PR by hand, while it is open.
     link_form: Option<LinkForm>,
+    page: PageScroll,
     _subscriptions: [Subscription; 3],
 }
 
@@ -140,6 +146,7 @@ impl PullRequestSurface {
             pictures_of: None,
             pr: PrState::default(),
             link_form: None,
+            page: PageScroll::new(cx.entity_id(), cx),
             _subscriptions: subscriptions,
         };
         this.watch(cx);
@@ -247,7 +254,8 @@ impl PullRequestSurface {
             .update(cx, |pictures, cx| pictures.set_site(site, cx));
     }
 
-    /// Whether the comment box, or the form to link a PR, has the keyboard.
+    /// Whether the page, the comment box, or the form to link a PR has the
+    /// keyboard.
     pub(super) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
         let comment = self
             .pr
@@ -258,7 +266,7 @@ impl PullRequestSurface {
             .link_form
             .as_ref()
             .is_some_and(|form| form.has_keyboard(window, cx));
-        comment || link
+        self.page.has_keyboard(window) || comment || link
     }
 
     /// The PR on screen, if one is.
@@ -462,6 +470,7 @@ fn section(
 impl Render for PullRequestSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.ensure_comment_box(window, cx);
+        let back_to_top = self.page.back_to_top(window, cx);
         let cx = &*cx;
         let prs = self.prs.read(cx);
         let reading = prs.reading(&self.shown());
@@ -519,9 +528,6 @@ impl Render for PullRequestSurface {
                 v_flex()
                     .id("pull-request-body")
                     .test_support()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
                     .gap_4()
                     .px_4()
                     .py_3()
@@ -533,7 +539,8 @@ impl Render for PullRequestSurface {
                                 .child(Alert::warning("trouble", why).small()),
                         )
                     })
-                    .children(content),
+                    .children(content)
+                    .map(|body| self.page.page(body, back_to_top)),
             )
             .into_any_element()
     }
