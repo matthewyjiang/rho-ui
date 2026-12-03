@@ -1688,7 +1688,7 @@ impl FakeDaemon {
             .expect("the session to unload exists");
         let followers = session.publishers.iter().filter(|p| !p.is_gone()).count();
         assert_eq!(followers, 0, "a followed session stays loaded");
-        session.unloads += 1;
+        session.stream_generation += 1;
         session.reload();
     }
 
@@ -2173,9 +2173,8 @@ struct FakeSession {
     /// that turn.
     last_prompt: Option<(IdempotencyKey, TurnId)>,
     live_seq: u64,
-    /// How many times the daemon unloaded it ([`FakeDaemon::unload`]): each
-    /// load has a stream of its own.
-    unloads: u64,
+    /// A new stream starts on unload or a scripted change of branch.
+    stream_generation: u64,
     /// Background work, as the last background event listed it.
     background: Vec<BackgroundWork>,
     /// The processes of [`Self::background`] started as services, which
@@ -2268,7 +2267,7 @@ impl FakeSession {
             prompts: 0,
             last_prompt: None,
             live_seq: 0,
-            unloads: 0,
+            stream_generation: 0,
             background: Vec::new(),
             services: Vec::new(),
             processes: FakeProcesses::default(),

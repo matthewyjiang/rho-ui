@@ -1361,6 +1361,7 @@ impl SessionView {
                 tabs: (!self.is_side()).then(|| tabs.unwrap_or_default()),
             });
         }
+        self.restore_history_viewport(cx);
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);
         self.sync_card(window, cx);
@@ -1505,6 +1506,11 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.is_editing_history() {
+            self.transcript
+                .scroller()
+                .update(cx, MessageScrollerState::scroll_to_end);
+        }
         self.send_prompt(prompt, PromptKey::generate(), window, cx);
     }
 
@@ -2901,10 +2907,12 @@ impl Render for SessionView {
             .test_support()
             .key_context("SessionView")
             .track_focus(&self.focus_handle)
-            // Escape closes the find bar first, wherever the keyboard is.
+            // Escape closes the find bar first, then cancels a message edit or stops the turn.
             .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
                 if this.find.is_some() {
                     this.close_find(window, cx);
+                } else if this.is_editing_history() && !this.is_busy() {
+                    this.undo_history(window, cx);
                 } else {
                     this.stop(window, cx);
                 }

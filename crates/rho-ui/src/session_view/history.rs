@@ -41,7 +41,7 @@ use gpui_kit::component::{
     h_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
-    div, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    div, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, Task, Window,
 };
 use rho_ui_core::{
@@ -50,9 +50,9 @@ use rho_ui_core::{
 };
 
 use super::rewind_dialog::{self, files, snippet, Asked};
-use super::{Loading, SessionView};
+use super::{Link, Loading, SessionView};
 use crate::design::{space, TOOL};
-use crate::transcript::{Marks, Move, MoveKind, TreeRead};
+use crate::transcript::{Marks, Move, MoveKind, TreeRead, Viewport};
 
 /// What the view knows of the session's tree, and the read or move under
 /// way.
@@ -104,6 +104,11 @@ enum Phase {
     Reading { _read: Task<()> },
     /// A move, or a rewind's preview.
     Moving,
+    /// Undo selected the original branch; its replay may not have arrived yet.
+    Restoring {
+        viewport: Viewport,
+        after_attach: u64,
+    },
 }
 
 impl Default for History {
@@ -189,11 +194,15 @@ struct Notice {
     undo: Option<Undo>,
 }
 
-/// Undoing a move: selecting `to`, where the conversation was before it,
-/// and taking `given` back out of the composer while it holds just that.
-#[derive(Clone)]
+/// Undoing a move selects the original branch. Edit also restores its view.
 struct Undo {
     to: TreeNodeId,
+    edit: Option<EditUndo>,
+}
+
+struct EditUndo {
+    viewport: Viewport,
+    /// The text Edit put into an empty composer; Undo takes it back if unchanged.
     given: Option<String>,
 }
 
@@ -222,7 +231,11 @@ enum Resolved {
 enum Then {
     /// Put `prompt` in the composer, and say the conversation continues
     /// from before it, offering to undo back to `undo`.
-    Edit { prompt: String, undo: TreeNodeId },
+    Edit {
+        prompt: String,
+        undo: TreeNodeId,
+        viewport: Viewport,
+    },
     /// Say the conversation continues from the reply to `prompt`, offering
     /// to undo back to `undo`.
     Continue { prompt: String, undo: TreeNodeId },
@@ -232,8 +245,10 @@ enum Then {
     /// Nothing more: another version shows, which its switcher goes back
     /// from.
     Version,
-    /// Take `given` back out of the composer while it holds just that.
-    Undo { given: Option<String> },
+    Undo {
+        edit: Option<EditUndo>,
+        after_attach: u64,
+    },
 }
 
 /// What each prompt's message on the conversation's current path can do
@@ -415,7 +430,7 @@ impl SessionView {
         if !self.can_move() {
             return;
         }
-        match self.resolve(action) {
+        match self.resolve(action, cx) {
             Some(Resolved::Select { node, then }) => self.select(node, then, window, cx),
             Some(Resolved::Rewind { checkpoint, asked }) => {
                 self.preview_rewind(checkpoint, asked, window, cx);
@@ -426,27 +441,32 @@ impl SessionView {
 
     /// What `action` selects or rewinds, by the tree as last read; `None`
     /// for a prompt it no longer has on the conversation's current path.
-    fn resolve(&self, action: &Move) -> Option<Resolved> {
+    fn resolve(&self, action: &Move, cx: &App) -> Option<Resolved> {
         let tree = self.history.tree.read()?;
         let current = tree.current()?.id().clone();
         let row = tree
             .row_of_message(&action.prompt)
             .filter(TreeRow::on_current_path)?;
         // The tree keeps only the start of a long prompt.
-        let prompt = self
-            .loading
-            .drawn(&self.session)?
-            .iter()
-            .find_map(|entry| match entry {
-                Entry::User(message) if message.id() == action.prompt.as_ref() => {
-                    Some(message.text().to_owned())
-                }
-                _ => None,
-            })?;
+        let entries = self.loading.drawn(&self.session)?;
+        let prompt = entries.iter().find_map(|entry| match entry {
+            Entry::User(message) if message.id() == action.prompt.as_ref() => {
+                Some(message.text().to_owned())
+            }
+            _ => None,
+        })?;
         let (node, then) = match action.kind {
             MoveKind::Edit => {
                 let undo = current;
-                (row.parent()?.id().clone(), Then::Edit { prompt, undo })
+                let viewport = self.transcript.viewport(entries, cx);
+                (
+                    row.parent()?.id().clone(),
+                    Then::Edit {
+                        prompt,
+                        undo,
+                        viewport,
+                    },
+                )
             }
             MoveKind::Continue => {
                 // The last row before the next prompt's: a turn that
@@ -529,8 +549,11 @@ impl SessionView {
 
     /// The move came back, and may have changed the tree.
     fn end_move(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.history.phase = Phase::Idle;
+        if matches!(self.history.phase, Phase::Moving) {
+            self.history.phase = Phase::Idle;
+        }
         self.history_stale(cx);
+        self.restore_history_viewport(cx);
         self.read_history(window, cx);
         cx.notify();
     }
@@ -570,32 +593,48 @@ impl SessionView {
 
     fn selected(&mut self, then: Then, window: &mut Window, cx: &mut Context<'_, Self>) {
         let (text, undo) = match then {
-            Then::Edit { prompt, undo } => {
+            Then::Edit {
+                prompt,
+                undo,
+                viewport,
+            } => {
                 // Over an empty composer only, so Undo can tell it apart.
                 let given = self.composer.read(cx).is_empty(cx).then(|| prompt.clone());
                 let text = format!("Continuing from before “{}”.", snippet(&prompt));
                 self.give_back(prompt.into(), window, cx);
-                (text, Undo { to: undo, given })
+                (
+                    text,
+                    Undo {
+                        to: undo,
+                        edit: Some(EditUndo { viewport, given }),
+                    },
+                )
             }
             Then::Continue { prompt, undo } => (
                 format!("Continuing from the reply to “{}”.", snippet(&prompt)),
                 Undo {
                     to: undo,
-                    given: None,
+                    edit: None,
                 },
             ),
             Then::Branch { undo } => (
                 "Switched branch.".to_owned(),
                 Undo {
                     to: undo,
-                    given: None,
+                    edit: None,
                 },
             ),
-            Then::Undo { given } => {
-                // The text only: what the user attached since stays.
-                if given.is_some_and(|given| self.composer_text(cx) == given) {
-                    let input = self.composer.read(cx).input().clone();
-                    input.update(cx, |input, cx| input.set_value("", window, cx));
+            Then::Undo { edit, after_attach } => {
+                if let Some(EditUndo { viewport, given }) = edit {
+                    // The text only: what the user attached since stays.
+                    if given.is_some_and(|given| self.composer_text(cx) == given) {
+                        let input = self.composer.read(cx).input().clone();
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    self.history.phase = Phase::Restoring {
+                        viewport,
+                        after_attach,
+                    };
                 }
                 return;
             }
@@ -606,6 +645,61 @@ impl SessionView {
             text,
             undo: Some(undo),
         });
+    }
+
+    pub(super) fn is_editing_history(&self) -> bool {
+        self.history
+            .notice
+            .as_ref()
+            .and_then(|notice| notice.undo.as_ref())
+            .is_some_and(|undo| undo.edit.is_some())
+    }
+
+    pub(super) fn undo_history(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.can_move() {
+            return;
+        }
+        let Some(Undo { to, edit }) = self
+            .history
+            .notice
+            .as_mut()
+            .and_then(|notice| notice.undo.take())
+        else {
+            return;
+        };
+        self.select(
+            to,
+            Then::Undo {
+                edit,
+                after_attach: self.attachments,
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Restores the reading position only when the original branch is drawn again.
+    pub(super) fn restore_history_viewport(&mut self, cx: &mut Context<'_, Self>) {
+        let Phase::Restoring { after_attach, .. } = self.history.phase else {
+            return;
+        };
+        if matches!(self.link, Link::Lost | Link::Refused(_)) {
+            self.history.phase = Phase::Idle;
+            return;
+        }
+        // The select reply and the replacement attach can arrive in either order.
+        if self.attachments == after_attach
+            || self.session.is_replaying()
+            || !matches!(self.loading, Loading::Ready)
+        {
+            return;
+        }
+        if let Phase::Restoring { viewport, .. } =
+            std::mem::replace(&mut self.history.phase, Phase::Idle)
+        {
+            self.transcript
+                .restore_viewport(viewport, self.session.entries(), cx);
+        }
     }
 
     /// Asks the daemon what rewinding `checkpoint` would do, then asks the
@@ -747,19 +841,14 @@ impl SessionView {
             Tone::Kept => (Lucide::TriangleAlert, theme.warning),
         };
         let (radius, border) = (theme.radius, theme.border);
-        let undo = notice.undo.clone().map(|undo| {
+        let undo = notice.undo.as_ref().map(|_| {
             Button::new("history-undo")
                 .ghost()
                 .with_size(TOOL)
                 .label("Undo")
                 // Until the tree is read again after the move.
                 .disabled(!self.can_move())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if this.can_move() {
-                        let Undo { to, given } = undo.clone();
-                        this.select(to, Then::Undo { given }, window, cx);
-                    }
-                }))
+                .on_click(cx.listener(|this, _, window, cx| this.undo_history(window, cx)))
         });
         let close = Button::new("history-notice-close")
             .ghost()

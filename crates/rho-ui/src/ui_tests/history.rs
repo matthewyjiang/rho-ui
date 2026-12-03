@@ -4,15 +4,17 @@
 use std::time::Duration;
 
 use gpui_kit::{
+    component::message_scroller::MessageScrollerState,
+    px,
     test::{TestEventExt as _, TestWindowExt as _},
-    SharedString,
+    ListOffset, SharedString,
 };
 use rho_ui_core::{
-    fake_daemon::{tree_start, tree_turn, Script, TreeChange},
+    fake_daemon::{tree_start, tree_turn, Answers, Script, TreeChange},
     Entry, RunState, SessionId, TreeNodeId, TreeRowContent,
 };
 
-use super::{bounds, is_usable, is_visible, Harness};
+use super::{bounds, is_usable, is_visible, Harness, Send};
 
 /// Opens the saved session "old", which replays two turns, prompts `u0`
 /// and `u1`, with the tree `rows` and its conversation at `current`, and
@@ -178,6 +180,176 @@ fn a_message_moves_the_conversation_to_the_row_it_names() {
         (edited.as_str(), ui.composer_text()),
         ("Question 0: what does this do?", String::new())
     );
+}
+
+/// Opens a long conversation whose earlier branches replay shorter transcripts.
+fn open_edit_history() -> Harness {
+    let mut ui = Harness::start(
+        "edit-view",
+        Script {
+            replay_turns: 8,
+            ..Script::default()
+        },
+    );
+    let old = SessionId::from("old");
+    let mut rows = vec![tree_start("start")];
+    for n in 0..8 {
+        let parent = if n == 0 {
+            "start".into()
+        } else {
+            format!("u{}", n - 1)
+        };
+        rows.push(tree_turn(&format!("u{n}"), &parent, None));
+    }
+    ui.fake().set_tree(&old, rows, "u7");
+    ui.fake().replay_before_prompt(&old, "u1", "u2");
+    ui.fake().replay_before_prompt(&old, "u3", "u4");
+    ui.wait_until("the saved session", |window, _, _| {
+        is_visible(window, "session-local-old")
+    });
+    ui.click("session-local-old");
+    ui.wait_for_session("the long transcript", |session| {
+        matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.id() == "r7")
+    });
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.click("open-surface-history");
+    ui.click("history-row-u2");
+    ui
+}
+
+/// Undoing Edit returns to the live end or the exact reading position,
+/// even though selecting the earlier branch removed those rows.
+#[test]
+fn cancelling_an_edit_restores_the_transcript_view() {
+    let mut ui = open_edit_history();
+    let view = ui
+        .cx
+        .update(|cx| ui.app.read(cx).active_session().expect("a session is open"));
+    let scroller = ui
+        .cx
+        .update(|cx| view.read(cx).transcript().scroller().clone());
+    let viewport = |ui: &mut Harness| {
+        ui.cx.update(|cx| {
+            let scroll = scroller.read(cx);
+            (scroll.is_following_tail(), scroll.logical_scroll_top())
+        })
+    };
+    let middle_prompt = ui
+        .session()
+        .entries()
+        .iter()
+        .position(|entry| matches!(entry, Entry::User(prompt) if prompt.id() == "u4"))
+        .expect("the middle prompt was replayed");
+    let edit_middle = |ui: &mut Harness| {
+        hover(ui, id("user", middle_prompt));
+        click(ui, id("edit", middle_prompt));
+    };
+    let mut changes = Vec::new();
+    for (follow, escape) in [(true, false), (false, false), (false, true)] {
+        if follow {
+            ui.cx
+                .update(|cx| scroller.update(cx, MessageScrollerState::scroll_to_end));
+            ui.frame();
+        } else {
+            let moved = ui.cx.update(|cx| {
+                view.update(cx, |view, cx| {
+                    view.transcript().scroll_to_entry(middle_prompt, cx);
+                });
+                scroller.update(cx, |scroller, cx| {
+                    let item_ix = scroller.logical_scroll_top().item_ix;
+                    scroller.scroll_to_offset(
+                        ListOffset {
+                            item_ix,
+                            offset_in_item: px(9.),
+                        },
+                        cx,
+                    )
+                })
+            });
+            assert!(moved, "the middle of the long transcript exists");
+            ui.frame();
+        }
+        let before = viewport(&mut ui);
+        assert_eq!(before.0, follow, "the requested pre-edit scroll mode");
+        let (parent, reply) = if follow {
+            click(&mut ui, "history-edit-u2".into());
+            ("u1", "r1")
+        } else {
+            edit_middle(&mut ui);
+            ("u3", "r3")
+        };
+        changes.push(select(parent));
+        wait_for_changes(&mut ui, &changes);
+        ui.wait_for_session("the branch before the edited prompt", |session| {
+            matches!(session.entries().last(), Some(Entry::Agent(last)) if last.id() == reply)
+        });
+        assert_ne!(viewport(&mut ui).1, before.1, "Edit changed the viewport");
+        if escape {
+            escape_as_another_turn_arrives(&mut ui);
+        } else {
+            click(&mut ui, "history-undo".into());
+        }
+        changes.push(select("u7"));
+        wait_for_changes(&mut ui, &changes);
+        ui.wait_for_session("the original branch replayed", |session| {
+            !session.is_replaying() && if escape {
+                session.entries().iter().any(|entry| matches!(entry, Entry::User(prompt) if prompt.text() == "cards"))
+            } else {
+                matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.id() == "r7")
+            }
+        });
+        if !follow && !escape {
+            ui.shot("cancelled");
+        }
+        assert_eq!(
+            viewport(&mut ui),
+            before,
+            "cancelling restores the pre-edit viewport (Escape: {escape})"
+        );
+    }
+
+    edit_middle(&mut ui);
+    changes.push(select("u3"));
+    wait_for_changes(&mut ui, &changes);
+    confirm_edit(&mut ui);
+    assert!(
+        viewport(&mut ui).0,
+        "confirming an edit follows the new turn"
+    );
+    wait_for_changes(&mut ui, &changes);
+}
+
+fn escape_as_another_turn_arrives(ui: &mut Harness) {
+    ui.wait_until("Undo is ready", |window, _, _| {
+        is_usable(window, "history-undo")
+    });
+    ui.fake().hold(Answers::Attaches);
+    ui.type_in("");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.wait_for_daemon("Undo is reattaching to the original branch", |fake| {
+        fake.waiting(Answers::Attaches) == 1
+    });
+    ui.send_from_elsewhere("old", "cards", Send::Prompt);
+    ui.wait_for_daemon("another client added a turn", |fake| {
+        fake.prompts("old") == 1
+    });
+    ui.fake().release(Answers::Attaches);
+}
+
+fn confirm_edit(ui: &mut Harness) {
+    ui.wait_until("the edit is ready to send", |window, _, _| {
+        is_usable(window, "history-undo")
+    });
+    ui.type_in("");
+    ui.act(|window, cx| window.press("secondary-a", cx));
+    ui.send("report");
+    ui.wait_for_session("the edited prompt ran", |session| {
+        session.state() == &RunState::Idle
+            && session
+                .entries()
+                .iter()
+                .any(|entry| matches!(entry, Entry::User(prompt) if prompt.text() == "report"))
+    });
 }
 
 /// A rewind asks first with what its preview says. One that leaves a

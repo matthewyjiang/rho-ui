@@ -1,0 +1,114 @@
+//! A reading position that survives a replay of the transcript.
+
+use std::mem::{self, Discriminant};
+
+use gpui_kit::{App, ListOffset, Pixels};
+use rho_ui_core::{Entry, NotificationId, Row};
+
+use super::Transcript;
+
+pub(crate) enum Viewport {
+    Tail,
+    Reading(Anchor),
+}
+
+pub(crate) struct Anchor {
+    entry: EntryAnchor,
+    occurrence: usize,
+    part: usize,
+    offset: Pixels,
+}
+
+enum EntryAnchor {
+    Identified {
+        kind: Discriminant<Entry>,
+        id: String,
+    },
+    Other(Box<Entry>),
+}
+
+impl EntryAnchor {
+    fn new(entry: &Entry) -> Self {
+        match entry_id(entry) {
+            Some(id) => Self::Identified {
+                kind: mem::discriminant(entry),
+                id: id.to_owned(),
+            },
+            None => Self::Other(Box::new(entry.clone())),
+        }
+    }
+
+    fn matches(&self, entry: &Entry) -> bool {
+        match self {
+            Self::Identified { kind, id } => {
+                *kind == mem::discriminant(entry) && entry_id(entry) == Some(id.as_str())
+            }
+            Self::Other(saved) => saved.as_ref() == entry,
+        }
+    }
+}
+
+fn entry_id(entry: &Entry) -> Option<&str> {
+    match entry {
+        Entry::User(message) => Some(message.id()),
+        Entry::Agent(message) | Entry::Thought(message) => Some(message.id()),
+        Entry::Tool(tool) => Some(tool.id()),
+        Entry::Notice(notice) => notice.id().map(NotificationId::as_str),
+        Entry::Compaction(_) | Entry::Surface(_) | Entry::Child(_) | Entry::Wake(_) => None,
+    }
+}
+
+impl Transcript {
+    pub(crate) fn viewport(&self, entries: &[Entry], cx: &App) -> Viewport {
+        let scroller = self.scroller.read(cx);
+        if !scroller.is_scrolled_up() {
+            return Viewport::Tail;
+        }
+        let top = scroller.logical_scroll_top();
+        let items = self.items.borrow();
+        let Some(place) = items.locate(top.item_ix) else {
+            return Viewport::Tail;
+        };
+        let entry = match &self.timeline.rows()[place.row] {
+            Row::Message(entry) => *entry,
+            Row::Work(entries) => entries.start,
+        };
+        let anchor = EntryAnchor::new(&entries[entry]);
+        Viewport::Reading(Anchor {
+            occurrence: entries[..entry]
+                .iter()
+                .filter(|entry| anchor.matches(entry))
+                .count(),
+            entry: anchor,
+            part: place.part,
+            offset: top.offset_in_item,
+        })
+    }
+
+    pub(crate) fn restore_viewport(&self, viewport: Viewport, entries: &[Entry], cx: &mut App) {
+        let offset = match viewport {
+            Viewport::Tail => None,
+            Viewport::Reading(anchor) => self.locate_anchor(&anchor, entries),
+        };
+        self.scroller.update(cx, |scroller, cx| {
+            if !offset.is_some_and(|offset| scroller.scroll_to_offset(offset, cx)) {
+                scroller.scroll_to_end(cx);
+            }
+        });
+    }
+
+    fn locate_anchor(&self, anchor: &Anchor, entries: &[Entry]) -> Option<ListOffset> {
+        let (entry, _) = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| anchor.entry.matches(entry))
+            .nth(anchor.occurrence)?;
+        let row = self.timeline.row_of(entry)?;
+        let items = self.items.borrow().of(row..row + 1);
+        let last = items.end.checked_sub(1)?;
+        Some(ListOffset {
+            item_ix: (items.start + anchor.part).min(last),
+            offset_in_item: anchor.offset,
+        })
+    }
+}
