@@ -740,8 +740,8 @@ fn render_panel(
         })
 }
 
-/// The session's own model, reasoning and fast mode; the latter two
-/// greyed out, saying why, on a runtime that chooses them itself.
+/// The session's own model, reasoning and fast mode; on a runtime that
+/// chooses the latter two itself, why, in their place.
 fn render_own(
     models: &Entity<ListState<ModelList>>,
     options: &SessionOptions,
@@ -749,9 +749,6 @@ fn render_own(
     settings: &WeakEntity<SessionSettings>,
     cx: &App,
 ) -> impl IntoElement {
-    let reasoning = options.reasoning();
-    let fast_mode = options.fast_mode();
-    let has_side = reasoning.is_some() || fast_mode.is_some();
     let fixed = settings.upgrade().and_then(|settings| {
         let why = settings
             .read(cx)
@@ -759,11 +756,11 @@ fn render_own(
             .unavailable(Capability::ModelSettings)?;
         Some(SharedString::from(why.to_owned()))
     });
-    let availability = if fixed.is_some() {
-        Availability::Disabled
-    } else {
-        availability
+    let (reasoning, fast_mode) = match fixed {
+        Some(_) => (None, None),
+        None => (options.reasoning(), options.fast_mode()),
     };
+    let has_side = fixed.is_some() || reasoning.is_some() || fast_mode.is_some();
     let disabled = availability == Availability::Disabled;
     h_flex()
         .items_stretch()
