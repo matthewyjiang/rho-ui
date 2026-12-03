@@ -1,9 +1,10 @@
 //! A session's children fold under it: the sessions it started through
-//! session control, as rho's `sessions` tool does, and the subagents its
-//! `agent` tool runs. One level deep, under the top-most session up the
-//! parents that the list holds; a subagent whose parent the list doesn't
-//! hold shows nowhere, as its session is its parent's. Once a parent's turn
-//! ends, its subagents that finished fold away behind "N finished".
+//! session control, as rho's `sessions` tool does, one level deep, under
+//! the top-most session up the parents that the list holds. The subagents
+//! its `agent` tool runs are its own, which its Agents tab lists: the
+//! sidebar draws none and its fold line counts none, but they keep its
+//! family busy and rank it, so one that asks the user lifts its family; a
+//! subagent whose parent the list doesn't hold counts nowhere.
 //! [`Families`] works out which row each folds under and what each family
 //! comes to ([`FamilyMarks`]), which shelves, ranks and dates it, and
 //! [`SessionList::push_family`] lays one out under its starter. An active
@@ -29,8 +30,8 @@ pub(crate) enum Family {
     /// Folded under the top-most session up its parents that the list
     /// holds.
     Started,
-    /// A subagent whose parent the list doesn't hold: it shows only under
-    /// its parent, and counts nowhere.
+    /// A subagent whose parent the list doesn't hold, with all under it:
+    /// it counts nowhere.
     Hidden,
 }
 
@@ -114,16 +115,6 @@ pub(crate) struct FoldLine {
     pub(crate) fold: Fold,
 }
 
-/// The line under a starter's children once its turn ended: how many of
-/// its subagents finished, and whether they show under it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FinishedLine {
-    /// The starter's index into the rows.
-    pub(crate) starter: usize,
-    pub(crate) finished: usize,
-    pub(crate) open: bool,
-}
-
 impl Row {
     /// Whether it is busy, or for a starter, whether any of its family is,
     /// as of the last rebuild. Its row offers no move then, nor Delete.
@@ -155,8 +146,8 @@ impl Row {
         self.shelf == Shelf::Active && self.apart.is_some()
     }
 
-    /// Whether it shows in the list and counts: all but a subagent whose
-    /// parent the list doesn't hold.
+    /// Whether it counts, and but for a subagent shows in the list: all
+    /// but a subagent whose parent the list doesn't hold.
     pub(crate) fn listed(&self) -> bool {
         self.family != Family::Hidden
     }
@@ -242,14 +233,6 @@ impl SessionList {
         }
     }
 
-    /// Shows the subagents of `starter` that finished, or folds them away
-    /// again. Opened, they show for the rest of the run, as a fold does.
-    pub(crate) fn toggle_finished(&mut self, starter: &SessionKey) {
-        if !self.open_finished.remove(starter) {
-            self.open_finished.insert(starter.clone());
-        }
-    }
-
     /// Puts session `id` on screen, or none. The fold it is under opens at
     /// the first rebuild that lists it under its starter, which may come a
     /// poll later, and the user can close it again. While it is on screen
@@ -321,8 +304,6 @@ impl SessionList {
         let position = |id: &SessionKey| rows.iter().position(|row| row.id == *id);
         self.open_folds
             .retain(|id| position(id).is_some_and(|ix| families.starter(ix).is_none()));
-        self.open_finished
-            .retain(|id| position(id).is_some_and(|ix| families.starter(ix).is_none()));
         let Some(shown) = self.on_screen.as_mut().filter(|shown| !shown.revealed) else {
             return;
         };
@@ -332,10 +313,11 @@ impl SessionList {
         }
     }
 
-    /// The rows under top row `top` that show, by `passes`: those the
-    /// filter shows that match the search, or whose starter does. One away
-    /// from the fold ([`Row::away`]) shows only for a search, which opens
-    /// every shelf, or while it is on screen.
+    /// The rows under top row `top` that show, by `passes`: the sessions
+    /// started under it, never a subagent, that the filter shows and that
+    /// match the search, or whose starter does. One away from the fold
+    /// ([`Row::away`]) shows only for a search, which opens every shelf, or
+    /// while it is on screen.
     pub(super) fn drawn<'a>(
         &'a self,
         families: &'a Families,
@@ -346,7 +328,8 @@ impl SessionList {
         let on_screen = self.on_screen();
         families.members(top).iter().copied().filter(move |&ix| {
             let row = &self.rows[ix];
-            passes[ix].filter
+            !row.is_delegated()
+                && passes[ix].filter
                 && (passes[ix].search || passes[top].search)
                 && (searching || !row.away() || on_screen == Some(&row.id))
         })
@@ -354,9 +337,7 @@ impl SessionList {
 
     /// Pushes the fold line under top row `top` when any of the sessions
     /// under it show (see [`Self::drawn`]), then, while it's open, those,
-    /// laid out on its shelf. The subagents in it that finished, once their
-    /// parent's turn ended, follow the rest behind a [`FinishedLine`],
-    /// unless a search or the filter holds the fold open.
+    /// laid out on its shelf.
     pub(super) fn push_family(
         &self,
         items: &mut Vec<Item>,
@@ -383,37 +364,13 @@ impl SessionList {
             counts: Counts::of(drawn.iter().map(|&ix| &self.rows[ix]), starter.kind),
             fold,
         }));
-        let member = |ix| match starter.shelf {
-            Shelf::Active => Item::Child(ix),
-            Shelf::Snoozed | Shelf::Settled => Item::Shelved(ix),
-        };
-        // Only a subagent's run ends; it stays out while its parent's turn,
-        // which reads its result, runs.
-        let in_turn = |ix: usize| {
-            let parent = self.rows[ix].parent_id();
-            let parent = parent.and_then(|parent| self.rows.iter().find(|row| row.id == *parent));
-            parent.is_some_and(|parent| parent.activity.turn_runs())
-        };
-        let (finished, live): (Vec<usize>, Vec<usize>) = match fold {
-            Fold::Closed => return,
-            Fold::Open => drawn.into_iter().partition(|&ix| {
-                matches!(self.rows[ix].activity, Activity::Ended(_)) && !in_turn(ix)
-            }),
-            Fold::Showing => (Vec::new(), drawn),
-        };
-        items.extend(live.into_iter().map(member));
-        if finished.is_empty() {
+        if fold == Fold::Closed {
             return;
         }
-        let open = self.open_finished.contains(&starter.id);
-        items.push(Item::Finished(FinishedLine {
-            starter: top,
-            finished: finished.len(),
-            open,
+        items.extend(drawn.into_iter().map(|ix| match starter.shelf {
+            Shelf::Active => Item::Child(ix),
+            Shelf::Snoozed | Shelf::Settled => Item::Shelved(ix),
         }));
-        if open {
-            items.extend(finished.into_iter().map(member));
-        }
     }
 }
 
@@ -908,25 +865,25 @@ mod tests {
         assert_eq!(shown(&list), srv);
     }
 
-    /// A session's subagents fold under it with the sessions it started,
-    /// and its fold line counts them all; one whose parent the list doesn't
-    /// hold shows nowhere and counts nowhere, with all under it. Once its
-    /// own parent's turn ends, a subagent that finished folds away behind
-    /// "N finished", which a click opens for the run; a started session at
-    /// rest stays. An old finished run, as the daemon keeps, doesn't wake a
-    /// settled family.
+    /// A session's subagents show nowhere in the list, not under it, not
+    /// in its fold line's count, and not for a search of their titles, while
+    /// the session it started shows under it; its children are still both,
+    /// for its Agents tab. A subagent that asks ranks its family first. One whose parent the list doesn't
+    /// hold isn't listed at all, with all under it. An old finished run, as
+    /// the daemon keeps, doesn't wake a settled family.
     #[test]
-    fn subagents_fold_under_their_parent_and_finished_ones_fold_away() {
+    fn subagents_list_nowhere_but_rank_their_family() {
         let mut list = SessionList::default();
         list.set_saved(
             &here(),
             vec![
+                saved("other", Some("Other"), 12),
                 saved("lead", Some("Lead"), 10),
                 started("w1", "Write", 9, "lead"),
             ],
         );
         let subagents = |list: &mut SessionList| {
-            let ran = ["a1", "a2", "a3", "a4", "a5"];
+            let ran = ["a1", "a2", "a3", "a4"];
             let children = ran.map(|text| (id(text), Child::subagent("explorer")));
             list.set_children(&here(), children.into());
         };
@@ -934,56 +891,32 @@ mod tests {
             parent: Some(id(parent)),
             ..job(text, activity, None)
         };
-        let ran = || {
-            vec![
-                subagent("a1", JobActivity::Working, "lead"),
-                subagent("a2", JobActivity::Ended(RunEnd::Done), "lead"),
-                subagent("a3", JobActivity::Working, "gone"),
-                subagent("a4", JobActivity::Waiting, "a3"),
-                subagent("a5", JobActivity::Ended(RunEnd::Done), "w1"),
-            ]
-        };
         subagents(&mut list);
-        let mut jobs = ran();
-        jobs.push(job("lead", JobActivity::Working, None));
-        list.set_jobs(&here(), jobs, Instant::now(), 11);
-        list.toggle_fold(&id("lead"));
-        rebuild(&mut list, 11);
-        // The worker's turn ended, so its subagent's result folds away.
-        let working = [
-            "Lead",
-            "⌄ 4 agents, 1 working",
-            "  job a2",
-            "  Write",
-            "  job a1",
-            "  › 1 finished",
+        let jobs = vec![
+            subagent("a1", JobActivity::Waiting, "lead"),
+            subagent("a2", JobActivity::Ended(RunEnd::Done), "lead"),
+            subagent("a3", JobActivity::Working, "gone"),
+            subagent("a4", JobActivity::Waiting, "a3"),
         ];
-        assert_eq!(shown(&list), working);
+        list.set_jobs(&here(), jobs, Instant::now(), 13);
+        list.toggle_fold(&id("lead"));
+        rebuild(&mut list, 13);
+        assert_eq!(shown(&list), ["Lead", "⌄ 1 agents", "  Write", "Other"]);
+        let lead = id("lead");
+        let mut children: Vec<&str> = list
+            .children_of(&lead)
+            .map(|row| row.id.id.as_str())
+            .collect();
+        children.sort_unstable();
+        assert_eq!(children, ["a1", "a2", "w1"]);
         let listed: Vec<&str> = list.rows().map(|row| row.id.id.as_str()).collect();
         assert!(
             !listed.iter().any(|id| ["a3", "a4"].contains(id)),
             "{listed:?}"
         );
-
-        // The lead's turn ended, so its finished subagent folds away; the
-        // worker's turn runs, so its subagent's result stays out.
-        let mut jobs = ran();
-        jobs.push(job("w1", JobActivity::Working, None));
-        list.set_jobs(&here(), jobs, Instant::now(), 12);
-        rebuild(&mut list, 12);
-        let ended = [
-            "Lead",
-            "⌄ 4 agents, 2 working",
-            "  job a5",
-            "  job a1",
-            "  Write",
-            "  › 1 finished",
-        ];
-        assert_eq!(shown(&list), ended);
-
-        list.toggle_finished(&id("lead"));
-        rebuild(&mut list, 12);
-        assert_eq!(shown(&list)[5..], ["  ⌄ 1 finished", "  job a2"]);
+        list.set_query("job a");
+        rebuild(&mut list, 13);
+        assert!(shown(&list).is_empty(), "{:?}", shown(&list));
 
         let mut list = SessionList::default();
         subagents(&mut list);

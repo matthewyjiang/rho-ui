@@ -29,11 +29,11 @@ What the platform allows:
 
 ## A session's agents
 
-A session's agents fold under it in the sidebar: the subagents its `agent` tool runs, and the sessions it starts with the `sessions` tool. One level deep: what an agent starts folds under the same top session. The fold opens by itself when you open one of them, and stays as you leave it until rho-ui quits.
+The sessions a session starts with the `sessions` tool fold under it in the sidebar. One level deep: what an agent starts folds under the same top session. The fold opens by itself when you open one of them, and stays as you leave it until rho-ui quits. The subagents its `agent` tool runs aren't in the sidebar: the session's **Agents** tab lists them with the sessions it started.
 
 In the parent's transcript, each has a card after the call that started it, the same for both kinds, and a subagent's result joins its card rather than arriving apart. The card shows the result's first paragraph; the whole of it is in the subagent's session, which is where find searches it. A session gets a card only from the call that started it, not from later calls that prompt or wait on it.
 
-A subagent's result returns into its parent's turn, and its session belongs to the parent: it shows only under it, and goes when rho no longer lists its run. A started session is kept, and lists on its own once its parent is gone. Once the parent's turn ends, its finished subagents fold away behind **N finished**, which stays open, once you open it, until rho-ui quits. A started session runs as its runtime's own session agent, so rho-ui names its agent only when it is a rho agent other than the default, such as a lead.
+A subagent's result returns into its parent's turn, and its session belongs to the parent: it shows only in the parent's Agents tab, and goes when rho no longer lists its run. A subagent that works keeps its parent's family active, and one that asks you something ranks the family as if the parent asked; the question counts in the window title and notifies as any session's does, and the parent's Agents tab has it under **Needs you**. A started session is kept, and lists on its own once its parent is gone. A started session runs as its runtime's own session agent, so rho-ui names its agent only when it is a rho agent other than the default, such as a lead.
 
 Agents share one budget across every session on the daemon, whatever their project: `behavior.agent_concurrency` in rho's config, and within it `RHO_CLAUDE_AGENT_CONCURRENCY` in the daemon's environment for Claude Code's runs. Past it, a started session's turn waits for a slot, as a subagent's run does. A rho older than 3.10 refuses to start a session past its budget instead.
 

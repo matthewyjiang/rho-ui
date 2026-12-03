@@ -136,7 +136,8 @@ impl AgentsSurface {
         cx.notify();
     }
 
-    /// Opens session `id`, as its row in the sidebar does.
+    /// Opens session `id`, as a sidebar row does: a subagent under its
+    /// parent.
     fn open_session(&self, id: &SessionKey, cx: &mut Context<'_, Self>) {
         self.sidebar.update(cx, |sidebar, cx| sidebar.open(id, cx));
     }
@@ -150,7 +151,8 @@ impl AgentsSurface {
     }
 
     /// `agent`'s row: how it ends, its title, what it runs in, and what it
-    /// is doing, as its row in the sidebar says them. It opens the agent.
+    /// is doing, as a child's row in the sidebar says them. It opens the
+    /// agent.
     fn render_agent(agent: &Agent<'_>, cx: &Context<'_, Self>) -> AnyElement {
         let row_id = SharedString::from(format!("agents-item-{}", agent.id));
         let (glyph, says) = sidebar::ends(agent.child.role());

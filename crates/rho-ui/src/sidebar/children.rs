@@ -1,6 +1,6 @@
-//! A session's children under its row: the fold line that counts them, a
-//! row for each, drawn the same whichever tool started it, and the line its
-//! finished subagents fold behind once its turn ends.
+//! The sessions a session started under its row: the fold line that counts
+//! them and a row for each. Its subagents show only in its Agents tab,
+//! which draws their rows with the same parts.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -18,7 +18,7 @@ use super::{
 };
 use crate::design::{self, space};
 use crate::pr_mark::{mark_label, state_icon};
-use crate::session_list::{FinishedLine, Fold, FoldLine, Parent, Row};
+use crate::session_list::{Fold, FoldLine, Parent, Row};
 
 /// A child's row: one line, as tall as a shelved row.
 pub(super) const CHILD_ROW_REMS: f32 = SHELVED_ROW_REMS;
@@ -29,9 +29,8 @@ pub(super) const CHILD_ROW_REMS: f32 = SHELVED_ROW_REMS;
 const AGENT_LABEL_REMS: f32 = 5.;
 
 impl SidebarView {
-    /// A child's row, on one line as its row in the Agents tab: how it ends
-    /// (a subagent's result returns into its parent's turn; a started
-    /// session is kept), its title, cut to fit, the agent it names, its
+    /// A started session's row under its starter, on one line as its row
+    /// in the Agents tab: how it ends (kept, as a session), its title, cut to fit, the agent it names, its
     /// runtime and worktree, which give way from the last in a narrow row
     /// ([`design::title_and_marks`]), its PR, and its status at the right.
     /// Renaming it, the box takes all but the glyph.
@@ -99,10 +98,7 @@ impl SidebarView {
                     muted.child(mark).into_any_element()
                 })
                 .collect();
-            // A subagent's pull request is its parent's to show.
-            let prs = self.prs.read(cx);
-            let pr = prs.mark(&row.id).filter(|_| !child.is_delegated());
-            let pr = pr.map(|mark| {
+            let pr = self.prs.read(cx).mark(&row.id).map(|mark| {
                 div()
                     .id(SharedString::from(format!("{}-pr", row.element_id)))
                     .test_support()
@@ -180,28 +176,6 @@ impl SidebarView {
                 .child("·")
                 .child(div().text_color(color).child(part))
         }));
-        nested_slot(line)
-    }
-
-    /// "› 3 finished": under a session's children once its turn ended,
-    /// the subagents that finished, folded away until a click shows them.
-    pub(super) fn render_finished(&self, line: FinishedLine, cx: &Context<'_, Self>) -> AnyElement {
-        let starter = self.list.row_at(line.starter);
-        let chevron = if line.open {
-            IconName::ChevronDown
-        } else {
-            IconName::ChevronRight
-        };
-        let label = format!("{} finished", line.finished);
-        let key = starter.id.clone();
-        let line = nested_line(
-            SharedString::from(format!("{}-finished", starter.element_id)),
-            label.clone(),
-            Some(chevron),
-            cx,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| this.toggle_finished(&key, cx)))
-        .child(label);
         nested_slot(line)
     }
 }
