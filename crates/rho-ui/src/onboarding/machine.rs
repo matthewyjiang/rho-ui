@@ -267,9 +267,26 @@ pub(crate) enum Login {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Connect {
     /// The address box, with why the last try failed, if it did.
-    Idle { failed: Option<String> },
+    Idle { failed: Option<ConnectFailed> },
     /// The address, and the key, on their way, then its models.
     Connecting,
+}
+
+/// Why reaching a server failed, and whether its address is to blame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectFailed {
+    /// rho refused the address, or nothing answered there.
+    Address(String),
+    /// Anything else, as a key refused or missing.
+    Other(String),
+}
+
+impl ConnectFailed {
+    pub(crate) fn why(&self) -> &str {
+        match self {
+            Self::Address(why) | Self::Other(why) => why,
+        }
+    }
 }
 
 /// Which models the model step lists.
@@ -333,7 +350,7 @@ pub(crate) enum Event {
     },
     SaveAnswered(Result<(), String>),
     /// The server's address saved and its models fetched, or why not.
-    EndpointAnswered(Result<(), String>),
+    EndpointAnswered(Result<(), ConnectFailed>),
     /// [`Facts`] changed, as when a sign-in elsewhere lands or the model
     /// list arrives.
     FactsChanged,

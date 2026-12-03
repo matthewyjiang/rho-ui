@@ -704,12 +704,12 @@ fn a_server_connects_at_its_address_and_lists_its_models() {
     walk.go(&Event::Continue, Some(&connect), Some(&connecting));
     walk.go(&Event::Back, None, Some(&connecting));
     walk.go(
-        &Event::EndpointAnswered(Err("connection refused".to_owned())),
+        &Event::EndpointAnswered(Err(ConnectFailed::Address("connection refused".to_owned()))),
         None,
         Some(&reaching(
             ollama_key(),
             Connect::Idle {
-                failed: Some("connection refused".to_owned()),
+                failed: Some(ConnectFailed::Address("connection refused".to_owned())),
             },
         )),
     );

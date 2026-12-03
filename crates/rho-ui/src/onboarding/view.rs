@@ -9,7 +9,7 @@ use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputGroup, InputState},
     radio::Radio,
     spinner::Spinner,
     tab::{Tab, TabBar},
@@ -26,7 +26,8 @@ use std::rc::Rc;
 use rho_ui_core::ModelRef;
 
 use super::machine::{
-    Connect, Event, Install, Login, Method, MethodKind, Provider, Save, Scope, SignIn, Step,
+    Connect, ConnectFailed, Event, Install, Login, Method, MethodKind, Provider, Save, Scope,
+    SignIn, Step,
 };
 use super::{Choice, Listing, Onboarding};
 use crate::design::space;
@@ -173,10 +174,12 @@ pub(crate) fn render(
 }
 
 /// A sign-in form's state: open, with why the last try failed, if it
-/// did, or busy while what it took is on its way.
+/// did, and whether its address was to blame, or busy while what it took
+/// is on its way.
 #[derive(Clone, Copy)]
 enum Form<'a> {
     Open(Option<&'a str>),
+    AddressRefused(&'a str),
     Busy,
 }
 
@@ -184,6 +187,7 @@ impl<'a> Form<'a> {
     fn failed(self) -> Option<&'a str> {
         match self {
             Self::Open(failed) => failed,
+            Self::AddressRefused(why) => Some(why),
             Self::Busy => None,
         }
     }
@@ -469,7 +473,11 @@ impl Ui {
         let body = match state {
             SignIn::Key { refused } => self.form(method, Form::Open(refused.as_deref()), cx),
             SignIn::Endpoint(Connect::Idle { failed }) => {
-                self.form(method, Form::Open(failed.as_deref()), cx)
+                let form = match failed {
+                    Some(ConnectFailed::Address(why)) => Form::AddressRefused(why),
+                    other => Form::Open(other.as_ref().map(ConnectFailed::why)),
+                };
+                self.form(method, form, cx)
             }
             SignIn::Saving | SignIn::Endpoint(Connect::Connecting) => {
                 self.form(method, Form::Busy, cx)
@@ -528,11 +536,14 @@ impl Ui {
         v_flex()
             .gap(space::GROUP)
             .when(takes_address, |this| {
+                // An address to blame takes Kit's invalid frame, which only
+                // a group has.
                 this.child(
-                    Input::new(address)
-                        .id("onboarding-address")
+                    InputGroup::new("onboarding-address-group")
                         .large()
-                        .disabled(busy),
+                        .invalid(matches!(form, Form::AddressRefused(_)))
+                        .disabled(busy)
+                        .input(Input::new(address).id("onboarding-address")),
                 )
             })
             .when(takes_key, |this| {
