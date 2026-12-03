@@ -30,10 +30,10 @@ const AGENT_LABEL_REMS: f32 = 5.;
 
 impl SidebarView {
     /// A started session's row under its starter, on one line as its row
-    /// in the Agents tab: how it ends (kept, as a session), its title, cut to fit, the agent it names, its
-    /// runtime and worktree, which give way from the last in a narrow row
-    /// ([`design::title_and_marks`]), its PR, and its status at the right.
-    /// Renaming it, the box takes all but the glyph.
+    /// in the Agents tab: how it ends (kept, as a session), its title, cut
+    /// to fit, the agent it names and its runtime, which give way from the
+    /// last in a narrow row ([`design::title_and_marks`]), its PR, and its
+    /// status at the right. Renaming it, the box takes all but the glyph.
     pub(super) fn render_child(
         &self,
         row: &Row,
@@ -92,7 +92,10 @@ impl SidebarView {
             });
             let marks = label
                 .into_iter()
-                .chain(child_chips(&row.element_id, child, row.runtime, theme))
+                .chain(
+                    runtime_chip(&row.element_id, row.runtime, theme)
+                        .map(IntoElement::into_any_element),
+                )
                 .map(|mark| {
                     let muted = div().text_xs().text_color(theme.muted_foreground);
                     muted.child(mark).into_any_element()
@@ -190,9 +193,9 @@ pub(crate) fn ends(role: ChildRole) -> (Lucide, &'static str) {
     }
 }
 
-/// What a child is, in one line, as its card in its parent's
-/// transcript says it: `glyph`, then the agent it names, its runtime and a
-/// worktree of its own; `id`, its element ID, prefixes theirs.
+/// What a child is, in one line, as its card in its parent's transcript
+/// says it: `glyph`, then the agent it names and its runtime; `id`, its
+/// element ID, prefixes theirs.
 pub(crate) fn child_meta(
     id: &SharedString,
     glyph: AnyElement,
@@ -221,31 +224,7 @@ pub(crate) fn child_meta(
                     .child(label),
             )
         })
-        .children(child_chips(id, child, runtime, theme))
-}
-
-/// What a child runs in, after its name wherever it is drawn: its runtime,
-/// unless it is rho's own loop, and a worktree of its own; `id`, its element
-/// ID, prefixes theirs.
-pub(crate) fn child_chips(
-    id: &SharedString,
-    child: &Child,
-    runtime: Option<Runtime>,
-    theme: &Theme,
-) -> impl Iterator<Item = AnyElement> {
-    let worktree = child.worktree().then(|| {
-        div()
-            .id(SharedString::from(format!("{id}-worktree")))
-            .test_support()
-            .aria_label("In a worktree of its own")
-            .flex_shrink_0()
-            .child(Icon::new(Lucide::GitBranch).xsmall())
-            .into_any_element()
-    });
-    runtime_chip(id, runtime, theme)
-        .map(IntoElement::into_any_element)
-        .into_iter()
-        .chain(worktree)
+        .children(runtime_chip(id, runtime, theme))
 }
 
 /// A line nested under a row, named `label`, with `chevron` when a click

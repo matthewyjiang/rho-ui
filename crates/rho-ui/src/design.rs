@@ -62,8 +62,8 @@ pub(crate) const ROW_TITLE_LEAST: Rems = Rems(5.);
 /// below it shows nothing.
 const ROW_LINE: Rems = Rems(1.375);
 
-/// A one-line row's `title`, cut to fit, then `marks` (a runtime's chip, a
-/// worktree's icon), on one line that takes the row's free width. The
+/// A one-line row's `title`, cut to fit, then `marks` (an agent's name, a
+/// runtime's chip), on one line that takes the row's free width. The
 /// marks give way one at a time, from the last, each whole, before the
 /// title gets narrower than [`ROW_TITLE_LEAST`], and the title takes back
 /// the width they leave. Past that, with no mark left, the title gets

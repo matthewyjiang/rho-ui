@@ -163,19 +163,15 @@ impl AgentsSurface {
             .text_color(cx.theme().muted_foreground)
             .child(Icon::new(glyph).xsmall())
             .into_any_element();
-        let chips = sidebar::child_chips(&row_id, &agent.child, agent.runtime, cx.theme());
+        let marks = sidebar::runtime_chip(&row_id, agent.runtime, cx.theme())
+            .map(IntoElement::into_any_element)
+            .into_iter()
+            .collect();
         let state = agent.status.map(|status| status_mark(&row_id, status, cx));
         let id = agent.id.clone();
-        row(
-            &row_id,
-            ends,
-            agent.title.clone(),
-            chips.collect(),
-            state,
-            cx,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
-        .into_any_element()
+        row(&row_id, ends, agent.title.clone(), marks, state, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
+            .into_any_element()
     }
 
     /// `pr`'s row: its mark and title, and at its end an eye while the

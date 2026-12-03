@@ -140,7 +140,7 @@ fn top_row() -> Rems {
 }
 
 mod children;
-pub(crate) use children::{child_chips, child_meta, ends};
+pub(crate) use children::{child_meta, ends};
 mod filter;
 mod rail;
 
@@ -2248,7 +2248,7 @@ fn title_line(
 
 /// The chip naming what runs row `element_id`'s session, kept whole; none
 /// for rho's own loop, or when the runtime is unknown.
-fn runtime_chip(
+pub(crate) fn runtime_chip(
     element_id: &SharedString,
     runtime: Option<Runtime>,
     theme: &Theme,
