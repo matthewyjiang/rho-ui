@@ -168,6 +168,9 @@ impl FakeSession {
             }
             self.live_seq = self.history.last().map_or(0, |event| event.seq.0);
             self.stream_generation += 1;
+            // Another branch's saves, which the load saves again.
+            self.saves.clear();
+            self.saved_events = 0;
             self.reload();
         }
         self.tree.current = Some(node);

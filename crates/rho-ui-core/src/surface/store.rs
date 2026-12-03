@@ -4,9 +4,9 @@
 //! surface the session places ([`crate::Session::take_placed_surfaces`]).
 //! The daemon checked every message before sending it, so the store
 //! trusts them; it keeps why the processor refused any anyway. A session
-//! followed again from its cursor keeps its store; one the daemon replays
-//! whole ([`crate::Continuity::Replaced`]) gets a new store, and the replay
-//! shows every call again, in order.
+//! followed again from its cursor or a saved entry keeps its store; one the
+//! daemon replays whole ([`crate::Continuity::Replaced`] keeping nothing)
+//! gets a new store, and the replay shows every call again, in order.
 
 use std::{
     collections::{BTreeSet, HashMap},

@@ -13,7 +13,7 @@ use rho_protocol::{
         JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId, Resolution,
         SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
         SessionDeleteResponse, SessionId, SessionListParams, SessionListResponse,
-        SessionObserveParams, SessionRenameParams, SessionRenameResponse, SessionReportParams,
+        SessionObserveQuery, SessionRenameParams, SessionRenameResponse, SessionReportParams,
         SessionReportResponse, SessionRewindParams, SessionRewindPreviewParams,
         SessionRewindPreviewResponse, SessionRewindResponse, SessionSummary, SessionTreeParams,
         SessionTreeResponse, SessionUnsteerParams, SessionUnsteerResponse, SteerId, StreamId,
@@ -37,21 +37,20 @@ use rho_protocol::{
     PluginsRemoveParams, PluginsRemoveResponse, PluginsSetEnabledParams, PluginsSetEnabledResponse,
     PluginsUpdateParams, PluginsUpdateResponse, ProtocolVersion, QuestionAsk, ReplaceParams,
     ReplaceResponse, RestartCost, RpcError, RuntimeListParams, RuntimeListResponse, SecretAsk,
-    Service, SessionAnswerParams, SessionAnswerResponse, SessionAttachParams,
-    SessionAttachResponse, SessionBackgroundListAnswer, SessionBackgroundStopParams,
-    SessionBackgroundStopResponse, SessionCancelParams, SessionCancelResponse, SessionCapability,
-    SessionChange, SessionEvent, SessionForkParams, SessionForkResponse, SessionHoldParams,
-    SessionHoldResponse, SessionHooksReloadParams, SessionHooksReloadResponse,
-    SessionListDetailedResponse, SessionMarkParams, SessionMarkResponse, SessionMcpCatalog,
-    SessionMcpCatalogParams, SessionMcpCompleteParams, SessionMcpCompleteResponse,
-    SessionMcpInventoryAnswer, SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams,
-    SessionMcpResourceParams, SessionMcpResourceResponse, SessionNewParams, SessionNewQuery,
-    SessionNewResponse, SessionProcessesParams, SessionProcessesResponse, SessionPromptParams,
-    SessionPromptResponse, SessionPullRequestLinkParams, SessionPullRequestLinkResponse,
-    SessionPullRequestListParams, SessionPullRequestListResponse, SessionPullRequestShowParams,
-    SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
-    SessionPullRequestUnlinkResponse, SessionSearchParams, SessionSearchResponse,
-    SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams,
+    Service, SessionAnswerParams, SessionAnswerResponse, SessionAttachAnswer, SessionAttachQuery,
+    SessionBackgroundListAnswer, SessionBackgroundStopParams, SessionBackgroundStopResponse,
+    SessionCancelParams, SessionCancelResponse, SessionCapability, SessionChange, SessionEvent,
+    SessionForkParams, SessionForkResponse, SessionHoldParams, SessionHoldResponse,
+    SessionHooksReloadParams, SessionHooksReloadResponse, SessionListDetailedResponse,
+    SessionMarkParams, SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams,
+    SessionMcpCompleteParams, SessionMcpCompleteResponse, SessionMcpInventoryAnswer,
+    SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams, SessionMcpResourceParams,
+    SessionMcpResourceResponse, SessionNewParams, SessionNewQuery, SessionNewResponse,
+    SessionProcessesParams, SessionProcessesResponse, SessionPromptParams, SessionPromptResponse,
+    SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
+    SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
+    SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
+    SessionSearchResponse, SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams,
     SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, Subscription,
     SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
     SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
@@ -1005,6 +1004,7 @@ impl Service for Fake {
         if !state.browsers.none {
             features.insert(DaemonFeature::Browser);
         }
+        features.insert(DaemonFeature::EntryCursors);
         features
     }
 
@@ -1335,10 +1335,11 @@ impl Service for Fake {
         })
     }
 
-    async fn attach_session(
+    async fn attach_session_query(
         &self,
-        params: SessionAttachParams,
-    ) -> Result<(SessionAttachResponse, Subscription), RpcError> {
+        query: SessionAttachQuery,
+    ) -> Result<(SessionAttachAnswer, Subscription), RpcError> {
+        let params = &query.params;
         let wait = self.lock().answer_holds.of(Answers::Attaches).arrive();
         hold::released(wait).await?;
         let mut state = self.lock();
@@ -1355,6 +1356,7 @@ impl Service for Fake {
         let (response, publisher, subscription) = session.follow(
             self.stream(session.stream_generation),
             params.after.as_ref(),
+            query.after_entry.as_ref(),
             runtimes,
         );
         session.publishers.push(publisher);
@@ -1364,18 +1366,24 @@ impl Service for Fake {
     /// Follows a subagent's session while its run is under way; any other
     /// session, and one whose run ended, counts as unloaded: it replays,
     /// then the observe ends.
-    async fn observe_session(
+    async fn observe_session_query(
         &self,
-        params: SessionObserveParams,
-    ) -> Result<(SessionAttachResponse, Subscription), RpcError> {
+        query: SessionObserveQuery,
+    ) -> Result<(SessionAttachAnswer, Subscription), RpcError> {
+        let params = &query.params;
         let mut state = self.lock();
         let runtimes = state.runtimes;
         let session = state.session(&params.session)?;
         let loaded = session.subagent && session.turn.is_some();
-        // A session observed unloaded always replays whole.
+        // A session observed unloaded has no stream: it resumes after a
+        // saved entry, or replays whole.
         let after = params.after.as_ref().filter(|_| loaded);
-        let (response, publisher, subscription) =
-            session.follow(self.stream(session.stream_generation), after, runtimes);
+        let (response, publisher, subscription) = session.follow(
+            self.stream(session.stream_generation),
+            after,
+            query.after_entry.as_ref(),
+            runtimes,
+        );
         if loaded {
             session.publishers.push(publisher);
         } else {

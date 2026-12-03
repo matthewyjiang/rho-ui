@@ -206,10 +206,11 @@ fn widen(ui: &mut Harness, session: &SessionId) {
 
 /// Every component of the basic catalog draws, in tabs that switch. A
 /// session the daemon detached as fallen behind carries on from its
-/// cursor in the same view: the tab picked and the turn unfolded stay,
-/// and the surface is drawn once.
+/// cursor in the same view, and across a restart, after its saved turn:
+/// the tab picked and the turn unfolded stay, and the surface is drawn
+/// once.
 #[test]
-fn the_gallery_draws_and_survives_falling_behind() {
+fn the_gallery_draws_and_survives_falling_behind_and_restarts() {
     let mut ui = Harness::start("surface-gallery", Script::default());
     new_session_with(&mut ui, "gallery");
     let short = control("gallery", "short");
@@ -288,4 +289,16 @@ fn the_gallery_draws_and_survives_falling_behind() {
         assert_eq!(window.find_all(panel.clone()).len(), 1);
     });
     ui.shot("caught-up");
+
+    ui.fake().restart();
+    ui.wait_for_daemon("the session resumed after its turn", |fake| {
+        fake.resumes(session.as_str()) == 1
+    });
+    ui.wait_for_session("the session caught up", |session| !session.is_replaying());
+    ui.frame();
+    ui.act(|window, _| {
+        assert!(is_drawn(window, &picture), "the media tab stays picked");
+        assert!(is_visible(window, "step-1"), "the turn stays unfolded");
+        assert_eq!(window.find_all(panel.clone()).len(), 1);
+    });
 }

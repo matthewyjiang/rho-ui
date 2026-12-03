@@ -1,7 +1,7 @@
 use rho_protocol::{
     FastModeOptions, ModelChoice as WireModelChoice, ModelOptions as WireModelOptions,
     ModelRef as WireModelRef, PermissionMode as WirePermissionMode, PermissionModeOptions, Replay,
-    StreamId,
+    SessionAttachResponse, StreamId,
 };
 use serde_json::json;
 
@@ -20,6 +20,7 @@ fn update(value: serde_json::Value) -> SessionUpdate {
         event: serde_json::from_value(value).expect("a valid session event"),
         at: None,
         notification: None,
+        after_entry: None,
     }
 }
 
@@ -51,7 +52,7 @@ fn options() -> WireOptions {
 /// An attach response for a session in `state`, whose replay is `replay`
 /// events long.
 fn attach_response(state: JobState, replay: u64) -> Attached {
-    Attached(Box::new(SessionAttachResponse {
+    Attached(Box::new(SessionAttachAnswer::new(SessionAttachResponse {
         stream: StreamId::new("stream"),
         workspace: PathBuf::from("/w"),
         replay: Replay::Reset,
@@ -63,7 +64,7 @@ fn attach_response(state: JobState, replay: u64) -> Attached {
         title: None,
         options: options(),
         background: Vec::new(),
-    }))
+    })))
 }
 
 fn session() -> Session {
@@ -839,10 +840,9 @@ fn tool_diffs_become_git_patches() {
 fn recorded_tool_cards_say_what_to_show() {
     let workspace = "/home/matthewjiang/.t3/worktrees/rho-ui/t3-27b0095d-da83f35b4b7ad271";
     let mut session = Session::new(SessionId::from("s1"));
-    session.attached(Attached(Box::new(SessionAttachResponse {
-        workspace: PathBuf::from(workspace),
-        ..*attach_response(JobState::Idle, 0).0
-    })));
+    let mut attached = attach_response(JobState::Idle, 0);
+    attached.0.response.workspace = PathBuf::from(workspace);
+    session.attached(attached);
     for line in include_str!("../tests/fixtures/tool_cards.jsonl").lines() {
         session.apply(update(serde_json::from_str(line).unwrap()));
     }
@@ -1104,10 +1104,10 @@ fn a_queued_question_counts_down_once_its_clock_starts() {
                 "answer": {"kind": "answers", "answers": {"q": ["a"]}}}})
     };
     let mut session = session();
-    session.attached(Attached(Box::new(SessionAttachResponse {
-        inputs: vec![serde_json::from_value(question(1)).expect("a valid request")],
-        ..*attach_response(JobState::WaitingForInput, 0).0
-    })));
+    let mut attached = attach_response(JobState::WaitingForInput, 0);
+    attached.0.response.inputs =
+        vec![serde_json::from_value(question(1)).expect("a valid request")];
+    session.attached(attached);
     for id in [2, 3] {
         session.apply(update(
             json!({"type": "input_requested", "request": question(id)}),
@@ -1396,7 +1396,7 @@ fn a_turn_that_ended_while_detached_runs_on_in_its_tail() {
 
     session.reattach();
     let mut tail = attach_response(JobState::Idle, 2);
-    tail.0.replay = Replay::Tail;
+    tail.0.response.replay = Replay::Tail;
     assert_eq!(session.attached(tail), Continuity::Kept);
     session.apply(update(json!({"type": "turn_ended", "turn": "t1",
         "outcome": {"type": "answered", "text": "done", "stop": "end_turn"}})));
@@ -1544,7 +1544,7 @@ fn remembered_background_work_settles_once_the_attach_catches_up() {
         remembered("still", BackgroundStatus::Running),
     ]);
     let mut response = attach_response(JobState::Idle, 2);
-    response.0.background =
+    response.0.response.background =
         serde_json::from_value(listed(&[("still", "running")])).expect("a valid list");
     session.attached(response);
     session.apply(update(json!({"type": "background",
@@ -1649,7 +1649,8 @@ fn only_live_entries_know_when_they_arrived() {
     session.apply(user("u3", "live too"));
     assert_eq!(arrived(&session), [false, false, true, true, true]);
 
-    let Continuity::Replaced(shown) = session.attached(attach_response(JobState::Idle, 5)) else {
+    let Continuity::Replaced { shown, .. } = session.attached(attach_response(JobState::Idle, 5))
+    else {
         panic!("a reset replays the whole conversation");
     };
     session.apply(user("u1", "replayed"));
@@ -1666,6 +1667,119 @@ fn only_live_entries_know_when_they_arrived() {
     assert_eq!(arrived(&session), [false, false, true, false, false]);
 }
 
+/// A resume after a saved entry takes the session back to the first event
+/// that marked it, which rho may mark again, and replays the rest once. A
+/// turn's end that rho marks shows its answer, which the chunks left
+/// unfinished, once: whether the resume ends that turn again, or rho, its
+/// outcome cleared by the next turn, doesn't.
+#[test]
+fn a_resume_after_an_entry_shows_each_entry_once() {
+    let marked = |value: serde_json::Value, entry: &str| SessionUpdate {
+        after_entry: Some(EntryId::new(entry)),
+        ..update(value)
+    };
+    let user = |id: &str| json!({"type": "user_message", "message": id, "content": [{"type": "text", "text": id}]});
+    let ended = json!({"type": "turn_ended", "turn": "t1",
+        "outcome": {"type": "answered", "text": "Hello world", "stop": "end_turn"}});
+    let listed = json!({"type": "background", "work": []});
+    // rho stamps the first event after the turn's save: its end, or what
+    // it said changed before it.
+    let stamped_end = || vec![marked(ended.clone(), "e1")];
+    let stamped_list = || vec![marked(listed.clone(), "e1"), update(ended.clone())];
+    let cases = [
+        (
+            "t1 ends again",
+            stamped_end(),
+            vec![marked(ended.clone(), "e1"), update(user("u2"))],
+        ),
+        (
+            "t1's outcome is gone",
+            stamped_end(),
+            vec![marked(user("u2"), "e1")],
+        ),
+        (
+            "a list before t1's end, which ends again",
+            stamped_list(),
+            [stamped_list(), vec![update(user("u2"))]].concat(),
+        ),
+        (
+            "a list before t1's end, whose outcome is gone",
+            stamped_list(),
+            vec![marked(user("u2"), "e1")],
+        ),
+    ];
+    for (case, live_end, replay) in cases {
+        let mut session = Session::new(SessionId::from("s1"));
+        session.attached(attach_response(JobState::Idle, 0));
+        session.apply(update(user("u1")));
+        session.apply(update(
+            json!({"type": "agent_message_chunk", "message": "m1", "text": "Hello wor"}),
+        ));
+        for update in live_end {
+            session.apply(update);
+        }
+        // rho marks the entry again after a turn that saved no row.
+        session.apply(marked(user("u2"), "e1"));
+        session.apply(update(
+            json!({"type": "agent_message_chunk", "message": "m2", "text": "Lost"}),
+        ));
+
+        let cursor = session.reattach().expect("events arrived");
+        assert_eq!(cursor.entry, Some(EntryId::new("e1")), "{case}");
+        let mut resumed = attach_response(JobState::Idle, u64::try_from(replay.len()).unwrap());
+        resumed.0.response.replay = Replay::Tail;
+        resumed.0.resumed_after = Some(EntryId::new("e1"));
+        assert!(
+            matches!(
+                session.attached(resumed),
+                Continuity::Replaced { kept: 2, .. }
+            ),
+            "{case}"
+        );
+        for update in replay {
+            session.apply(update);
+        }
+        assert_eq!(
+            texts(&session),
+            [
+                ("user", "u1".to_owned()),
+                ("agent", "Hello world".to_owned()),
+                ("user", "u2".to_owned()),
+            ],
+            "{case}"
+        );
+    }
+}
+
+/// A replay cut short and resumed after an entry keeps the surfaces it
+/// placed before that entry for the view to draw, which draws none until
+/// caught up: the resume won't place them again.
+#[test]
+fn a_resume_keeps_the_surfaces_a_cut_replay_placed() {
+    let mut session = Session::new(SessionId::from("s1"));
+    session.attached(attach_response(JobState::Idle, 100));
+    for line in include_str!("../tests/fixtures/ui_surface.jsonl").lines() {
+        session.apply(update(serde_json::from_str(line).unwrap()));
+    }
+    session.apply(SessionUpdate {
+        after_entry: Some(EntryId::new("e1")),
+        ..update(json!({"type": "user_message", "message": "u1",
+            "content": [{"type": "text", "text": "u1"}]}))
+    });
+
+    session.reattach().expect("events arrived");
+    let mut resumed = attach_response(JobState::Idle, 1);
+    resumed.0.response.replay = Replay::Tail;
+    resumed.0.resumed_after = Some(EntryId::new("e1"));
+    session.attached(resumed);
+    let placed: Vec<String> = session
+        .take_placed_surfaces()
+        .into_iter()
+        .map(|placed| placed.shown().call().to_owned())
+        .collect();
+    assert_eq!(placed, ["toolu_ui_1", "toolu_ui_2"]);
+}
+
 /// What a rho that sends no times showed, replayed whole by one that does,
 /// as after it upgrades in place, takes the times the replay gives.
 #[test]
@@ -1677,7 +1791,8 @@ fn a_replay_with_times_gives_them_to_what_had_none() {
     let mut session = Session::new(SessionId::from("s1"));
     session.attached(attach_response(JobState::Idle, 1));
     session.apply(notice(None));
-    let Continuity::Replaced(shown) = session.attached(attach_response(JobState::Idle, 1)) else {
+    let Continuity::Replaced { shown, .. } = session.attached(attach_response(JobState::Idle, 1))
+    else {
         panic!("a reset replays the whole conversation");
     };
     let at = DateTime::from_timestamp_millis(1_000);
@@ -1830,6 +1945,7 @@ fn browsing(session: &mut Session) {
         },
         at: None,
         notification: None,
+        after_entry: None,
     });
 }
 

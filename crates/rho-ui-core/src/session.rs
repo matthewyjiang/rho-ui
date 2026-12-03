@@ -14,9 +14,11 @@
 //! When the daemon stops sending them, as when the client fell behind or
 //! the daemon restarted, [`Session::reattach`] holds them again and gives
 //! that cursor for the next attach: a daemon that still has the events
-//! after it sends only those, and the session carries on as it was; one
-//! that doesn't replays the whole conversation, which replaces what the
-//! session showed.
+//! after it sends only those, and the session carries on as it was. One
+//! that no longer has them, after it unloaded the session or restarted,
+//! resumes after the last saved entry the session saw, and the session
+//! drops what it showed after that entry; one from before saved entries
+//! replays the whole conversation, which replaces what the session showed.
 
 mod children;
 
@@ -33,10 +35,10 @@ use rho_protocol::display::{
     NotificationUrgency, Presentation, ToolFamily,
 };
 use rho_protocol::{
-    AnswerStop, CardTone, CompactionStatus, CompactionTrigger, JobState, Replay, Resolution, Seq,
-    SessionActivity, SessionAttachResponse, SessionCall, SessionEvent, SessionEventEnvelope,
-    SessionOptions as WireOptions, SessionPullRequests, StreamId, ToolCallUpdate, TurnErrorKind,
-    TurnOutcome,
+    AnswerStop, CardTone, CompactionStatus, CompactionTrigger, EntryId, JobState, ReplayStart,
+    Resolution, Seq, SessionActivity, SessionAttachAnswer, SessionCall, SessionEvent,
+    SessionEventEnvelope, SessionOptions as WireOptions, SessionPullRequests, StreamId,
+    ToolCallUpdate, TurnErrorKind, TurnOutcome,
 };
 
 use crate::{
@@ -67,6 +69,9 @@ pub struct SessionUpdate {
     pub(crate) at: Option<DateTime<Utc>>,
     /// What the event, a notification card, is about, typed.
     pub(crate) notification: Option<Box<NotificationInfo>>,
+    /// The saved entry the events before it show the conversation
+    /// through, from a daemon that says.
+    pub(crate) after_entry: Option<EntryId>,
 }
 
 impl SessionUpdate {
@@ -77,6 +82,7 @@ impl SessionUpdate {
             params,
             at,
             notification,
+            after_entry,
             ..
         } = envelope;
         let update = Self {
@@ -85,6 +91,7 @@ impl SessionUpdate {
             // Unix milliseconds.
             at: at.and_then(|at| DateTime::from_timestamp_millis(i64::try_from(at).ok()?)),
             notification,
+            after_entry,
         };
         (params.session.into(), update)
     }
@@ -116,9 +123,62 @@ impl SessionUpdate {
 }
 
 /// Where a session's events left off, from [`Session::reattach`]: an
-/// attach that sends it back continues from there.
+/// attach that sends it back continues from there. It holds at least one
+/// of the two.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cursor(pub(crate) rho_protocol::Cursor);
+pub struct Cursor {
+    /// The last event's place in its stream, which lasts as long as the
+    /// stream.
+    pub(crate) seq: Option<rho_protocol::Cursor>,
+    /// The last saved entry the stream marked, which outlasts it.
+    pub(crate) entry: Option<EntryId>,
+}
+
+impl Cursor {
+    /// `cursor`'s place in its stream, and its saved entry.
+    pub(crate) fn parts(cursor: Option<&Self>) -> (Option<rho_protocol::Cursor>, Option<EntryId>) {
+        cursor.map_or((None, None), |cursor| {
+            (cursor.seq.clone(), cursor.entry.clone())
+        })
+    }
+}
+
+/// The newest saved entry the session's stream marked, and where the
+/// session stood just before the first event that marked it, or just after
+/// it when that was a turn's end, whose answer the saved conversation
+/// holds. It goes back there when the daemon resumes after that entry.
+#[derive(Clone, Debug)]
+struct SavedPoint {
+    entry: EntryId,
+    mark: Mark,
+}
+
+/// Where a session's conversation stood: what a replay that starts from
+/// there builds on, which [`Session::rewind_to`] goes back to.
+#[derive(Clone, Debug)]
+struct Mark {
+    /// How many entries it had.
+    entries: usize,
+    turn: LiveTurn,
+    reply: StreamedReply,
+    opening: TurnOpening,
+    plan: Vec<PlanItem>,
+    answered: Option<TurnId>,
+}
+
+impl Mark {
+    /// The conversation's start, which a replay of all of it builds on.
+    fn start() -> Self {
+        Self {
+            entries: 0,
+            turn: LiveTurn::default(),
+            reply: StreamedReply::default(),
+            opening: TurnOpening::Opened,
+            plan: Vec::new(),
+            answered: None,
+        }
+    }
+}
 
 /// What [`Session::attached`] did with what the session showed.
 #[derive(Clone, Debug, PartialEq)]
@@ -126,11 +186,19 @@ pub enum Continuity {
     /// It stands: this was the session's first attach, or the daemon sends
     /// only what came after the session's cursor.
     Kept,
-    /// The daemon replays the whole conversation, which replaced it: its
-    /// entries start over, as [`Session::take_removed`] says. Holds the
-    /// entries it had, which a view can keep drawing until the replay is
-    /// all there, then rebuild from the first that changed instead.
-    Replaced(Vec<Entry>),
+    /// The daemon replays the whole conversation, or all of it after the
+    /// last saved entry the session saw, which replaced it: its entries
+    /// start over from there, as [`Session::take_removed`] says. A view
+    /// can keep drawing the entries it had, `shown`, until the replay is
+    /// all there, then rebuild from the first that changed instead. The
+    /// first `kept` stay as they were, and what they placed with them,
+    /// such as surfaces: a replay of the whole conversation keeps none.
+    Replaced {
+        /// The entries the session had.
+        shown: Vec<Entry>,
+        /// How many of them it kept.
+        kept: usize,
+    },
 }
 
 /// What `rho/session/new` or `rho/session/fork` returned. Hand it to
@@ -191,18 +259,18 @@ impl Worktree {
 
 /// What `rho/session/attach` returned. Hand it to [`Session::attached`].
 #[derive(Debug)]
-pub struct Attached(pub(crate) Box<SessionAttachResponse>);
+pub struct Attached(pub(crate) Box<SessionAttachAnswer>);
 
 impl Attached {
     /// The directory the session works in: in its worktree, for one that
     /// has one.
     pub fn workspace(&self) -> &Path {
-        &self.0.workspace
+        &self.0.response.workspace
     }
 
     /// How long the turn under way had run when the attachment began.
     pub fn turn_elapsed(&self) -> Option<Duration> {
-        self.0.turn_elapsed_ms.map(Duration::from_millis)
+        self.0.response.turn_elapsed_ms.map(Duration::from_millis)
     }
 }
 
@@ -1001,6 +1069,9 @@ pub struct Session {
     /// The turn that last ended, so [`Self::turn_began`] can tell an answer
     /// that arrives after its whole turn.
     ended_turn: Option<TurnId>,
+    /// The turn whose end the entries show, with any of its answer that
+    /// its chunks didn't: a resume after its saved entry may end it again.
+    answered: Option<TurnId>,
     /// How far the next turn, or the one under way, has opened.
     opening: TurnOpening,
     /// The directory the session works in, once attached. Diffs name their
@@ -1012,6 +1083,9 @@ pub struct Session {
     /// The highest seq applied from that stream: where its events left
     /// off.
     seq: Seq,
+    /// Where its events left off in the saved conversation, which a resume
+    /// after an entry keeps: see [`Self::reattach`].
+    saved: Option<SavedPoint>,
     /// The surfaces placed since [`Self::take_placed_surfaces`], with
     /// their messages.
     placed_surfaces: Vec<PlacedSurface>,
@@ -1082,11 +1156,13 @@ impl Session {
             early_steers: Vec::new(),
             early_deliveries: Vec::new(),
             ended_turn: None,
+            answered: None,
             opening: TurnOpening::Opened,
             workspace: None,
             sync: Sync::Attaching(Vec::new()),
             stream: None,
             seq: Seq(0),
+            saved: None,
             placed_surfaces: Vec::new(),
         }
     }
@@ -1103,17 +1179,25 @@ impl Session {
 
     /// Records the attach response, then applies the events held for it.
     /// The transcript may have grown. Nothing in it changed before this,
-    /// unless the daemon replays the whole conversation to a session that
-    /// was attached before ([`Continuity::Replaced`]).
+    /// unless the daemon replays the whole conversation, or what came after
+    /// a saved entry, to a session that was attached before
+    /// ([`Continuity::Replaced`]).
     pub fn attached(&mut self, attached: Attached) -> Continuity {
-        let response = *attached.0;
+        let answer = *attached.0;
         let followed = self.stream.is_some();
-        let continuity = match response.replay {
-            Replay::Tail => Continuity::Kept,
-            Replay::Reset => {
-                let shown = self.discard();
+        let rewind = match answer.start() {
+            ReplayStart::Tail => None,
+            ReplayStart::AfterEntry(entry) => Some(self.saved_through(entry)),
+            ReplayStart::Reset { .. } => Some(Mark::start()),
+        };
+        let response = answer.response;
+        let continuity = match rewind {
+            None => Continuity::Kept,
+            Some(mark) => {
+                let kept = mark.entries;
+                let shown = self.rewind_to(mark);
                 if followed {
-                    Continuity::Replaced(shown)
+                    Continuity::Replaced { shown, kept }
                 } else {
                     Continuity::Kept
                 }
@@ -1167,8 +1251,9 @@ impl Session {
     /// Holds the session's events again until the next
     /// [`Self::attached`], once the daemon stopped sending them: it fell
     /// behind, or the connection that followed it ended. Returns where
-    /// they left off, for that attach ([`crate::Daemon::attach`]); `None`
-    /// before any arrived, which replays the whole conversation.
+    /// they left off, for that attach ([`crate::Daemon::attach`]): in the
+    /// stream, and in the saved conversation, which outlasts the stream.
+    /// `None` before any arrived, which replays the whole conversation.
     pub fn reattach(&mut self) -> Option<Cursor> {
         // Work seen running that the daemon no longer lists once the new
         // attachment caught up ended while nothing followed it.
@@ -1185,39 +1270,96 @@ impl Session {
 
     /// Where the session's events left off: the highest seq applied from
     /// the stream of its latest attach, once above 0, which the protocol
-    /// says is always one to resume from.
+    /// says is always one to resume from, and the last saved entry it
+    /// marked.
     fn cursor(&self) -> Option<Cursor> {
-        let stream = self.stream.clone()?;
-        (self.seq > Seq(0)).then_some(Cursor(rho_protocol::Cursor {
-            stream,
-            seq: self.seq,
-        }))
+        let seq = self
+            .stream
+            .clone()
+            .filter(|_| self.seq > Seq(0))
+            .map(|stream| rho_protocol::Cursor {
+                stream,
+                seq: self.seq,
+            });
+        let entry = self.saved.as_ref().map(|saved| saved.entry.clone());
+        (seq.is_some() || entry.is_some()).then_some(Cursor { seq, entry })
     }
 
-    /// Forgets the conversation, for a replay of all of it, and returns
-    /// its entries; what only this client knows, such as a held message or
-    /// work seen ending, stays.
-    fn discard(&mut self) -> Vec<Entry> {
-        let shown = std::mem::take(&mut self.entries);
-        if !shown.is_empty() {
-            self.removed = Some(0);
+    /// Where the session stood just before the first event that marked
+    /// `entry`, which the daemon resumes after. The session sent it as the
+    /// last it saw ([`Self::cursor`]) and holds events from the attach on,
+    /// so it is always that one. Were it not, the replay holds only what
+    /// followed the entry, and the session shows that alone until it is
+    /// followed again.
+    fn saved_through(&self, entry: &EntryId) -> Mark {
+        match &self.saved {
+            Some(saved) if saved.entry == *entry => saved.mark.clone(),
+            other => {
+                debug_assert!(
+                    false,
+                    "resumed after {entry}, which the session didn't send: {other:?}"
+                );
+                Mark::start()
+            }
         }
-        self.turn = LiveTurn::default();
-        self.reply = StreamedReply::default();
-        self.opening = TurnOpening::Opened;
-        self.plan.clear();
+    }
+
+    /// Where the session's conversation stands now.
+    fn mark(&self) -> Mark {
+        Mark {
+            entries: self.entries.len(),
+            turn: self.turn.clone(),
+            reply: self.reply.clone(),
+            opening: self.opening.clone(),
+            plan: self.plan.clone(),
+            answered: self.answered.clone(),
+        }
+    }
+
+    /// Takes the session's conversation back to `mark`, for a replay of
+    /// what came after it, and returns the entries it had; what only this
+    /// client knows, such as a held message or work seen ending, stays.
+    /// The replay starts with the state a replay starts with, such as the
+    /// questions open now and the browser.
+    fn rewind_to(&mut self, mark: Mark) -> Vec<Entry> {
+        let Mark {
+            entries: kept,
+            turn,
+            reply,
+            opening,
+            plan,
+            answered,
+        } = mark;
+        let shown = std::mem::take(&mut self.entries);
+        self.entries = shown[..kept.min(shown.len())].to_vec();
+        if kept < shown.len() {
+            self.removed = Some(self.removed.map_or(kept, |earlier| earlier.min(kept)));
+        }
+        self.turn = turn;
+        self.reply = reply;
+        self.opening = opening;
+        self.plan = plan;
+        self.answered = answered;
         self.inputs.clear();
-        self.placed_surfaces.clear();
-        // The replay says it again if the browser ran.
+        // A view draws placements only once caught up: those the entries
+        // kept show are still to draw, as the replay won't place them.
+        let entries = &self.entries;
+        self.placed_surfaces.retain(|placed| {
+            entries.iter().any(
+                |entry| matches!(entry, Entry::Surface(shown) if shown.call == placed.shown.call),
+            )
+        });
         self.browser = None;
         self.seq = Seq(0);
+        // The replay marks its entries again.
+        self.saved = None;
         shown
     }
 
-    /// Gives the entries a replay of the whole conversation rebuilt the
-    /// times their twins in `shown`, the entries it replaced
-    /// ([`Continuity::Replaced`]), had, and returns the first that differs
-    /// from its twin, times aside: so only what changed is new. A twin
+    /// Gives the entries a replay rebuilt the times their twins in `shown`,
+    /// the entries it replaced ([`Continuity::Replaced`]), had, and returns
+    /// the first that differs from its twin, times aside: so only what
+    /// changed is new. A twin
     /// that has no time, as from an older daemon, which sends none, leaves
     /// the replay's; one that has, which this client may have seen arrive
     /// to the millisecond, is kept. The first that differs keeps its twin's
@@ -1629,8 +1771,30 @@ impl Session {
             event,
             at,
             notification,
+            after_entry,
         } = update;
         self.seq = self.seq.max(seq);
+        // The entries so far show the saved conversation through it, but
+        // for a turn end's answer, which the saved conversation holds and
+        // the turn end shows. rho marks an entry again after a save that
+        // saved no row, as a `/compact` turn's: a resume after it starts
+        // at the first mark.
+        let marks = after_entry.filter(|entry| {
+            self.saved
+                .as_ref()
+                .is_none_or(|saved| saved.entry != *entry)
+        });
+        let ends_turn = matches!(event, SessionEvent::TurnEnded { .. });
+        let (before, after) = match marks {
+            Some(entry) if ends_turn => (None, Some(entry)),
+            entry => (entry, None),
+        };
+        if let Some(entry) = before {
+            self.saved = Some(SavedPoint {
+                entry,
+                mark: self.mark(),
+            });
+        }
         // When the entry it makes happened, for the transcript to show: as
         // the daemon says, live or replayed. A daemon that says no time
         // leaves now, if it came live, and none for one from a replay, or
@@ -1648,11 +1812,37 @@ impl Session {
                 caught_up = true;
             }
         }
+        let shown = self.entries.len();
         let changed = self.apply_change(event, arrival, notification);
+        if let Some(entry) = after {
+            self.saved = Some(SavedPoint {
+                entry,
+                mark: self.mark(),
+            });
+        } else if ends_turn {
+            self.include_turn_end(shown);
+        }
         if caught_up {
             self.settle_remembered();
         }
         changed
+    }
+
+    /// Moves the saved point past the turn end just applied, when no entry
+    /// came between them: rho saves a turn, then may say what changed, as
+    /// the background list, before the turn end. The stamp lands on the
+    /// first of those, yet the turn's answer is in the saved entry, and a
+    /// resume sends those changes again. `shown` is how many entries
+    /// there were before the turn end.
+    fn include_turn_end(&mut self, shown: usize) {
+        let mark = self.mark();
+        if let Some(saved) = self
+            .saved
+            .as_mut()
+            .filter(|saved| saved.mark.entries == shown)
+        {
+            saved.mark = mark;
+        }
     }
 
     /// Settles the background work an earlier run saw running, once the
@@ -1753,8 +1943,7 @@ impl Session {
                 None
             }
             SessionEvent::TurnEnded { turn, outcome } => {
-                self.ended_turn = Some(TurnId::from_wire(&turn));
-                let shown = missing.map(|missing| self.show_missing(&turn, &missing, arrived));
+                let shown = self.answer(&turn, missing, arrived);
                 self.end_turn(outcome);
                 shown
             }
@@ -2099,6 +2288,25 @@ impl Session {
                 self.unopen();
             }
         }
+    }
+
+    /// Turn `turn` ended, its answer saying `missing` that its chunks
+    /// didn't: shows that ([`Self::show_missing`]), unless a resume after
+    /// the turn's saved entry ends it again, as the entries showed it all.
+    /// Returns the first entry that changed.
+    fn answer(
+        &mut self,
+        turn: &rho_protocol::TurnId,
+        missing: Option<MissingReply>,
+        arrived: Option<DateTime<Utc>>,
+    ) -> Option<usize> {
+        let ended = TurnId::from_wire(turn);
+        self.ended_turn = Some(ended.clone());
+        let again = self.answered.as_ref() == Some(&ended);
+        self.answered = Some(ended);
+        missing
+            .filter(|_| !again)
+            .map(|missing| self.show_missing(turn, &missing, arrived))
     }
 
     /// Shows `missing`, what turn `turn`'s answer said that its chunks

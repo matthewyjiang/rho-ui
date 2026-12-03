@@ -183,7 +183,11 @@
 //!   [`FakeDaemon::fall_behind`] detaches a session's clients as fallen
 //!   behind.
 //! - An attach with a cursor of the daemon's stream gets the events after
-//!   it ([`Replay::Tail`]); any other attach gets the whole session
+//!   it ([`Replay::Tail`]). Each save, as a turn ends or the session
+//!   reloads, is a saved entry, which the next event live marks
+//!   (`after_entry`), as does the first event after it in a replay; an
+//!   attach or observe with an entry the session holds gets a tail from
+//!   it, as rho resumes. Any other attach gets the whole session
 //!   replayed ([`Replay::Reset`]), which replays the calls with their
 //!   surfaces, and, as rho's saved transcripts hold none, the turn starts
 //!   and ends only of the latest turn on, and none once the session
@@ -350,12 +354,12 @@ use rho_protocol::{
     serve_connection, subscription_of, AgentRuntime, AnswerStop, BuildId, CardTone, ChildInfo,
     ChildRole, Choice, ClientEnvironment, CommandAudience, CommandKind, CompactionCounts,
     CompactionId, CompactionStatus, CompactionTrigger, ConfigTable, ContentBlock, Cursor,
-    DaemonEnding, DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, ErrorCode,
-    InputRequest, McpSecretKind, McpSecretSlot, ModelList, PermissionMode, PlanEntry, PlanStatus,
-    ProcessStream, ProtocolVersion, Published, Publisher, Question, Resolution, RestartCost,
-    RetryReason, RpcError, Selection, SessionActivity, SessionAttachResponse, SessionEvent,
-    StreamEvent, Subscription, ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionMismatch,
-    WorktreeReport, WorktreeVerdict, PROTOCOL_VERSION,
+    DaemonEnding, DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, EntryId,
+    ErrorCode, InputRequest, McpSecretKind, McpSecretSlot, ModelList, PermissionMode, PlanEntry,
+    PlanStatus, ProcessStream, ProtocolVersion, Published, Publisher, Question, Resolution,
+    RestartCost, RetryReason, RpcError, Selection, SessionActivity, SessionAttachAnswer,
+    SessionAttachResponse, SessionEvent, StreamEvent, Subscription, ToolContent, ToolKind,
+    ToolStatus, TurnOutcome, VersionMismatch, WorktreeReport, WorktreeVerdict, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -1146,6 +1150,16 @@ impl FakeDaemon {
             .map_or(0, |session| session.tails)
     }
 
+    /// How many times a client following session `id` again got only the
+    /// events after its last saved entry, not the whole session.
+    pub fn resumes(&self, id: &str) -> usize {
+        self.service
+            .lock()
+            .sessions
+            .get(id)
+            .map_or(0, |session| session.resumes)
+    }
+
     /// How many clients follow session `id` now, attached or observing:
     /// a detach, or a client that leaves, ends its following.
     pub fn followers(&self, id: &str) -> usize {
@@ -1932,10 +1946,38 @@ const CLOCK_START_MS: u64 = 1_767_258_000_000;
 /// time the event went out live with.
 const EVENT_EVERY_MS: u64 = 1_500;
 
+/// When a reset replays an event of a session ([`FakeSession::replayed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Replayed {
+    /// It is a saved row.
+    Always,
+    /// Only after the session's last save, as rho saves no row for it.
+    Unsaved,
+    Never,
+}
+
+/// What a reset replays of a session, in parts ([`FakeSession::saved_replay`]).
+struct SavedReplay {
+    /// The agent and the choice for the sessions it starts, which no saved
+    /// transcript holds.
+    state: Vec<StreamEvent>,
+    /// The saved conversation, then what came since its last save.
+    conversation: Vec<StreamEvent>,
+    /// The newest save, when no event of `conversation` follows it: it
+    /// marks whatever comes after.
+    unmarked: Option<EntryId>,
+}
+
 /// When a session's event `seq` happened, in Unix milliseconds, as it
 /// went out live and as a tail replays it.
 fn event_time(seq: u64) -> u64 {
     CLOCK_START_MS + seq * EVENT_EVERY_MS
+}
+
+/// The saved entry a session's save after its first `saved` events marks
+/// ([`FakeSession::saves`]).
+fn saved_entry(saved: usize) -> EntryId {
+    EntryId::new(format!("e{saved}"))
 }
 
 /// What an event goes out with beside it.
@@ -2197,6 +2239,13 @@ struct FakeSession {
     /// before it says the turn ended, or all of them once it reloaded. A
     /// reset replays the turn starts and ends after them alone.
     saved_events: usize,
+    /// Where each save left `saved_events`, oldest first: the saved
+    /// entries it marks in its stream, one per save, as `e{n}`. rho marks
+    /// one per saved row; a client can't tell, as it compares none.
+    saves: Vec<usize>,
+    /// The save the next event published marks: the latest turn's, until
+    /// an event marks it.
+    mark_next: Option<EntryId>,
     /// The messages rho shows but saves no row for, as a `/compact` turn's
     /// prompt and reply: a reset replays them only before their turn saves.
     unreplayed: Vec<MessageId>,
@@ -2205,6 +2254,8 @@ struct FakeSession {
     attaches: usize,
     /// How many of those got only the events after their cursor.
     tails: usize,
+    /// How many got the events after their last saved entry.
+    resumes: usize,
     /// How many prompts started a turn.
     prompts: usize,
     /// The idempotency key of the prompt that started the latest turn, and
@@ -2298,10 +2349,13 @@ impl FakeSession {
             turn: None,
             history: Vec::new(),
             saved_events: 0,
+            saves: Vec::new(),
+            mark_next: None,
             unreplayed: Vec::new(),
             publishers: Vec::new(),
             attaches: 0,
             tails: 0,
+            resumes: 0,
             prompts: 0,
             last_prompt: None,
             live_seq: 0,
@@ -2329,8 +2383,9 @@ impl FakeSession {
             self.updated_at,
         );
         fork.history.clone_from(&self.history);
+        fork.saves.clone_from(&self.saves);
         // rho opens a fork from its file, which marks no turns.
-        fork.saved_events = fork.history.len();
+        let _ = fork.save();
         fork.unreplayed.clone_from(&self.unreplayed);
         fork.agent.clone_from(&self.agent);
         fork.settings.model = self.settings.model.clone();
@@ -2357,29 +2412,64 @@ impl FakeSession {
     }
 
     /// Follows the session from here, in the daemon's `stream`: the events
-    /// after `after`, if it is a place in that stream, or else what the
-    /// session holds now; then what it publishes until the client leaves.
+    /// after `after`, if it is a place in that stream, or else, after saved
+    /// entry `after_entry`, what a reset sends from the event that marks
+    /// it, or else what the session holds now; then what it publishes until
+    /// the client leaves.
     fn follow(
         &mut self,
         stream: StreamId,
         after: Option<&Cursor>,
+        after_entry: Option<&EntryId>,
         runtimes: RuntimeMethods,
-    ) -> (SessionAttachResponse, Publisher, Subscription) {
+    ) -> (SessionAttachAnswer, Publisher, Subscription) {
         let tail = after
             .filter(|after| after.stream == stream && after.seq.0 <= self.live_seq)
             .map(|after| after.seq.0);
-        let (replay, mut replayed) = if let Some(after) = tail {
+        let mut resumed_after = None;
+        let (replay, mut replayed, unmarked) = if let Some(after) = tail {
             self.tails += 1;
-            (Replay::Tail, self.tail(after))
+            (Replay::Tail, self.tail(after), None)
         } else {
-            let mut replayed = self.transcript();
+            let SavedReplay {
+                mut state,
+                conversation,
+                unmarked,
+            } = self.saved_replay();
             // After the agent, unless the daemon is from before `runtimes`:
             // what runs the session, which no saved transcript holds.
             if runtimes == RuntimeMethods::Listed {
                 let engine = runtimes::engine_event(self.engine());
-                replayed.insert(1, StreamEvent::new(Seq(0), engine));
+                state.insert(1, StreamEvent::new(Seq(0), engine));
             }
-            (Replay::Reset, replayed)
+            // From the event that marks the entry; one no saved event
+            // follows marks the first after the conversation.
+            let from = after_entry.and_then(|entry| {
+                conversation
+                    .iter()
+                    .position(|sent| sent.after_entry.as_ref() == Some(entry))
+                    .or_else(|| (unmarked.as_ref() == Some(entry)).then_some(conversation.len()))
+                    .map(|at| (entry, at))
+            });
+            let (replay, at) = match from {
+                Some((entry, at)) => {
+                    self.resumes += 1;
+                    resumed_after = Some(entry.clone());
+                    (Replay::Tail, at)
+                }
+                None => (Replay::Reset, 0),
+            };
+            let mut replayed: Vec<StreamEvent> = state
+                .into_iter()
+                .chain(conversation.into_iter().skip(at))
+                .collect();
+            // As the daemon numbers a reset's replay: 0 for all but the last.
+            let last = replayed.len().saturating_sub(1);
+            for (ix, sent) in replayed.iter_mut().enumerate() {
+                sent.seq = Seq(if ix == last { self.live_seq } else { 0 });
+            }
+            let next = replayed.len();
+            (replay, replayed, unmarked.map(|entry| (entry, next)))
         };
         // A replay ends with the session's activity, under the stream's
         // last seq, as rho's does; a subagent's stream sends none.
@@ -2405,6 +2495,11 @@ impl FakeSession {
             };
             replayed.push(StreamEvent::new(Seq(self.live_seq), activity));
         }
+        if let Some((entry, next)) = unmarked {
+            if let Some(sent) = replayed.get_mut(next) {
+                sent.after_entry = Some(entry);
+            }
+        }
         let response = SessionAttachResponse {
             stream,
             workspace: self.cwd.clone(),
@@ -2422,8 +2517,12 @@ impl FakeSession {
             options: self.settings.options(),
             background: self.background.clone(),
         };
+        let mut answer = SessionAttachAnswer::new(response);
+        if let Some(entry) = resumed_after {
+            answer = answer.with_resumed_after(entry);
+        }
         let (publisher, subscription) = subscription_of(BACKLOG, replayed);
-        (response, publisher, subscription)
+        (answer, publisher, subscription)
     }
 
     /// The events after seq `after`, as they were published: the `n`th
@@ -2454,7 +2553,17 @@ impl FakeSession {
     /// does it hold the messages rho saves no row for ([`Self::unreplayed`]).
     /// A saved event keeps its time to the second, as rho's file does, and
     /// the agent and the choice have none.
-    fn transcript(&self) -> Vec<StreamEvent> {
+    ///
+    /// Each saved event that follows a save marks it, as rho marks its
+    /// saved entries ([`Self::saves`]); a subagent's stream marks none, as
+    /// its run saves no transcript rho resumes.
+    fn saved_replay(&self) -> SavedReplay {
+        let mut saves = self
+            .saves
+            .iter()
+            .copied()
+            .filter(|_| !self.subagent)
+            .peekable();
         let agent = SessionEvent::Agent {
             id: self.agent.clone(),
         };
@@ -2463,36 +2572,18 @@ impl FakeSession {
             .history
             .iter()
             .enumerate()
-            .filter(|(ix, sent)| {
-                let unsaved = *ix >= self.saved_events;
-                match &sent.event {
-                    SessionEvent::State { .. }
-                    | SessionEvent::TurnEnded { .. }
-                    | SessionEvent::Compaction {
-                        status: CompactionStatus::Started { .. },
-                        ..
-                    }
-                    | SessionEvent::ProviderRequest
-                    | SessionEvent::ResponseDiscarded
-                    | SessionEvent::ProviderRetry { .. } => unsaved,
-                    SessionEvent::UserMessage { message, .. }
-                    | SessionEvent::AgentMessageChunk { message, .. }
-                        if self.unreplayed.contains(message) =>
-                    {
-                        unsaved
-                    }
-                    SessionEvent::Background { .. }
-                    | SessionEvent::Activity { .. }
-                    | SessionEvent::PullRequests { .. }
-                    | SessionEvent::StartedSessionDefaults(_)
-                    | SessionEvent::Engine { .. }
-                    | SessionEvent::Browser { .. }
-                    | SessionEvent::MarkChanged { .. } => false,
-                    _ => true,
-                }
+            .filter(|(ix, sent)| match self.replayed(sent) {
+                Replayed::Always => true,
+                Replayed::Unsaved => *ix >= self.saved_events,
+                Replayed::Never => false,
             })
             .map(|(ix, sent)| {
                 let mut sent = sent.clone();
+                let mut newest = None;
+                while let Some(save) = saves.next_if(|save| *save <= ix) {
+                    newest = Some(save);
+                }
+                sent.after_entry = newest.map(saved_entry);
                 if ix < self.saved_events {
                     sent.at = sent.at.map(|at| at / 1000 * 1000);
                 }
@@ -2513,30 +2604,84 @@ impl FakeSession {
                 }
                 sent
             });
-        let replay: Vec<StreamEvent> = [agent, started]
+        let state = [agent, started]
             .into_iter()
             .map(|event| StreamEvent::new(Seq(0), event))
-            .chain(history)
             .collect();
-        // As the daemon numbers a reset's replay: 0 for all but the last.
-        let last = replay.len().saturating_sub(1);
-        replay
-            .into_iter()
-            .enumerate()
-            .map(|(ix, mut sent)| {
-                sent.seq = Seq(if ix == last { self.live_seq } else { 0 });
-                sent
-            })
-            .collect()
+        let conversation = history.collect();
+        SavedReplay {
+            state,
+            conversation,
+            unmarked: saves.last().map(saved_entry),
+        }
+    }
+
+    /// When a reset replays `sent`.
+    fn replayed(&self, sent: &StreamEvent) -> Replayed {
+        match &sent.event {
+            SessionEvent::State { .. }
+            | SessionEvent::TurnEnded { .. }
+            | SessionEvent::Compaction {
+                status: CompactionStatus::Started { .. },
+                ..
+            }
+            | SessionEvent::ProviderRequest
+            | SessionEvent::ResponseDiscarded
+            | SessionEvent::ProviderRetry { .. } => Replayed::Unsaved,
+            SessionEvent::UserMessage { message, .. }
+            | SessionEvent::AgentMessageChunk { message, .. }
+                if self.unreplayed.contains(message) =>
+            {
+                Replayed::Unsaved
+            }
+            SessionEvent::Background { .. }
+            | SessionEvent::Activity { .. }
+            | SessionEvent::PullRequests { .. }
+            | SessionEvent::StartedSessionDefaults(_)
+            | SessionEvent::Engine { .. }
+            | SessionEvent::Browser { .. }
+            | SessionEvent::MarkChanged { .. } => Replayed::Never,
+            _ => Replayed::Always,
+        }
+    }
+
+    /// [`Self::saved_replay`] whole.
+    fn transcript(&self) -> Vec<StreamEvent> {
+        let SavedReplay {
+            mut state,
+            conversation,
+            ..
+        } = self.saved_replay();
+        state.extend(conversation);
+        state
     }
 
     /// Loads the session again, as rho's daemon does from its file after a
     /// restart or an unload: at rest, it has saved every turn, and its
     /// replay holds no turn starts or ends at all.
     fn reload(&mut self) {
-        if self.turn.is_none() {
-            self.saved_events = self.history.len();
+        // rho's load saves, and marks the next event live.
+        self.mark_next = match self.turn {
+            None if !self.subagent => self.save(),
+            _ => None,
+        };
+    }
+
+    /// Saves every event so far, as rho saves a turn as it ends or the
+    /// session as it loads ([`Self::saves`]).
+    /// A save that saved no row, as a `/compact` turn's, names the same
+    /// entry as the one before. Returns the newest entry, once there is
+    /// one.
+    fn save(&mut self) -> Option<EntryId> {
+        let since = self.saves.last().copied().unwrap_or(0);
+        let rows = self.history[since..]
+            .iter()
+            .any(|sent| self.replayed(sent) == Replayed::Always);
+        self.saved_events = self.history.len();
+        if rows {
+            self.saves.push(self.saved_events);
         }
+        self.saves.last().copied().map(saved_entry)
     }
 
     /// Saves `mark` in place of the session's own, and tells its followers
@@ -2580,6 +2725,8 @@ impl FakeSession {
         }
         self.live_seq += 1;
         let mut sent = StreamEvent::new(Seq(self.live_seq), event);
+        // The first event after a turn's save marks it, as rho's does.
+        sent.after_entry = self.mark_next.take();
         match stamp {
             Stamp::Timed(notification) => {
                 sent.at = Some(event_time(self.live_seq));
@@ -2893,17 +3040,21 @@ impl FakeSession {
     }
 
     /// Ends the running turn with `outcome`. The model had the results of
-    /// background work that ended, which leaves the list first.
+    /// background work that ended, which leaves the list as the turn is
+    /// saved, before it ends, as in rho.
     fn end_turn(&mut self, outcome: TurnOutcome, state: JobState) {
         let Some(turn) = self.turn.take() else {
             return;
         };
+        let saved = self.save();
+        if !self.subagent {
+            self.mark_next = saved;
+        }
         let listed = self.background.len();
         self.background.retain(|work| work.status.is_running());
         if self.background.len() != listed {
             self.report_background();
         }
-        self.saved_events = self.history.len();
         self.publish(SessionEvent::TurnEnded {
             turn: turn.id.clone(),
             outcome,

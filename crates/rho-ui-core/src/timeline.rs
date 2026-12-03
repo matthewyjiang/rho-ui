@@ -419,6 +419,7 @@ mod tests {
                 event: serde_json::from_value(event).expect("the script is a valid event"),
                 at: None,
                 notification: None,
+                after_entry: None,
             });
         }
         session.entries().to_vec()
