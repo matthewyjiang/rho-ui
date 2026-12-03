@@ -27,6 +27,9 @@ pub enum Answers {
     /// answered once released, as a slow start or download is: the browser
     /// shows starting meanwhile.
     BrowserStarts,
+    /// `rho/browser/viewport`, applied as it is asked but answered once
+    /// released, as over a slow link.
+    BrowserViewports,
     /// `rho/mcp/probe`, answered once released, as a slow server's start
     /// is.
     McpProbes,
@@ -55,7 +58,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 10]);
+pub(super) struct Holds([Hold; 11]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -70,6 +73,7 @@ impl Holds {
             Answers::McpProbes => 7,
             Answers::AuthLists => 8,
             Answers::BrowserStarts => 9,
+            Answers::BrowserViewports => 10,
         };
         &self.0[index]
     }

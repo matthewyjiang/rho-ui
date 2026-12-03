@@ -11,9 +11,12 @@
 use std::{io::Cursor, sync::Arc};
 
 use base64::Engine as _;
-use gpui_kit::{canvas, App, AppContext as _, IntoElement, RenderImage, Styled as _, Window};
+use gpui_kit::{
+    canvas, point, size, App, AppContext as _, Bounds, IntoElement, Pixels, Point, RenderImage,
+    Size, Styled as _, Window,
+};
 use image::ImageFormat;
-use rho_ui_core::{BrowserFrameParams, BrowserWatchId, Daemon};
+use rho_ui_core::{BrowserDriver, BrowserFrameParams, BrowserViewport, BrowserWatchId, Daemon};
 
 /// A frame decoded for GPUI, in BGRA, or `None` for one that isn't a
 /// JPEG, the one kind the daemon sends.
@@ -30,6 +33,61 @@ pub(super) fn decode(frame: &BrowserFrameParams) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
 }
 
+/// Where a frame is drawn ([`place`]).
+#[derive(Clone, Copy)]
+pub(super) struct Drawn {
+    /// The tab's viewport the frame shows, which input is in.
+    pub(super) viewport: BrowserViewport,
+    /// Window pixels per CSS pixel.
+    pub(super) scale: f64,
+    /// The frame's top left corner, in the window.
+    pub(super) origin: Point<Pixels>,
+    /// The frame's size, in window pixels.
+    pub(super) size: Size<Pixels>,
+}
+
+/// Where a frame of `viewport` is drawn in `frame_box`, as `driver`
+/// drives: at the top and centered across. The agent's page is scaled to fit. The person's, at
+/// the box's size while they drive, is drawn at its own, scaled down only
+/// past rho's smallest viewport or while it catches up with the box, and
+/// on whole window pixels across, as the box is.
+pub(super) fn place(
+    frame_box: Bounds<Pixels>,
+    viewport: BrowserViewport,
+    driver: BrowserDriver,
+) -> Drawn {
+    let person_drives = driver == BrowserDriver::User;
+    let (width, height) = (
+        f64::from(frame_box.size.width.as_f32()),
+        f64::from(frame_box.size.height.as_f32()),
+    );
+    let fit =
+        (width / f64::from(viewport.width.max(1))).min(height / f64::from(viewport.height.max(1)));
+    let scale = if person_drives { fit.min(1.) } else { fit };
+    let drawn = size(
+        window_pixels(f64::from(viewport.width) * scale),
+        window_pixels(f64::from(viewport.height) * scale),
+    );
+    let spare = (frame_box.size.width - drawn.width) / 2.;
+    let left = if person_drives { spare.floor() } else { spare };
+    Drawn {
+        viewport,
+        scale,
+        origin: point(frame_box.origin.x + left, frame_box.origin.y),
+        size: drawn,
+    }
+}
+
+/// `length` in window pixels, as GPUI lays them out.
+pub(super) fn window_pixels(length: f64) -> Pixels {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a length in the window, far inside f32"
+    )]
+    Pixels::from(length as f32)
+}
+
 /// The ack a frame is owed once it has painted.
 pub(super) struct Ack {
     pub(super) daemon: Daemon,
@@ -37,25 +95,32 @@ pub(super) struct Ack {
     pub(super) seq: u64,
 }
 
+/// A decoded frame, and the tab's viewport it shows, in CSS pixels: the
+/// one a person's input on it is in.
+pub(super) struct Frame {
+    pub(super) image: Arc<RenderImage>,
+    pub(super) viewport: BrowserViewport,
+}
+
 /// The frame on screen, of tab `tab`, and the images it replaced, which
 /// the next paint drops from the atlas.
 #[derive(Default)]
 pub(super) struct Frames {
-    shown: Option<(String, Arc<RenderImage>)>,
+    shown: Option<(String, Frame)>,
     retired: Vec<Arc<RenderImage>>,
 }
 
 impl Frames {
-    /// Shows `image`, a frame of `tab`, in place of the frame on screen.
-    pub(super) fn show(&mut self, tab: &str, image: Arc<RenderImage>) {
+    /// Shows `frame`, of `tab`, in place of the frame on screen.
+    pub(super) fn show(&mut self, tab: &str, frame: Frame) {
         self.clear();
-        self.shown = Some((tab.to_owned(), image));
+        self.shown = Some((tab.to_owned(), frame));
     }
 
     /// Takes the frame off screen, as its tab is no longer shown.
     pub(super) fn clear(&mut self) {
-        if let Some((_, image)) = self.shown.take() {
-            self.retired.push(image);
+        if let Some((_, frame)) = self.shown.take() {
+            self.retired.push(frame.image);
         }
     }
 
@@ -69,17 +134,17 @@ impl Frames {
     }
 
     /// The frame on screen, if it is of `tab`.
-    pub(super) fn of(&self, tab: &str) -> Option<&Arc<RenderImage>> {
+    pub(super) fn of(&self, tab: &str) -> Option<&Frame> {
         self.shown
             .as_ref()
             .filter(|(shown, _)| shown == tab)
-            .map(|(_, image)| image)
+            .map(|(_, frame)| frame)
     }
 
-    /// The frame on screen, of any tab, for UI tests.
-    #[cfg(test)]
-    pub(super) fn image(&self) -> Option<&Arc<RenderImage>> {
-        self.shown.as_ref().map(|(_, image)| image)
+    /// The frame on screen, of whichever tab is shown: the surface clears
+    /// it once its tab no longer is.
+    pub(super) fn on_screen(&self) -> Option<&Frame> {
+        self.shown.as_ref().map(|(_, frame)| frame)
     }
 
     /// An element that, as it paints, drops the replaced images from the
@@ -118,6 +183,7 @@ mod tests {
         Styled as _, TestAppContext, TestDispatcher, Window,
     };
     use image::{Frame, RgbaImage};
+    use rho_ui_core::BrowserViewport;
 
     use super::Frames;
 
@@ -128,7 +194,7 @@ mod tests {
 
     impl Render for Shown {
         fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
-            let frame = self.0.image().cloned();
+            let frame = self.0.on_screen().map(|frame| Arc::clone(&frame.image));
             div()
                 .size_full()
                 .children(frame.map(|frame| img(ImageSource::Render(frame)).size_full()))
@@ -152,8 +218,12 @@ mod tests {
         let mut drawn: Vec<Arc<RenderImage>> = Vec::new();
         for _ in 0..4 {
             let frame = Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(8, 8))]));
+            let shown = super::Frame {
+                image: Arc::clone(&frame),
+                viewport: BrowserViewport::new(8, 8),
+            };
             view.update(cx, |view, cx| {
-                view.0.show("tab-1", Arc::clone(&frame));
+                view.0.show("tab-1", shown);
                 cx.notify();
             });
             cx.run_until_parked();

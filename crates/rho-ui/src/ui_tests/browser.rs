@@ -1,7 +1,7 @@
 //! The right panel's Browser surface (`right_panel/browser.rs`): the
 //! session's browser as its daemon reports and streams it.
 
-use gpui_kit::{point, DevicePixels, MouseMoveEvent, Pixels, Point, ScrollDelta};
+use gpui_kit::{point, Bounds, DevicePixels, MouseMoveEvent, Pixels, Point, ScrollDelta};
 use rho_ui_core::{
     fake_daemon::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL},
     BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserElement, BrowserInput,
@@ -336,12 +336,64 @@ fn inputs(fake: &FakeDaemon) -> Vec<BrowserInput> {
         .collect()
 }
 
-/// The fake's browser calls other than input, in order.
+/// The fake's browser calls other than input and resizes ([`sizes`]), in
+/// order.
 fn actions(fake: &FakeDaemon) -> Vec<BrowserCall> {
     fake.browser_calls()
         .into_iter()
-        .filter(|call| !matches!(call, BrowserCall::Input(..)))
+        .filter(|call| !matches!(call, BrowserCall::Input(..) | BrowserCall::Viewport(_)))
         .collect()
+}
+
+/// The sizes the person's view asked the tabs for with
+/// `rho/browser/viewport`, in order.
+fn sizes(fake: &FakeDaemon) -> Vec<BrowserViewport> {
+    fake.browser_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            BrowserCall::Viewport(viewport) => Some(viewport),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The frame's box, as the surface measures it in every state, and its
+/// size as a viewport: whole CSS pixels, rounded down.
+fn frame_box(ui: &mut Harness) -> (Bounds<Pixels>, BrowserViewport) {
+    let bounds = ui.bounds_of("browser-box");
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::as_conversions,
+        reason = "a side of the panel, far inside u32"
+    )]
+    let whole = |side: Pixels| side.as_f32().floor() as u32;
+    let viewport = BrowserViewport::new(whole(bounds.size.width), whole(bounds.size.height));
+    (bounds, viewport)
+}
+
+/// Waits for a frame of the page at `viewport`: the fake draws each at
+/// its viewport's size.
+fn wait_for_page_at(ui: &mut Harness, viewport: BrowserViewport) {
+    let want = (viewport.width, viewport.height);
+    ui.wait_until(&format!("a frame at {want:?}"), |window, cx, app| {
+        let size = app.browser_frame(cx).map(|frame| frame.size(0));
+        let whole = |side: DevicePixels| u32::try_from(side.0).unwrap_or(0);
+        is_visible(window, "browser-frame")
+            && size.is_some_and(|size| (whole(size.width), whole(size.height)) == want)
+    });
+}
+
+/// Checks the frame fills its box at the top, at its own size.
+fn check_fills(ui: &mut Harness) {
+    let (bounds, _) = frame_box(ui);
+    let frame = ui.bounds_of("browser-frame");
+    assert!(
+        near(frame.origin, bounds.origin)
+            && (bounds.size.width - frame.size.width) < px(1.)
+            && (bounds.size.height - frame.size.height) < px(1.),
+        "the page fills its box: {frame:?} in {bounds:?}"
+    );
 }
 
 /// Hides the sidebar and drags the panel's edge to the window's middle,
@@ -384,16 +436,24 @@ fn compose_then_commit(ui: &mut Harness, composing: &str, committed: &str) {
     });
 }
 
-/// Checks `sent` starts with a click at `x`, 400 on the page.
-fn check_click(sent: &[BrowserInput], x: f64) {
+/// The middle of a page at `viewport`, in its CSS pixels.
+fn middle(viewport: BrowserViewport) -> (f64, f64) {
+    (
+        f64::from(viewport.width) / 2.,
+        f64::from(viewport.height) / 2.,
+    )
+}
+
+/// Checks `sent` starts with a click at `(x, y)` on the page.
+fn check_click(sent: &[BrowserInput], (x, y): (f64, f64)) {
     let pressed = |input: &BrowserInput, want: BrowserMouseAction| match input {
         BrowserInput::Mouse {
             action,
-            x: at,
-            y,
+            x: at_x,
+            y: at_y,
             clicks: 1,
             ..
-        } => *action == want && (at - x).abs() < 0.5 && (y - 400.).abs() < 0.5,
+        } => *action == want && (at_x - x).abs() < 0.5 && (at_y - y).abs() < 0.5,
         _ => false,
     };
     assert!(
@@ -432,9 +492,10 @@ fn keys(sent: &[BrowserInput]) -> Vec<String> {
         .collect()
 }
 
-/// Takes the browser over with Take over, and waits for the session to
-/// say the person drives.
-fn take_over(ui: &mut Harness) {
+/// Takes the browser over with Take over, waits for the session to say
+/// the person drives, and for the page at the size of the frame's box,
+/// which it returns.
+fn take_over(ui: &mut Harness) -> BrowserViewport {
     ui.click("browser-take-over");
     ui.wait_for_session("the person to drive", |session| {
         session
@@ -444,6 +505,9 @@ fn take_over(ui: &mut Harness) {
     ui.wait_until("Hand back", |window, _, _| {
         is_visible(window, "browser-hand-back")
     });
+    let (_, viewport) = frame_box(ui);
+    wait_for_page_at(ui, viewport);
+    viewport
 }
 
 /// While the agent drives, a click on the page sends nothing. Take over
@@ -464,13 +528,14 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
         "the agent drives: a click is no input"
     );
 
-    take_over(&mut ui);
+    let page = take_over(&mut ui);
     assert_eq!(
         actions(ui.fake()),
-        vec![BrowserCall::Control(BrowserControlDriver::User)]
+        vec![BrowserCall::Control(BrowserControlDriver::User, Some(page))]
     );
     let frame = ui.bounds_of("browser-frame");
-    let scale = (frame.size.width / px(1280.)).min(frame.size.height / px(800.));
+    let scale = f64::from(frame.size.width.as_f32()) / f64::from(page.width);
+    let (x, y) = middle(page);
     let right = px(40.);
     ui.act(|window, cx| {
         window.click_at(
@@ -507,13 +572,12 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
     let (wheels, sent): (Vec<_>, Vec<_>) = inputs(ui.fake())
         .into_iter()
         .partition(|input| matches!(input, BrowserInput::Wheel { .. }));
-    let down = f64::from(px(30.) / scale);
     assert!(
-        matches!(wheels.first(), Some(BrowserInput::Wheel { x, y, dx, dy, .. })
-            if *dx == 0. && (dy - down).abs() < 0.01 && (x - 640.).abs() < 0.5 && (y - 400.).abs() < 0.5),
+        matches!(wheels.first(), Some(BrowserInput::Wheel { x: at_x, y: at_y, dx, dy, .. })
+            if *dx == 0. && (dy - 30. / scale).abs() < 0.01 && (at_x - x).abs() < 0.5 && (at_y - y).abs() < 0.5),
         "30 px down, in the page's pixels: {wheels:?}"
     );
-    check_click(&sent, 640. + f64::from(right / scale));
+    check_click(&sent, (x + f64::from(right.as_f32()) / scale, y));
     assert_eq!(
         keys(&sent),
         [
@@ -564,6 +628,74 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
     });
 }
 
+/// While the person drives, the tabs render at the size of the frame's
+/// box, and the page fills it at its own size: Take over names the size,
+/// and dragging the panel's edge sends the new one, one request at a time
+/// and the latest size only. A frame drawn before the tabs resized still
+/// takes clicks on the point under the pointer, and so does the next.
+/// Hand back puts the tabs back at the agent's size, scaled to fit.
+#[test]
+fn a_persons_tabs_take_the_panels_size() {
+    let (mut ui, _) = browse("browser-sized");
+    let page = take_over(&mut ui);
+    assert_eq!(
+        ui.fake().browser_calls(),
+        [BrowserCall::Control(BrowserControlDriver::User, Some(page))]
+    );
+    assert!(page.height > page.width, "a tall, narrow panel: {page:?}");
+    check_fills(&mut ui);
+    park_pointer(&mut ui);
+    ui.shot("tall");
+
+    // While a size is on its way, a second drag sends nothing; once it is
+    // answered, the box's latest size goes.
+    ui.fake().hold(Answers::BrowserViewports);
+    drag_panel_wide(&mut ui);
+    let (_, wide) = frame_box(&mut ui);
+    ui.wait_for_daemon("the wide size", |fake| sizes(fake) == [wide]);
+    wait_for_page_at(&mut ui, wide);
+    let edge = ui.bounds_of("right-panel");
+    let from = point(edge.left() + px(2.), edge.center().y);
+    ui.act(|window, cx| window.drag(from, point(from.x + px(200.), from.y), cx));
+    let (_, narrower) = frame_box(&mut ui);
+    assert!(narrower.width < wide.width, "{narrower:?} from {wide:?}");
+    ui.frame();
+    assert_eq!(sizes(ui.fake()), [wide], "one size on its way at a time");
+    // A click on the wide page, scaled down into the narrower box. rho
+    // runs it after the size on its way, as the connection sent them.
+    ui.click("browser-frame");
+    ui.fake().release(Answers::BrowserViewports);
+    ui.wait_for_daemon("the latest size", |fake| sizes(fake) == [wide, narrower]);
+    ui.wait_for_daemon("the click on the wide page", |fake| inputs(fake).len() == 2);
+    check_click(&inputs(ui.fake()), middle(wide));
+    wait_for_page_at(&mut ui, narrower);
+    check_fills(&mut ui);
+    ui.act(|window, cx| window.click_at("browser-frame", point(px(100.), px(50.)), cx));
+    ui.wait_for_daemon("the click on the resized page", |fake| {
+        inputs(fake).len() == 4
+    });
+    check_click(&inputs(ui.fake())[2..], (100., 50.));
+    park_pointer(&mut ui);
+    ui.shot("resized");
+
+    ui.click("browser-hand-back");
+    wait_for_page_at(&mut ui, BrowserViewport::new(1280, 800));
+    assert_eq!(
+        ui.fake().browser_calls().last(),
+        Some(&BrowserCall::Control(BrowserControlDriver::Agent, None))
+    );
+    let (bounds, _) = frame_box(&mut ui);
+    let frame = ui.bounds_of("browser-frame");
+    assert!(
+        near(frame.origin, bounds.origin)
+            && (frame.size.width - bounds.size.width).abs() < px(1.)
+            && (frame.size.height - frame.size.width * (800. / 1280.)).abs() < px(1.),
+        "the agent's page scaled to fit across: {frame:?} in {bounds:?}"
+    );
+    park_pointer(&mut ui);
+    ui.shot("handed-back");
+}
+
 /// While the person drives, the address takes a URL (one the daemon
 /// refuses says why under it), back goes back, the chips switch and close
 /// tabs, + opens one (a refusal shows in the status line), and Close
@@ -572,7 +704,7 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
 fn a_person_drives_the_address_and_the_tabs() {
     let (mut ui, key) = browse("browser-drive-tabs");
     widen_panel(&mut ui);
-    take_over(&mut ui);
+    let page = take_over(&mut ui);
     ui.click("browser-url-field");
     ui.act(|window, cx| window.press("secondary-a", cx));
     ui.act(|window, cx| window.input("example.test", cx));
@@ -617,7 +749,7 @@ fn a_person_drives_the_address_and_the_tabs() {
     assert_eq!(
         actions(ui.fake()),
         vec![
-            BrowserCall::Control(BrowserControlDriver::User),
+            BrowserCall::Control(BrowserControlDriver::User, Some(page)),
             BrowserCall::Navigate(
                 tab("tab-1"),
                 BrowserDestination::Url {
@@ -789,6 +921,7 @@ fn a_person_opens_a_page_to_start_the_browser() {
     park_pointer(&mut ui);
     ui.shot("not-started");
 
+    let (_, asked) = frame_box(&mut ui);
     ui.fake().hold(Answers::BrowserStarts);
     ui.click("browser-url-field");
     ui.act(|window, cx| window.input("widgets.acme.test/docs", cx));
@@ -809,7 +942,7 @@ fn a_person_opens_a_page_to_start_the_browser() {
     ui.wait_for_daemon("the page in a new tab", |fake| {
         actions(fake)
             == [
-                BrowserCall::Control(BrowserControlDriver::User),
+                BrowserCall::Control(BrowserControlDriver::User, Some(asked)),
                 BrowserCall::Tab(BrowserTabAction::New),
                 BrowserCall::Navigate("tab-1".into(), url.clone()),
             ]
@@ -820,9 +953,11 @@ fn a_person_opens_a_page_to_start_the_browser() {
                 && browser.tabs.iter().any(|tab| tab.url == BROWSE_URL)
         })
     });
-    ui.wait_until("the page", |window, _, _| {
-        is_visible(window, "browser-frame")
-    });
+    // The take-over named the box's size; once the tab's chip and status
+    // line take their room, the page follows the box.
+    let (_, page) = frame_box(&mut ui);
+    wait_for_page_at(&mut ui, page);
+    assert_eq!(sizes(ui.fake()).last(), Some(&page));
     park_pointer(&mut ui);
     ui.shot("opened");
 }

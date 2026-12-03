@@ -403,9 +403,7 @@ fn a_sessions_browser_streams_a_tab_paced_by_acks() {
 /// the daemon refuses it, and the input is dropped without a word.
 #[test]
 fn a_persons_browser_input_keeps_its_order_once_they_drive() {
-    use rho_ui_core::{
-        fake_daemon::BrowserCall, BrowserControlDriver, BrowserDriver, BrowserInput,
-    };
+    use rho_ui_core::{fake_daemon::BrowserCall, BrowserDriver, BrowserInput};
     let fake = FakeDaemon::start(Script::default());
     block_on(async {
         let (daemon, mut events) = connect(&fake).await;
@@ -422,10 +420,7 @@ fn a_persons_browser_input_keeps_its_order_once_they_drive() {
         let text = |text: &str| BrowserInput::Text { text: text.into() };
         let (inputs, mut refusals) = daemon.browser_inputs(session.id(), "tab-1");
         inputs.send(text("ignored"));
-        daemon
-            .control_browser(session.id(), BrowserControlDriver::User)
-            .await
-            .unwrap();
+        daemon.take_over_browser(session.id(), None).await.unwrap();
         until(&mut events, &mut session, |s| {
             s.browser().is_some_and(|b| b.driver == BrowserDriver::User)
         })

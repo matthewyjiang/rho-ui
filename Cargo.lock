@@ -7317,9 +7317,8 @@ dependencies = [
 
 [[package]]
 name = "rho-protocol"
-version = "1.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "284d32d88d1116cbb783c82c4e39de48c6e8670b2561c023b4ed15071a71d96d"
+version = "1.11.0"
+source = "git+https://github.com/matthewyjiang/rho?rev=f64b316e9eaae58a26edc2fd3916a160a050eb09#f64b316e9eaae58a26edc2fd3916a160a050eb09"
 dependencies = [
  "schemars",
  "serde",
@@ -7385,6 +7384,7 @@ dependencies = [
  "dunce",
  "futures",
  "gethostname",
+ "image",
  "jiff",
  "js-sys",
  "portable-pty",

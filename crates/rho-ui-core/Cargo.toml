@@ -11,7 +11,7 @@ rust-version.workspace = true
 # `fake_daemon`: a scripted daemon for tests, this crate's and rho-ui's.
 # `fake_sshd`: an ssh server in the test's process, for the ssh tests; it
 # runs a terminal's shell under a real pseudo-terminal (`portable-pty`).
-test-support = ["dep:portable-pty", "dep:tempfile", "tokio/time"]
+test-support = ["dep:image", "dep:portable-pty", "dep:tempfile", "tokio/time"]
 
 [dependencies]
 # rho versions: whether a rho-ui release is newer than this one and the Rho
@@ -32,6 +32,9 @@ chrono = { version = "0.4", default-features = false }
 jiff = "1"
 # `platform::canonicalize`: a resolved path without Windows' `\\?\` prefix.
 dunce = "1"
+# The fake daemon's browser draws its page at a person's viewport, a JPEG
+# as Chrome's screencast sends (`fake_daemon/browser.rs`). rho-ui's version.
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 # Highlights what a search matched, with the pattern rho's grep used.
 regex = "1"
 # `fake_sshd`'s pseudo-terminals, for a remote terminal's tests. rho-ui runs

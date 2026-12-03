@@ -12,21 +12,28 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenuItem},
     tab::{Tab, TabBar},
     tag::Tag,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyleSized as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, AppContext as _, Context, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Rems, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
-    BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserTab, BrowserTabAction,
-    SessionBrowser,
+    BrowserDestination, BrowserDriver, BrowserTab, BrowserTabAction, SessionBrowser,
 };
 
 use super::{takes_address, BrowserSurface};
-use crate::design::{space, IconLine, OnIconLine as _, Pill as _, TOOL};
+use crate::design::{pill, space, IconLine, OnIconLine as _, Pill as _, TOOL};
+
+/// The narrowest the address gets, the field or its read-only form, before
+/// who drives gives up its label: a host such as `widgets.acme.test`.
+const ADDRESS_MIN: Rems = Rems(9.);
+
+/// The narrowest who drives gets: its 12 px icon between the pill's
+/// padding and 1 px border, 26 px.
+const DRIVER_MIN: Rems = Rems(0.75 + 2. * pill::PAD_X.0 + 0.125);
 
 impl BrowserSurface {
     /// The tab chips; while the person drives, each switches to its tab or
@@ -152,7 +159,8 @@ impl BrowserSurface {
             .into_any_element()
     }
 
-    /// The tab's address, read-only.
+    /// The tab's address, read-only, as tall as the field that replaces it
+    /// while the person drives, so the page's box keeps its size.
     fn address(url: Option<&str>, line: IconLine, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let secure = url.is_some_and(|url| url.starts_with("https://"));
@@ -165,8 +173,8 @@ impl BrowserSurface {
             .test_support()
             .aria_label(address.clone())
             .flex_1()
-            .min_w_0()
-            .h_7()
+            .min_w(ADDRESS_MIN)
+            .input_h(TOOL)
             .mx(space::PART)
             .px(space::SIBLING)
             .gap(space::SIBLING)
@@ -206,9 +214,9 @@ impl BrowserSurface {
         let theme = cx.theme();
         v_flex()
             .flex_1()
-            .min_w_0()
+            .min_w(ADDRESS_MIN)
             .mx(space::PART)
-            .child(Input::new(&field).id("browser-url-field").small())
+            .child(Input::new(&field).id("browser-url-field").with_size(TOOL))
             .when_some(self.driving.url_refused.clone(), |this, why| {
                 this.child(
                     div()
@@ -241,7 +249,8 @@ impl BrowserSurface {
         field
     }
 
-    /// Who drives, with Take over or Hand back.
+    /// Who drives, with Take over or Hand back. In a narrow panel the
+    /// address keeps its room, and the pill's label gives way to its icon.
     fn driver_pill(driver: BrowserDriver, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let driving = driver == BrowserDriver::User;
@@ -257,7 +266,7 @@ impl BrowserSurface {
                 .icon(Lucide::Bot)
                 .label("Hand back")
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.control(BrowserControlDriver::Agent, cx);
+                    this.hand_back(cx);
                 }))
         } else {
             Button::new("browser-take-over")
@@ -266,17 +275,18 @@ impl BrowserSurface {
                 .icon(Lucide::Hand)
                 .label("Take over")
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.control(BrowserControlDriver::User, cx);
+                    this.take_over(cx);
                 }))
         };
         h_flex()
-            .flex_none()
+            .min_w_0()
             .gap(space::PART)
             .child(
                 pill.pill(theme)
-                    .flex_none()
-                    .child(Icon::new(who).xsmall())
-                    .child(said),
+                    .min_w(DRIVER_MIN)
+                    .overflow_hidden()
+                    .child(Icon::new(who).xsmall().flex_none())
+                    .child(div().min_w_0().truncate().child(said)),
             )
             .child(switch)
             .into_any_element()

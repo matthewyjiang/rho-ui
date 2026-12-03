@@ -21,7 +21,7 @@ use rho_protocol::{
     methods, BrowserCloseParams, BrowserControlDriver, BrowserControlParams, BrowserDestination,
     BrowserFrameAckParams, BrowserFrameParams, BrowserInput, BrowserInputParams,
     BrowserNavigateParams, BrowserTabAction, BrowserTabParams, BrowserUnwatchParams,
-    BrowserViewport, BrowserWatchId, BrowserWatchParams, ErrorCode,
+    BrowserViewport, BrowserViewportParams, BrowserWatchId, BrowserWatchParams, ErrorCode,
 };
 
 use super::{Daemon, DaemonError, SessionId};
@@ -111,7 +111,9 @@ impl BrowserWatch {
         &self.id
     }
 
-    /// The tab's viewport in CSS pixels: every frame shows all of it.
+    /// The tab's viewport in CSS pixels as the watch started: a frame
+    /// shows all of it, until a frame names another
+    /// ([`BrowserFrameParams::viewport`]).
     pub fn viewport(&self) -> BrowserViewport {
         self.viewport
     }
@@ -204,26 +206,71 @@ impl Daemon {
         Ok(())
     }
 
-    /// Hands session `session`'s browser to `driver`: a person takes it
-    /// over from the agent, whose browser calls wait, or hands it back.
-    /// The next [`crate::Session::browser`] shows the change. A person's
-    /// control ends with this connection too.
+    /// Takes session `session`'s browser over from the agent, whose
+    /// browser calls wait, for a person who views it at `viewport` CSS
+    /// pixels, which its tabs then render at; without one they keep their
+    /// size. The next [`crate::Session::browser`] shows the change. A
+    /// person's control ends with this connection too.
     ///
     /// # Errors
     ///
-    /// Fails if the session has no browser tools, its browser can't start
-    /// for a person's take-over, or the connection is gone. A take-over of
-    /// a browser that isn't running starts it, and answers once it runs.
-    pub async fn control_browser(
+    /// Fails if the session has no browser tools, its browser can't start,
+    /// or the connection is gone. A take-over of a browser that isn't
+    /// running starts it, and answers once it runs.
+    pub async fn take_over_browser(
         &self,
         session: &SessionId,
-        driver: BrowserControlDriver,
+        viewport: Option<BrowserViewport>,
     ) -> Result<(), DaemonError> {
-        let params = BrowserControlParams::new(session.to_wire(), driver);
+        let mut params = BrowserControlParams::new(session.to_wire(), BrowserControlDriver::User);
+        params.viewport = viewport;
         self.client
             .request::<methods::BrowserControl>(&params)
             .await?;
         Ok(())
+    }
+
+    /// Hands session `session`'s browser back to the agent, whose tabs go
+    /// back to the daemon's own size.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the session has no browser tools, or the connection is
+    /// gone.
+    pub async fn hand_back_browser(&self, session: &SessionId) -> Result<(), DaemonError> {
+        let params = BrowserControlParams::new(session.to_wire(), BrowserControlDriver::Agent);
+        self.client
+            .request::<methods::BrowserControl>(&params)
+            .await?;
+        Ok(())
+    }
+
+    /// Renders session `session`'s tabs at `viewport`, the person's view
+    /// of them in CSS pixels, while they drive, each side clamped to
+    /// [`BrowserViewportParams::MIN`] and [`BrowserViewportParams::MAX`].
+    /// Frames say when it took ([`BrowserFrameParams::viewport`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the browser couldn't resize, or the connection is gone.
+    pub async fn size_browser(
+        &self,
+        session: &SessionId,
+        viewport: BrowserViewport,
+    ) -> Result<BrowserSizing, DaemonError> {
+        let params = BrowserViewportParams::new(session.to_wire(), viewport);
+        match self
+            .client
+            .request::<methods::BrowserViewportMethod>(&params)
+            .await
+        {
+            Ok(_) => Ok(BrowserSizing::Applied),
+            Err(error) => match error.error_code() {
+                Some(ErrorCode::NotDriver) => Ok(BrowserSizing::NotDriver),
+                Some(ErrorCode::MethodNotFound) => Ok(BrowserSizing::Unsupported),
+                _ => Err(error.into()),
+            },
+        }
     }
 
     /// Loads a URL in tab `tab`, as a person typed it, or goes back,
@@ -331,6 +378,17 @@ impl Daemon {
         });
         (BrowserInputs(inputs), BrowserRefusals(refused))
     }
+}
+
+/// What became of a person's size for their tabs ([`Daemon::size_browser`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserSizing {
+    /// The tabs render at it, as clamped.
+    Applied,
+    /// The agent drives: its tabs keep the daemon's size.
+    NotDriver,
+    /// A rho before 3.11, whose tabs keep their size.
+    Unsupported,
 }
 
 /// A person's input to one tab, sent in order ([`Daemon::browser_inputs`]).
