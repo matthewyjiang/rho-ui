@@ -1600,9 +1600,15 @@ impl Service for Fake {
     }
 
     async fn list_auths(&self, _: AuthListParams) -> Result<AuthListResponse, RpcError> {
-        Ok(AuthListResponse {
-            auths: self.lock().auth.list(),
-        })
+        let (auths, wait) = {
+            let state = self.lock();
+            (
+                state.auth.list(),
+                state.answer_holds.of(Answers::AuthLists).arrive(),
+            )
+        };
+        hold::released(wait).await?;
+        Ok(AuthListResponse { auths })
     }
 
     async fn save_auth_key(&self, params: AuthKeyParams) -> Result<AuthKeyResponse, RpcError> {

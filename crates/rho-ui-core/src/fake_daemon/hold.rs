@@ -17,6 +17,9 @@ use crate::hold::{Hold, Wait, Wake};
 /// The answers a test can hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answers {
+    /// `rho/auth/list`, read as it is asked but answered once released, as
+    /// an answer comes late over a stalled link.
+    AuthLists,
     /// `rho/session/attach`, followed once released, as on a slow link:
     /// its replay holds what the session published meanwhile.
     Attaches,
@@ -48,7 +51,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 8]);
+pub(super) struct Holds([Hold; 9]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -61,6 +64,7 @@ impl Holds {
             Answers::ModelRefreshes => 5,
             Answers::Attaches => 6,
             Answers::McpProbes => 7,
+            Answers::AuthLists => 8,
         };
         &self.0[index]
     }

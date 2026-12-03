@@ -10,7 +10,9 @@
 //! connects, after every change made here, when Providers opens, and when a
 //! session's turn fails, as one does after a sign-out elsewhere. The
 //! providers the onboarding offers (`rho/provider/list`) are read as the
-//! machine connects, and again when the onboarding's Try again asks.
+//! machine connects, and again when the onboarding's Try again asks. An
+//! answer from a connection since replaced lands nowhere, though a flow
+//! waiting on it still hears how it ended.
 //!
 //! What comes of a key or a login started here is also sent as an
 //! [`AuthsEvent`], for a flow that waits on it, as the onboarding does.
@@ -190,6 +192,14 @@ impl Auths {
         self.machines.iter_mut().find(|entry| entry.id == *machine)
     }
 
+    /// `machine`'s sign-ins while `daemon` is still its connection, for an
+    /// answer to land in: one from a connection since replaced lands
+    /// nowhere.
+    fn entry_on(&mut self, machine: &MachineId, daemon: &Daemon) -> Option<&mut MachineAuths> {
+        self.entry_mut(machine)
+            .filter(|entry| entry.daemon.is_same_connection(daemon))
+    }
+
     /// `machine`'s auth profiles, while it is connected.
     pub(crate) fn profiles(&self, machine: &MachineId) -> Option<&Profiles> {
         self.entry(machine).map(|entry| &entry.profiles)
@@ -283,7 +293,7 @@ impl Auths {
         cx.spawn(async move |this, cx| {
             let providers = daemon.providers().await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(entry) = this.entry_mut(&id) {
+                if let Some(entry) = this.entry_on(&id, &daemon) {
                     entry.providers = Providers::of(providers);
                     cx.notify();
                 }
@@ -314,7 +324,7 @@ impl Auths {
             let profiles = daemon.auths().await;
             let store = daemon.credential_store().await;
             let _ = this.update(cx, |this, cx| {
-                let Some(entry) = this.entry_mut(&id) else {
+                let Some(entry) = this.entry_on(&id, &daemon) else {
                     return;
                 };
                 entry.profiles = Profiles::of(profiles);
@@ -378,12 +388,10 @@ impl Auths {
         let daemon = entry.daemon.clone();
         let (id, auth) = (machine.clone(), auth.to_owned());
         cx.spawn(async move |this, cx| {
-            let answer = send(daemon, auth.clone()).await;
+            let answer = send(daemon.clone(), auth.clone()).await;
             let _ = this.update(cx, |this, cx| {
-                let Some(entry) = this.entry_mut(&id) else {
-                    return;
-                };
-                entry.busy.retain(|busy| *busy != auth);
+                // Whoever waits on the save hears its answer, even from a
+                // connection since replaced; only the current one's lands.
                 if let Request::SaveKey = request {
                     let answer = match &answer {
                         Ok(_) => Ok(()),
@@ -395,6 +403,10 @@ impl Auths {
                         answer,
                     });
                 }
+                let Some(entry) = this.entry_on(&id, &daemon) else {
+                    return;
+                };
+                entry.busy.retain(|busy| *busy != auth);
                 let note = match answer {
                     Ok(None) => None,
                     Ok(Some(unchecked)) => Some(Note::Unchecked(
@@ -442,7 +454,14 @@ impl Auths {
         cx.spawn(async move |this, cx| {
             let started = daemon.login(&auth).await;
             let _ = this.update(cx, |this, cx| {
-                let Some(entry) = this.entry_mut(&id) else {
+                let Some(entry) = this.entry_on(&id, &daemon) else {
+                    // Started on a connection since replaced, whose daemon
+                    // cancels what it started: whoever waits hears it ended.
+                    cx.emit(AuthsEvent::LoginEnded {
+                        machine: id.clone(),
+                        auth,
+                        ended: Err("The connection was lost. Try again.".into()),
+                    });
                     return;
                 };
                 match started {
@@ -601,7 +620,7 @@ impl Auths {
         cx.spawn(async move |this, cx| {
             let chosen = daemon.choose_store(store).await;
             let _ = this.update(cx, |this, cx| {
-                let Some(entry) = this.entry_mut(&id) else {
+                let Some(entry) = this.entry_on(&id, &daemon) else {
                     return;
                 };
                 match chosen {
@@ -620,15 +639,16 @@ impl Auths {
 
 /// Asks `machine`'s `daemon` to stop login `login`. Its end follows, and
 /// closes it. A stop the daemon refuses finds the login over already, or
-/// the connection gone, so it closes the login itself: one whose end went
-/// unheard doesn't hold the machine's next.
+/// the connection gone, so it closes the login itself, while that
+/// connection is still the machine's: one whose end went unheard doesn't
+/// hold the machine's next.
 fn stop(daemon: &Daemon, machine: &MachineId, login: LoginId, cx: &mut Context<'_, Auths>) {
     let daemon = daemon.clone();
     let machine = machine.clone();
     cx.spawn(async move |this, cx| {
         if daemon.cancel_login(&login).await.is_err() {
             let _ = this.update(cx, |this, cx| {
-                if let Some(entry) = this.entry_mut(&machine) {
+                if let Some(entry) = this.entry_on(&machine, &daemon) {
                     // Not one started since, still unnamed.
                     if entry.login.as_ref().is_some_and(|l| l.is_exactly(&login)) {
                         let ended = entry.login.take().map(|login| login.auth);
