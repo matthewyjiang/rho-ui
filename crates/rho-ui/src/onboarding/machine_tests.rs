@@ -28,6 +28,57 @@ fn openai() -> Provider {
     }
 }
 
+/// The local `ollama` host, reached as `auth` at rho's own address, its
+/// key taken as `kind` says.
+fn host(auth: &str, kind: MethodKind) -> Method {
+    Method {
+        auth: auth.to_owned(),
+        provider: "ollama".to_owned(),
+        label: auth.to_owned(),
+        kind,
+    }
+}
+
+fn address() -> String {
+    "http://127.0.0.1:11434/v1".to_owned()
+}
+
+/// `ollama` with no key, as profile `none`.
+fn keyless() -> Method {
+    let kind = MethodKind::Endpoint {
+        key: false,
+        default: Some(address()),
+    };
+    host("none", kind)
+}
+
+/// `ollama` with its API key.
+fn ollama_key() -> Method {
+    let kind = MethodKind::Endpoint {
+        key: true,
+        default: Some(address()),
+    };
+    host("ollama-api-key", kind)
+}
+
+/// `ollama`, reached with no key first, or with one.
+fn ollama() -> Provider {
+    Provider {
+        id: "ollama".to_owned(),
+        name: "Ollama".to_owned(),
+        method: keyless(),
+        others: vec![ollama_key()],
+    }
+}
+
+fn reaching(method: Method, state: Connect) -> Step {
+    Step::SignIn {
+        provider: ollama(),
+        method,
+        state: SignIn::Endpoint(state),
+    }
+}
+
 fn model(provider: &str, id: &str) -> ModelRef {
     ModelRef::new(provider, id)
 }
@@ -618,6 +669,96 @@ fn an_install_retries_then_skips_a_signed_in_provider() {
         Some(&choosing(
             Scope::Provider("openai".to_owned()),
             None,
+            Save::Idle,
+        )),
+    );
+}
+
+/// A server is reached at its address, with its key if the method takes
+/// one, even with that key's profile signed in already: its models list
+/// only once the address is set. Back waits for the connect, a failure
+/// keeps the step with why, and once it lands the step lists the server's
+/// own models. Back from the address returns to the providers.
+#[test]
+fn a_server_connects_at_its_address_and_lists_its_models() {
+    let mut walk = Walk::start(fresh(Place::Local));
+    walk.facts.signed_in.insert("ollama-api-key".to_owned());
+    walk.go(&Event::Continue, None, Some(&providers()));
+    let picked = Step::providers(Some(ollama()));
+    walk.go(&Event::PickProvider(ollama()), None, Some(&picked));
+    let idle = |method| reaching(method, Connect::Idle { failed: None });
+    walk.go(&Event::Continue, None, Some(&idle(keyless())));
+    walk.go(&Event::Back, None, Some(&picked));
+    walk.go(&Event::Continue, None, Some(&idle(keyless())));
+    walk.go(
+        &Event::PickMethod(ollama_key()),
+        None,
+        Some(&idle(ollama_key())),
+    );
+    let connecting = reaching(ollama_key(), Connect::Connecting);
+    let connect = Effect::SetEndpoint(EndpointSetup {
+        provider: "ollama".to_owned(),
+        auth: "ollama-api-key".to_owned(),
+        key: true,
+    });
+    walk.go(&Event::Continue, Some(&connect), Some(&connecting));
+    walk.go(&Event::Back, None, Some(&connecting));
+    walk.go(
+        &Event::EndpointAnswered(Err("connection refused".to_owned())),
+        None,
+        Some(&reaching(
+            ollama_key(),
+            Connect::Idle {
+                failed: Some("connection refused".to_owned()),
+            },
+        )),
+    );
+    walk.go(&Event::Continue, Some(&connect), Some(&connecting));
+    walk.facts.models = vec![model("openai", "gpt-5.5"), model("ollama", "llama3.2")];
+    walk.go(
+        &Event::EndpointAnswered(Ok(())),
+        None,
+        Some(&choosing(
+            Scope::Provider("ollama".to_owned()),
+            Some(model("ollama", "llama3.2")),
+            Save::Idle,
+        )),
+    );
+}
+
+/// A pick the model list no longer holds, as after a server at another
+/// address answered, gives way to the list's first.
+#[test]
+fn a_pick_the_list_dropped_goes() {
+    let mut walk = Walk::start(Facts {
+        models: models(),
+        ..fresh(Place::Local)
+    });
+    walk.go(
+        &Event::Continue,
+        None,
+        Some(&choosing(
+            Scope::All,
+            Some(model("anthropic", "claude-opus")),
+            Save::Idle,
+        )),
+    );
+    walk.go(
+        &Event::PickModel(model("openai", "gpt-5.5")),
+        None,
+        Some(&choosing(
+            Scope::All,
+            Some(model("openai", "gpt-5.5")),
+            Save::Idle,
+        )),
+    );
+    walk.facts.models.retain(|m| m.provider() != "openai");
+    walk.go(
+        &Event::FactsChanged,
+        None,
+        Some(&choosing(
+            Scope::All,
+            Some(model("anthropic", "claude-opus")),
             Save::Idle,
         )),
     );

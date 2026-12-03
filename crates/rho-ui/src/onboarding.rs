@@ -1,6 +1,6 @@
-//! First-run onboarding: signing in to a provider and choosing rho's
-//! conversation model, on this machine or a remote one, while its rho has
-//! none ([`machine`] says where it goes).
+//! First-run onboarding: signing in to a provider, or giving a server's
+//! address, and choosing rho's conversation model, on this machine or a
+//! remote one, while its rho has none ([`machine`] says where it goes).
 //!
 //! [`Onboarding`] owns each machine's journey. It reads the [`Facts`] off
 //! the app's entities, turns what the user does and what [`Auths`] and the
@@ -18,7 +18,8 @@ use std::collections::BTreeSet;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, Focusable as _, SharedString, Subscription, Task, Window,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, SharedString,
+    Subscription, Task, Window,
 };
 use rho_ui_core::agent_settings::{
     ListedModels, ModelSelection, SettingChange, SettingKey, SettingValue,
@@ -31,18 +32,22 @@ use crate::rho_install::{last_lines, Change, Installs, Offer};
 use crate::rho_settings::{Loaded, RhoSettings};
 use crate::sign_in::{key_box, save_key};
 use machine::{
-    Effect, Event, Facts, Journey, Method, MethodKind, Model, Place, Provider, Rho, Scope,
+    Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Model, Place, Provider, Rho,
+    Scope,
 };
 
 /// One machine's journey under way, with what it keeps for its steps.
 struct Under {
     machine: MachineId,
     journey: Journey,
-    /// The key step's box, emptied whenever the step is left.
+    /// The key box, emptied whenever a step leaves it.
     key: Entity<InputState>,
-    /// Its model's write.
-    save: Task<()>,
-    _enter: Subscription,
+    /// A server's address: rho's own when it first shows, then what the
+    /// user typed.
+    address: Entity<InputState>,
+    /// What it waits on: its model's write, or a server's connect.
+    task: Task<()>,
+    _enter: [Subscription; 2],
 }
 
 /// Asked of [`crate::app::RhoApp`].
@@ -120,6 +125,11 @@ impl Onboarding {
     /// `machine`'s key box.
     pub(crate) fn key(&self, machine: &MachineId) -> Option<&Entity<InputState>> {
         self.under(machine).map(|under| &under.key)
+    }
+
+    /// `machine`'s address box.
+    pub(crate) fn address(&self, machine: &MachineId) -> Option<&Entity<InputState>> {
+        self.under(machine).map(|under| &under.address)
     }
 
     /// Why `machine`'s daemon doesn't answer, when rho is there to answer
@@ -237,8 +247,8 @@ impl Onboarding {
 
     /// The providers `machine`'s provider step lists, as rho offers them:
     /// popular first, each with its ways to sign in that take a credential
-    /// and no address. A provider with none, such as a local Ollama, is
-    /// left out: its models need its address in rho's config first.
+    /// or an address. A provider with none is left out, as is a way to sign
+    /// in that takes neither, or a login to a server.
     pub(crate) fn providers(&self, machine: &MachineId, cx: &App) -> Listing<Choice> {
         let entries = match self.auths.read(cx).providers(machine) {
             None | Some(Providers::Reading) => return Listing::Reading,
@@ -246,23 +256,25 @@ impl Onboarding {
             Some(Providers::Ready(entries)) => entries,
         };
         let choices = entries.iter().filter_map(|entry| {
-            let mut methods = entry
-                .methods
-                .iter()
-                .filter(|method| !method.needs_endpoint)
-                .filter_map(|method| {
-                    let kind = match method.kind {
-                        AuthKind::ApiKey => MethodKind::Key,
-                        AuthKind::Login => MethodKind::Login,
-                        _ => return None,
-                    };
-                    Some(Method {
-                        auth: method.auth.clone(),
-                        provider: method.provider.clone(),
-                        label: method.label.clone(),
-                        kind,
-                    })
-                });
+            let mut methods = entry.methods.iter().filter_map(|method| {
+                let default = method.default_endpoint.clone();
+                let kind = match (method.kind, method.needs_endpoint) {
+                    (AuthKind::ApiKey, false) => MethodKind::Key,
+                    (AuthKind::Login, false) => MethodKind::Login,
+                    (AuthKind::ApiKey, true) => MethodKind::Endpoint { key: true, default },
+                    (AuthKind::Keyless, true) => MethodKind::Endpoint {
+                        key: false,
+                        default,
+                    },
+                    _ => return None,
+                };
+                Some(Method {
+                    auth: method.auth.clone(),
+                    provider: method.provider.clone(),
+                    label: method.label.clone(),
+                    kind,
+                })
+            });
             let method = methods.next()?;
             Some(Choice {
                 provider: Provider {
@@ -339,17 +351,21 @@ impl Onboarding {
                 continue;
             };
             let key = key_box("API key", window, cx);
-            let entered = machine.clone();
-            let enter = cx.subscribe_in(&key, window, move |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.send(&entered, Event::Continue, window, cx);
-                }
+            let address = cx.new(|cx| InputState::new(window, cx).placeholder("Address"));
+            let enter = [&key, &address].map(|input| {
+                let entered = machine.clone();
+                cx.subscribe_in(input, window, move |this, _, event, window, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.send(&entered, Event::Continue, window, cx);
+                    }
+                })
             });
             self.journeys.push(Under {
                 machine,
                 journey,
                 key,
-                save: Task::ready(()),
+                address,
+                task: Task::ready(()),
                 _enter: enter,
             });
         }
@@ -412,7 +428,17 @@ impl Onboarding {
                 // The key box takes the keys as it shows, and is emptied as
                 // it goes, so no key lingers for another provider.
                 let (was, is) = (under.journey.step().key_for(), journey.step().key_for());
-                if is.is_some() && was.is_none() {
+                // A server's address box takes the keys first as it shows,
+                // with rho's address for it until the user types another.
+                let address = journey.step().address_for();
+                if let (None, Some(default)) = (under.journey.step().address_for(), address) {
+                    if under.address.read(cx).value().is_empty() {
+                        under.address.update(cx, |address, cx| {
+                            address.set_value(default.to_owned(), window, cx);
+                        });
+                    }
+                    under.address.read(cx).focus_handle(cx).focus(window, cx);
+                } else if is.is_some() && was.is_none() {
                     under.key.read(cx).focus_handle(cx).focus(window, cx);
                 }
                 // Left, or now for another profile.
@@ -465,7 +491,72 @@ impl Onboarding {
                 self.auths
                     .update(cx, |auths, cx| auths.cancel_login(machine, cx));
             }
+            Effect::SetEndpoint(setup) => self.set_endpoint(machine, setup, window, cx),
             Effect::SaveModel(model) => self.save_model(machine, &model, window, cx),
+        }
+    }
+
+    /// Reaches the server on `machine`, as [`EndpointSetup`] says.
+    fn set_endpoint(
+        &mut self,
+        machine: &MachineId,
+        setup: EndpointSetup,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let EndpointSetup {
+            provider,
+            auth,
+            key,
+        } = setup;
+        let Some(under) = self.under(machine) else {
+            return;
+        };
+        let address = under.address.read(cx).value().trim().to_owned();
+        let typed = key.then(|| under.key.read(cx).value().trim().to_owned());
+        let auths = self.auths.read(cx);
+        let daemon = match (auths.daemon(machine), address.is_empty(), typed.as_deref()) {
+            (None, ..) => Err("Rho isn't connected."),
+            (_, true, _) => Err("Enter the server's address."),
+            (_, _, Some("")) => Err("Enter a key."),
+            _ if auths.is_busy(machine, &auth) => {
+                Err("A sign-in to this provider is under way. Try again.")
+            }
+            (Some(daemon), ..) => Ok(daemon),
+        };
+        let daemon = match daemon {
+            Ok(daemon) => daemon,
+            Err(why) => {
+                let answer = Err(why.to_owned());
+                self.send(machine, Event::EndpointAnswered(answer), window, cx);
+                return;
+            }
+        };
+        if key {
+            under
+                .key
+                .update(cx, |key, cx| key.set_value("", window, cx));
+        }
+        let id = machine.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let answer = async {
+                daemon.set_provider_endpoint(&provider, &address).await?;
+                if let Some(typed) = &typed {
+                    daemon.save_key(&auth, typed).await?;
+                }
+                daemon.refresh_provider_models(&provider, &auth).await
+            }
+            .await
+            .map_err(|error| error.to_string());
+            let _ = this.update_in(cx, |this, window, cx| {
+                if typed.is_some() {
+                    this.auths.update(cx, |auths, cx| auths.refresh(&id, cx));
+                }
+                this.send(&id, Event::EndpointAnswered(answer), window, cx);
+            });
+        });
+        if let Some(under) = self.journeys.iter_mut().find(|u| u.machine == *machine) {
+            under.task = task;
         }
     }
 
@@ -502,7 +593,7 @@ impl Onboarding {
             let _ = this.update_in(cx, |this, window, cx| this.send(&id, event, window, cx));
         });
         if let Some(under) = self.journeys.iter_mut().find(|u| u.machine == *machine) {
-            under.save = task;
+            under.task = task;
         }
     }
 }

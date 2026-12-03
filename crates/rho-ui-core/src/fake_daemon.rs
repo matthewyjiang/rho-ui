@@ -242,7 +242,9 @@
 //! - `rho/provider/list` offers `OpenAI`, popular, signing in to
 //!   [`LOGIN_AUTH`] or [`KEY_AUTH`], then Mistral, with [`OTHER_KEY_AUTH`],
 //!   both signing in to `fake`, and Ollama, whose every way in needs its
-//!   address first, as rho's does.
+//!   address first, as rho's does, [`OLLAMA_ADDRESS`] by default. A
+//!   refresh of `ollama` alone lists the models of a local Ollama server
+//!   there ([`FakeDaemon::stop_ollama`] stops it).
 //! - Sessions run on [`KEY_AUTH`], which takes an API key and is signed in
 //!   unless [`Script::signed_out`]; then a session opens only with
 //!   `sign_in: later`. [`LOGIN_AUTH`] takes a login, whose prompt follows
@@ -413,6 +415,7 @@ pub use mcp::{
     MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
 };
 pub use mcp_probe::{Probed, PROBE_TOOLS};
+pub use models::OLLAMA_ADDRESS;
 use plugins::FakePlugins;
 pub use plugins::TRUSTED_PLUGINS_WORKSPACE;
 use processes::FakeProcesses;

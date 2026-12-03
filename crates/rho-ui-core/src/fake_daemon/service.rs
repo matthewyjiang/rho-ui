@@ -2064,7 +2064,7 @@ impl SettingsService for Fake {
 
     async fn refresh_models(
         &self,
-        _: rho_protocol::ModelRefreshParams,
+        params: rho_protocol::ModelRefreshParams,
     ) -> Result<rho_protocol::ModelRefreshResponse, RpcError> {
         let wait = self
             .lock()
@@ -2072,7 +2072,7 @@ impl SettingsService for Fake {
             .of(Answers::ModelRefreshes)
             .arrive();
         hold::released(wait).await?;
-        Ok(self.lock().refresh_models())
+        self.lock().refresh_models_of(params.only)
     }
 
     async fn list_mcp_servers(&self, params: McpListParams) -> Result<McpListResponse, RpcError> {
