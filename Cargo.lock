@@ -7318,7 +7318,8 @@ dependencies = [
 [[package]]
 name = "rho-protocol"
 version = "1.10.0"
-source = "git+https://github.com/matthewyjiang/rho?rev=28693db34c35dbafa4c634a12baac13e5bac262c#28693db34c35dbafa4c634a12baac13e5bac262c"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "284d32d88d1116cbb783c82c4e39de48c6e8670b2561c023b4ed15071a71d96d"
 dependencies = [
  "schemars",
  "serde",
@@ -7331,7 +7332,7 @@ dependencies = [
 
 [[package]]
 name = "rho-ui"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "base64",
@@ -7377,7 +7378,7 @@ dependencies = [
 
 [[package]]
 name = "rho-ui-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64",
  "chrono",
