@@ -1715,6 +1715,25 @@ impl FakeDaemon {
         }
     }
 
+    /// Has session `id` work in a worktree of its own on `branch`, as the
+    /// job list says of a session started with one.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn give_worktree(&self, id: &str, branch: &str) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
+        session.worktree = Some(SessionWorktree {
+            branch: branch.to_owned(),
+            path: PathBuf::from(format!("/rho/worktrees/{id}")),
+            origin: session.cwd.clone(),
+        });
+    }
+
     /// Has session `id`'s turn wait for a slot in the agent budget, which
     /// lets 10 run at once, `position` in line, as rho queues a session past
     /// the budget, before its turn starts or mid-turn.
@@ -2144,6 +2163,8 @@ struct FakeSession {
     state: JobState,
     /// Where its turn waits for a slot while queued, as the job list says.
     queue: Option<QueuePlace>,
+    /// The worktree of its own the job list says it works in.
+    worktree: Option<SessionWorktree>,
     turn: Option<Turn>,
     /// Every event so far, as it was published, which an attach replays:
     /// the `n`th has seq `n`.
@@ -2251,6 +2272,7 @@ impl FakeSession {
             held_started: Vec::new(),
             state: JobState::Idle,
             queue: None,
+            worktree: None,
             turn: None,
             history: Vec::new(),
             saved_events: 0,

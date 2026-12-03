@@ -326,6 +326,21 @@ impl Row {
             .unwrap_or_else(|| self.placeholder.into())
     }
 
+    /// Its title as an agent's row shows it, without the Markdown heading
+    /// markers that open it: rho titles a session it hasn't named with its
+    /// first prompt, which can start "# ".
+    pub(crate) fn display_title(&self) -> SharedString {
+        let title = self.title();
+        let rest = title.trim_start_matches('#');
+        if rest.len() == title.len() || !rest.starts_with(char::is_whitespace) {
+            return title;
+        }
+        match rest.trim_start() {
+            "" => title,
+            rest => rest.to_owned().into(),
+        }
+    }
+
     /// What the row says of its session at its right; `None` when it says
     /// only its age.
     pub(crate) fn status(&self) -> Option<Status> {
@@ -420,8 +435,8 @@ pub(crate) enum Item {
     /// shelf. A click opens or closes it, unless the search or the filter
     /// holds it open ([`Fold::Showing`]).
     Fold(FoldLine),
-    /// A session another started, under its fold on the active shelf: its
-    /// agent, runtime and status over its title. An index into the rows.
+    /// A session another started, under its fold on the active shelf, on
+    /// one line. An index into the rows.
     Child(usize),
     /// Under an open fold: how many subagents in it finished, once their
     /// parent's turn ended, which show under it once it is opened.
@@ -1941,6 +1956,29 @@ mod tests {
             Some(Status::CantRestore)
         );
         assert_eq!(shown(&list), ["asking", "lost", "idle"]);
+    }
+
+    /// An agent's row drops the heading marker a first prompt opens with;
+    /// a title that only starts with "#", such as a PR number, or is
+    /// nothing but markers, stays whole.
+    #[test]
+    fn a_title_drops_the_heading_markers_that_open_it() {
+        let table = [
+            ("# Probe: what ACP v2 adds", "Probe: what ACP v2 adds"),
+            ("###  Plan", "Plan"),
+            ("#243 follow-up", "#243 follow-up"),
+            ("# ", "# "),
+            ("Fix # 2", "Fix # 2"),
+        ];
+        let mut list = SessionList::default();
+        let sessions = (0..)
+            .zip(table)
+            .map(|(ix, (title, _))| saved(&ix.to_string(), Some(title), ix));
+        list.set_saved(&here(), sessions.collect());
+        for (ix, (title, shown)) in (0..).zip(table) {
+            let row = list.row(&id(&ix.to_string())).expect("listed");
+            assert_eq!(row.display_title(), shown, "{title:?}");
+        }
     }
 
     /// A turn that stops working marks its row Done until the session is

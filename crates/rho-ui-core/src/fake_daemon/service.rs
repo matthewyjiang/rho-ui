@@ -913,6 +913,7 @@ fn open_session(
     session.saved = false;
     session.settings = settings;
     session.secret_asks = params.setup.secret_asks;
+    session.worktree.clone_from(&worktree);
     if let Some(agent) = params.agent {
         session.agent = agent;
     }
@@ -1935,7 +1936,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         updated_at: session.updated_at,
         error: None,
         queue: session.queue,
-        worktree: None,
+        worktree: session.worktree.clone(),
         worktree_stale: false,
         child: child(session),
         // rho follows a subagent's run only while it is under way.

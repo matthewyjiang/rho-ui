@@ -107,7 +107,8 @@ fn a_sessions_agents_open_with_its_first_agent() {
 
 /// Every row of a lead's Agents tab is one line of [`design::LIST_ROW`],
 /// whatever it holds; an agent's title starts at the same edge as the
-/// other agents', and a long one is cut before its status. Below them, the
+/// other agents', and a long one is cut before its marks and status, which
+/// give way from the last only when a narrow row can't keep them whole. Below them, the
 /// lead's PRs show once each, its sessions' first: an eye marks each one
 /// the agent watches, and no other.
 #[test]
@@ -120,6 +121,9 @@ fn a_leads_agents_rows_share_one_height() {
     fake.start_session("new-2", "w1", "Write the parser", Started::Working);
     fake.start_session("new-2", "w2", LONG_TITLE, Started::Working);
     fake.start_session("new-2", "w3", "Read the lexer's issues", Started::Idle);
+    fake.give_worktree("w1", "rho/parser");
+    fake.run_on_claude("w2");
+    fake.give_worktree("w2", "rho/corpus");
     ui.wait_until("the approval card", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
@@ -203,6 +207,38 @@ fn a_leads_agents_rows_share_one_height() {
         }
     });
 
+    marks_give_way_only_when_narrow(&mut ui, &agents);
+}
+
+/// The sidebar's rows of the panel's rows `agents`, one line each too, at
+/// the default widths and at their narrowest, with the second agent on
+/// Claude Code in a worktree, with a PR: see [`rows_keep_their_titles`].
+/// At their narrowest, the sidebar's has no room left for its marks, and
+/// keeps its PR mark. The shots are taken in both appearances.
+fn marks_give_way_only_when_narrow(ui: &mut Harness, agents: &[String]) {
+    ui.click("session-local-new-2-fold");
+    let sidebar = ["w1", "w2"].map(|id| format!("session-local-{id}"));
+    wait_for_rows(ui, "the sidebar's rows", &sidebar);
+    let w2 = SessionKey::local("w2");
+    let link = linked_pr(
+        "github.com",
+        19,
+        "Run the corpus",
+        PullRequestLinkOrigin::Agent,
+    );
+    ui.fake()
+        .edit_pull_requests(&w2.id, |set| set.linked.push(link));
+    wait_for_rows(ui, "w2's PR mark", &["session-local-w2-pr".to_owned()]);
+    let rows = agents.iter().map(|id| (id.clone(), "status"));
+    let rows: Vec<_> = rows
+        .chain(sidebar.iter().map(|id| (id.clone(), "busy")))
+        .collect();
+    assert_eq!(rows.len(), 7);
+    ui.act(|window, _| rows_keep_their_titles(window, &rows));
+    ui.act(|window, _| {
+        let w1 = format!("{}-worktree", sidebar[0]);
+        assert!(is_visible(window, w1), "room for a short title's mark");
+    });
     for (shot, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         ui.cx.update(|cx| {
             let mut settings = cx.global::<Settings>().clone();
@@ -210,6 +246,71 @@ fn a_leads_agents_rows_share_one_height() {
             settings.apply(cx);
         });
         ui.shot(shot);
+    }
+
+    ui.act(|window, cx| {
+        let panel = window.find("right-panel").bounds();
+        let from = gpui_kit::point(panel.left() + px(2.), panel.center().y);
+        window.drag(from, gpui_kit::point(panel.right(), from.y), cx);
+        let sidebar = window.find("sidebar").bounds();
+        let from = gpui_kit::point(sidebar.right() - px(2.), sidebar.center().y);
+        window.drag(from, gpui_kit::point(px(0.), from.y), cx);
+    });
+    ui.frame();
+    ui.act(|window, _| {
+        rows_keep_their_titles(window, &rows);
+        let shows = |part: &str| is_visible(window, format!("{}-{part}", sidebar[1]));
+        assert!(!shows("runtime") && !shows("worktree"), "no room left");
+        assert!(shows("pr"), "the PR mark stays");
+    });
+    ui.shot("narrow");
+}
+
+/// Each of `rows`, a row's ID with the part that says its state, keeps its
+/// state, its PR mark and the marks it shows whole, after its title, which
+/// reaches them. A mark shows only while the title keeps
+/// [`design::ROW_TITLE_LEAST`], and the worktree's icon gives way first.
+fn rows_keep_their_titles(window: &Window, rows: &[(String, &str)]) {
+    let shows = |id: String| {
+        let found = window.try_find(id)?;
+        found.visible().then(|| found.bounds())
+    };
+    let least = design::ROW_TITLE_LEAST.to_pixels(window.rem_size());
+    for (id, state) in rows {
+        let row = window.find(id.clone()).bounds();
+        let title = window.find(format!("{id}-title")).bounds();
+        let mark = |part| shows(format!("{id}-{part}"));
+        let marks: Vec<_> = ["runtime", "worktree"]
+            .into_iter()
+            .filter_map(mark)
+            .collect();
+        let after: Vec<_> = marks
+            .iter()
+            .copied()
+            .chain(mark("pr"))
+            .chain(mark(state))
+            .collect();
+        for part in &after {
+            assert!(title.right() <= part.left(), "{id}: {title:?} {part:?}");
+            assert!(part.right() <= row.right(), "{id}: {part:?} {row:?}");
+        }
+        // The title reaches what follows it: the space before it and a
+        // pill's frame, 11 px, and none of the room a dropped mark left,
+        // which is at least an icon's 12 px.
+        if let Some(next) = after.iter().map(Bounds::left).reduce(Pixels::min) {
+            let gap = next - title.right();
+            assert!(gap < px(12.), "{id}: {gap:?} after its title");
+        }
+        if !marks.is_empty() {
+            assert!(title.size.width >= least - px(0.5), "{id}: {title:?}");
+        }
+        // A chip drawn but given way, with the worktree's icon after it.
+        let chip = window.try_find(format!("{id}-runtime")).is_some();
+        let worktree_first = mark("worktree").is_none() || mark("runtime").is_some();
+        assert!(
+            !chip || worktree_first,
+            "{id}: the worktree's icon gives way first"
+        );
     }
 }
 

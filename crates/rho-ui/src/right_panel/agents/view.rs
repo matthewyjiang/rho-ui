@@ -158,25 +158,31 @@ impl AgentsSurface {
             .id(SharedString::from(format!("{row_id}-ends")))
             .test_support()
             .aria_label(says)
-            .flex_shrink_0()
             .text_color(cx.theme().muted_foreground)
             .child(Icon::new(glyph).xsmall())
             .into_any_element();
         let chips = sidebar::child_chips(&row_id, &agent.child, agent.runtime, cx.theme());
         let state = agent.status.map(|status| status_mark(&row_id, status, cx));
         let id = agent.id.clone();
-        row(&row_id, ends, agent.title.clone(), chips, state, cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
-            .into_any_element()
+        row(
+            &row_id,
+            ends,
+            agent.title.clone(),
+            chips.collect(),
+            state,
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
+        .into_any_element()
     }
 
-    /// `pr`'s row: its mark and title, and an eye while the agent watches
-    /// it; one the daemon couldn't read says so. It shows the PR where
+    /// `pr`'s row: its mark and title, and at its end an eye while the
+    /// agent watches it; one the daemon couldn't read says so. It shows the PR where
     /// [`Opens`] says.
     fn render_pr(pr: PrRow<'_>, cx: &Context<'_, Self>) -> AnyElement {
         let row_id = SharedString::from(format!("agents-pr-{}", pr.id));
         let muted = cx.theme().muted_foreground;
-        let (lead, after, state) = if let Some(mark) = pr.read {
+        let (lead, state) = if let Some(mark) = pr.read {
             // The eye says "watched" apart, so every mark is as wide as
             // its number and checks make it.
             let unwatched = Mark {
@@ -185,15 +191,21 @@ impl AgentsSurface {
             };
             let lead = div().text_xs().child(pr_mark(&unwatched, cx.theme()));
             let eye = mark.watched.then(|| watched_mark(&row_id, cx));
-            (lead, eye, None)
+            (lead, eye)
         } else {
             let lead = div()
                 .text_color(muted)
                 .child(Icon::new(Lucide::GitPullRequest).xsmall());
-            (lead, None, Some(note(UNREADABLE, cx)))
+            (lead, Some(note(UNREADABLE, cx)))
         };
-        let lead = lead.flex_shrink_0().into_any_element();
-        let item = row(&row_id, lead, pr.title(), after, state, cx);
+        let item = row(
+            &row_id,
+            lead.into_any_element(),
+            pr.title(),
+            Vec::new(),
+            state,
+            cx,
+        );
         match pr.opens {
             Opens::Lead => {
                 let id = pr.id.clone();
