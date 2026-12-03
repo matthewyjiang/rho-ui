@@ -7,8 +7,9 @@
 //! daemon answer into [`Event`]s, and carries out each [`Effect`]; its
 //! views ([`view`]) draw the step and send the user's events here.
 //!
-//! The providers come from the daemon's auth profiles, one entry each,
-//! until rho serves `rho/provider/list`.
+//! rho names the providers and how each signs in (`rho/provider/list`),
+//! which [`Auths`] reads as the machine connects, and again on Try again
+//! when that failed.
 
 pub(crate) mod machine;
 pub(crate) mod view;
@@ -16,13 +17,15 @@ pub(crate) mod view;
 use std::collections::BTreeSet;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{App, Context, Entity, Focusable as _, SharedString, Subscription, Task, Window};
+use gpui_kit::{
+    App, Context, Entity, EventEmitter, Focusable as _, SharedString, Subscription, Task, Window,
+};
 use rho_ui_core::agent_settings::{
     ListedModels, ModelSelection, SettingChange, SettingKey, SettingValue,
 };
-use rho_ui_core::{AuthKind, AuthStatus, ModelRef};
+use rho_ui_core::{AuthKind, AuthStatus, ModelRef, CONVERSATION_MODEL};
 
-use crate::auths::{Auths, AuthsEvent, Profiles};
+use crate::auths::{Auths, AuthsEvent, Profiles, Providers};
 use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
 use crate::rho_install::{last_lines, Change, Installs, Offer};
 use crate::rho_settings::{Loaded, RhoSettings};
@@ -30,10 +33,6 @@ use crate::sign_in::{key_box, save_key};
 use machine::{
     Effect, Event, Facts, Journey, Method, MethodKind, Model, Place, Provider, Rho, Scope,
 };
-
-/// rho's agent setting for the conversation model, unset until chosen.
-// TODO(rho-protocol 1.11): rho_protocol::CONVERSATION_MODEL.
-const CONVERSATION_MODEL: &str = "model";
 
 /// One machine's journey under way, with what it keeps for its steps.
 struct Under {
@@ -45,6 +44,15 @@ struct Under {
     save: Task<()>,
     _enter: Subscription,
 }
+
+/// Asked of [`crate::app::RhoApp`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OnboardingEvent {
+    /// The machine's rho has a model now: open what waited for one.
+    SetUp(MachineId),
+}
+
+impl EventEmitter<OnboardingEvent> for Onboarding {}
 
 /// Every machine's onboarding. A machine is onboarded once its daemon's
 /// settings say its rho has no model; the app shows it as [`view`] says.
@@ -227,35 +235,43 @@ impl Onboarding {
         }
     }
 
-    /// The providers `machine`'s provider step lists: each of its daemon's
-    /// auth profiles, in its order.
-    // TODO(rho-protocol 1.11): rho/provider/list, falling back to this.
+    /// The providers `machine`'s provider step lists, as rho offers them:
+    /// popular first, each with its ways to sign in that take a credential
+    /// and no address. A provider with none, such as a local Ollama, is
+    /// left out: its models need its address in rho's config first.
     pub(crate) fn providers(&self, machine: &MachineId, cx: &App) -> Listing<Choice> {
-        let profiles = match self.auths.read(cx).profiles(machine) {
-            None | Some(Profiles::Reading) => return Listing::Reading,
-            Some(Profiles::Failed(why)) => return Listing::Failed(why.clone()),
-            Some(Profiles::Ready(profiles)) => profiles,
+        let entries = match self.auths.read(cx).providers(machine) {
+            None | Some(Providers::Reading) => return Listing::Reading,
+            Some(Providers::Failed(why)) => return Listing::Failed(why.clone()),
+            Some(Providers::Ready(entries)) => entries,
         };
-        let choices = profiles.iter().filter_map(|profile| {
-            let (kind, label) = match profile.kind {
-                AuthKind::ApiKey => (MethodKind::Key, "API key"),
-                AuthKind::Login => (MethodKind::Login, "Account"),
-                _ => return None,
-            };
-            let method = Method {
-                auth: profile.auth.clone(),
-                provider: profile.provider.clone(),
-                label: label.to_owned(),
-                kind,
-            };
+        let choices = entries.iter().filter_map(|entry| {
+            let mut methods = entry
+                .methods
+                .iter()
+                .filter(|method| !method.needs_endpoint)
+                .filter_map(|method| {
+                    let kind = match method.kind {
+                        AuthKind::ApiKey => MethodKind::Key,
+                        AuthKind::Login => MethodKind::Login,
+                        _ => return None,
+                    };
+                    Some(Method {
+                        auth: method.auth.clone(),
+                        provider: method.provider.clone(),
+                        label: method.label.clone(),
+                        kind,
+                    })
+                });
+            let method = methods.next()?;
             Some(Choice {
                 provider: Provider {
-                    id: profile.provider.clone(),
-                    name: profile.label.clone(),
+                    id: entry.id.clone(),
+                    name: entry.name.clone(),
                     method,
-                    others: Vec::new(),
+                    others: methods.collect(),
                 },
-                popular: true,
+                popular: entry.popular,
             })
         });
         Listing::Ready(choices.collect())
@@ -410,6 +426,9 @@ impl Onboarding {
             }
         } else {
             self.journeys.remove(ix);
+            if facts.model == Model::Chosen {
+                cx.emit(OnboardingEvent::SetUp(machine.clone()));
+            }
             cx.notify();
         }
         if let Some(effect) = effect {

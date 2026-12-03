@@ -6,9 +6,11 @@
 //! shows in the other. Providers also reaches each machine's daemon
 //! through here, as to refresh its model lists.
 //!
-//! Nothing pushes changes to the list. It is read when the machine
+//! Nothing pushes changes to the profiles. They are read when the machine
 //! connects, after every change made here, when Providers opens, and when a
-//! session's turn fails, as one does after a sign-out elsewhere.
+//! session's turn fails, as one does after a sign-out elsewhere. The
+//! providers the onboarding offers (`rho/provider/list`) are read as the
+//! machine connects, and again when the onboarding's Try again asks.
 //!
 //! What comes of a key or a login started here is also sent as an
 //! [`AuthsEvent`], for a flow that waits on it, as the onboarding does.
@@ -23,20 +25,35 @@ use std::collections::BTreeMap;
 use gpui_kit::{Context, EventEmitter, SharedString};
 use rho_ui_core::{
     AuthSummary, CredentialStoreKind, CredentialStoreStatus, Daemon, DaemonError, LoginId,
-    LoginOutcome, LoginPrompt, UncheckedKey,
+    LoginOutcome, LoginPrompt, ProviderEntry, UncheckedKey,
 };
 
 use crate::machines::MachineId;
 
-/// What is known of one machine's auth profiles.
-pub(crate) enum Profiles {
+/// What is known of a list one machine's daemon gives.
+pub(crate) enum Read<T> {
     /// Being read.
     Reading,
-    Ready(Vec<AuthSummary>),
+    Ready(T),
     /// Couldn't be read, in the daemon's words, as from a rho too old to
-    /// sign in through.
+    /// give it.
     Failed(SharedString),
 }
+
+impl<T> Read<T> {
+    fn of(read: Result<T, DaemonError>) -> Self {
+        match read {
+            Ok(list) => Self::Ready(list),
+            Err(error) => Self::Failed(error.to_string().into()),
+        }
+    }
+}
+
+/// One machine's auth profiles.
+pub(crate) type Profiles = Read<Vec<AuthSummary>>;
+
+/// The providers one machine's setup offers ([`Daemon::providers`]).
+pub(crate) type Providers = Read<Vec<ProviderEntry>>;
 
 /// A login under way on a machine.
 pub(crate) struct Login {
@@ -144,6 +161,8 @@ struct MachineAuths {
     id: MachineId,
     daemon: Daemon,
     profiles: Profiles,
+    /// Read as the machine connects, and again on [`Auths::read_providers`].
+    providers: Providers,
     store: Option<CredentialStoreStatus>,
     login: Option<Login>,
     /// Profiles with a key save or a sign-out on its way to the daemon.
@@ -174,6 +193,11 @@ impl Auths {
     /// `machine`'s auth profiles, while it is connected.
     pub(crate) fn profiles(&self, machine: &MachineId) -> Option<&Profiles> {
         self.entry(machine).map(|entry| &entry.profiles)
+    }
+
+    /// The providers `machine`'s setup offers, while it is connected.
+    pub(crate) fn providers(&self, machine: &MachineId) -> Option<&Providers> {
+        self.entry(machine).map(|entry| &entry.providers)
     }
 
     /// Auth profile `auth` on `machine`, once listed.
@@ -235,6 +259,7 @@ impl Auths {
             id: machine.clone(),
             daemon,
             profiles: Profiles::Reading,
+            providers: Providers::Reading,
             store: None,
             login: None,
             busy: Vec::new(),
@@ -242,6 +267,29 @@ impl Auths {
             store_problem: None,
         });
         self.refresh(machine, cx);
+        self.read_providers(machine, cx);
+    }
+
+    /// Reads the providers `machine`'s setup offers: rho's, and the custom
+    /// providers of its config.
+    pub(crate) fn read_providers(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let Some(entry) = self.entry_mut(machine) else {
+            return;
+        };
+        entry.providers = Providers::Reading;
+        let daemon = entry.daemon.clone();
+        let id = machine.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let providers = daemon.providers().await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(entry) = this.entry_mut(&id) {
+                    entry.providers = Providers::of(providers);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// `machine`'s connection is gone, or the machine is. Its daemon
@@ -269,10 +317,7 @@ impl Auths {
                 let Some(entry) = this.entry_mut(&id) else {
                     return;
                 };
-                entry.profiles = match profiles {
-                    Ok(profiles) => Profiles::Ready(profiles),
-                    Err(error) => Profiles::Failed(error.to_string().into()),
-                };
+                entry.profiles = Profiles::of(profiles);
                 if let Ok(store) = store {
                     entry.store = Some(store);
                 }

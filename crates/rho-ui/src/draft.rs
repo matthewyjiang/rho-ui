@@ -609,6 +609,22 @@ impl DraftView {
         cx.notify();
     }
 
+    /// The machine's rho has a model now: a draft whose session failed,
+    /// as rho refuses one while it has none, asks for it again.
+    pub(crate) fn set_up(&mut self, cx: &mut Context<'_, Self>) {
+        if matches!(self.state, SessionState::Failed) {
+            self.retry(cx);
+            cx.notify();
+        }
+    }
+
+    /// Asks again for the session that failed to open.
+    fn retry(&mut self, cx: &mut Context<'_, Self>) {
+        self.state = SessionState::Opening;
+        self.error = None;
+        self.reopen(cx);
+    }
+
     /// Records the answer to the open session's attach, and sends a waiting
     /// message. A session nothing follows would be discarded under the
     /// draft, so a failure fails it.
@@ -762,10 +778,8 @@ impl DraftView {
                 self.queued = true;
             }
             (SessionState::Failed, _) => {
-                self.state = SessionState::Opening;
                 self.queued = true;
-                self.error = None;
-                self.reopen(cx);
+                self.retry(cx);
             }
             (SessionState::Started, _) => {}
         }

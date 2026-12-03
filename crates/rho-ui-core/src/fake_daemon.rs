@@ -237,7 +237,12 @@
 //!   [`FakeDaemon::set_models`] changes that list, and sends it to each
 //!   client that listed, as a sign-in does; sessions keep their models.
 //!   With [`ConversationModel::Unchosen`] it lists none until a profile
-//!   signs in through it.
+//!   signs in through it, and `rho/session/new` on rho's own loop answers
+//!   `ModelRequired` until the model is set.
+//! - `rho/provider/list` offers `OpenAI`, popular, signing in to
+//!   [`LOGIN_AUTH`] or [`KEY_AUTH`], then Mistral, with [`OTHER_KEY_AUTH`],
+//!   both signing in to `fake`, and Ollama, whose every way in needs its
+//!   address first, as rho's does.
 //! - Sessions run on [`KEY_AUTH`], which takes an API key and is signed in
 //!   unless [`Script::signed_out`]; then a session opens only with
 //!   `sign_in: later`. [`LOGIN_AUTH`] takes a login, whose prompt follows
@@ -386,7 +391,8 @@ mod tree;
 
 use auth::FakeAuth;
 pub use auth::{
-    KEY_AUTH, LOGIN_AUTH, LOGIN_CODE, LOGIN_URL, REFUSED_KEY, SAVED_KEY, UNCHECKED_KEY,
+    KEY_AUTH, LOGIN_AUTH, LOGIN_CODE, LOGIN_URL, OTHER_KEY_AUTH, REFUSED_KEY, SAVED_KEY,
+    UNCHECKED_KEY,
 };
 pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL};
 pub use cards::{FakeCard, FakeSubject, CARDS};
@@ -637,6 +643,9 @@ pub struct Script {
     pub runtimes: RuntimeMethods,
     /// Whether rho has its conversation model, or needs setting up.
     pub conversation_model: ConversationModel,
+    /// How many `rho/provider/list` requests fail before one answers, as
+    /// when the daemon's config won't load.
+    pub failed_provider_lists: usize,
 }
 
 /// Whether the fake daemon's rho has a conversation model, the agent
@@ -3344,6 +3353,8 @@ struct State {
     older: Option<Older>,
     /// Whether it refuses hellos as newer than its clients.
     newer: bool,
+    /// How many `rho/provider/list` requests have yet to fail.
+    failed_provider_lists: usize,
     /// How many of the next connections it closes before their hello, as
     /// a restarting daemon not listening yet looks to a client.
     turn_away: usize,
@@ -3565,6 +3576,7 @@ impl State {
             steers: 0,
             extra_jobs: Vec::new(),
             config: FakeConfig::new(script.conversation_model),
+            failed_provider_lists: script.failed_provider_lists,
             config_files: FakeConfigFiles::default(),
             hooks_files: FakeHooksFiles::default(),
             secrets: FakeSecrets::new(script.mcp_config),

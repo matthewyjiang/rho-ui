@@ -324,7 +324,25 @@ impl Ui {
         let choices = match self.onboarding.read(cx).providers(&self.machine, cx) {
             Listing::Ready(choices) => choices,
             Listing::Reading => return listing_pending("Choose a provider", None, cx),
-            Listing::Failed(why) => return listing_pending("Choose a provider", Some(why), cx),
+            Listing::Failed(why) => {
+                let (auths, machine) =
+                    (self.onboarding.read(cx).auths.clone(), self.machine.clone());
+                return v_flex()
+                    .gap(rems(1.25))
+                    .child(listing_pending("Choose a provider", Some(why), cx))
+                    .child(
+                        actions().child(
+                            Button::new("onboarding-retry")
+                                .primary()
+                                .label("Try again")
+                                .on_click(move |_, _, cx| {
+                                    auths
+                                        .update(cx, |auths, cx| auths.read_providers(&machine, cx));
+                                }),
+                        ),
+                    )
+                    .into_any_element();
+            }
         };
         if choices.is_empty() {
             let none = "This rho has no provider to sign in to.".into();

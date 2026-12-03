@@ -90,6 +90,9 @@ pub use rho_protocol::display::{
 };
 /// What [`Daemon::reload_hooks`] did, as rho-protocol has it.
 pub use rho_protocol::methods::HooksReloadOutcome;
+/// The agent setting that holds rho's conversation model, unset until
+/// someone chooses one, as rho-protocol names it.
+pub use rho_protocol::methods::CONVERSATION_MODEL;
 /// A session's conversation tree's rows, which [`SessionTree`] holds, what
 /// [`Daemon::rewind_preview`] says a rewind would do, and what
 /// [`Daemon::rewind_workspace`] says it did, as rho-protocol has them.
@@ -113,7 +116,8 @@ pub use rho_protocol::NewSessionMark;
 /// methods speak of, as rho-protocol has them.
 pub use rho_protocol::{
     AuthKind, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus, LoginId,
-    LoginOutcome, LoginPrompt, StoreSelectedBy, UncheckedKey, UncheckedReason,
+    LoginOutcome, LoginPrompt, ProviderEntry, SignInMethod, StoreSelectedBy, UncheckedKey,
+    UncheckedReason,
 };
 /// A session's pull requests, as [`Daemon::list_pull_requests`] and its
 /// siblings answer and [`SessionUpdate::pull_requests`] carries them, as

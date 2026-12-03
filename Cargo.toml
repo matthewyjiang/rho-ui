@@ -143,6 +143,7 @@ debug = false
 # rho-protocol 1.10.0 from rho main (with matthewyjiang/rho#2162, child
 # jobs, #2153, hooks one at a time and a project's trust, and #2174, a
 # child's title and what a `sessions` call did, and #2195, what a
-# subagent's call showed it as), until rho 3.10.0 publishes it.
+# subagent's call showed it as, and #2210, setting up a machine with no
+# model), until rho 3.10.0 publishes it.
 [patch.crates-io]
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "e3b7aa32c6f9401d14b7a8e627aa88e60c11d46c" }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "647ebf934675fee02566dc6e7b52014a8ffcbc8f" }
