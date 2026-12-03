@@ -27,7 +27,6 @@ pub enum ChildRole {
 pub struct Child {
     role: ChildRole,
     agent: Option<String>,
-    worktree: bool,
 }
 
 /// What a job in the daemon's listing is to the sidebar, the one place
@@ -50,7 +49,6 @@ impl Listed {
             Role::Child(role) => Self::Child(Child {
                 role,
                 agent: job.child.as_ref().and_then(|child| child.agent.clone()),
-                worktree: job.worktree.is_some(),
             }),
         })
     }
@@ -66,7 +64,7 @@ impl Listed {
     }
 }
 
-/// What a listed job is, short of a child's agent and worktree.
+/// What a listed job is, short of a child's agent.
 enum Role {
     Session,
     Child(ChildRole),
@@ -96,7 +94,6 @@ impl Child {
         Self {
             role: ChildRole::Started,
             agent: agent.map(str::to_owned),
-            worktree: false,
         }
     }
 
@@ -105,7 +102,6 @@ impl Child {
         Self {
             role: ChildRole::Delegated,
             agent: Some(agent.to_owned()),
-            worktree: false,
         }
     }
 
@@ -118,11 +114,6 @@ impl Child {
     /// turn.
     pub fn is_delegated(&self) -> bool {
         self.role == ChildRole::Delegated
-    }
-
-    /// Whether it works in a git worktree of its own.
-    pub fn worktree(&self) -> bool {
-        self.worktree
     }
 
     /// The agent its row names, running on `runtime`: a subagent's
@@ -189,7 +180,6 @@ mod tests {
             let child = Child {
                 role,
                 agent: agent.map(str::to_owned),
-                worktree: false,
             };
             assert_eq!(
                 child.label(runtime),

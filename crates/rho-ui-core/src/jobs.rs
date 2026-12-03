@@ -657,11 +657,8 @@ mod tests {
         // A started session at rest has no work under way, but says what it
         // is to its parent.
         let mut resting = summary("j2", "session", "completed", Some("j1"), &json!(null));
-        resting.child = serde_json::from_value(child("started")).expect("a valid child");
-        resting.worktree = serde_json::from_value(
-            json!({"path": "/w/.worktrees/j2", "branch": "j2", "origin": "/w"}),
-        )
-        .expect("a valid worktree");
+        resting.child = serde_json::from_value(json!({"role": "started", "agent": "lead"}))
+            .expect("a valid child");
         let resting = Jobs::from_list(
             vec![
                 summary("j1", "session", "completed", None, &json!(null)),
@@ -671,7 +668,7 @@ mod tests {
         );
         assert!(resting.active.is_empty());
         let told = resting.children.get(&SessionId::from("s-j2"));
-        assert!(told.is_some_and(Child::worktree), "{told:?}");
+        assert_eq!(told, Some(&Child::started(Some("lead"))), "{told:?}");
 
         let mut ended = summary("j2", "subagent", "completed", Some("j1"), &json!(null));
         ended.child = serde_json::from_value(

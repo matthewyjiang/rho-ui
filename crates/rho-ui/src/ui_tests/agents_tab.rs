@@ -121,9 +121,7 @@ fn a_leads_agents_rows_share_one_height() {
     fake.start_session("new-2", "w1", "Write the parser", Started::Working);
     fake.start_session("new-2", "w2", LONG_TITLE, Started::Working);
     fake.start_session("new-2", "w3", "Read the lexer's issues", Started::Idle);
-    fake.give_worktree("w1", "rho/parser");
     fake.run_on_claude("w2");
-    fake.give_worktree("w2", "rho/corpus");
     ui.wait_until("the approval card", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
@@ -212,9 +210,9 @@ fn a_leads_agents_rows_share_one_height() {
 
 /// The sidebar's rows of the panel's rows `agents`, one line each too, at
 /// the default widths and at their narrowest, with the second agent on
-/// Claude Code in a worktree, with a PR: see [`rows_keep_their_titles`].
-/// At their narrowest, the sidebar's has no room left for its marks, and
-/// keeps its PR mark. The shots are taken in both appearances.
+/// Claude Code with a PR: see [`rows_keep_their_titles`]. At their
+/// narrowest, the sidebar's has no room left for its marks, and keeps its
+/// PR mark. The shots are taken in both appearances.
 fn marks_give_way_only_when_narrow(ui: &mut Harness, agents: &[String]) {
     ui.click("session-local-new-2-fold");
     let sidebar = ["w1", "w2"].map(|id| format!("session-local-{id}"));
@@ -236,8 +234,8 @@ fn marks_give_way_only_when_narrow(ui: &mut Harness, agents: &[String]) {
     assert_eq!(rows.len(), 7);
     ui.act(|window, _| rows_keep_their_titles(window, &rows));
     ui.act(|window, _| {
-        let w1 = format!("{}-worktree", sidebar[0]);
-        assert!(is_visible(window, w1), "room for a short title's mark");
+        let w2 = format!("{}-runtime", agents[1]);
+        assert!(is_visible(window, w2), "room for the runtime chip");
     });
     for (shot, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         ui.cx.update(|cx| {
@@ -260,7 +258,7 @@ fn marks_give_way_only_when_narrow(ui: &mut Harness, agents: &[String]) {
     ui.act(|window, _| {
         rows_keep_their_titles(window, &rows);
         let shows = |part: &str| is_visible(window, format!("{}-{part}", sidebar[1]));
-        assert!(!shows("runtime") && !shows("worktree"), "no room left");
+        assert!(!shows("runtime"), "no room left");
         assert!(shows("pr"), "the PR mark stays");
     });
     ui.shot("narrow");
@@ -269,7 +267,7 @@ fn marks_give_way_only_when_narrow(ui: &mut Harness, agents: &[String]) {
 /// Each of `rows`, a row's ID with the part that says its state, keeps its
 /// state, its PR mark and the marks it shows whole, after its title, which
 /// reaches them. A mark shows only while the title keeps
-/// [`design::ROW_TITLE_LEAST`], and the worktree's icon gives way first.
+/// [`design::ROW_TITLE_LEAST`].
 fn rows_keep_their_titles(window: &Window, rows: &[(String, &str)]) {
     let shows = |id: String| {
         let found = window.try_find(id)?;
@@ -280,10 +278,7 @@ fn rows_keep_their_titles(window: &Window, rows: &[(String, &str)]) {
         let row = window.find(id.clone()).bounds();
         let title = window.find(format!("{id}-title")).bounds();
         let mark = |part| shows(format!("{id}-{part}"));
-        let marks: Vec<_> = ["runtime", "worktree"]
-            .into_iter()
-            .filter_map(mark)
-            .collect();
+        let marks: Vec<_> = ["agent", "runtime"].into_iter().filter_map(mark).collect();
         let after: Vec<_> = marks
             .iter()
             .copied()
@@ -304,13 +299,6 @@ fn rows_keep_their_titles(window: &Window, rows: &[(String, &str)]) {
         if !marks.is_empty() {
             assert!(title.size.width >= least - px(0.5), "{id}: {title:?}");
         }
-        // A chip drawn but given way, with the worktree's icon after it.
-        let chip = window.try_find(format!("{id}-runtime")).is_some();
-        let worktree_first = mark("worktree").is_none() || mark("runtime").is_some();
-        assert!(
-            !chip || worktree_first,
-            "{id}: the worktree's icon gives way first"
-        );
     }
 }
 
