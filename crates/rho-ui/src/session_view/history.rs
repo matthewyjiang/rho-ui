@@ -18,7 +18,8 @@
 //! other version's newest branch. Edit and Continue leave a notice above
 //! the composer whose Undo selects the row the conversation was at, which
 //! nothing on disk depends on, and takes back the text Edit put in the
-//! composer while it is as Edit left it.
+//! composer while it is as Edit left it. Undoing an edit also puts the
+//! transcript back where it was before Edit, once its replay has caught up.
 //!
 //! A session whose runtime keeps its own conversation, as Claude Code
 //! does, has no tree the daemon reads: the view asks for none, and shows
@@ -50,7 +51,7 @@ use rho_ui_core::{
 };
 
 use super::rewind_dialog::{self, files, snippet, Asked};
-use super::{Link, Loading, SessionView};
+use super::{Loading, SessionView};
 use crate::design::{space, TOOL};
 use crate::transcript::{Marks, Move, MoveKind, TreeRead, Viewport};
 
@@ -62,6 +63,9 @@ pub(super) struct History {
     /// session rests, and take no move from it meanwhile.
     stale: bool,
     phase: Phase,
+    /// Where the transcript goes once the replay the last select set off
+    /// has caught up: the select replaced every row it drew.
+    land: Option<Viewport>,
     /// What the last move left to say, above the composer.
     notice: Option<Notice>,
     /// What each prompt's message on the current path can do, by the
@@ -104,11 +108,6 @@ enum Phase {
     Reading { _read: Task<()> },
     /// A move, or a rewind's preview.
     Moving,
-    /// Undo selected the original branch; its replay may not have arrived yet.
-    Restoring {
-        viewport: Viewport,
-        after_attach: u64,
-    },
 }
 
 impl Default for History {
@@ -117,6 +116,7 @@ impl Default for History {
             tree: Tree::Unread,
             stale: true,
             phase: Phase::Idle,
+            land: None,
             notice: None,
             marks: Rc::default(),
         }
@@ -194,13 +194,16 @@ struct Notice {
     undo: Option<Undo>,
 }
 
-/// Undoing a move selects the original branch. Edit also restores its view.
+/// Undoing a move: selecting `to`, where the conversation was before it,
+/// and for an edit, what else to put back.
 struct Undo {
     to: TreeNodeId,
     edit: Option<EditUndo>,
 }
 
+/// What undoing an edit puts back besides the conversation.
 struct EditUndo {
+    /// Where the transcript was before Edit.
     viewport: Viewport,
     /// The text Edit put into an empty composer; Undo takes it back if unchanged.
     given: Option<String>,
@@ -245,10 +248,8 @@ enum Then {
     /// Nothing more: another version shows, which its switcher goes back
     /// from.
     Version,
-    Undo {
-        edit: Option<EditUndo>,
-        after_attach: u64,
-    },
+    /// Take `given` back out of the composer while it holds just that.
+    Undo { given: Option<String> },
 }
 
 /// What each prompt's message on the conversation's current path can do
@@ -431,7 +432,7 @@ impl SessionView {
             return;
         }
         match self.resolve(action, cx) {
-            Some(Resolved::Select { node, then }) => self.select(node, then, window, cx),
+            Some(Resolved::Select { node, then }) => self.select(node, then, None, window, cx),
             Some(Resolved::Rewind { checkpoint, asked }) => {
                 self.preview_rewind(checkpoint, asked, window, cx);
             }
@@ -523,7 +524,7 @@ impl SessionView {
             return;
         }
         let (node, undo) = (row.tip().id().clone(), current.id().clone());
-        self.select(node, Then::Branch { undo }, window, cx);
+        self.select(node, Then::Branch { undo }, None, window, cx);
     }
 
     /// Scrolls the transcript to the user message `message`, if it shows.
@@ -549,11 +550,8 @@ impl SessionView {
 
     /// The move came back, and may have changed the tree.
     fn end_move(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if matches!(self.history.phase, Phase::Moving) {
-            self.history.phase = Phase::Idle;
-        }
+        self.history.phase = Phase::Idle;
         self.history_stale(cx);
-        self.restore_history_viewport(cx);
         self.read_history(window, cx);
         cx.notify();
     }
@@ -566,15 +564,19 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Continues the conversation from `node`, then does what `then` says.
+    /// Continues the conversation from `node`, then does what `then` says,
+    /// and puts the transcript at `land` once its replay has caught up.
     fn select(
         &mut self,
         node: TreeNodeId,
         then: Then,
+        land: Option<Viewport>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         self.begin_move(cx);
+        // Set before the request goes: its replay may come before its reply.
+        self.history.land = land;
         let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
         cx.spawn_in(window, async move |this, cx| {
             let selected = daemon.select_node(&id, &node).await;
@@ -582,6 +584,7 @@ impl SessionView {
                 match selected {
                     Ok(()) => this.selected(then, window, cx),
                     Err(error) => {
+                        this.history.land = None;
                         this.error = Some(format!("Couldn't continue from there: {error}"));
                     }
                 }
@@ -624,17 +627,11 @@ impl SessionView {
                     edit: None,
                 },
             ),
-            Then::Undo { edit, after_attach } => {
-                if let Some(EditUndo { viewport, given }) = edit {
-                    // The text only: what the user attached since stays.
-                    if given.is_some_and(|given| self.composer_text(cx) == given) {
-                        let input = self.composer.read(cx).input().clone();
-                        input.update(cx, |input, cx| input.set_value("", window, cx));
-                    }
-                    self.history.phase = Phase::Restoring {
-                        viewport,
-                        after_attach,
-                    };
+            Then::Undo { given } => {
+                // The text only: what the user attached since stays.
+                if given.is_some_and(|given| self.composer_text(cx) == given) {
+                    let input = self.composer.read(cx).input().clone();
+                    input.update(cx, |input, cx| input.set_value("", window, cx));
                 }
                 return;
             }
@@ -647,14 +644,17 @@ impl SessionView {
         });
     }
 
-    pub(super) fn is_editing_history(&self) -> bool {
+    /// Whether an edit is open and its prompt still reads as Edit gave it:
+    /// Escape cancels only that, so rewritten text never lands at the end.
+    pub(super) fn edit_untouched(&self, cx: &App) -> bool {
         self.history
             .notice
             .as_ref()
-            .and_then(|notice| notice.undo.as_ref())
-            .is_some_and(|undo| undo.edit.is_some())
+            .and_then(|notice| notice.undo.as_ref()?.edit.as_ref()?.given.as_deref())
+            .is_some_and(|given| self.composer_text(cx) == given)
     }
 
+    /// Undoes the last move, from its notice's Undo or from Escape.
     pub(super) fn undo_history(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.can_move() {
             return;
@@ -667,36 +667,14 @@ impl SessionView {
         else {
             return;
         };
-        self.select(
-            to,
-            Then::Undo {
-                edit,
-                after_attach: self.attachments,
-            },
-            window,
-            cx,
-        );
+        let (given, land) = edit.map_or((None, None), |edit| (edit.given, Some(edit.viewport)));
+        self.select(to, Then::Undo { given }, land, window, cx);
     }
 
-    /// Restores the reading position only when the original branch is drawn again.
-    pub(super) fn restore_history_viewport(&mut self, cx: &mut Context<'_, Self>) {
-        let Phase::Restoring { after_attach, .. } = self.history.phase else {
-            return;
-        };
-        if matches!(self.link, Link::Lost | Link::Refused(_)) {
-            self.history.phase = Phase::Idle;
-            return;
-        }
-        // The select reply and the replacement attach can arrive in either order.
-        if self.attachments == after_attach
-            || self.session.is_replaying()
-            || !matches!(self.loading, Loading::Ready)
-        {
-            return;
-        }
-        if let Phase::Restoring { viewport, .. } =
-            std::mem::replace(&mut self.history.phase, Phase::Idle)
-        {
+    /// Puts the transcript where the last select asked, once its replay has
+    /// caught up and the rows are drawn again.
+    pub(super) fn land_history(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(viewport) = self.history.land.take() {
             self.transcript
                 .restore_viewport(viewport, self.session.entries(), cx);
         }

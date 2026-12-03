@@ -7,18 +7,27 @@ use rho_ui_core::{Entry, NotificationId, Row};
 
 use super::Transcript;
 
+/// Where the transcript is scrolled, saved across a replay that rebuilds
+/// every row.
 pub(crate) enum Viewport {
+    /// Following the live end.
     Tail,
+    /// Scrolled up, with this row at the top.
     Reading(Anchor),
 }
 
+/// The top row, by the entry it draws rather than its index, which a
+/// replay can shift.
 pub(crate) struct Anchor {
     entry: EntryAnchor,
+    /// How many earlier entries match `entry`, for entries without an ID.
     occurrence: usize,
+    /// Which of the row's list items: a long reply draws several.
     part: usize,
     offset: Pixels,
 }
 
+/// An entry by its ID, or by its whole value when it has none.
 enum EntryAnchor {
     Identified {
         kind: Discriminant<Entry>,
@@ -59,6 +68,7 @@ fn entry_id(entry: &Entry) -> Option<&str> {
 }
 
 impl Transcript {
+    /// Where the transcript is scrolled now, over `entries` as drawn.
     pub(crate) fn viewport(&self, entries: &[Entry], cx: &App) -> Viewport {
         let scroller = self.scroller.read(cx);
         if !scroller.is_scrolled_up() {
@@ -71,7 +81,7 @@ impl Transcript {
         };
         let entry = match &self.timeline.rows()[place.row] {
             Row::Message(entry) => *entry,
-            Row::Work(entries) => entries.start,
+            Row::Work(range) => range.start,
         };
         let anchor = EntryAnchor::new(&entries[entry]);
         Viewport::Reading(Anchor {
@@ -85,6 +95,8 @@ impl Transcript {
         })
     }
 
+    /// Scrolls back to `viewport` over `entries`, or to the end when its
+    /// entry is gone.
     pub(crate) fn restore_viewport(&self, viewport: Viewport, entries: &[Entry], cx: &mut App) {
         let offset = match viewport {
             Viewport::Tail => None,

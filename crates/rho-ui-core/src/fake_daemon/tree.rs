@@ -157,7 +157,9 @@ fn not_on_branch(checkpoint: &TreeNodeId) -> RpcError {
 
 impl FakeSession {
     /// Moves the conversation to `node` and detaches every client, as rho
-    /// does after a change of node.
+    /// does after a change of node. A node with a saved transcript
+    /// ([`FakeDaemon::replay_before_prompt`]) swaps it in on a new stream,
+    /// saving the one it leaves for the node it moved from.
     fn move_to(&mut self, node: TreeNodeId) {
         if let Some(history) = self.tree.replays.remove(&node) {
             let previous = std::mem::replace(&mut self.history, history);

@@ -217,8 +217,9 @@ fn open_edit_history() -> Harness {
     ui
 }
 
-/// Undoing Edit returns to the live end or the exact reading position,
-/// even though selecting the earlier branch removed those rows.
+/// Undoing Edit, or Escape over its untouched prompt, returns to the live
+/// end or the exact reading position, even though selecting the earlier
+/// branch removed those rows. Sending the edit follows the new turn.
 #[test]
 fn cancelling_an_edit_restores_the_transcript_view() {
     let mut ui = open_edit_history();
@@ -323,8 +324,18 @@ fn escape_as_another_turn_arrives(ui: &mut Harness) {
     ui.wait_until("Undo is ready", |window, _, _| {
         is_usable(window, "history-undo")
     });
+    // Escape leaves an edit the user has rewritten alone.
+    ui.type_in("!");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.frame();
+    ui.act(|window, _| {
+        assert!(
+            is_usable(window, "history-undo"),
+            "a rewritten edit stays open"
+        );
+    });
+    ui.act(|window, cx| window.press("backspace", cx));
     ui.fake().hold(Answers::Attaches);
-    ui.type_in("");
     ui.act(|window, cx| window.press("escape", cx));
     ui.wait_for_daemon("Undo is reattaching to the original branch", |fake| {
         fake.waiting(Answers::Attaches) == 1
