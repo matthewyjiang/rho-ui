@@ -1,26 +1,37 @@
 //! A child's card in its parent's transcript, after the call that started
-//! it: the same for a subagent and a session the parent started. It says
-//! what the child is and is doing, as its row in the sidebar does, what a
-//! subagent returned, where it ends up, and opens it.
+//! it: the same for a subagent and a session the parent started. On one
+//! line, as its row in the Agents tab: how it ends, its title, the agent
+//! it names and its runtime, its PR and what it is doing, then a button
+//! that opens it, as the whole row does. A subagent's result takes a
+//! second line.
 
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::Button, h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    list::ListItem,
+    v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled,
 };
-use rho_ui_core::{CallLink, Child, ChildCall, NoticeTone, QueuePlace, Runtime};
+use rho_ui_core::{CallLink, Child, ChildCall, ChildRole, NoticeTone, PullRequestSummary, Runtime};
 
-use crate::design::space;
+use crate::design::{self, space};
+use crate::pr_mark::{mark_label, pr_mark};
+use crate::pull_requests::Mark;
 use crate::rail::{Link, OpenHandler};
-use crate::session_list::Status;
-use crate::sidebar::{self, child_meta};
+use crate::session_list::{plain_title, Status};
+use crate::sidebar::{self, child_marks, ends_mark};
+
+/// How strongly a card that needs the user is tinted with the theme's
+/// warning color: as faint as a hover, so its state word still reads.
+const ASKS_TINT: f32 = 0.08;
 
 /// A session the transcript links to, as its row in the sidebar says it,
 /// or last said it once the sidebar no longer lists it.
@@ -35,14 +46,44 @@ pub(crate) struct Linked {
     pub(crate) runtime: Option<Runtime>,
     /// What it is to the session on screen, when that one started it.
     pub(crate) child: Option<Child>,
+    /// Its pull request, as its sidebar row marks it.
+    pub(crate) pr: Option<LinkedPr>,
+}
+
+/// What a card shows of a session's [`Mark`], kept: the transcript holds
+/// it past the frame that read it. Whether the agent watches the PR, which
+/// the card doesn't say, is left out, so it changes nothing here.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LinkedPr {
+    pr: PullRequestSummary,
+    more: usize,
+}
+
+impl LinkedPr {
+    pub(crate) fn of(mark: &Mark<'_>) -> Self {
+        Self {
+            pr: mark.pr.clone(),
+            more: mark.more,
+        }
+    }
+
+    fn mark(&self) -> Mark<'_> {
+        Mark {
+            pr: &self.pr,
+            watched: false,
+            more: self.more,
+        }
+    }
 }
 
 /// What `call`'s child is called: as the sidebar titles its session, else
-/// as the call does until it lists it.
+/// as the call does until it lists it; without the Markdown a first
+/// prompt brings ([`plain_title`]).
 pub(crate) fn title(call: &ChildCall, linked: Option<&Linked>) -> SharedString {
-    linked
+    let title = linked
         .and_then(|linked| linked.title.clone())
-        .unwrap_or_else(|| SharedString::from(call.label().to_owned()))
+        .unwrap_or_else(|| SharedString::from(call.label().to_owned()));
+    plain_title(title)
 }
 
 /// The card of `call`, entry `ix`, with what the sidebar says or last said
@@ -71,23 +112,16 @@ pub(crate) fn render(
         _ => ended(),
     };
     let asks = matches!(status, Some(Status::NeedsYou(_)));
+    let open_label = if asks { "Open to answer" } else { "Open" };
     let title = title(call, linked);
-    let child = linked.and_then(|linked| linked.child.as_ref());
     let runtime = linked.and_then(|linked| linked.runtime);
-    let glyph = || {
-        Icon::new(Lucide::Bot)
-            .xsmall()
-            .flex_shrink_0()
-            .into_any_element()
-    };
-    let meta = match child {
-        Some(child) => child_meta(&id, glyph(), child, runtime, theme),
-        None => h_flex()
-            .gap_1()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(glyph()),
-    };
+    let marks = linked
+        .and_then(|linked| linked.child.as_ref())
+        .map(|child| child_marks(&id, child, runtime, theme))
+        .unwrap_or_default();
+    let pr = linked
+        .and_then(|linked| linked.pr.as_ref())
+        .map(|pr| pr_part(&id, &pr.mark(), cx));
     let target = match call.link() {
         CallLink::Subagent { session, .. } => session.clone().map(|session| Link::Subagent {
             session,
@@ -97,63 +131,88 @@ pub(crate) fn render(
             Some(Link::Session(session.clone()))
         }
     };
-    let open_label = if asks { "Open to answer" } else { "Open" };
-    // One line under the title: where a queued child waits, else what a
-    // subagent returned.
-    let line = match (status, excerpt) {
-        (Some(Status::Queued(Some(place))), _) => {
-            Some(("waits", waits_for(place).into(), theme.muted_foreground))
-        }
-        (_, Some(text)) if failed => Some(("result", text, theme.danger)),
-        (_, Some(text)) => Some(("result", text, theme.muted_foreground)),
-        (_, None) => None,
+    let result_color = if failed {
+        theme.danger
+    } else {
+        theme.muted_foreground
     };
-    v_flex()
-        .id(id.clone())
+    let result = excerpt.map(|text| {
+        div()
+            .id(SharedString::from(format!("{id}-result")))
+            .test_support()
+            .aria_label(text.clone())
+            .text_xs()
+            .text_color(result_color)
+            .line_clamp(2)
+            .child(text)
+    });
+    let shown = div()
+        .id(SharedString::from(format!("{id}-title")))
         .test_support()
-        .aria_label(title.clone())
+        .child(title.clone());
+    let line = h_flex()
+        .min_w_0()
         .gap(space::PART)
-        .p_3()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(if asks { theme.warning } else { theme.border })
-        .child(
-            meta.child(div().flex_1())
-                .children(status.map(|status| status_word(&id, status, cx))),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .text_sm()
-                .font_semibold()
-                .truncate()
-                .child(title),
-        )
-        .when_some(line, |card, (part, text, color)| {
-            card.child(
+        .child(design::title_and_marks(shown, marks))
+        .children(pr)
+        .children(status.map(|status| sidebar::status_mark(&id, status, theme)))
+        .when_some(target.clone(), |line, target| {
+            line.child(
                 div()
-                    .id(SharedString::from(format!("{id}-{part}")))
-                    .test_support()
-                    .aria_label(text.clone())
-                    .text_xs()
-                    .text_color(color)
-                    .line_clamp(2)
-                    .child(text),
-            )
-        })
-        .when_some(target, |card, target| {
-            card.child(
-                h_flex()
-                    .justify_end()
+                    .flex_shrink_0()
+                    .ml(space::SIBLING)
                     .child(open_button(&id, target, open_label, open)),
             )
+        });
+    // A card shows only a child a call started.
+    let role = match call.link() {
+        CallLink::Subagent { .. } => ChildRole::Delegated,
+        CallLink::Started(_) | CallLink::Named(_) => ChildRole::Started,
+    };
+    let glyph = ends_mark(&id, role, theme)
+        .h(design::ROW_LINE)
+        .flex()
+        .items_center()
+        .mr(space::PART);
+    ListItem::new(id)
+        .accessibility_label(title)
+        .min_h(design::LIST_ROW)
+        .pl_3()
+        .pr_1p5()
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius_lg)
+        // One that can't open yet, as a subagent rho hasn't named a
+        // session for, takes no hover or click.
+        .disabled(target.is_none())
+        .when(asks, |item| item.bg(theme.warning.opacity(ASKS_TINT)))
+        .child(
+            h_flex()
+                .items_start()
+                .gap(space::PART)
+                .text_sm()
+                .child(glyph)
+                .child(v_flex().flex_1().min_w_0().child(line).children(result)),
+        )
+        .when_some(target, |item, target| {
+            let open = Rc::clone(open);
+            item.on_click(move |_, window, cx| open(&target, window, cx))
         })
         .into_any_element()
 }
 
-/// What a queued child waits for, and how many run at once there.
-fn waits_for(place: QueuePlace) -> String {
-    format!("Waiting for a slot ({})", place.limit)
+/// The child's PR in its card, marked as a session's row in the sidebar
+/// marks its own.
+fn pr_part(id: &SharedString, mark: &Mark<'_>, cx: &App) -> AnyElement {
+    div()
+        .id(SharedString::from(format!("{id}-pr")))
+        .test_support()
+        .aria_label(mark_label(mark))
+        .flex_shrink_0()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(pr_mark(mark, cx.theme()))
+        .into_any_element()
 }
 
 /// The gist of what `call`'s subagent returned, if it did: the result's
@@ -184,31 +243,21 @@ fn first_paragraph(text: &str) -> Option<SharedString> {
     (!plain.is_empty()).then(|| plain.into())
 }
 
-/// What the child is doing, as its row in the sidebar says it.
-fn status_word(id: &SharedString, status: Status, cx: &App) -> AnyElement {
-    let (icon, color) = sidebar::status_icon(status, cx.theme());
-    let word = status.word();
-    h_flex()
-        .id(SharedString::from(format!("{id}-status")))
-        .test_support()
-        .aria_label(word.clone())
-        .flex_shrink_0()
-        .gap_1()
-        .text_color(color)
-        .child(icon.xsmall())
-        .child(word)
-        .into_any_element()
-}
-
-/// Opens the child, `label` saying what for.
+/// Opens the child, as a click anywhere on its card does: a button, so
+/// the keyboard reaches it too. `label` says what for.
 fn open_button(id: &SharedString, target: Link, label: &'static str, open: &OpenHandler) -> Button {
     let open = Rc::clone(open);
     Button::new(SharedString::from(format!("{id}-open")))
-        .outline()
+        .ghost()
         .xsmall()
         .icon(Icon::new(Lucide::PanelLeftOpen))
-        .label(label)
-        .on_click(move |_, window, cx| open(&target, window, cx))
+        .accessibility_label(label)
+        .tooltip(label)
+        .on_click(move |_, window, cx| {
+            // The card under it opens the child too.
+            cx.stop_propagation();
+            open(&target, window, cx);
+        })
 }
 
 #[cfg(test)]

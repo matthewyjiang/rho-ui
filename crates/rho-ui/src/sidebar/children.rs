@@ -7,7 +7,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement,
+    div, rems, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity,
 };
 use rho_ui_core::{Child, ChildRole, Runtime};
@@ -52,15 +52,7 @@ impl SidebarView {
         let Some(Parent { child, .. }) = &row.parent else {
             return div().h(rems(CHILD_ROW_REMS)).into_any_element();
         };
-        let (glyph, says) = ends(child.role());
-        let glyph = div()
-            .id(SharedString::from(format!("{}-ends", row.element_id)))
-            .test_support()
-            .aria_label(says)
-            .flex_shrink_0()
-            .mr(space::PART)
-            .text_color(theme.muted_foreground)
-            .child(Icon::new(glyph).xsmall());
+        let glyph = ends_mark(&row.element_id, child.role(), theme).mr(space::PART);
         let inner = h_flex()
             .id(row.element_id.clone())
             .test_support()
@@ -79,28 +71,7 @@ impl SidebarView {
                 .text_sm()
                 .when(state.active, gpui_kit::component::StyledExt::font_medium)
                 .child(row.display_title());
-            let label = child.label(row.runtime).map(|agent| {
-                let label = SharedString::from(agent.to_owned());
-                div()
-                    .id(SharedString::from(format!("{}-agent", row.element_id)))
-                    .test_support()
-                    .aria_label(label.clone())
-                    .max_w(rems(AGENT_LABEL_REMS))
-                    .truncate()
-                    .child(label)
-                    .into_any_element()
-            });
-            let marks = label
-                .into_iter()
-                .chain(
-                    runtime_chip(&row.element_id, row.runtime, theme)
-                        .map(IntoElement::into_any_element),
-                )
-                .map(|mark| {
-                    let muted = div().text_xs().text_color(theme.muted_foreground);
-                    muted.child(mark).into_any_element()
-                })
-                .collect();
+            let marks = child_marks(&row.element_id, child, row.runtime, theme);
             let pr = self.prs.read(cx).mark(&row.id).map(|mark| {
                 div()
                     .id(SharedString::from(format!("{}-pr", row.element_id)))
@@ -183,48 +154,53 @@ impl SidebarView {
     }
 }
 
-/// How a child of `role` ends, as an icon and in words: a subagent's
-/// result returns into its parent's turn; a session its parent started is
-/// kept.
-pub(crate) fn ends(role: ChildRole) -> (Lucide, &'static str) {
-    match role {
+/// How a child of `role` ends, as element `id`'s `-ends`: an icon, and
+/// words for it, as a child's row, its row in the Agents tab and its card
+/// lead with it. A subagent's result returns into its parent's turn; a
+/// session its parent started is kept.
+pub(crate) fn ends_mark(id: &str, role: ChildRole, theme: &Theme) -> impl Styled + IntoElement {
+    let (glyph, says) = match role {
         ChildRole::Delegated => (Lucide::CornerDownLeft, "Result returns here"),
         ChildRole::Started => (Lucide::MessageSquare, "Kept as a session"),
-    }
+    };
+    div()
+        .id(SharedString::from(format!("{id}-ends")))
+        .test_support()
+        .aria_label(says)
+        .flex_shrink_0()
+        .text_color(theme.muted_foreground)
+        .child(Icon::new(glyph).xsmall())
 }
 
-/// What a child is, in one line, as its card in its parent's transcript
-/// says it: `glyph`, then the agent it names and its runtime; `id`, its
-/// element ID, prefixes theirs.
-pub(crate) fn child_meta(
+/// What a child's row and card name after its title, as marks that give
+/// way from the last in a narrow row ([`design::title_and_marks`]): the
+/// agent it names and its runtime's chip. `id`, the row's or card's element
+/// ID, prefixes theirs.
+pub(crate) fn child_marks(
     id: &SharedString,
-    glyph: AnyElement,
     child: &Child,
     runtime: Option<Runtime>,
     theme: &Theme,
-) -> Div {
-    let part = |name: &str| SharedString::from(format!("{id}-{name}"));
-    let label = child
-        .label(runtime)
-        .map(|agent| SharedString::from(agent.to_owned()));
-    h_flex()
-        .min_w_0()
-        .gap_1()
-        .text_xs()
-        .text_color(theme.muted_foreground)
-        .child(glyph)
-        .when_some(label, |meta, label| {
-            meta.child(
-                div()
-                    .id(part("agent"))
-                    .test_support()
-                    .aria_label(label.clone())
-                    .min_w_0()
-                    .truncate()
-                    .child(label),
-            )
+) -> Vec<AnyElement> {
+    let label = child.label(runtime).map(|agent| {
+        let label = SharedString::from(agent.to_owned());
+        div()
+            .id(SharedString::from(format!("{id}-agent")))
+            .test_support()
+            .aria_label(label.clone())
+            .max_w(rems(AGENT_LABEL_REMS))
+            .truncate()
+            .child(label)
+            .into_any_element()
+    });
+    label
+        .into_iter()
+        .chain(runtime_chip(id, runtime, theme).map(IntoElement::into_any_element))
+        .map(|mark| {
+            let muted = div().text_xs().text_color(theme.muted_foreground);
+            muted.child(mark).into_any_element()
         })
-        .children(runtime_chip(id, runtime, theme))
+        .collect()
 }
 
 /// A line nested under a row, named `label`, with `chevron` when a click

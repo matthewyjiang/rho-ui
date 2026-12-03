@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use rho_ui_core::PullRequestId;
 
-use super::parts::{header_type, note, part, part_header, row, status_mark, watched_mark};
+use super::parts::{header_type, note, part, part_header, row, watched_mark};
 use super::{pull_requests, sections, Agent, Opens, PrRow, Section, Stage};
 use crate::right_panel::{message, RightPanel, Surface};
 use crate::{
@@ -155,19 +155,14 @@ impl AgentsSurface {
     /// agent.
     fn render_agent(agent: &Agent<'_>, cx: &Context<'_, Self>) -> AnyElement {
         let row_id = SharedString::from(format!("agents-item-{}", agent.id));
-        let (glyph, says) = sidebar::ends(agent.child.role());
-        let ends = div()
-            .id(SharedString::from(format!("{row_id}-ends")))
-            .test_support()
-            .aria_label(says)
-            .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(glyph).xsmall())
-            .into_any_element();
+        let ends = sidebar::ends_mark(&row_id, agent.child.role(), cx.theme()).into_any_element();
         let marks = sidebar::runtime_chip(&row_id, agent.runtime, cx.theme())
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
-        let state = agent.status.map(|status| status_mark(&row_id, status, cx));
+        let state = agent
+            .status
+            .map(|status| sidebar::status_mark(&row_id, status, cx.theme()));
         let id = agent.id.clone();
         row(&row_id, ends, agent.title.clone(), marks, state, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
