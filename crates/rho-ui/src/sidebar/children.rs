@@ -4,7 +4,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme};
+use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, Context, Div, InteractiveElement as _, IntoElement, ParentElement,
@@ -13,21 +13,28 @@ use gpui_kit::{
 use rho_ui_core::{Child, ChildRole, Runtime};
 
 use super::{
-    runtime_chip, status, Clock, SidebarView, FOLD_REMS, GUTTER_REMS, LINE_REMS, NEST_REMS,
-    PAD_REMS, TITLE_REMS,
+    runtime_chip, status, Clock, SidebarView, FOLD_REMS, GUTTER_REMS, NEST_REMS, SHELVED_PAD_REMS,
+    SHELVED_ROW_REMS,
 };
-use crate::design::space;
+use crate::design::{self, space};
 use crate::pr_mark::{mark_label, state_icon};
 use crate::session_list::{FinishedLine, Fold, FoldLine, Parent, Row};
 
-/// A child's row: its agent, runtime and status over its title.
-pub(super) const CHILD_ROW_REMS: f32 =
-    LINE_REMS + TITLE_REMS + space::PART.0 + 2. * PAD_REMS + 2. * GUTTER_REMS;
+/// A child's row: one line, as tall as a shelved row.
+pub(super) const CHILD_ROW_REMS: f32 = SHELVED_ROW_REMS;
+
+/// The most the agent a child's row names takes of it, cut past that: a
+/// definition's name can be as long as a title. 5 rem holds "explorer"
+/// or "lead" whole, as [`super::MACHINE_LABEL_REMS`] holds a machine's.
+const AGENT_LABEL_REMS: f32 = 5.;
 
 impl SidebarView {
-    /// A child's row: how it ends (a subagent's result returns into its
-    /// parent's turn; a started session is kept), the agent it names, its
-    /// runtime and worktree, and its status, over its title.
+    /// A child's row, on one line as its row in the Agents tab: how it ends
+    /// (a subagent's result returns into its parent's turn; a started
+    /// session is kept), its title, cut to fit, the agent it names, its
+    /// runtime and worktree, which give way from the last in a narrow row
+    /// ([`design::title_and_marks`]), its PR, and its status at the right.
+    /// Renaming it, the box takes all but the glyph.
     pub(super) fn render_child(
         &self,
         row: &Row,
@@ -52,41 +59,68 @@ impl SidebarView {
             .test_support()
             .aria_label(says)
             .flex_shrink_0()
-            .child(Icon::new(glyph).xsmall())
-            .into_any_element();
-        // A subagent's pull request is its parent's to show.
-        let prs = self.prs.read(cx);
-        let pr = prs.mark(&row.id).filter(|_| !child.is_delegated());
-        let meta = child_meta(&row.element_id, glyph, child, row.runtime, theme)
-            .h(rems(LINE_REMS))
-            .when_some(pr, |meta, mark| {
-                meta.child(
-                    div()
-                        .id(SharedString::from(format!("{}-pr", row.element_id)))
-                        .test_support()
-                        .aria_label(mark_label(&mark))
-                        .flex_shrink_0()
-                        .child(state_icon(&mark, theme)),
-                )
-            })
-            .child(div().flex_1())
-            .child(right);
-        let inner = v_flex()
+            .mr(space::PART)
+            .text_color(theme.muted_foreground)
+            .child(Icon::new(glyph).xsmall());
+        let inner = h_flex()
             .id(row.element_id.clone())
             .test_support()
+            // The lead stands apart from the title; the marks and state
+            // sit close, so a narrow row keeps its title.
             .gap(space::PART)
-            .py(rems(PAD_REMS))
-            .child(meta)
-            .child(self.rename_box(row, cx).unwrap_or_else(|| {
+            .py(rems(SHELVED_PAD_REMS))
+            .child(glyph);
+        // Renaming, the box takes the line.
+        let inner = if let Some(rename) = self.rename_box(row, cx) {
+            inner.child(rename)
+        } else {
+            let title = div()
+                .id(SharedString::from(format!("{}-title", row.element_id)))
+                .test_support()
+                .text_sm()
+                .when(state.active, gpui_kit::component::StyledExt::font_medium)
+                .child(row.display_title());
+            let label = child.label(row.runtime).map(|agent| {
+                let label = SharedString::from(agent.to_owned());
                 div()
-                    .h(rems(TITLE_REMS))
-                    .min_w_0()
+                    .id(SharedString::from(format!("{}-agent", row.element_id)))
+                    .test_support()
+                    .aria_label(label.clone())
+                    .max_w(rems(AGENT_LABEL_REMS))
                     .truncate()
-                    .text_sm()
-                    .when(state.active, gpui_kit::component::StyledExt::font_medium)
-                    .child(row.title())
+                    .child(label)
                     .into_any_element()
-            }));
+            });
+            let marks = label
+                .into_iter()
+                .chain(child_chips(&row.element_id, child, row.runtime, theme))
+                .map(|mark| {
+                    let muted = div().text_xs().text_color(theme.muted_foreground);
+                    muted.child(mark).into_any_element()
+                })
+                .collect();
+            // A subagent's pull request is its parent's to show.
+            let prs = self.prs.read(cx);
+            let pr = prs.mark(&row.id).filter(|_| !child.is_delegated());
+            let pr = pr.map(|mark| {
+                div()
+                    .id(SharedString::from(format!("{}-pr", row.element_id)))
+                    .test_support()
+                    .aria_label(mark_label(&mark))
+                    .flex_shrink_0()
+                    .child(state_icon(&mark, theme))
+            });
+            inner
+                .child(design::title_and_marks(title, marks))
+                .children(pr)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(right),
+                )
+        };
         Self::row_frame(rems(CHILD_ROW_REMS), row, state, inner, view, cx).into_any_element()
     }
 
@@ -182,8 +216,8 @@ pub(crate) fn ends(role: ChildRole) -> (Lucide, &'static str) {
     }
 }
 
-/// What a child is, in one line, as its row and its card in its parent's
-/// transcript say it: `glyph`, then the agent it names, its runtime and a
+/// What a child is, in one line, as its card in its parent's
+/// transcript says it: `glyph`, then the agent it names, its runtime and a
 /// worktree of its own; `id`, its element ID, prefixes theirs.
 pub(crate) fn child_meta(
     id: &SharedString,

@@ -71,38 +71,36 @@ pub(super) fn note(text: &'static str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Row `id`, [`design::LIST_ROW`] tall whatever it holds: `lead`, then
-/// `title`, cut to fit, then what `after` says of it beside the title, and
-/// `state` at its right end.
+/// Row `id`, one line [`design::LIST_ROW`] tall whatever it holds: `lead`,
+/// then `title`, taking the free width and cut to fit, then `marks`, which
+/// give way from the last in a narrow row ([`design::title_and_marks`]),
+/// and `state` at its right end.
 pub(super) fn row(
     id: &SharedString,
     lead: AnyElement,
     title: SharedString,
-    after: impl IntoIterator<Item = AnyElement>,
+    marks: Vec<AnyElement>,
     state: Option<AnyElement>,
     cx: &App,
 ) -> ListItem {
+    let shown = div()
+        .id(SharedString::from(format!("{id}-title")))
+        .test_support()
+        .child(title.clone());
     ListItem::new(id.clone())
-        .accessibility_label(title.clone())
+        .accessibility_label(title)
         .h(design::LIST_ROW)
         .px_2()
         .rounded(cx.theme().radius)
         .child(
             h_flex()
                 .min_w_0()
-                .gap(space::SIBLING)
+                // The lead stands apart from the title; the marks and state
+                // sit close, so a narrow row keeps its title.
+                .gap(space::PART)
                 .text_sm()
-                .child(lead)
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{id}-title")))
-                        .test_support()
-                        .min_w_0()
-                        .truncate()
-                        .child(title),
-                )
-                .children(after)
-                .child(div().flex_1())
+                .child(div().flex_shrink_0().mr(space::PART).child(lead))
+                .child(design::title_and_marks(shown, marks))
                 .children(state),
         )
 }

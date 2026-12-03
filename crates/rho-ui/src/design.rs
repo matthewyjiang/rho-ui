@@ -13,7 +13,10 @@
 //! the comments are at the default 16 px rem.
 
 use gpui_kit::component::{button::ButtonCustomVariant, ActiveTheme as _, Size, Theme};
-use gpui_kit::{font, App, Pixels, Rems, StyleRefinement, Styled, Window};
+use gpui_kit::{
+    div, font, AnyElement, App, Div, IntoElement, ParentElement as _, Pixels, Rems,
+    StyleRefinement, Styled, Window,
+};
 
 /// Space by the relationship it expresses.
 pub(crate) mod space {
@@ -47,6 +50,50 @@ pub(crate) const CONTENT_WIDTH: Rems = Rems(48.);
 /// (measured) and a PR's pill [`pill::HEIGHT`], so the line keeps more
 /// than [`space::PART`] above and below it.
 pub(crate) const LIST_ROW: Rems = Rems(2.);
+
+/// The width a one-line row's title keeps before its marks give way
+/// ([`title_and_marks`]): 80 px, nine letters and an ellipsis of its small
+/// text (`text_sm`, 14 px). With the UI font, "Port the t…" is 4.70 rem and
+/// "Test the pa…" 5.27 (measured).
+pub(crate) const ROW_TITLE_LEAST: Rems = Rems(5.);
+
+/// The line a one-line row's title and marks sit on: 22 px, as tall as
+/// the sidebar's title line, and under two 20 px pills, so a mark wrapped
+/// below it shows nothing.
+const ROW_LINE: Rems = Rems(1.375);
+
+/// A one-line row's `title`, cut to fit, then `marks` (a runtime's chip, a
+/// worktree's icon), on one line that takes the row's free width. The
+/// marks give way one at a time, from the last, each whole, before the
+/// title gets narrower than [`ROW_TITLE_LEAST`], and the title takes back
+/// the width they leave. Past that, with no mark left, the title gets
+/// narrower still, so what follows the line in the row stays whole.
+pub(crate) fn title_and_marks(title: impl Styled + IntoElement, marks: Vec<AnyElement>) -> Div {
+    // The marks that don't fit wrap onto lines below the first, which the
+    // line clips. A line breaks by the title's basis, its least; the
+    // title, first, then grows into the rest of its line, or shrinks when
+    // the line is narrower than that.
+    let title = title
+        .flex_1()
+        .flex_basis(ROW_TITLE_LEAST)
+        .min_w_0()
+        .truncate();
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .flex_1()
+        .min_w_0()
+        .h(ROW_LINE)
+        .overflow_hidden()
+        .child(title)
+        .children(
+            marks
+                .into_iter()
+                .map(|mark| div().flex_shrink_0().pl(space::PART).child(mark)),
+        )
+}
 
 /// The window's bands of controls: the sidebar's header, rail and footer,
 /// the title bar, the panel's header, and the composer's controls. Status
