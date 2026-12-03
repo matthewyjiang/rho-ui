@@ -45,6 +45,9 @@ pub(super) struct FakeBrowsers {
     calls: Vec<BrowserCall>,
     /// How many watches it has started, for their IDs.
     started: u64,
+    /// Whether the daemon was built without a browser, so its hello names
+    /// no [`rho_protocol::DaemonFeature::Browser`].
+    pub(super) none: bool,
 }
 
 #[derive(Debug)]
@@ -228,6 +231,27 @@ impl State {
         Ok(answer)
     }
 
+    /// Whether session `session`'s browser runs.
+    pub(super) fn browser_runs(&mut self, session: &SessionId) -> Result<bool, RpcError> {
+        let browser = self.session(session)?.browser.as_ref();
+        Ok(browser.is_some_and(|browser| browser.state == BrowserState::Running))
+    }
+
+    /// Shows session `session`'s browser `state`, with no tabs and its
+    /// driver unchanged, as rho's start for a person's take-over does
+    /// before it hands the browser over.
+    pub(super) fn start_browser(
+        &mut self,
+        session: &SessionId,
+        state: BrowserState,
+    ) -> Result<(), RpcError> {
+        let browser = self.session(session)?.browser.as_ref();
+        let driver = browser.map_or(BrowserDriver::Agent, |browser| browser.driver);
+        let started = SessionBrowser::new(state, Vec::new(), None, driver);
+        self.show_browser(session.as_str(), started);
+        Ok(())
+    }
+
     /// Gives session `id` the browser `browser`, as the daemon reports a
     /// change to its followers. Watches of a tab it no longer lists end, as
     /// do all of the session's once it stops running.
@@ -339,6 +363,12 @@ impl FakeDaemon {
         state.show_browser(id.as_str(), browser);
     }
 
+    /// Has the daemon's next hellos name no browser, as a rho before 3.10,
+    /// or one built without the browser feature, does.
+    pub fn without_browser(&self) {
+        self.service.lock().browsers.none = true;
+    }
+
     /// Has tab `tab` of session `id` draw a frame, sent to each of its
     /// watches the client's acks leave room for. Returns how many got it.
     pub fn draw_browser(&self, id: &UiSessionId, tab: &str) -> usize {
@@ -404,7 +434,8 @@ impl FakeDaemon {
 
 impl super::FakeSession {
     /// Publishes call `call` of browser tool `tool` with `input`, as rho
-    /// does: its card's header is the bare tool name, and once `finished`
+    /// does: its card is of the browser family, its header the bare tool
+    /// name, and once `finished`
     /// in a tab its content names the tab, then the element it acted on by
     /// ref, if it did.
     pub(super) fn browser_call(
@@ -431,7 +462,7 @@ impl super::FakeSession {
                 (ToolStatus::Completed, Some(content))
             }
         };
-        let card = super::card(status, ToolFamily::Default, ToolHeader::call(tool, None));
+        let card = super::card(status, ToolFamily::Browser, ToolHeader::call(tool, None));
         self.publish(SessionEvent::tool_call(ToolCallUpdate {
             id: ToolCallId::new(call),
             title: Some(tool.to_owned()),

@@ -8,8 +8,9 @@
 //! The surface shows the browser's current tab, or one a browser call's
 //! Show in the transcript asked for, until the agent moves, and marks where
 //! the agent's newest call acted ([`marks`]). While the agent drives, it
-//! is read-only: taking the browser over is always an explicit act (Take
-//! over), and then the person drives it from here ([`drive`]). The surface
+//! is read-only: the person takes it over with Take over, or by typing an
+//! address while it isn't running, and then drives it from here
+//! ([`drive`]). The surface
 //! watches its tab only while it is on screen and the browser runs, as a
 //! watch keeps the daemon's browser from unloading; a watch never starts
 //! the browser.
@@ -112,7 +113,7 @@ struct Viewing {
 enum Watch {
     Asking,
     Live(BrowserViewport),
-    /// The daemon refused it, or can't stream its browser: why.
+    /// The daemon refused it: why.
     Failed(SharedString),
     /// Its frames stopped: the tab closed, or the connection did.
     Ended,
@@ -202,10 +203,15 @@ impl BrowserSurface {
     /// connection now are: a new watch for another tab or connection, none
     /// while the tab is off screen or the browser isn't running.
     fn sync(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.driving(cx) {
+        let driving = self.driving(cx);
+        if !driving {
             self.stop_driving();
         }
         let browser = self.browser(cx);
+        // A refused address goes with the field that showed it.
+        if !driving && !takes_address(browser.as_ref()) && self.driving.opening.is_none() {
+            self.driving.url_refused = None;
+        }
         // The agent moved: the panel follows it again.
         let agent_on = browser.as_ref().map(|browser| &browser.current);
         if self
@@ -300,13 +306,7 @@ impl BrowserSurface {
         let (asking, session, shown) = (daemon.clone(), session.clone(), tab.clone());
         let task = cx.spawn(async move |this, cx| {
             let watch = match asking.watch_browser(&session, &shown, max.0, max.1).await {
-                Ok(Some(watch)) => watch,
-                Ok(None) => {
-                    let why = "This rho can't show its browser. Update rho to see it here.";
-                    let _ =
-                        this.update(cx, |this, cx| this.set_state(Watch::Failed(why.into()), cx));
-                    return;
-                }
+                Ok(watch) => watch,
                 Err(error) => {
                     let why = Watch::Failed(error.to_string().into());
                     let _ = this.update(cx, |this, cx| this.set_state(why, cx));
@@ -593,16 +593,45 @@ fn acting_state(
         .into_any_element()
 }
 
+/// A state of the browser said in one line under its icon: the address
+/// above says what to do.
+fn one_line(id: &'static str, icon: impl IntoElement, text: &'static str) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .flex_1()
+        .min_h_0()
+        .child(
+            Empty::new().h_full().header(
+                EmptyHeader::new()
+                    .media(EmptyMedia::new().child(icon))
+                    .description(EmptyDescription::new().child(text)),
+            ),
+        )
+        .into_any_element()
+}
+
+/// Whether the address takes a URL to start `browser`: none runs or
+/// starts, as rho's take-over starts a browser that isn't running. Each
+/// such state's [`no_tab`] says to enter an address, or why it stopped.
+fn takes_address(browser: Option<&SessionBrowser>) -> bool {
+    browser.is_none_or(|browser| {
+        !matches!(
+            browser.state,
+            BrowserState::Running | BrowserState::Starting
+        )
+    })
+}
+
 /// What the surface shows in place of a tab while `browser` has none to
 /// show: it isn't running, or has no tabs, when the person driving may
 /// open one with `new_tab`.
 fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>) -> AnyElement {
     let not_started = || {
-        state_of(
+        one_line(
             "browser-not-started",
             Icon::new(Lucide::Globe),
-            "No browser yet",
-            "The agent hasn't opened a page yet.",
+            "Enter an address to open a browser",
         )
     };
     let Some(browser) = browser else {
@@ -630,21 +659,17 @@ fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>) -> AnyE
             "Starting the browser…",
             "Its first start on a machine downloads it first, about 133 MB.",
         ),
-        // rho's idle unload (5 minutes) and restart (60 to 125 ms,
-        // measured in rho's browser PR) are its own: no field says them.
-        BrowserState::Unloaded => state_of(
+        // How long it sat idle is rho's `[browser] unload_idle_after`,
+        // which nothing on the wire says.
+        BrowserState::Unloaded => one_line(
             "browser-unloaded",
             Icon::new(Lucide::Globe),
-            "The browser is unloaded",
-            "It closed after 5 minutes without use, and its tabs closed with it. \
-             The agent's next browser call starts it again, in about a tenth of a second.",
+            "The browser closed after sitting idle",
         ),
-        BrowserState::Crashed => state_of(
+        BrowserState::Crashed => one_line(
             "browser-crashed",
             Icon::new(Lucide::TriangleAlert),
             "The browser crashed",
-            "It exited on its own, and its tabs closed with it. \
-             The agent's next browser call starts it again.",
         ),
         // Not started, or a state a newer daemon added.
         _ => not_started(),

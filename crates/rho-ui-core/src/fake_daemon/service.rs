@@ -65,8 +65,8 @@ use rho_protocol::{
     BrowserCloseParams, BrowserCloseResponse, BrowserControlDriver, BrowserControlParams,
     BrowserControlResponse, BrowserDriver, BrowserFrameAckParams, BrowserFrameAckResponse,
     BrowserFrames, BrowserInputParams, BrowserInputResponse, BrowserNavigateParams,
-    BrowserNavigateResponse, BrowserTabParams, BrowserTabResponse, BrowserUnwatchParams,
-    BrowserUnwatchResponse, BrowserWatchParams, BrowserWatchResponse,
+    BrowserNavigateResponse, BrowserState, BrowserTabParams, BrowserTabResponse,
+    BrowserUnwatchParams, BrowserUnwatchResponse, BrowserWatchParams, BrowserWatchResponse,
 };
 
 use super::{
@@ -991,6 +991,9 @@ impl Service for Fake {
         if state.job_pushes == JobLists::Pushed {
             features.insert(DaemonFeature::JobChanges);
         }
+        if !state.browsers.none {
+            features.insert(DaemonFeature::Browser);
+        }
         features
     }
 
@@ -1675,6 +1678,18 @@ impl Service for Fake {
             _ => BrowserDriver::Agent,
         };
         let call = BrowserCall::Control(params.driver);
+        // As rho, a person's take-over of a browser that isn't running
+        // starts it first, the driver unchanged, and answers once it runs.
+        if params.driver == BrowserControlDriver::User
+            && !self.lock().browser_runs(&params.session)?
+        {
+            self.lock()
+                .start_browser(&params.session, BrowserState::Starting)?;
+            let wait = self.lock().answer_holds.of(Answers::BrowserStarts).arrive();
+            hold::released(wait).await?;
+            self.lock()
+                .start_browser(&params.session, BrowserState::Running)?;
+        }
         self.lock()
             .drive_browser(&params.session, call, |browser| {
                 browser.driver = driver;

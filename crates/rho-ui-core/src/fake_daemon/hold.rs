@@ -23,6 +23,10 @@ pub enum Answers {
     /// `rho/session/attach`, followed once released, as on a slow link:
     /// its replay holds what the session published meanwhile.
     Attaches,
+    /// `rho/browser/control` taking over a browser that isn't running,
+    /// answered once released, as a slow start or download is: the browser
+    /// shows starting meanwhile.
+    BrowserStarts,
     /// `rho/mcp/probe`, answered once released, as a slow server's start
     /// is.
     McpProbes,
@@ -51,7 +55,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 9]);
+pub(super) struct Holds([Hold; 10]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -65,6 +69,7 @@ impl Holds {
             Answers::Attaches => 6,
             Answers::McpProbes => 7,
             Answers::AuthLists => 8,
+            Answers::BrowserStarts => 9,
         };
         &self.0[index]
     }

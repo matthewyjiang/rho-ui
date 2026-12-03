@@ -30,7 +30,7 @@ use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rho_protocol::display::{
     NotificationId, NotificationInfo, NotificationItem, NotificationSubject, NotificationTone,
-    NotificationUrgency,
+    NotificationUrgency, Presentation, ToolFamily,
 };
 use rho_protocol::{
     AnswerStop, CardTone, CompactionStatus, CompactionTrigger, JobState, Replay, Resolution, Seq,
@@ -391,6 +391,31 @@ impl ToolCall {
             .map(ToolCard::header)
             .filter(|header| !header.is_empty())
             .unwrap_or(&self.title)
+    }
+
+    /// Takes what `update` says of a browser call, before the rest of it:
+    /// rho marks every card of one, from its first, with the browser
+    /// family, and its title is the bare tool name
+    /// (`tools/browser/schema.rs`). Another title is another tool, whose
+    /// card says again whether it is a browser's; the same one keeps what
+    /// the input said.
+    fn read_browser_update(&mut self, update: &ToolCallUpdate) {
+        let title = update.title.as_deref().unwrap_or(&self.title);
+        if title != self.title {
+            self.browser = None;
+        }
+        let browser_card = match &update.display {
+            Some(Presentation::Card(card) | Presentation::SummaryCard(card)) => {
+                card.family == ToolFamily::Browser
+            }
+            _ => false,
+        };
+        if browser_card && self.browser.is_none() {
+            self.browser = Some(Box::new(BrowserStep::new(title)));
+        }
+        if let (Some(step), Some(input)) = (&mut self.browser, &update.raw_input) {
+            step.read_input(input);
+        }
     }
 
     /// What a call of one of rho's browser tools did: one line, the tab it
@@ -2235,17 +2260,9 @@ impl Session {
 
         let workspace = self.workspace.clone();
         let (at, tool) = self.tool_mut(update.id.as_str());
+        tool.read_browser_update(&update);
         if let Some(title) = update.title {
-            // A browser tool's title is its bare name (rho's
-            // `tools/browser/schema.rs`, `Action::name`); an update that
-            // says it again keeps what the call's input said.
-            if title != tool.title {
-                tool.browser = BrowserStep::new(&title).map(Box::new);
-            }
             tool.title = title;
-        }
-        if let (Some(step), Some(input)) = (&mut tool.browser, &update.raw_input) {
-            step.read_input(input);
         }
         if let Some(kind) = update.kind {
             tool.kind = match kind {

@@ -91,11 +91,9 @@ fn browse(name: &'static str) -> (Harness, SessionKey) {
         is_visible(window, "approval-allow-once")
     });
     ui.act(|window, cx| window.press("secondary-alt-b", cx));
-    // No browser call came: no Browser to open.
     ui.wait_until("the surface list", |window, _, _| {
         is_visible(window, "open-surface-files")
     });
-    ui.act(|window, _| assert!(!is_visible(window, "open-surface-browser")));
     ui.click("approval-allow-once");
     ui.wait_for_session("the turn to end", |session| {
         session.state() == &RunState::Idle
@@ -249,8 +247,8 @@ fn the_panel_follows_the_agents_tab() {
 }
 
 /// Each state of the browser without a tab to show says so, and takes its
-/// frame off screen. A tab loading shows a bar and its chip spins. Each is
-/// shot beside its mockup.
+/// frame off screen; one with no browser running takes an address. A tab
+/// loading shows a bar and its chip spins. Each is shot beside its mockup.
 #[test]
 fn the_browsers_states_without_a_tab_say_why() {
     let (mut ui, key) = browse("browser-states");
@@ -263,23 +261,45 @@ fn the_browsers_states_without_a_tab_say_why() {
     park_pointer(&mut ui);
     ui.shot("loading");
 
+    // An unloaded or crashed browser takes an address, which starts it
+    // again; one the agent starts, or drives, doesn't.
     let states = [
         (
             stopped(BrowserState::Starting),
             "browser-starting",
             "starting",
+            false,
         ),
-        (stopped(BrowserState::Running), "browser-no-tabs", "no-tabs"),
+        (
+            stopped(BrowserState::Running),
+            "browser-no-tabs",
+            "no-tabs",
+            false,
+        ),
+        (
+            stopped(BrowserState::NotStarted),
+            "browser-not-started",
+            "not-started",
+            true,
+        ),
         (
             stopped(BrowserState::Unloaded),
             "browser-unloaded",
             "unloaded",
+            true,
         ),
-        (stopped(BrowserState::Crashed), "browser-crashed", "crashed"),
+        (
+            stopped(BrowserState::Crashed),
+            "browser-crashed",
+            "crashed",
+            true,
+        ),
     ];
-    for (browser, id, shot) in states {
+    for (browser, id, shot, takes_address) in states {
         ui.fake().set_browser(&key.id, browser);
-        ui.wait_until(id, |window, _, _| is_visible(window, id));
+        ui.wait_until(id, |window, _, _| {
+            is_visible(window, id) && is_visible(window, "browser-url-field") == takes_address
+        });
         let app = ui.app.clone();
         assert!(
             ui.cx.update(|cx| app.read(cx).browser_frame(cx)).is_none(),
@@ -325,14 +345,19 @@ fn actions(fake: &FakeDaemon) -> Vec<BrowserCall> {
 }
 
 /// Hides the sidebar and drags the panel's edge to the window's middle,
-/// as wide as the mockups draw it, then waits for its frame.
-fn widen_panel(ui: &mut Harness) {
+/// as wide as the mockups draw it.
+fn drag_panel_wide(ui: &mut Harness) {
     ui.click("toggle-sidebar");
     let edge = ui.bounds_of("right-panel");
     let from = point(edge.left() + px(2.), edge.center().y);
     let window = ui.bounds_of("browser").right();
     ui.act(|w, cx| w.drag(from, point(window * 0.45, from.y), cx));
     ui.cx.advance_clock(Duration::from_secs(1));
+}
+
+/// As [`drag_panel_wide`], then waits for the tab's frame at that size.
+fn widen_panel(ui: &mut Harness) {
+    drag_panel_wide(ui);
     ui.wait_for_daemon(
         "a watch of the wider panel",
         |fake| matches!(open_watches(fake).as_slice(), [watch] if watch.max_width > 1000),
@@ -738,5 +763,104 @@ fn show_views_the_tab_a_browser_call_acted_in() {
     fake(&ui, running(&["tab-1", "tab-3"], "tab-3"));
     ui.wait_until("Show greyed out", |window, _, _| {
         window.find("browser-show").disabled() == Some(true)
+    });
+}
+
+/// With no browser, the address takes a URL: Enter takes the browser
+/// over, which starts it, and once rho hands it over, opens the URL in a
+/// new tab.
+#[test]
+fn a_person_opens_a_page_to_start_the_browser() {
+    let mut ui = Harness::start("browser-open", Script::default());
+    new_session_with(&mut ui, "hello");
+    ui.wait_until("the approval card", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the turn to end", |session| {
+        session.state() == &RunState::Idle
+    });
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.click("open-surface-browser");
+    ui.wait_until("an address to type", |window, _, _| {
+        is_visible(window, "browser-not-started") && is_visible(window, "browser-url-field")
+    });
+    drag_panel_wide(&mut ui);
+    park_pointer(&mut ui);
+    ui.shot("not-started");
+
+    ui.fake().hold(Answers::BrowserStarts);
+    ui.click("browser-url-field");
+    ui.act(|window, cx| window.input("widgets.acme.test/docs", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    // rho starts it before it hands it over, and answers then: the
+    // address keeps what was typed, and no tab opens yet.
+    ui.wait_until("the browser starting", |window, _, _| {
+        is_visible(window, "browser-starting") && is_visible(window, "browser-url-field")
+    });
+    assert_eq!(actions(ui.fake()), [], "nothing opens before it runs");
+    park_pointer(&mut ui);
+    ui.shot("starting");
+
+    ui.fake().release(Answers::BrowserStarts);
+    let url = BrowserDestination::Url {
+        url: "widgets.acme.test/docs".into(),
+    };
+    ui.wait_for_daemon("the page in a new tab", |fake| {
+        actions(fake)
+            == [
+                BrowserCall::Control(BrowserControlDriver::User),
+                BrowserCall::Tab(BrowserTabAction::New),
+                BrowserCall::Navigate("tab-1".into(), url.clone()),
+            ]
+    });
+    ui.wait_for_session("the person's page", |session| {
+        session.browser().is_some_and(|browser| {
+            browser.driver == BrowserDriver::User
+                && browser.tabs.iter().any(|tab| tab.url == BROWSE_URL)
+        })
+    });
+    ui.wait_until("the page", |window, _, _| {
+        is_visible(window, "browser-frame")
+    });
+    park_pointer(&mut ui);
+    ui.shot("opened");
+}
+
+/// A daemon whose hello names no browser, a rho before 3.10 or one built
+/// without it, gets Browser greyed in +, saying why, and no Browser tab.
+#[test]
+fn a_rho_without_a_browser_greys_browser_out() {
+    let fake = FakeDaemon::start(Script::default());
+    fake.without_browser();
+    keep(&fake, &["s1", "old"]);
+    let mut ui = Harness::open(
+        "browser-none",
+        fake.target(),
+        Some(fake),
+        Projects::default(),
+    );
+    new_session_with(&mut ui, "hello");
+    ui.wait_until("the approval card", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.wait_until("the surface list", |window, _, _| {
+        is_visible(window, "open-surface-browser")
+    });
+    let has_browser = ui.cx.update(|cx| {
+        let view = ui.app.read(cx).active_session().expect("a session is open");
+        view.read(cx).daemon().info().has_browser()
+    });
+    assert!(!has_browser, "the daemon named no browser");
+    ui.act(|window, cx| window.hover("open-surface-browser", cx));
+    // Past the tooltip's delay, so the shot shows why.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("greyed");
+    // A list row says nothing of being disabled: a click opens nothing.
+    ui.act(|window, cx| window.click("open-surface-browser", cx));
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "panel-tab-browser"));
+        assert!(is_visible(window, "panel-surface-list"));
     });
 }
