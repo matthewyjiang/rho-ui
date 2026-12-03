@@ -86,7 +86,8 @@ fn card_of(ui: &mut Harness, child: &str, part: &str) -> Option<SharedString> {
 
 /// A subagent and a session its parent started each show as a card after
 /// the call that started them, saying what they are and do as their rows
-/// in the Agents tab do, and marking a PR as the sidebar does. The
+/// in the Agents tab do, and marking a PR as the sidebar does. Once the
+/// calls between them fold away, the two share a box. The
 /// subagent's result joins its card as it arrives, and a click anywhere on
 /// the card opens the subagent's session under its parent's.
 #[test]
@@ -126,15 +127,18 @@ fn a_childs_card_shows_what_it_returned_and_opens_it() {
         .edit_pull_requests(&SessionId::from(AGENTS_SESSION), |set| {
             set.linked.push(link);
         });
+    let started = card_of(&mut ui, AGENTS_SESSION, "").expect("its card");
     let started_pr = card_of(&mut ui, AGENTS_SESSION, "-pr").expect("its card");
     ui.wait_for_label(
         Box::leak(started_pr.to_string().into_boxed_str()),
         "#19, checks passing",
     );
-    // The finished turn's working folds away.
+    // The finished turn's working folds away, and the two cards share a
+    // box, which counts them. Opened, the working parts them again.
     ui.frame();
     ui.cx.advance_clock(Duration::from_secs(1));
-    shoot_unhovered(&mut ui, "cards");
+    let cards = [subagent(&mut ui, ""), started];
+    share_a_box_until_the_working_opens(&mut ui, &cards);
 
     ui.fake().finish_subagent(&parent);
     let result = subagent(&mut ui, "-result");
@@ -177,6 +181,40 @@ fn a_childs_card_shows_what_it_returned_and_opens_it() {
         session.id().as_str() == "sub-1"
     });
     ui.act(|window, _| assert!(is_visible(window, "title-parent-0")));
+}
+
+/// The two `cards` of a finished turn share a box, whose header counts
+/// them, while its working is folded. Opened, the working parts them;
+/// folded again, they share it again, each measured anew.
+fn share_a_box_until_the_working_opens(ui: &mut Harness, cards: &[SharedString; 2]) {
+    let group: &'static str = Box::leak(format!("{}-group", cards[0]).into_boxed_str());
+    ui.wait_for_label(group, "2 agents · 2 working");
+    // Whether the second card starts where the first ends.
+    let touching = |window: &Window| {
+        let [first, second] = cards.clone().map(|card| window.find(card).bounds());
+        first.bottom() == second.top()
+    };
+    // Past the fold's spring.
+    let settle = |ui: &mut Harness| {
+        ui.frame();
+        ui.cx.advance_clock(Duration::from_secs(1));
+        ui.frame();
+    };
+    ui.act(|window, _| assert!(touching(window), "one box"));
+    shoot_unhovered(ui, "cards");
+    ui.click("worked-0");
+    settle(ui);
+    ui.act(|window, _| {
+        assert!(!is_visible(window, group), "no header");
+        assert!(!touching(window), "the working between them");
+    });
+    shoot_unhovered(ui, "apart");
+    ui.click("worked-0");
+    settle(ui);
+    ui.act(|window, _| {
+        assert!(is_visible(window, group), "the header back");
+        assert!(touching(window), "one box again");
+    });
 }
 
 /// Sends "subagent" in a new session, which starts one and ends its turn

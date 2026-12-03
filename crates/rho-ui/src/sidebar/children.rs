@@ -7,7 +7,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement,
+    div, rems, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity,
 };
 use rho_ui_core::{Child, ChildRole, Runtime};
@@ -111,28 +111,15 @@ impl SidebarView {
             Fold::Showing => None,
         };
         let counts = line.counts;
-        let count = match counts.agents {
-            1 => "1 agent".to_owned(),
-            agents => format!("{agents} agents"),
-        };
         // As their rows say it, in their colors.
-        let parts = [
-            (counts.waiting, theme.warning, "needs you", "need you"),
-            (counts.done, theme.success, "done", "done"),
-            (counts.working, theme.blue, "working", "working"),
-        ];
-        let parts: Vec<_> = parts
-            .into_iter()
-            .filter(|&(n, ..)| n > 0)
-            .map(|(n, color, one, many)| {
-                let word = if n == 1 { one } else { many };
-                (color, format!("{n} {word}"))
-            })
-            .collect();
-        let label = std::iter::once(count.clone())
-            .chain(parts.iter().map(|(_, part)| part.clone()))
-            .collect::<Vec<_>>()
-            .join(" · ");
+        let (label, words) = tally_words(
+            counts.agents,
+            &[
+                (counts.waiting, theme.warning, "needs you", "need you"),
+                (counts.done, theme.success, "done", "done"),
+                (counts.working, theme.blue, "working", "working"),
+            ],
+        );
         let key = starter.id.clone();
         let line = nested_line(
             SharedString::from(format!("{}-fold", starter.element_id)),
@@ -143,15 +130,46 @@ impl SidebarView {
         .when(line.fold != Fold::Showing, |this| {
             this.on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(&key, cx)))
         })
-        .child(count)
-        .children(parts.into_iter().map(|(color, part)| {
+        .children(words);
+        nested_slot(line)
+    }
+}
+
+/// How many agents there are, then each part of them `parts` counts, as
+/// (count, color, word for one, word for more), in words and as the
+/// elements that say it: "5 agents · 1 needs you · 2 working", each part
+/// in its color. A part of none is left out. A fold line and the header of
+/// a box of children's cards count alike.
+pub(crate) fn tally_words(
+    agents: usize,
+    parts: &[(usize, Hsla, &str, &str)],
+) -> (String, Vec<AnyElement>) {
+    let count = match agents {
+        1 => "1 agent".to_owned(),
+        agents => format!("{agents} agents"),
+    };
+    let parts: Vec<_> = parts
+        .iter()
+        .filter(|&&(n, ..)| n > 0)
+        .map(|&(n, color, one, many)| {
+            let word = if n == 1 { one } else { many };
+            (color, format!("{n} {word}"))
+        })
+        .collect();
+    let label = std::iter::once(count.clone())
+        .chain(parts.iter().map(|(_, part)| part.clone()))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let words = std::iter::once(count.into_any_element())
+        .chain(parts.into_iter().map(|(color, part)| {
             h_flex()
                 .gap_1()
                 .child("·")
                 .child(div().text_color(color).child(part))
-        }));
-        nested_slot(line)
-    }
+                .into_any_element()
+        }))
+        .collect();
+    (label, words)
 }
 
 /// How a child of `role` ends, as element `id`'s `-ends`: an icon, and

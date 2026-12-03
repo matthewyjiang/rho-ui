@@ -3,7 +3,8 @@
 //! line, as its row in the Agents tab: how it ends, its title, the agent
 //! it names and its runtime, its PR and what it is doing, then a button
 //! that opens it, as the whole row does. A subagent's result takes a
-//! second line.
+//! second line. Children started back to back share one box, under a
+//! header that counts them ([`Stretch`]).
 
 use std::rc::Rc;
 
@@ -13,21 +14,25 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     list::ListItem,
-    v_flex, ActiveTheme as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _, Theme,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled,
 };
-use rho_ui_core::{CallLink, Child, ChildCall, ChildRole, NoticeTone, PullRequestSummary, Runtime};
+use rho_ui_core::{
+    CallLink, Child, ChildCall, ChildRole, Entry, NoticeTone, PullRequestSummary, Row, RunEnd,
+    Runtime,
+};
 
+use super::Transcript;
 use crate::design::{self, space};
 use crate::pr_mark::{mark_label, pr_mark};
 use crate::pull_requests::Mark;
 use crate::rail::{Link, OpenHandler};
 use crate::session_list::{plain_title, Status};
-use crate::sidebar::{self, child_marks, ends_mark};
+use crate::sidebar::{self, child_marks, ends_mark, tally_words};
 
 /// How strongly a card that needs the user is tinted with the theme's
 /// warning color: as faint as a hover, so its state word still reads.
@@ -76,6 +81,69 @@ impl LinkedPr {
     }
 }
 
+/// Where a child's card stands in its box: children whose cards follow
+/// one another, with nothing between them but what folded away, share
+/// one. Each card is a row of the transcript, so each draws its own
+/// stretch of the box: its sides, the line above it, and the box's top or
+/// bottom at its ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stretch {
+    /// A child alone, in a box of its own.
+    Alone,
+    /// The first of several, under the box's header, which counts them.
+    First(Tally),
+    /// Between two others.
+    Middle,
+    /// The last of several.
+    Last,
+}
+
+/// How many children a box holds, and how many of them need the user,
+/// failed, are done and work: its header says them as the sidebar's fold
+/// line does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    agents: usize,
+    needs_you: usize,
+    failed: usize,
+    done: usize,
+    working: usize,
+}
+
+impl Tally {
+    /// The tally of children doing `statuses`.
+    pub(crate) fn of(statuses: impl IntoIterator<Item = Option<Status>>) -> Self {
+        statuses
+            .into_iter()
+            .fold(Self::default(), |mut tally, status| {
+                tally.agents += 1;
+                // As the sidebar's fold line counts its rows: one that
+                // can't restore needs the user, and one that waits for a
+                // slot works as soon as it has one.
+                let Some(status) = status else {
+                    return tally;
+                };
+                match status {
+                    Status::NeedsYou(_) | Status::CantRestore => tally.needs_you += 1,
+                    Status::Ended(RunEnd::Failed) => tally.failed += 1,
+                    Status::Done | Status::Ended(RunEnd::Done) => tally.done += 1,
+                    Status::Working(_) | Status::Queued(_) => tally.working += 1,
+                    Status::Background | Status::Watching | Status::Ended(RunEnd::Stopped) => {}
+                }
+                tally
+            })
+    }
+}
+
+/// What `call`'s child is doing: as the sidebar says, else, once rho no
+/// longer lists a subagent's run, as its result says it ended.
+pub(crate) fn status(call: &ChildCall, linked: Option<&Linked>) -> Option<Status> {
+    match linked {
+        Some(linked) if linked.listed => linked.status,
+        _ => call.result().map(|result| Status::Ended(result.end)),
+    }
+}
+
 /// What `call`'s child is called: as the sidebar titles its session, else
 /// as the call does until it lists it; without the Markdown a first
 /// prompt brings ([`plain_title`]).
@@ -89,12 +157,14 @@ pub(crate) fn title(call: &ChildCall, linked: Option<&Linked>) -> SharedString {
 /// The card of `call`, entry `ix`, with what the sidebar says or last said
 /// of its session, if it ever listed it: titled by the call until it does.
 /// It shows [`excerpt`] of a result, and how the run ended once the
-/// sidebar no longer says. `open` opens its session.
+/// sidebar no longer says. `stretch` is its place in its box; `open`
+/// opens its session.
 pub(crate) fn render(
     ix: usize,
     call: &ChildCall,
     linked: Option<&Linked>,
     excerpt: Option<SharedString>,
+    stretch: Stretch,
     open: &OpenHandler,
     cx: &App,
 ) -> AnyElement {
@@ -104,13 +174,7 @@ pub(crate) fn render(
     let failed = call
         .result()
         .is_some_and(|result| result.tone == NoticeTone::Error);
-    // Once rho no longer lists a subagent's run, its result says how it
-    // ended.
-    let ended = || call.result().map(|result| Status::Ended(result.end));
-    let status = match linked {
-        Some(linked) if linked.listed => linked.status,
-        _ => ended(),
-    };
+    let status = status(call, linked);
     let asks = matches!(status, Some(Status::NeedsYou(_)));
     let open_label = if asks { "Open to answer" } else { "Open" };
     let title = title(call, linked);
@@ -164,24 +228,29 @@ pub(crate) fn render(
                     .child(open_button(&id, target, open_label, open)),
             )
         });
-    // A card shows only a child a call started.
-    let role = match call.link() {
-        CallLink::Subagent { .. } => ChildRole::Delegated,
-        CallLink::Started(_) | CallLink::Named(_) => ChildRole::Started,
+    let glyph = lead(&id, call.link(), theme);
+    let header = match stretch {
+        Stretch::First(tally) => Some(header(&id, tally, cx)),
+        Stretch::Alone | Stretch::Middle | Stretch::Last => None,
     };
-    let glyph = ends_mark(&id, role, theme)
-        .h(design::ROW_LINE)
-        .flex()
-        .items_center()
-        .mr(space::PART);
-    ListItem::new(id)
+    let radius = theme.radius_lg;
+    let item = ListItem::new(id)
         .accessibility_label(title)
         .min_h(design::LIST_ROW)
         .pl_3()
         .pr_1p5()
-        .border_1()
+        .border_x_1()
         .border_color(theme.border)
-        .rounded(theme.radius_lg)
+        .map(|item| match stretch {
+            // The header draws the line above it.
+            Stretch::First(_) => item,
+            Stretch::Alone => item.border_t_1().rounded_t(radius),
+            // The line between it and the one above.
+            Stretch::Middle | Stretch::Last => item.border_t_1(),
+        })
+        .when(matches!(stretch, Stretch::Alone | Stretch::Last), |item| {
+            item.border_b_1().rounded_b(radius)
+        })
         // One that can't open yet, as a subagent rho hasn't named a
         // session for, takes no hover or click.
         .disabled(target.is_none())
@@ -197,7 +266,53 @@ pub(crate) fn render(
         .when_some(target, |item, target| {
             let open = Rc::clone(open);
             item.on_click(move |_, window, cx| open(&target, window, cx))
-        })
+        });
+    v_flex().children(header).child(item).into_any_element()
+}
+
+/// How the child ends, leading its card on its title's line.
+fn lead(id: &SharedString, link: &CallLink, theme: &Theme) -> impl IntoElement {
+    // A card shows only a child a call started.
+    let role = match link {
+        CallLink::Subagent { .. } => ChildRole::Delegated,
+        CallLink::Started(_) | CallLink::Named(_) => ChildRole::Started,
+    };
+    ends_mark(id, role, theme)
+        .h(design::ROW_LINE)
+        .flex()
+        .items_center()
+        .mr(space::PART)
+}
+
+/// The top of a box of several children, `id` the first's: how many it
+/// holds, and how many need the user, failed, are done and work, in their
+/// state's colors, as the sidebar's fold line counts them.
+fn header(id: &SharedString, tally: Tally, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (label, words) = tally_words(
+        tally.agents,
+        &[
+            (tally.needs_you, theme.warning, "needs you", "need you"),
+            (tally.failed, theme.danger, "failed", "failed"),
+            (tally.done, theme.success, "done", "done"),
+            (tally.working, theme.blue, "working", "working"),
+        ],
+    );
+    h_flex()
+        .id(SharedString::from(format!("{id}-group")))
+        .test_support()
+        .aria_label(label)
+        .min_w_0()
+        .flex_wrap()
+        .gap_1()
+        .px_3()
+        .py_1()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .border_1()
+        .border_color(theme.border)
+        .rounded_t(theme.radius_lg)
+        .children(words)
         .into_any_element()
 }
 
@@ -213,6 +328,88 @@ fn pr_part(id: &SharedString, mark: &Mark<'_>, cx: &App) -> AnyElement {
         .text_color(cx.theme().muted_foreground)
         .child(pr_mark(mark, cx.theme()))
         .into_any_element()
+}
+
+impl Transcript {
+    /// The child's card row `row` shows, if it shows one, with its entry.
+    pub(super) fn child_at<'a>(
+        &self,
+        row: usize,
+        entries: &'a [Entry],
+    ) -> Option<(usize, &'a ChildCall)> {
+        let Row::Message(entry) = self.timeline.rows().get(row)? else {
+            return None;
+        };
+        match entries.get(*entry)? {
+            Entry::Child(call) => Some((*entry, call)),
+            _ => None,
+        }
+    }
+
+    /// Whether `row` takes no room: it folded away with its finished
+    /// turn's working.
+    fn is_folded_away(&self, row: usize, entries: &[Entry]) -> bool {
+        self.timeline.turn_of(row).is_some_and(|turn| {
+            self.is_finished(turn)
+                && self
+                    .worked
+                    .get(turn)
+                    .is_some_and(|worked| !worked.is_open())
+                && self.folds_in_working(turn, row, entries)
+        })
+    }
+
+    /// The nearest row above `row` that takes room. It costs the rows that
+    /// folded away between them, each a walk of its turn's working.
+    pub(super) fn shown_above(&self, row: usize, entries: &[Entry]) -> Option<usize> {
+        (0..row)
+            .rev()
+            .find(|&above| !self.is_folded_away(above, entries))
+    }
+
+    /// The nearest row below `row` that takes room.
+    fn shown_below(&self, row: usize, entries: &[Entry]) -> Option<usize> {
+        (row + 1..self.timeline.rows().len()).find(|&below| !self.is_folded_away(below, entries))
+    }
+
+    /// The child's card that shares a box with the one at `row`, above it:
+    /// the row that shows above it, if that is a child's card too.
+    pub(super) fn box_above(&self, row: usize, entries: &[Entry]) -> Option<usize> {
+        self.shown_above(row, entries)
+            .filter(|&above| self.child_at(above, entries).is_some())
+    }
+
+    /// The child's card that shares a box with the one at `row`, below it.
+    pub(super) fn box_below(&self, row: usize, entries: &[Entry]) -> Option<usize> {
+        self.shown_below(row, entries)
+            .filter(|&below| self.child_at(below, entries).is_some())
+    }
+
+    /// The first row of the box of the child's card at `row`.
+    pub(super) fn box_start(&self, row: usize, entries: &[Entry]) -> usize {
+        std::iter::successors(Some(row), |&row| self.box_above(row, entries))
+            .last()
+            .unwrap_or(row)
+    }
+
+    /// Where the child's card at `row` stands in its box. The first of
+    /// several counts what the box holds, which walks the box.
+    pub(super) fn stretch(&self, row: usize, entries: &[Entry]) -> Stretch {
+        let above = self.box_above(row, entries).is_some();
+        let below = self.box_below(row, entries).is_some();
+        match (above, below) {
+            (false, false) => Stretch::Alone,
+            (false, true) => {
+                let statuses =
+                    std::iter::successors(Some(row), |&row| self.box_below(row, entries))
+                        .filter_map(|row| self.child_at(row, entries))
+                        .map(|(_, call)| status(call, self.linked(call)));
+                Stretch::First(Tally::of(statuses))
+            }
+            (true, true) => Stretch::Middle,
+            (true, false) => Stretch::Last,
+        }
+    }
 }
 
 /// The gist of what `call`'s subagent returned, if it did: the result's

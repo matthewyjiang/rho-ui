@@ -140,7 +140,7 @@ fn top_row() -> Rems {
 }
 
 mod children;
-pub(crate) use children::{child_marks, ends_mark};
+pub(crate) use children::{child_marks, ends_mark, tally_words};
 mod filter;
 mod rail;
 

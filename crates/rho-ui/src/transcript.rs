@@ -78,6 +78,7 @@ use crate::{
     workspaces::Workspaces,
 };
 pub(crate) use child_card::{Linked, LinkedPr};
+
 use find::{CardPart, Field, Find};
 pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
 use moves::{Moves, Offer};
@@ -672,13 +673,17 @@ impl Transcript {
     /// Whether `row` of `turn` folds behind the turn's "Worked for" line
     /// once the turn ends. A compaction stays out, as the model sees what
     /// came before it only as a summary, which matters after the turn too;
-    /// so does a child's card, as the child goes on after the turn.
+    /// so does a child's card, as the child goes on after the turn, and a
+    /// surface, which stays usable (see [`Self::render_item`]).
     fn folds_in_working(&self, turn: usize, row: usize, entries: &[Entry]) -> bool {
         let working = self.timeline.working(turn);
         let stays = matches!(
             self.timeline.rows().get(row),
             Some(Row::Message(entry))
-                if matches!(entries.get(*entry), Some(Entry::Compaction(_) | Entry::Child(_)))
+                if matches!(
+                    entries.get(*entry),
+                    Some(Entry::Compaction(_) | Entry::Child(_) | Entry::Surface(_))
+                )
         );
         working.is_some_and(|rows| rows.contains(&row)) && !stays
     }
@@ -783,6 +788,14 @@ impl Transcript {
                 self.remeasure(self.run_of(before, entries), cx);
             }
         }
+        // A child's card added under another joins its box: the box's
+        // first card counts it, and the one above loses its gap.
+        let first_new = rows - synced.added;
+        if synced.added > 0 && self.child_at(first_new, entries).is_some() {
+            if let Some(above) = self.box_above(first_new, entries) {
+                self.remeasure(self.box_start(above, entries)..first_new, cx);
+            }
+        }
         self.find_changed(seen_entries..entries.len(), entries, cx);
     }
 
@@ -817,8 +830,12 @@ impl Transcript {
     /// Whether `row` keeps a gap below it. Rows do, but a rail row only at
     /// the end of its run, and not above a wake it explains: that wake's
     /// turn header keeps the gap above itself, so the gap folds away with
-    /// the header of a turn that has no working.
+    /// the header of a turn that has no working. A child's card keeps none
+    /// above another in its box.
     fn keeps_gap_below(&self, row: usize, entries: &[Entry]) -> bool {
+        if self.child_at(row, entries).is_some() {
+            return self.box_below(row, entries).is_none();
+        }
         let gap_goes_on =
             self.card_at(row + 1, entries).is_some() || self.is_explained_wake(row + 1, entries);
         self.card_at(row, entries).is_none() || !gap_goes_on
@@ -869,6 +886,12 @@ impl Transcript {
                 None => last..rows,
             };
             self.remeasure(run, cx);
+            // A box of children's cards may have lost its last ones.
+            if let Some(child) = self.shown_above(rows, entries) {
+                if self.child_at(child, entries).is_some() {
+                    self.remeasure(self.box_start(child, entries)..rows, cx);
+                }
+            }
         }
     }
 
@@ -1380,7 +1403,8 @@ impl Transcript {
                         .or_insert_with(|| child_card::excerpt(call))
                         .clone();
                     let linked = self.linked(call);
-                    child_card::render(*entry, call, linked, excerpt, &handlers.open, cx)
+                    let stretch = self.stretch(row, entries);
+                    child_card::render(*entry, call, linked, excerpt, stretch, &handlers.open, cx)
                 }
                 message => {
                     let attachments = self.attachments.get(*entry).map_or(&[][..], Vec::as_slice);
