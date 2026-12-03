@@ -66,7 +66,8 @@ use rho_protocol::{
     BrowserControlResponse, BrowserDriver, BrowserFrameAckParams, BrowserFrameAckResponse,
     BrowserFrames, BrowserInputParams, BrowserInputResponse, BrowserNavigateParams,
     BrowserNavigateResponse, BrowserState, BrowserTabParams, BrowserTabResponse,
-    BrowserUnwatchParams, BrowserUnwatchResponse, BrowserWatchParams, BrowserWatchResponse,
+    BrowserUnwatchParams, BrowserUnwatchResponse, BrowserViewportParams, BrowserViewportResponse,
+    BrowserWatchParams, BrowserWatchResponse,
 };
 
 use super::{
@@ -1676,11 +1677,18 @@ impl Service for Fake {
         &self,
         params: BrowserControlParams,
     ) -> Result<BrowserControlResponse, RpcError> {
-        let driver = match params.driver {
-            BrowserControlDriver::User => BrowserDriver::User,
-            _ => BrowserDriver::Agent,
+        let (driver, viewport) = match params.driver {
+            BrowserControlDriver::User => (BrowserDriver::User, params.viewport),
+            // As rho, the agent's tabs keep the daemon's size.
+            _ if params.viewport.is_some() => {
+                return Err(RpcError::new(
+                    ErrorCode::InvalidParams,
+                    "a hand-back names no viewport",
+                ));
+            }
+            _ => (BrowserDriver::Agent, None),
         };
-        let call = BrowserCall::Control(params.driver);
+        let call = BrowserCall::Control(params.driver, params.viewport);
         // As rho, a person's take-over of a browser that isn't running
         // starts it first, the driver unchanged, and answers once it runs.
         if params.driver == BrowserControlDriver::User
@@ -1693,12 +1701,35 @@ impl Service for Fake {
             self.lock()
                 .start_browser(&params.session, BrowserState::Running)?;
         }
-        self.lock()
-            .drive_browser(&params.session, call, |browser| {
-                browser.driver = driver;
-                Ok(())
-            })?;
-        Ok(BrowserControlResponse::default())
+        let mut state = self.lock();
+        state.drive_browser(&params.session, call, |browser| {
+            browser.driver = driver;
+            Ok(())
+        })?;
+        // A take-over without a viewport keeps the tabs' size.
+        let viewport = match (driver, viewport) {
+            (BrowserDriver::User, None) => state.viewport_of(params.session.as_str()),
+            (_, viewport) => state.size_tabs(&params.session, viewport),
+        };
+        Ok(BrowserControlResponse::new(viewport))
+    }
+
+    async fn browser_viewport(
+        &self,
+        params: BrowserViewportParams,
+    ) -> Result<BrowserViewportResponse, RpcError> {
+        let (applied, wait) = {
+            let mut state = self.lock();
+            let call = BrowserCall::Viewport(params.viewport);
+            state.drive_browser(&params.session, call, |_| Ok(()))?;
+            let applied = state.size_tabs(&params.session, Some(params.viewport));
+            (
+                applied,
+                state.answer_holds.of(Answers::BrowserViewports).arrive(),
+            )
+        };
+        hold::released(wait).await?;
+        Ok(BrowserViewportResponse::new(applied))
     }
 
     async fn browser_input(

@@ -10,7 +10,7 @@
 //! the agent's newest call acted ([`marks`]). While the agent drives, it
 //! is read-only: the person takes it over with Take over, or by typing an
 //! address while it isn't running, and then drives it from here
-//! ([`drive`]). The surface
+//! ([`drive`]), the page rendered at the panel's size. The surface
 //! watches its tab only while it is on screen and the browser runs, as a
 //! watch keeps the daemon's browser from unloading; a watch never starts
 //! the browser.
@@ -36,17 +36,18 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, img, rems, size, AnyElement, AppContext as _, AsyncApp, Context, DevicePixels,
-    DispatchPhase, ElementInputHandler, Entity, ImageSource, InteractiveElement as _, IntoElement,
-    MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, Render, SharedString,
-    Size, Styled as _, StyledImage as _, Subscription, Task, WeakEntity, Window,
+    canvas, div, img, rems, size, transparent_black, AnyElement, AppContext as _, AsyncApp,
+    Context, DevicePixels, DispatchPhase, ElementInputHandler, Entity, ImageSource,
+    InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    ParentElement as _, Render, SharedString, Size, Styled, StyledImage as _, Subscription, Task,
+    WeakEntity, Window,
 };
 use rho_ui_core::{
     BrowserDriver, BrowserState, BrowserViewport, BrowserWatch, Daemon, SessionBrowser, SessionId,
 };
 
 pub(crate) use self::drive::KEY_CONTEXT;
-use self::frame::{decode, Ack, Frames};
+use self::frame::{decode, Ack, Frame, Frames};
 use super::{followed, Visibility};
 use crate::{
     design::{space, IconLine},
@@ -77,7 +78,8 @@ pub(crate) struct BrowserSurface {
     frames: Frames,
     /// The ack the frame on screen is owed once painted.
     owed: Option<Ack>,
-    /// The frame's area as last laid out, in device pixels.
+    /// The frame's area as last laid out, in device pixels, whether a tab
+    /// shows or not.
     area: Rc<Cell<Option<(u32, u32)>>>,
     /// Waits for the area to keep its size, before watching again for it.
     resize: Option<Task<()>>,
@@ -249,12 +251,14 @@ impl BrowserSurface {
         cx.notify();
     }
 
-    /// Notes the frame's area laid out at `area` device pixels, and
-    /// [`Self::refit`]s the watch to it.
+    /// Notes the frame's area laid out at `area` device pixels, sizes the
+    /// tabs to it while the person drives, and [`Self::refit`]s the watch
+    /// to it.
     fn laid_out(&mut self, area: (u32, u32), cx: &mut Context<'_, Self>) {
         if self.area.replace(Some(area)) == Some(area) {
             return;
         }
+        self.size_tabs(cx);
         if self.watch.is_none() {
             // The first layout: what to watch for is known now.
             self.sync(cx);
@@ -343,6 +347,8 @@ impl BrowserSurface {
     ) {
         while let Some(frame) = watch.next_frame().await {
             let seq = frame.seq;
+            // A rho before 3.11 names none: its tabs keep the watch's.
+            let viewport = frame.viewport.unwrap_or_else(|| watch.viewport());
             let image = cx.background_spawn(async move { decode(&frame) }).await;
             let ack = Ack {
                 daemon: daemon.clone(),
@@ -353,13 +359,29 @@ impl BrowserSurface {
             // daemon sends the next.
             let shown = this.update(cx, |this, cx| {
                 if let Some(image) = image {
-                    this.frames.show(&tab, image);
+                    this.frames.show(&tab, Frame { image, viewport });
                 }
                 this.owed = Some(ack);
+                this.resized(viewport, cx);
                 cx.notify();
             });
             if shown.is_err() {
                 return;
+            }
+        }
+    }
+
+    /// Notes that the watched tab renders at `viewport` now, as a person
+    /// resized it or handed it back, and [`Self::refit`]s the watch to it.
+    fn resized(&mut self, viewport: BrowserViewport, cx: &mut Context<'_, Self>) {
+        if let Some(Watching {
+            state: Watch::Live(live),
+            ..
+        }) = &mut self.watch
+        {
+            if *live != viewport {
+                *live = viewport;
+                self.refit(cx);
             }
         }
     }
@@ -385,13 +407,16 @@ impl BrowserSurface {
     /// The tab on screen's frame, for UI tests.
     #[cfg(test)]
     pub(crate) fn frame(&self) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
-        self.frames.image().cloned()
+        self.frames
+            .on_screen()
+            .map(|frame| Arc::clone(&frame.image))
     }
 
-    /// Measures the frame's box as it is laid out; while the person
-    /// drives, it also takes their input method's text and
-    /// follows the mouse anywhere on the window.
-    fn frame_box(
+    /// Measures the frame's box as it is laid out, in every state, so a
+    /// take-over that starts the browser knows the size to ask for; while
+    /// the person drives a tab on screen, it also takes their input
+    /// method's text and follows the mouse anywhere on the window.
+    fn measure(
         &self,
         driver: BrowserDriver,
         window: &Window,
@@ -437,14 +462,11 @@ impl BrowserSurface {
                 });
             },
         )
-        .absolute()
         .size_full()
     }
 
-    /// The tab's frame, scaled to fit, at the top and centered across, as a
-    /// page reads from its top, or while none has come,
-    /// a skeleton of it, or why it can't come. It notes the area it is laid
-    /// out in.
+    /// The tab's frame, placed as [`Self::drawn`] says, or while none has
+    /// come, a skeleton of it, or why it can't come.
     fn view(
         &self,
         tab: &str,
@@ -454,24 +476,30 @@ impl BrowserSurface {
     ) -> AnyElement {
         let theme = cx.theme();
         let driving = driver == BrowserDriver::User;
-        let measure = self.frame_box(driver, window, cx);
         let state = self.watch.as_ref().map(|watch| &watch.state);
+        let placed = self.drawn(cx).zip(self.driving.frame_box.get());
         let content = match (self.frames.of(tab), state) {
-            // A box of the frame's shape at the top, as wide as the area
-            // unless that makes it too tall; `Contain` centers the frame in
-            // it.
-            (Some(image), _) => div()
-                .w_full()
-                .max_h_full()
-                .aspect_ratio(aspect(image.size(0)))
-                .child(
-                    img(ImageSource::Render(Arc::clone(image)))
-                        .object_fit(ObjectFit::Contain)
-                        .size_full()
-                        .id("browser-frame")
-                        .test_support(),
-                )
-                .into_any_element(),
+            (Some(frame), _) => match placed {
+                Some((drawn, frame_box)) => {
+                    let at = drawn.origin - frame_box.origin;
+                    div()
+                        .absolute()
+                        .left(at.x)
+                        .top(at.y)
+                        .w(drawn.size.width)
+                        .h(drawn.size.height)
+                        .child(
+                            img(ImageSource::Render(Arc::clone(&frame.image)))
+                                .object_fit(ObjectFit::Fill)
+                                .size_full()
+                                .id("browser-frame")
+                                .test_support(),
+                        )
+                        .into_any_element()
+                }
+                // Not laid out yet: the next frame places it.
+                None => div().into_any_element(),
+            },
             (None, Some(Watch::Failed(why))) => state_of(
                 "browser-refused",
                 Icon::new(Lucide::TriangleAlert),
@@ -511,10 +539,14 @@ impl BrowserSurface {
             .relative()
             .flex_1()
             .min_h_0()
-            .p(space::SIBLING)
             .bg(theme.muted)
+            .map(framed)
             // The person drives: a ring says their input goes to the page.
-            .when(driving, |view| view.border_2().border_color(theme.success))
+            .border_color(if driving {
+                theme.success
+            } else {
+                transparent_black()
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
@@ -529,12 +561,19 @@ impl BrowserSurface {
                     .size_full()
                     // A mark off the page stays off screen.
                     .overflow_hidden()
-                    .child(measure)
                     .child(content)
                     .children(self.mark(tab, window, cx)),
             )
             .into_any_element()
     }
+}
+
+/// Insets the tab's view from the body's edges, the same in every state
+/// and for either driver, so the frame's box keeps its size as the
+/// browser starts or the person takes over: the box a person's tabs are
+/// sized to.
+fn framed<E: Styled>(element: E) -> E {
+    element.p(space::SIBLING).border_2()
 }
 
 /// The width over the height of a frame of `sides`.
@@ -766,10 +805,25 @@ impl Render for BrowserSurface {
                 let shown = shown.as_deref().unwrap_or_default();
                 Self::chips(browser, shown, window, cx)
             });
+        // Only a tab on screen takes the person's input.
+        let on_tab = driver.filter(|_| shown.is_some());
+        let measure = self.measure(on_tab.unwrap_or(BrowserDriver::Agent), window, cx);
         let body = match shown.as_deref() {
             Some(tab) => self.view(tab, driver.unwrap_or(BrowserDriver::Agent), window, cx),
             None => no_tab(browser.as_ref(), driving.then(|| Self::open_tab_button(cx))),
         };
+        // The frame's box, measured over whatever the body shows.
+        let body = v_flex().relative().flex_1().min_h_0().child(body).child(
+            framed(div().absolute().inset_0())
+                .border_color(transparent_black())
+                .child(
+                    div()
+                        .id("browser-box")
+                        .test_support()
+                        .size_full()
+                        .child(measure),
+                ),
+        );
         let status = self.status_line(running, shown.as_deref(), cx);
         v_flex()
             .id("browser")

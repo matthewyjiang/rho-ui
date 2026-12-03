@@ -12,7 +12,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenuItem},
     tab::{Tab, TabBar},
     tag::Tag,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyleSized as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -21,8 +21,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
-    BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserTab, BrowserTabAction,
-    SessionBrowser,
+    BrowserDestination, BrowserDriver, BrowserTab, BrowserTabAction, SessionBrowser,
 };
 
 use super::{takes_address, BrowserSurface};
@@ -152,7 +151,8 @@ impl BrowserSurface {
             .into_any_element()
     }
 
-    /// The tab's address, read-only.
+    /// The tab's address, read-only, as tall as the field that replaces it
+    /// while the person drives, so the page's box keeps its size.
     fn address(url: Option<&str>, line: IconLine, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let secure = url.is_some_and(|url| url.starts_with("https://"));
@@ -166,7 +166,7 @@ impl BrowserSurface {
             .aria_label(address.clone())
             .flex_1()
             .min_w_0()
-            .h_7()
+            .input_h(TOOL)
             .mx(space::PART)
             .px(space::SIBLING)
             .gap(space::SIBLING)
@@ -208,7 +208,7 @@ impl BrowserSurface {
             .flex_1()
             .min_w_0()
             .mx(space::PART)
-            .child(Input::new(&field).id("browser-url-field").small())
+            .child(Input::new(&field).id("browser-url-field").with_size(TOOL))
             .when_some(self.driving.url_refused.clone(), |this, why| {
                 this.child(
                     div()
@@ -257,7 +257,7 @@ impl BrowserSurface {
                 .icon(Lucide::Bot)
                 .label("Hand back")
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.control(BrowserControlDriver::Agent, cx);
+                    this.hand_back(cx);
                 }))
         } else {
             Button::new("browser-take-over")
@@ -266,7 +266,7 @@ impl BrowserSurface {
                 .icon(Lucide::Hand)
                 .label("Take over")
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.control(BrowserControlDriver::User, cx);
+                    this.take_over(cx);
                 }))
         };
         h_flex()

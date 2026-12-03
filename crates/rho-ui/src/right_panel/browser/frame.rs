@@ -13,7 +13,7 @@ use std::{io::Cursor, sync::Arc};
 use base64::Engine as _;
 use gpui_kit::{canvas, App, AppContext as _, IntoElement, RenderImage, Styled as _, Window};
 use image::ImageFormat;
-use rho_ui_core::{BrowserFrameParams, BrowserWatchId, Daemon};
+use rho_ui_core::{BrowserFrameParams, BrowserViewport, BrowserWatchId, Daemon};
 
 /// A frame decoded for GPUI, in BGRA, or `None` for one that isn't a
 /// JPEG, the one kind the daemon sends.
@@ -37,25 +37,32 @@ pub(super) struct Ack {
     pub(super) seq: u64,
 }
 
+/// A decoded frame, and the tab's viewport it shows, in CSS pixels: the
+/// one a person's input on it is in.
+pub(super) struct Frame {
+    pub(super) image: Arc<RenderImage>,
+    pub(super) viewport: BrowserViewport,
+}
+
 /// The frame on screen, of tab `tab`, and the images it replaced, which
 /// the next paint drops from the atlas.
 #[derive(Default)]
 pub(super) struct Frames {
-    shown: Option<(String, Arc<RenderImage>)>,
+    shown: Option<(String, Frame)>,
     retired: Vec<Arc<RenderImage>>,
 }
 
 impl Frames {
-    /// Shows `image`, a frame of `tab`, in place of the frame on screen.
-    pub(super) fn show(&mut self, tab: &str, image: Arc<RenderImage>) {
+    /// Shows `frame`, of `tab`, in place of the frame on screen.
+    pub(super) fn show(&mut self, tab: &str, frame: Frame) {
         self.clear();
-        self.shown = Some((tab.to_owned(), image));
+        self.shown = Some((tab.to_owned(), frame));
     }
 
     /// Takes the frame off screen, as its tab is no longer shown.
     pub(super) fn clear(&mut self) {
-        if let Some((_, image)) = self.shown.take() {
-            self.retired.push(image);
+        if let Some((_, frame)) = self.shown.take() {
+            self.retired.push(frame.image);
         }
     }
 
@@ -69,17 +76,17 @@ impl Frames {
     }
 
     /// The frame on screen, if it is of `tab`.
-    pub(super) fn of(&self, tab: &str) -> Option<&Arc<RenderImage>> {
+    pub(super) fn of(&self, tab: &str) -> Option<&Frame> {
         self.shown
             .as_ref()
             .filter(|(shown, _)| shown == tab)
-            .map(|(_, image)| image)
+            .map(|(_, frame)| frame)
     }
 
-    /// The frame on screen, of any tab, for UI tests.
-    #[cfg(test)]
-    pub(super) fn image(&self) -> Option<&Arc<RenderImage>> {
-        self.shown.as_ref().map(|(_, image)| image)
+    /// The frame on screen, of whichever tab is shown: the surface clears
+    /// it once its tab no longer is.
+    pub(super) fn on_screen(&self) -> Option<&Frame> {
+        self.shown.as_ref().map(|(_, frame)| frame)
     }
 
     /// An element that, as it paints, drops the replaced images from the
@@ -118,6 +125,7 @@ mod tests {
         Styled as _, TestAppContext, TestDispatcher, Window,
     };
     use image::{Frame, RgbaImage};
+    use rho_ui_core::BrowserViewport;
 
     use super::Frames;
 
@@ -128,7 +136,7 @@ mod tests {
 
     impl Render for Shown {
         fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
-            let frame = self.0.image().cloned();
+            let frame = self.0.on_screen().map(|frame| Arc::clone(&frame.image));
             div()
                 .size_full()
                 .children(frame.map(|frame| img(ImageSource::Render(frame)).size_full()))
@@ -152,8 +160,12 @@ mod tests {
         let mut drawn: Vec<Arc<RenderImage>> = Vec::new();
         for _ in 0..4 {
             let frame = Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(8, 8))]));
+            let shown = super::Frame {
+                image: Arc::clone(&frame),
+                viewport: BrowserViewport::new(8, 8),
+            };
             view.update(cx, |view, cx| {
-                view.0.show("tab-1", Arc::clone(&frame));
+                view.0.show("tab-1", shown);
                 cx.notify();
             });
             cx.run_until_parked();

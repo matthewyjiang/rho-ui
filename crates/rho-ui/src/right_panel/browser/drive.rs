@@ -1,5 +1,6 @@
 //! A person driving the session's browser from the panel: taking it over
-//! and handing it back, their mouse, wheel, keys and input method on the
+//! and handing it back, the tabs sized to the frame's box meanwhile, their
+//! mouse, wheel, keys and input method on the
 //! frame, and the toolbar's and chips' calls. rho takes input only while a
 //! person drives; everything here waits for the session's next browser
 //! event to show what it did, as the daemon says.
@@ -13,14 +14,14 @@
 use std::{cell::Cell, future::Future, ops::Range, rc::Rc};
 
 use gpui_kit::{
-    point, size, Bounds, Context, EntityInputHandler, FocusHandle, KeyDownEvent, KeyUpEvent,
+    point, size, App, Bounds, Context, EntityInputHandler, FocusHandle, KeyDownEvent, KeyUpEvent,
     Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     ScrollDelta, ScrollEvent, SharedString, Task, UTF16Selection, Window,
 };
 use rho_ui_core::{
-    BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserInput, BrowserInputs,
-    BrowserKeyAction, BrowserModifiers, BrowserMouseAction, BrowserMouseButton, BrowserState,
-    BrowserTabAction, BrowserViewport, Daemon, DaemonError, SessionId,
+    BrowserDestination, BrowserDriver, BrowserInput, BrowserInputs, BrowserKeyAction,
+    BrowserModifiers, BrowserMouseAction, BrowserMouseButton, BrowserState, BrowserTabAction,
+    BrowserViewport, Daemon, DaemonError, SessionId,
 };
 
 use super::{BrowserSurface, Watch};
@@ -58,6 +59,29 @@ pub(super) struct Driving {
     pub(super) opening: Option<String>,
     /// Where the frame's box was last laid out.
     pub(super) frame_box: Rc<Cell<Option<Bounds<Pixels>>>>,
+    sizing: Sizing,
+}
+
+/// The person's tabs sized to the frame's box, as it resizes.
+#[derive(Default)]
+struct Sizing {
+    /// The viewport last asked for.
+    asked: Option<BrowserViewport>,
+    /// The request on its way, whose answer asks for the box's size again
+    /// if it changed meanwhile.
+    asking: Option<Task<()>>,
+}
+
+/// Where the frame on screen is drawn ([`BrowserSurface::drawn`]).
+#[derive(Clone, Copy)]
+pub(super) struct Drawn {
+    /// The tab's viewport the frame shows, which input is in.
+    pub(super) viewport: BrowserViewport,
+    /// Window pixels per CSS pixel.
+    pub(super) scale: f64,
+    /// The frame's top left corner, in the window.
+    pub(super) origin: Point<Pixels>,
+    pub(super) size: gpui_kit::Size<Pixels>,
 }
 
 /// The person's input to the tab on screen, on the connection it was made
@@ -90,6 +114,7 @@ impl Driving {
             url_refused: None,
             opening: None,
             frame_box: Rc::default(),
+            sizing: Sizing::default(),
         }
     }
 }
@@ -105,11 +130,71 @@ impl BrowserSurface {
         })
     }
 
-    /// Takes the browser over from the agent, or hands it back.
-    pub(super) fn control(&mut self, driver: BrowserControlDriver, cx: &mut Context<'_, Self>) {
+    /// Takes the browser over from the agent, its tabs sized to the
+    /// frame's box.
+    pub(super) fn take_over(&mut self, cx: &mut Context<'_, Self>) {
+        let viewport = self.view_size();
         self.act(Refusal::Status, cx, move |daemon, session| async move {
-            daemon.control_browser(&session, driver).await
+            daemon.take_over_browser(&session, viewport).await
         });
+    }
+
+    /// Hands the browser back to the agent, whose tabs rho puts back at its
+    /// own size.
+    pub(super) fn hand_back(&mut self, cx: &mut Context<'_, Self>) {
+        self.act(Refusal::Status, cx, |daemon, session| async move {
+            daemon.hand_back_browser(&session).await
+        });
+    }
+
+    /// The frame's box as the tabs' viewport: whole CSS pixels, rounded
+    /// down so the page fits. A window pixel is a CSS pixel.
+    fn view_size(&self) -> Option<BrowserViewport> {
+        let sides = self.driving.frame_box.get()?.size;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::as_conversions,
+            reason = "a side of the panel, floored, far inside u32; a negative one saturates to 0"
+        )]
+        let whole = |side: Pixels| side.as_f32().floor() as u32;
+        let viewport = BrowserViewport::new(whole(sides.width), whole(sides.height));
+        (viewport.width > 0 && viewport.height > 0).then_some(viewport)
+    }
+
+    /// Sizes the person's tabs to the frame's box while they drive: one
+    /// request at a time, each answer asking again for the box's latest
+    /// size, so dragging the panel's edge sends as many as the daemon
+    /// answers, the page following, not one per frame laid out.
+    pub(super) fn size_tabs(&mut self, cx: &mut Context<'_, Self>) {
+        if self.driving.sizing.asking.is_some() || !self.driving(cx) {
+            return;
+        }
+        let asked = self.driving.sizing.asked;
+        let Some(viewport) = self.view_size().filter(|&size| asked != Some(size)) else {
+            return;
+        };
+        let Some((daemon, session)) = followed(&self.view, cx) else {
+            return;
+        };
+        self.driving.sizing.asked = Some(viewport);
+        let asking = cx.spawn(async move |this, cx| {
+            let answer = daemon.size_browser(&session, viewport).await;
+            let _ = this.update(cx, |this, cx| {
+                this.driving.sizing.asking = None;
+                match answer {
+                    Ok(Some(_)) => this.size_tabs(cx),
+                    // The agent drives again, or a rho that can't size
+                    // its tabs: the frames show scaled to fit.
+                    Ok(None) => {}
+                    Err(error) => {
+                        this.driving.refused = Some(error.to_string().into());
+                        cx.notify();
+                    }
+                }
+            });
+        });
+        self.driving.sizing.asking = Some(asking);
     }
 
     /// Takes the tab on screen to `to`. A refused URL says why under the
@@ -147,13 +232,12 @@ impl BrowserSurface {
         }
         let runs = browser.is_some_and(|browser| browser.state == BrowserState::Running);
         let take_over = !(driving && runs);
+        let viewport = self.view_size();
         self.driving.opening = Some(url.clone());
         self.viewing = None;
         self.act(Refusal::Address, cx, move |daemon, session| async move {
             if take_over {
-                daemon
-                    .control_browser(&session, BrowserControlDriver::User)
-                    .await?;
+                daemon.take_over_browser(&session, viewport).await?;
             }
             let Some(tab) = daemon.browser_tab(&session, BrowserTabAction::New).await? else {
                 return Ok(());
@@ -265,13 +349,13 @@ impl BrowserSurface {
         self.driving.held.clear();
         self.driving.keys_down.clear();
         self.driving.marked = None;
+        self.driving.sizing = Sizing::default();
     }
 
     /// `position` on the window as a point of the tab's viewport, in CSS
-    /// pixels, if the frame shows there: it is drawn scaled to fit its box,
-    /// centered.
-    fn page_point(&self, position: Point<Pixels>) -> Option<(f64, f64)> {
-        let (viewport, (x, y)) = self.to_page(position)?;
+    /// pixels, if the frame shows there.
+    fn page_point(&self, position: Point<Pixels>, cx: &App) -> Option<(f64, f64)> {
+        let (viewport, (x, y)) = self.to_page(position, cx)?;
         let inside = (0. ..f64::from(viewport.width)).contains(&x)
             && (0. ..f64::from(viewport.height)).contains(&y);
         inside.then_some((x, y))
@@ -279,61 +363,81 @@ impl BrowserSurface {
 
     /// `position` moved to the frame's nearest edge, for a drag that left
     /// it.
-    fn clamped(&self, position: Point<Pixels>) -> Option<(f64, f64)> {
-        let (viewport, (x, y)) = self.to_page(position)?;
+    fn clamped(&self, position: Point<Pixels>, cx: &App) -> Option<(f64, f64)> {
+        let (viewport, (x, y)) = self.to_page(position, cx)?;
         Some((
             x.clamp(0., f64::from(viewport.width) - 1.),
             y.clamp(0., f64::from(viewport.height) - 1.),
         ))
     }
 
-    /// The live watch's viewport, and `position` in its CSS pixels, inside
-    /// it or not.
-    fn to_page(&self, position: Point<Pixels>) -> Option<(BrowserViewport, (f64, f64))> {
-        let (viewport, scale, origin) = self.drawn()?;
-        let x = f64::from((position.x - origin.x).as_f32()) / scale;
-        let y = f64::from((position.y - origin.y).as_f32()) / scale;
-        Some((viewport, (x, y)))
+    /// The viewport of the frame on screen, and `position` in its CSS
+    /// pixels, inside it or not.
+    fn to_page(&self, position: Point<Pixels>, cx: &App) -> Option<(BrowserViewport, (f64, f64))> {
+        let drawn = self.drawn(cx)?;
+        let x = f64::from((position.x - drawn.origin.x).as_f32()) / drawn.scale;
+        let y = f64::from((position.y - drawn.origin.y).as_f32()) / drawn.scale;
+        Some((drawn.viewport, (x, y)))
     }
 
     /// Where in the window point `(x, y)` of the page is drawn, in CSS
-    /// pixels of viewport `of`, or of the live watch's when `None`: the
-    /// reverse of [`Self::to_page`].
+    /// pixels of viewport `of`, or of the frame on screen's when `None`:
+    /// the reverse of [`Self::to_page`].
     pub(super) fn on_screen(
         &self,
         (x, y): (f64, f64),
         of: Option<BrowserViewport>,
+        cx: &App,
     ) -> Option<Point<Pixels>> {
-        let (viewport, scale, origin) = self.drawn()?;
+        let Drawn {
+            viewport,
+            scale,
+            origin,
+            ..
+        } = self.drawn(cx)?;
         let of = of.unwrap_or(viewport);
         let x = x * scale * f64::from(viewport.width) / f64::from(of.width.max(1));
         let y = y * scale * f64::from(viewport.height) / f64::from(of.height.max(1));
         Some(origin + point(window_pixels(x), window_pixels(y)))
     }
 
-    /// The live watch's viewport, the scale its frame is drawn at, and
-    /// where it is drawn.
-    fn drawn(&self) -> Option<(BrowserViewport, f64, Point<Pixels>)> {
-        let Some(Watch::Live(viewport)) = self.watch.as_ref().map(|watch| &watch.state) else {
-            return None;
+    /// Where the frame on screen is drawn, at the top of the frame's box
+    /// and centered across, in the viewport it shows: each frame names its
+    /// own, so one drawn before the tabs resized still maps input right.
+    /// Before the first frame, the watch's. The agent's page is scaled to
+    /// fit; the person's, at the box's size, is drawn at its own, scaled
+    /// down only past rho's smallest viewport or while it catches up with
+    /// the box, on whole pixels so its text stays sharp.
+    pub(super) fn drawn(&self, cx: &App) -> Option<Drawn> {
+        let viewport = match (
+            self.frames.on_screen(),
+            self.watch.as_ref().map(|watch| &watch.state),
+        ) {
+            (Some(frame), _) => frame.viewport,
+            (None, Some(Watch::Live(viewport))) => *viewport,
+            (None, _) => return None,
         };
         let frame_box = self.driving.frame_box.get()?;
         let (width, height) = (
             f64::from(frame_box.size.width.as_f32()),
             f64::from(frame_box.size.height.as_f32()),
         );
-        let scale = (width / f64::from(viewport.width.max(1)))
+        let fit = (width / f64::from(viewport.width.max(1)))
             .min(height / f64::from(viewport.height.max(1)));
+        let driving = self.driving(cx);
+        let scale = if driving { fit.min(1.) } else { fit };
         let drawn = size(
             window_pixels(f64::from(viewport.width) * scale),
             window_pixels(f64::from(viewport.height) * scale),
         );
-        // At the top, centered across, as the view draws it.
-        let origin = point(
-            frame_box.origin.x + (frame_box.size.width - drawn.width) / 2.,
-            frame_box.origin.y,
-        );
-        Some((*viewport, scale, origin))
+        let spare = (frame_box.size.width - drawn.width) / 2.;
+        let left = if driving { spare.floor() } else { spare };
+        Some(Drawn {
+            viewport,
+            scale,
+            origin: point(frame_box.origin.x + left, frame_box.origin.y),
+            size: drawn,
+        })
     }
 
     pub(super) fn mouse_down(
@@ -346,7 +450,8 @@ impl BrowserSurface {
         if !self.driving(cx) {
             return;
         }
-        let (Some((x, y)), Some(button)) = (self.page_point(event.position), button(event.button))
+        let (Some((x, y)), Some(button)) =
+            (self.page_point(event.position, cx), button(event.button))
         else {
             return;
         };
@@ -376,8 +481,8 @@ impl BrowserSurface {
         }
         self.driving.held.retain(|held| *held != button);
         let point = self
-            .page_point(event.position)
-            .or_else(|| self.clamped(event.position));
+            .page_point(event.position, cx)
+            .or_else(|| self.clamped(event.position, cx));
         if let Some(at) = point {
             let clicks = u32::try_from(event.click_count).unwrap_or(1);
             self.send(
@@ -397,10 +502,10 @@ impl BrowserSurface {
         if !self.driving(cx) {
             return;
         }
-        let point = self.page_point(event.position);
+        let point = self.page_point(event.position, cx);
         let point = point.or_else(|| {
             (!self.driving.held.is_empty())
-                .then(|| self.clamped(event.position))
+                .then(|| self.clamped(event.position, cx))
                 .flatten()
         });
         if let Some(at) = point {
@@ -415,7 +520,8 @@ impl BrowserSurface {
         if !self.driving(cx) {
             return;
         }
-        let (Some((x, y)), Some((_, scale, _))) = (self.page_point(event.position), self.drawn())
+        let (Some((x, y)), Some(Drawn { scale, .. })) =
+            (self.page_point(event.position, cx), self.drawn(cx))
         else {
             return;
         };

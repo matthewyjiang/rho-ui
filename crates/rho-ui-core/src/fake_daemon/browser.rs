@@ -8,23 +8,33 @@
 //! Chrome's screencast does, and one more for each
 //! [`FakeDaemon::draw_browser`], never more than
 //! [`BrowserWatchParams::FRAMES_IN_FLIGHT`] ahead of the client's acks.
-//! Every frame is [`PAGE`], a 1280×800 JPEG of a made-up docs page, the
-//! viewport's size. A watch ends with `rho/browser/unwatch`, when its tab
+//! Every frame shows [`PAGE`], a 1280×800 JPEG of a made-up docs page, at
+//! the tab's viewport: the agent's 1280×800, or the size a person driving
+//! asked for, as the page's top left corner, white past its edges. A
+//! frame the acks left no room for comes once the client acks, as
+//! Chrome's screencast sends one. A watch ends with `rho/browser/unwatch`, when its tab
 //! leaves the session's tabs, and when the browser stops running.
 //!
 //! A person drives as with rho: `rho/browser/control` hands the browser to
 //! them or back, and input, navigate and tab calls are `NotDriver` while
-//! the agent drives. The fake keeps each call ([`FakeDaemon::browser_calls`]);
+//! the agent drives. A take-over may name the person's viewport, which
+//! `rho/browser/viewport` sets while they drive, each clamped as rho
+//! clamps it; handing back puts the tabs back at the agent's size, and
+//! each change redraws every watch. The fake keeps each call ([`FakeDaemon::browser_calls`]);
 //! navigate and tab calls change its tabs as rho's would, and a URL with
 //! "refused" in it is refused, as one the `navigate` tool refuses.
 
+use std::{collections::HashMap, io::Cursor, sync::LazyLock};
+
 use base64::Engine as _;
+use image::{codecs::jpeg::JpegEncoder, ImageFormat, Rgb, RgbImage};
 use rho_protocol::{
     browser_frames, BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserElement,
     BrowserFrameAckParams, BrowserFrameAckResponse, BrowserFrameParams, BrowserFrameSender,
     BrowserFrames, BrowserInput, BrowserState, BrowserTab, BrowserTabAction, BrowserUnwatchParams,
-    BrowserUnwatchResponse, BrowserViewport, BrowserWatchId, BrowserWatchParams,
-    BrowserWatchResponse, ErrorCode, RpcError, SessionBrowser, SessionEvent, SessionId,
+    BrowserUnwatchResponse, BrowserViewport, BrowserViewportParams, BrowserWatchId,
+    BrowserWatchParams, BrowserWatchResponse, ErrorCode, RpcError, SessionBrowser, SessionEvent,
+    SessionId,
 };
 
 use super::{FakeDaemon, State, UiSessionId};
@@ -33,9 +43,40 @@ use super::{FakeDaemon, State, UiSessionId};
 /// headless shell draws it at the viewport's size, JPEG at quality 60.
 const PAGE: &[u8] = include_bytes!("browser_page.jpg");
 
-/// Every tab's viewport, rho's (decision 7 of its browser design), which
+/// The agent's viewport, rho's (decision 7 of its browser design), which
 /// [`PAGE`] is drawn at.
-const VIEWPORT: (u32, u32) = (1280, 800);
+fn agent_viewport() -> BrowserViewport {
+    BrowserViewport::new(1280, 800)
+}
+
+/// [`PAGE`]'s pixels, decoded once, for the viewports it isn't drawn at.
+static PAGE_PIXELS: LazyLock<RgbImage> = LazyLock::new(|| {
+    image::load(Cursor::new(PAGE), ImageFormat::Jpeg)
+        .expect("the fake's page is a JPEG")
+        .into_rgb8()
+});
+
+/// [`PAGE`] as a tab of `viewport` draws it, base64: its top left corner,
+/// white past its edges, as a page that doesn't reflow.
+fn page_at(viewport: BrowserViewport) -> String {
+    let engine = base64::engine::general_purpose::STANDARD;
+    if viewport == agent_viewport() {
+        return engine.encode(PAGE);
+    }
+    let page = &*PAGE_PIXELS;
+    let drawn = RgbImage::from_fn(viewport.width, viewport.height, |x, y| {
+        if x < page.width() && y < page.height() {
+            *page.get_pixel(x, y)
+        } else {
+            Rgb([255, 255, 255])
+        }
+    });
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 60)
+        .encode_image(&drawn)
+        .expect("an RGB image encodes");
+    engine.encode(jpeg)
+}
 
 /// The fake's watches, and what clients asked of them.
 #[derive(Debug, Default)]
@@ -48,6 +89,9 @@ pub(super) struct FakeBrowsers {
     /// Whether the daemon was built without a browser, so its hello names
     /// no [`rho_protocol::DaemonFeature::Browser`].
     pub(super) none: bool,
+    /// The viewport each session's tabs render at while a person drives,
+    /// by session; the agent's, [`agent_viewport`], for one not listed.
+    viewports: HashMap<String, BrowserViewport>,
 }
 
 #[derive(Debug)]
@@ -59,27 +103,32 @@ struct FakeWatch {
     frames: Option<BrowserFrameSender>,
     sent: u64,
     acked: u64,
+    /// A frame the acks left no room for, sent with the next ack.
+    owed: bool,
 }
 
 impl FakeWatch {
-    /// Sends the next frame, if the client's acks leave room for it.
-    fn draw(&mut self) -> bool {
+    /// Sends the next frame, of a tab at `viewport`, if the client's acks
+    /// leave room for it; else owes it.
+    fn draw(&mut self, viewport: BrowserViewport) -> bool {
         let Some(frames) = &self.frames else {
             return false;
         };
         let ahead = usize::try_from(self.sent - self.acked).unwrap_or(usize::MAX);
-        if ahead >= BrowserWatchParams::FRAMES_IN_FLIGHT {
+        self.owed = ahead >= BrowserWatchParams::FRAMES_IN_FLIGHT;
+        if self.owed {
             return false;
         }
         let frame = BrowserFrameParams::new(
             self.id.clone(),
             self.sent + 1,
             "image/jpeg",
-            base64::engine::general_purpose::STANDARD.encode(PAGE),
-            VIEWPORT.0,
-            VIEWPORT.1,
+            page_at(viewport),
+            viewport.width,
+            viewport.height,
             super::unix_now() * 1000,
-        );
+        )
+        .with_viewport(viewport);
         let sent = frames.send(frame).is_ok();
         self.sent += u64::from(sent);
         sent
@@ -89,8 +138,10 @@ impl FakeWatch {
 /// A person's call to a session's browser, as the fake got it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BrowserCall {
-    /// `rho/browser/control`.
-    Control(BrowserControlDriver),
+    /// `rho/browser/control`, with the take-over's viewport.
+    Control(BrowserControlDriver, Option<BrowserViewport>),
+    /// `rho/browser/viewport`.
+    Viewport(BrowserViewport),
     /// `rho/browser/input` to a tab.
     Input(String, BrowserInput),
     /// `rho/browser/navigate` of a tab.
@@ -105,7 +156,7 @@ impl BrowserCall {
     /// Whether rho refuses the call while the agent drives: taking over
     /// and closing the browser are anyone's.
     fn needs_driver(&self) -> bool {
-        !matches!(self, Self::Control(_) | Self::Close)
+        !matches!(self, Self::Control(..) | Self::Close)
     }
 }
 
@@ -168,10 +219,11 @@ impl State {
             frames: Some(sender),
             sent: 0,
             acked: 0,
+            owed: false,
         };
-        watch.draw();
+        let viewport = self.viewport_of(&watch.session);
+        watch.draw(viewport);
         self.browsers.watches.push(watch);
-        let viewport = BrowserViewport::new(VIEWPORT.0, VIEWPORT.1);
         Ok((BrowserWatchResponse::new(id, viewport), frames))
     }
 
@@ -182,7 +234,48 @@ impl State {
     ) -> Result<BrowserFrameAckResponse, RpcError> {
         let watch = self.watch(&params.watch)?;
         watch.acked = watch.acked.max(params.seq);
+        if watch.owed {
+            let session = watch.session.clone();
+            let viewport = self.viewport_of(&session);
+            self.watch(&params.watch)?.draw(viewport);
+        }
         Ok(BrowserFrameAckResponse::default())
+    }
+
+    /// The viewport session `session`'s tabs render at.
+    pub(super) fn viewport_of(&self, session: &str) -> BrowserViewport {
+        self.browsers
+            .viewports
+            .get(session)
+            .copied()
+            .unwrap_or_else(agent_viewport)
+    }
+
+    /// Renders session `session`'s tabs at `viewport`, clamped as rho
+    /// clamps a person's, or at the agent's for `None`, and redraws each of
+    /// their watches; the viewport they render at.
+    pub(super) fn size_tabs(
+        &mut self,
+        session: &SessionId,
+        viewport: Option<BrowserViewport>,
+    ) -> BrowserViewport {
+        let session = session.as_str();
+        match viewport {
+            Some(viewport) => {
+                let clamped = BrowserViewportParams::clamp(viewport);
+                self.browsers.viewports.insert(session.to_owned(), clamped);
+            }
+            None => {
+                self.browsers.viewports.remove(session);
+            }
+        }
+        let viewport = self.viewport_of(session);
+        for watch in &mut self.browsers.watches {
+            if watch.session == session {
+                watch.draw(viewport);
+            }
+        }
+        viewport
     }
 
     /// `rho/browser/unwatch`.
@@ -207,7 +300,7 @@ impl State {
     ) -> Result<T, RpcError> {
         let driving = call.needs_driver();
         // rho hands over a browser that unloaded or crashed too.
-        let any_state = matches!(call, BrowserCall::Control(_));
+        let any_state = matches!(call, BrowserCall::Control(..));
         self.browsers.calls.push(call);
         let mut browser = self
             .session(session)?
@@ -373,12 +466,13 @@ impl FakeDaemon {
     /// watches the client's acks leave room for. Returns how many got it.
     pub fn draw_browser(&self, id: &UiSessionId, tab: &str) -> usize {
         let mut state = self.service.lock();
+        let viewport = state.viewport_of(id.as_str());
         state
             .browsers
             .watches
             .iter_mut()
             .filter(|watch| watch.session == id.as_str() && watch.params.tab == tab)
-            .map(FakeWatch::draw)
+            .map(|watch| watch.draw(viewport))
             .filter(|&sent| sent)
             .count()
     }

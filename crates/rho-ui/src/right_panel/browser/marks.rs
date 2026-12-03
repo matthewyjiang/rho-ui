@@ -34,7 +34,7 @@ impl BrowserSurface {
         let mark = match mark.at {
             MarkAt::Point(x, y) => {
                 let side = rems(PING_REMS).to_pixels(window.rem_size());
-                let at = self.on_screen((x, y), None)? - frame_box;
+                let at = self.on_screen((x, y), None, cx)? - frame_box;
                 div()
                     .id("browser-ping")
                     .test_support()
@@ -52,7 +52,7 @@ impl BrowserSurface {
                 // The box is in the viewport rho measured it in.
                 let rect = element.rect;
                 let corner = |x: u32, y: u32| {
-                    self.on_screen((f64::from(x), f64::from(y)), Some(element.viewport))
+                    self.on_screen((f64::from(x), f64::from(y)), Some(element.viewport), cx)
                 };
                 let at = corner(rect.x, rect.y)? - frame_box;
                 let end = corner(rect.x + rect.width, rect.y + rect.height)? - frame_box;

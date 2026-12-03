@@ -45,8 +45,10 @@ rust-version = "1.98"
 # (`rho/session/rewind`). 1.10 follows the job list by push
 # (`rho/job/list` `follow`, `rho/job/changed`, the `job_changes` hello
 # feature) and says which secrets an MCP server is missing
-# (`missing_secrets`).
-rho-protocol = "1.10.0"
+# (`missing_secrets`). 1.11 sizes the browser a person drives to their
+# view (`rho/browser/viewport`, `rho/browser/control`'s `viewport`), and
+# says which viewport each frame shows.
+rho-protocol = "1.11.0"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.11.0", features = ["syntect"] }
 
@@ -139,3 +141,8 @@ debug = false
 
 [profile.ci.package."*"]
 debug = false
+
+# rho-protocol 1.11.0 from rho main (matthewyjiang/rho#2226 and #2228, a
+# person's browser at the size they view it), until rho 3.11.0 publishes it.
+[patch.crates-io]
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "f64b316e9eaae58a26edc2fd3916a160a050eb09" }
