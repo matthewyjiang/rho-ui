@@ -188,6 +188,9 @@ fn an_antigravity_model_starts_an_antigravity_session() {
     ui.click("model-antigravity/gemini-4-flash");
     wait_for_draft_on(&mut ui, Runtime::Antigravity, Some(&agy("gemini-4-flash")));
     assert_eq!(ui.fake().asked_runtime(), Some(Runtime::Antigravity));
+    // The button names the model as the list does, without the reasoning
+    // agy sets itself.
+    ui.wait_for_label("config-panel", "Antigravity · Gemini 4 Flash");
 
     ui.click("config-panel");
     ui.wait_until("agy's models as the session's own", |window, _, _| {
