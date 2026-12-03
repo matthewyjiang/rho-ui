@@ -17,17 +17,18 @@ The panel beside the transcript (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd>) ho
 
 ## Browser
 
-rho's daemon runs a headless Chrome for the agent's browser tools, one per session, on the session's machine. The panel shows it as the agent drives it, streamed from the daemon, so it works the same for a remote machine.
+rho's daemon runs a headless Chrome for the agent's browser tools, one per session, on the session's machine. The panel shows it as the agent drives it, streamed from the daemon, so it works the same for a remote machine. You can start it too.
 
-- **When it opens**: by itself the first time the session's browser runs. Close it and it stays closed for that session, until rho-ui quits or you open it from the panel's **+**, which offers it once the agent has used its browser.
+- **When it opens**: by itself the first time the session's browser runs. Close it and it stays closed for that session, until rho-ui quits or you open it from the panel's **+**.
+- **Opening a page yourself**: with no browser running, or after it unloaded or crashed, type an address into the toolbar. That takes the browser over, which starts it, and opens the address in a new tab; you drive until you **Hand back**.
 - **What it shows**: the agent's current tab, following it from tab to tab. While the agent drives, the tabs, the address and the toolbar are read-only.
 - **Taking over**: **Take over** hands you the browser, for a login, a captcha, or a page the agent can't get past. Your mouse, wheel and keys go to the page while its frame has focus; <kbd>Esc</kbd> gives the keyboard back to rho-ui. Meanwhile the agent's next browser call waits, and says so in the transcript, until you **Hand back**. Quitting rho-ui or losing the connection hands it back too. Any rho-ui attached to the session can drive once you've taken over.
 - **The transcript's browser calls**: **Show** on a finished call's line shows the tab it acted in, while the agent goes on in another, until the agent moves to a different tab or you click where the status line says it is. A side chat's browser is its own, and the panel shows only the session's, so a side chat's calls have no Show. Over the page, a ring marks the point of the agent's newest click or hover by coordinate, while it runs and once it succeeded, and an outline with its ref marks the element of one by ref. rho measures the element's box just before acting on it, so a page that moved since may have moved it; the mark goes with the agent's next browser call.
 - **Close browser**, in the toolbar's menu, closes the session's tabs whoever drives. The agent's next browser call opens a new one.
 - **Starting**: the first browser call on a machine downloads chrome-headless-shell, about 133 MB, so it can take a while once.
-- **Unloaded**: the daemon closes the browser after 5 minutes without use, tabs and all. The panel watching it counts as use, so a shown tab keeps it open; a hidden panel or closed tab doesn't. The agent's next browser call starts it again.
+- **Unloaded**: the daemon closes the browser after a while without use, tabs and all: 5 minutes, unless rho's `[browser] unload_idle_after` says otherwise. The panel watching it counts as use, so a shown tab keeps it open; a hidden panel or closed tab doesn't. The agent's next browser call starts it again.
 - **Bandwidth**: the panel asks for frames at the size it draws them and only while it shows. Scrolling a dense page can stream up to about 4 MB/s, which matters over a slow ssh link.
-- **Needs**: a rho whose daemon streams its browser. An older one says so in the panel.
+- **Needs**: rho 3.10 or later, built with the browser feature. With another rho, the panel's **+** greys Browser out and says so.
 
 ## Side chat
 

@@ -328,6 +328,7 @@ pub struct DaemonInfo {
     says_how_it_ends: bool,
     /// Whether it pushes what changes in its job list (`job_changes`).
     pushes_jobs: bool,
+    has_browser: bool,
 }
 
 impl DaemonInfo {
@@ -362,6 +363,13 @@ impl DaemonInfo {
     /// a word.
     pub fn says_how_it_ends(&self) -> bool {
         self.says_how_it_ends
+    }
+
+    /// Whether the daemon has a browser for its sessions: it serves the
+    /// `rho/browser/*` methods. A rho before 3.10, or one built without
+    /// the browser feature, has none.
+    pub fn has_browser(&self) -> bool {
+        self.has_browser
     }
 }
 
@@ -855,6 +863,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
     let info = DaemonInfo {
         says_how_it_ends: features.contains(&DaemonFeature::StoppingNotice),
         pushes_jobs: features.contains(&DaemonFeature::JobChanges),
+        has_browser: features.contains(&DaemonFeature::Browser),
         version: hello.daemon.version,
         pid: hello.daemon.pid,
         skew: hello.skew.map(|skew| skew.restart),

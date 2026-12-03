@@ -11,6 +11,10 @@ use super::{
 };
 use crate::{leads::Kind, machines::Place, session_view::SessionView};
 
+/// Why Browser is greyed in + for a daemon whose hello names no browser.
+const NO_BROWSER: &str =
+    "This rho can't run a browser: it needs rho 3.10 or later, built with the browser feature";
+
 /// Which tab of a session's: its surface, and its number among that
 /// surface's tabs there, from 1 and never reused. Terminal opens as many as
 /// asked ([`Surface::opens_many`]), and Side chat one per fork; the others
@@ -204,22 +208,16 @@ impl TabSet {
     /// runtime can't show it if it can't ([`Self::refused`]): those that
     /// open many, and those without a tab; Side chat while the session can
     /// start one ([`SessionView::side_chat_refusal`]) or its runtime says
-    /// why not; [`Surface::LEAD`] for a lead alone; Browser once the
-    /// session has a browser.
+    /// why not; [`Surface::LEAD`] for a lead alone.
     pub(super) fn openable(&self, cx: &App) -> Vec<(Surface, Option<SharedString>)> {
         let side_chats = self
             .view
             .upgrade()
             .is_some_and(|view| view.read(cx).side_chat_refusal().is_none());
         let lead = self.kind == Some(Kind::Lead);
-        let browses = self
-            .view
-            .upgrade()
-            .is_some_and(|view| view.read(cx).browser().is_some());
         Surface::ALL
             .into_iter()
             .filter(|surface| lead || !Surface::LEAD.contains(surface))
-            .filter(|surface| browses || *surface != Surface::Browser)
             .map(|surface| (surface, self.refused(surface, cx)))
             .filter(|(surface, refused)| match surface {
                 Surface::SideChat => side_chats || refused.is_some(),
@@ -231,11 +229,16 @@ impl TabSet {
             .collect()
     }
 
-    /// Why the session's runtime can't show `surface`, as the daemon says
-    /// ([`Surface::needs`]); `None` when it can.
+    /// Why the session can't show `surface`: its daemon has no browser
+    /// ([`rho_ui_core::DaemonInfo::has_browser`]), or its runtime can't, as the daemon
+    /// says ([`Surface::needs`]); `None` when it can.
     pub(super) fn refused(&self, surface: Surface, cx: &App) -> Option<SharedString> {
-        let capability = surface.needs()?;
-        self.view.upgrade()?.read(cx).unavailable(capability)
+        let view = self.view.upgrade()?;
+        let view = view.read(cx);
+        if surface == Surface::Browser && !view.daemon().info().has_browser() {
+            return Some(NO_BROWSER.into());
+        }
+        view.unavailable(surface.needs()?)
     }
 
     /// The key a new tab of `surface` gets.

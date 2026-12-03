@@ -2,9 +2,10 @@
 //! what it did, the tab it acted in once it finished well, and where on the
 //! page it acted, for the panel to mark.
 //!
-//! rho's card for a browser call is its bare tool name (it has no browser
-//! presenter), so the line is read from the call's input, whose shapes are
-//! rho's (`tools/browser/schema.rs`, `Action::input_schema`).
+//! rho marks a browser call's card with `ToolFamily::Browser`, and its
+//! header is the bare tool name (it has no browser presenter), so the line
+//! is read from the call's input, whose shapes are rho's
+//! (`tools/browser/schema.rs`, `Action::input_schema`).
 
 use rho_protocol::{BrowserElement, SessionBrowser};
 use serde_json::Value;
@@ -12,7 +13,8 @@ use serde_json::Value;
 /// What a browser tool call did, as far as rho said.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrowserStep {
-    tool: Tool,
+    /// The tool, if it is one rho-ui knows how to read.
+    tool: Option<Tool>,
     /// The call in one line, such as `Click ref_12`.
     line: String,
     /// The tab its input names (`tab_id`), if it names one.
@@ -47,30 +49,34 @@ pub enum MarkAt<'a> {
 }
 
 impl BrowserStep {
-    /// The step of a call of browser tool `name`, before its input comes;
-    /// `None` for a tool that isn't one of rho's browser tools.
-    pub(crate) fn new(name: &str) -> Option<Self> {
-        let tool = Tool::parse(name)?;
-        Some(Self {
+    /// The step of a call of browser tool `name`, before its input comes.
+    /// A tool rho-ui doesn't know reads as its name alone.
+    pub(crate) fn new(name: &str) -> Self {
+        let tool = Tool::parse(name);
+        Self {
             tool,
-            line: tool.verb().to_owned(),
+            line: tool.map_or_else(|| name.to_owned(), |tool| tool.verb().to_owned()),
             named_tab: None,
             point: None,
             tab: None,
             element: None,
-        })
+        }
     }
 
     /// Reads the call's input: what the line says it acted on, the tab it
     /// names, and the point it clicks or hovers by coordinate.
     pub(crate) fn read_input(&mut self, input: &Value) {
         let text = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_owned);
+        self.named_tab = text("tab_id");
+        let Some(tool) = self.tool else {
+            return;
+        };
         let target = input.get("target").and_then(Target::parse);
         let at = target.as_ref().map(|target| match target {
             Target::Ref(element) => element.clone(),
             Target::Point(x, y) => format!("({x}, {y})"),
         });
-        let detail = match self.tool {
+        let detail = match tool {
             Tool::Navigate => text("url"),
             Tool::ReadPage => text("filter"),
             Tool::Find => text("query"),
@@ -108,11 +114,10 @@ impl BrowserStep {
             | Tool::ListTabs
             | Tool::JavascriptExec => None,
         };
-        let verb = self.tool.verb();
+        let verb = tool.verb();
         self.line = detail.map_or_else(|| verb.to_owned(), |detail| format!("{verb} {detail}"));
-        self.named_tab = text("tab_id");
         self.point = match target {
-            Some(Target::Point(x, y)) if self.tool.acts_at_point() => Some((x, y)),
+            Some(Target::Point(x, y)) if tool.acts_at_point() => Some((x, y)),
             _ => None,
         };
     }
@@ -209,7 +214,7 @@ enum Tool {
 }
 
 impl Tool {
-    /// The tool called `name`; `None` for one that isn't a browser tool.
+    /// The tool called `name`; `None` for one rho-ui doesn't know.
     fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "navigate" => Self::Navigate,
@@ -303,7 +308,7 @@ mod tests {
             BrowserDriver::Agent,
         );
         let read = |name: &str, input| {
-            let mut step = BrowserStep::new(name).expect("a browser tool");
+            let mut step = BrowserStep::new(name);
             step.read_input(&input);
             step
         };
@@ -344,6 +349,11 @@ mod tests {
         assert_eq!(fill.line(), "Fill ref_3 = \"servo\"");
         let typed = read("type", json!({"text": "servo issues\n"}));
         assert_eq!(typed.line(), r#"Type "servo issues\n""#, "on one line");
-        assert!(BrowserStep::new("read").is_none(), "not a browser tool");
+        let newer = read("drag", json!({"target": {"type": "ref", "ref": "ref_3"}}));
+        assert_eq!(
+            (newer.line(), newer.mark(&browser)),
+            ("drag", None),
+            "a tool rho-ui doesn't know reads as its name"
+        );
     }
 }

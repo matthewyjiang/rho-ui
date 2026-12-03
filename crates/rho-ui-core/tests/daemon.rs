@@ -364,8 +364,7 @@ fn a_sessions_browser_streams_a_tab_paced_by_acks() {
         let mut watch = daemon
             .watch_browser(session.id(), "tab-1", 640, 400)
             .await
-            .unwrap()
-            .expect("the fake streams its browser");
+            .unwrap();
         assert_eq!(
             (watch.viewport().width, watch.viewport().height),
             (1280, 800)

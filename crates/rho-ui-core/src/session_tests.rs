@@ -1836,24 +1836,33 @@ fn browsing(session: &mut Session) {
     });
 }
 
+/// rho's card for a call of tool `name` of `family`, `status`.
+fn card_of(name: &str, family: &str, status: &str) -> serde_json::Value {
+    json!({"card": {"status": status, "family": family,
+        "header": {"kind": "call", "verb": name}}})
+}
+
 /// A browser call's line and point come from its input, which rho sends
-/// once: an update that says its title again, then its finish, which says
-/// the tab, keep them.
+/// once, as the call starts: an update that says its title again, then its
+/// finish, which says the tab, keep them.
 #[test]
 fn a_browser_calls_step_outlives_its_later_updates() {
     let mut session = session();
     browsing(&mut session);
     session.apply(update(json!({"type": "tool_call", "id": "c1",
-        "title": "left_click", "kind": "fetch", "status": "pending"})));
+        "title": "left_click", "kind": "fetch", "status": "pending",
+        "display": card_of("left_click", "browser", "running")})));
     session.apply(update(json!({"type": "tool_call", "id": "c1",
         "title": "left_click", "status": "in_progress",
-        "raw_input": {"target": {"type": "coordinate", "x": 320, "y": 145}}})));
+        "raw_input": {"target": {"type": "coordinate", "x": 320, "y": 145}},
+        "display": card_of("left_click", "browser", "running")})));
     session.apply(update(
         json!({"type": "tool_call", "id": "c1", "title": "left_click"}),
     ));
     session.apply(update(
         json!({"type": "tool_call", "id": "c1", "status": "completed",
-        "content": [{"type": "browser", "tab": "tab-1"}]}),
+        "content": [{"type": "browser", "tab": "tab-1"}],
+        "display": card_of("left_click", "browser", "ok")}),
     ));
     let Some(Entry::Tool(tool)) = session.entries().last() else {
         panic!("the call");
@@ -1881,7 +1890,8 @@ fn a_failed_browser_call_marks_nothing() {
     let click = |id: &str| {
         update(json!({"type": "tool_call", "id": id, "title": "left_click",
             "kind": "fetch", "status": "in_progress",
-            "raw_input": {"target": {"type": "coordinate", "x": 10, "y": 20}}}))
+            "raw_input": {"target": {"type": "coordinate", "x": 10, "y": 20}},
+            "display": card_of("left_click", "browser", "running")}))
     };
     session.apply(click("c1"));
     session.apply(update(
@@ -1895,4 +1905,30 @@ fn a_failed_browser_call_marks_nothing() {
         "content": [{"type": "text", "text": "no such tab"}]}),
     ));
     assert_eq!(session.browser_mark(), None);
+}
+
+/// A call is a browser's by its card's family, not by its name: an MCP
+/// server's `find` is no browser call, and a browser tool rho-ui doesn't
+/// know yet still is one.
+#[test]
+fn a_call_is_a_browsers_by_its_card() {
+    let mut session = session();
+    let call = |id: &str, name: &str, family: &str| {
+        update(
+            json!({"type": "tool_call", "id": id, "title": name, "kind": "fetch",
+            "status": "in_progress", "raw_input": {"query": "issues"},
+            "display": card_of(name, family, "running")}),
+        )
+    };
+    session.apply(call("c1", "find", "default"));
+    session.apply(call("c2", "drag", "browser"));
+    let lines: Vec<_> = session
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Tool(tool) => Some((tool.browser_step().is_some(), tool.label())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines, [(false, "find"), (true, "drag")]);
 }

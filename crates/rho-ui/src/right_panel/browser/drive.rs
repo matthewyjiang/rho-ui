@@ -19,8 +19,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserInput, BrowserInputs,
-    BrowserKeyAction, BrowserModifiers, BrowserMouseAction, BrowserMouseButton, BrowserTabAction,
-    BrowserViewport, Daemon, DaemonError, SessionId,
+    BrowserKeyAction, BrowserModifiers, BrowserMouseAction, BrowserMouseButton, BrowserState,
+    BrowserTabAction, BrowserViewport, Daemon, DaemonError, SessionId,
 };
 
 use super::{BrowserSurface, Watch};
@@ -53,6 +53,9 @@ pub(super) struct Driving {
     pub(super) refused: Option<SharedString>,
     /// Why the daemon refused the URL typed into the address.
     pub(super) url_refused: Option<SharedString>,
+    /// A URL the person typed with no tab to load it in, shown in the
+    /// address while the browser starts for them and a new tab opens it.
+    pub(super) opening: Option<String>,
     /// Where the frame's box was last laid out.
     pub(super) frame_box: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
@@ -85,6 +88,7 @@ impl Driving {
             keys_down: Vec::new(),
             refused: None,
             url_refused: None,
+            opening: None,
             frame_box: Rc::default(),
         }
     }
@@ -126,6 +130,40 @@ impl BrowserSurface {
         });
     }
 
+    /// Loads `url`, typed into the address: in the tab on screen while the
+    /// person drives, else in a new tab. Unless they drive a running
+    /// browser, it takes the browser over first, which starts one that
+    /// isn't running: rho answers once it runs, the person driving.
+    pub(super) fn enter_url(&mut self, url: String, cx: &mut Context<'_, Self>) {
+        let browser = self.browser(cx);
+        let driving = self.driving(cx);
+        if driving
+            && browser
+                .as_ref()
+                .is_some_and(|browser| self.shown_tab(browser).is_some())
+        {
+            self.navigate(BrowserDestination::Url { url }, cx);
+            return;
+        }
+        let runs = browser.is_some_and(|browser| browser.state == BrowserState::Running);
+        let take_over = !(driving && runs);
+        self.driving.opening = Some(url.clone());
+        self.viewing = None;
+        self.act(Refusal::Address, cx, move |daemon, session| async move {
+            if take_over {
+                daemon
+                    .control_browser(&session, BrowserControlDriver::User)
+                    .await?;
+            }
+            let Some(tab) = daemon.browser_tab(&session, BrowserTabAction::New).await? else {
+                return Ok(());
+            };
+            daemon
+                .navigate_browser(&session, &tab, BrowserDestination::Url { url })
+                .await
+        });
+    }
+
     /// Opens, closes or switches to a tab. The panel follows the
     /// browser's current tab again, which a new one becomes, though a
     /// browser call's Show asked for another.
@@ -160,14 +198,21 @@ impl BrowserSurface {
         }
         let answer = call(daemon, session);
         cx.spawn(async move |this, cx| {
-            let Err(error) = answer.await else {
+            let answer = answer.await;
+            if answer.is_ok() && matches!(shows, Refusal::Status) {
                 return;
-            };
-            let why = Some(SharedString::from(error.to_string()));
+            }
+            let why = answer
+                .err()
+                .map(|error| SharedString::from(error.to_string()));
             let _ = this.update(cx, |this, cx| {
                 match shows {
                     Refusal::Status => this.driving.refused = why,
-                    Refusal::Address => this.driving.url_refused = why,
+                    // The URL typed has its tab now, or never will.
+                    Refusal::Address => {
+                        this.driving.url_refused = why;
+                        this.driving.opening = None;
+                    }
                 }
                 cx.notify();
             });

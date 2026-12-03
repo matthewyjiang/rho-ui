@@ -147,9 +147,9 @@ impl Daemon {
     /// Watches tab `tab` of session `session`'s browser, with frames scaled
     /// to fit `max_width` by `max_height` device pixels, neither 0. A watch
     /// never starts the browser: watch only a tab the session's latest
-    /// [`crate::Session::browser`] lists while it runs. Returns `None` from
-    /// a daemon that can't stream its browser (`MethodNotFound`). Dropping
-    /// the future before it answers ends the watch the daemon makes.
+    /// [`crate::Session::browser`] lists while it runs, on a daemon that
+    /// has a browser ([`crate::DaemonInfo::has_browser`]). Dropping the
+    /// future before it answers ends the watch the daemon makes.
     ///
     /// # Errors
     ///
@@ -161,7 +161,7 @@ impl Daemon {
         tab: &str,
         max_width: u32,
         max_height: u32,
-    ) -> Result<Option<BrowserWatch>, DaemonError> {
+    ) -> Result<BrowserWatch, DaemonError> {
         let params = BrowserWatchParams::new(session.to_wire(), tab, max_width, max_height);
         let (answer, answered) = oneshot::channel();
         let daemon = self.clone();
@@ -171,13 +171,12 @@ impl Daemon {
                 .request::<methods::BrowserWatch>(&params)
                 .await
             {
-                Ok(response) => Ok(Some(BrowserWatch {
+                Ok(response) => Ok(BrowserWatch {
                     frames: daemon.browser_frames.register(&response.watch),
                     id: response.watch,
                     viewport: response.viewport,
                     daemon,
-                })),
-                Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
+                }),
                 Err(error) => Err(error.into()),
             };
             // A caller that stopped waiting drops the watch, which ends it.
@@ -212,8 +211,9 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// Fails if the session's browser isn't running or the connection is
-    /// gone.
+    /// Fails if the session has no browser tools, its browser can't start
+    /// for a person's take-over, or the connection is gone. A take-over of
+    /// a browser that isn't running starts it, and answers once it runs.
     pub async fn control_browser(
         &self,
         session: &SessionId,

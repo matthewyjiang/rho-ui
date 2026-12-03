@@ -26,7 +26,7 @@ use rho_ui_core::{
     SessionBrowser,
 };
 
-use super::BrowserSurface;
+use super::{takes_address, BrowserSurface};
 use crate::design::{space, IconLine, OnIconLine as _, Pill as _, TOOL};
 
 /// Why a control is read-only while the agent drives.
@@ -105,7 +105,9 @@ impl BrowserSurface {
                 .icon(icon)
                 .disabled(!driving || tab.is_none())
                 .accessibility_label(label)
-                .when(!driving, |button| button.tooltip(AGENT_DRIVES))
+                .when(driver == Some(BrowserDriver::Agent), |button| {
+                    button.tooltip(AGENT_DRIVES)
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.navigate(to.clone(), cx)))
         };
         let back = nav(
@@ -126,8 +128,15 @@ impl BrowserSurface {
             "Reload",
             BrowserDestination::Reload,
         );
-        let address = if driving && tab.is_some() {
-            self.url_field(tab.map(|tab| tab.url.as_str()), window, cx)
+        // A person types an address while they drive, to start a browser
+        // that isn't running, which takes it over, and while that starts.
+        let typed =
+            driving || takes_address(self.browser(cx).as_ref()) || self.driving.opening.is_some();
+        let address = if typed {
+            let url = tab
+                .map(|tab| tab.url.clone())
+                .or_else(|| self.driving.opening.clone());
+            self.url_field(url.as_deref(), window, cx)
         } else {
             Self::address(tab.map(|tab| tab.url.as_str()), driver, line, cx)
         };
@@ -239,7 +248,7 @@ impl BrowserSurface {
             if let InputEvent::PressEnter { .. } = event {
                 let url = field.read(cx).value().to_string();
                 if !url.trim().is_empty() {
-                    this.navigate(BrowserDestination::Url { url }, cx);
+                    this.enter_url(url, cx);
                 }
             }
         });
