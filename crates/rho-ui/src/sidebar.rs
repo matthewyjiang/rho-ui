@@ -13,7 +13,8 @@
 //! Right-click a row for its menu, which also renames it in place. A shelf
 //! opens from its header into one-line rows, its newest 25 at first, and
 //! Show more under them adds 25 more at a time. A session another session
-//! started is drawn indented under it, behind a line that counts them and
+//! started is drawn indented under it (never a subagent, which only the
+//! session's Agents tab lists), behind a line that counts them and
 //! opens on a click, or by itself when one of them comes on screen, or
 //! while the search or the filter shows some of them and not their starter.
 //! Hovering a row shows its details in a card. The filter beside the
@@ -35,7 +36,7 @@
 //! The data lives in [`SessionList`] and [`Workspaces`], built when it
 //! changes, never per frame.
 
-use std::{collections::HashMap, iter, ops::Range, path::PathBuf, rc::Rc, time::Duration};
+use std::{collections::HashMap, ops::Range, path::PathBuf, rc::Rc, time::Duration};
 
 use web_time::Instant;
 
@@ -154,7 +155,7 @@ fn item_rems(item: Item) -> f32 {
         Item::Draft(_) | Item::Session(_) => ROW_REMS,
         Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
         Item::Header(_) | Item::Leads | Item::Sessions => HEADER_REMS,
-        Item::Fold(_) | Item::Finished(_) => FOLD_REMS,
+        Item::Fold(_) => FOLD_REMS,
         Item::Child(_) => children::CHILD_ROW_REMS,
         Item::Gap => 0.,
     }
@@ -779,11 +780,6 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
-    fn toggle_finished(&mut self, starter: &SessionKey, cx: &mut Context<'_, Self>) {
-        self.list.toggle_finished(starter);
-        self.rebuild(cx);
-    }
-
     /// Asks the app to open listed session `id`, as a click on its row
     /// does, and says whether it is listed: one that isn't can't open.
     pub(crate) fn open(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) -> bool {
@@ -1106,7 +1102,6 @@ impl SidebarView {
                     let row = self.list.row_at(row);
                     self.render_child(row, clock, &view, cx)
                 }
-                Item::Finished(line) => self.render_finished(line, cx),
                 Item::More(which) => self.render_show_more(which, cx),
                 Item::Gap => div().into_any_element(),
             })
@@ -2432,8 +2427,7 @@ fn now() -> u64 {
 
 /// The right-click menu: Rename, Pin unless the session moves with the one
 /// that started it, the moves the hover buttons offer, Copy, and Delete,
-/// which a busy session can't do, nor one whose family is busy. A
-/// subagent's only copies.
+/// which a busy session can't do, nor one whose family is busy.
 fn row_menu(
     menu: PopupMenu,
     view: &WeakEntity<SidebarView>,
@@ -2441,9 +2435,6 @@ fn row_menu(
     window: &mut Window,
     cx: &mut Context<'_, PopupMenu>,
 ) -> PopupMenu {
-    if row.owned {
-        return copy_menu(menu, row, window, cx);
-    }
     let id = row.id.clone();
     let mut menu = menu.item(
         PopupMenuItem::new("Rename…")
@@ -2534,19 +2525,19 @@ fn snooze_menu(
     )
 }
 
-/// The Copy submenu: the session's ID, the command that resumes it unless
-/// it is a subagent's, and its folder's path.
+/// The Copy submenu: the session's ID, the command that resumes it, and
+/// its folder's path.
 fn copy_menu(
     menu: PopupMenu,
     row: &MenuRow,
     window: &mut Window,
     cx: &mut Context<'_, PopupMenu>,
 ) -> PopupMenu {
-    let resume = (!row.owned).then(|| ("Resume command", format!("rho -R {}", row.id.id)));
-    let copies: Vec<_> = iter::once(("Session ID", row.id.id.to_string()))
-        .chain(resume)
-        .chain(iter::once(("Folder path", row.cwd.display().to_string())))
-        .collect();
+    let copies = [
+        ("Session ID", row.id.id.to_string()),
+        ("Resume command", format!("rho -R {}", row.id.id)),
+        ("Folder path", row.cwd.display().to_string()),
+    ];
     menu.submenu_with_icon(
         Some(Icon::new(Lucide::Copy)),
         "Copy",
@@ -2604,9 +2595,6 @@ struct MenuRow {
     /// Busy sessions can't be deleted, nor a starter while any of its
     /// family is busy: as with moves, it waits for them.
     busy: bool,
-    /// A subagent's session is its parent's: it is renamed, moved,
-    /// resumed and deleted with it, so its menu only copies.
-    owned: bool,
 }
 
 impl MenuRow {
@@ -2622,7 +2610,6 @@ impl MenuRow {
                 (Family::Top(_), None) => row.saved.then_some(Pin::Pin),
             },
             busy: row.busy(),
-            owned: row.is_delegated(),
         }
     }
 }

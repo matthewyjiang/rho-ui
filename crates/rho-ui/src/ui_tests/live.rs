@@ -593,9 +593,9 @@ fn live_agents() {
     ui.wait_within(SESSIONS_TURN, "the draft", |window, _, _| {
         is_visible(window, "draft-view")
     });
-    let (parent, first) = two_subagents(&mut ui);
+    let first = two_subagents(&mut ui);
     started_session(&mut ui);
-    follow_up(&mut ui, &parent, &first);
+    follow_up(&mut ui, &first);
 }
 
 /// A call of `tool` with `arguments`, as a `fixture tools call` takes it.
@@ -642,10 +642,9 @@ fn cards(session: &Session) -> Vec<(usize, rho_ui_core::SessionId)> {
 
 /// Runs two subagents in one turn: one waits for the other's slot, and its
 /// card says what for; each result then wakes the parent in a turn of its
-/// own, which names whose result it reads. Returns the parent and the
-/// first subagent.
+/// own, which names whose result it reads. Returns the first subagent.
 #[cfg(unix)]
-fn two_subagents(ui: &mut Harness) -> (rho_ui_core::SessionId, rho_ui_core::SessionId) {
+fn two_subagents(ui: &mut Harness) -> rho_ui_core::SessionId {
     // A card says it waits 0.26-0.29s after the send (two probe runs
     // against rho 0ec80b03), until the other's run ends.
     const RUN: u32 = 6;
@@ -704,7 +703,7 @@ fn two_subagents(ui: &mut Harness) -> (rho_ui_core::SessionId, rho_ui_core::Sess
     assert_eq!(woke.len(), 2, "each result wakes the parent: {woke:?}");
     assert_eq!(named, want, "each wake names its subagent");
     ui.shot("returned");
-    (session.id().clone(), cards[0].1.clone())
+    cards[0].1.clone()
 }
 
 /// Starts a session through `sessions`, which starts a subagent of its
@@ -749,14 +748,13 @@ fn started_session(ui: &mut Harness) {
     ui.shot("finished");
 }
 
-/// Opens the first subagent from the parent's fold, and follows it up: its
-/// turn runs to the end.
+/// Opens the first subagent from the parent's Agents tab, as the sidebar
+/// lists no subagent, and follows it up: its turn runs to the end.
 #[cfg(unix)]
-fn follow_up(ui: &mut Harness, parent: &rho_ui_core::SessionId, first: &rho_ui_core::SessionId) {
-    let leak = |id: String| -> &'static str { Box::leak(id.into_boxed_str()) };
-    ui.click(leak(format!("session-local-{parent}-fold")));
-    ui.click(leak(format!("session-local-{parent}-finished")));
-    ui.click(leak(format!("session-local-{first}")));
+fn follow_up(ui: &mut Harness, first: &rho_ui_core::SessionId) {
+    ui.click(Box::leak(
+        format!("agents-item-local-{first}").into_boxed_str(),
+    ));
     // It takes a message once its replay is in and its run's observe ends.
     ui.wait_within(
         SESSIONS_TURN,

@@ -1,12 +1,12 @@
 //! The Agents surface: a session's agents at a glance. It lists every child
-//! of the session, as the sidebar lists them: the subagents its `agent`
-//! tool runs and the sessions it started. They come in three parts by
+//! of the session, from the sidebar's list: the subagents its `agent` tool
+//! runs, which only it lists, and the sessions it started. They come in three parts by
 //! [`Stage`]: what needs the user, what is in progress, and what is
 //! finished. The finished part starts folded under a header that counts it,
 //! and stays as the user leaves it while the tab is open. A lead's surface
 //! lists its pull requests below them: those its sessions opened and those
 //! linked to it, the merged and closed ones folded under a header that
-//! counts them. A row opens its session, as its row in the sidebar does; a
+//! counts them. A row opens its session, as a sidebar row does; a
 //! PR linked to the lead shows in the lead's Pull request surface. Every row
 //! is one line, as tall as the others. It redraws as the sidebar's list and
 //! the PRs change.
@@ -60,13 +60,13 @@ impl Stage {
     }
 }
 
-/// A child of the session, as the sidebar lists it, with its session's PR
+/// A child of the session, from the sidebar's list, with its session's PR
 /// as the sidebar marks it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Agent<'a> {
     id: SessionKey,
     title: SharedString,
-    /// What its row in the sidebar says of it.
+    /// What a sidebar row says of a session.
     status: Option<Status>,
     child: Child,
     runtime: Option<Runtime>,

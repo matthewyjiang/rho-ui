@@ -43,7 +43,7 @@ fn started<'a>(id: &str, status: Option<Status>, pr: Option<&'a PullRequestSumma
     }
 }
 
-/// A subagent, titled by its ID, which its sidebar row says `status` of.
+/// A subagent, titled by its ID, whose session's status is `status`.
 fn subagent(id: &str, status: Option<Status>) -> Agent<'static> {
     Agent {
         child: Child::subagent("explorer"),

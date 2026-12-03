@@ -1,6 +1,5 @@
-//! A session's agents: its subagents and the sessions it started fold under
-//! its row in the sidebar, drawn alike; once its turn ends, those of its
-//! subagents that finished fold away behind "N finished". In its
+//! A session's agents: the sessions it started fold under its row in the
+//! sidebar, and its subagents show only in its Agents tab. In its
 //! transcript, each has a card after the call that started it, which opens
 //! it; a subagent's result joins its card. Once a subagent's run ended,
 //! the user can follow it up in its session, on rho's own loop.
@@ -21,14 +20,13 @@ fn shoot_unhovered(ui: &mut Harness, step: &str) {
     ui.shot(step);
 }
 
-/// A session's subagent and a session it started on Claude Code fold under
-/// its row, the fold line counting both, the started one marking its pull
-/// request's state, and a click on the subagent's row
-/// opens its session under its parent's. Once the subagent
-/// finished and the parent's turn ended, it folds away behind "1 finished",
-/// which a click opens.
+/// A session's subagent isn't listed in the sidebar, while a session it
+/// started on Claude Code folds under its row, the fold line counting only
+/// it, marking its pull request's state. The session's Agents tab lists
+/// both, and opens the subagent under its parent, which the sidebar still
+/// doesn't list.
 #[test]
-fn a_sessions_agents_fold_under_it_and_finished_ones_fold_away() {
+fn only_the_sessions_a_session_started_fold_under_it() {
     let mut ui = Harness::start("agents", Script::default());
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
@@ -51,40 +49,30 @@ fn a_sessions_agents_fold_under_it_and_finished_ones_fold_away() {
     // Its pictures are never asked for: a row marks only the PR's state.
     fake.open_pull_request(&SessionId::from("w1"), "http://127.0.0.1:9");
 
-    ui.wait_for_label("session-local-new-1-fold", "2 agents · 2 working");
+    ui.wait_for_label("session-local-new-1-fold", "1 agent · 1 working");
     ui.click("session-local-new-1-fold");
-    ui.wait_until("both agents under the session", |window, _, _| {
-        is_visible(window, "session-local-sub-1") && is_visible(window, "session-local-w1")
+    ui.wait_until("the started session under its parent", |window, _, _| {
+        is_visible(window, "session-local-w1")
     });
     ui.wait_for_label("session-local-w1-pr", "#12, checks failing");
+    ui.act(|window, cx| {
+        assert!(!is_visible(window, "session-local-sub-1"), "the subagent");
+        window.press("secondary-alt-b", cx);
+    });
+    let rows = ["agents-item-local-sub-1", "agents-item-local-w1"];
+    ui.wait_until("both in the Agents tab", |window, _, _| {
+        rows.iter().all(|row| is_visible(window, *row))
+    });
     shoot_unhovered(&mut ui, "running");
 
-    ui.click("session-local-sub-1");
+    ui.click("agents-item-local-sub-1");
     ui.wait_for_session("the subagent's session, under its parent's", |session| {
         session.id().as_str() == "sub-1"
     });
-    ui.act(|window, _| assert!(is_visible(window, "title-parent-0")));
-
-    // The daemon's turn that tells the parent ends with a steer.
-    ui.fake().finish_subagent(&parent);
-    let target = ui.fake().target();
-    ui.send_on(target, PARENT, "wrap up", Send::Steer);
-    ui.wait_until("the finished subagent folded away", |window, _, _| {
-        is_visible(window, "session-local-new-1-finished")
-            && !is_visible(window, "session-local-sub-1")
+    ui.act(|window, _| {
+        assert!(is_visible(window, "title-parent-0"));
+        assert!(!is_visible(window, "session-local-sub-1"), "still unlisted");
     });
-    assert_eq!(
-        ui.label("session-local-new-1-fold").as_deref(),
-        Some("2 agents · 1 working"),
-        "the fold line still counts it"
-    );
-    shoot_unhovered(&mut ui, "finished");
-
-    ui.click("session-local-new-1-finished");
-    ui.wait_until("the finished subagent shown", |window, _, _| {
-        is_visible(window, "session-local-sub-1")
-    });
-    shoot_unhovered(&mut ui, "opened");
 }
 
 /// The element ID of the card of the child linking session `child`, in
@@ -98,7 +86,7 @@ fn card_of(ui: &mut Harness, child: &str, part: &str) -> Option<SharedString> {
 
 /// A subagent and a session its parent started each show as a card after
 /// the call that started them, saying what they are and do as their rows
-/// in the sidebar do. The subagent's result joins its card as it arrives,
+/// in the Agents tab do. The subagent's result joins its card as it arrives,
 /// and the card opens the subagent's session under its parent's.
 #[test]
 fn a_childs_card_shows_what_it_returned_and_opens_it() {
@@ -273,10 +261,9 @@ fn a_finished_subagent_on_claude_code_takes_no_message() {
     ui.fake().start_subagents_on_claude();
     let parent = start_a_subagent(&mut ui);
     let runtime = card_of(&mut ui, "sub-1", "-runtime").expect("its card");
-    ui.wait_until(
-        "the sidebar to say it runs on Claude Code",
-        |window, _, _| is_visible(window, runtime.clone()),
-    );
+    ui.wait_until("its card to say it runs on Claude Code", |window, _, _| {
+        is_visible(window, runtime.clone())
+    });
     open_the_subagent(&mut ui);
 
     end_its_run(&mut ui, &parent);
@@ -368,10 +355,11 @@ fn a_childs_card_outlives_its_run_in_the_job_list() {
     let card = card_of(&mut ui, "sub-1", "").expect("its card");
     ui.wait_for_label(Box::leak(card.to_string().into_boxed_str()), RETITLED);
 
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.wait_for_label("panel-tab-agents", "Agents · 2");
     ui.fake().unlist_subagent("sub-1");
-    // The session list no longer has it.
-    let fold = format!("session-local-{parent}-fold");
-    ui.wait_for_label(Box::leak(fold.into_boxed_str()), "1 agent · 1 working");
+    // The session list no longer has it, nor the Agents tab that reads it.
+    ui.wait_for_label("panel-tab-agents", "Agents · 1");
     let status = card_of(&mut ui, "sub-1", "-status").expect("its card");
     assert_eq!(ui.label(status).as_deref(), Some("Done"));
     assert_eq!(

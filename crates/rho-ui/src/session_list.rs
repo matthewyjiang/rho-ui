@@ -34,7 +34,7 @@ use crate::{
 mod family;
 
 use family::{Families, FamilyMarks, OnScreen};
-pub(crate) use family::{Family, FinishedLine, Fold, FoldLine};
+pub(crate) use family::{Family, Fold, FoldLine};
 
 /// What a session is doing, for the status at the right of its row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,15 +63,6 @@ impl Activity {
     /// Whether nothing of it runs: at rest, or a subagent whose run ended.
     pub(crate) fn is_idle(self) -> bool {
         matches!(self, Activity::Idle | Activity::Ended(_))
-    }
-
-    /// Whether a turn runs, or is about to: a person waits on it, or it
-    /// waits for a slot. Its finished subagents stay out until it ends.
-    pub(crate) fn turn_runs(self) -> bool {
-        matches!(
-            self,
-            Activity::Working(_) | Activity::Waiting(_) | Activity::Queued(_)
-        )
     }
 }
 
@@ -309,7 +300,7 @@ impl Row {
         self.parent.as_ref().map(|parent| &parent.id)
     }
 
-    /// The session it runs a subagent for, which it shows only under.
+    /// The session it runs a subagent for, whose Agents tab alone lists it.
     pub(crate) fn subagent_of(&self) -> Option<&SessionKey> {
         let parent = self.parent.as_ref()?;
         parent.child.is_delegated().then_some(&parent.id)
@@ -438,9 +429,6 @@ pub(crate) enum Item {
     /// A session another started, under its fold on the active shelf, on
     /// one line. An index into the rows.
     Child(usize),
-    /// Under an open fold: how many subagents in it finished, once their
-    /// parent's turn ended, which show under it once it is opened.
-    Finished(FinishedLine),
     /// A shelf's header, with its count; it opens and folds the shelf.
     Header(Shelf),
     /// The header over the active leads, which come first on the active
@@ -497,8 +485,6 @@ pub(crate) struct SessionList {
     filter: Filter,
     /// The starters whose fold the user opened, for this run.
     open_folds: HashSet<SessionKey>,
-    /// The starters whose finished subagents the user showed, for this run.
-    open_finished: HashSet<SessionKey>,
     /// The session on screen, which its starter's fold shows and opens for.
     on_screen: Option<OnScreen>,
 }
@@ -588,7 +574,6 @@ impl SessionList {
             query: String::new(),
             filter: Filter::default(),
             open_folds: HashSet::new(),
-            open_finished: HashSet::new(),
             on_screen: None,
         }
     }
@@ -1216,8 +1201,8 @@ impl SessionList {
             if families.starter(top).is_some() {
                 continue;
             }
-            // A subagent shows only under its parent: one whose parent the
-            // list doesn't hold hides with all under it.
+            // A subagent is its parent's: one whose parent the list doesn't
+            // hold hides with all under it.
             if self.rows[top].is_delegated() {
                 for ix in iter::once(top).chain(families.members(top).iter().copied()) {
                     let row = &mut self.rows[ix];
@@ -1343,7 +1328,10 @@ impl SessionList {
         let families = Families::of(&self.rows);
         let mut in_project: HashSet<(Place, usize)> = HashSet::new();
         let mut on_machine: HashSet<(&MachineId, usize)> = HashSet::new();
-        for (ix, row) in self.rows.iter().enumerate().filter(|(_, row)| row.listed()) {
+        // A subagent shows nowhere in the list, so it brings its family into
+        // no project.
+        let shown = |row: &&Row| row.listed() && !row.is_delegated();
+        for (ix, row) in self.rows.iter().enumerate().filter(|(_, row)| shown(row)) {
             let top = families.starter(ix).unwrap_or(ix);
             let machine = &row.id.machine;
             on_machine.insert((machine, top));
@@ -1606,8 +1594,7 @@ mod tests {
 
     /// What the list shows: session titles, indented under the session
     /// that started them, fold lines as `› 2 agents, 1 waiting` (`⌄` when
-    /// open, `•` when held open) with each count that isn't 0, a starter's
-    /// finished subagents as `› 2 finished`, shelf headers as
+    /// open, `•` when held open) with each count that isn't 0, shelf headers as
     /// `[Settled 2]`, the gap above them as `~`, and the break under the
     /// leads as `-`.
     pub(super) fn shown(list: &SessionList) -> Vec<String> {
@@ -1623,10 +1610,6 @@ mod tests {
                         Family::Top(_) | Family::Hidden => row.title().to_string(),
                         Family::Started => format!("  {}", row.title()),
                     }
-                }
-                Item::Finished(line) => {
-                    let chevron = if line.open { "⌄" } else { "›" };
-                    format!("  {chevron} {} finished", line.finished)
                 }
                 Item::Fold(line) => {
                     let chevron = match line.fold {
