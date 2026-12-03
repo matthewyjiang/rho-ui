@@ -571,7 +571,8 @@ fn reply(answer: &InputAnswer) -> String {
 /// What the prompt `prompt` asks, if it asks something other than to run
 /// `ls`: [`super::questions`], with [`super::QUESTION_REASON`] for "questions
 /// why", [`super::QUESTION_REASON_AT_LENGTH`] for "questions why at length",
-/// a timeout for "questions timeout", and one whose clock waits, as if
+/// a timeout for "questions timeout", [`super::long_questions`] for
+/// "questions long", and one whose clock waits, as if
 /// behind an older request, for "questions queued"; a plan approval; or,
 /// for "secret", where the session's opener shows `secret_asks`,
 /// [`super::SECRET_NAME`] of MCP server [`super::SECRET_SERVER`].
@@ -593,6 +594,14 @@ fn other_ask(
             Some((questions(Some(super::QUESTION_REASON_AT_LENGTH)), None))
         }
         "questions timeout" => Some((questions(None), Some(lang_timeout()))),
+        "questions long" => Some((
+            Ask::Question(QuestionAsk {
+                title: "Plan the change".to_owned(),
+                reason: None,
+                questions: super::long_questions(),
+            }),
+            None,
+        )),
         "questions queued" => {
             // Its earliest deadline, which no client counts down to: a
             // minute from now, short of the whole timeout it gets on start.

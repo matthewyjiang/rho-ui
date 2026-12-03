@@ -10,6 +10,12 @@
 //! empties as the value goes, and stays empty if the daemon refuses it, so
 //! the secret never lingers in the card.
 //!
+//! Between its header and its answers, which stay put, the card's middle
+//! (why the agent asks, a plan, the question that shows) scrolls once the
+//! card reaches the height the session view gives it
+//! ([`CARD_MAX_SHARE`]); a control there that takes the keyboard scrolls
+//! into view.
+//!
 //! A request with a timeout shows its countdown to the agent carrying on
 //! with its own fallback answer, and what the agent assumes in it. One
 //! queued behind an older request shows the fallback without a countdown
@@ -17,12 +23,17 @@
 //! card holds it either way ([`InputCardEvent::Hold`]), so it waits for
 //! them.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+    time::Duration,
+};
 
 use web_time::SystemTime;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::base::{questionnaire::handle_key_down, ScrollBounce, TestSupportExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -39,14 +50,15 @@ use gpui_kit::component::{
     tag::Tag,
     text::{TextView, TextViewState, TextViewStyle},
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Size,
+    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
+    Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
-    FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
-    Subscription, Task, Window,
+    div, relative, rems, AnyElement, App, AppContext as _, Bounds, Context, Div, Entity,
+    EventEmitter, FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, Questions, Suggestion,
@@ -61,10 +73,21 @@ use crate::{
 /// How often the countdown redraws.
 const TICK: Duration = Duration::from_secs(1);
 
-/// The tallest a plan or a question's reason shows before it scrolls inside
-/// the card, in rems: 192 px at 100%, about nine lines of a reason's `text_sm`,
-/// so the answers under it stay on screen.
-const DETAIL_MAX_REMS: f32 = 12.;
+/// The share of the session view's height the card takes at most, so the
+/// transcript keeps a strip of what led to the request. At 150% in an 800
+/// px window the composer takes a fifth of the view: 65% left the
+/// transcript 30 px, cutting its last line; 55% keeps the prompt and the
+/// line under it there, and at 100% shows five of a question's choices.
+pub(crate) const CARD_MAX_SHARE: f32 = 0.55;
+
+/// Room left around a control the keyboard scrolls into view, for Kit's
+/// focus ring, which it draws 3 px outside the control (its private
+/// `FOCUS_RING_WIDTH`, to check when Kit changes); the middle clips it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Kit draws the ring in pixels, whatever the UI scale"
+)]
+const RING_ROOM: Pixels = gpui_kit::px(4.);
 
 /// The narrowest a card's text box gets beside its buttons, in rems: 192
 /// px at 100%, room for a short reason or a pasted key's first characters.
@@ -151,6 +174,7 @@ pub(crate) struct InputCard {
     request: InputRequest,
     queue: Queue,
     body: Body,
+    middle: Middle,
     /// Tracked by the card, so its owner can tell the keyboard is in it.
     focus_handle: FocusHandle,
     /// Tracked by the default button.
@@ -199,12 +223,25 @@ impl InputCard {
                 subscriptions.push(cx.subscribe_in(
                     &state,
                     window,
-                    |this: &mut Self, _, event: &QuestionnaireEvent, _, cx| {
-                        if let QuestionnaireEvent::Submit(submission) = event {
+                    |this: &mut Self, _, event: &QuestionnaireEvent, _, cx| match event {
+                        QuestionnaireEvent::Submit(submission) => {
                             this.send(Answer::questions(answers(submission)), cx);
                         }
+                        // The next question starts at the top.
+                        QuestionnaireEvent::CurrentItemChanged { .. } => {
+                            this.middle.scroll.set_offset(Point::default());
+                            cx.notify();
+                        }
+                        _ => {}
                     },
                 ));
+                for (control, focus) in answer_focus(&state, questions, cx) {
+                    subscriptions.push(cx.on_focus(&focus, window, move |this, _, cx| {
+                        if this.middle.reveal(&control) {
+                            cx.notify();
+                        }
+                    }));
+                }
                 let reason = questions.reason.as_deref();
                 Body::Questions {
                     state,
@@ -241,6 +278,7 @@ impl InputCard {
             request,
             queue,
             body,
+            middle: Middle::default(),
             focus_handle: cx.focus_handle(),
             default_focus: cx.focus_handle(),
             sending: false,
@@ -492,6 +530,8 @@ impl InputCard {
                     .line_height(rems(1.))
             });
         h_flex()
+            .id("input-header")
+            .test_support()
             .gap(space::SIBLING)
             .child(icon.small().flex_shrink_0())
             .child(
@@ -562,30 +602,21 @@ impl InputCard {
 
     fn render_description(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let description = self.request.description()?.to_owned();
-        // A plan runs long: it scrolls inside the card, so the answers stay
-        // on screen.
         Some(
             div()
                 .id("approval-detail")
                 .test_support()
-                .child(
-                    div()
-                        .max_h(rems(DETAIL_MAX_REMS))
-                        .overflow_y_scrollbar()
-                        .id(("approval-detail-scroll", cx.entity_id()))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .child(description),
-                )
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .font_family(cx.theme().mono_font_family.clone())
+                .child(description)
                 .into_any_element(),
         )
     }
 
     /// Why the agent asks questions or for a secret, as body text: it
     /// carries what the user needs to answer, sometimes a whole design. A
-    /// long one scrolls inside the card, so the answers stay on screen, and
-    /// a hairline under it ends the region that scrolls.
+    /// hairline under it sets it apart from the question.
     fn render_reason(&self, window: &Window, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let reason = match &self.body {
             Body::Questions { reason, .. } | Body::Secret { reason, .. } => reason.as_ref()?,
@@ -610,14 +641,7 @@ impl InputCard {
                 .pb_2()
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .child(
-                    div()
-                        .max_h(rems(DETAIL_MAX_REMS))
-                        .overflow_y_scrollbar()
-                        // A position of its own, not the last request's.
-                        .id(("question-reason-scroll", cx.entity_id()))
-                        .child(text),
-                )
+                .child(text)
                 .into_any_element(),
         )
     }
@@ -661,55 +685,200 @@ impl InputCard {
             .collect()
     }
 
-    /// The question that shows, then Decline on the left of the row, and
-    /// the moves between questions on its right.
+    /// The question that shows.
     fn render_questions(
         &self,
         state: &Entity<QuestionnaireState>,
-        decline: &InputChoice,
         window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
+        cx: &App,
+    ) -> Option<AnyElement> {
         let Form::Questions(questions) = self.request.form() else {
-            return gpui_kit::Empty.into_any_element();
+            return None;
         };
         let text = window.rem_size() * QUESTION_TEXT_REMS;
         let items: Vec<_> = questions
             .questions
             .iter()
-            .map(|question| render_question(state, question, text, cx))
+            .map(|question| render_question(state, question, text, &self.middle, cx))
             .collect();
-        let navigation = state.read(cx).navigation_state();
-        Questionnaire::new(state)
-            .with_size(Size::Size(text))
-            .text_size(text)
-            .line_height(relative(CHOICE_LINE))
-            .children(items)
-            .child(
-                QuestionnaireActions::new(state)
-                    .gap(space::SIBLING)
-                    .children(self.buttons(std::slice::from_ref(decline), Emphasis::None, cx))
-                    .child(div().flex_1())
-                    .when(navigation.is_previous_visible(), |this| {
-                        let previous = QuestionnairePrevious::new(state).with_size(TOOL);
-                        this.child(action("questions-previous", previous))
-                    })
-                    .when(navigation.is_skip_visible(), |this| {
-                        let skip = QuestionnaireSkip::new(state).with_size(TOOL);
-                        this.child(action("questions-skip", skip))
-                    })
-                    .when(navigation.is_next_visible(), |this| {
-                        let next = QuestionnaireNext::new(state).with_size(TOOL);
-                        this.child(action("questions-next", next))
-                    })
-                    // Submitting answers everything: it keeps its word.
-                    .when(navigation.is_submit_visible(), |this| {
-                        let submit = QuestionnaireSubmit::new(state).with_size(TOOL);
-                        this.child(action("questions-submit", submit))
-                    }),
-            )
-            .into_any_element()
+        Some(
+            Questionnaire::new(state)
+                .with_size(Size::Size(text))
+                .text_size(text)
+                .line_height(relative(CHOICE_LINE))
+                .children(items)
+                .into_any_element(),
+        )
     }
+
+    /// Decline on the left of the row, and the moves between questions on
+    /// its right.
+    fn render_question_actions(
+        &self,
+        state: &Entity<QuestionnaireState>,
+        decline: &InputChoice,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let navigation = state.read(cx).navigation_state();
+        let keys = state.clone();
+        // Outside Kit's questionnaire, which takes the keys inside it: its
+        // arrows and confirm work from these buttons too, as they did there.
+        let row = div().capture_key_down(move |event, window, cx| {
+            handle_key_down(&keys, event, window, cx);
+        });
+        let actions = QuestionnaireActions::new(state)
+            .gap(space::SIBLING)
+            .children(self.buttons(std::slice::from_ref(decline), Emphasis::None, cx))
+            .child(div().flex_1())
+            .when(navigation.is_previous_visible(), |this| {
+                let previous = QuestionnairePrevious::new(state).with_size(TOOL);
+                this.child(action("questions-previous", previous))
+            })
+            .when(navigation.is_skip_visible(), |this| {
+                let skip = QuestionnaireSkip::new(state).with_size(TOOL);
+                this.child(action("questions-skip", skip))
+            })
+            .when(navigation.is_next_visible(), |this| {
+                let next = QuestionnaireNext::new(state).with_size(TOOL);
+                this.child(action("questions-next", next))
+            })
+            // Submitting answers everything: it keeps its word.
+            .when(navigation.is_submit_visible(), |this| {
+                let submit = QuestionnaireSubmit::new(state).with_size(TOOL);
+                this.child(action("questions-submit", submit))
+            });
+        row.child(actions).into_any_element()
+    }
+
+    /// `parts` in the card's middle, which scrolls when the card has less
+    /// room than they take, between the header and the answers, which stay
+    /// put. It is Kit's `overflow_y_scrollbar` taken apart, as that keeps
+    /// its scroll handle to itself, and [`Middle::reveal`] needs it. The
+    /// scrollbar rides on a wrapper: on the scrolled part, it would scroll
+    /// away.
+    fn render_middle(&self, parts: Vec<AnyElement>) -> Option<AnyElement> {
+        if parts.is_empty() {
+            return None;
+        }
+        let scroll = &self.middle.scroll;
+        let page = v_flex()
+            .id("input-card-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .px_3()
+            .gap(space::SIBLING)
+            .children(parts);
+        Some(
+            div()
+                .id("input-card-body")
+                .relative()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .child(ScrollBounce::new("input-card-bounce", scroll, page))
+                .vertical_scrollbar(scroll)
+                .test_support()
+                .into_any_element(),
+        )
+    }
+}
+
+/// A control in the card's middle that takes the keyboard.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Control {
+    /// The choice of a question, by question ID and value.
+    Choice(SharedString, SharedString),
+    /// The box for the user's own answer to a question.
+    Other(SharedString),
+}
+
+impl Control {
+    /// Its element ID, which UI tests find it by. A choice whose value is
+    /// `other` has the box's; it is still a control of its own here.
+    fn element_id(&self) -> SharedString {
+        match self {
+            Self::Choice(question, value) => format!("question-{question}-{value}").into(),
+            Self::Other(question) => format!("question-{question}-other").into(),
+        }
+    }
+}
+
+/// The card's middle, which scrolls between its header and its answers,
+/// and where each control in it was last drawn, so the one that takes the
+/// keyboard scrolls into view.
+#[derive(Default)]
+struct Middle {
+    scroll: ScrollHandle,
+    /// The bounds of each control in the last frame.
+    drawn: Rc<RefCell<HashMap<Control, Bounds<Pixels>>>>,
+}
+
+impl Middle {
+    /// The element that holds `control`, noting where it is drawn.
+    fn holder(&self, control: Control) -> Stateful<Div> {
+        let drawn = Rc::clone(&self.drawn);
+        let id = control.element_id();
+        div()
+            .on_prepaint(move |bounds, _, _| {
+                drawn.borrow_mut().insert(control, bounds);
+            })
+            .id(id)
+    }
+
+    /// Scrolls the least that shows `control` whole with room for its
+    /// focus ring, or its top if it is taller than the middle. Says
+    /// whether it scrolled.
+    fn reveal(&self, control: &Control) -> bool {
+        let Some(control) = self.drawn.borrow().get(control).copied() else {
+            return false;
+        };
+        let shown = self.scroll.bounds();
+        let shown = Bounds::from_corners(
+            gpui_kit::point(shown.left(), shown.top() + RING_ROOM),
+            gpui_kit::point(shown.right(), shown.bottom() - RING_ROOM),
+        );
+        let mut offset = self.scroll.offset();
+        if control.top() < shown.top() || control.size.height > shown.size.height {
+            offset.y += shown.top() - control.top();
+        } else if control.bottom() > shown.bottom() {
+            offset.y -= control.bottom() - shown.bottom();
+        } else {
+            return false;
+        }
+        // GPUI keeps the offset within the content as it lays it out.
+        self.scroll.set_offset(offset);
+        true
+    }
+}
+
+/// Each control that answers `questions`, a choice or a box for the
+/// user's own text, with the focus it takes.
+fn answer_focus(
+    state: &Entity<QuestionnaireState>,
+    questions: &Questions,
+    cx: &App,
+) -> Vec<(Control, FocusHandle)> {
+    let state = state.read(cx);
+    questions
+        .questions
+        .iter()
+        .flat_map(|question| {
+            let id = SharedString::from(question.id.clone());
+            let choices = question.choices.iter().filter_map({
+                let id = id.clone();
+                move |choice| {
+                    let focus = state.choice_focus_handle(&question.id, &choice.value)?;
+                    let control = Control::Choice(id.clone(), choice.value.clone().into());
+                    Some((control, focus.clone()))
+                }
+            });
+            let other = state
+                .input_state(&question.id)
+                .map(|input| (Control::Other(id), input.read(cx).focus_handle(cx)));
+            choices.chain(other)
+        })
+        .collect()
 }
 
 /// One of Kit's questionnaire buttons, named `id` for UI tests: Kit's own
@@ -725,6 +894,7 @@ fn render_question(
     state: &Entity<QuestionnaireState>,
     question: &Question,
     text: Pixels,
+    middle: &Middle,
     cx: &App,
 ) -> QuestionnaireItem {
     let item = SharedString::from(question.id.clone());
@@ -754,28 +924,22 @@ fn render_question(
             .description
             .clone()
             .map(|description| div().text_color(muted).child(description));
-        div()
-            .id(SharedString::from(format!(
-                "question-{}-{}",
-                question.id, choice.value
-            )))
-            .test_support()
-            .w_full()
-            .child(
-                // Kit's text column is a flex item as wide as its
-                // unwrapped text; letting it shrink wraps a long
-                // description instead of spilling out of the card.
-                QuestionnaireChoice::new(state, item.clone(), choice.value.clone())
-                    .content_style(StyleRefinement::default().min_w_0())
-                    // Kit outlines an empty indicator in the color of an
-                    // input's border, which the card's background hides.
-                    .when(!selected, |this| {
-                        let outline = StyleRefinement::default().border_color(muted.opacity(0.6));
-                        this.indicator_style(outline)
-                    })
-                    .child(label)
-                    .children(description),
-            )
+        let control = Control::Choice(item.clone(), choice.value.clone().into());
+        middle.holder(control).test_support().w_full().child(
+            // Kit's text column is a flex item as wide as its
+            // unwrapped text; letting it shrink wraps a long
+            // description instead of spilling out of the card.
+            QuestionnaireChoice::new(state, item.clone(), choice.value.clone())
+                .content_style(StyleRefinement::default().min_w_0())
+                // Kit outlines an empty indicator in the color of an
+                // input's border, which the card's background hides.
+                .when(!selected, |this| {
+                    let outline = StyleRefinement::default().border_color(muted.opacity(0.6));
+                    this.indicator_style(outline)
+                })
+                .child(label)
+                .children(description),
+        )
     });
     // What it asks and the help under it read as one heading; Kit spaces
     // an item's parts evenly, and pads a title that has no help.
@@ -798,13 +962,13 @@ fn render_question(
         )
         // Only where there is a box: an empty wrapper would still take a gap.
         .when(question.takes_text, |this| {
-            let other = SharedString::from(format!("question-{}-other", question.id));
             // Kit's input has no height of its own at `Size::Size`, and a
             // named size drops the choices' inset.
             let input = QuestionnaireInput::new(state, item.clone())
                 .with_size(Size::Medium)
                 .pl(text * CHOICE_INSET);
-            this.child(div().id(other).test_support().child(input))
+            let holder = middle.holder(Control::Other(item.clone()));
+            this.child(holder.test_support().child(input))
         })
         .child(QuestionnaireError::new(state, item))
 }
@@ -818,25 +982,28 @@ enum Emphasis {
 
 impl Render for InputCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let body = match &self.body {
-            Body::Questions { state, decline, .. } => {
-                self.render_questions(state, decline, window, cx)
-            }
+        let (questions, actions) = match &self.body {
+            Body::Questions { state, decline, .. } => (
+                self.render_questions(state, window, cx),
+                Some(self.render_question_actions(state, decline, cx)),
+            ),
             // The text box fills the buttons' row, so the card is no taller
             // for it.
-            Body::Choices { choices, text } => h_flex()
-                .flex_wrap()
-                .gap(space::SIBLING)
-                .children(self.buttons(choices, Emphasis::Default, cx))
-                .when_some(text.as_ref(), |this, (text, _)| {
-                    this.child(
-                        div()
-                            .flex_1()
-                            .min_w(rems(TEXT_BOX_MIN_REMS))
-                            .child(Input::new(text).id("input-text").with_size(TOOL)),
-                    )
-                })
-                .into_any_element(),
+            Body::Choices { choices, text } => {
+                let row = h_flex()
+                    .flex_wrap()
+                    .gap(space::SIBLING)
+                    .children(self.buttons(choices, Emphasis::Default, cx))
+                    .when_some(text.as_ref(), |this, (text, _)| {
+                        this.child(
+                            div()
+                                .flex_1()
+                                .min_w(rems(TEXT_BOX_MIN_REMS))
+                                .child(Input::new(text).id("input-text").with_size(TOOL)),
+                        )
+                    });
+                (None, Some(row.into_any_element()))
+            }
             Body::Secret { value, decline, .. } => {
                 let save = Button::new("secret-save")
                     .with_size(TOOL)
@@ -845,7 +1012,7 @@ impl Render for InputCard {
                     .disabled(self.sending)
                     .on_click(cx.listener(|this, _, window, cx| this.save_secret(window, cx)));
                 let decline = self.buttons(std::slice::from_ref(decline), Emphasis::None, cx);
-                h_flex()
+                let row = h_flex()
                     .gap(space::SIBLING)
                     .child(
                         div().flex_1().min_w(rems(TEXT_BOX_MIN_REMS)).child(
@@ -856,11 +1023,21 @@ impl Render for InputCard {
                         ),
                     )
                     .child(save)
-                    .children(decline)
-                    .into_any_element()
+                    .children(decline);
+                (None, Some(row.into_any_element()))
             }
-            Body::Unsupported => gpui_kit::Empty.into_any_element(),
+            Body::Unsupported => (None, None),
         };
+        let parts = self
+            .render_reason(window, cx)
+            .into_iter()
+            .chain(self.render_description(cx))
+            .chain(questions)
+            .collect();
+        // The header, and the answers under the middle with the countdown
+        // to the agent going on without them, stay put while the middle
+        // scrolls.
+        let pinned = |element: AnyElement| div().flex_shrink_0().px_3().child(element);
         v_flex()
             .id("input-card")
             .test_support()
@@ -871,8 +1048,10 @@ impl Render for InputCard {
                 this.on_action(cx.listener(|this, _: &StopTurn, _, cx| this.decline_secret(cx)))
             })
             .w_full()
+            // Shrinks below its content, which the middle then scrolls.
+            .min_h_0()
             .gap(space::SIBLING)
-            .p_3()
+            .py_3()
             .rounded(cx.theme().radius_lg)
             .border_1()
             // The composer's frame, which the card sits on.
@@ -881,11 +1060,10 @@ impl Render for InputCard {
             // The first key, paste or click in the card starts on it.
             .capture_key_down(cx.listener(|this, _, _, cx| this.start(cx)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.start(cx)))
-            .child(self.render_header(cx))
-            .children(self.render_reason(window, cx))
-            .children(self.render_timeout(cx))
-            .children(self.render_description(cx))
-            .child(body)
+            .child(pinned(self.render_header(cx).into_any_element()))
+            .children(self.render_middle(parts))
+            .children(self.render_timeout(cx).map(pinned))
+            .children(actions.map(pinned))
     }
 }
 

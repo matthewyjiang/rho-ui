@@ -79,6 +79,7 @@ mod handoff;
 mod history;
 mod lead_draft;
 mod live;
+mod long_questions;
 mod machines;
 mod mcp;
 mod message_times;
@@ -1281,7 +1282,7 @@ fn asked_reason(ui: &mut Harness) -> Option<String> {
 /// A questionnaire of two questions, one taking the user's own text and
 /// one taking several choices, is answered one question at a time. Why
 /// the agent asks shows above them when it says, and a long reason scrolls
-/// inside the card rather than pushing the questions away.
+/// in the card's middle, its answers staying on screen.
 #[test]
 fn a_questionnaire_is_answered_one_question_at_a_time() {
     let mut ui = Harness::start("questions", Script::default());
@@ -1334,7 +1335,7 @@ fn a_questionnaire_is_answered_one_question_at_a_time() {
         assert!(!is_visible(window, "input-card"), "the card closes");
     });
 
-    // A short reason shows whole; a long one scrolls in its box.
+    // A short reason shows whole; a long one scrolls with the question.
     for (prompt, reason, scrolls, shot) in [
         ("questions why", QUESTION_REASON, false, "reason"),
         (
@@ -1346,13 +1347,17 @@ fn a_questionnaire_is_answered_one_question_at_a_time() {
     ] {
         ui.send(prompt);
         ui.wait_until("the questions under their reason", |window, _, _| {
-            is_visible(window, "question-reason") && is_visible(window, "question-lang-rust")
+            is_visible(window, "question-reason") && is_visible(window, "approval-decline")
         });
         assert_eq!(asked_reason(&mut ui).as_deref(), Some(reason));
         ui.act(|window, _| {
-            let height = |id| bounds(window, id).map(|b| b.size.height);
-            let (shown, text) = (height("question-reason"), height("question-reason-text"));
-            assert_eq!(text > shown, scrolls, "{prompt}: {text:?} in {shown:?}");
+            let shown = window.find("input-card-body").bounds();
+            let last = window.find("question-lang-go").bounds();
+            assert_eq!(
+                last.bottom() > shown.bottom(),
+                scrolls,
+                "{prompt}: {last:?} in {shown:?}"
+            );
             assert!(
                 is_visible(window, "approval-decline"),
                 "{prompt}: the answers stay on screen"

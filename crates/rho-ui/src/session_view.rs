@@ -71,7 +71,7 @@ use gpui_kit::component::{
     input::{InputEvent, Search},
     message_scroller::{MessageScroller, MessageScrollerState},
     spinner::Spinner,
-    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, ThemeStyled as _,
+    v_flex, ActiveTheme as _, ElementExt as _, Icon, IconName, Sizable as _, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -102,7 +102,7 @@ use crate::{
     background_log::{BackgroundLog, Recorded},
     composer::{Composer, ComposerMode, ComposerState, McpLink},
     design::{self, space, CONTENT_WIDTH, TOOL},
-    input_card::{InputCard, InputCardEvent, Queue},
+    input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
     leads::Kind,
     machines::{Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
@@ -315,6 +315,8 @@ pub(crate) struct SessionView {
     session_list: Option<(Entity<SidebarView>, Subscription)>,
     /// The oldest open request, while there is one, and its events.
     card: Option<(Entity<InputCard>, Subscription)>,
+    /// How tall the view was drawn last, which caps the card's height.
+    height: Pixels,
     /// A prompt on its way to the daemon.
     outgoing: Option<Outgoing>,
     /// A side chat's first prompt, sent once the replay of the conversation
@@ -490,6 +492,7 @@ impl SessionView {
             machines: machines.clone(),
             session_list: None,
             card: None,
+            height: Pixels::ZERO,
             outgoing: None,
             opening: None,
             link: Link::Following,
@@ -2359,8 +2362,11 @@ impl SessionView {
             RunState::Failed(message) => Some(message.clone()),
             _ => None,
         };
+        // The footer shrinks below its content when the window is too
+        // short for it: the input card gives up the room, scrolling.
         let inner = v_flex()
             .w_full()
+            .min_h_0()
             .max_w(CONTENT_WIDTH)
             .mx_auto()
             .gap(space::SIBLING)
@@ -2378,7 +2384,7 @@ impl SessionView {
             });
         let wrap = |content: gpui_kit::Div| {
             v_flex()
-                .flex_shrink_0()
+                .min_h_0()
                 .w_full()
                 .px_4()
                 .pb_3()
@@ -2407,7 +2413,15 @@ impl SessionView {
                 )
                 .children(self.render_handoff(cx))
                 .when_some(self.card.as_ref(), |this, (card, _)| {
-                    this.child(card.clone())
+                    // At most a share of the view, so the transcript keeps a
+                    // strip of what led to the request; its middle scrolls.
+                    let most = self.height * CARD_MAX_SHARE;
+                    this.child(
+                        v_flex()
+                            .min_h_0()
+                            .when(most > Pixels::ZERO, |this| this.max_h(most))
+                            .child(card.clone()),
+                    )
                 })
                 .children(self.render_background(cx))
                 .children(PlanList::new(self.session.plan(), self.plan, {
@@ -2933,6 +2947,17 @@ impl Render for SessionView {
             )
             .child(self.render_transcript(cx))
             .child(self.render_footer(cx))
+            .on_prepaint({
+                let view = cx.entity().downgrade();
+                move |bounds, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        if this.height != bounds.size.height {
+                            this.height = bounds.size.height;
+                            cx.notify();
+                        }
+                    });
+                }
+            })
     }
 }
 

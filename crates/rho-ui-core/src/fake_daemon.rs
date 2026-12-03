@@ -77,7 +77,8 @@
 //!   Rust, with the agent's assumption; holding it drops the timeout, and
 //!   [`FakeDaemon::expire_input`] lets the deadline pass. "questions
 //!   queued" asks it with the clock queued, as if behind an older request,
-//!   until [`FakeDaemon::start_input_clock`] starts it.
+//!   until [`FakeDaemon::start_input_clock`] starts it. "questions long"
+//!   asks [`long_questions`], too tall for the card at a large UI scale.
 //! - The prompt "secret", in a session its opener set up with
 //!   `secret_asks: shown`, asks for [`SECRET_NAME`] of MCP server
 //!   [`SECRET_SERVER`], then answers "you gave the secret" or "you
@@ -516,6 +517,42 @@ pub fn questions() -> Vec<Question> {
             }),
             required: false,
         },
+    ]
+}
+
+/// The questionnaire the prompt "questions long" asks: three questions,
+/// each with help, eight choices and a box for the user's own text, the
+/// last one's box under its eighth choice. A question this long is taller
+/// than the card has room for at a large UI scale.
+pub fn long_questions() -> Vec<Question> {
+    let question = |id: &str, prompt: &str, selection, required| Question {
+        id: id.to_owned(),
+        prompt: prompt.to_owned(),
+        header: None,
+        choices: (1..=8)
+            .map(|n| Choice {
+                value: format!("{id}-{n}"),
+                label: format!("Option {n}"),
+                description: Some(format!(
+                    "What option {n} of {id} means for the work, in a line or two."
+                )),
+            })
+            .collect(),
+        selection,
+        allow_other: true,
+        help: Some("Pick what fits best, or write your own below.".to_owned()),
+        default: None,
+        required,
+    };
+    vec![
+        question(
+            "scope",
+            "How far should the change go?",
+            Selection::One,
+            true,
+        ),
+        question("checks", "Which checks should run?", Selection::Many, false),
+        question("owner", "Who should review it?", Selection::One, true),
     ]
 }
 
