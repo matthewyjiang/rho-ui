@@ -1,5 +1,6 @@
-//! The fake daemon's sign-ins: two auth profiles, [`KEY_AUTH`], which
-//! every session runs on, and [`LOGIN_AUTH`], and the credential store.
+//! The fake daemon's sign-ins: three auth profiles, [`KEY_AUTH`], which
+//! every session runs on, [`LOGIN_AUTH`] and [`OTHER_KEY_AUTH`], the
+//! credential store, and the providers a setup offers.
 
 use std::collections::BTreeMap;
 
@@ -7,8 +8,8 @@ use rho_protocol::{
     login_relay, AuthKeyParams, AuthKeyResponse, AuthKind, AuthLoginCancelParams,
     AuthLoginCancelResponse, AuthLoginParams, AuthLoginResponse, AuthLogoutParams,
     AuthLogoutResponse, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus,
-    ErrorCode, LoginFlow, LoginId, LoginOutcome, LoginPrompt, LoginRelay, LoginStream, RpcError,
-    StoreSelectedBy, UncheckedKey, UncheckedReason,
+    ErrorCode, LoginFlow, LoginId, LoginOutcome, LoginPrompt, LoginRelay, LoginStream,
+    ProviderEntry, RpcError, SignInMethod, StoreSelectedBy, UncheckedKey, UncheckedReason,
 };
 
 use super::Script;
@@ -19,6 +20,10 @@ pub const KEY_AUTH: &str = "fake-api-key";
 
 /// An auth profile that takes an interactive login, signed out at first.
 pub const LOGIN_AUTH: &str = "fake-login";
+
+/// A second auth profile that takes an API key, signed out at first,
+/// which `rho/provider/list` offers behind "More".
+pub const OTHER_KEY_AUTH: &str = "fake-other-key";
 
 /// The key [`KEY_AUTH`]'s provider refuses.
 pub const REFUSED_KEY: &str = "refuse";
@@ -64,9 +69,10 @@ struct Login {
 }
 
 /// The profiles, in the daemon's order: ID, label, kind.
-const PROFILES: [(&str, &str, AuthKind); 2] = [
+const PROFILES: [(&str, &str, AuthKind); 3] = [
     (KEY_AUTH, "Fake (API key)", AuthKind::ApiKey),
     (LOGIN_AUTH, "Fake Pro (login)", AuthKind::Login),
+    (OTHER_KEY_AUTH, "Fake Other (API key)", AuthKind::ApiKey),
 ];
 
 impl FakeAuth {
@@ -157,6 +163,46 @@ impl FakeAuth {
 
     pub(super) fn store(&self) -> CredentialStoreStatus {
         self.store.clone()
+    }
+
+    /// The providers a setup screen offers, as `rho/provider/list` lists
+    /// them, under real providers' IDs, which name their logos: `OpenAI`,
+    /// popular, with an account first and an API key, then Mistral, behind
+    /// "More", with [`OTHER_KEY_AUTH`], both signing in to provider `fake`,
+    /// and Ollama, whose every method needs its address first, as rho's
+    /// does.
+    pub(super) fn providers() -> Vec<ProviderEntry> {
+        vec![
+            ProviderEntry::new(
+                "openai",
+                "OpenAI",
+                vec![
+                    SignInMethod::new(LOGIN_AUTH, "fake", "Account", AuthKind::Login),
+                    SignInMethod::new(KEY_AUTH, "fake", "API key", AuthKind::ApiKey),
+                ],
+            )
+            .with_popular(),
+            ProviderEntry::new(
+                "mistral",
+                "Mistral",
+                vec![SignInMethod::new(
+                    OTHER_KEY_AUTH,
+                    "fake",
+                    "API key",
+                    AuthKind::ApiKey,
+                )],
+            ),
+            ProviderEntry::new(
+                "ollama",
+                "Ollama",
+                vec![
+                    SignInMethod::new("none", "ollama", "No sign-in", AuthKind::Keyless)
+                        .with_needs_endpoint(),
+                    SignInMethod::new(KEY_AUTH, "ollama", "API key", AuthKind::ApiKey)
+                        .with_needs_endpoint(),
+                ],
+            ),
+        ]
     }
 
     pub(super) fn list(&self) -> Vec<AuthSummary> {

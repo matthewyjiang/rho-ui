@@ -10,7 +10,8 @@
 use rho_protocol::{
     methods, AuthChooseStoreParams, AuthKeyParams, AuthListParams, AuthLoginCancelParams,
     AuthLoginParams, AuthLogoutParams, AuthSummary, ClientEnvironment, CredentialStoreKind,
-    CredentialStoreStatus, LoginFlow, LoginId, StatusParams, UncheckedKey,
+    CredentialStoreStatus, LoginFlow, LoginId, ProviderEntry, ProviderListParams, StatusParams,
+    UncheckedKey,
 };
 
 use super::{Daemon, DaemonError};
@@ -30,6 +31,22 @@ impl Daemon {
         };
         let list = self.client.request::<methods::AuthList>(&params).await?;
         Ok(list.auths)
+    }
+
+    /// The providers a setup screen offers to sign in to, popular first,
+    /// each with its ways to sign in, as rho names them.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon rejects the request, as a rho before 3.10, or
+    /// the connection is gone.
+    pub async fn providers(&self) -> Result<Vec<ProviderEntry>, DaemonError> {
+        let params = ProviderListParams::new();
+        let list = self
+            .client
+            .request::<methods::ProviderList>(&params)
+            .await?;
+        Ok(list.providers)
     }
 
     /// Checks `key` with the provider of auth profile `auth` and saves it.

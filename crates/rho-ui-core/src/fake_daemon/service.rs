@@ -60,6 +60,7 @@ use rho_protocol::{
     WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
 };
 
+use rho_protocol::{methods::CONVERSATION_MODEL, ProviderListParams, ProviderListResponse};
 use rho_protocol::{
     BrowserCloseParams, BrowserCloseResponse, BrowserControlDriver, BrowserControlParams,
     BrowserControlResponse, BrowserDriver, BrowserFrameAckParams, BrowserFrameAckResponse,
@@ -69,6 +70,7 @@ use rho_protocol::{
 };
 
 use super::{
+    auth::FakeAuth,
     browser::BrowserCall,
     hold::{self, Answers},
     report,
@@ -872,6 +874,12 @@ fn open_session(
     params: SessionNewParams,
     engine: AgentRuntime,
 ) -> Result<SessionNewResponse, RpcError> {
+    if engine == AgentRuntime::Rho && state.config.value(CONVERSATION_MODEL).is_none() {
+        return Err(RpcError::new(
+            ErrorCode::ModelRequired,
+            "choose a model first: run rho, or open rho-ui",
+        ));
+    }
     // An agent's runtime signs in itself.
     if engine == AgentRuntime::Rho
         && params.setup.sign_in == SignIn::Required
@@ -1574,6 +1582,21 @@ impl Service for Fake {
             }
         }
         Ok(SessionDeleteResponse {})
+    }
+
+    async fn list_providers(
+        &self,
+        _: ProviderListParams,
+    ) -> Result<ProviderListResponse, RpcError> {
+        let mut state = self.lock();
+        if state.failed_provider_lists > 0 {
+            state.failed_provider_lists -= 1;
+            return Err(RpcError::new(
+                ErrorCode::InternalError,
+                "could not load config: expected `=`",
+            ));
+        }
+        Ok(ProviderListResponse::new(FakeAuth::providers()))
     }
 
     async fn list_auths(&self, _: AuthListParams) -> Result<AuthListResponse, RpcError> {

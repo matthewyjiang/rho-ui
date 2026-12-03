@@ -10,7 +10,8 @@ use rho_ui_core::{
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
         tree_start, tree_turn, FakeDaemon, PullRequestMethods, ReportMethod, Script, SessionLists,
-        Started, TreeChange, TuiJob, BROWSE_URL, KEY_AUTH, LOGIN_AUTH, LOGIN_URL, TUI_SESSION,
+        Started, TreeChange, TuiJob, BROWSE_URL, KEY_AUTH, LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH,
+        TUI_SESSION,
     },
     surface::{Node, SurfaceStore},
     AgentSettings, Answer, Attachment, AuthStatus, BackgroundKind, BackgroundStatus,
@@ -266,7 +267,8 @@ fn a_signed_out_session_opens_and_a_login_is_relayed() {
             signed_in,
             [
                 (KEY_AUTH.to_owned(), AuthStatus::SignedOut),
-                (LOGIN_AUTH.to_owned(), AuthStatus::SignedIn)
+                (LOGIN_AUTH.to_owned(), AuthStatus::SignedIn),
+                (OTHER_KEY_AUTH.to_owned(), AuthStatus::SignedOut)
             ]
         );
     });

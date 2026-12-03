@@ -83,7 +83,7 @@ use crate::{
         SessionKey,
     },
     no_project::Root,
-    onboarding::{self, Onboarding},
+    onboarding::{self, Onboarding, OnboardingEvent},
     projects::Projects,
     pull_requests::{Focus, PullRequests},
     rho_install::{Installs, InstallsEvent},
@@ -512,7 +512,8 @@ pub(crate) struct RhoApp {
     /// want the user while the window is in the background.
     attention: Attention,
     focus_handle: FocusHandle,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 4],
+    _onboarding: [Subscription; 2],
     _window: [Subscription; 6],
 }
 
@@ -584,7 +585,7 @@ impl RhoApp {
                 cx,
             )
         });
-        let onboarding_subscription = cx.observe(&onboarding, |_, _, cx| cx.notify());
+        let onboarding_subscriptions = Self::onboarding_subscriptions(&onboarding, cx);
         let shell = launch.shell.clone();
         let notifier = launch.notifier.clone();
         let panel = cx
@@ -617,12 +618,12 @@ impl RhoApp {
             focus_handle,
             _subscriptions: [
                 sidebar_subscription,
-                onboarding_subscription,
                 installs_subscription,
                 machines_subscription,
                 attention_subscription,
             ],
             _window: Self::window_subscriptions(window, cx),
+            _onboarding: onboarding_subscriptions,
         };
         Self::answer_notifications(window, cx);
         app.sync_machines(window, cx);
@@ -2807,6 +2808,26 @@ impl RhoApp {
             let_go: None,
             _subscription: subscription,
         });
+    }
+
+    /// What the app follows of the onboarding: its steps, which it draws,
+    /// and each machine set up, whose drafts rho refused for want of a
+    /// model open again.
+    fn onboarding_subscriptions(
+        onboarding: &Entity<Onboarding>,
+        cx: &mut Context<'_, Self>,
+    ) -> [Subscription; 2] {
+        [
+            cx.observe(onboarding, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                onboarding,
+                |this, _, OnboardingEvent::SetUp(machine), cx| {
+                    for draft in this.drafts_on(machine, cx) {
+                        draft.update(cx, DraftView::set_up);
+                    }
+                },
+            ),
+        ]
     }
 
     /// What the app follows of its window and the global settings.

@@ -52,14 +52,20 @@ fn wait_for_models(ui: &mut Harness) {
     });
 }
 
-/// This machine, the only one, sets up over the whole window. A login
+/// This machine, the only one, sets up over the whole window, from the
+/// providers rho offers, popular first and the rest behind More, read
+/// again when rho couldn't give them. A login
 /// starts only from Continue in browser and waits for it; one the daemon
 /// refuses, as busy with another client's, can be tried again; Back stops
 /// it, so another can start. The model picked is written to rho, and Done
 /// returns to the app.
 #[test]
 fn this_machine_sets_up_with_a_login() {
-    let mut ui = Harness::start("onboarding", unset());
+    let script = Script {
+        failed_provider_lists: 1,
+        ..unset()
+    };
+    let mut ui = Harness::start("onboarding", script);
     ui.wait_until("the welcome", |window, _, _| {
         is_visible(window, "onboarding-continue")
     });
@@ -72,8 +78,21 @@ fn this_machine_sets_up_with_a_login() {
     ui.shot("welcome");
 
     next(&mut ui);
-    shoot_at(&mut ui, "onboarding-provider-1", "providers");
-    ui.act(|window, cx| window.click("onboarding-provider-1", cx));
+    // A list rho couldn't give says why, and is read again on request.
+    shoot_at(&mut ui, "onboarding-problem", "providers-failed");
+    ui.click("onboarding-retry");
+    shoot_at(&mut ui, "onboarding-provider-0", "providers");
+    // rho's popular providers first, the rest behind More; one rho reaches
+    // at an address isn't offered.
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "onboarding-provider-1"));
+    });
+    ui.click("onboarding-more");
+    shoot_at(&mut ui, "onboarding-provider-1", "providers-more");
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "onboarding-provider-2"));
+    });
+    ui.act(|window, cx| window.click("onboarding-provider-0", cx));
     ui.shot("provider-picked");
 
     next(&mut ui);
@@ -88,7 +107,7 @@ fn this_machine_sets_up_with_a_login() {
 
     ui.click("onboarding-back");
     ui.wait_until("the login stopped", |window, cx, app| {
-        is_visible(window, "onboarding-provider-1")
+        is_visible(window, "onboarding-provider-0")
             && app.auths().read(cx).login(&MachineId::local()).is_none()
     });
     next(&mut ui);
@@ -115,7 +134,8 @@ fn this_machine_sets_up_with_a_login() {
 }
 
 /// A remote machine that isn't set up sets up in the pane, named, when a
-/// draft starts on it, while this machine stays as it was. A refused key
+/// draft starts on it, while this machine stays as it was. The draft's
+/// session, which rho refuses with no model, opens once it is set up. A refused key
 /// keeps the step with the provider's words; a saved one lists its
 /// models. Done shows the draft, signed in.
 #[test]
@@ -150,6 +170,8 @@ fn a_remote_machine_sets_up_from_a_draft_with_a_key() {
 
     ui.act(|window, cx| window.click("onboarding-provider-0", cx));
     next(&mut ui);
+    // The provider's first way in is its account; its key is the other.
+    click_label(&mut ui, "API key");
     shoot_at(&mut ui, "onboarding-key", "key");
     ui.click("onboarding-key");
     ui.act(|window, cx| window.input(REFUSED_KEY, cx));
@@ -171,8 +193,10 @@ fn a_remote_machine_sets_up_from_a_draft_with_a_key() {
     shoot_at(&mut ui, "onboarding-model", "ready");
 
     next(&mut ui);
-    ui.wait_until("the draft, signed in", |window, _, app| {
-        app.draft().is_some()
+    ui.wait_until("the draft's session, signed in", |window, cx, app| {
+        app.draft()
+            .and_then(|draft| draft.read(cx).session_key())
+            .is_some()
             && !is_visible(window, "onboarding")
             && !is_visible(window, "sign-in-card")
     });
