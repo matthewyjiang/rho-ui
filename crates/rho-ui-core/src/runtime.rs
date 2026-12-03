@@ -110,22 +110,26 @@ impl RuntimeInfo {
     }
 }
 
-/// Says, once per run, that a newer daemon listed `runtime`'s models in a
-/// way this build can't read, which is why the picker offers its default
-/// alone.
+/// Says, once per run for each runtime, that a newer daemon listed
+/// `runtime`'s models in a way this build can't read, which is why the
+/// picker offers its default alone.
 #[expect(
     clippy::print_stderr,
     reason = "rho-ui has no log; stderr reaches the terminal or the journal"
 )]
 fn warn_unread_models(runtime: Runtime) {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
+    static WARNED: std::sync::Mutex<Vec<Runtime>> = std::sync::Mutex::new(Vec::new());
+    let mut warned = WARNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !warned.contains(&runtime) {
+        warned.push(runtime);
         eprintln!(
             "rho-ui: the daemon lists {}'s models in a way this rho-ui can't read; \
              it offers the runtime's default alone",
             runtime.label()
         );
-    });
+    }
 }
 
 /// The models a session on a runtime may run, as far as the daemon knows

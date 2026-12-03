@@ -12,8 +12,8 @@
 //!   built-in agent ([`CLAUDE_AGENT`], [`ANTIGRAVITY_AGENT`]), on its
 //!   default model, with the reasoning it runs at, which rho can't change
 //!   ([`SessionCapability::ModelSettings`]), rho's permission modes, and no
-//!   fast mode or commands. An Antigravity session opens on agy's own
-//!   `default` and offers only the model it runs, as rho's does.
+//!   fast mode or commands. It offers only the model it runs, named by its
+//!   id, as rho's does; an Antigravity session opens on agy's own `default`.
 //! - [`capabilities`] is what every reset replay's `engine` event lists,
 //!   and [`unavailable`] why a refusal ([`ErrorCode::EngineUnsupported`])
 //!   says it can't, from one table, so the two cannot disagree.
@@ -66,7 +66,7 @@ pub const CLAUDE_PROVIDER: &str = "claude-code";
 pub const CLAUDE_AGENT: &str = "claude-cli";
 
 /// Claude Code's models, `(model, label)`, its default first, as
-/// `rho/runtime/list` lists them and a Claude Code session offers them.
+/// `rho/runtime/list` lists them.
 pub const CLAUDE_MODELS: [(&str, &str); 3] = [
     ("default", "Default"),
     ("opus", "Opus"),
@@ -162,19 +162,13 @@ fn model_runtime(model: &ModelRef) -> AgentRuntime {
         .unwrap_or(AgentRuntime::Rho)
 }
 
-/// The models a session on `runtime`, an agent's, running `current`
-/// offers: Claude Code's list, its default first; for Antigravity, as rho
-/// reports any agent's session, `current` alone, named by its id. None for
-/// rho's own loop, whose options list its own.
-fn offered(runtime: AgentRuntime, current: &ModelRef) -> Vec<ModelChoice> {
-    match runtime {
-        AgentRuntime::ClaudeCli => claude_models(),
-        AgentRuntime::Antigravity => vec![ModelChoice {
-            model: current.clone(),
-            label: current.model.clone(),
-        }],
-        _ => Vec::new(),
-    }
+/// The models a session on an agent's runtime running `current` offers,
+/// as rho reports one: `current` alone, named by its id.
+fn offered(current: &ModelRef) -> Vec<ModelChoice> {
+    vec![ModelChoice {
+        model: current.clone(),
+        label: current.model.clone(),
+    }]
 }
 
 /// The model a session on `runtime`, an agent's, opens on: Claude Code's
@@ -194,26 +188,28 @@ fn runtime_list(antigravity: Antigravity) -> RuntimeListResponse {
         models: claude_models(),
         default: claude_default(),
     };
-    let antigravity = if antigravity == Antigravity::Missing {
-        RuntimeInfo::new(
+    let antigravity = match antigravity {
+        Antigravity::Missing => RuntimeInfo::new(
             AgentRuntime::Antigravity,
             Some(ANTIGRAVITY_UNAVAILABLE.to_owned()),
             RuntimeModels::Unlisted,
-        )
-    } else {
-        let models = ANTIGRAVITY_MODELS
-            .iter()
-            .map(|(name, label)| ModelChoice {
-                model: antigravity_model(name),
-                label: (*label).to_owned(),
-            })
-            .collect();
-        let seen = RuntimeModels::LastSeen {
-            models,
-            default: antigravity_model(ANTIGRAVITY_DEFAULT),
-            seen_at: 1_767_225_600,
-        };
-        RuntimeInfo::new(AgentRuntime::Antigravity, None, seen)
+        ),
+        Antigravity::Installed => {
+            let models = ANTIGRAVITY_MODELS
+                .iter()
+                .map(|(name, label)| ModelChoice {
+                    model: antigravity_model(name),
+                    label: (*label).to_owned(),
+                })
+                .collect();
+            let seen = RuntimeModels::LastSeen {
+                models,
+                default: antigravity_model(ANTIGRAVITY_DEFAULT),
+                // 2026-01-01, as the fake's saved sessions; rho-ui reads none.
+                seen_at: 1_767_225_600,
+            };
+            RuntimeInfo::new(AgentRuntime::Antigravity, None, seen)
+        }
     };
     RuntimeListResponse::new(vec![
         RuntimeInfo::new(AgentRuntime::Rho, None, RuntimeModels::ModelList),
@@ -382,7 +378,7 @@ pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
             auth: model_provider(settings.engine)
                 .unwrap_or_default()
                 .to_owned(),
-            available: offered(settings.engine, &settings.model),
+            available: offered(&settings.model),
         },
         reasoning: Some(ReasoningOptions {
             current: settings.reasoning,

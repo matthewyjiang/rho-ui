@@ -158,12 +158,6 @@ impl Catalog {
                 ),
             })
         };
-        // The model a new session on the runtime opens on, which takes no
-        // model change after it opens.
-        let default = match info.models() {
-            RuntimeModels::Listed { default, .. } => Some(default),
-            RuntimeModels::Session | RuntimeModels::Unlisted => None,
-        };
         let pick = |model: Option<&ModelRef>| {
             if reason.is_some() {
                 return None;
@@ -173,7 +167,7 @@ impl Catalog {
                 (true, None) => return None,
                 (false, model) => Pick::Runtime {
                     runtime,
-                    model: model.filter(|model| Some(*model) != default).cloned(),
+                    model: model.cloned(),
                 },
             })
         };
