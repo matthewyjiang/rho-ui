@@ -9,7 +9,7 @@ use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::Input,
+    input::{Input, InputState},
     radio::Radio,
     spinner::Spinner,
     tab::{Tab, TabBar},
@@ -25,7 +25,9 @@ use std::rc::Rc;
 
 use rho_ui_core::ModelRef;
 
-use super::machine::{Event, Install, Login, Method, Provider, Save, Scope, SignIn, Step};
+use super::machine::{
+    Connect, Event, Install, Login, Method, MethodKind, Provider, Save, Scope, SignIn, Step,
+};
 use super::{Choice, Listing, Onboarding};
 use crate::design::space;
 use crate::machines::{self, DaemonAction, MachineId};
@@ -168,6 +170,23 @@ pub(crate) fn render(
             )
             .into_any_element(),
     )
+}
+
+/// A sign-in form's state: open, with why the last try failed, if it
+/// did, or busy while what it took is on its way.
+#[derive(Clone, Copy)]
+enum Form<'a> {
+    Open(Option<&'a str>),
+    Busy,
+}
+
+impl<'a> Form<'a> {
+    fn failed(self) -> Option<&'a str> {
+        match self {
+            Self::Open(failed) => failed,
+            Self::Busy => None,
+        }
+    }
 }
 
 /// What a pick of a row does.
@@ -411,15 +430,11 @@ impl Ui {
             .into_any_element()
     }
 
-    fn sign_in(
-        &self,
-        provider: &Provider,
-        method: &Method,
-        state: &SignIn,
-        cx: &App,
-    ) -> AnyElement {
+    /// The provider's ways to sign in, as tabs, `method` selected; none
+    /// for a provider with one.
+    fn method_tabs(&self, provider: &Provider, method: &Method) -> Option<impl IntoElement> {
         let methods: Vec<&Method> = provider.methods().collect();
-        let tabs = (methods.len() > 1).then(|| {
+        (methods.len() > 1).then(|| {
             let selected = methods.iter().position(|m| m.auth == method.auth);
             let picks: Vec<Pick> = methods
                 .iter()
@@ -440,9 +455,25 @@ impl Ui {
                         }
                     }),
             )
-        });
+        })
+    }
+
+    fn sign_in(
+        &self,
+        provider: &Provider,
+        method: &Method,
+        state: &SignIn,
+        cx: &App,
+    ) -> AnyElement {
+        let tabs = self.method_tabs(provider, method);
         let body = match state {
-            SignIn::Key { .. } | SignIn::Saving => self.key(state, cx),
+            SignIn::Key { refused } => self.form(method, Form::Open(refused.as_deref()), cx),
+            SignIn::Endpoint(Connect::Idle { failed }) => {
+                self.form(method, Form::Open(failed.as_deref()), cx)
+            }
+            SignIn::Saving | SignIn::Endpoint(Connect::Connecting) => {
+                self.form(method, Form::Busy, cx)
+            }
             SignIn::Login(Login::Idle { failed }) => v_flex()
                 .gap(rems(1.25))
                 .when_some(failed.clone(), |this, why| this.child(problem(why, cx)))
@@ -466,42 +497,61 @@ impl Ui {
                 .child(waiting("Waiting for the browser…", cx))
                 .into_any_element(),
         };
+        let title = match method.kind {
+            MethodKind::Endpoint { .. } => format!("Connect to {}", provider.name),
+            MethodKind::Key | MethodKind::Login => format!("Sign in to {}", provider.name),
+        };
         v_flex()
             .gap(rems(1.25))
-            .child(heading(format!("Sign in to {}", provider.name)))
+            .child(heading(title))
             .children(tabs)
             .child(body)
             .into_any_element()
     }
 
-    /// The key box and its Continue: the provider's refusal under it, and
-    /// Continue busy while the key is on its way.
-    fn key(&self, state: &SignIn, cx: &App) -> AnyElement {
-        let saving = *state == SignIn::Saving;
-        let refused = match state {
-            SignIn::Key { refused } => refused.as_deref(),
-            SignIn::Saving | SignIn::Login(_) => None,
-        };
+    /// The boxes `method` takes, a server's address and then a key, with
+    /// why the last try failed under them, and Continue, busy while they
+    /// are on their way.
+    fn form(&self, method: &Method, form: Form<'_>, cx: &App) -> AnyElement {
+        let busy = matches!(form, Form::Busy);
         let onboarding = self.onboarding.read(cx);
-        let Some(key) = onboarding.key(&self.machine) else {
+        let (Some(address), Some(key)) = (
+            onboarding.address(&self.machine),
+            onboarding.key(&self.machine),
+        ) else {
             return gpui_kit::Empty.into_any_element();
         };
-        let empty = key.read(cx).value().trim().is_empty();
+        let takes_address = matches!(method.kind, MethodKind::Endpoint { .. });
+        let takes_key = method.takes_key();
+        let blank = |input: &Entity<InputState>| input.read(cx).value().trim().is_empty();
+        let empty = (takes_address && blank(address)) || (takes_key && blank(key));
         v_flex()
             .gap(space::GROUP)
-            .child(
-                Input::new(key)
-                    .id("onboarding-key")
-                    .large()
-                    .mask_toggle()
-                    .disabled(saving),
-            )
-            .when_some(refused, |this, why| this.child(problem(why.to_owned(), cx)))
+            .when(takes_address, |this| {
+                this.child(
+                    Input::new(address)
+                        .id("onboarding-address")
+                        .large()
+                        .disabled(busy),
+                )
+            })
+            .when(takes_key, |this| {
+                this.child(
+                    Input::new(key)
+                        .id("onboarding-key")
+                        .large()
+                        .mask_toggle()
+                        .disabled(busy),
+                )
+            })
+            .when_some(form.failed(), |this, why| {
+                this.child(problem(why.to_owned(), cx))
+            })
             .child(
                 actions().child(
                     self.primary("Continue", cx)
                         .when(empty, |button| button.disabled(true))
-                        .when(saving, busy_button),
+                        .when(busy, busy_button),
                 ),
             )
             .into_any_element()
@@ -531,7 +581,8 @@ impl Ui {
             } else {
                 Mark::Unpicked
             };
-            let id = SharedString::from(model.model().to_owned());
+            // The ID, unless it is the label, as a host's model's is.
+            let id = (model.model() != label).then(|| SharedString::from(model.model().to_owned()));
             option_row(
                 SharedString::from(format!("onboarding-model-{ix}")),
                 mark,
@@ -545,14 +596,16 @@ impl Ui {
                             .font_weight(FontWeight::MEDIUM)
                             .child(SharedString::from(label)),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(id),
-                    ),
+                    .when_some(id, |this, id| {
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(id),
+                        )
+                    }),
                 self.send(Event::PickModel(model)),
                 cx,
             )

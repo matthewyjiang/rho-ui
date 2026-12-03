@@ -12,7 +12,7 @@ use rho_protocol::{
     ProviderEntry, RpcError, SignInMethod, StoreSelectedBy, UncheckedKey, UncheckedReason,
 };
 
-use super::Script;
+use super::{models::OLLAMA_ADDRESS, Script};
 
 /// The auth profile every session runs on, which takes an API key. It
 /// starts signed in, unless [`Script::signed_out`].
@@ -197,9 +197,11 @@ impl FakeAuth {
                 "Ollama",
                 vec![
                     SignInMethod::new("none", "ollama", "No sign-in", AuthKind::Keyless)
-                        .with_needs_endpoint(),
+                        .with_needs_endpoint()
+                        .with_default_endpoint(OLLAMA_ADDRESS),
                     SignInMethod::new(KEY_AUTH, "ollama", "API key", AuthKind::ApiKey)
-                        .with_needs_endpoint(),
+                        .with_needs_endpoint()
+                        .with_default_endpoint(OLLAMA_ADDRESS),
                 ],
             ),
         ]

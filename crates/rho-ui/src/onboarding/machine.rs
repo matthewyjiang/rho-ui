@@ -12,7 +12,9 @@
 //! Welcome is this machine's alone; a remote machine starts at Install or
 //! Provider. Install is there only while rho is missing. Choosing a
 //! provider is passed over when the daemon already lists models, and
-//! signing in when the provider picked is signed in.
+//! signing in when the provider picked is signed in. A server the user
+//! runs, as a local Ollama, signs in by its address: always asked, since
+//! its models list only once rho has it.
 
 use std::collections::BTreeSet;
 
@@ -87,10 +89,23 @@ impl Provider {
         std::iter::once(&self.method).chain(&self.others)
     }
 
-    /// The way to it that is signed in, if one is.
+    /// The way to it that is signed in, if one is. A server's never
+    /// counts: its models list only once its address is set.
     fn signed_in(&self, facts: &Facts) -> Option<&Method> {
-        self.methods()
-            .find(|method| facts.signed_in.contains(&method.auth))
+        self.methods().find(|method| {
+            !matches!(method.kind, MethodKind::Endpoint { .. })
+                && facts.signed_in.contains(&method.auth)
+        })
+    }
+}
+
+impl Method {
+    /// Whether signing in with it takes an API key.
+    pub(crate) fn takes_key(&self) -> bool {
+        matches!(
+            self.kind,
+            MethodKind::Key | MethodKind::Endpoint { key: true, .. }
+        )
     }
 }
 
@@ -107,12 +122,16 @@ pub(crate) struct Method {
 }
 
 /// How a [`Method`] signs in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MethodKind {
     /// With an API key the user pastes.
     Key,
     /// With the provider's login, in a browser.
     Login,
+    /// At the address of a server the user runs, as a local Ollama
+    /// server, with its API key if `key`. `default` is the address rho
+    /// offers first.
+    Endpoint { key: bool, default: Option<String> },
 }
 
 /// Where an onboarding is.
@@ -157,6 +176,27 @@ impl Step {
                 state: SignIn::Key { .. } | SignIn::Saving,
                 ..
             } => Some(&method.auth),
+            Self::SignIn {
+                method,
+                state: SignIn::Endpoint(_),
+                ..
+            } if method.takes_key() => Some(&method.auth),
+            _ => None,
+        }
+    }
+
+    /// The address the step's address box starts with, rho's own for the
+    /// server or none, if it shows the box.
+    pub(crate) fn address_for(&self) -> Option<&str> {
+        match self {
+            Self::SignIn {
+                method:
+                    Method {
+                        kind: MethodKind::Endpoint { default, .. },
+                        ..
+                    },
+                ..
+            } => Some(default.as_deref().unwrap_or_default()),
             _ => None,
         }
     }
@@ -207,6 +247,8 @@ pub(crate) enum SignIn {
     /// A key on its way to the daemon.
     Saving,
     Login(Login),
+    /// A server's address, and its key if the method takes one.
+    Endpoint(Connect),
 }
 
 /// A login's progress.
@@ -219,6 +261,15 @@ pub(crate) enum Login {
     Starting,
     /// What the user must do in the browser.
     Prompted(LoginPrompt),
+}
+
+/// How far reaching a server has come.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Connect {
+    /// The address box, with why the last try failed, if it did.
+    Idle { failed: Option<String> },
+    /// The address, and the key, on their way, then its models.
+    Connecting,
 }
 
 /// Which models the model step lists.
@@ -281,6 +332,8 @@ pub(crate) enum Event {
         ended: Result<(), String>,
     },
     SaveAnswered(Result<(), String>),
+    /// The server's address saved and its models fetched, or why not.
+    EndpointAnswered(Result<(), String>),
     /// [`Facts`] changed, as when a sign-in elsewhere lands or the model
     /// list arrives.
     FactsChanged,
@@ -300,10 +353,22 @@ pub(crate) enum Effect {
     /// Stop the login under way, which may have ended already. Its end
     /// may still arrive, once the step has left it.
     CancelLogin,
+    /// Reach the server: answer with [`Event::EndpointAnswered`].
+    SetEndpoint(EndpointSetup),
     /// Set rho's conversation model; answer with [`Event::SaveAnswered`].
     /// rho's `rho/config/changed` follows a save that lands, so the model
     /// becomes [`Model::Chosen`] while the daemon stays connected.
     SaveModel(ModelRef),
+}
+
+/// The server an [`Effect::SetEndpoint`] reaches: the owner saves the
+/// address box's text as rho `provider`'s address, and the key box's for
+/// `auth` if `key`, then fetches its models with `auth`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EndpointSetup {
+    pub(crate) provider: String,
+    pub(crate) auth: String,
+    pub(crate) key: bool,
 }
 
 /// The steps one onboarding goes through, fixed when it starts, for its
@@ -416,11 +481,13 @@ fn signed_in(method: &Method, facts: &Facts) -> Step {
     model_step(Scope::Provider(method.provider.clone()), facts)
 }
 
-/// The sign-in step for `method` of `provider`, before anything is sent.
+/// The sign-in step for `method` of `provider`, before anything is sent:
+/// a server's asks its address.
 fn sign_in(provider: Provider, method: Method) -> Step {
     let state = match method.kind {
         MethodKind::Key => SignIn::Key { refused: None },
         MethodKind::Login => SignIn::Login(Login::Idle { failed: None }),
+        MethodKind::Endpoint { .. } => SignIn::Endpoint(Connect::Idle { failed: None }),
     };
     Step::SignIn {
         provider,
@@ -576,16 +643,19 @@ fn transition(step: Step, event: Event, facts: &Facts) -> (Option<Step>, Option<
                 save: Save::Failed(why),
             }),
         },
-        // The list arrives after the sign-in that grew it.
+        // The list arrives after the sign-in that grew it, or changes, as
+        // a server's at another address: a pick it no longer lists goes.
         (
             Step::Model {
                 scope,
-                picked: None,
+                picked,
                 save,
             },
             Event::FactsChanged,
         ) => to(Step::Model {
-            picked: scope.first_in(&facts.models),
+            picked: picked
+                .filter(|model| facts.models.contains(model))
+                .or_else(|| scope.first_in(&facts.models)),
             scope,
             save,
         }),
@@ -633,14 +703,41 @@ fn sign_in_next(
             }
         }
 
-        (SignIn::Key { .. } | SignIn::Login(Login::Idle { .. }), Event::PickMethod(picked)) => {
-            (Some(sign_in(provider, picked)), None)
-        }
         (
             SignIn::Key { .. }
-            | SignIn::Login(Login::Idle { .. } | Login::Starting | Login::Prompted(_)),
+            | SignIn::Login(Login::Idle { .. })
+            | SignIn::Endpoint(Connect::Idle { .. }),
+            Event::PickMethod(picked),
+        ) => (Some(sign_in(provider, picked)), None),
+        (
+            SignIn::Key { .. }
+            | SignIn::Login(Login::Idle { .. } | Login::Starting | Login::Prompted(_))
+            | SignIn::Endpoint(Connect::Idle { .. }),
             Event::Back,
         ) => (Some(Step::providers(Some(provider))), None),
+
+        (SignIn::Endpoint(Connect::Idle { .. }), Event::Continue) => {
+            let effect = Effect::SetEndpoint(EndpointSetup {
+                provider: method.provider.clone(),
+                auth: method.auth.clone(),
+                key: method.takes_key(),
+            });
+            (
+                with(provider, method, SignIn::Endpoint(Connect::Connecting)),
+                Some(effect),
+            )
+        }
+        (SignIn::Endpoint(Connect::Connecting), Event::EndpointAnswered(answer)) => match answer {
+            Ok(()) => (Some(signed_in(&method, facts)), None),
+            Err(why) => (
+                with(
+                    provider,
+                    method,
+                    SignIn::Endpoint(Connect::Idle { failed: Some(why) }),
+                ),
+                None,
+            ),
+        },
 
         (SignIn::Key { .. }, Event::Continue) => {
             let auth = method.auth.clone();

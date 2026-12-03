@@ -3,8 +3,8 @@
 //! which rho-ui writes to the agent setting `model`.
 
 use futures::channel::oneshot;
-use rho_ui_core::fake_daemon::ConversationModel;
-use rho_ui_core::DaemonError;
+use rho_ui_core::fake_daemon::{ConversationModel, OLLAMA_ADDRESS};
+use rho_ui_core::{ConfigTable, DaemonError};
 
 use super::*;
 use crate::onboarding::machine::{Install, Journey, Step};
@@ -82,16 +82,12 @@ fn this_machine_sets_up_with_a_login() {
     shoot_at(&mut ui, "onboarding-problem", "providers-failed");
     ui.click("onboarding-retry");
     shoot_at(&mut ui, "onboarding-provider-0", "providers");
-    // rho's popular providers first, the rest behind More; one rho reaches
-    // at an address isn't offered.
+    // rho's popular providers first, the rest behind More.
     ui.act(|window, _| {
         assert!(!is_visible(window, "onboarding-provider-1"));
     });
     ui.click("onboarding-more");
-    shoot_at(&mut ui, "onboarding-provider-1", "providers-more");
-    ui.act(|window, _| {
-        assert!(!is_visible(window, "onboarding-provider-2"));
-    });
+    shoot_at(&mut ui, "onboarding-provider-2", "providers-more");
     ui.act(|window, cx| window.click("onboarding-provider-0", cx));
     ui.shot("provider-picked");
 
@@ -131,6 +127,69 @@ fn this_machine_sets_up_with_a_login() {
         !onboarding(cx, app, &MachineId::local()) && is_visible(window, "empty-new-session")
     });
     ui.shot("done");
+}
+
+/// This machine sets up on a local Ollama server: its address, rho's own
+/// filled in, then its models. A server that doesn't answer says why under
+/// the field; one behind a key takes it under the address, and lists its
+/// models once both are saved.
+#[test]
+fn this_machine_sets_up_on_an_ollama_server() {
+    let mut ui = Harness::start("onboarding-host", unset());
+    ui.wait_until("the welcome", |window, _, _| {
+        is_visible(window, "onboarding-continue")
+    });
+    next(&mut ui);
+    ui.wait_until("the providers", |window, _, _| {
+        is_visible(window, "onboarding-provider-0")
+    });
+    ui.click("onboarding-more");
+    ui.wait_until("Ollama", |window, _, _| {
+        is_visible(window, "onboarding-provider-2")
+    });
+    ui.act(|window, cx| window.click("onboarding-provider-2", cx));
+    next(&mut ui);
+    shoot_at(&mut ui, "onboarding-address", "address");
+    let address = |cx: &App, app: &RhoApp| {
+        let address = app.onboarding().read(cx).address(&MachineId::local());
+        address.map(|address| address.read(cx).value().to_string())
+    };
+    ui.wait_until("rho's address for it", |_, cx, app| {
+        address(cx, app).as_deref() == Some(OLLAMA_ADDRESS)
+    });
+
+    click_label(&mut ui, "API key");
+    shoot_at(&mut ui, "onboarding-key", "address-key");
+    click_label(&mut ui, "No sign-in");
+    ui.wait_until("the key gone", |window, _, _| {
+        !is_visible(window, "onboarding-key")
+    });
+
+    ui.fake().stop_ollama();
+    next(&mut ui);
+    shoot_at(&mut ui, "onboarding-problem", "address-unreachable");
+    ui.fake().start_ollama();
+    click_label(&mut ui, "API key");
+    ui.click("onboarding-key");
+    ui.act(|window, cx| window.input("sk-ollama", cx));
+    next(&mut ui);
+    wait_for_models(&mut ui);
+    ui.shot("address-model");
+    assert!(ui.fake().signed_in(KEY_AUTH), "the server's key saved");
+    assert_eq!(
+        ui.fake()
+            .config_table_entry(ConfigTable::Providers, "ollama"),
+        Some(serde_json::json!({ "base_url": OLLAMA_ADDRESS }))
+    );
+
+    next(&mut ui);
+    let pulled = SettingValue::Model(ModelSelection::Rho {
+        provider: "ollama".to_owned(),
+        model: "gpt-oss:20b".to_owned(),
+    });
+    ui.wait_for_daemon("the model saved", |fake| {
+        fake.agent_setting("model") == Some(pulled.clone())
+    });
 }
 
 /// A remote machine that isn't set up sets up in the pane, named, when a

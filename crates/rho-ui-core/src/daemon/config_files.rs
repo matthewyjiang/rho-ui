@@ -74,6 +74,41 @@ impl Daemon {
         Ok(())
     }
 
+    /// Sets rho `provider`'s address, `base_url`, in its entry of the
+    /// `providers` table, as a host logged in through its address needs
+    /// before its models list. The entry's other fields stay.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon refuses the address, or can't read or write
+    /// `config.toml`, or the connection is gone.
+    pub async fn set_provider_endpoint(
+        &self,
+        provider: &str,
+        base_url: &str,
+    ) -> Result<(), DaemonError> {
+        let Some(read) = self.config_table(ConfigTable::Providers).await? else {
+            return Err(DaemonError::Refused(
+                "The machine's Rho is too old to set a provider's address. Update it.".to_owned(),
+            ));
+        };
+        let mut entry = read
+            .entries
+            .into_iter()
+            .find(|entry| entry.key == provider)
+            .map_or_else(serde_json::Map::new, |entry| match entry.value {
+                serde_json::Value::Object(fields) => fields,
+                _ => serde_json::Map::new(),
+            });
+        entry.insert("base_url".to_owned(), base_url.into());
+        let put = TableChange::Put {
+            key: provider.to_owned(),
+            value: entry.into(),
+        };
+        self.set_config_table(ConfigTable::Providers, read.revision, vec![put])
+            .await
+    }
+
     /// The user's hooks file. `None` from a daemon older than reading it.
     ///
     /// # Errors

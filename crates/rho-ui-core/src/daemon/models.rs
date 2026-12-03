@@ -3,7 +3,8 @@
 //! as for a model released since.
 
 use rho_protocol::{
-    methods, ClientEnvironment, ErrorCode, ModelRefreshParams, ModelRefreshResponse,
+    methods, ClientEnvironment, ErrorCode, ModelListKind, ModelRefreshOutcome, ModelRefreshParams,
+    ModelRefreshResponse, ModelRefreshTarget,
 };
 
 use super::{Daemon, DaemonError};
@@ -22,9 +23,49 @@ impl Daemon {
     /// A fetch that failed is no error: the answer says why, and the list
     /// the daemon had stays.
     pub async fn refresh_models(&self) -> Result<ModelRefreshResponse, DaemonError> {
+        self.refresh(None).await
+    }
+
+    /// Has the daemon fetch rho `provider`'s model lists with profile
+    /// `auth`'s credential, as after a host's address is set.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::refresh_models`] does, and with the provider's
+    /// words if the fetch of its chat models failed, as a server that
+    /// doesn't answer fails. Its other lists, as a decision list a server
+    /// that isn't Ollama's own lacks, may fail alone.
+    pub async fn refresh_provider_models(
+        &self,
+        provider: &str,
+        auth: &str,
+    ) -> Result<(), DaemonError> {
+        let only = ModelRefreshTarget {
+            provider: provider.to_owned(),
+            auth: auth.to_owned(),
+        };
+        let refreshed = self.refresh(Some(only)).await?;
+        let failed = refreshed
+            .lists
+            .into_iter()
+            .find_map(|list| match list.outcome {
+                ModelRefreshOutcome::Failed { message }
+                    if list.provider == provider && list.list == ModelListKind::Chat =>
+                {
+                    Some(message)
+                }
+                _ => None,
+            });
+        failed.map_or(Ok(()), |why| Err(DaemonError::Refused(why)))
+    }
+
+    async fn refresh(
+        &self,
+        only: Option<ModelRefreshTarget>,
+    ) -> Result<ModelRefreshResponse, DaemonError> {
         let params = ModelRefreshParams {
             environment: ClientEnvironment::clone(&self.environment),
-            only: None,
+            only,
         };
         self.client
             .request::<methods::ModelRefresh>(&params)
