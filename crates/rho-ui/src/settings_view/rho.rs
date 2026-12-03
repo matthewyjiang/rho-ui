@@ -283,15 +283,9 @@ impl SettingsView {
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let label = machines.label(&machine);
-        let picker = machines.several().then(|| {
-            machine_picker(
-                machines,
-                &machine,
-                "Each machine's Rho has its own config.toml.",
-                view,
-                Self::pick_machine,
-            )
-        });
+        let picker = machines
+            .several()
+            .then(|| machine_picker(machines, &machine, view, Self::pick_machine));
         let unreachable = unreachable_note(machines, &machine);
         let rho_settings = self.rho.settings.read(cx);
         let mut notes: Vec<Note> = rho_settings
@@ -479,7 +473,11 @@ impl SettingsView {
             _ => return None,
         }
         .on_reset(move |cx| dirty.is_set(cx), move |_, cx| reset.reset(cx));
-        Some(SettingItem::new(spec.label.clone(), field).description(description(spec, settings)))
+        let desc = description(spec, settings);
+        Some(super::described(
+            SettingItem::new(spec.label.clone(), field),
+            (!desc.is_empty()).then_some(desc),
+        ))
     }
 
     /// The text box of setting `key`, once [`Self::sync_rho_controls`]

@@ -37,7 +37,7 @@ use web_time::Instant;
 
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader},
+    empty::{Empty, EmptyContent},
     h_flex,
     input::Search,
     notification::Notification,
@@ -152,7 +152,7 @@ pub(crate) const REPLACE_WAIT: Duration = Duration::from_secs(10);
 
 /// Why a direct connection to a daemon that says how it ends closed
 /// without a word: as when it crashes, or something killed it.
-pub(crate) const EXITED: &str = "Rho exited unexpectedly, as when it crashes";
+pub(crate) const EXITED: &str = "Rho exited unexpectedly";
 
 /// What the command line asked for.
 pub(crate) struct LaunchConfig {
@@ -2955,23 +2955,15 @@ impl RhoApp {
     }
 
     fn render_no_session(cx: &mut Context<'_, Self>) -> impl IntoElement {
-        Empty::new()
-            .h_full()
-            .header(
-                EmptyHeader::new().description(
-                    EmptyDescription::new()
-                        .child("Open a session from the sidebar or start a new one."),
-                ),
-            )
-            .content(
-                EmptyContent::new().child(
-                    Button::new("empty-new-session")
-                        .outline()
-                        .icon(IconName::Plus)
-                        .label("New session")
-                        .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
-                ),
-            )
+        Empty::new().h_full().content(
+            EmptyContent::new().child(
+                Button::new("empty-new-session")
+                    .outline()
+                    .icon(IconName::Plus)
+                    .label("New session")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
+            ),
+        )
     }
 }
 

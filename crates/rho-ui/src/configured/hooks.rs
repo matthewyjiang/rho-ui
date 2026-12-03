@@ -138,11 +138,9 @@ impl Configured {
         Some(cx.spawn(async move |this, cx| {
             let outcome = match daemon.set_hooks_file(revision, Some(text)).await {
                 Ok(()) => Outcome::Done(None),
-                Err(DaemonError::Conflict(_)) => Outcome::Failed(
-                    "The file changed since this opened. Copy your text, then cancel and open \
-                     Edit file… again to start from what it holds now."
-                        .into(),
-                ),
+                Err(DaemonError::Conflict(_)) => {
+                    Outcome::Failed("The file changed on disk since this opened.".into())
+                }
                 Err(error) => Outcome::Failed(error.to_string().into()),
             };
             if let Outcome::Done(_) = outcome {

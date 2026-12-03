@@ -1,7 +1,5 @@
 //! How a server's row stands: a change on its way or that failed first,
-//! then its configuration, then how a session found it ([`Found`]); and
-//! the group's footer, which says where those statuses came from and how
-//! old they are ([`StatusFrom`]).
+//! then its configuration, then how a session found it ([`Found`]).
 
 use rho_ui_core::{
     ConfiguredMcpServer, Enablement, McpSave, McpSeenOutcome, McpServerSeen,
@@ -11,7 +9,6 @@ use rho_ui_core::{
 use crate::{
     configured::{ChangeState, McpChange, Outcome},
     settings_view::Mark,
-    time,
 };
 
 /// How a session found a server: the session on screen, or else the last
@@ -57,14 +54,11 @@ impl<'a> Found<'a> {
     /// How it says the server stands; just on, when it says nothing this
     /// rho-ui knows.
     fn standing(self) -> Standing {
-        let (standing, source) = match self {
-            Found::Live(live) => (live_standing(live), Source::Live),
-            Found::Seen(seen) => (seen_standing(seen), Source::Seen(seen.at)),
+        let standing = match self {
+            Found::Live(live) => live_standing(live),
+            Found::Seen(seen) => seen_standing(seen),
         };
-        standing.map_or_else(Standing::enabled, |it| Standing {
-            source: Some(source),
-            ..it
-        })
+        standing.unwrap_or_else(Standing::enabled)
     }
 }
 
@@ -98,14 +92,6 @@ fn seen_standing(seen: &McpServerSeen) -> Option<Standing> {
     })
 }
 
-/// Where a row's status came from.
-#[derive(Clone, Copy)]
-enum Source {
-    Live,
-    /// A session's start that ended at this Unix time.
-    Seen(u64),
-}
-
 /// How a row's server stands, and why, when that needs saying.
 pub(super) struct Standing {
     pub(super) mark: Mark,
@@ -115,8 +101,6 @@ pub(super) struct Standing {
     pub(super) busy: bool,
     /// A session found it waiting for a key, which Add key stores.
     pub(super) needs_key: bool,
-    /// Where it came from, when a session said it.
-    source: Option<Source>,
 }
 
 impl Standing {
@@ -127,7 +111,6 @@ impl Standing {
             why: why.cloned(),
             busy: false,
             needs_key: false,
-            source: None,
         }
     }
 
@@ -192,52 +175,4 @@ pub(super) fn standing(
         return Standing::plain(Mark::Off, "Disabled", None);
     }
     found.map_or_else(Standing::enabled, Found::standing)
-}
-
-/// Where the rows' statuses came from, which the group's footer says.
-#[derive(Default)]
-pub(super) struct StatusFrom {
-    /// Whether one came from the session on screen.
-    live: bool,
-    /// When the oldest and the newest start a status came from ended, in
-    /// Unix seconds.
-    seen: Option<(u64, u64)>,
-}
-
-impl StatusFrom {
-    pub(super) fn add(&mut self, standing: &Standing) {
-        match standing.source {
-            Some(Source::Live) => self.live = true,
-            Some(Source::Seen(at)) => {
-                self.seen = Some(match self.seen {
-                    Some((oldest, newest)) => (oldest.min(at), newest.max(at)),
-                    None => (at, at),
-                });
-            }
-            None => {}
-        }
-    }
-
-    /// The footer, for servers on `place`; none when no session said a
-    /// status.
-    pub(super) fn footer(&self, place: &str) -> Option<String> {
-        let seen = self.seen.map(|(oldest, newest)| {
-            let (oldest, newest) = (time::seconds_since(oldest), time::seconds_since(newest));
-            let ages = (time::relative_age(newest), time::relative_age(oldest));
-            let age = if ages.0 == ages.1 {
-                time::ago(newest)
-            } else {
-                format!("{} to {} ago", ages.0, ages.1)
-            };
-            format!("sessions on {place} last saw it, {age}")
-        });
-        match (self.live, seen) {
-            (true, None) => Some("Status as the session on screen sees it.".to_owned()),
-            (true, Some(seen)) => Some(format!(
-                "Status as the session on screen sees it, else as {seen}."
-            )),
-            (false, Some(seen)) => Some(format!("Status as {seen}.")),
-            (false, None) => None,
-        }
-    }
 }

@@ -48,8 +48,6 @@ pub(super) struct Where {
     pub(super) machine: MachineId,
     /// The machine, as a sentence names it.
     pub(super) place: String,
-    /// `config.toml`'s path there, `~` for its home.
-    pub(super) config: String,
     /// The names its servers have, which a new one can't take.
     pub(super) taken: Vec<String>,
     pub(super) configured: Entity<Configured>,

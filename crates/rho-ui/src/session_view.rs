@@ -2222,10 +2222,7 @@ impl SessionView {
                         ),
                     ),
                 ),
-                Loading::Ready => placeholder.header(
-                    EmptyHeader::new()
-                        .description(EmptyDescription::new().child("Send a message to start.")),
-                ),
+                Loading::Ready => placeholder,
             }
             .into_any_element();
         }
@@ -2299,22 +2296,20 @@ impl SessionView {
     fn render_link(&self, cx: &App) -> Option<impl IntoElement> {
         let (alert, Notice { title, text }): (AlertOf, Notice) = match &self.link {
             Link::Following => return None,
-            Link::Waiting(hold) => {
+            Link::Waiting(_) => {
                 let machine = self.key().machine;
                 let machines = self.machines.read(cx);
                 let label = machines.label(&machine);
                 let notice = match machines.outage(&machine) {
                     Some(outage) => {
                         let now = cx.background_executor().now();
-                        outage.notice(&label, now, *hold)
+                        outage.notice(&label, now)
                     }
                     // The link is back, and the session is being followed
                     // again.
                     None => Notice {
                         title: format!("Reconnecting to {label}"),
-                        text: "This session catches up once it's back, and what you send goes \
-                               then."
-                            .to_owned(),
+                        text: "Waiting for connection…".to_owned(),
                     },
                 };
                 (Alert::info, notice)
@@ -2324,17 +2319,14 @@ impl SessionView {
                 Alert::info,
                 Notice {
                     title: "Reconnecting".to_owned(),
-                    text: "This session reloads once the Rho daemon is back, and what you send \
-                           goes then."
-                        .to_owned(),
+                    text: "Waiting for Rho…".to_owned(),
                 },
             ),
             Link::Lost => (
                 Alert::warning,
                 Notice {
-                    title: "Lost the connection to the Rho daemon".to_owned(),
-                    text: "To follow this session again, reconnect from the bottom left."
-                        .to_owned(),
+                    title: "Disconnected from Rho".to_owned(),
+                    text: "Reconnect to resume following this session.".to_owned(),
                 },
             ),
             Link::Refused(why) => (
@@ -2426,7 +2418,6 @@ impl SessionView {
                 .children(self.render_steers(cx))
                 .children(self.render_held(cx))
                 .children(self.render_not_restored(cx))
-                .children(self.render_runtime_note(cx))
                 .child(
                     Composer::new(
                         &self.composer,

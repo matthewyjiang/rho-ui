@@ -215,7 +215,7 @@ impl Render for SurfacePanel {
                 .text_xs()
                 .text_color(muted)
                 .child(format!(
-                    "Part of this form uses A2UI this app can't show yet: {}",
+                    "Unsupported form elements: {}",
                     self.refused.join(" ")
                 ))
         });
@@ -225,9 +225,7 @@ impl Render for SurfacePanel {
                 .test_support()
                 .text_xs()
                 .text_color(muted)
-                .child(format!(
-                    "Rho no longer has this form, so it takes no more answers from it: {said}"
-                ))
+                .child(format!("Form closed: {said}"))
         });
         v_flex()
             .id(self.id(Part::Panel))

@@ -524,11 +524,8 @@ impl InputCard {
         let fallback = timeout.fallback();
         let (line, label, color) = match timeout.remaining(SystemTime::now()) {
             None => (
-                format!("Continuing with {fallback}; the countdown waits for an earlier request"),
-                format!(
-                    "Continuing with {fallback} unless you start on it; \
-                     the countdown starts once an earlier request closes"
-                ),
+                format!("Continuing with {fallback} (queued)"),
+                format!("Continuing with {fallback} (queued)"),
                 cx.theme().muted_foreground,
             ),
             Some(left) if left.is_zero() => {

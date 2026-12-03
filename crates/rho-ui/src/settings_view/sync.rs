@@ -77,9 +77,7 @@ impl SettingsView {
         let entity = self.sync.sync.clone();
         let sync = entity.read(cx);
         let machines = self.machine_list.read(cx);
-        let mut head = SettingGroup::new()
-            .title("Sync")
-            .description("Copy Rho's settings, models, provider profiles, sign-ins, MCP servers, hooks and plugins from one machine to another.");
+        let mut head = SettingGroup::new().title("Sync");
         let Some(to) = sync.to().cloned() else {
             return vec![head.item(SettingItem::new(
                 "Machines",
@@ -244,9 +242,7 @@ fn banners(
         let note = stopped.or_else(|| {
             revertible.map(|_| {
                 let days = Snapshot::KEEP_FOR / (24 * 60 * 60);
-                format!(
-                    "Revert puts back what {target} had before, for {days} days after the sync."
-                )
+                format!("Available for {days} days.")
             })
         });
         let field = revert.unwrap_or_else(|| value("", Tone::Muted));
@@ -332,7 +328,6 @@ fn restart_item(
         },
     );
     SettingItem::new(title, field)
-        .description("Or leave it: they apply whenever its daemon next starts.")
 }
 
 /// Why a run wrote nothing, and what to do about it.
@@ -563,9 +558,7 @@ fn submit_group(
             .disabled(selected == 0 || busy.is_some())
             .on_click(move |_, _, cx| entity.update(cx, SettingsSync::sync))
     });
-    SettingGroup::new().item(SettingItem::new("Sync", field).description(format!(
-        "Writes the checked rows to {target}. Revert stays here."
-    )))
+    SettingGroup::new().item(SettingItem::new("Sync", field))
 }
 
 /// What the target changed since the sync, each kept unless checked, and
@@ -579,7 +572,6 @@ fn revert_group(
 ) -> SettingGroup {
     let changed: Vec<&RevertRow> = revert.review.changed().collect();
     let at = sync.revertible(cx).map(clock).unwrap_or_default();
-    let others = revert.review.rows.len() - changed.len();
     let header = SettingItem::new(
         format!(
             "{target} changed {} of these since the sync at {at}",
@@ -587,10 +579,7 @@ fn revert_group(
         ),
         value("Kept as they are now", Tone::Muted),
     )
-    .description(format!(
-        "Reverting those would undo the newer change. The other {others} revert as usual. \
-         Check a row to revert it anyway."
-    ));
+    .description("Check a row to overwrite the newer change.");
     let rows = changed.into_iter().map(|row| {
         let id = row_id("sync-revert-row", &row.key);
         let label = row.label.clone();
@@ -653,8 +642,8 @@ fn revert_group(
                     .on_click(move |_, _, cx| submit.update(cx, SettingsSync::finish_revert)),
             )
     });
-    SettingGroup::new().item(header).items(rows).item(
-        SettingItem::new("Revert", footer)
-            .description(format!("Puts back what the sync overwrote on {target}.")),
-    )
+    SettingGroup::new()
+        .item(header)
+        .items(rows)
+        .item(SettingItem::new("Revert", footer))
 }

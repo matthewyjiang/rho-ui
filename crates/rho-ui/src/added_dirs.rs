@@ -499,11 +499,8 @@ fn heading(kind: Kind) -> &'static str {
 }
 
 /// What the list says with none.
-fn empty_text(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Session => "Its tools reach only its workspace.",
-        Kind::Lead => "None yet.",
-    }
+fn empty_text(_: Kind) -> &'static str {
+    "None yet."
 }
 
 /// What the button reads with `count` listed, by its folder icon: for a

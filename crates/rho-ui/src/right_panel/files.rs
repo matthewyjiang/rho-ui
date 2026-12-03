@@ -363,10 +363,7 @@ impl FilesSurface {
             count => format!("{count} files"),
         };
         if self.listing.cut {
-            text = format!(
-                "The first {text}: the list stops at {} MiB of paths",
-                LIST_LIMIT >> 20
-            );
+            text = format!("First {text} (truncated)");
         }
         let folder = self
             .place

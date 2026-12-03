@@ -314,7 +314,7 @@ impl SettingsView {
     }
 
     /// The font picker for `role`, with a reset to its default.
-    fn font_item(&self, role: FontRole, title: &'static str, description: &str) -> SettingItem {
+    fn font_item(&self, role: FontRole, title: &'static str) -> SettingItem {
         let select = self.select(role).clone();
         let reset_select = select.clone();
         SettingItem::new(
@@ -338,7 +338,6 @@ impl SettingsView {
                 },
             ),
         )
-        .description(description.to_owned())
     }
 }
 
@@ -407,12 +406,10 @@ impl PickedMachine {
 }
 
 /// The picker of the machine a page shows, among `machines`, set to
-/// `shown`; `pick` shows another. `description` says why the page differs
-/// by machine.
+/// `shown`; `pick` shows another.
 fn machine_picker(
     machines: &Machines,
     shown: &MachineId,
-    description: &'static str,
     view: WeakEntity<SettingsView>,
     pick: fn(&mut SettingsView, MachineId, &mut Context<'_, SettingsView>),
 ) -> SettingItem {
@@ -422,7 +419,6 @@ fn machine_picker(
             let _ = view.update(cx, |this, cx| pick(this, machine, cx));
         }),
     )
-    .description(description)
 }
 
 /// A dropdown of `machines`, each with its icon, set to `shown`; `pick`
@@ -653,14 +649,9 @@ impl SettingsView {
                             )
                             .default_value(UiScale::default().percent().to_string()),
                         ),
-                    )
-                    .description("The size of text and controls."),
-                    self.font_item(FontRole::Ui, "UI font", "The font for interface text."),
-                    self.font_item(
-                        FontRole::Code,
-                        "Code font",
-                        "The font for code blocks, tool output and diffs.",
                     ),
+                    self.font_item(FontRole::Ui, "UI font"),
+                    self.font_item(FontRole::Code, "Code font"),
                     SettingItem::new(
                         "Smooth scrolling",
                         control(
@@ -677,10 +668,6 @@ impl SettingsView {
                             )
                             .default_value(SmoothScroll::default().name()),
                         ),
-                    )
-                    .description(
-                        "Glide the mouse wheel, and carry a touchpad swipe on. System \
-                         follows your desktop's animations setting.",
                     ),
                 ]),
             )
@@ -719,10 +706,6 @@ fn notifications_page() -> SettingPage {
                 .default_value(Notifications::default().name())
                 .w(rems(CONTROL_REMS))
                 .justify_between(),
-            )
-            .description(
-                "Sent while rho-ui's window doesn't have the focus, when a session \
-                 needs you or its turn ends.",
             )]),
         )
 }

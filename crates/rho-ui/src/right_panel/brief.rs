@@ -11,10 +11,10 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     spinner::Spinner,
     text::{TextView, TextViewState},
-    v_flex, ActiveTheme as _, Sizable as _,
+    v_flex, Sizable as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    div, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Task, Window,
 };
 
@@ -29,10 +29,6 @@ const BRIEF: &str = "brief.md";
 /// guide's Markdown cut to 64 KiB (840 lines) took 21 ms, 128 KiB 48 ms and
 /// 242 KiB 405 ms, against 3 ms for 1 KiB. A brief is a few KiB.
 const BRIEF_LIMIT: usize = 64 << 10;
-
-/// The line over the brief: how the lead uses it, and how to change it.
-const CAPTION: &str =
-    "The lead keeps this current and rereads it after compaction. To change it, tell the lead.";
 
 /// What the surface shows.
 enum Shown {
@@ -148,27 +144,10 @@ impl BriefSurface {
     }
 }
 
-/// The brief in `view`, under a line saying how the lead uses it and, if
-/// the last read `failed`, why.
-fn render_text(
-    view: &Entity<TextViewState>,
-    failed: Option<&SharedString>,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
+/// The brief in `view`, and if the last read `failed`, why.
+fn render_text(view: &Entity<TextViewState>, failed: Option<&SharedString>) -> AnyElement {
     v_flex()
         .size_full()
-        .child(
-            div()
-                .flex_shrink_0()
-                .px_4()
-                .py_2()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .border_b_1()
-                .border_color(theme.border)
-                .child(CAPTION),
-        )
         .children(failed.map(|why| {
             div()
                 .id("brief-failed-notice")
@@ -194,13 +173,13 @@ fn render_text(
 }
 
 impl Render for BriefSurface {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
         match &self.shown {
             Shown::Reading => message(
                 "Reading the brief…",
                 Some(Spinner::new().into_any_element()),
             ),
-            Shown::Text { view, failed, .. } => render_text(view, failed.as_ref(), cx),
+            Shown::Text { view, failed, .. } => render_text(view, failed.as_ref()),
             Shown::Gone => message("The lead hasn't written its brief yet.", None),
             Shown::TooLarge => message(
                 format!(

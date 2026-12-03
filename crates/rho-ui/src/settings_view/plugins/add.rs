@@ -340,9 +340,8 @@ impl AddPlugin {
         matches!(self.phase, Phase::Installing(_))
     }
 
-    /// The line under the source: what it is, why it failed, or how the
-    /// install goes.
-    fn note(&self, typed: &Result<Option<Typed>, &'static str>, cx: &App) -> impl IntoElement {
+    /// The line under the source while installing or after an error.
+    fn note(&self, cx: &App) -> Option<impl IntoElement> {
         let machine = &self.target.label;
         let theme = cx.theme();
         let (text, color, spinning): (SharedString, _, bool) = match &self.phase {
@@ -353,29 +352,18 @@ impl AddPlugin {
             ),
             Phase::Installing(_) => ("Installing…".into(), theme.muted_foreground, true),
             Phase::Editing(Some(problem)) => (problem.clone(), theme.danger, false),
-            Phase::Editing(None) | Phase::Exists { .. } => {
-                let text = match typed {
-                    Ok(Some(Typed::Url(_))) => format!(
-                        "Rho runs git on {machine} to fetch it. A GitHub link may name a \
-                         branch and folder."
-                    ),
-                    Ok(Some(Typed::Folder(_))) => format!("A folder on {machine}."),
-                    Ok(None) | Err(_) => format!(
-                        "A folder on {machine}, or a git repository's URL, such as a GitHub \
-                         link to a plugin's folder."
-                    ),
-                };
-                (text.into(), theme.muted_foreground, false)
-            }
+            Phase::Editing(None) | Phase::Exists { .. } => return None,
         };
-        h_flex()
-            .id("plugin-add-note")
-            .test_support()
-            .gap(space::PART)
-            .text_xs()
-            .text_color(color)
-            .when(spinning, |this| this.child(Spinner::new().xsmall()))
-            .child(text)
+        Some(
+            h_flex()
+                .id("plugin-add-note")
+                .test_support()
+                .gap(space::PART)
+                .text_xs()
+                .text_color(color)
+                .when(spinning, |this| this.child(Spinner::new().xsmall()))
+                .child(text),
+        )
     }
 }
 
@@ -447,7 +435,7 @@ impl Render for AddPlugin {
                             .id("plugin-source")
                             .disabled(installing),
                     )
-                    .child(self.note(&typed, cx)),
+                    .children(self.note(cx)),
             )
             .child(self.scope_choice(cx))
             .when(folder, |this| this.child(self.how_choice(cx)))

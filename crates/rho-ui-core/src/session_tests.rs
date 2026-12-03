@@ -1081,10 +1081,7 @@ fn a_timed_out_question_leaves_the_answer_the_agent_continued_with() {
     assert_eq!(changed, Some(0));
     match session.entries() {
         [Entry::Notice(notice)] => {
-            assert_eq!(
-                notice.title(),
-                "No answer came in time, so the agent continued with A"
-            );
+            assert_eq!(notice.title(), "Timed out; continued with A");
             assert_eq!(notice.tone(), NoticeTone::Accent);
         }
         other => panic!("the transcript holds {other:?}"),

@@ -420,7 +420,6 @@ impl ProjectPicker {
                 .icon(Icon::new(machines.icon(&current)).text_color(cx.theme().muted_foreground))
                 .label(machines.label(&current))
                 .accessibility_label("Machine")
-                .tooltip("The machine the session runs on")
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
                     // An item's icon takes the check's place on the left.
@@ -1359,10 +1358,9 @@ impl ProjectList {
                     folder_tile(Icon::new(gpui_kit::assets::IconName::SquareDashed), cx)
                         .into_any_element(),
                     NO_PROJECT.into(),
-                    div().truncate().child(
-                        self.scratch_path(cx)
-                            .unwrap_or_else(|| "A folder of its own".into()),
-                    ),
+                    div()
+                        .truncate()
+                        .child(self.scratch_path(cx).unwrap_or_default()),
                     cx,
                 )
                 .child(check(toggled, cx)),
@@ -1652,11 +1650,6 @@ impl ListDelegate for ProjectList {
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child("No matching projects")
-            .child(
-                div()
-                    .text_xs()
-                    .child("Type a path such as ~/code/app to add it"),
-            )
     }
 
     fn set_selected_index(

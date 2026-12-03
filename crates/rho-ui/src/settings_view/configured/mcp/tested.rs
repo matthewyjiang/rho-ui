@@ -157,7 +157,7 @@ impl Tested {
     /// The notification a test of `server` from its row shows while it
     /// runs, which its result replaces.
     pub(super) fn running(server: &str) -> Notification {
-        Notification::info("Starting it as a session would.")
+        Notification::info("Connecting…")
             .title(format!("{server}: Testing"))
             .id1::<Self>(server.to_owned())
             .autohide(false)

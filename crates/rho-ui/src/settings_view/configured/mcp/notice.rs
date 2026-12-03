@@ -49,12 +49,8 @@ pub(super) fn item(state: &Configured, page: &McpPage<'_>, cx: &App) -> Option<S
     if settled.notice == McpNotice::Closed {
         return None;
     }
-    let (did, effect) = said(settled.change);
-    let mut text = format!(
-        "{did} {}. New sessions on {} {effect}.",
-        settled.identity,
-        page.shown.place()
-    );
+    let did = said(settled.change);
+    let mut text = format!("{did} {}.", settled.identity);
     if let Some(left) = &left {
         text = format!("{text} {left}");
     }
@@ -63,21 +59,18 @@ pub(super) fn item(state: &Configured, page: &McpPage<'_>, cx: &App) -> Option<S
         let session = session.read(cx);
         match settled.notice {
             McpNotice::Reloaded if session.reloading() => Reload::Running,
-            McpNotice::Reloaded => Reload::Did(session.unseen_reload().map_or_else(
-                || "Reloaded the session on screen.".to_owned(),
-                ToString::to_string,
-            )),
+            McpNotice::Reloaded => Reload::Did(
+                session
+                    .unseen_reload()
+                    .map_or_else(|| "Session reloaded.".to_owned(), ToString::to_string),
+            ),
             _ => Reload::Offered {
                 waits: session.turn_running() || session.reloading(),
             },
         }
     });
-    match &reload {
-        Some(Reload::Offered { .. }) => {
-            text.push_str(" The session on screen keeps its servers until it reloads.");
-        }
-        Some(Reload::Did(said)) => text = format!("{text} {said}"),
-        Some(Reload::Running) | None => {}
+    if let Some(Reload::Did(said)) = &reload {
+        text = format!("{text} {said}");
     }
     let mark = Mark {
         machine: page.shown.machine.clone(),
@@ -99,7 +92,7 @@ pub(super) fn item(state: &Configured, page: &McpPage<'_>, cx: &App) -> Option<S
                     .outline()
                     .small()
                     .icon(Lucide::RotateCw)
-                    .label("Reload it")
+                    .label("Reload session")
                     .disabled(*waits)
                     .when(*waits, |button| button.tooltip(RELOAD_WAITS))
                     .on_click(move |_, _, cx| {
@@ -141,14 +134,14 @@ pub(super) fn item(state: &Configured, page: &McpPage<'_>, cx: &App) -> Option<S
     }))
 }
 
-/// What `change` did, and what that means for new sessions.
-fn said(change: McpChange) -> (&'static str, &'static str) {
+/// What `change` did.
+fn said(change: McpChange) -> &'static str {
     match change {
-        McpChange::Set(Enablement::Enabled) => ("Turned on", "start it"),
-        McpChange::Set(Enablement::Disabled) => ("Turned off", "don't start it"),
-        McpChange::Remove => ("Removed", "don't have it"),
-        McpChange::Save(McpSave::Add) => ("Added", "start it"),
-        McpChange::Save(McpSave::Edit) => ("Saved", "start it as it is now"),
+        McpChange::Set(Enablement::Enabled) => "Turned on",
+        McpChange::Set(Enablement::Disabled) => "Turned off",
+        McpChange::Remove => "Removed",
+        McpChange::Save(McpSave::Add) => "Added",
+        McpChange::Save(McpSave::Edit) => "Saved",
     }
 }
 

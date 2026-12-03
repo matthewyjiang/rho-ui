@@ -464,16 +464,14 @@ impl Render for SessionSearch {
             .max_h(gpui_kit::rems(28.))
             .items(items)
             .empty(move |_, _, cx| {
-                let text = if typed {
-                    format!("No saved session mentions “{query}”")
-                } else {
-                    "Find the session where something was said or done".to_owned()
-                };
+                if !typed {
+                    return div();
+                }
                 div()
                     .p_4()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(text)
+                    .child(format!("No sessions matching “{query}”"))
             })
             .when(!notes.is_empty(), |command| {
                 command.footer(move |_, _, cx| {

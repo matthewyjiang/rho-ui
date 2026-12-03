@@ -54,27 +54,7 @@ fn section(size: Size, cx: &App) -> GroupBox {
         .fill()
         .content_style(StyleRefinement::default().p(space::PART))
         .title(title)
-        .footer(about(cx))
         .child(rows(size, cx))
-}
-
-/// Where the files are: the folder being watched.
-#[cfg(not(target_family = "wasm"))]
-fn about(cx: &App) -> String {
-    let home = rho_ui_core::platform::home_dir();
-    match themes::watched(cx) {
-        Some(path) => format!(
-            "GPUI Kit theme files in {}. Saving one shows the change.",
-            crate::workspaces::tilde(path, home.as_deref())
-        ),
-        None => "Set HOME to have a themes folder.".to_owned(),
-    }
-}
-
-#[cfg(target_family = "wasm")]
-fn about(_: &App) -> String {
-    "GPUI Kit theme files in the themes folder on rho-ui serve's machine, read when the page opens."
-        .to_owned()
 }
 
 /// Import… and Open folder at `size`, where there's a folder.
@@ -122,7 +102,7 @@ fn rows(size: Size, cx: &App) -> AnyElement {
             .text_sm()
             .text_color(muted)
             .child(Icon::new(Lucide::File).small().flex_shrink_0())
-            .child("No custom themes yet. Import a GPUI Kit theme file, or put one in the folder.")
+            .child("No custom themes.")
             .into_any_element();
     }
     let rows = files.iter().flat_map(|file| match &file.problem {

@@ -37,13 +37,10 @@ pub(super) fn rows(source: &Side, target: &Side) -> Vec<Row> {
     // leaves its programs behind.
     let note = match (to.is_ok(), from, there) {
         (true, Some(_), Some(_)) => Some(format!(
-            "Replaces {0}'s whole file, its own hooks too. The scripts its hooks run aren't copied: put them on {0} first",
+            "Replaces {}'s hooks file. Referenced scripts aren't copied.",
             target.label
         )),
-        (true, Some(_), None) => Some(format!(
-            "The scripts its hooks run aren't copied: put them on {} first",
-            target.label
-        )),
+        (true, Some(_), None) => Some("Referenced scripts aren't copied.".to_owned()),
         _ => None,
     };
     vec![Row {

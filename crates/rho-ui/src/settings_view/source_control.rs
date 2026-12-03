@@ -27,9 +27,7 @@ use super::{
     machine_picker, page_header, update, value, PickedMachine, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
-    forge::{
-        Account, AuthState, Check, CliProbe, CliStatus, ForgeCli, Forges, FoundBy, TokenSource,
-    },
+    forge::{Account, AuthState, Check, CliProbe, CliStatus, ForgeCli, Forges, TokenSource},
     machines::{unreachable_note, MachineId, Machines},
     settings::Settings,
     workspaces::{tilde, Workspaces},
@@ -181,7 +179,6 @@ impl SettingsView {
             page = page.group(SettingGroup::new().item(machine_picker(
                 machines,
                 &machine,
-                "Each machine has its own CLIs and sign-ins.",
                 view,
                 Self::pick_source_control_machine,
             )));
@@ -236,19 +233,15 @@ impl SettingsView {
                     cli.install_url().trim_start_matches("https://")
                 ),
             ),
-            Some(Check::Done(CliProbe::Broken {
-                path,
-                found_by,
-                why,
-            })) => (
+            Some(Check::Done(CliProbe::Broken { path, why, .. })) => (
                 "Doesn't run".to_owned(),
                 Tone::Muted,
-                format!("{} · {why}", found(*found_by, &shown(path))),
+                format!("{} · {why}", shown(path)),
             ),
             Some(Check::Done(CliProbe::Found(status))) => (
                 format!("{program_name} {}", status.version),
                 Tone::Plain,
-                found(status.found_by, &shown(&status.path)),
+                shown(&status.path),
             ),
         };
         let checking = matches!(check, None | Some(Check::Checking));
@@ -257,37 +250,39 @@ impl SettingsView {
         let status_id = SharedString::from(format!("source-control-{program_name}-status"));
         let refresh_id = SharedString::from(format!("source-control-{program_name}-refresh"));
         let status_text = SharedString::from(status);
-        let status_item = SettingItem::new(
-            "Status",
-            SettingField::render(move |options, _, cx| {
-                let (forges, machine) = (forges.clone(), refreshed.clone());
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id(status_id.clone())
-                            .test_support()
-                            .aria_label(status_text.clone())
-                            .text_sm()
-                            .text_color(tone.color(cx))
-                            .child(status_text.clone()),
-                    )
-                    .child(
-                        Button::new(refresh_id.clone())
-                            .ghost()
-                            .with_size(options.size())
-                            .icon(IconName::RotateCw)
-                            .accessibility_label("Check again")
-                            .tooltip("Check again")
-                            .loading(checking)
-                            .disabled(checking)
-                            .on_click(move |_, _, cx| {
-                                forges.update(cx, |forges, cx| forges.recheck(&machine, cx));
-                            }),
-                    )
-            }),
-        )
-        .description(about);
+        let status_item = super::described(
+            SettingItem::new(
+                "Status",
+                SettingField::render(move |options, _, cx| {
+                    let (forges, machine) = (forges.clone(), refreshed.clone());
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id(status_id.clone())
+                                .test_support()
+                                .aria_label(status_text.clone())
+                                .text_sm()
+                                .text_color(tone.color(cx))
+                                .child(status_text.clone()),
+                        )
+                        .child(
+                            Button::new(refresh_id.clone())
+                                .ghost()
+                                .with_size(options.size())
+                                .icon(IconName::RotateCw)
+                                .accessibility_label("Check again")
+                                .tooltip("Check again")
+                                .loading(checking)
+                                .disabled(checking)
+                                .on_click(move |_, _, cx| {
+                                    forges.update(cx, |forges, cx| forges.recheck(&machine, cx));
+                                }),
+                        )
+                }),
+            ),
+            (!about.is_empty()).then_some(about),
+        );
 
         let group = SettingGroup::new()
             .title(cli.label())
@@ -317,17 +312,6 @@ fn program_item(program: &ProgramInput) -> SettingItem {
                 .w(rems(CONTROL_REMS))
         }),
     )
-    .description(format!("Leave empty to find {name} on its own."))
-}
-
-/// The program's path, and how it was found unless Program set it.
-fn found(found_by: FoundBy, path: &str) -> String {
-    match found_by {
-        FoundBy::Setting => path.to_owned(),
-        FoundBy::Path => format!("{path} · on the PATH"),
-        FoundBy::LoginShell => format!("{path} · via your login shell"),
-        FoundBy::Mise => format!("{path} · via mise's shims"),
-    }
 }
 
 /// An item per account `status` knows, each saying whose it is and how it
@@ -336,9 +320,7 @@ fn found(found_by: FoundBy, path: &str) -> String {
 fn account_items(cli: ForgeCli, status: &CliStatus, on: &str) -> Vec<SettingItem> {
     if status.accounts.is_empty() {
         let command = SharedString::from(cli.login_command(None));
-        let description = format!(
-            "Sign in from a terminal on {on} (the button copies the command), then check again."
-        );
+        let description = format!("Sign in from a terminal on {on}, then check again.");
         let field = SettingField::render(move |_, _, cx| {
             h_flex()
                 .gap_2()
@@ -396,7 +378,7 @@ fn account_item(
         (AuthState::Refused(why), _) => (
             Tone::Muted,
             Some(cli.login_command(Some(&account.host))),
-            format!("{why} Sign in again from a terminal on {on}; the button copies the command."),
+            format!("{why} Sign in again from a terminal on {on}."),
         ),
         (AuthState::Unreachable(why), _) => (
             Tone::Muted,

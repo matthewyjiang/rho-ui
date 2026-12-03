@@ -72,7 +72,7 @@ impl Daemon {
             .await
             .map_err(|error| match error.error_code() {
                 Some(ErrorCode::MethodNotFound) => DaemonError::Refused(
-                    "The machine's Rho is too old to refresh model lists. Update it.".to_owned(),
+                    "Rho on this machine is too old to refresh model lists.".to_owned(),
                 ),
                 _ => error.into(),
             })

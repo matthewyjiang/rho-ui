@@ -100,11 +100,7 @@ impl Render for UpdatesDialog {
         let chosen = updates.chosen(&rows);
         let together = updates.together(&rows, cx);
         let grouped = together.as_ref().filter(|together| together.grouped());
-        let Words {
-            title,
-            description,
-            note,
-        } = words(phase, &rows, chosen);
+        let Words { title, description } = words(phase, &rows);
         let theme = cx.theme();
         // rho-ui and each Rho below what it needs, as one set, then the rest.
         let (group, rest): (Vec<&Row>, Vec<&Row>) = match grouped {
@@ -162,32 +158,18 @@ impl Render for UpdatesDialog {
                         .children(lists),
                 )
             })
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .children(note),
-                    )
-                    .child(footer),
-            )
+            .child(footer)
     }
 }
 
-/// The dialog's title, the description under it, and the note beside its
-/// buttons.
+/// The dialog's title and optional description under it.
 struct Words {
     title: SharedString,
     description: Option<SharedString>,
-    note: Option<&'static str>,
 }
 
-/// What the dialog says in `phase`, of `rows`, with `chosen`.
-fn words(phase: Phase, rows: &[Row], chosen: Chosen) -> Words {
+/// What the dialog says in `phase`, of `rows`.
+fn words(phase: Phase, rows: &[Row]) -> Words {
     let title: SharedString = match phase {
         Phase::Running => "Updating".into(),
         Phase::Countdown(seconds) => format!("Restarting rho-ui in {seconds} s").into(),
@@ -199,35 +181,13 @@ fn words(phase: Phase, rows: &[Row], chosen: Chosen) -> Words {
         Phase::Choosing | Phase::Settled => "Updates".into(),
     };
     let description: Option<SharedString> = match phase {
-        Phase::Choosing if chosen.app && chosen.rho => Some(
-            "rho-ui restarts last, once every Rho is installed. Nothing running is cut \
-             short: each Rho waits for its tasks to end before it restarts."
-                .into(),
-        ),
-        Phase::Choosing if chosen.rho => Some(
-            "Each Rho restarts once nothing running would be cut short, and rho-ui \
-             connects again by itself."
-                .into(),
-        ),
-        Phase::Choosing if chosen.app => Some("rho-ui restarts once it's installed.".into()),
         Phase::Countdown(_) => {
             Some("Your sessions keep running in Rho, but text you haven't sent is lost.".into())
         }
         Phase::Settled if rows.is_empty() => Some("Nothing to update.".into()),
         Phase::Choosing | Phase::Running | Phase::Settled => None,
     };
-    let note = match phase {
-        Phase::Running => Some("You can close this: the footer keeps track."),
-        Phase::Settled if rows.iter().any(|row| row.state.needs_you()) => {
-            Some("Trying again only touches what needs it.")
-        }
-        Phase::Choosing | Phase::Countdown(_) | Phase::Settled => None,
-    };
-    Words {
-        title,
-        description,
-        note,
-    }
+    Words { title, description }
 }
 
 /// A row's state at its right: an icon and a word or two, in a color.
@@ -457,7 +417,7 @@ impl UpdatesDialog {
                 let id = key(&row.item);
                 let alert = Alert::new(
                     SharedString::from(format!("update-newer-{id}")),
-                    "It can't talk to this rho-ui until rho-ui is updated.",
+                    "Requires a newer rho-ui.",
                 );
                 Need::new(alert, vec![self.retry(machine, &id)])
             }
@@ -602,7 +562,7 @@ impl UpdatesDialog {
             };
             let alert = Alert::new(
                 SharedString::from(format!("update-waits-{id}")),
-                "Its sessions connect again when Rho there restarts.",
+                "Restarts once running tasks finish.",
             )
             .icon(Lucide::Clock);
             let restart = row_button("restart-now", &id, "Restart now…")
@@ -646,17 +606,14 @@ impl UpdatesDialog {
         Need::new(alert, buttons)
     }
 
-    /// `row`'s update failed, saying `why`: what still runs, Details, and
-    /// Try again.
+    /// `row`'s update failed, saying `why`: Details and Try again.
     fn failed(&self, row: &Row, why: &SharedString, cx: &App) -> Need {
         let id = key(&row.item);
-        let keeps = match (&row.item, &row.from) {
-            (Item::App, Some(from)) => format!("rho-ui {from} keeps running."),
-            (Item::Rho(_), Some(from)) => format!("Rho {from} keeps running there."),
-            (_, None) => "The version before keeps running.".to_owned(),
-        };
         let (toggle, said) = self.details(row, why, cx);
-        let alert = Alert::error(SharedString::from(format!("update-failed-{id}")), keeps);
+        let alert = Alert::error(
+            SharedString::from(format!("update-failed-{id}")),
+            "Update failed.",
+        );
         let retry = row_button("retry", &id, "Try again")
             .outline()
             .icon(Lucide::RotateCw)
@@ -695,10 +652,7 @@ impl UpdatesDialog {
                     .outline()
                     .icon(Lucide::ArrowDown)
                     .on_click(self.on_item(&row.item, Updates::update_one));
-                (
-                    "It can't talk to this rho-ui until it's updated.",
-                    vec![retry, update],
-                )
+                ("Requires an update to connect.", vec![retry, update])
             }
             OlderFix::Restart => {
                 let restart = row_button("restart-older", &id, "Restart…")

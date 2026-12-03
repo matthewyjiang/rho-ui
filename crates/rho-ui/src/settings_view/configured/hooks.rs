@@ -21,8 +21,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{rems, App, Entity, ParentElement as _, Styled as _};
 use rho_ui_core::{
-    HookContract, HookEvent, HookStatus, HooksConfigGetResponse, HooksConfigScope, HooksFile,
-    HooksFileScope, HooksFileStatus, HooksListResponse,
+    HookContract, HookEvent, HooksConfigGetResponse, HooksConfigScope, HooksFile, HooksFileScope,
+    HooksFileStatus, HooksListResponse,
 };
 
 use super::{status_item, trust_hint, unlisted, Shown};
@@ -207,7 +207,6 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
     }
     let opens = file::Opens {
         machine: shown.machine.clone(),
-        place: shown.place(),
         title: title.clone(),
         configured: page.configured.clone(),
     };
@@ -255,8 +254,7 @@ fn file_status(status: &HooksFileStatus) -> (Mark, &'static str) {
 /// What a hooks file's status means for sessions, and what to do about it.
 fn file_lines(file: &HooksFile, shown: &Shown<'_>) -> Vec<String> {
     match &file.status {
-        HooksFileStatus::Absent => Vec::new(),
-        HooksFileStatus::Loaded => vec![loaded_line(file)],
+        HooksFileStatus::Absent | HooksFileStatus::Loaded => Vec::new(),
         HooksFileStatus::Untrusted { error } => {
             let mut lines = vec![format!(
                 "Sessions skip it. To trust project hooks, {}",
@@ -284,25 +282,5 @@ fn file_lines(file: &HooksFile, shown: &Shown<'_>) -> Vec<String> {
             tilde(by, shown.home)
         )],
         _ => vec!["A status this rho-ui doesn't know.".to_owned()],
-    }
-}
-
-/// What sessions run of a file that loads: the hooks it has on.
-fn loaded_line(file: &HooksFile) -> String {
-    let off = file
-        .hooks
-        .iter()
-        .filter(|hook| hook.status == HookStatus::Off)
-        .count();
-    let on = file.hooks.len() - off;
-    let run = match on {
-        0 if off == 0 => return "Defines no hooks.".to_owned(),
-        0 => "Sessions run none of its hooks".to_owned(),
-        1 => "Sessions run its 1 hook".to_owned(),
-        n => format!("Sessions run its {n} hooks"),
-    };
-    match off {
-        0 => format!("{run}."),
-        n => format!("{run}; {n} off."),
     }
 }

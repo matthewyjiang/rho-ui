@@ -10,7 +10,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogEntrance, DialogFooter},
     input::{Textarea, TextareaState},
-    v_flex, ActiveTheme as _, Disableable as _, WindowExt as _,
+    v_flex, Disableable as _, WindowExt as _,
 };
 use gpui_kit::{
     div, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -34,8 +34,6 @@ const ROWS: (usize, usize) = (8, 20);
 #[derive(Clone)]
 pub(super) struct Opens {
     pub(super) machine: MachineId,
-    /// The machine, as a sentence names it.
-    pub(super) place: String,
     /// The file's path, `~` for its home.
     pub(super) title: String,
     pub(super) configured: Entity<Configured>,
@@ -166,10 +164,6 @@ impl Render for FileEditor {
             Phase::Unread(why) | Phase::Editing(_, Some(why)) => Some((why.clone(), true)),
             Phase::Editing(_, None) | Phase::Saving(_) => None,
         };
-        let note = format!(
-            "Rho on {} checks it as a session would load it before saving.",
-            self.opens.place
-        );
         let (cancel, save) = (cx.entity().downgrade(), cx.entity().downgrade());
         let footer = DialogFooter::new()
             .child(
@@ -215,12 +209,6 @@ impl Render for FileEditor {
                     .id("hooks-file-text")
                     .test_support()
                     .child(Textarea::new(&self.text).disabled(!editing)),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(note),
             )
             .children(said)
             .child(footer)

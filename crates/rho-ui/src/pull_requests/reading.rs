@@ -141,10 +141,7 @@ fn nothing_found(branch: &BranchPullRequest) -> Option<SharedString> {
                 || "this branch".to_owned(),
                 |name| format!("a branch named {name}"),
             );
-            format!(
-                "The {count} newest pull requests from {from} all come from forks. If this \
-                 repository has its own, it is older."
-            )
+            format!("No non-fork pull request found among the {count} newest for {from}.")
         }
         // A lookup a newer rho sends.
         _ => "This rho-ui doesn't know what rho found. Update rho-ui.".to_owned(),
@@ -168,7 +165,6 @@ fn trouble_text(trouble: &PullRequestTrouble, machine: &MachineId) -> SharedStri
         }
         PullRequestTrouble::Paused {
             remaining,
-            floor,
             resets_at,
             ..
         } => {
@@ -183,11 +179,7 @@ fn trouble_text(trouble: &PullRequestTrouble, machine: &MachineId) -> SharedStri
             } else {
                 format!("{} h", minutes.div_ceil(60))
             };
-            format!(
-                "Paused: this GitHub account has {remaining} API points left, and rho leaves the \
-                 last {floor} for other uses. Its limit resets within {wait}."
-            )
-            .into()
+            format!("GitHub API rate limit low ({remaining} left); resets in {wait}.").into()
         }
         PullRequestTrouble::NotFound { message } | PullRequestTrouble::Failed { message } => {
             message.clone().into()

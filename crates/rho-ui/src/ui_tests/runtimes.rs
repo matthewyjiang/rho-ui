@@ -118,7 +118,6 @@ fn a_claude_code_model_starts_a_claude_code_session() {
         window.try_find(edit.clone()).is_some() && !is_usable(window, edit.clone())
     });
     ui.act(|window, _| {
-        assert!(is_visible(window, "runtime-note"));
         assert!(is_visible(window, "title-runtime"));
         assert!(!is_usable(window, "composer-attach"));
     });

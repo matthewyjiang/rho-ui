@@ -12,7 +12,6 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenuItem},
     tab::{Tab, TabBar},
     tag::Tag,
-    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -28,9 +27,6 @@ use rho_ui_core::{
 
 use super::{takes_address, BrowserSurface};
 use crate::design::{space, IconLine, OnIconLine as _, Pill as _, TOOL};
-
-/// Why a control is read-only while the agent drives.
-const AGENT_DRIVES: &str = "The agent drives the browser: take it over to use this";
 
 impl BrowserSurface {
     /// The tab chips; while the person drives, each switches to its tab or
@@ -105,9 +101,6 @@ impl BrowserSurface {
                 .icon(icon)
                 .disabled(!driving || tab.is_none())
                 .accessibility_label(label)
-                .when(driver == Some(BrowserDriver::Agent), |button| {
-                    button.tooltip(AGENT_DRIVES)
-                })
                 .on_click(cx.listener(move |this, _, _, cx| this.navigate(to.clone(), cx)))
         };
         let back = nav(
@@ -138,7 +131,7 @@ impl BrowserSurface {
                 .or_else(|| self.driving.opening.clone());
             self.url_field(url.as_deref(), window, cx)
         } else {
-            Self::address(tab.map(|tab| tab.url.as_str()), driver, line, cx)
+            Self::address(tab.map(|tab| tab.url.as_str()), line, cx)
         };
         // Only a running browser can be taken over.
         let driver = driver.map(|driver| Self::driver_pill(driver, cx));
@@ -159,14 +152,8 @@ impl BrowserSurface {
             .into_any_element()
     }
 
-    /// The tab's address, read-only, saying how to take the browser over
-    /// while the agent drives it (`driver`).
-    fn address(
-        url: Option<&str>,
-        driver: Option<BrowserDriver>,
-        line: IconLine,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
+    /// The tab's address, read-only.
+    fn address(url: Option<&str>, line: IconLine, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let secure = url.is_some_and(|url| url.starts_with("https://"));
         let address = url.map_or_else(
@@ -199,9 +186,6 @@ impl BrowserSurface {
                 )
             })
             .child(div().min_w_0().truncate().on_icon_line(line).child(address))
-            .when(driver == Some(BrowserDriver::Agent), |this| {
-                this.tooltip(|window, cx| Tooltip::new(AGENT_DRIVES).build(window, cx))
-            })
             .into_any_element()
     }
 

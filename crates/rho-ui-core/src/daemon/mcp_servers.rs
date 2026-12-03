@@ -35,10 +35,7 @@ pub enum McpEditError {
     Taken(String),
     /// The server changed in `config.toml` since the draft was read from
     /// it, as a hand edit or another client left it.
-    #[error(
-        "{0} changed in config.toml since this was opened. Cancel, then edit it again to start \
-         from what it holds now."
-    )]
+    #[error("{0} changed in config.toml since this opened")]
     Changed(String),
     /// The draft lacks something; the form says what first.
     #[error("the server lacks something: {0:?}")]

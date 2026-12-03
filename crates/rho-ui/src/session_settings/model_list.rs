@@ -611,18 +611,7 @@ impl ListDelegate for ModelList {
                 ModelRefresh::Done(answer) => Some(answer),
                 ModelRefresh::Running => None,
             });
-        let (note, problem) = match answer {
-            Some(answer) => refresh_note(answer),
-            None => (
-                "Rho lists the models each provider had when it last fetched them.".to_owned(),
-                false,
-            ),
-        };
-        let color = if problem {
-            theme.danger
-        } else {
-            theme.muted_foreground
-        };
+        let note = answer.map(refresh_note);
         let settings = self.settings.clone();
         v_flex()
             .id("model-none")
@@ -650,18 +639,25 @@ impl ListDelegate for ModelList {
                         let _ = settings.update(cx, |this, cx| this.refresh_models(window, cx));
                     }),
             )
-            .child(
-                div()
-                    .id(if problem {
-                        "model-refresh-problem"
-                    } else {
-                        "model-refresh-note"
-                    })
-                    .test_support()
-                    .text_xs()
-                    .text_color(color)
-                    .child(note),
-            )
+            .when_some(note, |view, (note, problem)| {
+                let color = if problem {
+                    theme.danger
+                } else {
+                    theme.muted_foreground
+                };
+                view.child(
+                    div()
+                        .id(if problem {
+                            "model-refresh-problem"
+                        } else {
+                            "model-refresh-note"
+                        })
+                        .test_support()
+                        .text_xs()
+                        .text_color(color)
+                        .child(note),
+                )
+            })
     }
 
     fn set_selected_index(
@@ -695,16 +691,10 @@ fn refresh_note(answer: &Result<ModelRefreshResponse, SharedString>) -> (String,
         _ => None,
     };
     if let Some(failure) = chat_failure.or(catalog_failure) {
-        return (
-            format!(
-                "{} Settings → Providers shows each list.",
-                sentence(&failure)
-            ),
-            true,
-        );
+        return (sentence(&failure), true);
     }
     let note = if answer.lists.is_empty() {
-        "Refreshed, but no provider Rho is signed in to here lists its models."
+        "No signed-in provider lists models."
     } else {
         "Refreshed: no list has a match."
     };

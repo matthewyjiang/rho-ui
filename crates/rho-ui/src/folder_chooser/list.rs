@@ -8,7 +8,6 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button,
     h_flex,
-    kbd::Kbd,
     list::{ListDelegate, ListItem, ListState},
     spinner::Spinner,
     tag::Tag,
@@ -21,7 +20,7 @@ use gpui_kit::{
     Window,
 };
 
-use super::{row_item, Choose, FolderChooser, Up, CONTEXT, ROW_REMS};
+use super::{row_item, FolderChooser, Up, CONTEXT, ROW_REMS};
 use crate::design::TOOL;
 use crate::{
     design::Pill as _,
@@ -350,7 +349,7 @@ impl ListDelegate for FolderList {
 
     fn render_empty(
         &mut self,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<'_, ListState<Self>>,
     ) -> impl IntoElement {
         let name = self.name(&self.folder);
@@ -392,13 +391,7 @@ impl ListDelegate for FolderList {
             Contents::Listed(_) if self.filter.is_empty() => message(
                 Mark::Note(Lucide::FolderOpen),
                 format!("No folders in {name}"),
-                Some(
-                    h_flex()
-                        .gap_1()
-                        .children(Kbd::binding_for_action(&Choose, Some(CONTEXT), window))
-                        .child("adds this folder")
-                        .into_any_element(),
-                ),
+                None,
                 None,
                 cx,
             )
@@ -406,15 +399,7 @@ impl ListDelegate for FolderList {
             Contents::Listed(_) => message(
                 Mark::Note(Lucide::SearchX),
                 format!("No folder starts with “{}”", self.filter),
-                Some(
-                    h_flex()
-                        .gap_1()
-                        .child(Kbd::new(
-                            gpui_kit::Keystroke::parse("backspace").expect("a key"),
-                        ))
-                        .child("to show them all")
-                        .into_any_element(),
-                ),
+                None,
                 None,
                 cx,
             )

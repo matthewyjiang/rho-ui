@@ -240,10 +240,7 @@ impl HooksSurface {
     /// Why the latest read found nothing, when the list is an older read's.
     fn render_unread(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let text = match self.reads.failed()? {
-            ReportError::Busy => {
-                "A turn is running, so this is from before it. It reads again once the turn ends."
-                    .to_owned()
-            }
+            ReportError::Busy => "Turn running; showing previous state.".to_owned(),
             // It reads again once the session is loaded.
             ReportError::NotLoaded => return None,
             ReportError::Unserved => format!(
@@ -268,11 +265,9 @@ impl HooksSurface {
         });
         let line = |icon, text: &str, color| Some(note("hooks-reload-answer", icon, text, color));
         match answer {
-            Ok(HooksReloadOutcome::Reloaded) => line(
-                Lucide::CircleCheck,
-                "Reloaded. The session runs what its files define.",
-                theme.success,
-            ),
+            Ok(HooksReloadOutcome::Reloaded) => {
+                line(Lucide::CircleCheck, "Reloaded.", theme.success)
+            }
             Ok(HooksReloadOutcome::Refused { reason }) => Some(tested(
                 "hooks-refused",
                 Alert::warning(
@@ -422,7 +417,7 @@ impl Render for HooksSurface {
         let Some(read) = self.reads.shown() else {
             let body = self.reads.placeholder(Placeholder {
                 reading: "Reading the session's hooks…",
-                busy: "A turn is running. The hooks show once it ends.",
+                busy: "Waiting for turn to end…",
                 unserved: format!(
                     "This machine's rho is too old to report hooks without reloading them. {}",
                     update_rho()
@@ -434,12 +429,7 @@ impl Render for HooksSurface {
         if report.hooks.is_empty() && report.invalid.is_none() && report.skipped_untrusted.is_none()
         {
             let icon = Icon::new(Lucide::Webhook).into_any_element();
-            return empty(message(
-                "This session runs no hooks. Hooks run your programs on its events, such as \
-                 checking a command before it runs. Settings → MCP & hooks shows the hooks \
-                 files rho reads.",
-                Some(icon),
-            ));
+            return empty(message("No hooks.", Some(icon)));
         }
         let runs = recent_runs(&report.recent_activity, cx);
         // Kit's scrollbar takes the scrolled element's ID: the page's, which
@@ -573,25 +563,6 @@ fn status_tag(status: HookStatus, theme: &Theme) -> Option<Tag> {
     Some(tag.pill(theme).flex_none().child(label))
 }
 
-/// Why a hook doesn't run as its file has it.
-fn status_note(status: HookStatus) -> Option<&'static str> {
-    match status {
-        HookStatus::Pending => {
-            Some("Its file added it after the session loaded its hooks. Reload hooks loads it.")
-        }
-        HookStatus::Stale => Some(
-            "Still runs as its file once had it. The file no longer does, so Reload hooks drops \
-             it, unless rho refuses the reload.",
-        ),
-        HookStatus::NeedsReopen => Some(
-            "The session started without hooks of its kind, so a reload can't add it. It loads \
-             when the session is opened again.",
-        ),
-        HookStatus::Untrusted => Some("Its project isn't trusted, so it doesn't run."),
-        _ => None,
-    }
-}
-
 /// What `hook` runs, where, when, and with what.
 fn contract(hook: &HookContract, home: Option<&std::path::Path>, cx: &App) -> AnyElement {
     let theme = cx.theme();
@@ -601,9 +572,9 @@ fn contract(hook: &HookContract, home: Option<&std::path::Path>, cx: &App) -> An
             .child(text)
     };
     let kind = match hook.event {
-        HookEvent::BeforeToolUse => "Blocking: it can stop the tool call",
-        HookEvent::Unknown => "A kind this rho-ui doesn't know",
-        _ => "Observing: it can't stop anything",
+        HookEvent::BeforeToolUse => "Blocking",
+        HookEvent::Unknown => "Unknown",
+        _ => "Observing",
     };
     let tools = matches!(
         hook.event,
@@ -638,13 +609,6 @@ fn contract(hook: &HookContract, home: Option<&std::path::Path>, cx: &App) -> An
     let warnings = hook.warnings.iter().filter_map(warning_line);
     v_flex()
         .gap(space::PART)
-        .children(status_note(hook.status).map(|note| {
-            let color = match hook.status {
-                HookStatus::Untrusted => theme.muted_foreground,
-                _ => theme.warning,
-            };
-            div().text_xs().text_color(color).child(note)
-        }))
         .children(warnings.map(|line| div().text_xs().text_color(theme.warning).child(line)))
         .child(fields)
         .into_any_element()
@@ -746,7 +710,7 @@ fn recent_runs(activity: &[HookActivityRecord], cx: &App) -> Option<AnyElement> 
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted_foreground)
-                    .child("Recent runs, latest first"),
+                    .child("Recent runs"),
             )
             .children(rows)
             .into_any_element(),

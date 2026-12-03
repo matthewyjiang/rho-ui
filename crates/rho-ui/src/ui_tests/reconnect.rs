@@ -46,10 +46,9 @@ fn a_remote_session_carries_on_across_a_stalled_and_a_dropped_link() {
     });
     assert!(waiting(&mut ui), "it waits for the link");
     let card = ui.label("link-notice").unwrap_or_default();
-    assert!(card.contains("picks up where it left off"), "{card}");
+    assert!(card.starts_with("Reconnecting to box:"), "{card}");
     ui.send("still there?");
-    // A few tries the network fails, on the test's clock, then past the
-    // 60 s rho keeps a session loaded, as on the mockup's 1m 20s.
+    // A few tries the network fails, on the test's clock, then up to 1m 20s.
     for _ in 0..3 {
         ui.cx.advance_clock(REDIAL_WAIT);
         ui.frame();
@@ -63,7 +62,7 @@ fn a_remote_session_carries_on_across_a_stalled_and_a_dropped_link() {
     );
     let card = ui.label("link-notice").unwrap_or_default();
     assert!(card.starts_with("Reconnecting to box:"), "{card}");
-    assert!(card.contains("reloads once it's back"), "{card}");
+    assert!(card.contains("1m 20s"), "{card}");
     ui.shot("dropped");
     assert_eq!(remote.prompts("old"), 0, "nothing reached the daemon");
     sshd.reachable();
@@ -116,14 +115,12 @@ fn a_message_sent_during_a_stall_goes_once_the_link_moves_again() {
         is_visible(window, "link-notice")
     });
     // It counts from the last word from the host, 1.5 s before the stall
-    // here, and within rho's 60 s of keeping the session loaded, promises
-    // it picks up where it left off.
+    // here.
     let line = ui.label("machine-connecting-box").unwrap_or_default();
     assert!(line.starts_with("Reconnecting to box · quiet "), "{line}");
     assert_ne!(line, "Reconnecting to box · quiet 0s");
     let card = ui.label("link-notice").unwrap_or_default();
     assert!(card.starts_with("Waiting on box:"), "{card}");
-    assert!(card.contains("picks up where it left off"), "{card}");
     ui.shot("stalled");
     ui.send("still there?");
     assert_eq!(remote.prompts("old"), 0, "nothing reached the daemon");

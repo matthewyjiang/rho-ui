@@ -137,16 +137,11 @@ impl HookForm {
         );
         let hint = match self.file {
             HooksConfigScope::Project { .. } => {
-                "From the project's folder; name the program by path."
+                Some("From the project's folder; name the program by path.")
             }
-            HooksConfigScope::User => "Split into arguments as a shell would; no shell runs it.",
+            HooksConfigScope::User => None,
         };
-        let command = lined(
-            command,
-            lines.at(Spot::Command),
-            Some(hint),
-            "hooks-command-line",
-        );
+        let command = lined(command, lines.at(Spot::Command), hint, "hooks-command-line");
         let pick = cx.entity().downgrade();
         let unit = Button::new("hooks-unit")
             .outline()
@@ -193,12 +188,7 @@ impl HookForm {
                 .id("hooks-name")
                 .disabled(saving || editing),
         );
-        let hint = if editing {
-            "A hook keeps its name. To rename it, add it again."
-        } else {
-            "Tells it from the file's other hooks."
-        };
-        lined(name, lines.at(Spot::Name), Some(hint), "hooks-name-line")
+        lined(name, lines.at(Spot::Name), None, "hooks-name-line")
     }
 
     /// The file it goes in, first: that decides how the command names its

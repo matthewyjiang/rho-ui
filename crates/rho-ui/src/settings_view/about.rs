@@ -203,10 +203,6 @@ fn warn_item() -> SettingItem {
             },
         ),
     )
-    .description(
-        "Warn in the sidebar when a daemon is another build than rho-ui's, so some \
-         requests may fail.",
-    )
 }
 
 /// What a machine's row shows at its end.

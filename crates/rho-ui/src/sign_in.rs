@@ -152,8 +152,7 @@ fn browser_elsewhere(machine: &MachineId) -> Option<String> {
         machine.to_string()
     };
     Some(format!(
-        "If the browser can't finish, this provider signs in only from a browser on {on}; use \
-         an API key instead."
+        "If browser sign-in fails, use an API key (this provider only redirects to {on})."
     ))
 }
 
@@ -375,19 +374,10 @@ impl SignInSlot {
         if profile.status != AuthStatus::SignedOut && !unchecked {
             return None;
         }
-        let (title, what) = match (unchecked, profile.kind) {
-            (true, _) => (
-                format!("Signed in to {}, unchecked", profile.label),
-                "If replies fail, enter the key again.",
-            ),
-            (false, AuthKind::Login) => (
-                format!("Not signed in to {}", profile.label),
-                "This session's model runs on it. Sign in to send messages.",
-            ),
-            (false, _) => (
-                format!("Not signed in to {}", profile.label),
-                "This session's model runs on it. Enter its API key to send messages.",
-            ),
+        let title = if unchecked {
+            format!("Signed in to {} (unchecked)", profile.label)
+        } else {
+            format!("Not signed in to {}", profile.label)
         };
         let dismiss = unchecked.then(|| {
             let (auths, machine, auth) = (
@@ -434,12 +424,6 @@ impl SignInSlot {
                                 .child(div().min_w_0().child(SharedString::from(title))),
                         )
                         .children(dismiss),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(what),
                 )
                 .child(controls(
                     "sign-in",

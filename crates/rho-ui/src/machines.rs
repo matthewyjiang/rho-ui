@@ -317,13 +317,6 @@ impl Listing {
     }
 }
 
-/// How long rho keeps a session loaded once no client follows it: rho's
-/// `UNLOAD_IDLE_AFTER`, 60 s, which `rho daemon run --unload-idle-after`
-/// may change. The daemon misses a client no sooner than its link went
-/// quiet, so within this of then the session is still loaded, and
-/// following it again resumes it rather than replaying it whole.
-const LOADED_FOR: Duration = Duration::from_secs(60);
-
 /// How a remote machine's ssh link is down ([`Outage`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Down {
@@ -374,39 +367,20 @@ impl Outage {
         now.saturating_duration_since(self.since).max(wall)
     }
 
-    /// Whether the machine's daemon may have let a session go by `now`,
-    /// so that following it again replays it whole ([`LOADED_FOR`]).
-    fn may_have_unloaded(self, now: Instant) -> bool {
-        self.quiet_for(now) >= LOADED_FOR
-    }
-
-    /// What an open session on the machine `label` says of it at `now`,
-    /// as `hold` was when the link went down. It promises the session
-    /// picks up where it left off only if followed, within [`LOADED_FOR`].
-    pub(crate) fn notice(self, label: &str, now: Instant, hold: Hold) -> Notice {
+    /// What an open session on the machine `label` says of it at `now`.
+    pub(crate) fn notice(self, label: &str, now: Instant) -> Notice {
         let quiet = time::running(self.quiet_for(now));
-        let (title, what) = match self.down {
+        let (title, text) = match self.down {
             Down::Stalled => (
                 format!("Waiting on {label}"),
-                format!(
-                    "Nothing has come from {label} for {quiet}, so rho-ui is opening a fresh \
-                     connection beside the quiet one."
-                ),
+                format!("No response from {label} for {quiet}. Reconnecting…"),
             ),
             Down::Dropped => (
                 format!("Reconnecting to {label}"),
-                format!("{label} has been offline for {quiet}, and rho-ui keeps trying."),
+                format!("{label} has been offline for {quiet}."),
             ),
         };
-        let then = if hold == Hold::LetGo || self.may_have_unloaded(now) {
-            "This session reloads once it's back, and what you send goes then."
-        } else {
-            "This session picks up where it left off, and what you send goes once it's back."
-        };
-        Notice {
-            title,
-            text: format!("{what} {then}"),
-        }
+        Notice { title, text }
     }
 
     /// The sidebar's line for it, naming the machine `label`:
@@ -461,18 +435,16 @@ impl EventEmitter<DaemonAction> for Machines {}
 
 /// What the views say of a daemon that refused rho-ui for its older
 /// protocol ([`MachineStatus::OlderDaemon`]).
-pub(crate) const OLDER_DAEMON: &str = "Its daemon speaks an older protocol. Restarting it runs \
-     the Rho installed there, which connects if it is new enough.";
+pub(crate) const OLDER_DAEMON: &str = "Daemon is out of date. Restart it to use the installed Rho.";
 
 /// What the views say of a machine whose daemon still refused rho-ui after
 /// a restart ([`MachineStatus::OlderRho`]).
-pub(crate) const OLDER_RHO: &str =
-    "The Rho installed there speaks an older protocol than rho-ui. Update it there to connect.";
+pub(crate) const OLDER_RHO: &str = "Rho on this machine is too old. Update it to connect.";
 
 /// What the views say of a daemon that refused rho-ui for its newer
 /// protocol ([`MachineStatus::NewerDaemon`]).
-pub(crate) const NEWER_DAEMON: &str = "Its daemon speaks a newer protocol than rho-ui. Update \
-     rho-ui to connect, or restart it if it was updated while it ran.";
+pub(crate) const NEWER_DAEMON: &str =
+    "Daemon is newer than rho-ui. Update or restart rho-ui to connect.";
 
 /// Asks for `action`, which `machines` passes on; see [`DaemonAction`].
 pub(crate) fn ask(machines: &Entity<Machines>, action: DaemonAction, cx: &mut App) {
@@ -857,25 +829,5 @@ mod tests {
             host_problem("a=b").is_some(),
             "the settings file splits at ="
         );
-    }
-
-    /// A session rho-ui had let go before its link went down may be
-    /// unloaded already, so even a short outage doesn't promise it picks
-    /// up where it left off.
-    #[test]
-    fn a_session_let_go_is_never_promised_a_resume() {
-        let now = Instant::now();
-        let outage = Outage {
-            down: Down::Dropped,
-            since: now,
-            since_wall: SystemTime::now(),
-        };
-        let followed = outage.notice("box", now, Hold::Followed).text;
-        assert!(
-            followed.contains("picks up where it left off"),
-            "{followed}"
-        );
-        let let_go = outage.notice("box", now, Hold::LetGo).text;
-        assert!(let_go.contains("reloads once it's back"), "{let_go}");
     }
 }

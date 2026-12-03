@@ -279,10 +279,8 @@ impl Render for ContextSurface {
         let Some(reports) = self.reads.shown() else {
             let body = self.reads.placeholder(Placeholder {
                 reading: "Reading the session's context…",
-                busy: "A turn is running. The context shows once it ends.",
-                unserved: "This machine's rho is too old to report on sessions. Update rho to \
-                           see what fills the context."
-                    .to_owned(),
+                busy: "Waiting for turn to end…",
+                unserved: "This machine's rho is too old to report context. Update rho.".to_owned(),
             });
             return div()
                 .id("context-empty")
@@ -444,26 +442,12 @@ fn left_out(native: &SessionProviderContextReport, cx: &App) -> Option<AnyElemen
         ),
         None => format!("{count} {kind}{noun} left out"),
     };
-    let target = format!("{}/{}", native.target.provider, native.target.model);
-    let mut details = vec![format!(
-        "{target} can't be sent them, so the session's requests leave them out."
-    )];
-    if native.source_selectable {
-        details.push("Switching back to the model that wrote them keeps them.".to_owned());
-    }
-    if native.can_compact {
-        details.push(
-            "Compacting can summarize the rest of the conversation first; it doesn't make them \
-             sendable."
-                .to_owned(),
-        );
-    }
     Some(status_line(
         "context-left-out",
         Lucide::TriangleAlert,
         text,
         cx.theme().warning,
-        Some(details),
+        None,
     ))
 }
 

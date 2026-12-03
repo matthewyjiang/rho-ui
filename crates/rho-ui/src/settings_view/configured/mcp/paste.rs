@@ -14,7 +14,6 @@ use gpui_kit::component::{
     input::{InputEvent, Textarea, TextareaState},
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window,
@@ -129,14 +128,10 @@ impl Render for PasteConfig {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let read = self.read(cx);
         let theme = cx.theme();
-        let (said, color, icon) = match &read {
-            Ok(drafts) => (found(drafts), theme.success, Some(Lucide::CircleCheck)),
-            Err(PasteError::Empty) => (
-                "Claude, Cursor and VS Code's JSON read, and so does a TOML table.".to_owned(),
-                theme.muted_foreground,
-                None,
-            ),
-            Err(error) => (error.to_string(), theme.danger, Some(Lucide::CircleAlert)),
+        let status = match &read {
+            Ok(drafts) => Some((found(drafts), theme.success, Lucide::CircleCheck)),
+            Err(PasteError::Empty) => None,
+            Err(error) => Some((error.to_string(), theme.danger, Lucide::CircleAlert)),
         };
         let view = cx.entity().downgrade();
         let cancel = view.clone();
@@ -145,11 +140,8 @@ impl Render for PasteConfig {
             .test_support()
             .gap_3()
             .child(
-                div_text(
-                    "Paste the JSON a server's README gives for Claude, Cursor or VS Code, or a \
-                     [mcp.servers] table. Nothing is saved yet.",
-                )
-                .text_color(theme.muted_foreground),
+                div_text("Paste MCP server JSON (Claude, Cursor, VS Code) or TOML.")
+                    .text_color(theme.muted_foreground),
             )
             .child(
                 gpui_kit::div()
@@ -157,16 +149,16 @@ impl Render for PasteConfig {
                     .test_support()
                     .child(Textarea::new(&self.text)),
             )
-            .child(
+            .children(status.map(|(said, color, icon)| {
                 h_flex()
                     .id("mcp-paste-found")
                     .test_support()
                     .gap(space::PART)
                     .text_xs()
                     .text_color(color)
-                    .when_some(icon, |this, icon| this.child(Icon::new(icon).xsmall()))
-                    .child(said),
-            )
+                    .child(Icon::new(icon).xsmall())
+                    .child(said)
+            }))
             .child(
                 DialogFooter::new()
                     .child(

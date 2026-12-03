@@ -46,7 +46,7 @@ use crate::{
     workspaces::tilde,
 };
 use row::server_item;
-use standing::{standing, Found, StatusFrom};
+use standing::{standing, Found};
 
 /// What the group is drawn from.
 pub(super) struct McpPage<'a> {
@@ -63,8 +63,7 @@ pub(super) struct McpPage<'a> {
     pub(super) entries: &'a Answer<McpConfigGetResponse>,
 }
 
-/// The group: the notice of the latest change, if open, then the servers,
-/// or a word on what a server is for when there are none.
+/// The group: the notice of the latest change, if open, then the servers.
 pub(super) fn mcp_group(
     listed: &Answer<McpListResponse>,
     page: &McpPage<'_>,
@@ -78,12 +77,6 @@ pub(super) fn mcp_group(
         return group;
     };
     let config = tilde(&list.config_path, page.shown.home);
-    // Up top, so the machine and file they're written to are read first:
-    // the Machine row picks another, when there are several.
-    let group = group.description(format!(
-        "Servers of {config} on {}, then those of its plugins.",
-        page.shown.place()
-    ));
     let state = page.configured.read(cx);
     let group = group.items(notice::item(state, page, cx));
     let entries = match page.entries {
@@ -102,7 +95,6 @@ pub(super) fn mcp_group(
     let target = entries.map(|entries| edit::Where {
         machine: page.shown.machine.clone(),
         place: page.shown.place(),
-        config: config.clone(),
         taken: entries
             .servers
             .iter()
@@ -115,13 +107,11 @@ pub(super) fn mcp_group(
     }
     let group = group.items(target.clone().map(actions::item));
     let live = page.session.map(|session| session.read(cx).servers());
-    let mut from = StatusFrom::default();
     let mut items = Vec::new();
     for server in &list.servers {
         let found = Found::of(server, live);
         let change = state.mcp_change_state(page.shown.machine, &server.identity);
         let standing = standing(server, found, change.as_ref());
-        from.add(&standing);
         let edit = target.as_ref().and_then(|target| {
             let entry = entries?
                 .servers
@@ -142,27 +132,16 @@ pub(super) fn mcp_group(
             edit,
         ));
     }
-    let group = group.items(items);
-    match from.footer(&page.shown.place()) {
-        Some(footer) => group.footer(move |_, _| footer.clone()),
-        None => group,
-    }
+    group.items(items)
 }
 
 /// What the group says with no server, with Add server… and Paste
 /// config… when `target` takes them.
 fn empty(machine: &str, config: &str, target: Option<edit::Where>) -> SettingItem {
     let title = format!("No MCP servers on {machine}");
-    let about = match target {
-        Some(_) => format!(
-            "An MCP server gives sessions more tools: your docs, GitHub, a database. Sessions \
-             on {machine} start the ones you add here."
-        ),
-        None => format!(
-            "An MCP server gives sessions more tools: your docs, GitHub, a database. Add one \
-             in {config}, or with a plugin."
-        ),
-    };
+    let about = target
+        .is_none()
+        .then(|| format!("Add one in {config}, or with a plugin."));
     SettingItem::render(move |options, _, cx| {
         v_flex()
             .id("mcp-none")
@@ -177,11 +156,11 @@ fn empty(machine: &str, config: &str, target: Option<edit::Where>) -> SettingIte
                     .text_color(cx.theme().muted_foreground),
             )
             .child(div_text(title.clone()).font_weight(FontWeight::MEDIUM))
-            .child(
-                div_text(about.clone())
+            .children(about.clone().map(|about| {
+                div_text(about)
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground),
-            )
+                    .text_color(cx.theme().muted_foreground)
+            }))
             .children(
                 target
                     .as_ref()

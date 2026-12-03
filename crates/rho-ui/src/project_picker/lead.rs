@@ -23,7 +23,7 @@ use gpui_kit::{
     MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
 };
 
-use super::{newest_checkout, row, Candidate, ProjectList, ProjectPicker, Row};
+use super::{newest_checkout, row, Candidate, ProjectList, ProjectPicker};
 use crate::design::{space, TOOL};
 use crate::{
     badge::Badge,
@@ -486,12 +486,7 @@ impl ProjectList {
             .min_w_0()
             .text_color(warning)
             .child(Icon::new(IconName::TriangleAlert).xsmall().flex_shrink_0())
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(format!("Not on {here}: the lead won't get it")),
-            );
+            .child(div().min_w_0().truncate().child(format!("Not on {here}")));
         ListItem::new(missing_id(workspace.place()))
             .accessibility_label(workspace.name.clone())
             .aria_toggled(Toggled::True)
@@ -518,25 +513,21 @@ impl ProjectList {
     }
 
     /// What a lead's draft lists first when its machine has none of the
-    /// projects: that it has none, and how to add one.
+    /// projects.
     pub(super) fn none_here_item(&self, cx: &App) -> ListItem {
         let here = self.machines.read(cx).label(self.machine());
-        let hint = if self.rows.iter().any(|row| matches!(row, Row::Elsewhere(_))) {
-            "Type a path such as ~/code/app to add one, or clone one of yours:"
-        } else {
-            "Type a path such as ~/code/app to add one"
-        };
         // As tall as a project's row: Kit's list gives every row the
         // first one's height.
         ListItem::new(NONE_HERE_ID).disabled(true).child(
             v_flex()
                 .w_full()
+                .min_h(rems(super::TILE_REMS))
                 .items_center()
+                .justify_center()
                 .py_0p5()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(format!("No projects on {here} yet"))
-                .child(div().text_xs().child(hint)),
+                .child(format!("No projects on {here} yet")),
         )
     }
 }

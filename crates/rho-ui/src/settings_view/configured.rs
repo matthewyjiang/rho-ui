@@ -216,7 +216,6 @@ impl SettingsView {
             pickers.push(machine_picker(
                 machines,
                 &machine,
-                "Each machine's Rho has its own MCP servers and hooks.",
                 view.clone(),
                 Self::pick_configured_machine,
             ));
@@ -360,10 +359,6 @@ pub(super) fn project_picker(
         )
         .w(rems(CONTROL_REMS))
         .justify_between(),
-    )
-    .description(
-        "A project's plugins and its hooks file apply only to sessions in it. None lists \
-         your own alone.",
     )
 }
 
