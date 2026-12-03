@@ -299,8 +299,9 @@ impl State {
         change: impl FnOnce(&mut SessionBrowser) -> Result<T, RpcError>,
     ) -> Result<T, RpcError> {
         let driving = call.needs_driver();
-        // rho hands over a browser that unloaded or crashed too.
-        let any_state = matches!(call, BrowserCall::Control(..));
+        // rho hands over a browser that unloaded or crashed too, and sizes
+        // its tabs for the person whatever its state.
+        let any_state = matches!(call, BrowserCall::Control(..) | BrowserCall::Viewport(_));
         self.browsers.calls.push(call);
         let mut browser = self
             .session(session)?

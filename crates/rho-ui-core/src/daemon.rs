@@ -93,7 +93,7 @@ mod tree;
 mod worktrees;
 
 use browser::SharedRoutes;
-pub use browser::{BrowserInputs, BrowserRefusals, BrowserWatch};
+pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch};
 pub use config_files::{HooksFileRead, TableRead};
 pub use hooks_config::HookEditError;
 use jobs::JobChanges;

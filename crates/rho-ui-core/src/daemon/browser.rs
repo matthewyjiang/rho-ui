@@ -222,11 +222,8 @@ impl Daemon {
         session: &SessionId,
         viewport: Option<BrowserViewport>,
     ) -> Result<(), DaemonError> {
-        let params = BrowserControlParams::new(session.to_wire(), BrowserControlDriver::User);
-        let params = match viewport {
-            Some(viewport) => params.with_viewport(viewport),
-            None => params,
-        };
+        let mut params = BrowserControlParams::new(session.to_wire(), BrowserControlDriver::User);
+        params.viewport = viewport;
         self.client
             .request::<methods::BrowserControl>(&params)
             .await?;
@@ -249,11 +246,9 @@ impl Daemon {
     }
 
     /// Renders session `session`'s tabs at `viewport`, the person's view
-    /// of them in CSS pixels, while they drive: the viewport applied, each
-    /// side clamped to [`BrowserViewportParams::MIN`] and
-    /// [`BrowserViewportParams::MAX`], or `None` while the agent drives or
-    /// on a rho from before 3.11, whose tabs keep their size. Frames say
-    /// when it took ([`BrowserFrameParams::viewport`]).
+    /// of them in CSS pixels, while they drive, each side clamped to
+    /// [`BrowserViewportParams::MIN`] and [`BrowserViewportParams::MAX`].
+    /// Frames say when it took ([`BrowserFrameParams::viewport`]).
     ///
     /// # Errors
     ///
@@ -262,23 +257,19 @@ impl Daemon {
         &self,
         session: &SessionId,
         viewport: BrowserViewport,
-    ) -> Result<Option<BrowserViewport>, DaemonError> {
+    ) -> Result<BrowserSizing, DaemonError> {
         let params = BrowserViewportParams::new(session.to_wire(), viewport);
         match self
             .client
             .request::<methods::BrowserViewportMethod>(&params)
             .await
         {
-            Ok(response) => Ok(Some(response.viewport)),
-            Err(error)
-                if matches!(
-                    error.error_code(),
-                    Some(ErrorCode::NotDriver | ErrorCode::MethodNotFound)
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(error) => Err(error.into()),
+            Ok(_) => Ok(BrowserSizing::Applied),
+            Err(error) => match error.error_code() {
+                Some(ErrorCode::NotDriver) => Ok(BrowserSizing::NotDriver),
+                Some(ErrorCode::MethodNotFound) => Ok(BrowserSizing::Unsupported),
+                _ => Err(error.into()),
+            },
         }
     }
 
@@ -387,6 +378,17 @@ impl Daemon {
         });
         (BrowserInputs(inputs), BrowserRefusals(refused))
     }
+}
+
+/// What became of a person's size for their tabs ([`Daemon::size_browser`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserSizing {
+    /// The tabs render at it, as clamped.
+    Applied,
+    /// The agent drives: its tabs keep the daemon's size.
+    NotDriver,
+    /// A rho before 3.11, whose tabs keep their size.
+    Unsupported,
 }
 
 /// A person's input to one tab, sent in order ([`Daemon::browser_inputs`]).

@@ -47,9 +47,9 @@ pub use browser_step::{BrowserMark, BrowserStep, MarkAt};
 pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
 pub use daemon::{
-    BrowserInputs, BrowserRefusals, BrowserWatch, Daemon, DaemonEnding, DaemonError, DaemonEvent,
-    DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached, Enablement, Excerpt,
-    ExcerptRole, HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, Location,
+    BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, Daemon, DaemonEnding, DaemonError,
+    DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached, Enablement,
+    Excerpt, ExcerptRole, HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, Location,
     McpEditError, McpProbeError, McpSave, PendingUpgrade, PluginError, PromptKey, PullRequestError,
     Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview,
     SearchHit, SearchPage, SecretStep, SessionId, SessionMark, SessionSummary, Start,

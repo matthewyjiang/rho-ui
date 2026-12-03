@@ -11,9 +11,12 @@
 use std::{io::Cursor, sync::Arc};
 
 use base64::Engine as _;
-use gpui_kit::{canvas, App, AppContext as _, IntoElement, RenderImage, Styled as _, Window};
+use gpui_kit::{
+    canvas, point, size, App, AppContext as _, Bounds, IntoElement, Pixels, Point, RenderImage,
+    Size, Styled as _, Window,
+};
 use image::ImageFormat;
-use rho_ui_core::{BrowserFrameParams, BrowserViewport, BrowserWatchId, Daemon};
+use rho_ui_core::{BrowserDriver, BrowserFrameParams, BrowserViewport, BrowserWatchId, Daemon};
 
 /// A frame decoded for GPUI, in BGRA, or `None` for one that isn't a
 /// JPEG, the one kind the daemon sends.
@@ -28,6 +31,61 @@ pub(super) fn decode(frame: &BrowserFrameParams) -> Option<Arc<RenderImage>> {
         pixel.swap(0, 2);
     }
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+}
+
+/// Where a frame is drawn ([`place`]).
+#[derive(Clone, Copy)]
+pub(super) struct Drawn {
+    /// The tab's viewport the frame shows, which input is in.
+    pub(super) viewport: BrowserViewport,
+    /// Window pixels per CSS pixel.
+    pub(super) scale: f64,
+    /// The frame's top left corner, in the window.
+    pub(super) origin: Point<Pixels>,
+    /// The frame's size, in window pixels.
+    pub(super) size: Size<Pixels>,
+}
+
+/// Where a frame of `viewport` is drawn in `frame_box`, as `driver`
+/// drives: at the top and centered across. The agent's page is scaled to fit. The person's, at
+/// the box's size while they drive, is drawn at its own, scaled down only
+/// past rho's smallest viewport or while it catches up with the box, and
+/// on whole window pixels across, as the box is.
+pub(super) fn place(
+    frame_box: Bounds<Pixels>,
+    viewport: BrowserViewport,
+    driver: BrowserDriver,
+) -> Drawn {
+    let person_drives = driver == BrowserDriver::User;
+    let (width, height) = (
+        f64::from(frame_box.size.width.as_f32()),
+        f64::from(frame_box.size.height.as_f32()),
+    );
+    let fit =
+        (width / f64::from(viewport.width.max(1))).min(height / f64::from(viewport.height.max(1)));
+    let scale = if person_drives { fit.min(1.) } else { fit };
+    let drawn = size(
+        window_pixels(f64::from(viewport.width) * scale),
+        window_pixels(f64::from(viewport.height) * scale),
+    );
+    let spare = (frame_box.size.width - drawn.width) / 2.;
+    let left = if person_drives { spare.floor() } else { spare };
+    Drawn {
+        viewport,
+        scale,
+        origin: point(frame_box.origin.x + left, frame_box.origin.y),
+        size: drawn,
+    }
+}
+
+/// `length` in window pixels, as GPUI lays them out.
+pub(super) fn window_pixels(length: f64) -> Pixels {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a length in the window, far inside f32"
+    )]
+    Pixels::from(length as f32)
 }
 
 /// The ack a frame is owed once it has painted.

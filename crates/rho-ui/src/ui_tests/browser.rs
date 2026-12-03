@@ -336,17 +336,12 @@ fn inputs(fake: &FakeDaemon) -> Vec<BrowserInput> {
         .collect()
 }
 
-/// The fake's browser calls other than input and sizing, in order, a
-/// take-over's viewport left out: [`a_persons_tabs_take_the_panels_size`]
-/// checks those.
+/// The fake's browser calls other than input and resizes ([`sizes`]), in
+/// order.
 fn actions(fake: &FakeDaemon) -> Vec<BrowserCall> {
     fake.browser_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            BrowserCall::Input(..) | BrowserCall::Viewport(_) => None,
-            BrowserCall::Control(driver, _) => Some(BrowserCall::Control(driver, None)),
-            call => Some(call),
-        })
+        .filter(|call| !matches!(call, BrowserCall::Input(..) | BrowserCall::Viewport(_)))
         .collect()
 }
 
@@ -536,7 +531,7 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
     let page = take_over(&mut ui);
     assert_eq!(
         actions(ui.fake()),
-        vec![BrowserCall::Control(BrowserControlDriver::User, None)]
+        vec![BrowserCall::Control(BrowserControlDriver::User, Some(page))]
     );
     let frame = ui.bounds_of("browser-frame");
     let scale = f64::from(frame.size.width.as_f32()) / f64::from(page.width);
@@ -709,7 +704,7 @@ fn a_persons_tabs_take_the_panels_size() {
 fn a_person_drives_the_address_and_the_tabs() {
     let (mut ui, key) = browse("browser-drive-tabs");
     widen_panel(&mut ui);
-    take_over(&mut ui);
+    let page = take_over(&mut ui);
     ui.click("browser-url-field");
     ui.act(|window, cx| window.press("secondary-a", cx));
     ui.act(|window, cx| window.input("example.test", cx));
@@ -754,7 +749,7 @@ fn a_person_drives_the_address_and_the_tabs() {
     assert_eq!(
         actions(ui.fake()),
         vec![
-            BrowserCall::Control(BrowserControlDriver::User, None),
+            BrowserCall::Control(BrowserControlDriver::User, Some(page)),
             BrowserCall::Navigate(
                 tab("tab-1"),
                 BrowserDestination::Url {
@@ -947,28 +942,22 @@ fn a_person_opens_a_page_to_start_the_browser() {
     ui.wait_for_daemon("the page in a new tab", |fake| {
         actions(fake)
             == [
-                BrowserCall::Control(BrowserControlDriver::User, None),
+                BrowserCall::Control(BrowserControlDriver::User, Some(asked)),
                 BrowserCall::Tab(BrowserTabAction::New),
                 BrowserCall::Navigate("tab-1".into(), url.clone()),
             ]
     });
-    // The take-over named the box's size, so the tab opened at it.
-    assert_eq!(
-        ui.fake().browser_calls().first(),
-        Some(&BrowserCall::Control(
-            BrowserControlDriver::User,
-            Some(asked)
-        ))
-    );
     ui.wait_for_session("the person's page", |session| {
         session.browser().is_some_and(|browser| {
             browser.driver == BrowserDriver::User
                 && browser.tabs.iter().any(|tab| tab.url == BROWSE_URL)
         })
     });
-    ui.wait_until("the page", |window, _, _| {
-        is_visible(window, "browser-frame")
-    });
+    // The take-over named the box's size; once the tab's chip and status
+    // line take their room, the page follows the box.
+    let (_, page) = frame_box(&mut ui);
+    wait_for_page_at(&mut ui, page);
+    assert_eq!(sizes(ui.fake()).last(), Some(&page));
     park_pointer(&mut ui);
     ui.shot("opened");
 }
