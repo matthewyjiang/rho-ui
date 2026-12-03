@@ -23,6 +23,9 @@
 mod child_card;
 pub(crate) mod find;
 pub(crate) mod moves;
+mod viewport;
+
+pub(crate) use viewport::Viewport;
 
 use std::{
     cell::RefCell,

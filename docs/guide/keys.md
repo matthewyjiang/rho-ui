@@ -23,7 +23,7 @@ On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the me
 | <kbd>/</kbd> at the start, or <kbd>$</kbd> anywhere | Complete a slash command or a skill |
 | <kbd>@</kbd> | Attach an MCP resource |
 | <kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Tab</kbd> | Move through and complete the menu |
-| <kbd>Escape</kbd> | Close the menu (it doesn't stop the turn) |
+| <kbd>Escape</kbd> | Close the completion menu. Otherwise, cancel a message edit you haven't changed, or stop a running turn |
 | <kbd>Backspace</kbd> in an empty box | Remove the last attachment |
 
 ## Transcript

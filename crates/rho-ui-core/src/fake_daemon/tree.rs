@@ -26,11 +26,13 @@ use rho_protocol::methods::{
     SessionTreeRow, TreePrompt, TreeRowContent, TreeTurn, TurnCheckpoint,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
-use rho_protocol::{ErrorCode, MessageId, RpcError, SessionCapability, SessionEvent, TreeNodeId};
+use rho_protocol::{
+    ErrorCode, MessageId, RpcError, SessionCapability, SessionEvent, StreamEvent, TreeNodeId,
+};
 
 use super::{FakeDaemon, FakeSession, State, UiSessionId};
 
@@ -69,6 +71,7 @@ pub(super) struct FakeTree {
     rows: Vec<SessionTreeRow>,
     current: Option<TreeNodeId>,
     changes: Vec<TreeChange>,
+    replays: BTreeMap<TreeNodeId, Vec<StreamEvent>>,
     /// Checkpoints whose file a rewind leaves as a conflict.
     conflicts: BTreeSet<TreeNodeId>,
 }
@@ -154,8 +157,19 @@ fn not_on_branch(checkpoint: &TreeNodeId) -> RpcError {
 
 impl FakeSession {
     /// Moves the conversation to `node` and detaches every client, as rho
-    /// does after a change of node.
+    /// does after a change of node. A node with a saved transcript
+    /// ([`FakeDaemon::replay_before_prompt`]) swaps it in on a new stream,
+    /// saving the one it leaves for the node it moved from.
     fn move_to(&mut self, node: TreeNodeId) {
+        if let Some(history) = self.tree.replays.remove(&node) {
+            let previous = std::mem::replace(&mut self.history, history);
+            if let Some(from) = self.tree.current.clone() {
+                self.tree.replays.insert(from, previous);
+            }
+            self.live_seq = self.history.last().map_or(0, |event| event.seq.0);
+            self.stream_generation += 1;
+            self.reload();
+        }
         self.tree.current = Some(node);
         self.fall_behind();
     }
@@ -307,6 +321,27 @@ impl FakeDaemon {
             .unwrap_or_else(|| panic!("no session {}", session.as_str()));
         session.tree.rows = rows;
         session.tree.current = Some(TreeNodeId::new(current));
+    }
+
+    /// Makes selecting `node` replay the saved transcript before `prompt`.
+    /// The node moved away from can then be selected to replay its full history.
+    ///
+    /// # Panics
+    ///
+    /// If the session or its saved prompt is missing.
+    pub fn replay_before_prompt(&self, session: &UiSessionId, node: &str, prompt: &str) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(session.as_str())
+            .expect("session exists");
+        let end = session.history.iter().position(|event| {
+            matches!(&event.event, SessionEvent::UserMessage { message, .. } if message.as_str() == prompt)
+        }).expect("saved prompt exists");
+        session
+            .tree
+            .replays
+            .insert(TreeNodeId::new(node), session.history[..end].to_vec());
     }
 
     /// Moves `session`'s conversation to row `current` behind its clients'

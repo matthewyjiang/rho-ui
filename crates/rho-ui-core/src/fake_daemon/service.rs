@@ -165,9 +165,9 @@ impl Fake {
     }
 
     /// The stream of a session in this run of the daemon, once it was
-    /// unloaded `unloads` times: a restart, or a reload, starts another.
-    fn stream(&self, unloads: u64) -> StreamId {
-        StreamId::new(format!("stream-{}-{unloads}", *self.restarted.borrow()))
+    /// at `generation`: a restart or a reset of the session starts another.
+    fn stream(&self, generation: u64) -> StreamId {
+        StreamId::new(format!("stream-{}-{generation}", *self.restarted.borrow()))
     }
 }
 
@@ -1344,7 +1344,7 @@ impl Service for Fake {
         }
         session.attaches += 1;
         let (response, publisher, subscription) = session.follow(
-            self.stream(session.unloads),
+            self.stream(session.stream_generation),
             params.after.as_ref(),
             runtimes,
         );
@@ -1366,7 +1366,7 @@ impl Service for Fake {
         // A session observed unloaded always replays whole.
         let after = params.after.as_ref().filter(|_| loaded);
         let (response, publisher, subscription) =
-            session.follow(self.stream(session.unloads), after, runtimes);
+            session.follow(self.stream(session.stream_generation), after, runtimes);
         if loaded {
             session.publishers.push(publisher);
         } else {

@@ -1330,6 +1330,7 @@ impl SessionView {
     /// `session`.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let replaying = self.session.is_replaying();
+        let replaced = matches!(self.loading, Loading::Replaying(_));
         if !replaying {
             self.caught_up(cx);
         }
@@ -1342,6 +1343,9 @@ impl SessionView {
                 self.transcript.truncate(from, self.session.entries(), cx);
             }
             self.transcript.sync(self.session.entries(), cx);
+            if replaced {
+                self.land_history(cx);
+            }
             self.sync_sessions(cx);
             self.find_pending(cx);
             self.surfaces.sync(&mut self.session, window, cx);
@@ -2901,10 +2905,12 @@ impl Render for SessionView {
             .test_support()
             .key_context("SessionView")
             .track_focus(&self.focus_handle)
-            // Escape closes the find bar first, wherever the keyboard is.
+            // Escape closes the find bar first, then cancels an untouched edit or stops the turn.
             .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
                 if this.find.is_some() {
                     this.close_find(window, cx);
+                } else if this.edit_untouched(cx) && !this.is_busy() {
+                    this.undo_history(window, cx);
                 } else {
                     this.stop(window, cx);
                 }
