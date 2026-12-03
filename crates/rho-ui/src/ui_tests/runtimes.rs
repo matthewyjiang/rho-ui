@@ -137,8 +137,12 @@ fn a_claude_code_model_starts_a_claude_code_session() {
     ui.wait_until("the open session's picker", |window, _, _| {
         is_visible(window, "model-claude-code/sonnet") && is_visible(window, "model-reason-rho")
     });
-    // Claude Code sets its own reasoning: the panel says so.
-    ui.act(|window, _| assert!(is_visible(window, "config-model-settings-fixed")));
+    // Claude Code sets its own reasoning: the panel says so, in place of
+    // the levels.
+    ui.act(|window, _| {
+        assert!(is_visible(window, "config-model-settings-fixed"));
+        assert!(!is_visible(window, "config-reasoning-medium"));
+    });
     // The reason is too long for one line: it wraps, whole, over the rows
     // it needs.
     let mut rows = ui.label("model-reason-rho").into_iter().collect::<Vec<_>>();
