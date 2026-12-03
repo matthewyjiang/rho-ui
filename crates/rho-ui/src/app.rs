@@ -1690,17 +1690,23 @@ impl RhoApp {
         let cwd = self.new_session_cwd(cx);
         let (workspaces, projects, machines) = (&self.workspaces, &self.projects, &self.machines);
         let auths = self.auths.clone();
-        let view = cx.new(|cx| match kind {
-            Kind::Session => DraftView::new(cwd, workspaces, projects, machines, auths, window, cx),
-            Kind::Lead => DraftView::new_lead(
-                cwd.machine,
-                workspaces,
-                projects,
-                machines,
-                auths,
-                window,
-                cx,
-            ),
+        let rho_settings = self.rho_settings.clone();
+        let view = cx.new(|cx| {
+            match kind {
+                Kind::Session => {
+                    DraftView::new(cwd, workspaces, projects, machines, auths, window, cx)
+                }
+                Kind::Lead => DraftView::new_lead(
+                    cwd.machine,
+                    workspaces,
+                    projects,
+                    machines,
+                    auths,
+                    window,
+                    cx,
+                ),
+            }
+            .with_rho_settings(rho_settings)
         });
         let subscriptions = [
             cx.subscribe_in(
@@ -2502,6 +2508,7 @@ impl RhoApp {
         let workspace = WorkspaceRef::new(&self.workspaces, cwd, cx);
         let (auths, prs, projects) = (self.auths.clone(), self.prs.clone(), self.projects.clone());
         let (sidebar, machines) = (self.sidebar.clone(), self.machines.clone());
+        let rho_settings = self.rho_settings.clone();
         let view = cx.new(|cx| {
             SessionView::new(
                 daemon,
@@ -2514,6 +2521,7 @@ impl RhoApp {
             )
             .with_projects(&projects, window, cx)
             .with_sign_in(auths, window, cx)
+            .with_rho_settings(&rho_settings, window, cx)
             .with_pull_requests(prs, cx)
             .with_session_list(sidebar, cx)
         });
@@ -2563,6 +2571,7 @@ impl RhoApp {
         let workspace = WorkspaceRef::new(&self.workspaces, &cwd, cx);
         let (auths, prs, projects) = (self.auths.clone(), self.prs.clone(), self.projects.clone());
         let (sidebar, machines) = (self.sidebar.clone(), self.machines.clone());
+        let rho_settings = self.rho_settings.clone();
         let view = cx.new(|cx| {
             SessionView::new(
                 daemon.clone(),
@@ -2575,6 +2584,7 @@ impl RhoApp {
             )
             .with_projects(&projects, window, cx)
             .with_sign_in(auths, window, cx)
+            .with_rho_settings(&rho_settings, window, cx)
             .with_pull_requests(prs, cx)
             .with_session_list(sidebar, cx)
         });

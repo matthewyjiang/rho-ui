@@ -62,6 +62,7 @@ use crate::{
     project_picker::{Pick, PickerEvent, ProjectPicker},
     project_stack::session_projects,
     projects::Projects,
+    rho_settings::RhoSettings,
     session_list::{NEW_LEAD, NEW_SESSION},
     session_settings::{Scope, SessionSettings, SettingsEvent},
     sign_in::SignInSlot,
@@ -132,6 +133,9 @@ pub(crate) struct DraftView {
     machines: Entity<Machines>,
     /// Every machine's sign-ins, for the session's.
     auths: Entity<Auths>,
+    /// Every machine's rho settings, for the model the sessions its
+    /// session starts take by default; see [`Self::with_rho_settings`].
+    rho_settings: Option<Entity<RhoSettings>>,
     workspaces: Entity<Workspaces>,
     /// `cwd`'s; `None` in no project until its session opens.
     workspace: Option<WorkspaceRef>,
@@ -199,6 +203,13 @@ impl DraftView {
 
     /// A draft in `cwd` with `picker`, which says whether it is a
     /// session's or a lead's: [`Self::new`] and [`Self::new_lead`].
+    /// Names `Default` for the sessions its session starts after the model
+    /// rho's config names, as `rho_settings` keeps it.
+    pub(crate) fn with_rho_settings(mut self, rho_settings: Entity<RhoSettings>) -> Self {
+        self.rho_settings = Some(rho_settings);
+        self
+    }
+
     fn with_picker(
         picker: Entity<ProjectPicker>,
         cwd: Place,
@@ -251,6 +262,7 @@ impl DraftView {
             cwd,
             machines: machines.clone(),
             auths,
+            rho_settings: None,
             workspaces: workspaces.clone(),
             workspace,
             composer,
@@ -562,6 +574,10 @@ impl DraftView {
         };
         let picked = self.picked.take();
         let runtime = self.runtime;
+        let config = self
+            .rho_settings
+            .clone()
+            .map(|rho| (rho, self.cwd.machine.clone()));
         let settings = cx.new(|cx| {
             let mut settings = SessionSettings::new(
                 daemon.clone(),
@@ -572,7 +588,10 @@ impl DraftView {
                 cx,
             );
             settings.set_opened_on(runtime, window, cx);
-            settings.sync_started(session.started_session_defaults(), cx);
+            if let Some((rho_settings, machine)) = config {
+                settings.follow_config(&rho_settings, machine, window, cx);
+            }
+            settings.sync_started(session.started_session_defaults(), window, cx);
             let current = session.options().map(|options| options.model().current());
             if let Some(model) = picked.filter(|model| Some(model) != current) {
                 settings.choose_model(model, window, cx);
@@ -799,7 +818,7 @@ fn show_open(
     settings.update(cx, |settings, cx| {
         settings.sync(session.options(), window, cx);
         settings.set_engine(session.engine(), window, cx);
-        settings.sync_started(session.started_session_defaults(), cx);
+        settings.sync_started(session.started_session_defaults(), window, cx);
     });
     let attach_refused = session
         .engine()

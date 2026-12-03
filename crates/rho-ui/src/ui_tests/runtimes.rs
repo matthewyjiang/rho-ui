@@ -3,7 +3,10 @@
 //! Antigravity; what such a session greys out; and the one whose
 //! conversation Claude Code couldn't restore (`fake_daemon/runtimes.rs`).
 
-use rho_ui_core::fake_daemon::{runtimes::LOST_PROMPT, Antigravity, RuntimeMethods};
+use rho_ui_core::fake_daemon::{
+    runtimes::{ANTIGRAVITY_UNAVAILABLE, LOST_PROMPT},
+    Antigravity, RuntimeMethods,
+};
 use rho_ui_core::Runtime;
 
 use super::*;
@@ -16,14 +19,6 @@ fn claude(name: &str) -> ModelRef {
 /// Antigravity's model `name`, as rho-ui names it.
 fn agy(name: &str) -> ModelRef {
     ModelRef::new("antigravity", name)
-}
-
-/// Shoots the window as `step` once the search field's spinner, which
-/// GPUI Kit keeps for 100 ms after each search, is gone.
-fn shoot_settled(ui: &mut Harness, step: &str) {
-    ui.cx.advance_clock(Duration::from_millis(200));
-    ui.frame();
-    ui.shot(step);
 }
 
 /// The draft's session, once it is followed on `runtime` with `model`.
@@ -64,8 +59,9 @@ fn draft_on_claude(ui: &mut Harness, name: &str) {
 /// one this machine can't run greyed out with the daemon's reason; picking
 /// one of Claude Code's reopens the draft's session there, with that model,
 /// and the message sent from it runs there. That session greys out what
-/// only rho's loop does: Edit on its messages, attaching, rho's models,
-/// its reasoning; another of Claude Code's models switches it.
+/// only rho's loop does: Edit on its messages, attaching; its picker folds
+/// rho's models away and has no reasoning; another of Claude Code's models
+/// switches it.
 #[test]
 fn a_claude_code_model_starts_a_claude_code_session() {
     let script = Script {
@@ -84,15 +80,29 @@ fn a_claude_code_model_starts_a_claude_code_session() {
             .all(|header| is_visible(window, header))
             && is_visible(window, "model-fake/small")
     });
-    ui.act(|window, _| {
-        assert!(is_visible(window, "model-reason-antigravity"));
-        assert!(!is_visible(window, "model-antigravity-default"));
-    });
     assert_eq!(ui.fake().runtime_lists(), 1);
     shoot_settled(&mut ui, "draft");
+    ui.act(|window, cx| window.input("antigravity", cx));
+    ui.wait_until("Antigravity's reason", |window, _, _| {
+        is_visible(window, "model-reason-antigravity")
+    });
+    // The reason wraps, whole, over the rows it needs.
+    let mut rows = ui
+        .label("model-reason-antigravity")
+        .into_iter()
+        .collect::<Vec<_>>();
+    rows.extend((1..).map_while(|n| ui.label(format!("model-reason-antigravity-{n}"))));
+    assert!(rows.len() > 1);
+    assert_eq!(rows.join(" "), ANTIGRAVITY_UNAVAILABLE);
+    ui.act(|window, _| assert!(!is_visible(window, "model-antigravity-default")));
+    shoot_settled(&mut ui, "missing");
 
     // Searching keeps the headings over their matches.
-    ui.act(|window, cx| window.input("opus", cx));
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+        window.input("opus", cx);
+    });
     ui.wait_until("the match", |window, _, _| {
         is_visible(window, "model-claude-code/opus") && !is_visible(window, "model-fake/small")
     });
@@ -131,29 +141,25 @@ fn a_claude_code_model_starts_a_claude_code_session() {
         assert!(!is_usable(window, "composer-attach"));
     });
 
-    // The runtime is fixed: rho's models are greyed out, Claude Code's
-    // switch.
+    // The runtime is fixed: rho folds to its heading, for new sessions
+    // only; Claude Code's models switch.
     ui.click("config-panel");
     ui.wait_until("the open session's picker", |window, _, _| {
-        is_visible(window, "model-claude-code/sonnet") && is_visible(window, "model-reason-rho")
+        is_visible(window, "model-claude-code/sonnet") && is_visible(window, "model-runtime-rho")
     });
-    // Claude Code sets its own reasoning: the panel says so, in place of
-    // the levels.
+    // Claude Code sets its own reasoning and fast mode, and starts none of
+    // rho's sessions: no band, no switch. A runtime that can't run here
+    // still says why.
     ui.act(|window, _| {
-        assert!(is_visible(window, "config-model-settings-fixed"));
+        assert!(!is_visible(window, "model-fake/small"));
+        assert!(is_visible(window, "model-reason-antigravity"));
         assert!(!is_visible(window, "config-reasoning-medium"));
+        assert!(!is_visible(window, "config-fast_mode"));
+        assert!(!is_visible(window, "config-scope-started"));
     });
-    // The reason is too long for one line: it wraps, whole, over the rows
-    // it needs.
-    let mut rows = ui.label("model-reason-rho").into_iter().collect::<Vec<_>>();
-    rows.extend((1..).map_while(|n| ui.label(format!("model-reason-rho-{n}"))));
-    assert_eq!(
-        rows.join(" "),
-        "This session runs on Claude Code. Start a new session to use another runtime's models."
-    );
     shoot_settled(&mut ui, "open");
-    // A greyed-out row takes no pick: the panel stays open on it.
-    ui.click("model-fake/small");
+    // A heading is a label: a click on it picks nothing.
+    ui.click("model-runtime-claude-code");
     ui.act(|window, _| assert!(is_visible(window, "model-claude-code/sonnet")));
     ui.click("model-claude-code/sonnet");
     let sonnet = claude("sonnet");

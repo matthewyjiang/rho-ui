@@ -1,14 +1,20 @@
 //! The session settings in the composer footer, laid out by what rho lets a
 //! session change. The permission mode sits on the left as a menu. On the
 //! right, one button names the model and its reasoning, and the runtime
-//! when it isn't rho's, and opens a panel: the model list with search,
-//! grouped by runtime (see [`model_list`]), beside the reasoning levels and
-//! fast mode. A search that matches no model offers to refresh the model
-//! lists, which the session's daemon fetches again; the new models then
-//! join the list, still searched for what was typed. What the session's
-//! runtime can't do is greyed out with the daemon's reason. Under
-//! them, once the session has said what they open with, the mode and model of
-//! the sessions it starts.
+//! when it isn't rho's, and opens a panel (see [`panel`]): one model list with search,
+//! grouped by runtime (see [`model_list`]), and under it a band with the
+//! reasoning levels and fast mode. A runtime that sets those itself has no
+//! band. A search that matches no model offers to refresh the model lists,
+//! which the session's daemon fetches again; the new models then join the
+//! list, still searched for what was typed.
+//!
+//! Once the session has said what the sessions it starts open with, a
+//! switch over the list says whose model it picks: this session's, or the
+//! sessions it starts' (see [`started`]), whose band holds their mode.
+//! Their `Default` names the model rho's config names, as Settings keeps
+//! it ([`crate::rho_settings`]).
+//! Typing goes to the search whichever control was last used, so a
+//! keyboard user never leaves it.
 //!
 //! The daemon owns the values. [`SessionSettings`] sends a user change itself
 //! and tells its owner, a session or a new session's draft, what the daemon
@@ -16,40 +22,42 @@
 //! A change made while a turn runs applies, and is answered, when the turn
 //! ends; the controls wait for it. The sessions it starts are the same, but
 //! their choice comes back as a session event, through
-//! [`SessionSettings::sync_started`], not in the answer, and the section says
+//! [`SessionSettings::sync_started`], not in the answer, and the band says
 //! when a change to it waits for the turn.
 
 mod model_list;
+mod panel;
 mod started;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    list::{List, ListEvent, ListItem, ListState},
+    list::{ListEvent, ListState},
     menu::{DropdownMenu as _, PopupMenuItem},
     popover::Popover,
-    separator::Separator,
-    switch::Switch,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
+    Disableable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
-    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Subscription, WeakEntity, Window,
+    rems, Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
+    IntoElement, KeyDownEvent, ParentElement as _, SharedString, Styled as _, Subscription,
+    WeakEntity, Window,
 };
+use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
     Capability, Choices, Daemon, Engine, ModelChoice, ModelRef, OptionChange, PermissionMode,
-    ReasoningLevel, Runtime, RuntimeInfo, RuntimeModels, SessionId, SessionOptions,
-    StartedSessionChange, StartedSessionDefaults,
+    Runtime, RuntimeInfo, RuntimeModels, SessionId, SessionOptions, StartedSessionChange,
+    StartedSessionDefaults, CONVERSATION_MODEL,
 };
 
-use crate::design::{ghost_on_secondary, space, CHROME};
+use crate::design::{ghost_on_secondary, CHROME};
+use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
+use crate::rho_settings::{Loaded, RhoSettings};
 pub(crate) use model_list::Scope;
-use model_list::{set_refresh, Catalog, ModelList, Pick, Runtimes, SearchRefresh};
+use model_list::{set_refresh, Catalog, Listing, ModelList, Pick, Runtimes, SearchRefresh, Target};
+use panel::{render_panel, Panel, PANEL_INSET};
 use started::Applies;
 
 /// Whether the user can change settings right now.
@@ -86,6 +94,25 @@ pub(crate) enum SettingsEvent {
     },
 }
 
+/// Whose model the panel's list picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Picking {
+    /// The session's own.
+    Own,
+    /// The sessions it starts'.
+    Started,
+}
+
+/// What the daemon said of its runtimes.
+enum RuntimeList {
+    /// It hasn't answered yet.
+    Listing,
+    /// It lists none: a daemon before rho 3.10, one whose list failed, or a
+    /// lead's picker, which never asks.
+    Unsupported,
+    Listed(Listed),
+}
+
 /// The settings controls for one session, shared by its session view or draft.
 pub(crate) struct SessionSettings {
     daemon: Daemon,
@@ -112,15 +139,42 @@ pub(crate) struct SessionSettings {
     /// Where the picker is, which says what it does with another runtime's
     /// models.
     scope: Scope,
-    /// The runtimes the daemon listed, with rho's own models; `None` until
-    /// it answers, and from a daemon before rho 3.10, which lists none.
-    runtimes: Option<Listed>,
+    /// The runtimes the daemon listed, with rho's own models.
+    runtimes: RuntimeList,
+    /// Whose model the list picks; the panel opens on the session's own.
+    picking: Picking,
+    /// Where `Default` for the sessions it starts is read.
+    config: Option<Config>,
     /// What runs the session, and what it can't do, as it last said.
     engine: Engine,
     /// The runtime the session was opened on, until its engine says.
     opened_on: Runtime,
     /// Whether the settings panel is open.
     open: bool,
+}
+
+/// The model rho's config on the session's machine names, which the
+/// sessions it starts take while none is chosen for them, as Settings
+/// keeps it.
+struct Config {
+    settings: Entity<RhoSettings>,
+    machine: MachineId,
+    _observe: Subscription,
+}
+
+impl Config {
+    /// The model, while the settings are read and it is one of rho's.
+    fn model(&self, cx: &App) -> Option<ModelRef> {
+        let Some(Loaded::Ready(settings)) = self.settings.read(cx).loaded(&self.machine) else {
+            return None;
+        };
+        match settings.value(&SettingKey::new(CONVERSATION_MODEL))? {
+            SettingValue::Model(ModelSelection::Rho { provider, model }) => {
+                Some(ModelRef::new(provider, model))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What the daemon listed for a picker grouped by runtime.
@@ -160,7 +214,12 @@ impl SessionSettings {
             started_shown: None,
             models: None,
             scope,
-            runtimes: None,
+            runtimes: match scope {
+                Scope::Lead => RuntimeList::Unsupported,
+                Scope::Draft | Scope::Session => RuntimeList::Listing,
+            },
+            picking: Picking::Own,
+            config: None,
             engine: Engine::default(),
             opened_on: Runtime::Rho,
             open: false,
@@ -172,28 +231,55 @@ impl SessionSettings {
 
     /// Asks the daemon for its runtimes and rho's own models, for a picker
     /// grouped by runtime. A daemon before rho 3.10 lists none, and the
-    /// picker keeps the session's own models alone; a failed list does too.
+    /// picker keeps the session's own models alone; a first list that
+    /// fails does too, and a later one keeps the runtimes listed before.
     fn list_runtimes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.scope == Scope::Lead {
             return;
         }
         let daemon = self.daemon.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Some(runtimes)) = daemon.list_runtimes().await else {
-                return;
-            };
-            // Without rho's models, rho's group lists the session's own on
-            // rho, and none beside a session on another runtime.
-            let models = daemon.list_models().await.unwrap_or_default();
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.runtimes = Some(Listed {
+            let listed = match daemon.list_runtimes().await {
+                // Without rho's models, rho's group lists the session's own
+                // on rho, and none beside a session on another runtime.
+                Ok(Some(runtimes)) => Some(Listed {
                     runtimes,
-                    rho_models: models,
-                });
+                    rho_models: daemon.list_models().await.unwrap_or_default(),
+                }),
+                Ok(None) | Err(_) => None,
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                match listed {
+                    Some(listed) => this.runtimes = RuntimeList::Listed(listed),
+                    None if matches!(this.runtimes, RuntimeList::Listing) => {
+                        this.runtimes = RuntimeList::Unsupported;
+                    }
+                    None => {}
+                }
                 this.show_catalog(window, cx);
             });
         })
         .detach();
+    }
+
+    /// Names `Default` for the sessions this one starts after the model
+    /// rho's config on `machine` names, following it as it changes.
+    pub(crate) fn follow_config(
+        &mut self,
+        settings: &Entity<RhoSettings>,
+        machine: MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let observe = cx.observe_in(settings, window, |this, _, window, cx| {
+            this.show_catalog(window, cx);
+        });
+        self.config = Some(Config {
+            settings: settings.clone(),
+            machine,
+            _observe: observe,
+        });
+        self.show_catalog(window, cx);
     }
 
     /// Says what runs the session, and what it can't do; the picker and
@@ -239,17 +325,19 @@ impl SessionSettings {
     fn model_label<'a>(&'a self, options: &'a SessionOptions) -> Option<&'a str> {
         let current = options.model().current();
         let runtime = self.runtime();
-        let listed = self
-            .runtimes
-            .iter()
-            .flat_map(|listed| &listed.runtimes)
-            .filter(|info| info.runtime() == runtime)
-            .find_map(|info| match info.models() {
-                RuntimeModels::Listed { models, .. } => {
-                    models.iter().find(|choice| choice.model() == current)
-                }
-                RuntimeModels::Session | RuntimeModels::Unlisted => None,
-            });
+        let listed = match &self.runtimes {
+            RuntimeList::Listed(listed) => listed
+                .runtimes
+                .iter()
+                .filter(|info| info.runtime() == runtime)
+                .find_map(|info| match info.models() {
+                    RuntimeModels::Listed { models, .. } => {
+                        models.iter().find(|choice| choice.model() == current)
+                    }
+                    RuntimeModels::Session | RuntimeModels::Unlisted => None,
+                }),
+            RuntimeList::Listing | RuntimeList::Unsupported => None,
+        };
         listed
             .or_else(|| options.model().current_choice())
             .map(ModelChoice::label)
@@ -261,28 +349,65 @@ impl SessionSettings {
         self.engine.runtime().unwrap_or(self.opened_on)
     }
 
+    /// What the sessions this one starts open with, as the controls show
+    /// it, while the session can start any: an agent of another runtime
+    /// starts none of rho's sessions.
+    fn started_controls(&self) -> Option<&StartedSessionDefaults> {
+        self.started_shown
+            .as_ref()
+            .filter(|_| self.engine.unavailable(Capability::Delegation).is_none())
+    }
+
+    /// The sessions it starts' choice, while the list picks for them.
+    fn picking_started(&self) -> Option<&StartedSessionDefaults> {
+        self.started_controls()
+            .filter(|_| self.picking == Picking::Started)
+    }
+
     /// What the picker lists, from the options shown; `None` before they
     /// arrive.
-    fn catalog(&self) -> Option<Catalog> {
+    fn catalog(&self, cx: &App) -> Option<Catalog> {
         let model = self.shown.as_ref()?.model();
-        let runtimes = self.runtimes.as_ref().map(|listed| Runtimes {
-            listed: listed.runtimes.clone(),
-            rho_models: listed.rho_models.clone(),
-            engine: self.engine.clone(),
-            own: self.runtime(),
-            scope: self.scope,
-        });
+        let runtimes = match &self.runtimes {
+            RuntimeList::Listing => Listing::Loading,
+            RuntimeList::Unsupported => Listing::None,
+            RuntimeList::Listed(listed) => Listing::Listed(Runtimes {
+                listed: listed.runtimes.clone(),
+                rho_models: listed.rho_models.clone(),
+                engine: self.engine.clone(),
+                scope: self.scope,
+            }),
+        };
+        let target = match self.picking_started() {
+            Some(started) => Target::Started {
+                chosen: started.model().cloned(),
+                default: self
+                    .config
+                    .as_ref()
+                    .and_then(|config| config.model(cx))
+                    .map(|config| started::model_name(&config, model.available())),
+            },
+            None => Target::Session,
+        };
         Some(Catalog {
             current: model.current().clone(),
             own: model.available().to_vec(),
+            own_runtime: self.runtime(),
             runtimes,
+            target,
+            availability: self.availability(),
         })
     }
 
     /// Makes the picker list what [`Self::catalog`] says.
     fn show_catalog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         cx.notify();
-        let Some(catalog) = self.catalog() else {
+        // Without controls for the sessions it starts, the list picks for
+        // the session, and goes on doing so once they come back.
+        if self.started_controls().is_none() {
+            self.picking = Picking::Own;
+        }
+        let Some(catalog) = self.catalog(cx) else {
             self.models = None;
             return;
         };
@@ -290,6 +415,66 @@ impl SessionSettings {
             Some(picker) => set_catalog(&picker.list, catalog, window, cx),
             None => self.models = Some(new_model_picker(catalog, window, cx)),
         }
+    }
+
+    /// Makes the list pick for `picking`, its search cleared, and hands
+    /// the keyboard back to the search.
+    fn set_picking(&mut self, picking: Picking, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.picking != picking {
+            self.picking = picking;
+            if let Some(picker) = &self.models {
+                picker
+                    .list
+                    .update(cx, |list, cx| list.set_query("", window, cx));
+            }
+            self.show_catalog(window, cx);
+        }
+        self.focus_search(window, cx);
+    }
+
+    /// Hands the keyboard to the list's search.
+    fn focus_search(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(picker) = &self.models {
+            picker.list.update(cx, |list, cx| list.focus(window, cx));
+        }
+    }
+
+    /// Takes a key typed on another control of the panel: one that types
+    /// text goes on the end of the search, which takes the keyboard. A
+    /// space stays with the control, which it presses. `true` if the
+    /// search took it. The search goes on from its query as GPUI Kit
+    /// keeps it, trimmed: a space typed last in the field is lost.
+    fn type_into_search(
+        &self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let Some(picker) = &self.models else {
+            return false;
+        };
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        let text = keystroke
+            .key_char
+            .as_deref()
+            .filter(|text| !text.is_empty() && *text != " " && !text.chars().any(char::is_control));
+        let Some(text) = text else {
+            return false;
+        };
+        if modifiers.control
+            || modifiers.platform
+            || modifiers.function
+            || picker.list.focus_handle(cx).is_focused(window)
+        {
+            return false;
+        }
+        picker.list.update(cx, |list, cx| {
+            let query = format!("{}{text}", list.delegate().query);
+            list.set_query(&query, window, cx);
+            list.focus(window, cx);
+        });
+        true
     }
 
     /// Sends changes to `daemon` from now on, as once the session's
@@ -392,6 +577,7 @@ impl SessionSettings {
     pub(crate) fn sync_started(
         &mut self,
         defaults: Option<&StartedSessionDefaults>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if self.started.as_ref() == defaults {
@@ -399,7 +585,7 @@ impl SessionSettings {
         }
         self.started = defaults.cloned();
         self.started_shown = defaults.cloned();
-        cx.notify();
+        self.show_catalog(window, cx);
     }
 
     /// Sends a change. Until the daemon answers, the controls show it and
@@ -413,9 +599,6 @@ impl SessionSettings {
                 if let Some(shown) = &mut self.shown {
                     shown.apply_change(change);
                 }
-                if let (Some(picker), OptionChange::Model(model)) = (&self.models, change) {
-                    set_current_model(&picker.list, model, window, cx);
-                }
             }
             Change::Started(change) => {
                 if let Some(shown) = &mut self.started_shown {
@@ -424,14 +607,14 @@ impl SessionSettings {
             }
         }
         self.in_flight = Some(change.clone());
-        cx.notify();
+        self.show_catalog(window, cx);
 
         let daemon = self.daemon.clone();
         let session = self.session.clone();
         let name = setting_name(&change);
         cx.spawn_in(window, async move |this, cx| {
             // A change to the sessions it starts is answered with the
-            // session's own options, unchanged; what the section shows stays
+            // session's own options, unchanged; what the panel shows stays
             // until the session's event brings the choice.
             let result = match change {
                 Change::Own(change) => daemon.set_option(&session, change).await,
@@ -451,16 +634,29 @@ impl SessionSettings {
                         let synced = this.synced.take();
                         this.sync(synced.as_ref(), window, cx);
                         let started = this.started.take();
-                        this.sync_started(started.as_ref(), cx);
+                        this.sync_started(started.as_ref(), window, cx);
                         cx.emit(SettingsEvent::Failed(format!(
                             "Couldn't change {name}: {error}"
                         )));
                     }
                 }
-                cx.notify();
+                // The list takes picks again.
+                this.show_catalog(window, cx);
             });
         })
         .detach();
+    }
+
+    /// Opens the panel, on the session's own model.
+    fn open_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.open {
+            return;
+        }
+        self.open = true;
+        if self.picking != Picking::Own {
+            self.set_picking(Picking::Own, window, cx);
+        }
+        cx.notify();
     }
 
     fn close_panel(&mut self, cx: &mut Context<'_, Self>) {
@@ -494,33 +690,39 @@ impl SessionSettings {
     pub(crate) fn render_panel_button(this: &Entity<Self>, cx: &App) -> Option<impl IntoElement> {
         let settings = this.read(cx);
         let options = settings.shown.clone()?;
-        // An agent of another runtime starts none of rho's sessions.
-        let started = settings.started_shown.clone().filter(|_| {
-            settings
-                .engine
-                .unavailable(Capability::Delegation)
-                .is_none()
-        });
         let label = summary(
             settings.runtime(),
             settings.model_label(&options),
             &options,
             &settings.engine,
         );
-        let applies = settings.started_applies();
+        let panel = Panel {
+            started: settings
+                .started_controls()
+                .map(|started| (started.clone(), settings.picking)),
+            applies: settings.started_applies(),
+            availability: settings.availability(),
+            sets_own_reasoning: settings
+                .engine
+                .unavailable(Capability::ModelSettings)
+                .is_some(),
+        };
         let list = settings.models.as_ref()?.list.clone();
         let focus = list.focus_handle(cx);
-        let availability = settings.availability();
         let weak = this.downgrade();
-        let close = weak.clone();
+        let open = weak.clone();
         Some(
             Popover::new("settings-panel")
                 .anchor(Anchor::BottomRight)
+                .p(PANEL_INSET)
                 .open(settings.open)
-                .on_open_change(move |open, _, cx| {
-                    let _ = close.update(cx, |this, cx| {
-                        this.open = *open;
-                        cx.notify();
+                .on_open_change(move |is_open, window, cx| {
+                    let _ = open.update(cx, |this, cx| {
+                        if *is_open {
+                            this.open_panel(window, cx);
+                        } else {
+                            this.close_panel(cx);
+                        }
                     });
                 })
                 .track_focus(&focus)
@@ -533,18 +735,10 @@ impl SessionSettings {
                         })
                         .label(label)
                         .dropdown_caret(true)
-                        .disabled(availability == Availability::Disabled),
+                        .disabled(panel.availability == Availability::Disabled),
                 )
-                .content(move |_, _, cx| {
-                    render_panel(
-                        &list,
-                        &options,
-                        started.as_ref(),
-                        applies,
-                        availability,
-                        &weak,
-                        cx,
-                    )
+                .content(move |_, window, cx| {
+                    render_panel(&list, &options, &panel, &weak, window, cx)
                 }),
         )
     }
@@ -609,18 +803,6 @@ fn setting_name(change: &Change) -> &'static str {
     }
 }
 
-fn reasoning_id(level: ReasoningLevel) -> &'static str {
-    match level {
-        ReasoningLevel::Off => "off",
-        ReasoningLevel::Minimal => "minimal",
-        ReasoningLevel::Low => "low",
-        ReasoningLevel::Medium => "medium",
-        ReasoningLevel::High => "high",
-        ReasoningLevel::Xhigh => "xhigh",
-        ReasoningLevel::Max => "max",
-    }
-}
-
 /// One entry of a [`choice_menu`].
 struct MenuChoice {
     label: SharedString,
@@ -631,10 +813,10 @@ struct MenuChoice {
 
 /// Opens a menu of `choices` from `button`, its `anchor` corner at the
 /// button's; choosing one sends its change. A long menu scrolls within
-/// 18rem, less than the panel's 22rem model list, so one opened from the
-/// panel stays inside it: a press outside the panel closes the panel before
-/// the menu's item takes the click. The menu stays on a disabled button, as
-/// a change in flight disables it: taking the menu away then would drop it
+/// 18rem, less than the panel's 22rem list, so one opened from the panel
+/// stays inside it: a press outside the panel closes the panel before the
+/// menu's item takes the click. The menu stays on a disabled button, as a
+/// change in flight disables it: taking the menu away then would drop it
 /// before it hands the keyboard back.
 fn choice_menu(
     button: Button,
@@ -713,172 +895,14 @@ fn mode_menu(
     .into_any_element()
 }
 
-/// The panel's content: models on the left, reasoning and fast mode on the
-/// right, and under them the sessions it starts, once `started` says what
-/// they open with.
-fn render_panel(
-    models: &Entity<ListState<ModelList>>,
-    options: &SessionOptions,
-    started: Option<&StartedSessionDefaults>,
-    applies: Applies,
-    availability: Availability,
-    settings: &WeakEntity<SessionSettings>,
-    cx: &App,
-) -> impl IntoElement {
-    v_flex()
-        .gap_3()
-        .child(render_own(models, options, availability, settings, cx))
-        .when_some(started, |this, defaults| {
-            this.child(Separator::horizontal()).child(started::render(
-                defaults,
-                applies,
-                options,
-                availability,
-                settings,
-                cx,
-            ))
-        })
-}
-
-/// The session's own model, reasoning and fast mode; on a runtime that
-/// chooses the latter two itself, why, in their place.
-fn render_own(
-    models: &Entity<ListState<ModelList>>,
-    options: &SessionOptions,
-    availability: Availability,
-    settings: &WeakEntity<SessionSettings>,
-    cx: &App,
-) -> impl IntoElement {
-    let fixed = settings.upgrade().and_then(|settings| {
-        let why = settings
-            .read(cx)
-            .engine
-            .unavailable(Capability::ModelSettings)?;
-        Some(SharedString::from(why.to_owned()))
-    });
-    let (reasoning, fast_mode) = match fixed {
-        Some(_) => (None, None),
-        None => (options.reasoning(), options.fast_mode()),
-    };
-    let has_side = fixed.is_some() || reasoning.is_some() || fast_mode.is_some();
-    let disabled = availability == Availability::Disabled;
-    h_flex()
-        .items_stretch()
-        .gap(space::GROUP)
-        // Ten rows of about two rem each, under the search field.
-        .child(
-            v_flex().w(model_list::LIST_WIDTH).h(rems(22.)).child(
-                List::new(models)
-                    .small()
-                    .search_placeholder("Search models"),
-            ),
-        )
-        .when(has_side, |this| this.child(Separator::vertical()))
-        .when(has_side, |this| {
-            this.child(
-                v_flex()
-                    .w(rems(13.))
-                    .gap(space::SIBLING)
-                    .when_some(fixed, |this, why| {
-                        this.child(
-                            div()
-                                .id("config-model-settings-fixed")
-                                .test_support()
-                                .px_3()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(why),
-                        )
-                    })
-                    .when_some(reasoning, |this, reasoning| {
-                        this.child(render_reasoning(reasoning, availability, settings, cx))
-                    })
-                    .when_some(fast_mode, |this, on| {
-                        let settings = settings.clone();
-                        this.child(
-                            h_flex()
-                                .px_3()
-                                .py_1()
-                                .justify_between()
-                                .text_sm()
-                                .child(
-                                    h_flex()
-                                        .gap(space::SIBLING)
-                                        .child(Icon::new(Lucide::Zap).small().flex_shrink_0())
-                                        .child("Fast mode"),
-                                )
-                                .child(
-                                    Switch::new("config-fast_mode")
-                                        .small()
-                                        .checked(on)
-                                        .accessibility_label("Fast mode")
-                                        .disabled(disabled)
-                                        .on_change(move |on: &bool, window, cx| {
-                                            let _ = settings.update(cx, |this, cx| {
-                                                this.request(
-                                                    Change::Own(OptionChange::FastMode(*on)),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                ),
-                        )
-                    }),
-            )
-        })
-}
-
-/// The reasoning levels offered by the current model.
-fn render_reasoning(
-    reasoning: &Choices<ReasoningLevel>,
-    availability: Availability,
-    settings: &WeakEntity<SessionSettings>,
-    cx: &App,
-) -> impl IntoElement {
-    let current = reasoning.current();
-    let disabled = availability == Availability::Disabled;
-    v_flex()
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().muted_foreground)
-                .px_3()
-                .pb_1()
-                .child("Reasoning"),
-        )
-        .children(reasoning.available().iter().copied().map(|level| {
-            let settings = settings.clone();
-            ListItem::new(SharedString::from(format!(
-                "config-reasoning-{}",
-                reasoning_id(level)
-            )))
-            .py_1()
-            .text_sm()
-            .rounded(cx.theme().radius)
-            .check_icon(IconName::Check)
-            .confirmed(level == current)
-            .disabled(disabled)
-            .accessibility_label(level.label())
-            .child(level.label())
-            .on_click(move |_, window, cx| {
-                let _ = settings.update(cx, |this, cx| {
-                    this.request(Change::Own(OptionChange::Reasoning(level)), window, cx);
-                });
-            })
-        }))
-}
-
 fn new_model_picker(
     catalog: Catalog,
     window: &mut Window,
     cx: &mut Context<'_, SessionSettings>,
 ) -> ModelPicker {
-    let current = catalog.current.clone();
     let delegate = ModelList::new(catalog, cx.weak_entity(), window, cx);
     let list = cx.new(|cx| ListState::new(delegate, window, cx).searchable(true));
-    set_current_model(&list, &current, window, cx);
+    select_checked(&list, window, cx);
     let subscription = cx.subscribe_in(
         &list,
         window,
@@ -887,14 +911,22 @@ fn new_model_picker(
                 let Some(pick) = list.read(cx).delegate().pick_at(*ix) else {
                     return;
                 };
-                this.close_panel(cx);
                 match pick {
                     Pick::Model(model) => {
+                        this.close_panel(cx);
                         this.request(Change::Own(OptionChange::Model(model)), window, cx);
                     }
                     Pick::Runtime { runtime, model } => {
+                        this.close_panel(cx);
                         cx.emit(SettingsEvent::Runtime { runtime, model });
                     }
+                    // The panel stays open on the tab, which names the
+                    // choice.
+                    Pick::Started(model) => this.request(
+                        Change::Started(StartedSessionChange::Model(model)),
+                        window,
+                        cx,
+                    ),
                 }
             }
             ListEvent::Cancel => this.close_panel(cx),
@@ -908,37 +940,28 @@ fn new_model_picker(
 }
 
 /// Lists `catalog` in place of the picker's, if it differs, searched again
-/// for what was typed, with its model the one in use.
+/// for what was typed, with the keyboard on the choice in effect. A search
+/// that leaves that choice out keeps its own first match.
 fn set_catalog(
     list: &Entity<ListState<ModelList>>,
     catalog: Catalog,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let current = catalog.current.clone();
     let changed = list.update(cx, |list, cx| {
         list.delegate_mut().set_catalog(catalog, window, cx)
     });
-    if changed {
-        set_current_model(list, &current, window, cx);
+    let delegate = list.read(cx).delegate();
+    if changed && (delegate.query.is_empty() || delegate.checked_row().is_some()) {
+        select_checked(list, window, cx);
     }
 }
 
-/// Marks `model` as the model in use and moves the keyboard selection to it,
-/// so arrows start from there.
-fn set_current_model(
-    list: &Entity<ListState<ModelList>>,
-    model: &ModelRef,
-    window: &mut Window,
-    cx: &mut App,
-) {
+/// Moves the keyboard selection to the choice in effect, so arrows start
+/// from there.
+fn select_checked(list: &Entity<ListState<ModelList>>, window: &mut Window, cx: &mut App) {
     list.update(cx, |list, cx| {
-        if &list.delegate().catalog().current != model {
-            let mut catalog = list.delegate().catalog().clone();
-            catalog.current = model.clone();
-            list.delegate_mut().set_catalog(catalog, window, cx);
-        }
-        let row = list.delegate().row_of(model);
+        let row = list.delegate().checked_row();
         list.set_selected_index(row, window, cx);
         cx.notify();
     });

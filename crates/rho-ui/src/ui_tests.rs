@@ -972,6 +972,21 @@ fn is_usable(window: &Window, id: impl Into<ElementId>) -> bool {
         .is_some_and(|control| control.visible() && control.disabled() != Some(true))
 }
 
+/// Shoots the window as `step` once the search field's spinner, which
+/// GPUI Kit keeps for 100 ms after each search, is gone.
+fn shoot_settled(ui: &mut Harness, step: &str) {
+    ui.cx.advance_clock(Duration::from_millis(200));
+    ui.frame();
+    ui.shot(step);
+}
+
+/// The label element `id` gives assistive technology, if it's there.
+fn label_of(window: &Window, id: impl Into<ElementId>) -> Option<String> {
+    window
+        .try_find(id)
+        .and_then(|element| element.label().map(str::to_owned))
+}
+
 /// Where a visible element is drawn.
 fn bounds(window: &Window, id: &'static str) -> Option<Bounds<Pixels>> {
     window
@@ -1679,8 +1694,9 @@ fn started_mode(session: &Session) -> Option<StartedMode> {
 }
 
 /// The composer's settings: the mode menu on the left, and a button naming
-/// the model and reasoning that opens the model list (with search) beside
-/// the reasoning levels and fast mode. Each change reaches the daemon.
+/// the model and reasoning that opens the model list (with search) over
+/// the reasoning levels and fast mode. Each change reaches the daemon, and
+/// typing searches whichever of them was clicked last.
 #[test]
 fn composer_settings_change_the_session() {
     let mut ui = Harness::start("settings-panel", Script::default());
@@ -1749,6 +1765,20 @@ fn composer_settings_change_the_session() {
     ui.wait_for_session("fast mode", |session| {
         session.options().and_then(SessionOptions::fast_mode) == Some(true)
     });
+    // Typing after a click on the band still searches, after what the
+    // list kept of the last search.
+    ui.act(|window, cx| window.input("x", cx));
+    ui.wait_until("the kept search, typed on", |window, _, _| {
+        is_visible(window, "model-none")
+    });
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+        window.input("large", cx);
+    });
+    ui.wait_until("only the match", |window, _, _| {
+        is_visible(window, "model-fake/large") && !is_visible(window, "model-fake/small")
+    });
     ui.act(|window, cx| window.press("escape", cx));
     ui.wait_until("the panel to close", |window, _, _| {
         !is_visible(window, "config-reasoning-high")
@@ -1764,10 +1794,11 @@ fn composer_settings_change_the_session() {
 }
 
 /// The settings panel chooses the mode and model of the sessions a session
-/// starts. A mode the daemon reports as unknown warns, and leaves the model
-/// open to change: one the daemon refuses goes back, with its reason. A
-/// change made while a turn runs says it waits for the turn, and applies as
-/// the turn ends.
+/// starts: a switch over the model list points it at them, its tab naming
+/// their model. A mode the daemon reports as unknown warns, and leaves the
+/// model open to change: one the daemon refuses goes back, with its reason.
+/// A change made while a turn runs says it waits for the turn, and applies
+/// as the turn ends. The panel opens on the session's own model again.
 #[test]
 fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     let mut ui = Harness::start("started-sessions", Script::default());
@@ -1778,11 +1809,7 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     });
     ui.click("session-local-old");
     let started = |session: &Session| session.started_session_defaults().cloned();
-    let label = |window: &Window, id: &'static str| {
-        window
-            .try_find(id)
-            .and_then(|button| button.label().map(str::to_owned))
-    };
+    let tab = |window: &Window| label_of(window, "config-scope-started");
     let unknown = StartedSessionDefaults::new(StartedMode::Unknown, None);
     ui.wait_for_session("the unknown mode", |session| {
         started(session).as_ref() == Some(&unknown)
@@ -1791,18 +1818,26 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
         is_usable(window, "config-panel")
     });
     ui.click("config-panel");
-    ui.wait_until("the warning, the model open to change", |window, _, _| {
-        is_visible(window, "config-started-unreadable") && is_usable(window, "config-started-model")
+    ui.wait_until("the switch", |window, _, _| {
+        is_visible(window, "config-scope-started")
     });
-    ui.shot("unknown");
+    ui.click("config-scope-started");
+    ui.wait_until(
+        "the warning, Default named, the models open to change",
+        |window, _, _| {
+            is_visible(window, "config-started-unreadable")
+                && is_usable(window, "model-fake/large")
+                && label_of(window, "model-started-default").as_deref() == Some("Default · Small")
+        },
+    );
+    shoot_settled(&mut ui, "unknown");
 
     // The fake keeps a saved choice it can't read, and refuses a model.
-    ui.click("config-started-model");
-    click_menu_item(&mut ui, "Large");
+    ui.click("model-fake/large");
     ui.wait_until("the refusal, the model as it was", |window, _, _| {
         is_visible(window, "session-error")
-            && is_usable(window, "config-started-model")
-            && label(window, "config-started-model").as_deref() == Some("Default")
+            && is_usable(window, "model-fake/large")
+            && tab(window).as_deref() == Some("Sessions it starts · Default")
     });
     assert_eq!(started(&ui.session()), Some(unknown));
 
@@ -1815,19 +1850,24 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     ui.wait_until("the warning and the refusal gone", |window, _, _| {
         !is_visible(window, "config-started-unreadable")
             && !is_visible(window, "session-error")
-            && is_usable(window, "config-started-model")
+            && is_usable(window, "model-fake/large")
     });
-    ui.click("config-started-model");
-    click_menu_item(&mut ui, "Large");
+    // Typing after the mode's menu still searches; Enter picks the match,
+    // and the panel stays open on it.
+    ui.act(|window, cx| window.input("large", cx));
+    ui.wait_until("only the match", |window, _, _| {
+        is_visible(window, "model-fake/large") && !is_visible(window, "model-fake/small")
+    });
+    ui.act(|window, cx| window.press("enter", cx));
     let large = Some(ModelRef::new("fake", "large"));
     ui.wait_for_session("large for the sessions it starts", |session| {
         started(session) == Some(StartedSessionDefaults::new(plan, large.clone()))
     });
     ui.wait_until("the controls naming the choice", |window, _, _| {
-        label(window, "config-started-mode").as_deref() == Some("Plan")
-            && label(window, "config-started-model").as_deref() == Some("Large")
+        label_of(window, "config-started-mode").as_deref() == Some("Plan")
+            && tab(window).as_deref() == Some("Sessions it starts · Large")
     });
-    ui.shot("chosen");
+    shoot_settled(&mut ui, "chosen");
 
     // While a turn runs, the daemon holds a change until the turn ends.
     ui.act(|window, cx| window.press("escape", cx));
@@ -1837,6 +1877,10 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     ui.send("flaky");
     ui.wait_for_session("the turn under way", |session| session.state().is_busy());
     ui.click("config-panel");
+    ui.wait_until("the panel, on the session's own model", |window, _, _| {
+        is_visible(window, "config-scope-started") && !is_visible(window, "config-started-mode")
+    });
+    ui.click("config-scope-started");
     ui.wait_until("the sessions it starts", |window, _, _| {
         is_usable(window, "config-started-mode")
     });
@@ -1849,7 +1893,7 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
         started(&ui.session()),
         Some(StartedSessionDefaults::new(plan, large.clone()))
     );
-    ui.shot("waiting");
+    shoot_settled(&mut ui, "waiting");
     ui.fake().finish_retry(&old);
     let supervised = StartedMode::Chosen(PermissionMode::Supervised);
     ui.wait_for_session("supervised once the turn ended", |session| {
@@ -9257,6 +9301,10 @@ fn a_new_session_can_work_in_a_new_worktree() {
             == Some(PermissionMode::Plan)
     });
     ui.click("config-panel");
+    ui.wait_until("the switch to the sessions it starts", |window, _, _| {
+        is_visible(window, "config-scope-started")
+    });
+    ui.click("config-scope-started");
     ui.wait_until("the sessions it starts", |window, _, _| {
         is_visible(window, "config-started-mode")
     });

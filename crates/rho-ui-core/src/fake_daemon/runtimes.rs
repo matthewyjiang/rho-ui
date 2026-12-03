@@ -92,7 +92,9 @@ pub const ANTIGRAVITY_MODELS: [(&str, &str); 3] = [
 pub const ANTIGRAVITY_DEFAULT: &str = "gemini-4-neon";
 
 /// Why `rho/runtime/list` says this machine can't run Antigravity.
-pub const ANTIGRAVITY_UNAVAILABLE: &str = "Antigravity isn't installed on this machine.";
+/// Long enough to wrap over more than one of the model list's rows.
+pub const ANTIGRAVITY_UNAVAILABLE: &str = "Antigravity isn't installed on this machine: rho \
+    looked for its agy command on the PATH and in Antigravity's own folder, and found neither.";
 
 /// The prompt whose turn fails as its agent could not resume its
 /// conversation ([`TurnErrorKind::ConversationNotRestored`]).

@@ -3,9 +3,19 @@
 //! models under their providers, then each other runtime's. In a new
 //! session's draft, a model of another runtime opens the draft's session
 //! again on that runtime ([`Pick::Runtime`]); once a session runs, its
-//! runtime is fixed, and the others are greyed out with the daemon's
-//! reason. A runtime this machine can't run is greyed out with its own. From
-//! an older daemon, the session's own models alone, as before.
+//! runtime is fixed, and the others fold to their heading, for new
+//! sessions only. A runtime this machine can't run is greyed out with the
+//! daemon's reason. From an older daemon, the session's own models alone.
+//!
+//! The same list picks the model of the sessions a session starts
+//! ([`Target::Started`]): `Default`, which leaves them on the config's
+//! model, then the models the session offers, which the daemon takes for
+//! them.
+//!
+//! Every row keeps two lanes: a glyph slot as wide as the search field's
+//! icon, at its edge, and the text after it, where the search field's text
+//! starts. A runtime's heading puts its glyph in the slot; its providers,
+//! models and reasons sit on the text lane under its name.
 //!
 //! One search covers every runtime: it matches a model's label, its
 //! `provider/model` id, and its runtime's name. A search that matches
@@ -20,21 +30,22 @@ use gpui_kit::component::{
     h_flex,
     label::Label,
     list::{ListDelegate, ListItem, ListState},
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _,
-    StyledExt as _,
+    spinner::Spinner,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, font, rems, App, Context, Entity, Font, IndentAdjustment, InteractiveElement as _,
-    IntoElement, LineFragment, LineWrapper, ParentElement as _, Pixels, Rems, SharedString,
-    Styled as _, Task, WeakEntity, Window,
+    div, font, px, App, Context, Div, Entity, Font, IndentAdjustment, InteractiveElement as _,
+    IntoElement, LineFragment, LineWrapper, MouseButton, ParentElement as _, Pixels, Rems,
+    SharedString, Styled as _, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     Capability, Engine, ModelChoice, ModelListKind, ModelRef, ModelRefreshOutcome,
     ModelRefreshResponse, Runtime, RuntimeInfo, RuntimeModels,
 };
 
-use super::SessionSettings;
+use super::panel::{PANEL_INSET, PANEL_WIDTH};
+use super::{Availability, SessionSettings};
 use crate::design::{space, LIST_ROW, TOOL};
 use crate::model_refresh::{sentence, ModelRefresh};
 use crate::session_list::contains_ignore_case;
@@ -62,6 +73,21 @@ pub(crate) enum Pick {
         runtime: Runtime,
         model: Option<ModelRef>,
     },
+    /// The model the sessions it starts open on; `None` for the config's.
+    Started(Option<ModelRef>),
+}
+
+/// Whose model the list picks.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Target {
+    /// The session's own.
+    Session,
+    /// The sessions it starts: `chosen`, or with `None`, the config's
+    /// model, which `default` names once the daemon said.
+    Started {
+        chosen: Option<ModelRef>,
+        default: Option<SharedString>,
+    },
 }
 
 /// What the list shows.
@@ -71,9 +97,25 @@ pub(super) struct Catalog {
     pub(super) current: ModelRef,
     /// The models the session's options offer: its own runtime's.
     pub(super) own: Vec<ModelChoice>,
-    /// Every runtime, once the daemon listed them; `None` lists `own`
-    /// alone, as for a daemon before rho 3.10.
-    pub(super) runtimes: Option<Runtimes>,
+    /// The session's runtime: its engine's, or before the engine is known,
+    /// the one it was opened on.
+    pub(super) own_runtime: Runtime,
+    pub(super) runtimes: Listing,
+    pub(super) target: Target,
+    /// Whether a pick goes through: not while a change is on its way.
+    pub(super) availability: Availability,
+}
+
+/// What the daemon said of its runtimes.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Listing {
+    /// It hasn't answered yet: the session's own models, under its
+    /// runtime's heading, which says more are coming.
+    Loading,
+    /// It lists none, as a daemon before rho 3.10, or a lead's list, which
+    /// offers rho's models alone: the session's own, untitled.
+    None,
+    Listed(Runtimes),
 }
 
 /// The runtimes the daemon listed, and what the list needs to group them.
@@ -85,22 +127,42 @@ pub(super) struct Runtimes {
     pub(super) rho_models: Vec<ModelChoice>,
     /// What runs the session, and what it can't do.
     pub(super) engine: Engine,
-    /// The session's runtime: the engine's, or before the engine is known,
-    /// the one it was opened on.
-    pub(super) own: Runtime,
     pub(super) scope: Scope,
+}
+
+/// A runtime's heading over its rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Heading {
+    runtime: Runtime,
+    state: HeadingState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeadingState {
+    /// Its models can be picked.
+    Open,
+    /// Its models can't be picked; a reason follows.
+    Refused,
+    /// The other runtimes are still being listed.
+    Loading,
+    /// Folded to its heading: an open session's runtime is fixed.
+    NewSessionsOnly,
 }
 
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
+    /// A runtime's name, first in its section.
+    Heading(Heading),
     /// A provider's name over its models.
     Provider(SharedString),
-    /// Why its runtime's models can't be picked, first in its section:
-    /// whole in [`ModelList::sections`], and once shown, up to
-    /// [`REASON_LINES`] of its lines a row, each ending in a newline but the
-    /// last.
+    /// Why its runtime's models can't be picked, after its heading: whole
+    /// in [`ModelList::sections`], and once shown, up to [`REASON_LINES`]
+    /// of its lines a row, each ending in a newline but the last.
     Reason(SharedString),
+    /// The sessions it starts on the config's model, which `resolves_to`
+    /// names once known.
+    Default { resolves_to: Option<SharedString> },
     /// A model: `pick` is `None` while it can't be picked.
     Model {
         label: SharedString,
@@ -109,54 +171,102 @@ enum Row {
     },
 }
 
-/// The rows of one runtime, under its name; one untitled section of the
-/// session's own models from a daemon that lists no runtimes.
+/// The rows of one runtime, under its heading; an untitled section for
+/// rows that belong to none.
 #[derive(Clone, Debug, PartialEq)]
 struct Section {
-    runtime: Option<Runtime>,
+    heading: Option<Heading>,
     rows: Vec<Row>,
 }
 
 impl Catalog {
     /// The list's sections, before any search.
     fn sections(&self) -> Vec<Section> {
-        let Some(runtimes) = &self.runtimes else {
-            let rows = self
-                .own
+        match &self.target {
+            Target::Session => self.own_sections(),
+            Target::Started { default, .. } => self.started_sections(default.clone()),
+        }
+    }
+
+    /// `Default`, then the models the session offers, which the daemon
+    /// takes for the sessions it starts.
+    fn started_sections(&self, default: Option<SharedString>) -> Vec<Section> {
+        let pick = |model: &ModelRef| Some(Pick::Started(Some(model.clone())));
+        vec![
+            Section {
+                heading: None,
+                rows: vec![Row::Default {
+                    resolves_to: default,
+                }],
+            },
+            Section {
+                heading: Some(Heading {
+                    runtime: self.own_runtime,
+                    state: HeadingState::Open,
+                }),
+                rows: by_provider(&self.own, pick),
+            },
+        ]
+    }
+
+    fn own_sections(&self) -> Vec<Section> {
+        let own_rows = || {
+            self.own
                 .iter()
                 .map(|choice| model_row(choice, Some(Pick::Model(choice.model().clone()))))
-                .collect();
-            return vec![Section {
-                runtime: None,
-                rows,
-            }];
+                .collect()
         };
-        let own = runtimes.own;
+        let runtimes = match &self.runtimes {
+            Listing::None => {
+                return vec![Section {
+                    heading: None,
+                    rows: own_rows(),
+                }]
+            }
+            Listing::Loading => {
+                return vec![Section {
+                    heading: Some(Heading {
+                        runtime: self.own_runtime,
+                        state: HeadingState::Loading,
+                    }),
+                    rows: own_rows(),
+                }]
+            }
+            Listing::Listed(runtimes) => runtimes,
+        };
+        let own = self.own_runtime;
         let mut listed: Vec<&RuntimeInfo> = runtimes.listed.iter().collect();
         // A session's own runtime leads: an open one's is the one it can
         // use, and a search's first match in a draft keeps its runtime.
         listed.sort_by_key(|info| info.runtime() != own);
         listed
             .into_iter()
-            .map(|info| self.section(info, own, runtimes))
+            .map(|info| self.section(info, runtimes))
             .collect()
     }
 
-    fn section(&self, info: &RuntimeInfo, own: Runtime, runtimes: &Runtimes) -> Section {
+    fn section(&self, info: &RuntimeInfo, runtimes: &Runtimes) -> Section {
         let runtime = info.runtime();
-        let is_own = runtime == own;
+        let is_own = runtime == self.own_runtime;
+        // An open session's runtime is fixed: the others fold to their
+        // heading, for new sessions only, or with why none can run there.
+        if !is_own && runtimes.scope != Scope::Draft {
+            let (state, rows) = match info.unavailable() {
+                Some(why) => (
+                    HeadingState::Refused,
+                    vec![Row::Reason(why.to_owned().into())],
+                ),
+                None => (HeadingState::NewSessionsOnly, Vec::new()),
+            };
+            return Section {
+                heading: Some(Heading { runtime, state }),
+                rows,
+            };
+        }
         let reason = if is_own {
             runtimes.engine.unavailable(Capability::SwitchModel)
         } else {
-            info.unavailable().or(match runtimes.scope {
-                Scope::Draft => None,
-                Scope::Session | Scope::Lead => Some(
-                    runtimes
-                        .engine
-                        .unavailable(Capability::SwitchRuntime)
-                        .unwrap_or("A session's runtime is fixed once it opens."),
-                ),
-            })
+            info.unavailable()
         };
         let pick = |model: Option<&ModelRef>| {
             if reason.is_some() {
@@ -199,9 +309,26 @@ impl Catalog {
                     .map(|choice| model_row(choice, pick(Some(choice.model())))),
             ),
         }
+        let state = if reason.is_some() {
+            HeadingState::Refused
+        } else {
+            HeadingState::Open
+        };
         Section {
-            runtime: Some(runtime),
+            heading: Some(Heading { runtime, state }),
             rows,
+        }
+    }
+
+    /// Whether `row` is the choice in effect, which the list checks.
+    fn is_checked(&self, row: &Row) -> bool {
+        match (&self.target, row) {
+            (Target::Session, Row::Model { model, .. }) => model.as_ref() == Some(&self.current),
+            (Target::Started { chosen, .. }, Row::Model { model, .. }) => {
+                model.is_some() && model == chosen
+            }
+            (Target::Started { chosen, .. }, Row::Default { .. }) => chosen.is_none(),
+            _ => false,
         }
     }
 }
@@ -249,7 +376,8 @@ fn by_provider(models: &[ModelChoice], pick: impl Fn(&ModelRef) -> Option<Pick>)
 
 /// `sections` as far as `query` matches them: a runtime whose name matches
 /// whole, else the models that match, under their provider and after the
-/// reason they can't be picked. A section with no match goes.
+/// reason they can't be picked. A section with no match goes, and so does
+/// a folded runtime, unless its name matches.
 fn search(sections: &[Section], query: &str) -> Vec<Section> {
     if query.is_empty() {
         return sections.to_vec();
@@ -262,8 +390,8 @@ fn search(sections: &[Section], query: &str) -> Vec<Section> {
         .iter()
         .filter_map(|section| {
             if section
-                .runtime
-                .is_some_and(|runtime| contains_ignore_case(runtime.label(), query))
+                .heading
+                .is_some_and(|heading| contains_ignore_case(heading.runtime.label(), query))
             {
                 return Some(section.clone());
             }
@@ -278,7 +406,8 @@ fn search(sections: &[Section], query: &str) -> Vec<Section> {
                         rows.extend(provider.take().cloned());
                         rows.push(row.clone());
                     }
-                    Row::Model { .. } => {}
+                    Row::Default { .. } if hit("Default", None) => rows.push(row.clone()),
+                    Row::Model { .. } | Row::Default { .. } | Row::Heading(_) => {}
                 }
             }
             if rows.is_empty() {
@@ -286,7 +415,7 @@ fn search(sections: &[Section], query: &str) -> Vec<Section> {
             }
             rows.splice(0..0, reason.cloned());
             Some(Section {
-                runtime: section.runtime,
+                heading: section.heading,
                 rows,
             })
         })
@@ -300,16 +429,59 @@ pub(super) struct SearchRefresh {
     pub(super) refresh: ModelRefresh,
 }
 
-/// The width of the model list's column.
-pub(super) const LIST_WIDTH: Rems = Rems(20.);
+/// A row's edge to its glyph slot: GPUI Kit's Medium list puts the search
+/// field's icon there (`px_2`), so the rows' glyphs line up under it.
+const ROW_INSET: Rems = space::SIBLING;
+
+/// The glyph slot: as wide as the search field's icon, which takes the
+/// field's `text_sm`, and as wide as [`Icon::small`].
+const GLYPH: Rems = Rems(0.875);
+
+/// From the glyph slot to the text: GPUI Kit's Medium input puts its
+/// prefix this far from the text, in pixels that don't follow the UI
+/// scale, so the rows' text starts where the search field's does.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "matches the fixed gap GPUI Kit's Medium input keeps after its prefix icon"
+)]
+fn glyph_gap() -> Pixels {
+    px(6.)
+}
+
+/// The text lane's start from the panel's edge, in the window's pixels:
+/// what a reason or the empty state's text may not reach left of.
+fn text_lane(rem: Pixels) -> Pixels {
+    (PANEL_INSET.0 + ROW_INSET.0 + GLYPH.0) * rem + glyph_gap()
+}
+
+/// A row's two lanes: `glyph`, centred in its slot, or nothing, then
+/// `content` on the text lane.
+pub(super) fn lane(glyph: Option<Icon>, content: impl IntoElement) -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .gap(glyph_gap())
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .size(GLYPH)
+                .justify_center()
+                .children(glyph.map(Sizable::small)),
+        )
+        .child(div().flex_1().min_w_0().child(content))
+}
+
+/// A runtime's glyph in the list's headings.
+fn glyph(runtime: Runtime) -> Lucide {
+    match runtime {
+        Runtime::Rho => Lucide::Bot,
+        Runtime::ClaudeCode => Lucide::Asterisk,
+        Runtime::Antigravity => Lucide::Orbit,
+    }
+}
 
 /// The size of a reason's text, `text_xs`'s.
 const REASON_TEXT: Rems = Rems(0.75);
-
-/// The width a reason's text gets in a row: the column less the small
-/// list's inset on each side (Kit's `px_1p5`, 0.375 rem) and the row's own
-/// (`ListItem`'s `px_3`, 0.75 rem).
-const REASON_WIDTH: Rems = Rems(LIST_WIDTH.0 - 2. * 0.375 - 2. * 0.75);
 
 /// How many of a reason's lines a row holds: a [`LIST_ROW`] of 2 rem holds
 /// two lines of [`REASON_TEXT`] at [`REASON_LEADING`].
@@ -318,9 +490,9 @@ const REASON_LINES: usize = 2;
 /// The line height of a reason, so [`REASON_LINES`] fill a row.
 const REASON_LEADING: Rems = Rems(LIST_ROW.0 / 2.);
 
-/// How a reason wraps: at [`REASON_WIDTH`], in the UI font at
-/// [`REASON_TEXT`], as the window draws them. The list sizes every row
-/// alike, so a long reason takes more rows rather than one taller row.
+/// How a reason wraps: on the text lane, to the row's far inset, in the UI
+/// font at [`REASON_TEXT`], as the window draws them. The list sizes every
+/// row alike, so a long reason takes more rows rather than one taller row.
 #[derive(Clone, Debug, PartialEq)]
 struct ReasonWrap {
     font: Font,
@@ -331,10 +503,11 @@ struct ReasonWrap {
 impl ReasonWrap {
     fn of(window: &Window, cx: &App) -> Self {
         let rem = window.rem_size();
+        let far_edge = (PANEL_WIDTH.0 - PANEL_INSET.0 - ROW_INSET.0) * rem;
         Self {
             font: font(cx.theme().font_family.clone()),
             size: REASON_TEXT.to_pixels(rem),
-            width: REASON_WIDTH.to_pixels(rem),
+            width: far_edge - text_lane(rem),
         }
     }
 
@@ -344,7 +517,7 @@ impl ReasonWrap {
         sections
             .into_iter()
             .map(|section| Section {
-                runtime: section.runtime,
+                heading: section.heading,
                 rows: section
                     .rows
                     .into_iter()
@@ -379,13 +552,86 @@ fn wrap(text: &str, wrapper: &mut LineWrapper, width: Pixels) -> Vec<SharedStrin
         .collect()
 }
 
+/// `sections` as rows, each heading first in its section.
+fn with_headings(sections: Vec<Section>) -> Vec<Vec<Row>> {
+    sections
+        .into_iter()
+        .map(|section| {
+            section
+                .heading
+                .map(Row::Heading)
+                .into_iter()
+                .chain(section.rows)
+                .collect()
+        })
+        .collect()
+}
+
+/// A runtime's heading: its glyph and name, dimmed while its models can't
+/// be picked, and on the far side what is under way or why it is folded.
+fn heading_item(heading: Heading, cx: &App) -> ListItem {
+    let theme = cx.theme();
+    let trailing = match heading.state {
+        HeadingState::Open | HeadingState::Refused => None,
+        HeadingState::Loading => Some(
+            h_flex()
+                .w_5()
+                .justify_center()
+                .child(Spinner::new().small().color(theme.muted_foreground))
+                .into_any_element(),
+        ),
+        HeadingState::NewSessionsOnly => Some(
+            Label::new("New sessions only")
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .flex_shrink_0()
+                .into_any_element(),
+        ),
+    };
+    let dim = matches!(
+        heading.state,
+        HeadingState::Refused | HeadingState::NewSessionsOnly
+    );
+    let name = h_flex()
+        .gap(space::SIBLING)
+        .justify_between()
+        .child(
+            Label::new(heading.runtime.label())
+                .font_semibold()
+                .text_color(theme.foreground)
+                .when(dim, |label| label.opacity(0.6))
+                .truncate(),
+        )
+        .children(trailing);
+    ListItem::new(SharedString::from(format!(
+        "model-runtime-{}",
+        runtime_id(heading.runtime)
+    )))
+    .separator()
+    // Kit's row confirms on a click even on a separator: a heading is a
+    // label, and takes none.
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    .accessibility_label(heading.runtime.label())
+    .child(lane(
+        Some(
+            Icon::new(glyph(heading.runtime))
+                .text_color(theme.foreground)
+                .when(dim, |icon| icon.opacity(0.6)),
+        ),
+        name,
+    ))
+}
+
 /// The model list's delegate for a searchable [`gpui_kit::component::list::List`].
+/// Headings are rows, as tall as the others, so every row of the list
+/// measures alike.
 pub(super) struct ModelList {
     catalog: Catalog,
     /// Every section, before any search.
     sections: Vec<Section>,
-    /// The sections the search matches, with their reasons wrapped.
-    shown: Vec<Section>,
+    /// The rows the search matches, by section, headings first and reasons
+    /// wrapped.
+    shown: Vec<Vec<Row>>,
     /// How [`Self::shown`]'s reasons were wrapped.
     wrap: ReasonWrap,
     /// What was searched for last.
@@ -406,7 +652,7 @@ impl ModelList {
         let sections = catalog.sections();
         let wrap = ReasonWrap::of(window, cx);
         Self {
-            shown: wrap.lines(sections.clone(), cx),
+            shown: with_headings(wrap.lines(sections.clone(), cx)),
             sections,
             wrap,
             catalog,
@@ -432,48 +678,42 @@ impl ModelList {
     /// window draws it now.
     fn show(&mut self, window: &Window, cx: &App) {
         self.wrap = ReasonWrap::of(window, cx);
-        self.shown = self.wrap.lines(search(&self.sections, &self.query), cx);
-    }
-
-    pub(super) fn catalog(&self) -> &Catalog {
-        &self.catalog
+        self.shown = with_headings(self.wrap.lines(search(&self.sections, &self.query), cx));
     }
 
     fn row(&self, ix: IndexPath) -> Option<&Row> {
-        self.shown.get(ix.section)?.rows.get(ix.row)
+        self.shown.get(ix.section)?.get(ix.row)
     }
 
-    /// What Enter on the row at `ix` picks: a model's pick, `None` for one
-    /// that can't be picked, and for a note, which a search highlights
-    /// first, the first model after it that can.
+    /// What Enter on the row at `ix` picks: a model's pick, and `None` for
+    /// one that can't be picked, or while a change is on its way. A
+    /// heading or note picks nothing, but for the first row a search
+    /// highlights, which picks the first model of its runtime that can be.
     pub(super) fn pick_at(&self, ix: IndexPath) -> Option<Pick> {
-        match self.row(ix)? {
+        if self.catalog.availability == Availability::Disabled {
+            return None;
+        }
+        let pick = |row: &Row| match row {
             Row::Model { pick, .. } => pick.clone(),
-            Row::Provider(_) | Row::Reason(_) => {
-                let mut after =
-                    self.shown
-                        .iter()
-                        .enumerate()
-                        .skip(ix.section)
-                        .flat_map(|(section, shown)| {
-                            let skip = if section == ix.section { ix.row + 1 } else { 0 };
-                            shown.rows.iter().skip(skip)
-                        });
-                after.find_map(|row| match row {
-                    Row::Model { pick, .. } => pick.clone(),
-                    Row::Provider(_) | Row::Reason(_) => None,
-                })
+            Row::Default { .. } => Some(Pick::Started(None)),
+            Row::Heading(_) | Row::Provider(_) | Row::Reason(_) => None,
+        };
+        let row = self.row(ix)?;
+        let searched_first = ix == IndexPath::default() && !self.query.is_empty();
+        match row {
+            Row::Model { .. } | Row::Default { .. } => pick(row),
+            Row::Heading(_) | Row::Provider(_) | Row::Reason(_) if searched_first => {
+                self.shown.first()?.iter().find_map(pick)
             }
+            Row::Heading(_) | Row::Provider(_) | Row::Reason(_) => None,
         }
     }
 
-    /// Where `model` is among the rows shown.
-    pub(super) fn row_of(&self, model: &ModelRef) -> Option<IndexPath> {
-        self.shown.iter().enumerate().find_map(|(section, shown)| {
-            let row = shown
-                .rows
-                .iter()
-                .position(|row| matches!(row, Row::Model { model: Some(m), .. } if m == model))?;
+    /// Where the row in effect is among the rows shown, which the list
+    /// checks.
+    pub(super) fn checked_row(&self) -> Option<IndexPath> {
+        self.shown.iter().enumerate().find_map(|(section, rows)| {
+            let row = rows.iter().position(|row| self.catalog.is_checked(row))?;
             Some(IndexPath::default().section(section).row(row))
         })
     }
@@ -507,39 +747,7 @@ impl ListDelegate for ModelList {
     }
 
     fn items_count(&self, section: usize, _: &App) -> usize {
-        self.shown.get(section).map_or(0, |shown| shown.rows.len())
-    }
-
-    /// The runtime's name, dimmed over a reason its models can't be
-    /// picked. Every header is as tall, as the list needs.
-    fn render_section_header(
-        &mut self,
-        section: usize,
-        _: &mut Window,
-        cx: &mut Context<'_, ListState<Self>>,
-    ) -> Option<impl IntoElement> {
-        let shown = self.shown.get(section)?;
-        let runtime = shown.runtime?;
-        let refused = matches!(shown.rows.first(), Some(Row::Reason(_)));
-        Some(
-            h_flex()
-                .id(SharedString::from(format!(
-                    "model-runtime-{}",
-                    runtime_id(runtime)
-                )))
-                .test_support()
-                .items_end()
-                .gap(space::PART)
-                .h(rems(1.75))
-                .px_3()
-                .pb_1()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .when(refused, |header| header.opacity(0.6))
-                .child(Icon::new(Lucide::Bot).xsmall().flex_shrink_0())
-                .child(runtime.label()),
-        )
+        self.shown.get(section).map_or(0, Vec::len)
     }
 
     /// Every row is [`LIST_ROW`] tall, as the list needs: a reason takes a
@@ -550,23 +758,36 @@ impl ListDelegate for ModelList {
         _: &mut Window,
         cx: &mut Context<'_, ListState<Self>>,
     ) -> Option<ListItem> {
-        let runtime = self.shown.get(ix.section)?.runtime;
-        let item = match self.row(ix)? {
-            // A step below its runtime's heading: muted, and lighter.
+        let theme = cx.theme();
+        let runtime = self
+            .shown
+            .get(ix.section)
+            .and_then(|rows| match rows.first() {
+                Some(Row::Heading(heading)) => Some(heading.runtime),
+                _ => None,
+            });
+        let row = self.row(ix)?;
+        let checked = self.catalog.is_checked(row);
+        let locked = self.catalog.availability == Availability::Disabled;
+        let item = match row {
+            Row::Heading(heading) => heading_item(*heading, cx),
+            // A step below its runtime's heading: muted, and smaller.
             Row::Provider(name) => {
                 ListItem::new(SharedString::from(format!("model-provider-{name}")))
                     .separator()
                     .accessibility_label(name.clone())
-                    .child(
+                    .child(lane(
+                        None,
                         Label::new(name.clone())
                             .text_xs()
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(theme.muted_foreground)
                             .truncate(),
-                    )
+                    ))
             }
-            // Lines of the reason, which is first in its section.
+            // Lines of the reason, which follows its runtime's heading.
             Row::Reason(lines) => {
-                let id = match (runtime, ix.row) {
+                let n = ix.row.saturating_sub(1);
+                let id = match (runtime, n) {
                     (Some(runtime), 0) => format!("model-reason-{}", runtime_id(runtime)),
                     (Some(runtime), n) => format!("model-reason-{}-{n}", runtime_id(runtime)),
                     (None, n) => format!("model-reason-{n}"),
@@ -576,32 +797,57 @@ impl ListDelegate for ModelList {
                     .accessibility_label(lines.replace('\n', " "))
                     // Its lines fill the row.
                     .py_0()
-                    .child(
+                    .child(lane(
+                        None,
                         v_flex()
                             .text_size(REASON_TEXT)
                             .line_height(REASON_LEADING)
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(theme.muted_foreground)
                             .children(lines.split('\n').map(|line| div().child(line.to_owned()))),
-                    )
+                    ))
             }
+            Row::Default { resolves_to } => ListItem::new("model-started-default")
+                .rounded(theme.radius)
+                .check_icon(IconName::Check)
+                .confirmed(checked)
+                .disabled(locked)
+                .when(locked, |item| item.opacity(0.5))
+                .accessibility_label(resolves_to.as_ref().map_or_else(
+                    || SharedString::from("Default"),
+                    |name| format!("Default · {name}").into(),
+                ))
+                .child(lane(
+                    None,
+                    h_flex()
+                        .gap(space::SIBLING)
+                        .justify_between()
+                        .child(Label::new("Default").truncate())
+                        .children(resolves_to.clone().map(|name| {
+                            Label::new(name)
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                        })),
+                )),
             Row::Model { label, model, pick } => {
                 let id = match (model, runtime) {
                     (Some(model), _) => format!("model-{model}"),
                     (None, Some(runtime)) => format!("model-{}-default", runtime_id(runtime)),
                     (None, None) => "model-default".to_owned(),
                 };
+                let disabled = locked || pick.is_none();
                 ListItem::new(SharedString::from(id))
-                    .rounded(cx.theme().radius)
+                    .rounded(theme.radius)
                     .check_icon(IconName::Check)
-                    .confirmed(model.as_ref() == Some(&self.catalog.current))
-                    .disabled(pick.is_none())
+                    .confirmed(checked)
+                    .disabled(disabled)
                     .accessibility_label(label.clone())
                     // Kit's disabled row only stops clicks: it greys out here.
-                    .when(pick.is_none(), |item| item.opacity(0.5))
-                    .child(Label::new(label.clone()).truncate())
+                    .when(disabled, |item| item.opacity(0.5))
+                    .child(lane(None, Label::new(label.clone()).truncate()))
             }
         };
-        Some(item.h(LIST_ROW))
+        Some(item.px(ROW_INSET).text_sm().h(LIST_ROW))
     }
 
     /// What no match offers: refreshing the model lists, as for a model
@@ -627,15 +873,9 @@ impl ListDelegate for ModelList {
             });
         let note = answer.map(refresh_note);
         let settings = self.settings.clone();
-        v_flex()
-            .id("model-none")
-            .test_support()
-            .size_full()
+        let body = v_flex()
             .items_start()
             .gap(space::SIBLING)
-            .px_3()
-            .py_2()
-            .text_sm()
             .child(div().text_color(theme.muted_foreground).child(heading))
             .child(
                 Button::new("model-refresh")
@@ -671,7 +911,15 @@ impl ListDelegate for ModelList {
                         .text_color(color)
                         .child(note),
                 )
-            })
+            });
+        div()
+            .id("model-none")
+            .test_support()
+            .size_full()
+            .px(ROW_INSET)
+            .py_2()
+            .text_sm()
+            .child(lane(None, body).items_start())
     }
 
     fn set_selected_index(
