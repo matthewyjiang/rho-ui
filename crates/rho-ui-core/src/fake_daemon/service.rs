@@ -1023,9 +1023,11 @@ impl Service for Fake {
         let mut state = self.lock();
         state.asked_runtime = query.runtime;
         let engine = match state.runtimes {
-            RuntimeMethods::Listed => {
-                runtimes::opened_on(query.runtime, query.params.agent.as_deref())?
-            }
+            RuntimeMethods::Listed => runtimes::opened_on(
+                query.runtime,
+                query.params.agent.as_deref(),
+                state.antigravity,
+            )?,
             // It reads no runtime, and runs rho's own loop.
             RuntimeMethods::Absent => AgentRuntime::Rho,
         };

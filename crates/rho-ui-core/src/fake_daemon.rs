@@ -10,7 +10,9 @@
 //!   ([`FakeDaemon::engine`]); another agent with that runtime is
 //!   `InvalidParams`.
 //! - `rho/runtime/list` lists rho's own loop, Claude Code with
-//!   [`runtimes::CLAUDE_MODELS`], and Antigravity, unavailable as
+//!   [`runtimes::CLAUDE_MODELS`], and Antigravity with the models its last
+//!   session offered, [`runtimes::ANTIGRAVITY_MODELS`]; with
+//!   [`Script::antigravity`] [`runtimes::Antigravity::Missing`], Antigravity is unavailable as
 //!   [`runtimes::ANTIGRAVITY_UNAVAILABLE`] says, with no models listed.
 //!   [`FakeDaemon::runtime_lists`] counts the requests. With
 //!   [`Script::runtimes`] [`RuntimeMethods::Absent`], the daemon is from
@@ -424,7 +426,7 @@ pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY};
 pub use recorded::{RecordedChange, RecordedSession, RecordedTurn, Recorder, Recording};
 use reports::FakeReports;
 pub use reports::{ProjectHooks, ReportMethod};
-pub use runtimes::RuntimeMethods;
+pub use runtimes::{Antigravity, RuntimeMethods};
 use secrets::FakeSecrets;
 use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
@@ -644,6 +646,8 @@ pub struct Script {
     /// Whether the daemon runs sessions on Claude Code and Antigravity as
     /// well as rho's own loop, or is from before that.
     pub runtimes: RuntimeMethods,
+    /// Whether the daemon's machine has agy.
+    pub antigravity: Antigravity,
     /// Whether rho has its conversation model, or needs setting up.
     pub conversation_model: ConversationModel,
     /// How many `rho/provider/list` requests fail before one answers, as
@@ -3323,6 +3327,8 @@ struct State {
     job_lists: usize,
     /// Whether it runs sessions on other runtimes than rho's own loop.
     runtimes: RuntimeMethods,
+    /// Whether its machine has agy.
+    antigravity: Antigravity,
     /// How many `rho/runtime/list` requests it got, each refusal one.
     runtime_lists: usize,
     /// The runtime the latest `rho/session/new` named, if it named one.
@@ -3552,6 +3558,7 @@ impl State {
             job_pushes: script.jobs,
             job_lists: 0,
             runtimes: script.runtimes,
+            antigravity: script.antigravity,
             runtime_lists: 0,
             asked_runtime: None,
             subagent_engine: None,

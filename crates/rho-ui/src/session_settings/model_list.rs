@@ -11,6 +11,8 @@
 //! `provider/model` id, and its runtime's name. A search that matches
 //! nothing offers to refresh the model lists.
 
+use std::borrow::Cow;
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -156,6 +158,12 @@ impl Catalog {
                 ),
             })
         };
+        // The model a new session on the runtime opens on, which takes no
+        // model change after it opens.
+        let default = match info.models() {
+            RuntimeModels::Listed { default, .. } => Some(default),
+            RuntimeModels::Session | RuntimeModels::Unlisted => None,
+        };
         let pick = |model: Option<&ModelRef>| {
             if reason.is_some() {
                 return None;
@@ -165,22 +173,23 @@ impl Catalog {
                 (true, None) => return None,
                 (false, model) => Pick::Runtime {
                     runtime,
-                    model: model.cloned(),
+                    model: model.filter(|model| Some(*model) != default).cloned(),
                 },
             })
         };
-        let models: &[ModelChoice] = match (is_own, info.models()) {
-            (true, _) => &self.own,
-            (false, RuntimeModels::Session) => &runtimes.rho_models,
-            (false, RuntimeModels::Listed { models, .. }) => models,
-            (false, RuntimeModels::Unlisted) => &[],
+        let models: Cow<'_, [ModelChoice]> = match (is_own, info.models()) {
+            (true, RuntimeModels::Listed { models, .. }) => own_listed(&self.own, models).into(),
+            (true, _) => (&self.own[..]).into(),
+            (false, RuntimeModels::Session) => (&runtimes.rho_models[..]).into(),
+            (false, RuntimeModels::Listed { models, .. }) => (&models[..]).into(),
+            (false, RuntimeModels::Unlisted) => (&[][..]).into(),
         };
         let mut rows: Vec<Row> = reason
             .map(|why| Row::Reason(why.to_owned().into()))
             .into_iter()
             .collect();
         match (runtime, info.models()) {
-            (Runtime::Rho, _) => rows.extend(by_provider(models, |model| pick(Some(model)))),
+            (Runtime::Rho, _) => rows.extend(by_provider(&models, |model| pick(Some(model)))),
             // One that names no models opens on its own default, which only
             // a runtime this machine runs can.
             (_, RuntimeModels::Unlisted) if !is_own && info.unavailable().is_none() => {
@@ -201,6 +210,17 @@ impl Catalog {
             rows,
         }
     }
+}
+
+/// The models of a session's own runtime, where the runtime lists them:
+/// those the session's options offer that `listed` lacks, as an agent's
+/// own `default`, then `listed`, with its labels. An agent's session offers
+/// only the model it runs.
+fn own_listed(offered: &[ModelChoice], listed: &[ModelChoice]) -> Vec<ModelChoice> {
+    let unlisted = offered
+        .iter()
+        .filter(|choice| !listed.iter().any(|on| on.model() == choice.model()));
+    unlisted.chain(listed).cloned().collect()
 }
 
 fn model_row(choice: &ModelChoice, pick: Option<Pick>) -> Row {

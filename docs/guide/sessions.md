@@ -45,7 +45,7 @@ A session whose starter isn't listed, because it was deleted or is a fork, shows
 
 ## Claude Code and Antigravity
 
-A session can run on Claude Code or Antigravity instead of rho's own loop. The model picker lists each runtime's models under its name: pick one of Claude Code's in a new session and the session opens on Claude Code. It runs rho's prompt and tools there, and Claude Code signs itself in. A runtime this machine can't run is greyed out, with why.
+A session can run on Claude Code or Antigravity instead of rho's own loop. The model picker lists each runtime's models under its name: pick one of Claude Code's in a new session and the session opens on Claude Code. It runs rho's prompt and tools there, and Claude Code signs itself in. A runtime this machine can't run is greyed out, with why. Antigravity's models are the ones it offered the last time rho opened a session on it, so they can be out of date, and before its first session it offers only its default. Refreshing the model lists asks it again.
 
 - **The runtime is fixed once the session opens.** An open session's picker greys out the other runtimes. To use one, start a new session.
 - **Claude Code keeps the conversation.** rho can't rewind, fork, side-chat or compact it. It takes text only, with no attachments, and reaches only the directories it opened with. Those controls stay greyed out, each saying why, as do rho's hooks, its Context and History surfaces, and reasoning and fast mode, which the runtime sets itself. A message sent while a turn runs waits for the turn to end.
