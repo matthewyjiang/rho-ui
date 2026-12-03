@@ -3,14 +3,17 @@
 //! refusals of what they can't.
 //!
 //! - `rho/runtime/list` lists rho's own loop, on `rho/model/list`'s
-//!   models; Claude Code, on [`claude_models`]; and Antigravity, which is
-//!   not installed ([`ANTIGRAVITY_UNAVAILABLE`]), lists no models, and
-//!   opens no session.
+//!   models; Claude Code, on [`claude_models`]; and Antigravity, on the
+//!   models its last session offered ([`ANTIGRAVITY_MODELS`]), in agy's
+//!   order. With [`super::Script::antigravity`] [`Antigravity::Missing`], it
+//!   is not installed ([`ANTIGRAVITY_UNAVAILABLE`]), lists no models, and opens no
+//!   session.
 //! - A session on Claude Code or Antigravity runs as the runtime's
 //!   built-in agent ([`CLAUDE_AGENT`], [`ANTIGRAVITY_AGENT`]), on its
 //!   default model, with the reasoning it runs at, which rho can't change
 //!   ([`SessionCapability::ModelSettings`]), rho's permission modes, and no
-//!   fast mode or commands.
+//!   fast mode or commands. It offers only the model it runs, named by its
+//!   id, as rho's does; an Antigravity session opens on agy's own `default`.
 //! - [`capabilities`] is what every reset replay's `engine` event lists,
 //!   and [`unavailable`] why a refusal ([`ErrorCode::EngineUnsupported`])
 //!   says it can't, from one table, so the two cannot disagree.
@@ -44,6 +47,18 @@ pub enum RuntimeMethods {
     Absent,
 }
 
+/// Whether the fake daemon's machine has agy ([`super::Script::antigravity`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Antigravity {
+    /// `rho/runtime/list` lists Antigravity's models as its last session
+    /// offered them, and a session opens on it.
+    #[default]
+    Installed,
+    /// Antigravity is unavailable, lists no models, and a session on it
+    /// doesn't open.
+    Missing,
+}
+
 /// The provider Claude Code's models are named under.
 pub const CLAUDE_PROVIDER: &str = "claude-code";
 
@@ -51,7 +66,7 @@ pub const CLAUDE_PROVIDER: &str = "claude-code";
 pub const CLAUDE_AGENT: &str = "claude-cli";
 
 /// Claude Code's models, `(model, label)`, its default first, as
-/// `rho/runtime/list` lists them and a Claude Code session offers them.
+/// `rho/runtime/list` lists them.
 pub const CLAUDE_MODELS: [(&str, &str); 3] = [
     ("default", "Default"),
     ("opus", "Opus"),
@@ -63,6 +78,18 @@ pub const ANTIGRAVITY_PROVIDER: &str = "antigravity";
 
 /// The built-in agent an Antigravity session runs as: the runtime's name.
 pub const ANTIGRAVITY_AGENT: &str = "antigravity";
+
+/// Antigravity's models, `(model, label)`, in agy's order, as its last
+/// session offered them: its default, [`ANTIGRAVITY_DEFAULT`], is not
+/// first.
+pub const ANTIGRAVITY_MODELS: [(&str, &str); 3] = [
+    ("gemini-4-flash", "Gemini 4 Flash"),
+    ("gemini-4-neon", "Gemini 4 Neon"),
+    ("claude-sonnet-5", "Claude Sonnet 5 (Thinking)"),
+];
+
+/// The model Antigravity's last session opened on.
+pub const ANTIGRAVITY_DEFAULT: &str = "gemini-4-neon";
 
 /// Why `rho/runtime/list` says this machine can't run Antigravity.
 pub const ANTIGRAVITY_UNAVAILABLE: &str = "Antigravity isn't installed on this machine.";
@@ -98,11 +125,11 @@ pub fn claude_default() -> ModelRef {
     claude_model(CLAUDE_MODELS[0].0)
 }
 
-/// The one model an Antigravity session offers, which it opens on.
-fn antigravity_default() -> ModelRef {
+/// Antigravity's model `name`.
+pub fn antigravity_model(name: &str) -> ModelRef {
     ModelRef {
         provider: ANTIGRAVITY_PROVIDER.to_owned(),
-        model: "default".to_owned(),
+        model: name.to_owned(),
     }
 }
 
@@ -135,33 +162,59 @@ fn model_runtime(model: &ModelRef) -> AgentRuntime {
         .unwrap_or(AgentRuntime::Rho)
 }
 
-/// The models a session on `runtime`, an agent's, offers, its default
-/// first; none for rho's own loop, whose options list its own.
-fn offered(runtime: AgentRuntime) -> Vec<ModelChoice> {
+/// The models a session on an agent's runtime running `current` offers,
+/// as rho reports one: `current` alone, named by its id.
+fn offered(current: &ModelRef) -> Vec<ModelChoice> {
+    vec![ModelChoice {
+        model: current.clone(),
+        label: current.model.clone(),
+    }]
+}
+
+/// The model a session on `runtime`, an agent's, opens on: Claude Code's
+/// default, or agy's own `default`, as rho names the model an agent picks;
+/// `None` for rho's own loop.
+fn opening_model(runtime: AgentRuntime) -> Option<ModelRef> {
     match runtime {
-        AgentRuntime::ClaudeCli => claude_models(),
-        AgentRuntime::Antigravity => vec![ModelChoice {
-            model: antigravity_default(),
-            label: "Default".to_owned(),
-        }],
-        _ => Vec::new(),
+        AgentRuntime::ClaudeCli => Some(claude_default()),
+        AgentRuntime::Antigravity => Some(antigravity_model("default")),
+        _ => None,
     }
 }
 
 /// What `rho/runtime/list` answers: every runtime, rho's first.
-fn runtime_list() -> RuntimeListResponse {
+fn runtime_list(antigravity: Antigravity) -> RuntimeListResponse {
     let claude = RuntimeModels::Static {
         models: claude_models(),
         default: claude_default(),
     };
-    RuntimeListResponse::new(vec![
-        RuntimeInfo::new(AgentRuntime::Rho, None, RuntimeModels::ModelList),
-        RuntimeInfo::new(AgentRuntime::ClaudeCli, None, claude),
-        RuntimeInfo::new(
+    let antigravity = match antigravity {
+        Antigravity::Missing => RuntimeInfo::new(
             AgentRuntime::Antigravity,
             Some(ANTIGRAVITY_UNAVAILABLE.to_owned()),
             RuntimeModels::Unlisted,
         ),
+        Antigravity::Installed => {
+            let models = ANTIGRAVITY_MODELS
+                .iter()
+                .map(|(name, label)| ModelChoice {
+                    model: antigravity_model(name),
+                    label: (*label).to_owned(),
+                })
+                .collect();
+            let seen = RuntimeModels::LastSeen {
+                models,
+                default: antigravity_model(ANTIGRAVITY_DEFAULT),
+                // 2026-01-01, as the fake's saved sessions; rho-ui reads none.
+                seen_at: 1_767_225_600,
+            };
+            RuntimeInfo::new(AgentRuntime::Antigravity, None, seen)
+        }
+    };
+    RuntimeListResponse::new(vec![
+        RuntimeInfo::new(AgentRuntime::Rho, None, RuntimeModels::ModelList),
+        RuntimeInfo::new(AgentRuntime::ClaudeCli, None, claude),
+        antigravity,
     ])
 }
 
@@ -325,7 +378,7 @@ pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
             auth: model_provider(settings.engine)
                 .unwrap_or_default()
                 .to_owned(),
-            available: offered(settings.engine),
+            available: offered(&settings.model),
         },
         reasoning: Some(ReasoningOptions {
             current: settings.reasoning,
@@ -349,15 +402,16 @@ pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
 /// The runtime a `rho/session/new` that names `asked` and `agent` opens
 /// its session on, as rho picks it: an agent's runtime runs only its
 /// built-in agent, and rho's own loop any agent but those; with no
-/// runtime, the agent's own, rho's for any but a built-in one. One this
-/// machine can't run is refused, as rho #2197 does, with why the runtime
-/// list says.
+/// runtime, the agent's own, rho's for any but a built-in one. Antigravity,
+/// when this machine is missing it, is refused, as rho #2197 does, with
+/// why the runtime list says.
 pub(super) fn opened_on(
     asked: Option<AgentRuntime>,
     agent: Option<&str>,
+    antigravity: Antigravity,
 ) -> Result<AgentRuntime, RpcError> {
     let runtime = picked(asked, agent)?;
-    if runtime == AgentRuntime::Antigravity {
+    if antigravity == Antigravity::Missing && runtime == AgentRuntime::Antigravity {
         return Err(RpcError::new(
             ErrorCode::SessionOpenFailed,
             format!("could not open session: {ANTIGRAVITY_UNAVAILABLE}"),
@@ -409,7 +463,7 @@ impl State {
                 "this rho daemon does not serve rho/runtime/list",
             ));
         }
-        Ok(runtime_list())
+        Ok(runtime_list(self.antigravity))
     }
 
     /// Refuses, typed, what session `id`'s engine can't do. It leaves a
@@ -458,8 +512,8 @@ impl FakeSession {
         if let Some(agent) = built_in_agent(engine) {
             agent.clone_into(&mut self.agent);
         }
-        if let Some(model) = offered(engine).into_iter().next() {
-            self.settings.model = model.model;
+        if let Some(model) = opening_model(engine) {
+            self.settings.model = model;
         }
     }
 

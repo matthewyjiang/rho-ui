@@ -85,23 +85,50 @@ impl RuntimeInfo {
         &self.models
     }
 
-    /// `None` for a runtime a newer daemon added, or whose models it lists
-    /// in a way this build can't read.
+    /// `None` for a runtime a newer daemon added. Models a newer daemon
+    /// lists in a way this build can't read are read as unlisted, as rho's
+    /// protocol says, so the runtime still offers its default.
     pub(crate) fn from_wire(info: &rho_protocol::RuntimeInfo) -> Option<Self> {
+        let runtime = Runtime::from_wire(info.runtime)?;
         let models = match &info.models {
             rho_protocol::RuntimeModels::ModelList => RuntimeModels::Session,
-            rho_protocol::RuntimeModels::Static { models, default } => RuntimeModels::Listed {
-                models: models.iter().map(ModelChoice::from_wire).collect(),
-                default: ModelRef::from_wire(default),
-            },
+            rho_protocol::RuntimeModels::Static { models, default }
+            | rho_protocol::RuntimeModels::LastSeen {
+                models, default, ..
+            } => RuntimeModels::listed(models, default),
             rho_protocol::RuntimeModels::Unlisted => RuntimeModels::Unlisted,
-            _ => return None,
+            _ => {
+                warn_unread_models(runtime);
+                RuntimeModels::Unlisted
+            }
         };
         Some(Self {
-            runtime: Runtime::from_wire(info.runtime)?,
+            runtime,
             unavailable: info.unavailable.clone(),
             models,
         })
+    }
+}
+
+/// Says, once per run for each runtime, that a newer daemon listed
+/// `runtime`'s models in a way this build can't read, which is why the
+/// picker offers its default alone.
+#[expect(
+    clippy::print_stderr,
+    reason = "rho-ui has no log; stderr reaches the terminal or the journal"
+)]
+fn warn_unread_models(runtime: Runtime) {
+    static WARNED: std::sync::Mutex<Vec<Runtime>> = std::sync::Mutex::new(Vec::new());
+    let mut warned = WARNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !warned.contains(&runtime) {
+        warned.push(runtime);
+        eprintln!(
+            "rho-ui: the daemon lists {}'s models in a way this rho-ui can't read; \
+             it offers the runtime's default alone",
+            runtime.label()
+        );
     }
 }
 
@@ -111,10 +138,12 @@ impl RuntimeInfo {
 pub enum RuntimeModels {
     /// rho's own: the models a session on rho lists in its options.
     Session,
-    /// A list that ships with rho; a new session opens on `default`, and
-    /// takes another as a model change once it opened.
+    /// A list that ships with rho, or the models the runtime offered the
+    /// last new session rho opened on it, which may have changed since
+    /// (Antigravity's). A new session opens on `default`, and takes another
+    /// as a model change once it opened.
     Listed {
-        /// Every model on the list, `default` first.
+        /// Every model on the list, `default` first when it is on it.
         models: Vec<ModelChoice>,
         /// The one a new session opens on.
         default: ModelRef,
@@ -122,6 +151,19 @@ pub enum RuntimeModels {
     /// Known only once a session on the runtime runs, which opens on the
     /// runtime's own default.
     Unlisted,
+}
+
+impl RuntimeModels {
+    /// `models` with `default` moved first: rho ships its lists that way,
+    /// and an agent offers its models in its own order.
+    fn listed(models: &[rho_protocol::ModelChoice], default: &rho_protocol::ModelRef) -> Self {
+        let default = ModelRef::from_wire(default);
+        let mut models: Vec<ModelChoice> = models.iter().map(ModelChoice::from_wire).collect();
+        if let Some(ix) = models.iter().position(|choice| choice.model() == &default) {
+            models[..=ix].rotate_right(1);
+        }
+        Self::Listed { models, default }
+    }
 }
 
 /// Something a session may do that the runtime running it may not.
@@ -228,6 +270,57 @@ impl Engine {
                     Some((Capability::from_wire(status.capability)?, why))
                 })
                 .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_protocol::{AgentRuntime, ModelChoice as WireChoice, ModelRef as WireRef};
+
+    use super::*;
+
+    fn wire_choice(model: &str) -> WireChoice {
+        WireChoice {
+            model: WireRef {
+                provider: "antigravity".to_owned(),
+                model: model.to_owned(),
+            },
+            label: model.to_uppercase(),
+        }
+    }
+
+    /// Antigravity's models as the daemon last saw them list with the
+    /// default first, whatever order agy offered them in; models listed in
+    /// a way this build can't read keep the runtime, on its default alone.
+    #[test]
+    fn antigravity_models_read_from_the_wire() {
+        let last_seen = rho_protocol::RuntimeModels::LastSeen {
+            models: vec![
+                wire_choice("flash"),
+                wire_choice("neon"),
+                wire_choice("pro"),
+            ],
+            default: wire_choice("neon").model,
+            seen_at: 1_767_225_600,
+        };
+        let listed = RuntimeModels::Listed {
+            models: ["neon", "flash", "pro"]
+                .map(|model| ModelChoice::from_wire(&wire_choice(model)))
+                .to_vec(),
+            default: ModelRef::new("antigravity", "neon"),
+        };
+        for (models, expected) in [
+            (last_seen, listed),
+            (
+                rho_protocol::RuntimeModels::Unknown,
+                RuntimeModels::Unlisted,
+            ),
+        ] {
+            let info = rho_protocol::RuntimeInfo::new(AgentRuntime::Antigravity, None, models);
+            let read = RuntimeInfo::from_wire(&info).expect("Antigravity is a known runtime");
+            assert_eq!(read.runtime(), Runtime::Antigravity);
+            assert_eq!(read.models(), &expected);
         }
     }
 }

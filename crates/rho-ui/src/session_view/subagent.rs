@@ -305,7 +305,9 @@ impl SessionView {
     pub(super) fn render_subagent_status(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let label = runs_as(
             self.session.agent(),
-            self.session.options().and_then(model_summary),
+            self.session
+                .options()
+                .and_then(|options| model_summary(options, self.session.engine())),
         );
         let later = self.as_subagent().is_some_and(|subagent| {
             subagent.writer == Writer::Run && subagent.continuable() && !subagent.kept

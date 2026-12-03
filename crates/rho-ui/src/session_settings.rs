@@ -42,8 +42,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     Capability, Choices, Daemon, Engine, ModelChoice, ModelRef, OptionChange, PermissionMode,
-    ReasoningLevel, Runtime, RuntimeInfo, SessionId, SessionOptions, StartedSessionChange,
-    StartedSessionDefaults,
+    ReasoningLevel, Runtime, RuntimeInfo, RuntimeModels, SessionId, SessionOptions,
+    StartedSessionChange, StartedSessionDefaults,
 };
 
 use crate::design::{ghost_on_secondary, space, CHROME};
@@ -232,6 +232,27 @@ impl SessionSettings {
         cx: &mut Context<'_, Self>,
     ) {
         self.request(Change::Own(OptionChange::Model(model)), window, cx);
+    }
+
+    /// The label of the session's model: the runtime list's, as the picker
+    /// shows it, where it lists the model; else the options'.
+    fn model_label<'a>(&'a self, options: &'a SessionOptions) -> Option<&'a str> {
+        let current = options.model().current();
+        let runtime = self.runtime();
+        let listed = self
+            .runtimes
+            .iter()
+            .flat_map(|listed| &listed.runtimes)
+            .filter(|info| info.runtime() == runtime)
+            .find_map(|info| match info.models() {
+                RuntimeModels::Listed { models, .. } => {
+                    models.iter().find(|choice| choice.model() == current)
+                }
+                RuntimeModels::Session | RuntimeModels::Unlisted => None,
+            });
+        listed
+            .or_else(|| options.model().current_choice())
+            .map(ModelChoice::label)
     }
 
     /// The session's runtime: as its engine says, else the one it was
@@ -480,7 +501,12 @@ impl SessionSettings {
                 .unavailable(Capability::Delegation)
                 .is_none()
         });
-        let runtime = settings.runtime();
+        let label = summary(
+            settings.runtime(),
+            settings.model_label(&options),
+            &options,
+            &settings.engine,
+        );
         let applies = settings.started_applies();
         let list = settings.models.as_ref()?.list.clone();
         let focus = list.focus_handle(cx);
@@ -505,7 +531,7 @@ impl SessionSettings {
                         .when(options.fast_mode() == Some(true), |this| {
                             this.icon(Lucide::Zap).tooltip("Fast mode")
                         })
-                        .label(summary(runtime, &options))
+                        .label(label)
                         .dropdown_caret(true)
                         .disabled(availability == Availability::Disabled),
                 )
@@ -524,10 +550,15 @@ impl SessionSettings {
     }
 }
 
-/// The panel button's label: [`model_summary`], after the runtime's name
-/// when it isn't rho's, or "Settings" when there is none.
-fn summary(runtime: Runtime, options: &SessionOptions) -> SharedString {
-    let model = model_summary(options);
+/// The panel button's label: [`summary_of`] `model`, after the runtime's
+/// name when it isn't rho's, or "Settings" when there is none.
+fn summary(
+    runtime: Runtime,
+    model: Option<&str>,
+    options: &SessionOptions,
+    engine: &Engine,
+) -> SharedString {
+    let model = summary_of(model, options, engine);
     match (runtime, model) {
         (Runtime::Rho, model) => model.unwrap_or_else(|| "Settings".into()),
         (runtime, Some(model)) => format!("{} · {model}", runtime.label()).into(),
@@ -535,12 +566,24 @@ fn summary(runtime: Runtime, options: &SessionOptions) -> SharedString {
     }
 }
 
-/// "Claude Opus 5.5 · High": the model and its reasoning level, when the
-/// options name either. Fast mode is the panel button's icon instead.
-pub(crate) fn model_summary(options: &SessionOptions) -> Option<SharedString> {
+/// "Claude Opus 5.5 · High": [`summary_of`] the model as the options
+/// label it.
+pub(crate) fn model_summary(options: &SessionOptions, engine: &Engine) -> Option<SharedString> {
     let model = options.model().current_choice().map(ModelChoice::label);
+    summary_of(model, options, engine)
+}
+
+/// `model`, then the reasoning level, when the options name either. A
+/// runtime that sets its own reasoning, as Claude Code and Antigravity do,
+/// leaves it out. Fast mode is the panel button's icon instead.
+fn summary_of(
+    model: Option<&str>,
+    options: &SessionOptions,
+    engine: &Engine,
+) -> Option<SharedString> {
     let reasoning = options
         .reasoning()
+        .filter(|_| engine.unavailable(Capability::ModelSettings).is_none())
         .map(|reasoning| reasoning.current().label());
     let parts: Vec<&str> = model.into_iter().chain(reasoning).collect();
     (!parts.is_empty()).then(|| parts.join(" · ").into())

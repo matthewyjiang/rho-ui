@@ -1,9 +1,9 @@
 //! Sessions on another runtime than rho's own loop: the composer's model
-//! picker, grouped by runtime, which opens a new session on Claude Code;
-//! what such a session greys out; and the one whose conversation Claude
-//! Code couldn't restore (`fake_daemon/runtimes.rs`).
+//! picker, grouped by runtime, which opens a new session on Claude Code or
+//! Antigravity; what such a session greys out; and the one whose
+//! conversation Claude Code couldn't restore (`fake_daemon/runtimes.rs`).
 
-use rho_ui_core::fake_daemon::{runtimes::LOST_PROMPT, RuntimeMethods};
+use rho_ui_core::fake_daemon::{runtimes::LOST_PROMPT, Antigravity, RuntimeMethods};
 use rho_ui_core::Runtime;
 
 use super::*;
@@ -11,6 +11,11 @@ use super::*;
 /// Claude Code's model `name`, as rho-ui names it.
 fn claude(name: &str) -> ModelRef {
     ModelRef::new("claude-code", name)
+}
+
+/// Antigravity's model `name`, as rho-ui names it.
+fn agy(name: &str) -> ModelRef {
+    ModelRef::new("antigravity", name)
 }
 
 /// Shoots the window as `step` once the search field's spinner, which
@@ -63,7 +68,11 @@ fn draft_on_claude(ui: &mut Harness, name: &str) {
 /// its reasoning; another of Claude Code's models switches it.
 #[test]
 fn a_claude_code_model_starts_a_claude_code_session() {
-    let mut ui = Harness::start("runtime-picker", Script::default());
+    let script = Script {
+        antigravity: Antigravity::Missing,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("runtime-picker", script);
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
@@ -149,6 +158,47 @@ fn a_claude_code_model_starts_a_claude_code_session() {
             .options()
             .is_some_and(|options| options.model().current() == &sonnet)
     });
+}
+
+/// Antigravity's models, as its last session offered them, list in a new
+/// session's picker under its name; picking one reopens the draft's
+/// session on Antigravity with that model. Its picker then lists agy's
+/// models as its own, though the session offers only the one it runs, and
+/// another of them switches it.
+#[test]
+fn an_antigravity_model_starts_an_antigravity_session() {
+    let mut ui = Harness::start("runtime-antigravity", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.open_draft();
+    ui.click("config-panel");
+    ui.wait_until("the runtimes", |window, _, _| {
+        is_visible(window, "model-runtime-claude-code")
+    });
+    // The runtime's name matches its whole section.
+    ui.act(|window, cx| window.input("antigravity", cx));
+    ui.wait_until("Antigravity's models", |window, _, _| {
+        is_visible(window, "model-antigravity/gemini-4-flash")
+            && !is_visible(window, "model-fake/small")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "model-reason-antigravity")));
+    shoot_settled(&mut ui, "draft");
+
+    ui.click("model-antigravity/gemini-4-flash");
+    wait_for_draft_on(&mut ui, Runtime::Antigravity, Some(&agy("gemini-4-flash")));
+    assert_eq!(ui.fake().asked_runtime(), Some(Runtime::Antigravity));
+    // The button names the model as the list does, without the reasoning
+    // agy sets itself.
+    ui.wait_for_label("config-panel", "Antigravity · Gemini 4 Flash");
+
+    ui.click("config-panel");
+    ui.wait_until("agy's models as the session's own", |window, _, _| {
+        is_visible(window, "model-antigravity/claude-sonnet-5")
+    });
+    shoot_settled(&mut ui, "open");
+    ui.click("model-antigravity/claude-sonnet-5");
+    wait_for_draft_on(&mut ui, Runtime::Antigravity, Some(&agy("claude-sonnet-5")));
 }
 
 /// A Claude Code session whose own copy of the conversation is gone takes
