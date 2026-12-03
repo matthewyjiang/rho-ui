@@ -24,7 +24,7 @@ use gpui_kit::{
 use rho_ui_core::agent_settings::{
     ListedModels, ModelSelection, SettingChange, SettingKey, SettingValue,
 };
-use rho_ui_core::{AuthKind, AuthStatus, ModelRef, CONVERSATION_MODEL};
+use rho_ui_core::{AuthKind, AuthStatus, DaemonError, ModelRef, CONVERSATION_MODEL};
 
 use crate::auths::{Auths, AuthsEvent, Profiles, Providers};
 use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
@@ -32,8 +32,8 @@ use crate::rho_install::{last_lines, Change, Installs, Offer};
 use crate::rho_settings::{Loaded, RhoSettings};
 use crate::sign_in::{key_box, save_key};
 use machine::{
-    Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Model, Place, Provider, Rho,
-    Scope,
+    ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Model, Place,
+    Provider, Rho, Scope,
 };
 
 /// One machine's journey under way, with what it keeps for its steps.
@@ -515,20 +515,22 @@ impl Onboarding {
         let address = under.address.read(cx).value().trim().to_owned();
         let typed = key.then(|| under.key.read(cx).value().trim().to_owned());
         let auths = self.auths.read(cx);
+        let other = |why: &str| ConnectFailed::Other(why.to_owned());
         let daemon = match (auths.daemon(machine), address.is_empty(), typed.as_deref()) {
-            (None, ..) => Err("Rho isn't connected."),
-            (_, true, _) => Err("Enter the server's address."),
-            (_, _, Some("")) => Err("Enter a key."),
+            (None, ..) => Err(other("Rho isn't connected.")),
+            (_, true, _) => Err(ConnectFailed::Address(
+                "Enter the server's address.".to_owned(),
+            )),
+            (_, _, Some("")) => Err(other("Enter a key.")),
             _ if auths.is_busy(machine, &auth) => {
-                Err("A sign-in to this provider is under way. Try again.")
+                Err(other("A sign-in to this provider is under way. Try again."))
             }
             (Some(daemon), ..) => Ok(daemon),
         };
         let daemon = match daemon {
             Ok(daemon) => daemon,
-            Err(why) => {
-                let answer = Err(why.to_owned());
-                self.send(machine, Event::EndpointAnswered(answer), window, cx);
+            Err(failed) => {
+                self.send(machine, Event::EndpointAnswered(Err(failed)), window, cx);
                 return;
             }
         };
@@ -539,15 +541,26 @@ impl Onboarding {
         }
         let id = machine.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
+            // The address is to blame if rho refuses it or nothing answers
+            // there; a key refused is the key's.
+            let at_address = |error: DaemonError| ConnectFailed::Address(error.to_string());
             let answer = async {
-                daemon.set_provider_endpoint(&provider, &address).await?;
+                daemon
+                    .set_provider_endpoint(&provider, &address)
+                    .await
+                    .map_err(at_address)?;
                 if let Some(typed) = &typed {
-                    daemon.save_key(&auth, typed).await?;
+                    daemon
+                        .save_key(&auth, typed)
+                        .await
+                        .map_err(|error| ConnectFailed::Other(error.to_string()))?;
                 }
-                daemon.refresh_provider_models(&provider, &auth).await
+                daemon
+                    .refresh_provider_models(&provider, &auth)
+                    .await
+                    .map_err(at_address)
             }
-            .await
-            .map_err(|error| error.to_string());
+            .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if typed.is_some() {
                     this.auths.update(cx, |auths, cx| auths.refresh(&id, cx));
