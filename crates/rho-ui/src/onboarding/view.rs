@@ -1,7 +1,8 @@
 //! The onboarding's screens: one per [`Step`], large type on an empty
 //! page, a Back at the top left where the step has one, and the journey's
-//! progress dots at the bottom. They draw the step and send the user's
-//! events to [`Onboarding`]; they decide nothing.
+//! progress dots at the bottom. A step's list scrolls in what the window
+//! leaves it, between the title and the step's buttons. They draw the
+//! step and send the user's events to [`Onboarding`]; they decide nothing.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -11,6 +12,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputGroup, InputState},
     radio::Radio,
+    scroll::ScrollableElement as _,
     spinner::Spinner,
     tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size,
@@ -126,7 +128,9 @@ pub(crate) fn render(
     };
     let theme = cx.theme();
     Some(
-        div()
+        // The step takes what the dots leave it, so a list's rows scroll
+        // above them.
+        v_flex()
             .id("onboarding")
             .test_support()
             .relative()
@@ -134,7 +138,8 @@ pub(crate) fn render(
             .bg(theme.background)
             .child(
                 v_flex()
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
                     .items_center()
                     .when(centered, gpui_kit::Styled::justify_center)
                     .when(!centered, |this| this.pt(rems(6.)))
@@ -143,11 +148,20 @@ pub(crate) fn render(
                         v_flex()
                             .w_full()
                             .max_w(COLUMN)
+                            .min_h_0()
                             .gap(rems(1.25))
                             .when(centered, gpui_kit::Styled::items_center)
                             .when_some(chip, |this, chip| this.child(machine_chip(chip, cx)))
                             .child(body),
                     ),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .justify_center()
+                    .pt(rems(1.25))
+                    .pb(rems(1.75))
+                    .child(progress(dots, cx)),
             )
             .when(back, |this| {
                 this.child(
@@ -161,14 +175,6 @@ pub(crate) fn render(
                     ),
                 )
             })
-            .child(
-                h_flex()
-                    .absolute()
-                    .bottom(rems(1.75))
-                    .w_full()
-                    .justify_center()
-                    .child(progress(dots, cx)),
-            )
             .into_any_element(),
     )
 }
@@ -406,32 +412,34 @@ impl Ui {
                     cx,
                 )
             });
-        v_flex()
-            .gap(rems(1.25))
-            .child(heading("Choose a provider"))
-            .child(v_flex().gap(space::SIBLING).children(rows))
-            .when(others, |this| {
-                this.child(
-                    h_flex().child(
-                        Button::new("onboarding-more")
-                            .ghost()
-                            .small()
-                            .label(if more {
-                                "Fewer providers"
-                            } else {
-                                "More providers"
-                            })
-                            .icon(if more {
-                                Lucide::ChevronUp
-                            } else {
-                                Lucide::ChevronDown
-                            })
-                            .on_click(self.on(Event::ToggleMore)),
-                    ),
-                )
-            })
-            .child(actions().child(self.primary("Continue", cx)))
-            .into_any_element()
+        list_step(
+            "Choose a provider",
+            "onboarding-providers",
+            &self.machine,
+            rows,
+        )
+        .when(others, |this| {
+            this.child(
+                h_flex().child(
+                    Button::new("onboarding-more")
+                        .ghost()
+                        .small()
+                        .label(if more {
+                            "Fewer providers"
+                        } else {
+                            "More providers"
+                        })
+                        .icon(if more {
+                            Lucide::ChevronUp
+                        } else {
+                            Lucide::ChevronDown
+                        })
+                        .on_click(self.on(Event::ToggleMore)),
+                ),
+            )
+        })
+        .child(actions().child(self.primary("Continue", cx)))
+        .into_any_element()
     }
 
     /// The provider's ways to sign in, as tabs, `method` selected; none
@@ -621,11 +629,7 @@ impl Ui {
                 cx,
             )
         });
-        let rows: Vec<AnyElement> = rows.collect();
-        v_flex()
-            .gap(rems(1.25))
-            .child(heading("Choose a model"))
-            .child(v_flex().gap(space::SIBLING).children(rows))
+        list_step("Choose a model", "onboarding-models", &self.machine, rows)
             .when_some(
                 match save {
                     Save::Failed(why) => Some(why.clone()),
@@ -758,6 +762,32 @@ fn logo_tile(id: &str, name: &str, cx: &App) -> impl IntoElement {
                 name.chars().next().map(String::from).unwrap_or_default(),
             )),
     }
+}
+
+/// A step of `title` and its `rows`, which scroll in the height the title
+/// and what the caller adds under them leave. It may shrink below its
+/// content (`min_h_0`), as must every flex item around it, or the rows
+/// push the buttons out of the window instead of scrolling. The rows keep
+/// their scroll by `list` and its machine, so each machine's list has its
+/// own.
+fn list_step(
+    title: &'static str,
+    list: &'static str,
+    machine: &MachineId,
+    rows: impl IntoIterator<Item = AnyElement>,
+) -> gpui_kit::Div {
+    let id = SharedString::from(format!("{list}-{machine}"));
+    v_flex()
+        .min_h_0()
+        .gap(rems(1.25))
+        .child(heading(title))
+        .child(
+            v_flex()
+                .gap(space::SIBLING)
+                .children(rows)
+                .overflow_y_scrollbar()
+                .id(id),
+        )
 }
 
 /// Whether a row is the one picked.

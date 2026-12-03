@@ -40,6 +40,28 @@ pub const LOGIN_CODE: &str = "FAKE-CODE";
 /// The key [`KEY_AUTH`] has saved when it starts signed in.
 pub const SAVED_KEY: &str = "fake-key-0";
 
+/// The providers listed after Ollama, as `(id, name)`: with them, the
+/// list is longer than a window shows at once, as rho's is.
+const MORE_PROVIDERS: [(&str, &str); 10] = [
+    ("anthropic", "Anthropic"),
+    ("gemini", "Google Gemini"),
+    ("github-copilot", "GitHub Copilot"),
+    ("kimi-code", "Kimi Code"),
+    ("minimax", "MiniMax"),
+    ("moonshot", "Moonshot AI"),
+    ("opencode-go", "OpenCode Go"),
+    ("openrouter", "OpenRouter"),
+    ("qwen-token-plan", "Qwen Token Plan"),
+    ("xai", "xAI"),
+];
+
+/// Provider `id`, behind "More", signing in to `fake` with
+/// [`OTHER_KEY_AUTH`].
+fn other_key(id: &str, name: &str) -> ProviderEntry {
+    let key = SignInMethod::new(OTHER_KEY_AUTH, "fake", "API key", AuthKind::ApiKey);
+    ProviderEntry::new(id, name, vec![key])
+}
+
 /// The fake's credentials, and the login under way, if any.
 #[derive(Debug)]
 pub(super) struct FakeAuth {
@@ -169,10 +191,10 @@ impl FakeAuth {
     /// them, under real providers' IDs, which name their logos: `OpenAI`,
     /// popular, with an account first and an API key, then Mistral, behind
     /// "More", with [`OTHER_KEY_AUTH`], both signing in to provider `fake`,
-    /// and Ollama, whose every method needs its address first, as rho's
-    /// does.
+    /// Ollama, whose every method needs its address first, as rho's does,
+    /// and [`MORE_PROVIDERS`], like Mistral.
     pub(super) fn providers() -> Vec<ProviderEntry> {
-        vec![
+        let mut providers = vec![
             ProviderEntry::new(
                 "openai",
                 "OpenAI",
@@ -182,16 +204,7 @@ impl FakeAuth {
                 ],
             )
             .with_popular(),
-            ProviderEntry::new(
-                "mistral",
-                "Mistral",
-                vec![SignInMethod::new(
-                    OTHER_KEY_AUTH,
-                    "fake",
-                    "API key",
-                    AuthKind::ApiKey,
-                )],
-            ),
+            other_key("mistral", "Mistral"),
             ProviderEntry::new(
                 "ollama",
                 "Ollama",
@@ -204,7 +217,9 @@ impl FakeAuth {
                         .with_default_endpoint(OLLAMA_ADDRESS),
                 ],
             ),
-        ]
+        ];
+        providers.extend(MORE_PROVIDERS.iter().map(|&(id, name)| other_key(id, name)));
+        providers
     }
 
     pub(super) fn list(&self) -> Vec<AuthSummary> {
