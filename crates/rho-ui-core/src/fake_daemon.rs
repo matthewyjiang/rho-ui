@@ -244,7 +244,8 @@
 //! - `rho/provider/list` offers `OpenAI`, popular, signing in to
 //!   [`LOGIN_AUTH`] or [`KEY_AUTH`], then Mistral, with [`OTHER_KEY_AUTH`],
 //!   both signing in to `fake`, and Ollama, whose every way in needs its
-//!   address first, as rho's does, [`OLLAMA_ADDRESS`] by default. A
+//!   address first, as rho's does, [`OLLAMA_ADDRESS`] by default, then
+//!   ten more, more than a window shows at once, with [`OTHER_KEY_AUTH`]. A
 //!   refresh of `ollama` alone lists the models of a local Ollama server
 //!   there ([`FakeDaemon::stop_ollama`] stops it).
 //! - Sessions run on [`KEY_AUTH`], which takes an API key and is signed in

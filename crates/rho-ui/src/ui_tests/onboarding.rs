@@ -192,6 +192,75 @@ fn this_machine_sets_up_on_an_ollama_server() {
     });
 }
 
+/// In a window too short for every provider, the list scrolls under the
+/// title while More, Continue and the dots stay in reach: the last
+/// provider can be scrolled to, picked, and gone on from.
+#[test]
+fn a_short_window_scrolls_the_providers() {
+    use crate::onboarding::{Choice, Listing};
+    use gpui_kit::{point, ScrollDelta};
+    let fake = FakeDaemon::start(unset());
+    let machines = Machines {
+        window: Some(size(px(1200.), px(480.))),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("onboarding-short", fake.target(), Some(fake), machines);
+    ui.wait_until("the welcome", |window, _, _| {
+        is_visible(window, "onboarding-continue")
+    });
+    next(&mut ui);
+    ui.click("onboarding-more");
+    let app = ui.app.clone();
+    let (last, provider) = ui.cx.update(|cx| {
+        let Listing::Ready(choices) = app
+            .read(cx)
+            .onboarding()
+            .read(cx)
+            .providers(&MachineId::local(), cx)
+        else {
+            panic!("the providers are listed");
+        };
+        let last = format!("onboarding-provider-{}", choices.len() - 1);
+        let Choice { provider, .. } = choices.into_iter().last().expect("rho lists providers");
+        (last, provider)
+    });
+    ui.wait_until("every provider", |window, _, _| {
+        window.try_find(last.clone()).is_some()
+    });
+    ui.shot("providers");
+    ui.act(|window, _| {
+        assert!(
+            !is_visible(window, last.clone()),
+            "the list overflows the window"
+        );
+        for id in ["onboarding-more", "onboarding-continue", "onboarding-dots"] {
+            assert!(is_visible(window, id), "{id} stays in reach");
+        }
+    });
+
+    let down = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
+    ui.act(|window, cx| window.scroll("onboarding-provider-0", down, cx));
+    ui.wait_until("the last provider", |window, _, _| {
+        is_usable(window, last.clone())
+    });
+    ui.act(|window, cx| window.click(last.clone(), cx));
+    ui.wait_until("the last provider picked", |window, _, _| {
+        window
+            .try_find(format!("{last}-radio"))
+            .is_some_and(|radio| radio.checked() == Some(true))
+    });
+    ui.shot("provider-picked");
+
+    next(&mut ui);
+    ui.wait_until("its sign-in", |window, cx, app| {
+        let journey = app.onboarding().read(cx).journey(&MachineId::local());
+        matches!(
+            journey.map(Journey::step),
+            Some(Step::SignIn { provider: on, .. }) if *on == provider
+        ) && is_visible(window, "onboarding-key")
+    });
+}
+
 /// A remote machine that isn't set up sets up in the pane, named, when a
 /// draft starts on it, while this machine stays as it was. The draft's
 /// session, which rho refuses with no model, opens once it is set up. A refused key
