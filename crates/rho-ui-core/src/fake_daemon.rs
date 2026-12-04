@@ -719,6 +719,9 @@ pub enum OldOutputs {
     /// It ends with a turn whose read and edit carry an image and a diff
     /// rho defers at 16 KiB, for a client that asks it to.
     Big,
+    /// It ends with a turn whose read carries an 18 MB image, more than
+    /// one answer to `rho/session/tool_output` can carry.
+    Huge,
 }
 
 /// Whether the fake daemon's rho has a conversation model, the agent
@@ -3429,8 +3432,10 @@ fn old_session(script: &Script) -> FakeSession {
         old.say_cards("old-cards", cards::Sender::Typed);
         old.say("old-cards", "One test fails; the rest is good news.");
     }
-    if script.old_outputs == OldOutputs::Big {
-        deferral::big_outputs(&mut old);
+    match script.old_outputs {
+        OldOutputs::Small => {}
+        OldOutputs::Big => deferral::big_outputs(&mut old),
+        OldOutputs::Huge => deferral::huge_output(&mut old),
     }
     old.reload();
     old

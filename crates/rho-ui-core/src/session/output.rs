@@ -65,6 +65,21 @@ impl Deferred {
     pub fn item(&self) -> &OutputRef {
         &self.item
     }
+
+    /// Whether the item fits in one answer, and so can be fetched at all:
+    /// rho fails the call for one that doesn't, whose size shows it
+    /// beforehand. rho counts each item as `{"item":<ref>,"content":<item>}`
+    /// and a comma, against its `ANSWER_LIMIT`: one message
+    /// ([`rho_protocol::MAX_LINE_BYTES`]) less 4 KiB for the envelope.
+    /// rho-protocol doesn't export that limit yet.
+    pub fn fits_an_answer(&self) -> bool {
+        const ANSWER_LIMIT: usize = rho_protocol::MAX_LINE_BYTES - 4 * 1024;
+        // `{"item":`, `,"content":`, `}` and the comma.
+        const WRAPPER: usize = 8 + 11 + 1 + 1;
+        let item = serde_json::to_vec(&self.item.0).map_or(usize::MAX, |json| json.len());
+        let room = ANSWER_LIMIT.saturating_sub(WRAPPER.saturating_add(item));
+        u64::try_from(room).is_ok_and(|room| self.bytes <= room)
+    }
 }
 
 /// A [`Deferred`] item as [`crate::Daemon::tool_output`] fetched it, for
@@ -129,5 +144,26 @@ impl Session {
         };
         tool.unfetched = waiting.then(|| sent.clone());
         tool.content = tool_diff::tool_contents(sent, self.workspace.as_deref());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_protocol::{DeferredItem, DeferredKind, ToolOutputRef};
+
+    use super::Deferred;
+
+    /// An item fits an answer up to the byte rho's daemon allows it, the
+    /// ref and what wraps it counted: past that, rho refuses the call.
+    #[test]
+    fn an_item_fits_an_answer_as_rho_counts_it() {
+        let item = |bytes| {
+            let item = ToolOutputRef::new(format!("t1.{}", "0".repeat(32)));
+            Deferred::from_wire(DeferredItem::new(DeferredKind::Image, bytes, item))
+        };
+        // rho's ANSWER_LIMIT, less `{"item":"t1.<32>","content":}` and a comma.
+        let largest = 16 * 1024 * 1024 - 4 * 1024 - 58;
+        assert!(item(largest).fits_an_answer());
+        assert!(!item(largest + 1).fits_an_answer());
     }
 }

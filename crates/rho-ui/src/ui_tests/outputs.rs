@@ -110,6 +110,47 @@ fn output_the_daemon_dropped_says_it_is_gone() {
     ui.shot("gone");
 }
 
+/// An item too large for one answer says so up front, and is never asked
+/// for: rho would only fail the call.
+#[test]
+fn output_too_large_for_an_answer_says_so_without_asking() {
+    let script = Script {
+        old_outputs: OldOutputs::Huge,
+        ..Script::default()
+    };
+    let (_dir, remote, _sshd, mut ui) = open_old_on_box("outputs-huge", script);
+    let read = ui
+        .session()
+        .entries()
+        .iter()
+        .position(|entry| matches!(entry, Entry::Tool(tool) if tool.id() == "t-huge-read"))
+        .expect("the read");
+    ui.toggle_turn("worked-0");
+    ui.wait_until("the read", |window, _, _| {
+        is_visible(window, id(format!("step-{read}")))
+    });
+    ui.act(|window, cx| {
+        window
+            .within(id(format!("step-{read}")))
+            .click("step-line", cx);
+    });
+    ui.wait_until("the image too large", |window, _, _| {
+        window
+            .try_find(id(format!("deferred-{read}-0")))
+            .and_then(|item| {
+                item.label()
+                    .map(|label| label == "Too large to load · 18.0 MB")
+            })
+            .unwrap_or(false)
+    });
+    ui.act(|window, _| {
+        let retry = window.try_find(id(format!("deferred-{read}-0-retry")));
+        assert!(retry.is_none(), "no Retry");
+    });
+    assert_eq!(remote.output_reads(), 0, "never asked for");
+    ui.shot("too-large");
+}
+
 /// The element id `text`.
 fn id(text: String) -> ElementId {
     ElementId::Name(text.into())

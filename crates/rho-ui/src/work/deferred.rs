@@ -32,6 +32,8 @@ pub(crate) enum OutputFetch {
     /// The daemon no longer holds it, as after a rewind: asking again
     /// can't help.
     Gone,
+    /// It takes more than one answer can carry, so it isn't asked for.
+    TooLarge,
     /// It failed, as when the link dropped: Retry asks again.
     Failed,
 }
@@ -120,6 +122,11 @@ fn placeholder(
             let said = "No longer available";
             let icon = Icon::new(Lucide::CircleSlash).xsmall();
             (status.child(icon).child(said), said.to_owned())
+        }
+        OutputFetch::TooLarge => {
+            let said = format!("Too large to load · {size}");
+            let icon = Icon::new(Lucide::CircleSlash).xsmall();
+            (status.child(icon).child(said.clone()), said)
         }
         OutputFetch::Failed => {
             let said = "Couldn't load";

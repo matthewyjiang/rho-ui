@@ -221,6 +221,33 @@ pub(super) fn big_outputs(session: &mut FakeSession) {
     let _ = session.save();
 }
 
+/// A turn whose read carries an 18 MB image, past what one answer to
+/// `rho/session/tool_output` holds. "old" ends with it for
+/// [`super::OldOutputs::Huge`].
+pub(super) fn huge_output(session: &mut FakeSession) {
+    session.publish(user_message("u-huge", "Look at the scan"));
+    let _ = session.save();
+    let read = card(
+        ToolStatus::Completed,
+        ToolFamily::FileCommand,
+        ToolHeader::call("read_file", Some("scan.png".to_owned())),
+    );
+    session.tool(
+        &ToolCallId::new("t-huge-read"),
+        ("read_file(scan.png)", ToolKind::Read),
+        ToolStatus::Completed,
+        // Never fetched, so never decoded.
+        vec![ToolContent::Image {
+            mime_type: "image/png".to_owned(),
+            data: "A".repeat(18_000_000),
+        }],
+        read,
+    );
+    let _ = session.save();
+    session.say("r-huge", "The scan is too big to say much about.");
+    let _ = session.save();
+}
+
 /// `text` with each line numbered, as `read_file` shows a file.
 fn numbered(text: &str) -> String {
     text.lines()
