@@ -39,6 +39,7 @@ mod kinetic;
 mod leads;
 mod lightbox;
 mod local;
+mod logos;
 mod machine_icon;
 mod machines;
 mod mcp_status;
@@ -185,8 +186,6 @@ gpui_kit::assets::icon_assets!(
         Plug,
         Workflow,
         Bot,
-        // Antigravity's glyph in the model list (`session_settings/model_list.rs`).
-        Orbit,
         Cog,
         Square,
         Paperclip,
@@ -318,7 +317,7 @@ impl AssetSource for Assets {
         if let Some(font) = web::svg_font(path) {
             return Ok(Some(font));
         }
-        if let Some(bundled) = onboarding::view::asset(path) {
+        if let Some(bundled) = onboarding::view::asset(path).or_else(|| logos::asset(path)) {
             return Ok(Some(Cow::Borrowed(bundled)));
         }
         match ExtraIcons.load(path)? {

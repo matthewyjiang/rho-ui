@@ -862,8 +862,8 @@ fn setting_name(change: &Change) -> &'static str {
         Change::Own(OptionChange::Model(_)) => "model",
         Change::Own(OptionChange::Reasoning(_)) => "reasoning",
         Change::Own(OptionChange::FastMode(_)) => "fast mode",
-        Change::Started(StartedSessionChange::PermissionMode(_)) => "the started sessions' mode",
-        Change::Started(StartedSessionChange::Model { .. }) => "the started sessions' model",
+        Change::Started(StartedSessionChange::PermissionMode(_)) => "the child sessions' mode",
+        Change::Started(StartedSessionChange::Model { .. }) => "the child sessions' model",
     }
 }
 

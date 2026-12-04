@@ -8,7 +8,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
-    v_flex, ActiveTheme as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -61,7 +61,7 @@ pub(super) fn tab_label(shown: &Shown) -> SharedString {
 }
 
 /// What the scope switch's tab for them chooses for.
-const TAB: &str = "Sessions it starts";
+const TAB: &str = "Child sessions";
 
 /// The tab's content: [`tab_label`], with the runtime as its glyph rather
 /// than its name, which leaves the model more of the tab.
@@ -71,7 +71,7 @@ pub(super) fn tab_content(shown: &Shown) -> AnyElement {
             .min_w_0()
             .gap(space::PART)
             .child(format!("{TAB} ·"))
-            .child(Icon::new(glyph(runtime)).xsmall().flex_shrink_0())
+            .child(glyph(runtime).xsmall().flex_shrink_0())
             .child(div().min_w_0().truncate().child(shown.model.clone()))
             .into_any_element(),
         _ => div()

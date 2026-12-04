@@ -47,6 +47,7 @@ use rho_ui_core::{
 use super::panel::{PANEL_INSET, PANEL_WIDTH};
 use super::{Availability, SessionSettings};
 use crate::design::{space, LIST_ROW, TOOL};
+use crate::logos;
 use crate::model_refresh::{sentence, ModelRefresh};
 use crate::session_list::contains_ignore_case;
 
@@ -551,12 +552,14 @@ pub(super) fn lane(glyph: Option<Icon>, content: impl IntoElement) -> Div {
         .child(div().flex_1().min_w_0().child(content))
 }
 
-/// A runtime's glyph in the list's headings.
-pub(super) fn glyph(runtime: Runtime) -> Lucide {
+/// A runtime's glyph in the list's headings and the switch's tab: rho's
+/// bot for rho's own loop, else the runtime's brand mark (Claude's for
+/// Claude Code).
+pub(super) fn glyph(runtime: Runtime) -> Icon {
     match runtime {
-        Runtime::Rho => Lucide::Bot,
-        Runtime::ClaudeCode => Lucide::Asterisk,
-        Runtime::Antigravity => Lucide::Orbit,
+        Runtime::Rho => Icon::new(Lucide::Bot),
+        Runtime::ClaudeCode => Icon::empty().path(logos::CLAUDE),
+        Runtime::Antigravity => Icon::empty().path(logos::ANTIGRAVITY),
     }
 }
 
@@ -694,7 +697,7 @@ fn heading_item(heading: Heading, cx: &App) -> ListItem {
     .accessibility_label(heading.runtime.label())
     .child(lane(
         Some(
-            Icon::new(glyph(heading.runtime))
+            glyph(heading.runtime)
                 .text_color(theme.foreground)
                 .when(dim, |icon| icon.opacity(0.6)),
         ),
