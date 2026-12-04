@@ -106,6 +106,13 @@ keyring = "4.1.2"
 # address. `gateway` reads the default route.
 netdev = { version = "0.46.3", default-features = false, features = ["gateway"] }
 
+# Where keyring's store is the Secret Service: its errors, to tell a locked
+# keychain or a dismissed unlock prompt from its other refusals, which
+# keyring reports alike (`keychain.rs`). The version and features keyring's
+# store already builds.
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+secret-service = { version = "5.2", default-features = false, features = ["crypto-rust"] }
+
 # In a browser: its WebSocket and timer.
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys = "0.3"

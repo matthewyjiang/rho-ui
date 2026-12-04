@@ -23,6 +23,8 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
 
+pub use rho_protocol::BridgeToken;
+use rho_protocol::{BridgeUrl, Pairing, PairingError};
 use url::Url;
 
 /// A bridge's address as the user gave it: `ws://` or `wss://`, a host, a
@@ -43,25 +45,25 @@ impl BridgeAddress {
     pub fn parse(text: &str) -> Result<Self, &'static str> {
         let text = text.trim();
         if text.is_empty() {
-            return Err("Enter the bridge's address");
+            return Err("Enter the bridge's address.");
         }
         let with_scheme = if text.contains("://") {
             text.to_owned()
         } else {
             format!("ws://{text}")
         };
-        let mut url = Url::parse(&with_scheme).map_err(|_| "That isn't an address")?;
+        let mut url = Url::parse(&with_scheme).map_err(|_| "That isn't an address.")?;
         if !matches!(url.scheme(), "ws" | "wss") {
-            return Err("A bridge's address starts with ws:// or wss://");
+            return Err("A bridge's address starts with ws:// or wss://.");
         }
         if url.host().is_none() {
-            return Err("The address has no host");
+            return Err("The address has no host.");
         }
         if !url.username().is_empty() || url.password().is_some() {
-            return Err("The token goes in its own field, not in the address");
+            return Err("The token goes in its own field, not in the address.");
         }
         if url.query().is_some() || url.fragment().is_some() {
-            return Err("A bridge's address has no ? or #");
+            return Err("A bridge's address has no ? or #.");
         }
         if url.path() == "/" {
             url.set_path(ENDPOINT);
@@ -86,6 +88,12 @@ impl BridgeAddress {
         }
     }
 
+    /// The host and port, as the address writes them: the port only where
+    /// it isn't the scheme's, an IPv6 host in brackets.
+    pub fn authority(&self) -> &str {
+        self.0.authority()
+    }
+
     /// The port: the one given, else the scheme's.
     pub fn port(&self) -> u16 {
         self.0
@@ -96,6 +104,14 @@ impl BridgeAddress {
     /// The whole address, as the settings file keeps it.
     pub fn as_str(&self) -> &str {
         self.0.as_str()
+    }
+}
+
+/// rho's checked bridge URL, which holds to every rule [`BridgeAddress::parse`]
+/// checks.
+impl From<BridgeUrl> for BridgeAddress {
+    fn from(url: BridgeUrl) -> Self {
+        Self(Url::parse(url.as_str()).expect("rho's BridgeUrl is a URL"))
     }
 }
 
@@ -161,11 +177,74 @@ impl Network {
     }
 }
 
-/// Why `token`, as pasted, can't be a bridge's token: it travels in an
-/// HTTP header, so it is printable ASCII, without spaces.
-pub fn token_problem(token: &str) -> Option<&'static str> {
-    (token.is_empty() || !token.chars().all(|c| c.is_ascii_graphic()))
-        .then_some("That isn't a token.")
+/// What the user pasted to reach a bridge: the pairing string `rho daemon
+/// bridge setup` prints, or a token alone, from `rho daemon token rotate`,
+/// for a bridge run by hand. Read by rho's own [`Pairing`] and
+/// [`BridgeToken`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BridgePaste {
+    /// A pairing string: everything needed to add the machine.
+    Pairing {
+        /// The bridge's address.
+        address: BridgeAddress,
+        /// The bridge's token.
+        token: BridgeToken,
+        /// The machine's name, as it calls itself, without control
+        /// characters; empty when it gave none.
+        name: String,
+    },
+    /// A token alone, which needs the bridge's address beside it.
+    Token(BridgeToken),
+}
+
+impl BridgePaste {
+    /// Reads `text`, as pasted.
+    ///
+    /// # Errors
+    ///
+    /// Why `text` reaches no bridge, in words for the user.
+    pub fn read(text: &str) -> Result<Self, PasteProblem> {
+        match text.parse::<Pairing>() {
+            Ok(pairing) => Ok(Self::Pairing {
+                address: pairing.url.into(),
+                token: pairing.token,
+                name: pairing
+                    .name
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>()
+                    .trim()
+                    .to_owned(),
+            }),
+            Err(PairingError::NotPairing) => text
+                .parse::<BridgeToken>()
+                .map(Self::Token)
+                .map_err(|_| PasteProblem::NotPairing),
+            Err(PairingError::Newer { .. }) => Err(PasteProblem::Newer),
+            Err(_) => Err(PasteProblem::Damaged),
+        }
+    }
+
+    /// The token it carries.
+    pub fn token(&self) -> &BridgeToken {
+        match self {
+            Self::Pairing { token, .. } | Self::Token(token) => token,
+        }
+    }
+}
+
+/// Why pasted text reaches no bridge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PasteProblem {
+    /// Neither a pairing string nor a token.
+    #[error("That isn't a pairing string.")]
+    NotPairing,
+    /// A newer rho wrote it, in a shape this rho-ui can't read.
+    #[error("This pairing string needs a newer rho-ui.")]
+    Newer,
+    /// Only part of it was copied, or it was changed.
+    #[error("This pairing string is damaged. Copy all of it.")]
+    Damaged,
 }
 
 /// A local network, as rho-ui tells one from another when the user trusts
@@ -1115,6 +1194,51 @@ mod tests {
             "ws://devbox/ws?x=1",
         ] {
             assert!(BridgeAddress::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// What each paste reads as: rho's pairing string, a token alone, or
+    /// why it is neither, said so the user can fix it.
+    #[test]
+    fn a_paste_reads_as_a_pairing_string_or_a_token_alone() {
+        let token = format!("rho_daemon_{}", "0a".repeat(32));
+        let pairing = |url: &str, name: &str| {
+            Pairing::new(
+                url.parse().expect("a bridge's address"),
+                token.parse().expect("a bridge's token"),
+                name,
+            )
+            .to_string()
+        };
+        let paired = pairing("ws://100.101.102.103:8766", "dev\u{1b}[31mbox\n");
+        let Ok(BridgePaste::Pairing {
+            address,
+            token: read,
+            name,
+        }) = BridgePaste::read(&paired)
+        else {
+            panic!("a pairing string");
+        };
+        assert_eq!(address.as_str(), "ws://100.101.102.103:8766/ws");
+        assert_eq!(read.secret(), token);
+        assert_eq!(name, "dev[31mbox", "without control characters");
+        assert_eq!(address.authority(), "100.101.102.103:8766");
+
+        assert!(
+            matches!(BridgePaste::read(&format!(" {token}\n")), Ok(BridgePaste::Token(t)) if t.secret() == token)
+        );
+        let problem = |text: &str| BridgePaste::read(text).err();
+        assert_eq!(
+            problem(&paired[..paired.len() - 12]),
+            Some(PasteProblem::Damaged),
+            "cut short"
+        );
+        assert_eq!(
+            problem(&paired.replacen("rho_pair_1_", "rho_pair_2_", 1)),
+            Some(PasteProblem::Newer)
+        );
+        for other in ["ws://100.101.102.103:8766", "rho_daemon_short", "hello"] {
+            assert_eq!(problem(other), Some(PasteProblem::NotPairing), "{other}");
         }
     }
 
