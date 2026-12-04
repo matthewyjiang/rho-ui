@@ -886,18 +886,16 @@ pub(crate) enum Reach {
         )
     )]
     Local,
-    /// Another machine, over ssh or through `rho-ui serve`: the daemon is
+    /// Another machine, over ssh, its daemon's WebSocket bridge, or
+    /// `rho-ui serve`, from the desktop app or a browser: the daemon is
     /// asked for zstd. On emulated plane wifi, a 64 KiB replay window then
     /// takes 2.1 to 2.8 times fewer bytes than with ssh's zlib alone (55-60
     /// KB down to 20-29 KB), and paints in 3.9-4.0 s rather than 4.7-4.8 s
-    /// (medians of 5, sessions at the p50 and p90 of size). A browser build
-    /// reads none, so rho-protocol offers none there.
+    /// (medians of 5, sessions at the p50 and p90 of size). A rho 3.10
+    /// daemon sends plain lines. A bridge must run the daemon's own rho: a
+    /// 3.10 bridge passes the offer on to a 3.11 daemon, then can't read
+    /// its zstd, and the connection fails.
     Remote,
-    /// Another machine, through its daemon's WebSocket bridge, which
-    /// reads the daemon's lines plain and drops a compression offer: none
-    /// is made.
-    #[cfg(not(target_family = "wasm"))]
-    Bridge,
 }
 
 /// Completes rho's handshake as `hello` over `stream`, to the daemon
@@ -920,8 +918,6 @@ pub(crate) async fn handshake(
     let options = match reach {
         Reach::Local => HandshakeOptions::default(),
         Reach::Remote => HandshakeOptions::compressed(),
-        #[cfg(not(target_family = "wasm"))]
-        Reach::Bridge => HandshakeOptions::default(),
     };
     let (handshake, io) = Client::handshake_with_io_options(stream, hello, options);
     exec::spawn_io(io);

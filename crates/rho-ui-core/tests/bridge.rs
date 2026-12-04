@@ -27,9 +27,10 @@ fn target(address: BridgeAddress, keychain: &Keychain) -> DaemonTarget {
 }
 
 /// The token goes from the keychain to the bridge, and the daemon behind it
-/// answers. Each refusal names the field the user fixes: a token the
-/// bridge doesn't know (401) or none at all, and a host name it wasn't told
-/// to allow (403). `ws://` never carries the token to a private network
+/// answers, in binary frames of zstd once asked for it (unless
+/// `RHO_PROTOCOL_COMPRESSION` is `off`, which takes the offer back). Each
+/// refusal names the field the user fixes: a token the bridge doesn't know
+/// (401) or none at all, and a host name it wasn't told to allow (403). `ws://` never carries the token to a private network
 /// the user hasn't trusted, or to a public one: refused before any
 /// connection.
 #[test]
@@ -41,11 +42,20 @@ fn the_keychains_token_reaches_the_daemon_and_each_refusal_names_its_field() {
     let bridge = FakeBridge::start(fake.socket(), TOKEN);
     let keychain = keychain_with(TOKEN);
     block_on(async {
-        let (daemon, _events) = Daemon::connect(target(bridge.address(), &keychain))
+        let (daemon, _events) = within(
+            "the hello",
+            Box::pin(Daemon::connect(target(bridge.address(), &keychain))),
+        )
+        .await
+        .expect("the fake daemon answers through the bridge");
+        let sessions = within("a session list", daemon.list_sessions())
             .await
-            .expect("the fake daemon answers through the bridge");
-        let sessions = daemon.list_sessions().await.expect("a session list");
+            .expect("a session list");
         assert!(!sessions.is_empty(), "the fake daemon's saved sessions");
+        let offered = !rho_protocol::HandshakeOptions::compressed()
+            .compression
+            .is_empty();
+        assert_eq!(bridge.binary_frames() > 0, offered, "zstd when offered");
         assert!(
             !daemon.info().serves_host(),
             "a daemon without host calls has its sessions alone"
@@ -130,8 +140,7 @@ fn a_stalled_websocket_is_replaced_by_a_fresh_one_beside_it() {
         )
         .await
         .expect("a fresh WebSocket reaches the daemon");
-        fresh
-            .list_sessions()
+        within("a session list", fresh.list_sessions())
             .await
             .expect("the fresh WebSocket carries requests");
 
