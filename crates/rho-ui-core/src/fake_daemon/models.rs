@@ -190,6 +190,24 @@ impl FakeDaemon {
             .extend(model_choices(models));
     }
 
+    /// Lists `models` of `provider`, each a `(model, label)`, now, as a
+    /// sign-in to it does: every loaded session and model list reader
+    /// hears of it.
+    pub fn add_models(&self, provider: &str, models: &[(&str, &str)]) {
+        let mut state = self.service.lock();
+        state
+            .model_refresh
+            .released
+            .extend(models.iter().map(|&(model, label)| ModelChoice {
+                model: ModelRef {
+                    provider: provider.to_owned(),
+                    model: model.to_owned(),
+                },
+                label: label.to_owned(),
+            }));
+        state.add_released();
+    }
+
     /// From now on `rho/model/refresh` answers `lists` for the provider
     /// lists, as when a provider's fetch fails, or with `None` what it
     /// finds again. It adds the models released only if `lists` has

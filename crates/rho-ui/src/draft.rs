@@ -574,10 +574,9 @@ impl DraftView {
         };
         let picked = self.picked.take();
         let runtime = self.runtime;
-        let config = self
-            .rho_settings
-            .clone()
-            .map(|rho| (rho, self.cwd.machine.clone()));
+        let rho_settings = self.rho_settings.clone();
+        let auths = self.auths.clone();
+        let machine = self.cwd.machine.clone();
         let settings = cx.new(|cx| {
             let mut settings = SessionSettings::new(
                 daemon.clone(),
@@ -588,7 +587,8 @@ impl DraftView {
                 cx,
             );
             settings.set_opened_on(runtime, window, cx);
-            if let Some((rho_settings, machine)) = config {
+            settings.follow_providers(&auths, machine.clone(), window, cx);
+            if let Some(rho_settings) = rho_settings {
                 settings.follow_config(&rho_settings, machine, window, cx);
             }
             settings.sync_started(session.started_session_defaults(), window, cx);

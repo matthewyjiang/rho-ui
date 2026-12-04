@@ -35,9 +35,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, font, px, App, Context, Div, Entity, Font, IndentAdjustment, InteractiveElement as _,
-    IntoElement, LineFragment, LineWrapper, MouseButton, ParentElement as _, Pixels, Rems,
-    SharedString, Styled as _, Task, WeakEntity, Window,
+    div, font, px, AnyElement, App, Context, Div, Entity, Font, IndentAdjustment,
+    InteractiveElement as _, IntoElement, LineFragment, LineWrapper, MouseButton,
+    ParentElement as _, Pixels, Rems, SharedString, Styled as _, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     Capability, Engine, ModelChoice, ModelListKind, ModelRef, ModelRefreshOutcome,
@@ -48,6 +48,8 @@ use super::panel::{PANEL_INSET, PANEL_WIDTH};
 use super::{Availability, SessionSettings};
 use crate::design::{space, LIST_ROW, TOOL};
 use crate::logos;
+
+use super::providers::{ProviderLabel, ProviderNames};
 use crate::model_refresh::{sentence, ModelRefresh};
 use crate::session_list::contains_ignore_case;
 
@@ -121,6 +123,8 @@ pub(super) struct Catalog {
     pub(super) own_runtime: Runtime,
     pub(super) runtimes: Listing,
     pub(super) target: Target,
+    /// What rho's providers read as over their models.
+    pub(super) providers: ProviderNames,
     /// Whether a pick goes through: not while a change is on its way.
     pub(super) availability: Availability,
 }
@@ -173,8 +177,8 @@ enum HeadingState {
 enum Row {
     /// A runtime's name, first in its section.
     Heading(Heading),
-    /// A provider's name over its models.
-    Provider(SharedString),
+    /// A provider's label over its models.
+    Provider(ProviderLabel),
     /// Why its runtime's models can't be picked, after its heading: whole
     /// in [`ModelList::sections`], and once shown, up to [`REASON_LINES`]
     /// of its lines a row, each ending in a newline but the last.
@@ -235,7 +239,7 @@ impl Catalog {
                     runtime: Runtime::Rho,
                     state: HeadingState::Open,
                 }),
-                rows: by_provider(&self.own, rho),
+                rows: by_provider(&self.own, &self.providers, rho),
             },
         ];
         if let (StartedRuntimes::Any, Listing::Listed(listed)) = (runtimes, &self.runtimes) {
@@ -246,9 +250,11 @@ impl Catalog {
                     .filter(|info| info.runtime() != Runtime::Rho)
                     .map(|info| {
                         let runtime = info.runtime();
-                        other_section(info, &listed.rho_models, |model| Pick::Started {
-                            runtime,
-                            model: model.cloned(),
+                        other_section(info, &listed.rho_models, &self.providers, |model| {
+                            Pick::Started {
+                                runtime,
+                                model: model.cloned(),
+                            }
                         })
                     }),
             );
@@ -311,9 +317,11 @@ impl Catalog {
                     rows,
                 };
             }
-            return other_section(info, &runtimes.rho_models, |model| Pick::Runtime {
-                runtime,
-                model: model.cloned(),
+            return other_section(info, &runtimes.rho_models, &self.providers, |model| {
+                Pick::Runtime {
+                    runtime,
+                    model: model.cloned(),
+                }
             });
         }
         let reason = runtimes.engine.unavailable(Capability::SwitchModel);
@@ -327,7 +335,7 @@ impl Catalog {
             .into_iter()
             .collect();
         if matches!(info.models(), RuntimeModels::Session) {
-            rows.extend(by_provider(&models, pick));
+            rows.extend(by_provider(&models, &self.providers, pick));
         } else {
             rows.extend(
                 models
@@ -378,6 +386,7 @@ impl Catalog {
 fn other_section(
     info: &RuntimeInfo,
     rho_models: &[ModelChoice],
+    providers: &ProviderNames,
     pick: impl Fn(Option<&ModelRef>) -> Pick,
 ) -> Section {
     let runtime = info.runtime();
@@ -388,7 +397,9 @@ fn other_section(
         .into_iter()
         .collect();
     match info.models() {
-        RuntimeModels::Session => rows.extend(by_provider(rho_models, |model| pick(Some(model)))),
+        RuntimeModels::Session => rows.extend(by_provider(rho_models, providers, |model| {
+            pick(Some(model))
+        })),
         RuntimeModels::Listed { models, .. } => rows.extend(
             models
                 .iter()
@@ -433,9 +444,14 @@ fn model_row(choice: &ModelChoice, pick: Option<Pick>) -> Row {
     }
 }
 
-/// rho's models under their providers, each provider where its first
-/// model is, so the favorites' providers come first.
-fn by_provider(models: &[ModelChoice], pick: impl Fn(&ModelRef) -> Option<Pick>) -> Vec<Row> {
+/// rho's models under their providers, as `names` labels them, each
+/// provider where its first model is, so the favorites' providers come
+/// first.
+fn by_provider(
+    models: &[ModelChoice],
+    names: &ProviderNames,
+    pick: impl Fn(&ModelRef) -> Option<Pick>,
+) -> Vec<Row> {
     let mut providers: Vec<&str> = Vec::new();
     for choice in models {
         if !providers.contains(&choice.model().provider()) {
@@ -445,7 +461,7 @@ fn by_provider(models: &[ModelChoice], pick: impl Fn(&ModelRef) -> Option<Pick>)
     providers
         .into_iter()
         .flat_map(|provider| {
-            let note = Row::Provider(provider.to_owned().into());
+            let note = Row::Provider(names.label(provider));
             let rows = models
                 .iter()
                 .filter(move |choice| choice.model().provider() == provider)
@@ -456,8 +472,9 @@ fn by_provider(models: &[ModelChoice], pick: impl Fn(&ModelRef) -> Option<Pick>)
 }
 
 /// `sections` as far as `query` matches them: a runtime whose name matches
-/// whole, else the models that match, under their provider and after the
-/// reason they can't be picked. A section with no match goes, and so does
+/// whole, else a provider whose name matches with its models, and the
+/// models that match, under their provider and after the reason they can't
+/// be picked. A section with no match goes, and so does
 /// a folded runtime, unless its name matches.
 fn search(sections: &[Section], query: &str) -> Vec<Section> {
     if query.is_empty() {
@@ -479,11 +496,15 @@ fn search(sections: &[Section], query: &str) -> Vec<Section> {
             let mut rows = Vec::new();
             let mut reason = None;
             let mut provider = None;
+            let mut whole = false;
             for row in &section.rows {
                 match row {
                     Row::Reason(_) => reason = Some(row),
-                    Row::Provider(_) => provider = Some(row),
-                    Row::Model { label, model, .. } if hit(label, model.as_ref()) => {
+                    Row::Provider(label) => {
+                        provider = Some(row);
+                        whole = contains_ignore_case(&label.name, query);
+                    }
+                    Row::Model { label, model, .. } if whole || hit(label, model.as_ref()) => {
                         rows.extend(provider.take().cloned());
                         rows.push(row.clone());
                     }
@@ -537,7 +558,7 @@ fn text_lane(rem: Pixels) -> Pixels {
 
 /// A row's two lanes: `glyph`, centred in its slot, or nothing, then
 /// `content` on the text lane.
-pub(super) fn lane(glyph: Option<Icon>, content: impl IntoElement) -> Div {
+pub(super) fn lane(glyph: Option<AnyElement>, content: impl IntoElement) -> Div {
     h_flex()
         .w_full()
         .min_w_0()
@@ -547,20 +568,49 @@ pub(super) fn lane(glyph: Option<Icon>, content: impl IntoElement) -> Div {
                 .flex_shrink_0()
                 .size(GLYPH)
                 .justify_center()
-                .children(glyph.map(Sizable::small)),
+                .children(glyph),
         )
         .child(div().flex_1().min_w_0().child(content))
 }
 
-/// A runtime's glyph in the list's headings and the switch's tab: rho's
-/// bot for rho's own loop, else the runtime's brand mark (Claude's for
-/// Claude Code).
-pub(super) fn glyph(runtime: Runtime) -> Icon {
-    match runtime {
-        Runtime::Rho => Icon::new(Lucide::Bot),
-        Runtime::ClaudeCode => Icon::empty().path(logos::CLAUDE),
-        Runtime::Antigravity => Icon::empty().path(logos::ANTIGRAVITY),
-    }
+/// How much larger than its square the letter ρ is set, to stand as tall
+/// as the brand marks (11.5 px of ink in a 14 px square): it is a lowercase
+/// letter, a bowl and a tail.
+const RHO_SCALE: f32 = 1.4;
+
+/// How far the letter ρ is lifted, as a share of its square, so the middle
+/// of its ink meets the heading text's, as the marks' do: set on the
+/// baseline, its tail hangs 3.8 px low in a 14 px square.
+const RHO_LIFT: f32 = 0.27;
+
+/// A runtime's glyph in the list's headings and the switch's tab, `size`
+/// square, in the text colour: the letter ρ for rho's own loop, else its
+/// brand mark (Claude's for Claude Code).
+pub(super) fn glyph(runtime: Runtime, size: Rems) -> AnyElement {
+    let mark = match runtime {
+        Runtime::Rho => {
+            return div()
+                .flex()
+                .flex_shrink_0()
+                .size(size)
+                .items_center()
+                .justify_center()
+                .relative()
+                .top(Rems(-size.0 * RHO_LIFT))
+                .text_size(Rems(size.0 * RHO_SCALE))
+                .line_height(size)
+                .font_semibold()
+                .child("ρ")
+                .into_any_element();
+        }
+        Runtime::ClaudeCode => logos::CLAUDE,
+        Runtime::Antigravity => logos::ANTIGRAVITY,
+    };
+    Icon::empty()
+        .path(mark)
+        .size(size)
+        .flex_shrink_0()
+        .into_any_element()
 }
 
 /// The size of a reason's text, `text_xs`'s.
@@ -697,13 +747,55 @@ fn heading_item(heading: Heading, cx: &App) -> ListItem {
     .accessibility_label(heading.runtime.label())
     .child(lane(
         Some(
-            glyph(heading.runtime)
+            div()
                 .text_color(theme.foreground)
-                .when(dim, |icon| icon.opacity(0.6)),
+                .when(dim, |glyph| glyph.opacity(0.6))
+                .child(glyph(heading.runtime, GLYPH))
+                .into_any_element(),
         ),
         name,
     ))
 }
+
+/// A provider's label, a step below its runtime's heading: its mark and
+/// name on the text lane, muted, and low in the row, so a little space
+/// parts it from the group above.
+fn provider_item(provider: &ProviderLabel, cx: &App) -> ListItem {
+    let theme = cx.theme();
+    let mark = match provider.mark {
+        Some(mark) => Icon::empty().path(mark),
+        None => Icon::new(Lucide::Server),
+    };
+    ListItem::new(SharedString::from(format!(
+        "model-provider-{}",
+        provider.id
+    )))
+    .separator()
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    .accessibility_label(provider.name.clone())
+    .child(lane(
+        None,
+        h_flex()
+            .pt(PROVIDER_DROP)
+            .gap(space::PART)
+            .child(
+                mark.xsmall()
+                    .text_color(theme.muted_foreground)
+                    .flex_shrink_0(),
+            )
+            .child(
+                Label::new(provider.name.clone())
+                    .text_xs()
+                    .font_medium()
+                    .text_color(theme.muted_foreground)
+                    .truncate(),
+            ),
+    ))
+}
+
+/// How far a provider's label sits below its row's centre line, doubled:
+/// the row centres it with this padding above.
+const PROVIDER_DROP: Rems = Rems(0.5);
 
 /// The model list's delegate for a searchable [`gpui_kit::component::list::List`].
 /// Headings are rows, as tall as the others, so every row of the list
@@ -857,19 +949,7 @@ impl ListDelegate for ModelList {
         let locked = self.catalog.availability == Availability::Disabled;
         let item = match row {
             Row::Heading(heading) => heading_item(*heading, cx),
-            // A step below its runtime's heading: muted, and smaller.
-            Row::Provider(name) => {
-                ListItem::new(SharedString::from(format!("model-provider-{name}")))
-                    .separator()
-                    .accessibility_label(name.clone())
-                    .child(lane(
-                        None,
-                        Label::new(name.clone())
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .truncate(),
-                    ))
-            }
+            Row::Provider(provider) => provider_item(provider, cx),
             // Lines of the reason, which follows its runtime's heading.
             Row::Reason(lines) => {
                 let n = ix.row.saturating_sub(1);
