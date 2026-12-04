@@ -188,10 +188,11 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-  # rho-ui-core without its default features, `ssh` and `local`, as the iOS
-  # app builds it: a client that reaches daemons only over their WebSocket
-  # bridge. Linux stands in for iOS here; what it compiles differs by OS
-  # only in the keychain, the TLS roots and the network probe (netdev).
+  # rho-ui-core without its default features, `ssh`, `local`, `keychain`
+  # and `lan-trust`, as the iOS app builds it: a client that reaches
+  # daemons only over their WebSocket bridge, with a token it hands in.
+  # Linux stands in for iOS here; what it compiles differs by OS only in
+  # the TLS roots.
   # It needs none of GPUI's packages, Zig or Ghostty, as rho-ui-core builds
   # none of them. Its own cache: what it builds shares little with the
   # workspace's.
@@ -224,6 +225,10 @@ jobs:
       # The library, then its tests too, which build with `test-support`.
       - run: cargo clippy --locked -p rho-ui-core --no-default-features -- -D warnings
       - run: cargo clippy --locked -p rho-ui-core --no-default-features --features test-support --all-targets -- -D warnings
+      # What runs only in this build: the bridge with a token handed in and
+      # no keychain built, and `ws://` without LAN trust. The other jobs
+      # test the defaults.
+      - run: cargo test --locked -p rho-ui-core --no-default-features --features test-support --lib --test bridge
 
   windows:
     name: ${{ matrix.os }} (${{ matrix.shard }}/2)

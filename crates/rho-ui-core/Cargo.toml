@@ -8,12 +8,23 @@ rust-version.workspace = true
 
 # Everything the desktop UI needs from the rho daemon, with no GUI dependency.
 [features]
-# Both on by default, for the desktop app. A client that reaches daemons
+# All on by default, for the desktop app. A client that reaches daemons
 # only over their WebSocket bridge, as the iOS app does, builds with
-# `default-features = false`: then it runs no program and has no ssh client.
+# `default-features = false`: then it runs no program, has no ssh client,
+# keeps no token of its own and reads none of this machine's networks.
 # Neither does anything in a browser, which reaches every machine through
 # `rho-ui serve`.
-default = ["local", "ssh"]
+default = ["keychain", "lan-trust", "local", "ssh"]
+# A bridge's token in the OS keychain (`Keychain`, `BridgeTarget::new`).
+# Without it the app keeps the token itself and hands it in
+# (`BridgeTarget::with_token`), as the iOS app does from its own Keychain:
+# keyring's store doesn't build for iOS.
+keychain = ["dep:keyring", "dep:secret-service"]
+# `ws://` to a bridge on a private network the user trusts, told apart by
+# its subnet and its gateway's hardware address (`BridgeTarget::trusting`,
+# `bridge/lan.rs`). Without it `ws://` goes only to loopback and Tailscale's
+# ranges, and `wss://` anywhere.
+lan-trust = ["dep:netdev"]
 # This machine's daemon and `rho` program: `DaemonTarget::Home` and
 # `Socket`, which start or reach it, `RhoInstall::Here`, which runs `rho`
 # and its installer, and rho-ui's own updates (`release.rs`).
@@ -25,6 +36,7 @@ ssh = ["dep:gethostname", "dep:ring", "dep:russh"]
 # runs a terminal's shell under a real pseudo-terminal (`portable-pty`).
 # `fake_sshd`, with `ssh`: an ssh server in the test's process, for the ssh
 # tests. The fake daemon listens on a socket here, which `local` reaches.
+# With `keychain`, `Keychain::memory`: a keychain in memory.
 test-support = ["local", "dep:image", "dep:portable-pty", "dep:tempfile", "tokio/time"]
 
 [dependencies]
@@ -118,18 +130,18 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-platform-verifier = "0.7"
 # A bridge's token, in the OS keychain (`keychain.rs`): rho's own choice,
 # the Secret Service over zbus on Linux, which GPUI's portal already uses.
-keyring = "4.1.2"
+keyring = { version = "4.1.2", optional = true }
 # Which local network a bridge's private address is on, for the user's trust
-# in it (`bridge.rs`): the interface's subnet and its gateway's hardware
+# in it (`bridge/lan.rs`): the interface's subnet and its gateway's hardware
 # address. `gateway` reads the default route.
-netdev = { version = "0.46.3", default-features = false, features = ["gateway"] }
+netdev = { version = "0.46.3", default-features = false, features = ["gateway"], optional = true }
 
 # Where keyring's store is the Secret Service: its errors, to tell a locked
 # keychain or a dismissed unlock prompt from its other refusals, which
 # keyring reports alike (`keychain.rs`). The version and features keyring's
 # store already builds.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
-secret-service = { version = "5.2", default-features = false, features = ["crypto-rust"] }
+secret-service = { version = "5.2", default-features = false, features = ["crypto-rust"], optional = true }
 
 # In a browser: its WebSocket and timer.
 [target.'cfg(target_family = "wasm")'.dependencies]
@@ -138,7 +150,8 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "Event", "MessageEvent", "WebSocket", "Window"] }
 
-# `build.rs` names the cfgs `ssh` and `local`. Already in the lock.
+# `build.rs` names the cfgs `ssh`, `local`, `keychain` and `lan_trust`.
+# Already in the lock.
 [build-dependencies]
 cfg_aliases = "0.2"
 

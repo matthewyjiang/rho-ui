@@ -79,7 +79,7 @@ pub use input::{
     Questions, Suggestion, SuggestionStyle, TextBox, Timeout,
 };
 pub use jobs::{Job, JobActivity, Jobs, QueueBudget, QueuePlace, Run, RunEnd, RunStatus, Runs};
-#[cfg(not(target_family = "wasm"))]
+#[cfg(keychain)]
 pub use keychain::Keychain;
 pub use keychain::KeychainError;
 pub use link::Link;

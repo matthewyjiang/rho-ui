@@ -2,7 +2,9 @@
 //! bridge's token: the OS keychain (macOS Keychain, Windows Credential
 //! Manager, or the Secret Service on Linux, which gnome-keyring and
 //! `KWallet` serve), never a file. Every call may wait on the keychain, as
-//! for the user to unlock it, so call it off the UI thread.
+//! for the user to unlock it, so call it off the UI thread. [`KeychainError`]
+//! is here without the `keychain` feature too, as a bridge's refusals
+//! name it.
 
 /// Why the keychain couldn't be used.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -20,10 +22,13 @@ pub enum KeychainError {
     Failed(String),
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(keychain)]
 pub use self::native::Keychain;
 
-#[cfg(not(target_family = "wasm"))]
+/// The OS keychain, through keyring: behind the `keychain` feature. An app
+/// that keeps a bridge's token itself, as the iOS app does, builds without
+/// it and hands the token in (`BridgeTarget::with_token`).
+#[cfg(keychain)]
 mod native {
     use std::{
         collections::HashMap,
