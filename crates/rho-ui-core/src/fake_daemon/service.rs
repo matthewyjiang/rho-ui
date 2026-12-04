@@ -1862,6 +1862,7 @@ impl Service for Fake {
             browser.driver = driver;
             Ok(())
         })?;
+        state.forget_pointer(&params.session);
         let applied = match (driver, viewport) {
             // A take-over without a viewport keeps the tabs' size.
             (BrowserDriver::User, None) => state.viewport_of(params.session.as_str()),
@@ -1892,9 +1893,10 @@ impl Service for Fake {
         &self,
         params: BrowserInputParams,
     ) -> Result<BrowserInputResponse, RpcError> {
-        let call = BrowserCall::Input(params.tab, params.input);
-        self.lock()
-            .drive_browser(&params.session, call, |_| Ok(()))?;
+        let call = BrowserCall::Input(params.tab.clone(), params.input.clone());
+        let mut state = self.lock();
+        state.drive_browser(&params.session, call, |_| Ok(()))?;
+        state.cursor_after_input(&params.session, &params.tab, &params.input);
         Ok(BrowserInputResponse::default())
     }
 

@@ -15,14 +15,15 @@ use rho_ui_core::{
     },
     surface::{Node, SurfaceStore},
     AgentSettings, Answer, Attachment, AuthStatus, BackgroundKind, BackgroundStatus,
-    BackgroundWork, BrowserState, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding,
-    DaemonError, DaemonEvent, DaemonEvents, DaemonTarget, Detached, Entry, Form, Image,
-    ImageFormat, JobActivity, LoginOutcome, ModelRef, NewSessionMark, OptionChange, PermissionMode,
-    Prompt, PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost,
-    RewoundConversation, RunState, Runtime, Session, SessionCompactionReport, SessionContextReport,
-    SessionHooksReport, SessionId, SessionMark, SessionProviderContextReport, SessionSummary,
-    StartedMode, StartedSessionChange, StartedSessionDefaults, SurfaceActionError, ToolStatus,
-    TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
+    BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch, BrowserWatched, Checkout,
+    ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
+    DaemonTarget, Detached, Entry, Form, Image, ImageFormat, JobActivity, LoginOutcome, ModelRef,
+    NewSessionMark, OptionChange, PermissionMode, Prompt, PromptKey, PullRequestError,
+    PullRequestId, ReportError, RestartCost, RewoundConversation, RunState, Runtime, Session,
+    SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId, SessionMark,
+    SessionProviderContextReport, SessionSummary, StartedMode, StartedSessionChange,
+    StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
+    VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use smol::block_on;
 
@@ -369,18 +370,15 @@ fn a_sessions_browser_streams_a_tab_paced_by_acks() {
             (watch.viewport().width, watch.viewport().height),
             (1280, 800)
         );
-        let first = watch
-            .next_frame()
-            .await
-            .expect("the screencast's first frame");
+        let first = next_frame(&mut watch).await;
         assert_eq!((first.seq, first.mime.as_str()), (1, "image/jpeg"));
         // One more goes ahead of the acks, then none until an ack.
         assert_eq!(fake.draw_browser(session.id(), "tab-1"), 1);
         assert_eq!(fake.draw_browser(session.id(), "tab-1"), 0);
-        assert_eq!(watch.next_frame().await.unwrap().seq, 2);
+        assert_eq!(next_frame(&mut watch).await.seq, 2);
         daemon.ack_browser_frame(watch.id(), 2).await.unwrap();
         assert_eq!(fake.draw_browser(session.id(), "tab-1"), 1);
-        assert_eq!(watch.next_frame().await.unwrap().seq, 3);
+        assert_eq!(next_frame(&mut watch).await.seq, 3);
 
         // Dropped, the watch ends on the daemon.
         drop(watch);
@@ -396,6 +394,15 @@ fn a_sessions_browser_streams_a_tab_paced_by_acks() {
             (640, 400, false)
         );
     });
+}
+
+/// `watch`'s next frame, past any cursor.
+async fn next_frame(watch: &mut BrowserWatch) -> BrowserFrameParams {
+    loop {
+        if let BrowserWatched::Frame(frame) = watch.next().await.expect("the watch runs") {
+            return frame;
+        }
+    }
 }
 
 /// A person's input goes to the tab in the order sent, without waiting for

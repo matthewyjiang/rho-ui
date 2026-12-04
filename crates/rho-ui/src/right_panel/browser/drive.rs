@@ -17,14 +17,16 @@ use std::{future::Future, ops::Range, time::Duration};
 use web_time::Instant;
 
 use gpui_kit::{
-    App, Bounds, Context, EntityInputHandler, FocusHandle, Focusable as _, KeyDownEvent,
-    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Task, UTF16Selection, Window,
+    App, Bounds, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable as _,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Task, UTF16Selection,
+    Window,
 };
 use rho_ui_core::{
-    BrowserDestination, BrowserDriver, BrowserInput, BrowserInputs, BrowserKeyAction,
-    BrowserModifiers, BrowserMouseAction, BrowserMouseButton, BrowserSizing, BrowserState,
-    BrowserTab, BrowserTabAction, BrowserViewport, Daemon, DaemonError, SessionBrowser, SessionId,
+    BrowserCursor, BrowserDestination, BrowserDriver, BrowserInput, BrowserInputs,
+    BrowserKeyAction, BrowserModifiers, BrowserMouseAction, BrowserMouseButton, BrowserSizing,
+    BrowserState, BrowserTab, BrowserTabAction, BrowserViewport, Daemon, DaemonError,
+    SessionBrowser, SessionId,
 };
 
 use super::BrowserSurface;
@@ -171,6 +173,25 @@ impl Driving {
 }
 
 impl BrowserSurface {
+    /// Shows `cursor`, the page's under the person's pointer, over the
+    /// frame while they drive. One the agent's turn sends is stale.
+    pub(super) fn show_page_cursor(&mut self, cursor: BrowserCursor, cx: &mut Context<'_, Self>) {
+        let driving = self.driving(cx);
+        let Some(watch) = self.watch.as_mut().filter(|_| driving) else {
+            return;
+        };
+        if watch.cursor != Some(cursor) {
+            watch.cursor = Some(cursor);
+            cx.notify();
+        }
+    }
+
+    /// The cursor over the frame: the page's while the person drives, if
+    /// the watch said one.
+    pub(crate) fn page_cursor(&self) -> Option<CursorStyle> {
+        self.watch.as_ref()?.cursor.map(cursor_style)
+    }
+
     /// Whether the person drives the session's browser, which rho keeps
     /// through an unload or a crash until they hand it back.
     pub(super) fn driving(&self, cx: &gpui_kit::App) -> bool {
@@ -639,6 +660,9 @@ impl BrowserSurface {
     /// Ends the person's input, as they no longer drive or the tab went.
     pub(super) fn stop_driving(&mut self) {
         self.driving.inputs = None;
+        if let Some(watch) = &mut self.watch {
+            watch.cursor = None;
+        }
         self.driving.held.clear();
         self.driving.keys_down.clear();
         self.driving.moved = None;
@@ -1058,6 +1082,38 @@ impl BrowserSurface {
             .marked
             .as_ref()
             .map_or(0, |marked| marked.encode_utf16().count())
+    }
+}
+
+/// The desktop's cursor for `cursor`, a CSS one: the nearest the platform
+/// draws, and the arrow for one it has none like.
+fn cursor_style(cursor: BrowserCursor) -> CursorStyle {
+    match cursor {
+        BrowserCursor::Text => CursorStyle::IBeam,
+        BrowserCursor::VerticalText => CursorStyle::IBeamCursorForVerticalLayout,
+        BrowserCursor::Pointer => CursorStyle::PointingHand,
+        BrowserCursor::Crosshair => CursorStyle::Crosshair,
+        BrowserCursor::Grab => CursorStyle::OpenHand,
+        BrowserCursor::Grabbing => CursorStyle::ClosedHand,
+        BrowserCursor::NotAllowed | BrowserCursor::NoDrop => CursorStyle::OperationNotAllowed,
+        BrowserCursor::Alias => CursorStyle::DragLink,
+        BrowserCursor::Copy => CursorStyle::DragCopy,
+        BrowserCursor::ContextMenu => CursorStyle::ContextualMenu,
+        BrowserCursor::EResize => CursorStyle::ResizeRight,
+        BrowserCursor::WResize => CursorStyle::ResizeLeft,
+        BrowserCursor::NResize => CursorStyle::ResizeUp,
+        BrowserCursor::SResize => CursorStyle::ResizeDown,
+        BrowserCursor::EwResize => CursorStyle::ResizeLeftRight,
+        BrowserCursor::NsResize => CursorStyle::ResizeUpDown,
+        BrowserCursor::NeResize | BrowserCursor::SwResize | BrowserCursor::NeswResize => {
+            CursorStyle::ResizeUpRightDownLeft
+        }
+        BrowserCursor::NwResize | BrowserCursor::SeResize | BrowserCursor::NwseResize => {
+            CursorStyle::ResizeUpLeftDownRight
+        }
+        BrowserCursor::ColResize => CursorStyle::ResizeColumn,
+        BrowserCursor::RowResize => CursorStyle::ResizeRow,
+        _ => CursorStyle::Arrow,
     }
 }
 

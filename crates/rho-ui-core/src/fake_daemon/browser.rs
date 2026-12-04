@@ -20,21 +20,26 @@
 //! the agent drives. A take-over may name the person's viewport, which
 //! `rho/browser/viewport` sets while they drive, each clamped as rho
 //! clamps it; handing back puts the tabs back at the agent's size, and
-//! each change redraws every watch. The fake keeps each call ([`FakeDaemon::browser_calls`]);
-//! navigate and tab calls change its tabs as rho's would, and a URL with
-//! "refused" in it is refused, as one the `navigate` tool refuses.
+//! each change redraws every watch. After a person's mouse input, each
+//! watch of the tab gets the page's cursor there when it changed, as rho's
+//! does: a pointer over the page's header of links, the top
+//! [`PAGE_HEADER`] CSS pixels, and text below. A watch of the tab that
+//! starts later gets it at once; a change of driver forgets it. The fake
+//! keeps each call ([`FakeDaemon::browser_calls`]); navigate and tab
+//! calls change its tabs as rho's would, and a URL with "refused" in it
+//! is refused, as one the `navigate` tool refuses.
 
 use std::{collections::HashMap, io::Cursor, sync::LazyLock};
 
 use base64::Engine as _;
 use image::{codecs::jpeg::JpegEncoder, ImageFormat, Rgb, RgbImage};
 use rho_protocol::{
-    browser_frames, BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserElement,
-    BrowserFrameAckParams, BrowserFrameAckResponse, BrowserFrameParams, BrowserFrameSender,
-    BrowserFrames, BrowserInput, BrowserState, BrowserTab, BrowserTabAction, BrowserUnwatchParams,
-    BrowserUnwatchResponse, BrowserViewport, BrowserViewportParams, BrowserWatchId,
-    BrowserWatchParams, BrowserWatchResponse, ErrorCode, RpcError, SessionBrowser, SessionEvent,
-    SessionId,
+    browser_frames, BrowserControlDriver, BrowserCursor, BrowserCursorParams, BrowserDestination,
+    BrowserDriver, BrowserElement, BrowserFrameAckParams, BrowserFrameAckResponse,
+    BrowserFrameParams, BrowserFrameSender, BrowserFrames, BrowserInput, BrowserState, BrowserTab,
+    BrowserTabAction, BrowserUnwatchParams, BrowserUnwatchResponse, BrowserViewport,
+    BrowserViewportParams, BrowserWatchId, BrowserWatchParams, BrowserWatchResponse, ErrorCode,
+    RpcError, SessionBrowser, SessionEvent, SessionId,
 };
 
 use super::{FakeDaemon, State, UiSessionId};
@@ -42,6 +47,10 @@ use super::{FakeDaemon, State, UiSessionId};
 /// What every frame shows: a page of the made-up Acme Widgets docs, as the
 /// headless shell draws it at the viewport's size, JPEG at quality 60.
 const PAGE: &[u8] = include_bytes!("browser_page.jpg");
+
+/// How tall [`PAGE`]'s header of links is, in CSS pixels: the pointer
+/// shows over it.
+pub const PAGE_HEADER: f64 = 48.;
 
 /// The agent's viewport, rho's (decision 7 of its browser design), which
 /// [`PAGE`] is drawn at.
@@ -92,6 +101,9 @@ pub(super) struct FakeBrowsers {
     /// The viewport each session's tabs render at while a person drives,
     /// by session; the agent's, [`agent_viewport`], for one not listed.
     viewports: HashMap<String, BrowserViewport>,
+    /// The page's cursor under each session's person's pointer, and the
+    /// tab it is over, since their last mouse input of their turn.
+    pointers: HashMap<String, (String, BrowserCursor)>,
 }
 
 #[derive(Debug)]
@@ -108,6 +120,13 @@ struct FakeWatch {
 }
 
 impl FakeWatch {
+    /// Sends `cursor`, the page's under the person's pointer.
+    fn send_cursor(&self, cursor: BrowserCursor) {
+        if let Some(frames) = &self.frames {
+            frames.send_cursor(BrowserCursorParams::new(self.id.clone(), cursor));
+        }
+    }
+
     /// Sends the next frame, of a tab at `viewport`, if the client's acks
     /// leave room for it; else owes it.
     fn draw(&mut self, viewport: BrowserViewport) -> bool {
@@ -223,6 +242,14 @@ impl State {
         };
         let viewport = self.viewport_of(&watch.session);
         watch.draw(viewport);
+        if let Some((_, cursor)) = self
+            .browsers
+            .pointers
+            .get(&watch.session)
+            .filter(|(tab, _)| *tab == watch.params.tab)
+        {
+            watch.send_cursor(*cursor);
+        }
         self.browsers.watches.push(watch);
         Ok((BrowserWatchResponse::new(id, viewport), frames))
     }
@@ -287,6 +314,43 @@ impl State {
             watch.frames = None;
         }
         BrowserUnwatchResponse::default()
+    }
+
+    /// Sends the page's cursor after a person's `input` to tab `tab` of
+    /// session `session` to the tab's watches, as rho does after mouse
+    /// input: only when it or the tab under the pointer changed.
+    pub(super) fn cursor_after_input(
+        &mut self,
+        session: &SessionId,
+        tab: &str,
+        input: &BrowserInput,
+    ) {
+        let BrowserInput::Mouse { y, .. } = input else {
+            return;
+        };
+        let cursor = if *y < PAGE_HEADER {
+            BrowserCursor::Pointer
+        } else {
+            BrowserCursor::Text
+        };
+        let pointer = (tab.to_owned(), cursor);
+        let before = self
+            .browsers
+            .pointers
+            .insert(session.as_str().to_owned(), pointer.clone());
+        if before == Some(pointer) {
+            return;
+        }
+        self.browsers
+            .watches
+            .iter()
+            .filter(|watch| watch.session == session.as_str() && watch.params.tab == tab)
+            .for_each(|watch| watch.send_cursor(cursor));
+    }
+
+    /// Forgets session `session`'s pointer, as its driver changed.
+    pub(super) fn forget_pointer(&mut self, session: &SessionId) {
+        self.browsers.pointers.remove(session.as_str());
     }
 
     /// Keeps a person's `call` to session `session`'s browser, and hands

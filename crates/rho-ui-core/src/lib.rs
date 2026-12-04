@@ -56,14 +56,14 @@ pub use browser_step::{BrowserMark, BrowserStep, MarkAt};
 pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
 pub use daemon::{
-    BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, Daemon, DaemonEnding, DaemonError,
-    DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached, Enablement,
-    Excerpt, ExcerptRole, HistoryError, HookEditError, HooksFileRead, IfExists, JobFeed,
-    LeftSecret, Location, McpEditError, McpProbeError, McpSave, OutputError, PendingUpgrade,
-    PluginError, PromptKey, PullRequestError, Report, ReportError, ReportedWorktree,
-    ResourceAttachment, RestartCost, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId,
-    SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered,
-    VersionFix, VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Daemon,
+    DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget,
+    Detached, Enablement, Excerpt, ExcerptRole, HistoryError, HookEditError, HooksFileRead,
+    IfExists, JobFeed, LeftSecret, Location, McpEditError, McpProbeError, McpSave, OutputError,
+    PendingUpgrade, PluginError, PromptKey, PullRequestError, Report, ReportError,
+    ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview, SearchHit, SearchPage,
+    SecretStep, SessionId, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead,
+    TreeError, Unsteered, VersionFix, VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
@@ -145,14 +145,14 @@ pub use rho_protocol::{
     PullRequestThreadState, PullRequestTrouble, PullRequestVerdict, SessionPullRequestLinkResponse,
     SessionPullRequestShowResponse, SessionPullRequests,
 };
-/// A session's browser, as [`Session::browser`] keeps it, a watch's frames,
-/// as [`BrowserWatch`] hands them on, and the element a browser call acted
-/// on ([`MarkAt::Element`]), as rho-protocol has them.
+/// A session's browser, as [`Session::browser`] keeps it, a watch's frames
+/// and cursors, as [`BrowserWatch`] hands them on, and the element a
+/// browser call acted on ([`MarkAt::Element`]), as rho-protocol has them.
 pub use rho_protocol::{
-    BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserElement, BrowserFrameParams,
-    BrowserInput, BrowserKeyAction, BrowserModifiers, BrowserMouseAction, BrowserMouseButton,
-    BrowserRect, BrowserState, BrowserTab, BrowserTabAction, BrowserViewport, BrowserWatchId,
-    SessionBrowser,
+    BrowserControlDriver, BrowserCursor, BrowserDestination, BrowserDriver, BrowserElement,
+    BrowserFrameParams, BrowserInput, BrowserKeyAction, BrowserModifiers, BrowserMouseAction,
+    BrowserMouseButton, BrowserRect, BrowserState, BrowserTab, BrowserTabAction, BrowserViewport,
+    BrowserWatchId, SessionBrowser,
 };
 /// The tables of `config.toml` [`Daemon::config_table`] reads and
 /// [`Daemon::set_config_table`] writes, as rho-protocol has them.
