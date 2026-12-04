@@ -140,7 +140,7 @@ fn top_row() -> Rems {
 }
 
 mod children;
-pub(crate) use children::{child_meta, ends};
+pub(crate) use children::{child_marks, ends_mark};
 mod filter;
 mod rail;
 
@@ -2320,6 +2320,24 @@ fn status(row: &Row, clock: Clock, theme: &Theme) -> AnyElement {
                 .text_color(theme.muted_foreground),
         )
         .child(status)
+        .into_any_element()
+}
+
+/// What a child is doing, as element `id`'s `-status`: [`status_icon`]
+/// and its word, as its row in the Agents tab and its card say it.
+pub(crate) fn status_mark(id: &str, status: Status, theme: &Theme) -> AnyElement {
+    let (icon, color) = status_icon(status, theme);
+    let word = status.word();
+    h_flex()
+        .id(SharedString::from(format!("{id}-status")))
+        .test_support()
+        .aria_label(word.clone())
+        .flex_shrink_0()
+        .gap_1()
+        .text_xs()
+        .text_color(color)
+        .child(icon.xsmall())
+        .child(word)
         .into_any_element()
 }
 

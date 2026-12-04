@@ -317,19 +317,9 @@ impl Row {
             .unwrap_or_else(|| self.placeholder.into())
     }
 
-    /// Its title as an agent's row shows it, without the Markdown heading
-    /// markers that open it: rho titles a session it hasn't named with its
-    /// first prompt, which can start "# ".
+    /// Its title as an agent's row shows it: [`plain_title`].
     pub(crate) fn display_title(&self) -> SharedString {
-        let title = self.title();
-        let rest = title.trim_start_matches('#');
-        if rest.len() == title.len() || !rest.starts_with(char::is_whitespace) {
-            return title;
-        }
-        match rest.trim_start() {
-            "" => title,
-            rest => rest.to_owned().into(),
-        }
+        plain_title(self.title())
     }
 
     /// What the row says of its session at its right; `None` when it says
@@ -383,6 +373,32 @@ pub(crate) enum Status {
     Queued(Option<QueuePlace>),
     /// A subagent's run is over.
     Ended(RunEnd),
+}
+
+/// `title` as a child's row and card show it: without the Markdown
+/// heading markers that open it, or the `**` of bold, unless that leaves
+/// nothing. rho titles a session it hasn't named with its first prompt,
+/// flattened and cut to 80 characters (`first_user_message`), which can
+/// start "# " and end mid-bold, as "zoomed in **The use…". A `**` inside
+/// a word, as in "2**10", isn't bold, and stays.
+pub(crate) fn plain_title(title: SharedString) -> SharedString {
+    let rest = title.trim_start_matches('#');
+    let headed = rest.len() < title.len() && rest.starts_with(char::is_whitespace);
+    let unheaded = if headed { rest.trim_start() } else { &title };
+    let mut pieces = unheaded.split("**");
+    let mut plain = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let solid = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
+        if solid(plain.chars().last()) && solid(piece.chars().next()) {
+            plain.push_str("**");
+        }
+        plain.push_str(piece);
+    }
+    if plain == title.as_ref() || plain.trim().is_empty() {
+        title
+    } else {
+        plain.into()
+    }
 }
 
 /// A queued job's place in line, in words: "Queued · next up", "Queued ·
@@ -1941,17 +1957,25 @@ mod tests {
         assert_eq!(shown(&list), ["asking", "lost", "idle"]);
     }
 
-    /// An agent's row drops the heading marker a first prompt opens with;
-    /// a title that only starts with "#", such as a PR number, or is
-    /// nothing but markers, stays whole.
+    /// An agent's row drops the heading marker a first prompt opens with,
+    /// and its bold markers, closed or cut off; a title that only starts
+    /// with "#", such as a PR number, or is nothing but markers, stays
+    /// whole.
     #[test]
-    fn a_title_drops_the_heading_markers_that_open_it() {
+    fn a_title_drops_the_markdown_of_a_first_prompt() {
         let table = [
             ("# Probe: what ACP v2 adds", "Probe: what ACP v2 adds"),
             ("###  Plan", "Plan"),
             ("#243 follow-up", "#243 follow-up"),
             ("# ", "# "),
             ("Fix # 2", "Fix # 2"),
+            (
+                "# rho-ui: hides Submit when zoomed in **The use…",
+                "rho-ui: hides Submit when zoomed in The use…",
+            ),
+            ("Port **the** lexer", "Port the lexer"),
+            ("Benchmark 2**10 vs pow", "Benchmark 2**10 vs pow"),
+            ("**", "**"),
         ];
         let mut list = SessionList::default();
         let sessions = (0..)

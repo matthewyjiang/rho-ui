@@ -640,6 +640,19 @@ fn cards(session: &Session) -> Vec<(usize, rho_ui_core::SessionId)> {
         .collect()
 }
 
+/// Whether a child's card whose state says `label` waits for a slot.
+#[cfg(unix)]
+fn says_queued(label: Option<&str>) -> bool {
+    label.is_some_and(|label| label.starts_with("Queued"))
+}
+
+/// Whether the card of the child at entry `ix` says it waits for a slot.
+#[cfg(unix)]
+fn card_queued(window: &gpui_kit::Window, ix: usize) -> bool {
+    let found = window.try_find(format!("child-{ix}-status"));
+    says_queued(found.as_ref().and_then(|found| found.label()))
+}
+
 /// Runs two subagents in one turn: one waits for the other's slot, and its
 /// card says what for; each result then wakes the parent in a turn of its
 /// own, which names whose result it reads. Returns the first subagent.
@@ -655,7 +668,7 @@ fn two_subagents(ui: &mut Harness) -> rho_ui_core::SessionId {
     ui.wait_within(run, "one card waiting", |window, cx, app| {
         app.active_session().is_some_and(|view| {
             let cards = cards(view.read(cx).session());
-            let waits = |ix: usize| is_visible(window, format!("child-{ix}-waits"));
+            let waits = |ix: usize| card_queued(window, ix);
             cards.len() == 2 && cards.iter().filter(|&&(ix, _)| waits(ix)).count() == 1
         })
     });
@@ -664,7 +677,7 @@ fn two_subagents(ui: &mut Harness) -> rho_ui_core::SessionId {
     let session = ui.session();
     let waiting = cards(&session)
         .into_iter()
-        .find(|(ix, _)| ui.label(format!("child-{ix}-waits")).is_some())
+        .find(|(ix, _)| says_queued(ui.label(format!("child-{ix}-status")).as_deref()))
         .expect("the waiting card");
     ui.act(|window, cx| window.press("secondary-alt-b", cx));
     let row = format!("agents-item-local-{}", waiting.1);
@@ -728,7 +741,7 @@ fn started_session(ui: &mut Harness) {
     let ix = cards(&ui.session())[2].0;
     let run = Duration::from_secs(RUN.into());
     ui.wait_within(run, "the started session waiting again", |window, _, _| {
-        is_visible(window, format!("child-{ix}-waits"))
+        card_queued(window, ix)
     });
     ui.shot("started-waits");
     let rows: Vec<String> = cards(&ui.session())

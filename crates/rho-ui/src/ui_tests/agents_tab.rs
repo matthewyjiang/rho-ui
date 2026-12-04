@@ -303,9 +303,8 @@ fn rows_keep_their_titles(window: &Window, rows: &[(String, &str)]) {
 }
 
 /// A session another started that waits for a slot in the agent budget
-/// says its place in line in its rows, open here or not, and its card says
-/// what it waits for. Its own transcript says its turn waits, until it gets
-/// the slot.
+/// says its place in line in its rows and its card, open here or not. Its
+/// own transcript says its turn waits, until it gets the slot.
 #[test]
 fn a_queued_session_says_where_it_waits() {
     let mut ui = Harness::start("agents-queued", Script::default());
@@ -333,7 +332,7 @@ fn a_queued_session_says_where_it_waits() {
                 if call.link().session().map(SessionId::as_str) == Some(AGENTS_SESSION))
         })
         .expect("the started session's card");
-    let waits: &'static str = Box::leak(format!("child-{ix}-waits").into_boxed_str());
+    let card: &'static str = Box::leak(format!("child-{ix}-status").into_boxed_str());
     let status = format!("{}-status", agent_row(AGENTS_SESSION));
     let status: &'static str = Box::leak(status.into_boxed_str());
 
@@ -341,7 +340,7 @@ fn a_queued_session_says_where_it_waits() {
     advance_until(&mut ui, Duration::from_secs(1), "the place in line", |ui| {
         ui.label(status).as_deref() == Some("Queued · 1 ahead")
     });
-    ui.wait_for_label(waits, "Waiting for a slot (10)");
+    ui.wait_for_label(card, "Queued · 1 ahead");
     ui.shot("queued");
 
     let open: &'static str = Box::leak(format!("child-{ix}-open").into_boxed_str());

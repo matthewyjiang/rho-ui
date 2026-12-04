@@ -12,11 +12,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled,
 };
 
-use crate::{
-    design::{self, space},
-    session_list::Status,
-    sidebar,
-};
+use crate::design::{self, space};
 
 /// What a row's eye says, while the agent watches its PR.
 const WATCHED: &str = "Watched by the agent";
@@ -28,24 +24,6 @@ pub(super) fn header_type<E: Styled>(header: E, cx: &App) -> E {
         .text_xs()
         .font_semibold()
         .text_color(cx.theme().muted_foreground)
-}
-
-/// What a session is doing, in row `row_id`, with the icon, color and word
-/// of its row in the sidebar.
-pub(super) fn status_mark(row_id: &str, status: Status, cx: &App) -> AnyElement {
-    let (icon, color) = sidebar::status_icon(status, cx.theme());
-    let label = status.word();
-    h_flex()
-        .id(SharedString::from(format!("{row_id}-status")))
-        .test_support()
-        .aria_label(label.clone())
-        .flex_shrink_0()
-        .gap_1()
-        .text_xs()
-        .text_color(color)
-        .child(icon.xsmall())
-        .child(label)
-        .into_any_element()
 }
 
 /// The eye that says the agent watches row `row_id`'s PR.

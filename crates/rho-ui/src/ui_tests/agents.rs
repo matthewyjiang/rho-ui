@@ -86,8 +86,9 @@ fn card_of(ui: &mut Harness, child: &str, part: &str) -> Option<SharedString> {
 
 /// A subagent and a session its parent started each show as a card after
 /// the call that started them, saying what they are and do as their rows
-/// in the Agents tab do. The subagent's result joins its card as it arrives,
-/// and the card opens the subagent's session under its parent's.
+/// in the Agents tab do, and marking a PR as the sidebar does. The
+/// subagent's result joins its card as it arrives, and a click anywhere on
+/// the card opens the subagent's session under its parent's.
 #[test]
 fn a_childs_card_shows_what_it_returned_and_opens_it() {
     let mut ui = Harness::start("agent-cards", Script::default());
@@ -115,6 +116,21 @@ fn a_childs_card_shows_what_it_returned_and_opens_it() {
         let status = card_of(&mut ui, child, "-status").expect("its card");
         assert_eq!(ui.label(status).as_deref(), Some("Working"), "{child}");
     }
+    let link = linked_pr(
+        "github.com",
+        19,
+        "Run the corpus",
+        PullRequestLinkOrigin::Agent,
+    );
+    ui.fake()
+        .edit_pull_requests(&SessionId::from(AGENTS_SESSION), |set| {
+            set.linked.push(link);
+        });
+    let started_pr = card_of(&mut ui, AGENTS_SESSION, "-pr").expect("its card");
+    ui.wait_for_label(
+        Box::leak(started_pr.to_string().into_boxed_str()),
+        "#19, checks passing",
+    );
     // The finished turn's working folds away.
     ui.frame();
     ui.cx.advance_clock(Duration::from_secs(1));
@@ -155,8 +171,8 @@ fn a_childs_card_shows_what_it_returned_and_opens_it() {
     assert_eq!(ui.label(wake).as_deref(), Some("Read the parser returned"));
     shoot_unhovered(&mut ui, "returned");
 
-    let open = subagent(&mut ui, "-open");
-    ui.click(Box::leak(open.to_string().into_boxed_str()));
+    let card = subagent(&mut ui, "");
+    ui.click(Box::leak(card.to_string().into_boxed_str()));
     ui.wait_for_session("the subagent's session", |session| {
         session.id().as_str() == "sub-1"
     });

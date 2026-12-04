@@ -126,7 +126,8 @@ use crate::{
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
     transcript::{
-        find::Direction, ActionHandler, Handlers, ItemContent, Linked, MoveHandler, Transcript,
+        find::Direction, ActionHandler, Handlers, ItemContent, Linked, LinkedPr, MoveHandler,
+        Transcript,
     },
     usage::UsageRing,
     work::{BrowserCalls, Browsing, Disclosure},
@@ -735,8 +736,13 @@ impl SessionView {
         prs: Entity<PullRequests>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let redraw = cx.observe(&prs, |_, _, cx| cx.notify());
+        // The cards of the children the session started mark their PRs too.
+        let redraw = cx.observe(&prs, |this, _, cx| {
+            this.sync_sessions(cx);
+            cx.notify();
+        });
         self.prs = Some((prs, redraw));
+        self.sync_sessions(cx);
         self
     }
 
@@ -780,6 +786,7 @@ impl SessionView {
             return;
         };
         let sidebar = sidebar.read(cx);
+        let prs = self.prs.as_ref().map(|(prs, _)| prs.read(cx));
         // Each once: a lead prompts and waits on the same worker many times.
         let named: HashSet<&SessionId> = self
             .session
@@ -802,12 +809,17 @@ impl SessionView {
                     .as_ref()
                     .filter(|parent| parent.id == here)
                     .map(|parent| parent.child.clone());
+                let pr = prs
+                    .and_then(|prs| prs.mark(&key))
+                    .as_ref()
+                    .map(LinkedPr::of);
                 let linked = Linked {
                     title: row.title.clone(),
                     status: row.status(),
                     listed: true,
                     runtime: row.runtime,
                     child,
+                    pr,
                 };
                 Some((id.clone(), linked))
             })

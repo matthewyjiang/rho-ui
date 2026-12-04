@@ -60,7 +60,7 @@ pub(crate) const ROW_TITLE_LEAST: Rems = Rems(5.);
 /// The line a one-line row's title and marks sit on: 22 px, as tall as
 /// the sidebar's title line, and under two 20 px pills, so a mark wrapped
 /// below it shows nothing.
-const ROW_LINE: Rems = Rems(1.375);
+pub(crate) const ROW_LINE: Rems = Rems(1.375);
 
 /// A one-line row's `title`, cut to fit, then `marks` (an agent's name, a
 /// runtime's chip), on one line that takes the row's free width. The

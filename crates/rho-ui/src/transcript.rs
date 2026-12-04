@@ -77,7 +77,7 @@ use crate::{
     work::{self, BodyView, Browsing, DiffView, Disclosure, Fold, FoldHandler, Header, WorkRow},
     workspaces::Workspaces,
 };
-pub(crate) use child_card::Linked;
+pub(crate) use child_card::{Linked, LinkedPr};
 use find::{CardPart, Field, Find};
 pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
 use moves::{Moves, Offer};
