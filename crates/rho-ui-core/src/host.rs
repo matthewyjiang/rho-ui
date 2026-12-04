@@ -51,8 +51,8 @@ pub(crate) const READ_BYTES: NonZeroU32 = NonZeroU32::new(1 << 20).expect("1 MiB
 #[derive(Clone)]
 pub struct Host {
     client: Arc<Client>,
-    /// What `rho/host/info` answered, once asked: it holds until the
-    /// daemon restarts, which ends this connection.
+    /// The machine, once known ([`Host::info`]): it holds until the daemon
+    /// restarts, which ends this connection.
     info: Arc<Mutex<Option<Arc<HostInfo>>>>,
 }
 
@@ -111,6 +111,24 @@ struct Streamed {
     truncated: bool,
 }
 
+/// The machine `client`'s daemon runs on: from the hello's answer where
+/// the hello asked for it (rho 3.12, over a bridge), else asked with
+/// `rho/host/info` (rho 3.11).
+///
+/// # Errors
+///
+/// Fails if the daemon refuses the call or the connection is gone.
+pub(crate) async fn machine_info(client: &Client) -> Result<HostInfo, ClientError> {
+    match client.host_info() {
+        Some(info) => Ok(info.clone()),
+        None => {
+            client
+                .request::<methods::HostInfoMethod>(&HostInfoParams::default())
+                .await
+        }
+    }
+}
+
 impl Host {
     /// The host calls of the daemon `client` reaches, for one that serves
     /// them ([`crate::DaemonInfo::serves_host`]).
@@ -122,7 +140,7 @@ impl Host {
     }
 
     /// What the machine is: its home, rho's home, and its login
-    /// environment. Asked once per connection.
+    /// environment ([`machine_info`]), at most once per connection.
     ///
     /// # Errors
     ///
@@ -131,11 +149,7 @@ impl Host {
         if let Some(info) = self.cached_info() {
             return Ok(info);
         }
-        let info = Arc::new(
-            self.client
-                .request::<methods::HostInfoMethod>(&HostInfoParams::default())
-                .await?,
-        );
+        let info = Arc::new(machine_info(&self.client).await?);
         *self
             .info
             .lock()

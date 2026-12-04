@@ -16,7 +16,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
 };
@@ -45,6 +45,8 @@ pub struct FakeBridge {
     /// Whether each WebSocket opened is quiet ([`Self::stall`]).
     links: Links,
     binary_frames: Arc<AtomicUsize>,
+    asked: Arc<Mutex<Vec<String>>>,
+    before_3_12: Arc<AtomicBool>,
     _runtime: Runtime,
 }
 
@@ -68,10 +70,14 @@ impl FakeBridge {
         let links = Links::default();
         let opened = Arc::clone(&links);
         let binary_frames = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::default();
+        let before_3_12 = Arc::default();
         let rules = Arc::new(Rules {
             token: format!("Bearer {token}"),
             socket: socket.to_owned(),
             binary_frames: Arc::clone(&binary_frames),
+            asked: Arc::clone(&asked),
+            before_3_12: Arc::clone(&before_3_12),
         });
         runtime.spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
@@ -84,8 +90,26 @@ impl FakeBridge {
             addr,
             links,
             binary_frames,
+            asked,
+            before_3_12,
             _runtime: runtime,
         }
+    }
+
+    /// Has the daemon behind it answer hellos as one before rho 3.12 does:
+    /// without its machine, which the hello's `host_info` asks for. The
+    /// bridge drops that from each hello it relays.
+    pub fn as_before_3_12(&self) {
+        self.before_3_12.store(true, Ordering::Relaxed);
+    }
+
+    /// How many messages naming `method` clients sent through it, over
+    /// every WebSocket.
+    pub fn asked(&self, method: &str) -> usize {
+        lock(&self.asked)
+            .iter()
+            .filter(|asked| *asked == method)
+            .count()
     }
 
     /// How many binary frames of a daemon's zstd stream it has sent, over
@@ -148,6 +172,10 @@ struct Rules {
     socket: PathBuf,
     /// [`FakeBridge::binary_frames`].
     binary_frames: Arc<AtomicUsize>,
+    /// [`FakeBridge::asked`]: each client message's method, as sent.
+    asked: Arc<Mutex<Vec<String>>>,
+    /// [`FakeBridge::as_before_3_12`].
+    before_3_12: Arc<AtomicBool>,
 }
 
 /// Checks one upgrade as rho's bridge does, then relays it.
@@ -196,7 +224,18 @@ async fn serve(tcp: TcpStream, rules: Arc<Rules>, mut darkness: watch::Receiver<
         tokio::select! {
             message = source.next() => match message {
                 Some(Ok(Message::Text(text))) => {
-                    let line = format!("{}\n", text.as_str());
+                    let mut message = serde_json::from_str::<serde_json::Value>(text.as_str())
+                        .unwrap_or_default();
+                    let method = message.get("method").and_then(|method| method.as_str());
+                    lock(&rules.asked).extend(method.map(str::to_owned));
+                    let mut text = text.as_str().to_owned();
+                    if method == Some("rho/hello") && rules.before_3_12.load(Ordering::Relaxed) {
+                        if let Some(params) = message.get_mut("params").and_then(|params| params.as_object_mut()) {
+                            params.remove("host_info");
+                        }
+                        text = message.to_string();
+                    }
+                    let line = format!("{text}\n");
                     if daemon_write.write_all(line.as_bytes()).await.is_err() {
                         return;
                     }

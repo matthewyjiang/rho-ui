@@ -809,7 +809,7 @@ impl RhoApp {
             let events = match connected {
                 Ok((daemon, events)) => {
                     let stored = this.update_in(cx, |this, window, cx| {
-                        this.connected(&id, daemon, window, cx);
+                        this.connected(&id, &daemon, window, cx);
                     });
                     if stored.is_err() {
                         return;
@@ -871,20 +871,33 @@ impl RhoApp {
     fn connected(
         &mut self,
         machine: &MachineId,
-        daemon: Daemon,
+        daemon: &Daemon,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let info = daemon.info();
+        // Its open sessions follow first: reattach's tasks are spawned
+        // first, and the foreground executor runs them, sending their
+        // attaches, before the requests below. Asked after those, an
+        // attach's reply came a round trip later, behind theirs: 1.77 s
+        // rather than 0.88 s from the attach to the session's first new
+        // text after a 20 s blackout on emulated GEO wifi (760 ms round
+        // trips; medians of 8 runs each).
+        if let Some(connection) = self.connection_mut(machine) {
+            connection.daemon = Some(daemon.clone());
+            connection.restarted_older = false;
+            connection.awaited = None;
+        }
+        self.reattach_all(machine, window, cx);
         // Its CLIs may have changed while it was away; check them afresh
         // when next asked.
         self.forges
             .update(cx, |forges, cx| forges.forget(machine, cx));
         let label = self.machines.read(cx).label(machine);
         self.workspaces.update(cx, |workspaces, cx| {
-            workspaces.set_host(machine, &label, &daemon, cx);
+            workspaces.set_host(machine, &label, daemon, cx);
             if !workspaces::reads_here(machine) {
-                workspaces.connected(machine, &daemon, cx);
+                workspaces.connected(machine, daemon, cx);
             }
         });
         self.find_projects(machine, cx);
@@ -913,15 +926,11 @@ impl RhoApp {
         self.installs.update(cx, |installs, cx| {
             installs.check(machine, Some(info.version()), cx);
         });
-        let jobs_task = Self::follow_jobs(machine, &daemon, cx);
+        let jobs_task = Self::follow_jobs(machine, daemon, cx);
         if let Some(connection) = self.connection_mut(machine) {
             connection.jobs_task = jobs_task;
-            connection.daemon = Some(daemon);
-            connection.restarted_older = false;
-            connection.awaited = None;
         }
         self.refresh_sessions(machine, cx);
-        self.reattach_all(machine, window, cx);
         // Drafts asked for a session while this machine connected.
         for draft in self.drafts_on(machine, cx) {
             let waits = {

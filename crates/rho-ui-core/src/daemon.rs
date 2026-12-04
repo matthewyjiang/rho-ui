@@ -868,6 +868,14 @@ const _: () = {
 /// deadline, which covers a whole login and `rho daemon start`.
 pub(crate) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
 
+/// How long rho's daemon may take to read its machine before it answers a
+/// hello that asked for it ([`Reach::Bridge`]): its login shell's
+/// deadline, 30 s (`LOGIN_SHELL_DEADLINE`, rho 3.12), on the first read
+/// after it starts. A hung login profile then isn't taken for a daemon
+/// that doesn't answer.
+#[cfg(not(target_family = "wasm"))]
+const MACHINE_READ_DEADLINE: Duration = Duration::from_secs(30);
+
 /// A daemon's stream: what [`handshake`] runs the connection's I/O on.
 /// Natively the I/O runtime runs it, so it must be `Send`; a browser runs
 /// it on the page's one thread.
@@ -902,8 +910,16 @@ pub(crate) enum Reach {
     /// (medians of 5, sessions at the p50 and p90 of size). A rho 3.10
     /// daemon sends plain lines. A bridge must run the daemon's own rho: a
     /// 3.10 bridge passes the offer on to a 3.11 daemon, then can't read
-    /// its zstd, and the connection fails.
+    /// its zstd, and the connection fails. ssh and `rho-ui serve` learn
+    /// the machine from their setup.
     Remote,
+    /// Another machine over its daemon's WebSocket bridge: as
+    /// [`Self::Remote`], and the hello asks for the daemon's machine, which
+    /// comes with its answer rather than a round trip after it (rho 3.12;
+    /// an older daemon leaves it out). A bridge has no other way to learn
+    /// it.
+    #[cfg(not(target_family = "wasm"))]
+    Bridge,
 }
 
 /// Completes rho's handshake as `hello` over `stream`, to the daemon
@@ -923,16 +939,21 @@ pub(crate) async fn handshake(
     where_: &str,
     reach: Reach,
 ) -> Result<(Client, Notifications, HelloResponse), DaemonError> {
-    let options = match reach {
-        Reach::Local => HandshakeOptions::default(),
-        Reach::Remote => HandshakeOptions::compressed(),
+    let (options, deadline) = match reach {
+        Reach::Local => (HandshakeOptions::default(), HANDSHAKE_DEADLINE),
+        Reach::Remote => (HandshakeOptions::compressed(), HANDSHAKE_DEADLINE),
+        #[cfg(not(target_family = "wasm"))]
+        Reach::Bridge => (
+            HandshakeOptions::compressed().with_host_info(),
+            HANDSHAKE_DEADLINE + MACHINE_READ_DEADLINE,
+        ),
     };
     let (handshake, io) = Client::handshake_with_io_options(stream, hello, options);
     exec::spawn_io(io);
-    match exec::within(HANDSHAKE_DEADLINE, handshake).await {
+    match exec::within(deadline, handshake).await {
         Err(_) => Err(DaemonError::Unreachable(format!(
             "the Rho daemon {where_} didn't answer the handshake within {} s",
-            HANDSHAKE_DEADLINE.as_secs()
+            deadline.as_secs()
         ))),
         Ok(Ok(connected)) => Ok(connected),
         // The daemon answered; its message names the side to update.

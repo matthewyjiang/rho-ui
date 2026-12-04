@@ -92,6 +92,46 @@ fn the_keychains_token_reaches_the_daemon_and_each_refusal_names_its_field() {
     });
 }
 
+/// A daemon that serves host calls says its machine in the hello's answer
+/// (rho 3.12): the connection knows its home, and its host calls know the
+/// machine, with no `rho/host/info` round trip after the hello. One before
+/// 3.12 is asked: by the connect, then by the host calls' first use.
+#[test]
+fn the_machine_comes_with_the_hello() {
+    for (before_3_12, asked) in [(false, 0), (true, 2)] {
+        let fake = FakeDaemon::start(Script::default());
+        let home = tempfile::tempdir().expect("a home");
+        fake.set_home(home.path());
+        let bridge = FakeBridge::start(fake.socket(), TOKEN);
+        if before_3_12 {
+            bridge.as_before_3_12();
+        }
+        block_on(async {
+            let (daemon, _events) = within(
+                "the hello",
+                Box::pin(Daemon::connect(target(
+                    bridge.address(),
+                    &keychain_with(TOKEN),
+                ))),
+            )
+            .await
+            .expect("the fake daemon answers through the bridge");
+            assert_eq!(daemon.info().home(), Some(home.path()));
+            let host = daemon.host().expect("a daemon that serves host calls");
+            let info = within("the machine", host.info())
+                .await
+                .expect("its machine");
+            assert_eq!(info.home.as_str(), home.path().to_str().expect("UTF-8"));
+        });
+        assert_eq!(bridge.asked("rho/hello"), 1);
+        assert_eq!(
+            bridge.asked("rho/host/info"),
+            asked,
+            "before 3.12: {before_3_12}"
+        );
+    }
+}
+
 /// A bridge whose WebSocket goes quiet, pongs included, stalls; it flows
 /// again when it speaks. A stalled one is replaced by a fresh WebSocket
 /// beside it, and closing the old one fails the request stuck on it.
