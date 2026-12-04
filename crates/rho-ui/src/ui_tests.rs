@@ -4037,13 +4037,15 @@ fn a_long_reply_scrolled_back_keeps_its_height() {
     let scroller = ui
         .cx
         .update(|cx| view.read(cx).transcript().scroller().clone());
+    // Counted before the scroll, as the page it asks for may come within
+    // its frame.
+    let opened = ui.cx.update(|cx| view.read(cx).session().entries().len());
     ui.cx
         .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
     ui.frame();
     // The session opened at its newest turns, so at the top a page of older
-    // history comes in, on CI sometimes only now. Wait for it: the page
+    // history comes in, on CI sometimes only later. Wait for it: the page
     // keeps the top row in place, so none follows.
-    let opened = ui.cx.update(|cx| view.read(cx).session().entries().len());
     ui.wait_for_session("a page of older history", |session| {
         session.entries().len() > opened
     });
