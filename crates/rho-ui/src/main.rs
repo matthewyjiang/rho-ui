@@ -383,7 +383,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
         remote: Rc::new(|remote: &RemoteMachine| Some(remote.targets(&Keychain::Os))),
         keychain: Keychain::Os,
         shell: TerminalShell::from_env(),
-        rho_home: rho_ui_core::platform::rho_home(),
         notifier: Notifier::System,
     })
 }

@@ -384,6 +384,7 @@ mod handoff;
 mod history;
 mod hold;
 mod hooks_files;
+mod host;
 mod listener;
 mod mcp;
 mod mcp_probe;
@@ -423,6 +424,7 @@ use history::SavedStart;
 pub use hold::Answers;
 use hold::Holds;
 use hooks_files::{FakeHooksFiles, Whose};
+pub use host::{HostMethods, OLDER_RHO};
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
@@ -708,6 +710,8 @@ pub struct Script {
     /// How many `rho/provider/list` requests fail before one answers, as
     /// when the daemon's config won't load.
     pub failed_provider_lists: usize,
+    /// Whether the daemon serves host calls, or is from before rho 3.11.
+    pub host: HostMethods,
 }
 
 /// Whether "old" ends with a turn of big tool output.
@@ -808,7 +812,13 @@ impl FakeDaemon {
     pub fn start(script: Script) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory for the fake daemon");
         let socket = endpoint_of(dir.path());
-        Self::serve(State::new(script), socket, dir)
+        let mut state = State::new(script);
+        // Its own rho home, with a home beside its files.
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).expect("the fake daemon makes its home");
+        state.host.home = home;
+        state.host.rho_home = dir.path().to_path_buf();
+        Self::serve(state, socket, dir)
     }
 
     fn serve(state: State, socket: PathBuf, dir: tempfile::TempDir) -> Self {
@@ -878,6 +888,19 @@ impl FakeDaemon {
     /// Where it listens: its Unix socket, or on Windows its named pipe.
     pub fn socket(&self) -> &Path {
         &self.socket
+    }
+
+    /// Makes its machine's rho home `rho_home`, as its host calls answer
+    /// it: where leads and scratch sessions keep their folders, and an
+    /// empty clone folder setting names `projects` in.
+    pub fn set_rho_home(&self, rho_home: &Path) {
+        self.service.lock().host.rho_home = rho_home.to_path_buf();
+    }
+
+    /// Makes its machine's home `home`, as its host calls answer it: what
+    /// `~` names there.
+    pub fn set_home(&self, home: &Path) {
+        self.service.lock().host.home = home.to_path_buf();
     }
 
     /// Whether auth profile `auth` has credentials.
@@ -3775,6 +3798,8 @@ struct State {
     auth: FakeAuth,
     pull_requests: FakePullRequests,
     browsers: browser::FakeBrowsers,
+    /// Its machine, for host calls.
+    host: host::FakeHost,
     reports: FakeReports,
     mcp: FakeMcp,
     /// The answers a test holds; see [`FakeDaemon::hold`].
@@ -3787,7 +3812,8 @@ struct State {
     /// [`FakeDaemon::restart_at_next_prompt`].
     restart_at_prompt: bool,
     /// The version its hello reports: a recording's
-    /// ([`FakeDaemon::replaying`]), else 9.9.9.
+    /// ([`FakeDaemon::replaying`]), else 9.9.9, or [`OLDER_RHO`] for one
+    /// without host calls.
     version: String,
 }
 
@@ -3959,6 +3985,7 @@ impl State {
             auth: FakeAuth::new(&script),
             pull_requests: FakePullRequests::new(script.pull_requests),
             browsers: browser::FakeBrowsers::default(),
+            host: host::FakeHost::new(script.host),
             reports: FakeReports::new(script.reports),
             mcp: FakeMcp::new(&script),
             answer_holds: Holds::default(),
@@ -3966,7 +3993,11 @@ impl State {
             configured: FakeConfigured::new(&script),
             plugins: FakePlugins::new(&script),
             restart_at_prompt: false,
-            version: "9.9.9".to_owned(),
+            version: match script.host {
+                HostMethods::Served => "9.9.9",
+                HostMethods::Missing => OLDER_RHO,
+            }
+            .to_owned(),
         };
         if script.tui_job == TuiJob::Running {
             let mut session = FakeSession::new("/w/a", Some("from the tui"), 1_767_398_400);

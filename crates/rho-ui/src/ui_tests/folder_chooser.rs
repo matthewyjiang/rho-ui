@@ -267,6 +267,7 @@ impl OnBox {
         let api = code.join("api");
 
         let daemon = FakeDaemon::start(Script::default());
+        daemon.set_home(&home);
         std::fs::create_dir_all(home.join(".local/bin")).expect("~/.local/bin");
         write_program(
             &home.join(".local/bin/rho"),

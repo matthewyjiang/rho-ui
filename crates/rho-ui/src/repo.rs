@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rho_ui_core::platform;
+use rho_ui_core::{platform, GitHead};
 
 use crate::{
     folders,
@@ -39,6 +39,28 @@ pub(crate) enum Head {
 }
 
 impl Head {
+    /// What a checkout's `HEAD` names, as the daemon read it: a branch by
+    /// its name, a commit by its short hash. `None` for a kind this
+    /// rho-ui doesn't know.
+    pub(crate) fn from_git(head: &GitHead) -> Option<Self> {
+        match head {
+            GitHead::Branch { reference } => Some(Self::branch(reference)),
+            GitHead::Detached { commit } => Self::detached(commit),
+            _ => None,
+        }
+    }
+
+    /// The branch `reference` names, as `refs/heads/main`.
+    fn branch(reference: &str) -> Self {
+        let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+        Self::Branch(name.to_owned())
+    }
+
+    /// `commit`, by its short hash; `None` if it is too short to be one.
+    fn detached(commit: &str) -> Option<Self> {
+        commit.get(..7).map(|hash| Self::Detached(hash.to_owned()))
+    }
+
     /// The branch, or the short hash, as the sidebar shows it.
     pub(crate) fn name(&self) -> &str {
         match self {
@@ -310,12 +332,8 @@ pub(crate) fn read_small(path: &Path) -> Option<String> {
 pub(crate) fn parse_head(head: &str) -> Option<Head> {
     let head = head.trim();
     match head.strip_prefix("ref:") {
-        Some(reference) => {
-            let reference = reference.trim();
-            let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
-            Some(Head::Branch(name.to_owned()))
-        }
-        None => head.get(..7).map(|hash| Head::Detached(hash.to_owned())),
+        Some(reference) => Some(Head::branch(reference.trim())),
+        None => Head::detached(head),
     }
 }
 

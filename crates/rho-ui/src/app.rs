@@ -75,6 +75,7 @@ use crate::{
     cloning,
     configured::Configured,
     draft::{DraftEvent, DraftSettings, DraftView},
+    folders::PathStyle,
     forge::Forges,
     kinetic::Kinetic,
     leads::Kind,
@@ -177,11 +178,6 @@ pub(crate) struct LaunchConfig {
     pub(crate) keychain: rho_ui_core::Keychain,
     /// What the right panel's terminal runs on this machine.
     pub(crate) shell: TerminalShell,
-    /// This machine's rho home, which keeps the folders of its sessions in
-    /// no project (see [`crate::no_project`]): `platform::rho_home()`,
-    /// except in tests, which keep it in a temporary folder. A browser
-    /// reaches even this machine through its link, so it has none.
-    pub(crate) rho_home: Option<PathBuf>,
     /// Where notifications go: the desktop's, except in tests.
     pub(crate) notifier: Notifier,
 }
@@ -740,12 +736,12 @@ impl RhoApp {
     /// can't be read, keeps what was last found there, until the next
     /// draft or connection reads it again.
     fn find_projects(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        let reader = self.workspaces.read(cx).reader(machine);
+        let host = self.workspaces.read(cx).host(machine);
         let folder = self.machines.read(cx).clone_folder(machine).to_string();
-        let executor = cx.background_executor().clone();
+        let style = PathStyle::of(machine);
         let (projects, machine) = (self.projects.clone(), machine.clone());
         cx.spawn(async move |_, cx| {
-            let Ok(found) = cloning::find_projects(reader, folder, executor).await else {
+            let Some(found) = cloning::find_projects(host, folder, style).await else {
                 return;
             };
             projects.update(cx, |projects, cx| {
@@ -883,11 +879,13 @@ impl RhoApp {
         // when next asked.
         self.forges
             .update(cx, |forges, cx| forges.forget(machine, cx));
-        if !workspaces::reads_here(machine) {
-            self.workspaces.update(cx, |workspaces, cx| {
+        let label = self.machines.read(cx).label(machine);
+        self.workspaces.update(cx, |workspaces, cx| {
+            workspaces.set_host(machine, label, &daemon);
+            if !workspaces::reads_here(machine) {
                 workspaces.connected(machine, &daemon, cx);
-            });
-        }
+            }
+        });
         self.find_projects(machine, cx);
         self.find_scratch_root(machine, cx);
         let status = MachineStatus::Ready {
@@ -3084,6 +3082,12 @@ impl RhoApp {
     /// shows, for UI tests.
     pub(crate) fn open_file(&self, cx: &App) -> Option<(String, String)> {
         self.panel.read(cx).open_file(cx)
+    }
+    /// Why the right panel's Files surface's last listing failed, if it
+    /// did, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn files_failure(&self, cx: &App) -> Option<crate::folders::ReadError> {
+        self.panel.read(cx).files_failure(cx)
     }
     /// Where the Files surface's caret is in the open file, from 0, and
     /// which file its tree selects, for UI tests.

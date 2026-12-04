@@ -75,6 +75,7 @@ use super::{
     auth::FakeAuth,
     browser::BrowserCall,
     hold::{self, Answers},
+    host::HostMethods,
     report,
     runtimes::{self, RuntimeMethods},
     shell_card, shell_output,
@@ -1024,7 +1025,17 @@ impl Service for Fake {
         features.insert(DaemonFeature::ReplayWindows);
         features.insert(DaemonFeature::DeferredToolOutput);
         features.insert(DaemonFeature::ToldStarter);
+        if state.host.methods == HostMethods::Served {
+            features.insert(DaemonFeature::Host);
+            features.insert(DaemonFeature::HostFs);
+            features.insert(DaemonFeature::HostGit);
+            features.insert(DaemonFeature::HostForge);
+        }
         features
+    }
+
+    fn host(&self) -> &impl rho_protocol::HostService {
+        self
     }
 
     fn ending(&self) -> Option<DaemonEnding> {

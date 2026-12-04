@@ -281,11 +281,11 @@ fn click_label(ui: &mut Harness, scope: &'static str, label: &str) {
     });
 }
 
-/// On a remote machine, the paths are checked through its ssh connection
-/// ([`crate::path_links::EXISTS_SCRIPT`]): those that are files in the
-/// session's folder link, and one that isn't there doesn't. The fake sshd
-/// shares this machine's files, so this covers the ssh path, not which
-/// machine's files are read.
+/// On a remote machine, the paths are checked through its daemon, reached
+/// over ssh: those that are files in the session's folder link, and one
+/// that isn't there doesn't. The fake sshd and its daemon share this
+/// machine's files, so this covers the ssh path, not which machine's files
+/// are read.
 #[cfg(unix)]
 #[test]
 fn paths_link_on_a_remote_machine() {
@@ -304,6 +304,7 @@ fn paths_link_on_a_remote_machine() {
     write_files(&api);
     crate::local::test::git(&api, &["init", "-q", "-b", "main"]);
     let remote = FakeDaemon::start(Script::default());
+    remote.set_home(&home);
     std::fs::create_dir_all(home.join(".local/bin")).unwrap();
     write_program(
         &home.join(".local/bin/rho"),

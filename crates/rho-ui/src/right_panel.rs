@@ -1280,6 +1280,16 @@ impl RightPanel {
         })
     }
 
+    /// Why the Files surface's last listing failed, if it did, for UI
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn files_failure(&self, cx: &App) -> Option<crate::folders::ReadError> {
+        self.set()?.tabs.iter().find_map(|tab| match tab {
+            Tab::Files(files) => files.read(cx).failure(),
+            _ => None,
+        })
+    }
+
     /// The frame the Browser surface shows, for UI tests.
     #[cfg(test)]
     pub(crate) fn browser_frame(&self, cx: &App) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {

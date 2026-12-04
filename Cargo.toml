@@ -146,7 +146,7 @@ debug = false
 # #2259, #2260 and #2283: entry cursors, replay windows, tool output on
 # demand, steer attachments, zstd from the daemon and the questions a starter
 # is told, `told_starter`; R8a-R8d, R10 and R12: the host calls, daemon
-# updates and revoked tokens' sockets closing), until rho 3.11.0 publishes
-# it.
+# updates and revoked tokens' sockets closing; and #2288: `rho/git/repos`
+# from `.git` files), until rho 3.11.0 publishes it.
 [patch.crates-io]
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "8a33ee9b020f427837d30daec88b0050464ada28" }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "e5cc595296ffa158b8f667682020437003e33baf" }

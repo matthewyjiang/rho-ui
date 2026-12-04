@@ -20,6 +20,7 @@ mod heartbeat;
 #[cfg(all(feature = "test-support", not(target_family = "wasm")))]
 mod hold;
 mod hook_draft;
+mod host;
 mod input;
 mod jobs;
 mod keychain;
@@ -68,6 +69,7 @@ pub use daemon::{
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
 };
+pub use host::{Files, Host, HostError, HostFile};
 pub use input::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, QuestionChoice,
     Questions, Suggestion, SuggestionStyle, TextBox, Timeout,
@@ -161,6 +163,11 @@ pub use rho_protocol::{
     ConfiguredMcpServer, HookContract, HookEvent, HookStatus, HookTools, HookWarning, HooksFile,
     HooksFileScope, HooksFileStatus, HooksListResponse, HooksProjectTrust, McpListResponse,
     McpSeenOutcome, McpServerSeen, McpServerSource, McpTransport,
+};
+/// What a machine's folders are, as [`Host::look`] answers, as
+/// rho-protocol has it.
+pub use rho_protocol::{
+    FsGitCheckout, FsListing, FsLookResponse, FsResolved, FsSubfolder, GitHead, HostPath,
 };
 /// The entries of `config.toml`'s MCP servers, as [`Daemon::mcp_config`]
 /// reads them for Settings' Edit, as rho-protocol has them.

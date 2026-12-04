@@ -35,10 +35,12 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
+use rho_ui_core::{Host, HostFile};
+
 use crate::design::{space, HOVER_OPACITY};
 use crate::{
     attachments::ImagePreview,
-    folders::{FileRead, Reader},
+    folders::{self, NoHost, Reader},
     forge::picture::{self as web, FetchError, Forge},
     lightbox,
     machines::{MachineId, Place},
@@ -321,7 +323,8 @@ impl Pictures {
                 None => return,
             },
         };
-        let reader = self.workspaces.read(cx).reader(machine);
+        let workspaces = self.workspaces.read(cx);
+        let (host, reader) = (workspaces.host(machine), workspaces.reader(machine));
         let Some((key, at)) = self.queue.pop_front() else {
             return;
         };
@@ -331,7 +334,7 @@ impl Pictures {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let load = match job {
-                Job::File(folder) => (read_file(reader, &folder, &at, &executor).await, 0),
+                Job::File(folder) => (read_file(host, &folder, &at, &executor).await, 0),
                 Job::Web(forge, most) => fetch(reader, &at, &forge, most, &executor).await,
             };
             let _ = this.update(cx, |this, cx| {
@@ -357,20 +360,20 @@ impl Pictures {
 }
 
 /// The picture in the file at `path`, from `folder` when relative, read
-/// through `reader`.
+/// through `host`.
 async fn read_file(
-    reader: Reader,
+    host: Result<Host, NoHost>,
     folder: &Path,
     path: &str,
     executor: &BackgroundExecutor,
 ) -> Load {
-    match reader.read_file(folder, path, FILE_LIMIT, executor).await {
-        Ok(FileRead::Bytes(bytes)) => preview(bytes, executor).await,
-        Ok(FileRead::TooLarge) => {
+    match folders::read_file(host, folder, path, FILE_LIMIT).await {
+        Ok(HostFile::Bytes(bytes)) => preview(bytes, executor).await,
+        Ok(HostFile::TooLarge) => {
             Load::Failed(format!("It's over {} MiB.", FILE_LIMIT >> 20).into())
         }
-        Ok(FileRead::Gone) => Load::Unread("There's no file there.".into()),
-        Err(why) => Load::Unread(why.into()),
+        Ok(HostFile::Gone) => Load::Unread("There's no file there.".into()),
+        Err(why) => Load::Unread(why.to_string().into()),
     }
 }
 

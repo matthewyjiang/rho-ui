@@ -1,0 +1,398 @@
+//! A machine's files and folders, read and made through its daemon's host
+//! calls (`rho/host/*`, `rho/fs/*`, rho 3.11 on), whichever way rho-ui
+//! reaches that daemon: its local socket, ssh, or `rho-ui serve`. Each call
+//! is one request on the connection already open; what is too big for one
+//! answer comes on a host stream, which [`Host`] reads to its end and
+//! closes if its caller stops waiting.
+//!
+//! A path a host call names travels as text, so a path that isn't UTF-8
+//! can't be asked about. Paths are spelled as the daemon's machine spells
+//! them, which rho-ui's callers already do.
+
+use std::{
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use base64::Engine as _;
+use futures::channel::oneshot;
+use rho_protocol::{
+    methods::{self, Method},
+    Client, FsIsFileParams, FsLookParams, FsLookResponse, FsMakeFolderParams, FsRead,
+    FsReadContent, FsReadParams, FsRemoveEmptyFolderParams, HostInfo, HostInfoParams, HostPath,
+    HostStreamCloseParams, HostStreamEnd, HostStreamId, HostStreamReadParams,
+    FS_READ_INLINE_MAX_BYTES,
+};
+
+use crate::{exec, DaemonError};
+
+/// The most bytes one stream read asks for. The daemon holds at most
+/// 1 MiB of a stream that no read took yet (rho-protocol's
+/// `host_streams.rs`), so a read never gets more than that; asking for it
+/// takes all the daemon has in one round trip.
+const READ_BYTES: NonZeroU32 = NonZeroU32::new(1 << 20).expect("1 MiB isn't zero");
+
+/// A machine's files and folders, through its daemon. Cheap to clone: it
+/// shares the daemon's connection, and goes with it.
+#[derive(Clone)]
+pub struct Host {
+    client: Arc<Client>,
+    /// What `rho/host/info` answered, once asked: it holds until the
+    /// daemon restarts, which ends this connection.
+    info: Arc<Mutex<Option<Arc<HostInfo>>>>,
+}
+
+impl std::fmt::Debug for Host {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Host").finish_non_exhaustive()
+    }
+}
+
+/// Why a host call failed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HostError {
+    /// The daemon refused the call, in its words, or the connection is
+    /// gone.
+    #[error(transparent)]
+    Daemon(#[from] DaemonError),
+    /// A path that isn't UTF-8, which no host call can name.
+    #[error("{} isn't UTF-8, so rho can't look at it", .0.display())]
+    Unnamable(PathBuf),
+    /// An answer this rho-ui can't read, as a newer daemon's.
+    #[error("The daemon answered in a way this rho-ui doesn't know; update rho-ui.")]
+    Unknown,
+}
+
+impl From<rho_protocol::ClientError> for HostError {
+    fn from(error: rho_protocol::ClientError) -> Self {
+        Self::Daemon(error.into())
+    }
+}
+
+/// The files [`Host::files`] listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Files {
+    /// Each file's path from the folder, `/` between its parts.
+    pub paths: Vec<String>,
+    /// The list stopped at the limit asked for, with more left.
+    pub truncated: bool,
+}
+
+/// What [`Host::read`] found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostFile {
+    /// A file, through any symlink, of no more than the limit read.
+    Bytes(Vec<u8>),
+    /// A file larger than the limit read.
+    TooLarge,
+    /// Nothing is there, or something other than a file.
+    Gone,
+}
+
+/// What a host stream carried.
+struct Streamed {
+    /// What it carried, whole.
+    bytes: Vec<u8>,
+    /// It stopped at the limit its call asked for, with more left.
+    truncated: bool,
+}
+
+impl Host {
+    /// The host calls of the daemon `client` reaches, for one that serves
+    /// them ([`crate::DaemonInfo::serves_host`]).
+    pub(crate) fn new(client: &Arc<Client>) -> Self {
+        Self {
+            client: Arc::clone(client),
+            info: Arc::default(),
+        }
+    }
+
+    /// What the machine is: its home, rho's home, and its login
+    /// environment. Asked once per connection.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon refuses the call or the connection is gone.
+    pub async fn info(&self) -> Result<Arc<HostInfo>, HostError> {
+        if let Some(info) = self.cached_info() {
+            return Ok(info);
+        }
+        let info = Arc::new(
+            self.client
+                .request::<methods::HostInfoMethod>(&HostInfoParams::default())
+                .await?,
+        );
+        *self
+            .info
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&info));
+        Ok(info)
+    }
+
+    fn cached_info(&self) -> Option<Arc<HostInfo>> {
+        self.info
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Resolves `resolve` to its real path and project, and lists
+    /// `list`'s subfolders, each if given, in one call.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a path isn't UTF-8, the daemon refuses the call, or the
+    /// connection is gone. Neither part failing fails the call: each says
+    /// what it found.
+    pub async fn look(
+        &self,
+        resolve: Option<&Path>,
+        list: Option<&Path>,
+    ) -> Result<FsLookResponse, HostError> {
+        let params = FsLookParams::new(
+            resolve.map(host_path).transpose()?,
+            list.map(host_path).transpose()?,
+        );
+        Ok(self.client.request::<methods::FsLook>(&params).await?)
+    }
+
+    /// The files in `folder`, as many as `limit` bytes of their paths
+    /// hold: in a git work tree, those git tracks that are there and those
+    /// it doesn't ignore; elsewhere every file.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `folder` isn't UTF-8 or isn't a folder, the listing fails
+    /// partway, or the connection is gone.
+    pub async fn files(&self, folder: &Path, limit: u64) -> Result<Files, HostError> {
+        let params = rho_protocol::FsFilesParams::new(host_path(folder)?, limit);
+        let listed = self
+            .opening::<methods::FsFiles>(params, |listed| Some(listed.stream.clone()))
+            .await?;
+        let Streamed { bytes, truncated } = self.read_stream(listed.stream).await?;
+        // Each path is ended by a NUL.
+        let paths = bytes
+            .split(|&byte| byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
+        Ok(Files { paths, truncated })
+    }
+
+    /// Reads the file at `path`, from `folder` when relative, if it holds
+    /// at most `limit` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a path isn't UTF-8, `folder` isn't a folder, the file
+    /// can't be read, or the connection is gone.
+    pub async fn read(&self, folder: &Path, path: &str, limit: u64) -> Result<HostFile, HostError> {
+        // As much inline as the daemon carries, which spares a small file
+        // a stream read's round trip.
+        let params = FsReadParams::new(
+            host_path(folder)?,
+            HostPath::new(path),
+            limit,
+            FS_READ_INLINE_MAX_BYTES,
+        );
+        let read = self
+            .opening::<methods::FsReadMethod>(params, |read| match read {
+                FsRead::File {
+                    content: FsReadContent::Stream { stream },
+                    ..
+                } => Some(stream.clone()),
+                _ => None,
+            })
+            .await?;
+        let (bytes, truncated) = match read {
+            FsRead::Gone => return Ok(HostFile::Gone),
+            FsRead::File { content, .. } => match content {
+                FsReadContent::Inline { data, truncated } => (decode(&data)?, truncated),
+                FsReadContent::Stream { stream } => {
+                    let Streamed { bytes, truncated } = self.read_stream(stream).await?;
+                    (bytes, truncated)
+                }
+                _ => return Err(HostError::Unknown),
+            },
+            _ => return Err(HostError::Unknown),
+        };
+        Ok(if truncated {
+            HostFile::TooLarge
+        } else {
+            HostFile::Bytes(bytes)
+        })
+    }
+
+    /// Which of `paths`, absolute, are files, through any symlink, in
+    /// their order.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon refuses the call or the connection is gone.
+    pub async fn is_file(&self, paths: &[String]) -> Result<Vec<bool>, HostError> {
+        let paths = paths.iter().map(HostPath::new).collect();
+        let checked = self
+            .client
+            .request::<methods::FsIsFile>(&FsIsFileParams::new(paths))
+            .await?;
+        Ok(checked.is_file)
+    }
+
+    /// Makes a folder in `parent`, made with its parents if missing: the
+    /// first of `name`, `name-2`, `name-3`, … that nothing holds, or
+    /// `parent` itself without a `name`. Returns it, resolved.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `parent` isn't UTF-8, the folder can't be made, or the
+    /// connection is gone.
+    pub async fn make_folder(
+        &self,
+        parent: &Path,
+        name: Option<&str>,
+    ) -> Result<PathBuf, HostError> {
+        let params = FsMakeFolderParams::new(host_path(parent)?, name.map(str::to_owned));
+        let made = self
+            .client
+            .request::<methods::FsMakeFolder>(&params)
+            .await?;
+        Ok(PathBuf::from(made.path.as_str()))
+    }
+
+    /// Removes the folder at `path` if it is empty.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `path` isn't UTF-8, the folder isn't empty or can't be
+    /// removed, or the connection is gone.
+    pub async fn remove_empty_folder(&self, path: &Path) -> Result<(), HostError> {
+        let params = FsRemoveEmptyFolderParams::new(host_path(path)?);
+        self.client
+            .request::<methods::FsRemoveEmptyFolder>(&params)
+            .await?;
+        Ok(())
+    }
+
+    /// Asks `M`, whose answer may name a stream, as `stream_of` finds it,
+    /// so that the stream is closed even if the caller stops waiting
+    /// before the answer comes: the request goes on without it, and closes
+    /// the stream it answers with. Once answered, [`Self::read_stream`]
+    /// closes it if dropped.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon refuses the call or the connection is gone.
+    async fn opening<M>(
+        &self,
+        params: M::Params,
+        stream_of: fn(&M::Result) -> Option<HostStreamId>,
+    ) -> Result<M::Result, HostError>
+    where
+        M: Method,
+        M::Params: Send + Sync + 'static,
+        M::Result: Send + 'static,
+    {
+        let client = Arc::clone(&self.client);
+        let (answer, answered) = oneshot::channel();
+        exec::spawn_io(async move {
+            let result = client.request::<M>(&params).await;
+            if let Err(Ok(unheard)) = answer.send(result) {
+                if let Some(stream) = stream_of(&unheard) {
+                    close(&client, stream).await;
+                }
+            }
+        });
+        Ok(answered.await.map_err(|_| DaemonError::Closed)??)
+    }
+
+    /// Reads `stream` to its end. Dropping the future closes the stream,
+    /// which stops the work that feeds it on the machine.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the daemon's words if the work feeding the stream
+    /// failed, and if the connection is gone.
+    async fn read_stream(&self, stream: HostStreamId) -> Result<Streamed, HostError> {
+        let mut open = OpenStream {
+            client: Arc::clone(&self.client),
+            stream: Some(stream.clone()),
+        };
+        let mut bytes = Vec::new();
+        loop {
+            let params = HostStreamReadParams::new(
+                stream.clone(),
+                u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                READ_BYTES,
+            );
+            let read = self
+                .client
+                .request::<methods::HostStreamRead>(&params)
+                .await?;
+            bytes.extend(decode(&read.data)?);
+            let Some(end) = read.end else {
+                continue;
+            };
+            // The daemon closed it with its last read.
+            open.stream = None;
+            return match end {
+                HostStreamEnd::Done => Ok(Streamed {
+                    bytes,
+                    truncated: false,
+                }),
+                HostStreamEnd::Truncated => Ok(Streamed {
+                    bytes,
+                    truncated: true,
+                }),
+                HostStreamEnd::Failed { message, .. } => Err(DaemonError::Refused(message).into()),
+                HostStreamEnd::Closed => Err(DaemonError::Closed.into()),
+                _ => Err(HostError::Unknown),
+            };
+        }
+    }
+}
+
+/// A stream not read to its end, which closes on the daemon when dropped,
+/// as when its reader stops waiting.
+struct OpenStream {
+    client: Arc<Client>,
+    stream: Option<HostStreamId>,
+}
+
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            let client = Arc::clone(&self.client);
+            exec::spawn_io(async move { close(&client, stream).await });
+        }
+    }
+}
+
+/// Closes `stream` on the daemon, which stops the work feeding it.
+async fn close(client: &Client, stream: HostStreamId) {
+    let params = HostStreamCloseParams::new(stream);
+    // A connection that went closed its streams with it.
+    let _ = client.request::<methods::HostStreamClose>(&params).await;
+}
+
+/// `path` as a host call names it.
+///
+/// # Errors
+///
+/// [`HostError::Unnamable`] for a path that isn't UTF-8.
+fn host_path(path: &Path) -> Result<HostPath, HostError> {
+    path.to_str()
+        .map(HostPath::new)
+        .ok_or_else(|| HostError::Unnamable(path.to_path_buf()))
+}
+
+/// The bytes `data`, base64 on the wire, carries.
+///
+/// # Errors
+///
+/// [`HostError::Unknown`] if it isn't base64.
+fn decode(data: &str) -> Result<Vec<u8>, HostError> {
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| HostError::Unknown)
+}

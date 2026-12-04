@@ -28,10 +28,10 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
-        report, write_program, Answers, FakeDaemon, JobLists, ProjectHooks, PullRequestMethods,
-        Script, SessionLists, Started, TuiJob, COMPACTED, KEY_AUTH, LOGIN_AUTH, PULL_REQUEST_BODY,
-        QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY, SUBAGENT_AGENT, SUBAGENT_MODEL,
-        SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WORKFLOW_ERROR,
+        report, write_program, Answers, FakeDaemon, HostMethods, JobLists, ProjectHooks,
+        PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED, KEY_AUTH, LOGIN_AUTH,
+        OLDER_RHO, PULL_REQUEST_BODY, QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY,
+        SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WORKFLOW_ERROR,
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
     Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, Form, InputRequest, Keychain,
@@ -47,6 +47,7 @@ use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
 use crate::{
     app::{LaunchConfig, RhoApp},
     attention::Notifier,
+    folders::{NoHost, ReadError},
     forge::{
         picture::{self, test::serve_pictures},
         Check, ForgeCli,
@@ -361,6 +362,11 @@ impl Harness {
             window,
         } = machines;
         let rho = rho.map(|rho| RhoInstall::Here { rho });
+        // Never the user's rho home, where leads would make folders.
+        if let Some(daemon) = &daemon {
+            let rho_home = rho_home.unwrap_or_else(|| PathBuf::from("/nonexistent/rho"));
+            daemon.set_rho_home(&rho_home);
+        }
         let notifications: Rc<RefCell<Vec<SystemNotification>>> = Rc::default();
         // Never the user's gh, which would ask GitHub about their account.
         if settings.local_cli.get(ForgeCli::Gh).is_empty() {
@@ -395,8 +401,6 @@ impl Harness {
             keychain,
             // Not the user's shell, whose files may print or ask things.
             shell: TerminalShell(TEST_SHELL.clone()),
-            // Never the user's rho home, where leads would make folders.
-            rho_home: Some(rho_home.unwrap_or_else(|| PathBuf::from("/nonexistent/rho"))),
             notifier: Notifier::Kept(Rc::clone(&notifications)),
         };
         let sidebar = SidebarState {
@@ -975,8 +979,9 @@ struct Machines {
     /// app does; with `None`, rho-ui leaves rho alone, as for any daemon
     /// reached at a socket.
     rho: Option<PathBuf>,
-    /// This machine's rho home, where leads keep their folders; one that
-    /// isn't there, so none can be made, when `None`.
+    /// This machine's rho home, as its fake daemon names it, where leads
+    /// keep their folders; one that isn't there, so none can be made, when
+    /// `None`.
     rho_home: Option<PathBuf>,
     /// The window's size; 1200x800 when `None`.
     window: Option<Size<Pixels>>,
@@ -7436,6 +7441,44 @@ fn the_files_surface_opens_the_sessions_files() {
             "the folder stays open"
         );
     });
+}
+
+/// A machine whose rho is older than 3.11 has no host calls, so the Files
+/// surface says which rho it needs in place of the files.
+#[test]
+fn files_need_rho_3_11() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("README.md"), "# Hi\n").unwrap();
+    let daemon = FakeDaemon::start(Script {
+        host: HostMethods::Missing,
+        ..Script::default()
+    });
+    keep(&daemon, &["s1"]);
+    let mut ui = Harness::open_with(
+        "files-older-rho",
+        daemon.target(),
+        Some(daemon),
+        Machines {
+            workspace: Some(folder.path().to_path_buf()),
+            ..Machines::default()
+        },
+    );
+    ui.click("new-session");
+    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
+    ui.send("background");
+    ui.wait_for_session("the session", |_| true);
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.click("open-surface-files");
+    ui.wait_until("rho 3.11 asked for", |window, cx, app| {
+        let label = app.machine_list().read(cx).label(&MachineId::local());
+        matches!(
+            app.files_failure(cx),
+            Some(ReadError::NoHost(NoHost::Older { machine, version }))
+                if machine == label && version == OLDER_RHO
+        ) && is_visible(window, "files-refresh")
+            && !is_visible(window, "files-entry-README.md")
+    });
+    ui.shot("files");
 }
 
 /// The Terminal surface runs a shell in the session's folder: what the

@@ -18,8 +18,14 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, Styled as _, Task, Window,
 };
 
+use rho_ui_core::HostFile;
+
 use super::message;
-use crate::{folders::FileRead, machines::Place, workspaces::Workspaces};
+use crate::{
+    folders::{self, ReadError},
+    machines::Place,
+    workspaces::Workspaces,
+};
 
 /// The file a lead keeps its brief in, in its folder.
 const BRIEF: &str = "brief.md";
@@ -78,20 +84,17 @@ impl BriefSurface {
 
     /// Reads the brief again, keeping what shows until the read lands.
     pub(super) fn reload(&mut self, cx: &mut Context<'_, Self>) {
-        let reader = self.workspaces.read(cx).reader(&self.place.machine);
+        let host = self.workspaces.read(cx).host(&self.place.machine);
         let folder = self.place.path.clone();
-        let executor = cx.background_executor().clone();
         self.load = cx.spawn(async move |this, cx| {
-            let read = reader
-                .read_file(&folder, BRIEF, BRIEF_LIMIT, &executor)
-                .await;
+            let read = folders::read_file(host, &folder, BRIEF, BRIEF_LIMIT).await;
             let _ = this.update(cx, |this, cx| this.read(read, cx));
         });
     }
 
-    fn read(&mut self, read: Result<FileRead, String>, cx: &mut Context<'_, Self>) {
+    fn read(&mut self, read: Result<HostFile, ReadError>, cx: &mut Context<'_, Self>) {
         self.shown = match (read, std::mem::replace(&mut self.shown, Shown::Reading)) {
-            (Ok(FileRead::Bytes(bytes)), shown) => {
+            (Ok(HostFile::Bytes(bytes)), shown) => {
                 let text = String::from_utf8_lossy(&bytes).into_owned();
                 match shown {
                     // The same text again leaves the view, and where it
@@ -119,16 +122,16 @@ impl BriefSurface {
                     }
                 }
             }
-            (Ok(FileRead::TooLarge), _) => Shown::TooLarge,
-            (Ok(FileRead::Gone), _) => Shown::Gone,
+            (Ok(HostFile::TooLarge), _) => Shown::TooLarge,
+            (Ok(HostFile::Gone), _) => Shown::Gone,
             // What it read before stays, under why it can't read it now.
             (Err(why), Shown::Text { source, view, .. }) => Shown::Text {
                 source,
                 view,
-                failed: Some(why.into()),
+                failed: Some(why.to_string().into()),
             },
             (Err(why), Shown::Reading | Shown::Gone | Shown::TooLarge | Shown::Failed(_)) => {
-                Shown::Failed(why.into())
+                Shown::Failed(why.to_string().into())
             }
         };
         cx.notify();

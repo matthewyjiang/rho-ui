@@ -47,6 +47,8 @@ A side chat asks something aside without changing the session. Start one with `/
 
 Both read the session's folder on its machine when the turn ends and on **Refresh**, not while the agent works. In a git repository they show what git sees: tracked files, and untracked files `.gitignore` doesn't exclude. Diff compares against `HEAD`, staged or not.
 
+Files needs rho 3.11 or later on the session's machine, and so do file links; with an older rho, Files says so.
+
 Both have limits: Files won't open a file over 2 MiB or a binary one, and lists at most 8 MiB of paths. Diff shows at most 8 MiB of changes.
 
 **File paths in the transcript open in Files.** A path in a message or a tool call links to its file only if it's a file inside the session's folder or one of its added directories (a lead's projects), checked on the session's machine; other paths, folders, and anything in a code block stay plain text. A relative path is looked up in the session's folder first, then in each added directory in the order they were added, and links to the first file it finds. A reply's paths are checked once it's finished, so they turn into links a moment after it ends. `path:42` opens at line 42. Files lists only the session's folder, so a file in an added directory, or one `.gitignore` excludes, still opens, but the tree has no row to select.
