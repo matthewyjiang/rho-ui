@@ -18,7 +18,7 @@
 //! models and reasons sit on the text lane under its name.
 //!
 //! One search covers every runtime: it matches a model's label, its
-//! `provider/model` id, and its runtime's name. A search that matches
+//! `provider/model` id, its provider's name, and its runtime's name. A search that matches
 //! nothing offers to refresh the model lists.
 
 use std::borrow::Cow;
@@ -45,11 +45,10 @@ use rho_ui_core::{
 };
 
 use super::panel::{PANEL_INSET, PANEL_WIDTH};
+use super::providers::{ProviderLabel, ProviderNames};
 use super::{Availability, SessionSettings};
 use crate::design::{space, LIST_ROW, TOOL};
 use crate::logos;
-
-use super::providers::{ProviderLabel, ProviderNames};
 use crate::model_refresh::{sentence, ModelRefresh};
 use crate::session_list::contains_ignore_case;
 
@@ -574,43 +573,44 @@ pub(super) fn lane(glyph: Option<AnyElement>, content: impl IntoElement) -> Div 
 }
 
 /// How much larger than its square the letter ρ is set, to stand as tall
-/// as the brand marks (11.5 px of ink in a 14 px square): it is a lowercase
-/// letter, a bowl and a tail.
+/// as the brand marks: 11.5 px of ink in a 14 px square, measured in Noto
+/// Sans, the default UI font. It is a lowercase letter, a bowl and a tail.
 const RHO_SCALE: f32 = 1.4;
 
 /// How far the letter ρ is lifted, as a share of its square, so the middle
 /// of its ink meets the heading text's, as the marks' do: set on the
-/// baseline, its tail hangs 3.8 px low in a 14 px square.
+/// baseline, its tail hangs 3.8 px low in a 14 px square, in Noto Sans.
 const RHO_LIFT: f32 = 0.27;
 
 /// A runtime's glyph in the list's headings and the switch's tab, `size`
 /// square, in the text colour: the letter ρ for rho's own loop, else its
 /// brand mark (Claude's for Claude Code).
 pub(super) fn glyph(runtime: Runtime, size: Rems) -> AnyElement {
-    let mark = match runtime {
-        Runtime::Rho => {
-            return div()
-                .flex()
-                .flex_shrink_0()
-                .size(size)
-                .items_center()
-                .justify_center()
-                .relative()
-                .top(Rems(-size.0 * RHO_LIFT))
-                .text_size(Rems(size.0 * RHO_SCALE))
-                .line_height(size)
-                .font_semibold()
-                .child("ρ")
-                .into_any_element();
-        }
-        Runtime::ClaudeCode => logos::CLAUDE,
-        Runtime::Antigravity => logos::ANTIGRAVITY,
-    };
-    Icon::empty()
-        .path(mark)
-        .size(size)
+    let mark = |path: &'static str| Icon::empty().path(path).size(size).into_any_element();
+    match runtime {
+        Runtime::Rho => rho_letter(size).into_any_element(),
+        Runtime::ClaudeCode => mark(logos::CLAUDE),
+        Runtime::Antigravity => mark(logos::ANTIGRAVITY),
+    }
+}
+
+/// The letter ρ, `size` square, set larger and lifted to stand as the
+/// marks do. A raw `div`, not Kit's `Label`, which would name the row
+/// "ρ" to assistive tech beside its runtime's name, and draw in the
+/// foreground colour rather than the text colour around it.
+fn rho_letter(size: Rems) -> Div {
+    div()
+        .flex()
         .flex_shrink_0()
-        .into_any_element()
+        .size(size)
+        .items_center()
+        .justify_center()
+        .relative()
+        .top(Rems(-size.0 * RHO_LIFT))
+        .text_size(Rems(size.0 * RHO_SCALE))
+        .line_height(size)
+        .font_semibold()
+        .child("ρ")
 }
 
 /// The size of a reason's text, `text_xs`'s.
@@ -736,25 +736,26 @@ fn heading_item(heading: Heading, cx: &App) -> ListItem {
                 .truncate(),
         )
         .children(trailing);
-    ListItem::new(SharedString::from(format!(
-        "model-runtime-{}",
-        runtime_id(heading.runtime)
-    )))
-    .separator()
-    // Kit's row confirms on a click even on a separator: a heading is a
-    // label, and takes none.
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .accessibility_label(heading.runtime.label())
-    .child(lane(
-        Some(
-            div()
-                .text_color(theme.foreground)
-                .when(dim, |glyph| glyph.opacity(0.6))
-                .child(glyph(heading.runtime, GLYPH))
-                .into_any_element(),
-        ),
-        name,
-    ))
+    label_row(format!("model-runtime-{}", runtime_id(heading.runtime)))
+        .accessibility_label(heading.runtime.label())
+        .child(lane(
+            Some(
+                div()
+                    .text_color(theme.foreground)
+                    .when(dim, |slot| slot.opacity(0.6))
+                    .child(glyph(heading.runtime, GLYPH))
+                    .into_any_element(),
+            ),
+            name,
+        ))
+}
+
+/// A row that labels the rows under it, and takes no pick. Kit's row
+/// confirms on a click even on a separator, so it stops the click.
+fn label_row(id: String) -> ListItem {
+    ListItem::new(SharedString::from(id))
+        .separator()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 /// A provider's label, a step below its runtime's heading: its mark and
@@ -766,31 +767,22 @@ fn provider_item(provider: &ProviderLabel, cx: &App) -> ListItem {
         Some(mark) => Icon::empty().path(mark),
         None => Icon::new(Lucide::Server),
     };
-    ListItem::new(SharedString::from(format!(
-        "model-provider-{}",
-        provider.id
-    )))
-    .separator()
-    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .accessibility_label(provider.name.clone())
-    .child(lane(
-        None,
-        h_flex()
-            .pt(PROVIDER_DROP)
-            .gap(space::PART)
-            .child(
-                mark.xsmall()
-                    .text_color(theme.muted_foreground)
-                    .flex_shrink_0(),
-            )
-            .child(
-                Label::new(provider.name.clone())
-                    .text_xs()
-                    .font_medium()
-                    .text_color(theme.muted_foreground)
-                    .truncate(),
-            ),
-    ))
+    label_row(format!("model-provider-{}", provider.id))
+        .accessibility_label(provider.name.clone())
+        .child(lane(
+            None,
+            h_flex()
+                .pt(PROVIDER_DROP)
+                .gap(space::PART)
+                .child(mark.xsmall().text_color(theme.muted_foreground))
+                .child(
+                    Label::new(provider.name.clone())
+                        .text_xs()
+                        .font_medium()
+                        .text_color(theme.muted_foreground)
+                        .truncate(),
+                ),
+        ))
 }
 
 /// How far a provider's label sits below its row's centre line, doubled:
@@ -958,8 +950,7 @@ impl ListDelegate for ModelList {
                     (Some(runtime), n) => format!("model-reason-{}-{n}", runtime_id(runtime)),
                     (None, n) => format!("model-reason-{n}"),
                 };
-                ListItem::new(SharedString::from(id))
-                    .separator()
+                label_row(id)
                     .accessibility_label(lines.replace('\n', " "))
                     // Its lines fill the row.
                     .py_0()
@@ -1139,4 +1130,48 @@ pub(super) fn set_refresh(
         list.delegate_mut().refresh = refresh;
         cx.notify();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A search for a provider's name, which its models' IDs needn't
+    /// share, keeps its whole group, and no other provider's models.
+    #[test]
+    fn a_search_for_a_provider_keeps_its_models() {
+        let provider = |id: &str, name: &str| {
+            Row::Provider(ProviderLabel {
+                id: id.to_owned().into(),
+                name: name.to_owned().into(),
+                mark: None,
+            })
+        };
+        let model = |provider: &str, id: &str| Row::Model {
+            label: id.to_owned().into(),
+            model: Some(ModelRef::new(provider, id)),
+            pick: None,
+        };
+        let sections = [Section {
+            heading: Some(Heading {
+                runtime: Runtime::Rho,
+                state: HeadingState::Open,
+            }),
+            rows: vec![
+                provider("kimi-code", "Moonshot AI · Kimi account"),
+                model("kimi-code", "k2"),
+                model("kimi-code", "k2-turbo"),
+                provider("xai", "xAI"),
+                model("xai", "grok"),
+            ],
+        }];
+        let shown = search(&sections, "moonshot");
+        assert_eq!(
+            shown
+                .iter()
+                .map(|section| &section.rows)
+                .collect::<Vec<_>>(),
+            [&sections[0].rows[..3].to_vec()]
+        );
+    }
 }

@@ -85,10 +85,10 @@ fn a_claude_code_model_starts_a_claude_code_session() {
     // setup lists it.
     ui.fake()
         .add_models("ollama", &[("qwen3-coder:30b", "qwen3-coder:30b")]);
-    ui.wait_until("Ollama's models", |window, _, _| {
-        is_visible(window, "model-ollama/qwen3-coder:30b")
+    ui.wait_until("Ollama's models, named", |window, _, _| {
+        label_of(window, "model-provider-ollama").as_deref() == Some("Ollama")
+            && is_visible(window, "model-ollama/qwen3-coder:30b")
     });
-    assert_eq!(ui.label("model-provider-ollama").as_deref(), Some("Ollama"));
     shoot_settled(&mut ui, "draft");
     ui.act(|window, cx| window.input("antigravity", cx));
     ui.wait_until("Antigravity's reason", |window, _, _| {

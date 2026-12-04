@@ -160,22 +160,27 @@ impl State {
         }
     }
 
-    /// Adds the models released to the lists, telling every loaded
-    /// session and model list reader.
+    /// Adds the models released to the lists.
     fn add_released(&mut self) {
         let released = std::mem::take(&mut self.model_refresh.released);
-        if released.is_empty() {
+        self.add(released);
+    }
+
+    /// Adds `models` to the lists, telling every loaded session and model
+    /// list reader.
+    fn add(&mut self, models: Vec<ModelChoice>) {
+        if models.is_empty() {
             return;
         }
         for session in self.sessions.values_mut() {
-            session.settings.released.extend(released.iter().cloned());
+            session.settings.released.extend(models.iter().cloned());
             let options = session.settings.options();
             session.publish(SessionEvent::OptionsChanged {
                 options: Box::new(options),
             });
         }
         self.models
-            .send_modify(|list| Arc::make_mut(list).models.extend(released));
+            .send_modify(|list| Arc::make_mut(list).models.extend(models));
     }
 }
 
@@ -194,18 +199,17 @@ impl FakeDaemon {
     /// sign-in to it does: every loaded session and model list reader
     /// hears of it.
     pub fn add_models(&self, provider: &str, models: &[(&str, &str)]) {
-        let mut state = self.service.lock();
-        state
-            .model_refresh
-            .released
-            .extend(models.iter().map(|&(model, label)| ModelChoice {
+        let models = models
+            .iter()
+            .map(|&(model, label)| ModelChoice {
                 model: ModelRef {
                     provider: provider.to_owned(),
                     model: model.to_owned(),
                 },
                 label: label.to_owned(),
-            }));
-        state.add_released();
+            })
+            .collect();
+        self.service.lock().add(models);
     }
 
     /// From now on `rho/model/refresh` answers `lists` for the provider

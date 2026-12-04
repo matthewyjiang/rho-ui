@@ -28,6 +28,7 @@ impl ProviderNames {
     /// it, and where that entry signs in to several providers, as `openai`
     /// and `openai-codex` share `openai`'s, the way to it, so the groups
     /// differ.
+    ///
     /// Its mark is its own, else its entry's.
     pub(super) fn label(&self, id: &str) -> ProviderLabel {
         let found = self.0.iter().find_map(|entry| {

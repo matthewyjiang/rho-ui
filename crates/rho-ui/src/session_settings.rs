@@ -151,7 +151,7 @@ pub(crate) struct SessionSettings {
     /// Where `Default` for the sessions it starts is read.
     config: Option<Config>,
     /// Where the model list's providers are named.
-    providers: Option<Providers>,
+    providers: Option<ProviderSource>,
     /// What runs the session, and what it can't do, as it last said.
     engine: Engine,
     /// The runtime the session was opened on, until its engine says.
@@ -186,13 +186,13 @@ impl Config {
 
 /// The providers the session's machine lists, as the app's sign-ins keep
 /// them, which name the model list's provider groups.
-struct Providers {
+struct ProviderSource {
     auths: Entity<Auths>,
     machine: MachineId,
     _observe: Subscription,
 }
 
-impl Providers {
+impl ProviderSource {
     /// The providers, once read.
     fn names(&self, cx: &App) -> ProviderNames {
         match self.auths.read(cx).providers(&self.machine) {
@@ -315,7 +315,7 @@ impl SessionSettings {
         let observe = cx.observe_in(auths, window, |this, _, window, cx| {
             this.show_catalog(window, cx);
         });
-        self.providers = Some(Providers {
+        self.providers = Some(ProviderSource {
             auths: auths.clone(),
             machine,
             _observe: observe,
