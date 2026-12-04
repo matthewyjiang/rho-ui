@@ -1787,6 +1787,12 @@ impl SidebarView {
                 why.clone(),
                 vec![retry()],
             ),
+            MachineStatus::Refused(why) => error(
+                "unreachable",
+                format!("Can't reach {label}"),
+                why.to_string().into(),
+                vec![retry()],
+            ),
             MachineStatus::Stopped => h_flex()
                 .px(PANE_INSET)
                 .gap(space::SIBLING)

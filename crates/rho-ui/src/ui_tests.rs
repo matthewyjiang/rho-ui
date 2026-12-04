@@ -34,7 +34,7 @@ use rho_ui_core::{
         SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WORKFLOW_ERROR,
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
-    Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, Form, InputRequest,
+    Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, Form, InputRequest, Keychain,
     LinkedPullRequest, ModelRef, NewSessionMark, PermissionMode, ProcessStream, PromptKey,
     PullRequestId, PullRequestLinkOrigin, PullRequestRead, PullRequestRollup, PullRequestState,
     PullRequestSummary, PullRequestTrouble, ReasoningLevel, ReportError, RestartCost, RetryReason,
@@ -52,7 +52,7 @@ use crate::{
         Check, ForgeCli,
     },
     leads::Kind,
-    machines::{MachineId, MachineStatus, Place, Reach, RemoteMachine, SessionKey},
+    machines::{MachineId, MachineStatus, Place, RemoteMachine, SessionKey, Targets},
     projects::Projects,
     pull_requests::{Serving, Shown, Which},
     rho_install::Offer,
@@ -69,6 +69,7 @@ use crate::{
 
 mod agents;
 mod agents_tab;
+mod bridge;
 mod browser;
 mod cards;
 mod configured;
@@ -245,6 +246,41 @@ struct Harness {
     notifications: Rc<RefCell<Vec<SystemNotification>>>,
 }
 
+/// How a test's app reaches a remote machine: a bridge machine the fake
+/// bridge its address names, with the test's keychain; an ssh machine the
+/// fake ssh server `remote_ssh` lists for it, or else the fake daemon
+/// `remote_sockets` lists, or a socket that isn't there. Never ssh.
+fn fake_remote(
+    keychain: Keychain,
+    remote_ssh: Vec<(String, rho_ui_core::SshTarget)>,
+    remote_sockets: Vec<(String, PathBuf)>,
+    rho: Option<RhoInstall>,
+) -> crate::app::RemoteTargets {
+    Rc::new(move |remote: &RemoteMachine| {
+        let id = remote.id.as_str();
+        if matches!(remote.reach, crate::machines::Reach::Bridge { .. }) {
+            return Some(remote.targets(&keychain));
+        }
+        if let Some((_, target)) = remote_ssh.iter().find(|(host, _)| host == id) {
+            return Some(Targets {
+                daemon: DaemonTarget::Ssh(target.clone()),
+                rho: rho.as_ref().map(|_| RhoInstall::Ssh(target.clone())),
+            });
+        }
+        let socket = remote_sockets
+            .iter()
+            .find(|(host, _)| host == id)
+            .map_or_else(
+                || PathBuf::from("/nonexistent/rho.sock"),
+                |(_, socket)| socket.clone(),
+            );
+        Some(Targets {
+            daemon: DaemonTarget::Socket(socket),
+            rho: rho.clone(),
+        })
+    })
+}
+
 impl Harness {
     /// Opens the app at 1200x800 against a fake daemon holding `script`.
     /// The fake's saved sessions are kept, so they list as active.
@@ -318,6 +354,7 @@ impl Harness {
             mut settings,
             remote_sockets,
             remote_ssh,
+            keychain: TestKeychain(keychain),
             workspace,
             rho,
             rho_home,
@@ -348,34 +385,14 @@ impl Harness {
         // title bar set theirs.
         cx.update(|cx| cx.set_global(Chrome::System));
         cx.update(|cx| settings.apply(cx));
-        // A remote machine reaches its fake daemon, never ssh: a host
-        // without one gets a socket that isn't there.
         let launch = LaunchConfig {
             workspace: Some(workspace.unwrap_or_else(std::env::temp_dir)),
-            local: Reach {
+            local: Targets {
                 daemon: target.clone(),
                 rho: rho.clone(),
             },
-            remote: Rc::new(move |remote: &RemoteMachine| {
-                if let Some((_, target)) = remote_ssh.iter().find(|(host, _)| *host == remote.host)
-                {
-                    return Reach {
-                        daemon: DaemonTarget::Ssh(target.clone()),
-                        rho: rho.as_ref().map(|_| RhoInstall::Ssh(target.clone())),
-                    };
-                }
-                let socket = remote_sockets
-                    .iter()
-                    .find(|(host, _)| *host == remote.host)
-                    .map_or_else(
-                        || PathBuf::from("/nonexistent/rho.sock"),
-                        |(_, socket)| socket.clone(),
-                    );
-                Reach {
-                    daemon: DaemonTarget::Socket(socket),
-                    rho: rho.clone(),
-                }
-            }),
+            remote: fake_remote(keychain.clone(), remote_ssh, remote_sockets, rho),
+            keychain,
             // Not the user's shell, whose files may print or ask things.
             shell: TerminalShell(TEST_SHELL.clone()),
             // Never the user's rho home, where leads would make folders.
@@ -948,6 +965,8 @@ struct Machines {
     /// The fake sshd each remote machine reaches over ssh instead, by
     /// host, for what reads its files.
     remote_ssh: Vec<(String, rho_ui_core::SshTarget)>,
+    /// Where bridge machines' tokens are kept: never the user's keychain.
+    keychain: TestKeychain,
     /// Where new sessions start on this machine; the temporary directory
     /// when `None`.
     workspace: Option<PathBuf>,
@@ -961,6 +980,16 @@ struct Machines {
     rho_home: Option<PathBuf>,
     /// The window's size; 1200x800 when `None`.
     window: Option<Size<Pixels>>,
+}
+
+/// A keychain in memory, empty unless a test fills it.
+#[derive(Clone)]
+struct TestKeychain(Keychain);
+
+impl Default for TestKeychain {
+    fn default() -> Self {
+        Self(Keychain::memory())
+    }
 }
 
 /// Another app's window, which [`Harness::blur`] gives the focus.
@@ -10007,7 +10036,7 @@ fn a_machine_added_in_settings_lists_its_sessions() {
             .global::<Settings>()
             .machines
             .iter()
-            .map(|machine| machine.host.clone())
+            .map(|machine| machine.id.to_string())
             .collect();
         assert_eq!(hosts, ["box"]);
     });

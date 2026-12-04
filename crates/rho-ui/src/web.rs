@@ -24,7 +24,7 @@ use wasm_bindgen_futures::JsFuture;
 use crate::{
     app::LaunchConfig,
     attention::Notifier,
-    machines::{Reach, RemoteMachine},
+    machines::{RemoteMachine, Targets},
     open_app,
     right_panel::TerminalShell,
     settings::Settings,
@@ -83,13 +83,13 @@ pub(crate) fn main() {
     let server = ServerTarget::new(origin.clone(), token(&window));
     let launch = LaunchConfig {
         workspace: None,
-        local: Reach {
+        local: Targets {
             daemon: DaemonTarget::Server(server.clone()),
             rho: Some(RhoInstall::Server(server.clone())),
         },
         remote: {
             let server = server.clone();
-            Rc::new(move |remote: &RemoteMachine| remote.server_reach(&server))
+            Rc::new(move |remote: &RemoteMachine| remote.server_targets(&server))
         },
         shell: TerminalShell::from_env(),
         rho_home: None,

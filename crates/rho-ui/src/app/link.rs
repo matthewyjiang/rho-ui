@@ -1,7 +1,10 @@
-//! An ssh link that stalls or drops by itself, as on a plane's wifi or
-//! when a laptop sleeps: rho-ui dials the machine again, never starting a
-//! daemon, for as long as the network is what fails ([`REDIAL_WAIT`]), and
-//! the connection that gets through takes over ([`RhoApp::take_over`]).
+//! An ssh link or a bridge's WebSocket that stalls or drops by itself, as
+//! on a plane's wifi or when a laptop sleeps: rho-ui dials the machine
+//! again, never starting a daemon, for as long as the network is what
+//! fails ([`REDIAL_WAIT`]), and the connection that gets through takes
+//! over ([`RhoApp::take_over`]). A bridge starts its daemon for any
+//! connection, a redial's too, so a bridge machine whose daemon crashed
+//! comes back with a fresh one rather than waiting for Retry.
 //! A stalled link stays meanwhile, and lets the fresh one go if it speaks
 //! first; a message sent while it is down waits, and goes once a
 //! connection follows its session again.

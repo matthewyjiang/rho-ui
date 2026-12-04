@@ -110,7 +110,7 @@ use gpui_kit::{
     NoAction, SharedString, SvgSize, WindowBounds, WindowOptions,
 };
 #[cfg(not(target_family = "wasm"))]
-use rho_ui_core::{DaemonTarget, RhoInstall};
+use rho_ui_core::{DaemonTarget, Keychain, RhoInstall};
 
 use crate::{
     app::{LaunchConfig, RhoApp},
@@ -126,7 +126,7 @@ use crate::{
 #[cfg(not(target_family = "wasm"))]
 use crate::{
     attention::Notifier,
-    machines::{Reach, RemoteMachine},
+    machines::{RemoteMachine, Targets},
     right_panel::TerminalShell,
 };
 
@@ -376,11 +376,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
     let daemon = DaemonTarget::rho(&rho).ok_or("can't find the rho home: set RHO_HOME or HOME")?;
     Ok(LaunchConfig {
         workspace,
-        local: Reach {
+        local: Targets {
             daemon,
             rho: Some(RhoInstall::Here { rho }),
         },
-        remote: Rc::new(RemoteMachine::ssh_reach),
+        remote: Rc::new(|remote: &RemoteMachine| Some(remote.targets(&Keychain::Os))),
+        keychain: Keychain::Os,
         shell: TerminalShell::from_env(),
         rho_home: rho_ui_core::platform::rho_home(),
         notifier: Notifier::System,

@@ -665,6 +665,7 @@ mod tests {
             version: "3.1.0".into(),
             pid: 7,
             another_build: false,
+            serves: crate::machines::Serves::Host,
         };
         for (state, upgrade, want) in cases {
             assert_eq!(

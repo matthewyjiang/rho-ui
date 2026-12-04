@@ -209,6 +209,8 @@ struct MachineChoice {
     label: SharedString,
     icon: MachineIcon,
     connection: Connection,
+    /// What it is reached over ([`Machines::reached_over`]).
+    over: &'static str,
 }
 
 impl MachineChoice {
@@ -218,6 +220,7 @@ impl MachineChoice {
             label: machines.label(id),
             icon: machines.icon(id),
             connection: Connection::of(machines.status(id)),
+            over: machines.reached_over(id),
         }
     }
 

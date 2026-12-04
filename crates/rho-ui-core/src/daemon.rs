@@ -52,6 +52,7 @@ use tokio::{
 };
 use web_time::{SystemTime, UNIX_EPOCH};
 
+use crate::bridge::BridgeRefusal;
 use crate::{
     agent_settings::{AgentSettings, AgentSettingsChanged, Changed, ListedModels},
     background::BackgroundId,
@@ -70,6 +71,7 @@ use crate::{
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::{
+    bridge::{self, BridgeTarget, Wire},
     platform,
     ssh::{self, SshTarget},
 };
@@ -136,6 +138,12 @@ pub enum DaemonTarget {
     /// machine's login environment.
     #[cfg(not(target_family = "wasm"))]
     Ssh(SshTarget),
+    /// The daemon of the default rho home on another machine, reached over
+    /// the WebSocket bridge there (`rho daemon serve --http`), which starts
+    /// it when none runs. Its sessions run in that machine's login
+    /// environment, from rho 3.11; in the bridge's own before.
+    #[cfg(not(target_family = "wasm"))]
+    Bridge(BridgeTarget),
     /// The daemon of the default rho home on the machine of a `rho-ui serve`,
     /// as rho-ui's web build reaches it; see `server.rs`.
     Server(ServerTarget),
@@ -144,7 +152,7 @@ pub enum DaemonTarget {
 impl DaemonTarget {
     /// Whether the connection is this machine's own socket or pipe, which
     /// closes for nothing but the daemon, unlike an ssh connection or a
-    /// `rho-ui serve` WebSocket.
+    /// WebSocket.
     pub fn is_direct(&self) -> bool {
         match self {
             #[cfg(not(target_family = "wasm"))]
@@ -153,12 +161,13 @@ impl DaemonTarget {
         }
     }
 
-    /// Whether the connection is an ssh link, which may drop or stall by
-    /// itself, as when a laptop sleeps or a plane's wifi goes.
-    pub fn is_ssh(&self) -> bool {
+    /// Whether the connection crosses the network to another machine, over
+    /// ssh or its WebSocket bridge, so it may drop or stall by itself, as
+    /// when a laptop sleeps or a plane's wifi goes.
+    pub fn is_network(&self) -> bool {
         match self {
             #[cfg(not(target_family = "wasm"))]
-            Self::Ssh(_) => true,
+            Self::Ssh(_) | Self::Bridge(_) => true,
             _ => false,
         }
     }
@@ -239,6 +248,10 @@ pub enum DaemonError {
     /// the mismatch's `client` is that rho's protocol, not rho-ui's.
     #[error("{0}")]
     Incompatible(VersionMismatch),
+    /// A WebSocket bridge refused rho-ui, or rho-ui didn't send it the
+    /// token: something the user fixes in the machine's settings.
+    #[error(transparent)]
+    Bridge(BridgeRefusal),
 }
 
 impl From<ClientError> for DaemonError {
@@ -401,6 +414,21 @@ impl DaemonInfo {
     /// earlier daemon steers with the text alone, dropping them.
     pub fn steers_with_attachments(&self) -> bool {
         self.features.contains(&DaemonFeature::SteerAttachments)
+    }
+
+    /// Whether the daemon serves the host calls rho-ui reads the machine's
+    /// files, git repositories and forge through (`host`, `host_fs`,
+    /// `host_git` and `host_forge`), as from rho 3.11. With an earlier one,
+    /// a machine reached over its bridge has its sessions alone.
+    pub fn serves_host(&self) -> bool {
+        [
+            DaemonFeature::Host,
+            DaemonFeature::HostFs,
+            DaemonFeature::HostGit,
+            DaemonFeature::HostForge,
+        ]
+        .iter()
+        .all(|feature| self.features.contains(feature))
     }
 
     /// Whether the sessions a session starts can run on another runtime
@@ -617,10 +645,10 @@ pub enum DaemonEvent {
     /// last event, after every [`Self::Detached`]. Only from a daemon that
     /// [`DaemonInfo::says_how_it_ends`].
     Stopping(DaemonEnding),
-    /// Nothing has come over the ssh link for a while, though the host was
-    /// asked to answer: what the daemon sends is held up, maybe for long.
-    /// Connecting again opens a fresh link beside this one, which
-    /// [`Daemon::close`] then lets go of.
+    /// Nothing has come over the ssh link or the bridge's WebSocket for a
+    /// while, though the host was asked to answer: what the daemon sends
+    /// is held up, maybe for long. Connecting again opens a fresh link
+    /// beside this one, which [`Daemon::close`] then lets go of.
     Stalled {
         /// How long nothing had come over it, in wall time, so a laptop's
         /// sleep counts.
@@ -639,8 +667,8 @@ pub struct DaemonEvents {
     /// Where each browser watch's frames go: they are no event of their
     /// own either.
     browser_frames: SharedRoutes,
-    /// Whether the ssh link stalled, for a daemon reached over ssh, until
-    /// the link is gone.
+    /// Whether the ssh link or the bridge's WebSocket stalled, for a daemon
+    /// reached over one, until it is gone.
     stalls: Option<watch::Receiver<Option<Duration>>>,
 }
 
@@ -653,9 +681,9 @@ impl std::fmt::Debug for DaemonEvents {
 /// What [`DaemonEvents::recv`] waited for.
 enum Next {
     Notification(Option<DaemonNotification>),
-    /// The ssh link stalled after this long quiet, or (`None`) flows again.
+    /// The link stalled after this long quiet, or (`None`) flows again.
     Stalled(Option<Duration>),
-    /// The ssh link is gone; the notifications say the rest.
+    /// The link is gone; the notifications say the rest.
     LinkGone,
 }
 
@@ -760,6 +788,9 @@ pub struct Daemon {
     /// makes the session's whole process environment.
     environment: Arc<ClientEnvironment>,
     link: Option<Link>,
+    /// The WebSocket under a daemon reached over its bridge.
+    #[cfg(not(target_family = "wasm"))]
+    wire: Option<Arc<Wire>>,
     /// Set once the daemon answers `rho/session/list_detailed` with
     /// `MethodNotFound`: this connection lists with `rho/session/list`
     /// alone from then on, and a new one asks again.
@@ -780,6 +811,10 @@ pub(crate) struct Machine {
     /// How to run commands there, for a machine reached through ssh or
     /// `rho-ui serve`.
     pub(crate) link: Option<Link>,
+    /// The WebSocket under the connection, for a machine reached over its
+    /// bridge.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) wire: Option<Arc<Wire>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -790,6 +825,7 @@ impl Machine {
             environment: ClientEnvironment::of_this_process(),
             home: platform::home_dir(),
             link: None,
+            wire: None,
         }
     }
 }
@@ -853,6 +889,11 @@ pub(crate) enum Reach {
     /// (medians of 5, sessions at the p50 and p90 of size). A browser build
     /// reads none, so rho-protocol offers none there.
     Remote,
+    /// Another machine, through its daemon's WebSocket bridge, which
+    /// reads the daemon's lines plain and drops a compression offer: none
+    /// is made.
+    #[cfg(not(target_family = "wasm"))]
+    Bridge,
 }
 
 /// Completes rho's handshake as `hello` over `stream`, to the daemon
@@ -875,6 +916,8 @@ pub(crate) async fn handshake(
     let options = match reach {
         Reach::Local => HandshakeOptions::default(),
         Reach::Remote => HandshakeOptions::compressed(),
+        #[cfg(not(target_family = "wasm"))]
+        Reach::Bridge => HandshakeOptions::default(),
     };
     let (handshake, io) = Client::handshake_with_io_options(stream, hello, options);
     exec::spawn_io(io);
@@ -928,6 +971,8 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         }
         #[cfg(not(target_family = "wasm"))]
         DaemonTarget::Ssh(target) => ssh::connect(&target, hello, start).await?,
+        #[cfg(not(target_family = "wasm"))]
+        DaemonTarget::Bridge(target) => bridge::connect(&target, hello).await?,
         DaemonTarget::Server(target) => server::connect(&target, hello, start).await?,
     };
     let info = DaemonInfo {
@@ -939,12 +984,16 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
     };
     let (sender, changes) = mpsc::unbounded();
     let stalls = machine.link.as_ref().and_then(Link::stalls);
+    #[cfg(not(target_family = "wasm"))]
+    let stalls = stalls.or_else(|| machine.wire.as_deref().map(Wire::stalls));
     let browser_frames = SharedRoutes::default();
     let daemon = Daemon {
         client: Arc::new(client),
         info: Arc::new(info),
         environment: Arc::new(machine.environment),
         link: machine.link,
+        #[cfg(not(target_family = "wasm"))]
+        wire: machine.wire,
         plain_lists: Arc::default(),
         job_changes: Arc::new(Mutex::new(Some(changes))),
         browser_frames: browser_frames.clone(),
@@ -1088,14 +1137,18 @@ impl Daemon {
         self.link.as_ref()
     }
 
-    /// Closes the ssh link under this connection, as when a fresh one
-    /// replaced it after it stalled ([`DaemonEvent::Stalled`]): requests
-    /// still waiting on it fail as [`DaemonError::Closed`], and its events
-    /// end. Its scripts end too. Does nothing for a daemon reached another
-    /// way.
+    /// Closes the ssh link or the bridge's WebSocket under this
+    /// connection, as when a fresh one replaced it after it stalled
+    /// ([`DaemonEvent::Stalled`]): requests still waiting on it fail as
+    /// [`DaemonError::Closed`], and its events end. An ssh link's scripts
+    /// end too. Does nothing for a daemon reached another way.
     pub fn close(&self) {
         if let Some(link) = &self.link {
             link.close();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(wire) = &self.wire {
+            wire.close();
         }
     }
 

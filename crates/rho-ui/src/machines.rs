@@ -1,29 +1,36 @@
 //! The machines rho-ui reaches: this one, whose daemon follows the rho home,
-//! and the remote machines the settings list, each reached over SSH (from a
-//! browser, by the server over SSH). Every
-//! session, project and folder belongs to one machine, so the sidebar lists
-//! the sessions of all of them side by side, each labelled with its
-//! machine.
+//! and the remote machines the settings list, each reached over ssh or over
+//! its daemon's WebSocket bridge ([`Reach`]); from a browser, by the server
+//! over ssh. Every session, project and folder belongs to one machine, so
+//! the sidebar lists the sessions of all of them side by side, each
+//! labelled with its machine.
 
 use std::{fmt, path::PathBuf, time::Duration};
 
+#[cfg(not(target_family = "wasm"))]
+use futures::future::{BoxFuture, FutureExt as _, Shared};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Entity, EventEmitter, Hsla, SharedString};
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::{AppContext as _, Task};
 #[cfg(target_family = "wasm")]
 use rho_ui_core::ServerTarget;
+use rho_ui_core::{
+    BridgeAddress, BridgeRefusal, DaemonTarget, LocalNetwork, RestartCost, RhoInstall, SessionId,
+};
 #[cfg(not(target_family = "wasm"))]
-use rho_ui_core::SshTarget;
-use rho_ui_core::{DaemonTarget, RestartCost, RhoInstall, SessionId};
+use rho_ui_core::{BridgeTarget, Keychain, SshTarget};
 use web_time::{Instant, SystemTime};
 
 use crate::{forge::CliPaths, machine_icon::MachineIcon, time};
 
 /// Names a machine in the settings and the state database: [`LOCAL`] for
-/// this one, else the SSH host a remote machine is reached at.
+/// this one, else the ID the settings give a remote machine, which stays
+/// as its address changes. An ssh machine's is its host when added.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct MachineId(SharedString);
 
-/// The ID of this machine. No remote machine may use it as its host.
+/// The ID of this machine. No remote machine may use it.
 pub(crate) const LOCAL: &str = "local";
 
 impl MachineId {
@@ -31,9 +38,33 @@ impl MachineId {
         Self(LOCAL.into())
     }
 
-    /// The remote machine reached at SSH host `host`.
-    pub(crate) fn remote(host: &str) -> Self {
-        Self(host.to_owned().into())
+    /// The remote machine of ID `id`.
+    pub(crate) fn remote(id: &str) -> Self {
+        Self(id.to_owned().into())
+    }
+
+    /// A new remote machine's ID: `base` with what the settings file can't
+    /// keep in an ID made a `-`, and a number after it when another
+    /// machine, for which `taken` says so, has it.
+    pub(crate) fn new_remote(base: &str, taken: impl Fn(&str) -> bool) -> Self {
+        let clean: String = base
+            .chars()
+            .map(|c| {
+                if c.is_whitespace() || c == '=' {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let clean = clean.trim_start_matches('-');
+        let clean = if clean.is_empty() { "machine" } else { clean };
+        let free = |id: &str| id != LOCAL && !taken(id);
+        let id = std::iter::once(clean.to_owned())
+            .chain((2..=u32::MAX).map(|n| format!("{clean}-{n}")))
+            .find(|id| free(id))
+            .expect("some number is free");
+        Self(id.into())
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -45,6 +76,23 @@ impl MachineId {
     /// folder chooser.
     pub(crate) fn is_local(&self) -> bool {
         self.0 == LOCAL
+    }
+
+    /// What the keychain keeps the bridge token of the machine as.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn token_account(&self) -> String {
+        format!("bridge-token/{}", self.0)
+    }
+}
+
+/// Why `id` can't name a remote machine in the settings file.
+pub(crate) fn id_problem(id: &str) -> Option<&'static str> {
+    if id.is_empty() || id == LOCAL || id.starts_with('-') {
+        Some("not a machine's ID")
+    } else if id.contains(|c: char| c.is_whitespace() || c == '=') {
+        Some("an ID has no spaces or =")
+    } else {
+        None
     }
 }
 
@@ -71,7 +119,8 @@ pub(crate) struct Machine {
     pub(crate) icon: MachineIcon,
     pub(crate) target: DaemonTarget,
     /// Its `rho` program, to check for updates, install or update; `None`
-    /// for a daemon reached at a socket alone, whose rho isn't rho-ui's.
+    /// for a daemon reached at a socket or a bridge alone, whose rho isn't
+    /// rho-ui's to run.
     pub(crate) rho: Option<RhoInstall>,
     /// Where projects are cloned on it, as set in the settings: absolute,
     /// or from its home directory. Empty means `$RHO_HOME/projects`, as
@@ -82,15 +131,12 @@ pub(crate) struct Machine {
 /// A remote machine as the settings file lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RemoteMachine {
-    /// Any destination `ssh` accepts, such as a host in `~/.ssh/config`.
-    /// Also the machine's ID, so changing it makes another machine.
-    pub(crate) host: String,
-    /// What the sidebar calls it; the host when empty.
+    /// Its ID, which stays as its address changes.
+    pub(crate) id: MachineId,
+    /// How rho-ui reaches it.
+    pub(crate) reach: Reach,
+    /// What the sidebar calls it; its host when empty.
     pub(crate) label: String,
-    /// The `rho` program on the remote machine. A non-interactive SSH
-    /// session may lack the `PATH` a terminal has, so this can be an
-    /// absolute or `~/` path.
-    pub(crate) rho: String,
     /// See [`Machine::clone_folder`].
     pub(crate) clone_folder: String,
     /// The icon chosen for it; `None` shows [`MachineIcon::default_for`]
@@ -100,15 +146,60 @@ pub(crate) struct RemoteMachine {
     pub(crate) cli: CliPaths,
 }
 
+/// How rho-ui reaches a remote machine's daemon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Over ssh, which runs `rho` there to start the daemon.
+    Ssh {
+        /// Any destination `ssh` accepts, such as a host in `~/.ssh/config`.
+        host: String,
+        /// The `rho` program there. A non-interactive ssh session may lack
+        /// the `PATH` a terminal has, so this can be an absolute or `~/`
+        /// path.
+        rho: String,
+    },
+    /// Over its daemon's WebSocket bridge (`rho daemon serve --http`),
+    /// with a token the keychain keeps ([`MachineId::token_account`]).
+    Bridge {
+        address: BridgeAddress,
+        /// The private networks, not loopback or Tailscale, the user
+        /// trusts `ws://` to cross to it ([`BridgeRefusal::Untrusted`]).
+        /// Changing the address's host forgets them.
+        trusted: Vec<LocalNetwork>,
+    },
+}
+
 /// The program a remote machine runs when none is set.
 pub(crate) const DEFAULT_REMOTE_RHO: &str = "rho";
 
 impl RemoteMachine {
+    /// The machine reached over ssh at `host`, which is its ID too.
     pub(crate) fn new(host: &str) -> Self {
+        Self::with_reach(
+            MachineId::remote(host),
+            Reach::Ssh {
+                host: host.to_owned(),
+                rho: DEFAULT_REMOTE_RHO.to_owned(),
+            },
+        )
+    }
+
+    /// The machine `id` reached over its bridge at `address`.
+    pub(crate) fn bridge(id: MachineId, address: BridgeAddress) -> Self {
+        Self::with_reach(
+            id,
+            Reach::Bridge {
+                address,
+                trusted: Vec::new(),
+            },
+        )
+    }
+
+    fn with_reach(id: MachineId, reach: Reach) -> Self {
         Self {
-            host: host.to_owned(),
+            id,
+            reach,
             label: String::new(),
-            rho: DEFAULT_REMOTE_RHO.to_owned(),
             clone_folder: String::new(),
             icon: None,
             cli: CliPaths::default(),
@@ -116,21 +207,44 @@ impl RemoteMachine {
     }
 
     pub(crate) fn id(&self) -> MachineId {
-        MachineId::remote(&self.host)
+        self.id.clone()
+    }
+
+    /// The host it is reached at: its ssh destination, or its bridge's.
+    pub(crate) fn host(&self) -> String {
+        match &self.reach {
+            Reach::Ssh { host, .. } => host.clone(),
+            Reach::Bridge { address, .. } => address.host(),
+        }
     }
 
     /// The label to show: the one set, else the host.
-    pub(crate) fn shown_label(&self) -> &str {
+    pub(crate) fn shown_label(&self) -> String {
         if self.label.is_empty() {
-            &self.host
+            self.host()
         } else {
-            &self.label
+            self.label.clone()
+        }
+    }
+
+    /// Reaches it at bridge `address` from now on. Moving to another host
+    /// forgets the networks trusted to reach it.
+    pub(crate) fn set_address(&mut self, address: BridgeAddress) {
+        if let Reach::Bridge {
+            address: was,
+            trusted,
+        } = &mut self.reach
+        {
+            if was.host() != address.host() {
+                trusted.clear();
+            }
+            *was = address;
         }
     }
 }
 
-/// Why a host can't name a remote machine: `ssh` would read it as
-/// something else, or the settings file couldn't keep it.
+/// Why a host can't name a machine reached over ssh: `ssh` would read it
+/// as something else, or the settings file couldn't keep it.
 pub(crate) fn host_problem(host: &str) -> Option<&'static str> {
     if host.is_empty() {
         Some("Enter the SSH host")
@@ -146,7 +260,7 @@ pub(crate) fn host_problem(host: &str) -> Option<&'static str> {
 /// How rho-ui reaches a machine: its daemon, and its `rho` program apart
 /// from the daemon.
 #[derive(Clone, Debug)]
-pub(crate) struct Reach {
+pub(crate) struct Targets {
     pub(crate) daemon: DaemonTarget,
     /// See [`Machine::rho`].
     pub(crate) rho: Option<RhoInstall>,
@@ -154,28 +268,112 @@ pub(crate) struct Reach {
 
 #[cfg(not(target_family = "wasm"))]
 impl RemoteMachine {
-    /// How rho-ui reaches it: over ssh.
-    pub(crate) fn ssh_reach(&self) -> Reach {
-        let target = SshTarget::new(self.host.clone()).with_rho(self.rho.clone());
-        Reach {
-            daemon: DaemonTarget::Ssh(target.clone()),
-            rho: Some(RhoInstall::Ssh(target)),
+    /// How the desktop app reaches it: over ssh, or over its bridge with
+    /// the token `keychain` keeps.
+    pub(crate) fn targets(&self, keychain: &Keychain) -> Targets {
+        match &self.reach {
+            Reach::Ssh { host, rho } => {
+                let target = SshTarget::new(host.clone()).with_rho(rho.clone());
+                Targets {
+                    daemon: DaemonTarget::Ssh(target.clone()),
+                    rho: Some(RhoInstall::Ssh(target)),
+                }
+            }
+            Reach::Bridge { address, trusted } => {
+                let target =
+                    BridgeTarget::new(address.clone(), self.id.token_account(), keychain.clone())
+                        .trusting(trusted.clone());
+                Targets {
+                    daemon: DaemonTarget::Bridge(target),
+                    rho: None,
+                }
+            }
         }
+    }
+}
+
+/// Where the bridge machines' tokens are kept ([`crate::app::LaunchConfig`]),
+/// for the views that keep or forget one. Its calls run off the UI thread,
+/// one after another in the order asked, so a token kept for a machine
+/// added again isn't then forgotten for the one removed before it.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct AppKeychain {
+    keychain: Keychain,
+    /// Ends once every call asked so far has.
+    last: std::cell::RefCell<Shared<BoxFuture<'static, ()>>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl gpui_kit::Global for AppKeychain {}
+
+#[cfg(not(target_family = "wasm"))]
+impl AppKeychain {
+    pub(crate) fn new(keychain: Keychain) -> Self {
+        Self {
+            keychain,
+            last: std::cell::RefCell::new(futures::future::ready(()).boxed().shared()),
+        }
+    }
+
+    /// Runs `call` on the app's keychain once every call asked before it
+    /// has ended.
+    pub(crate) fn run<T: Send + 'static>(
+        cx: &App,
+        call: impl FnOnce(&Keychain) -> T + Send + 'static,
+    ) -> Task<T> {
+        let this = cx.global::<Self>();
+        let before = this.last.borrow().clone();
+        let keychain = this.keychain.clone();
+        // Dropped as `call` ends, or with the task if it never runs.
+        let (ending, ended) = futures::channel::oneshot::channel::<()>();
+        let task = cx.background_spawn(async move {
+            before.await;
+            let result = call(&keychain);
+            drop(ending);
+            result
+        });
+        *this.last.borrow_mut() = ended.map(|_| ()).boxed().shared();
+        task
     }
 }
 
 #[cfg(target_family = "wasm")]
 impl RemoteMachine {
     /// How a browser reaches it: through `server`, which reaches it over
-    /// ssh as the desktop app on the server's machine would.
-    pub(crate) fn server_reach(&self, server: &ServerTarget) -> Reach {
+    /// ssh as the desktop app on the server's machine would. A browser
+    /// doesn't reach a machine over its bridge, which needs a token it
+    /// can't send: `None`.
+    pub(crate) fn server_targets(&self, server: &ServerTarget) -> Option<Targets> {
+        let Reach::Ssh { host, rho } = &self.reach else {
+            return None;
+        };
         let target = server
             .clone()
-            .with_machine(self.host.clone())
-            .with_rho(self.rho.clone());
-        Reach {
+            .with_machine(host.clone())
+            .with_rho(rho.clone());
+        Some(Targets {
             daemon: DaemonTarget::Server(target.clone()),
             rho: Some(RhoInstall::Server(target)),
+        })
+    }
+}
+
+/// What a connected daemon serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Serves {
+    /// Sessions, and the host calls a machine's files, folders, diffs and
+    /// pull requests are read through.
+    Host,
+    /// Sessions only: an older rho.
+    SessionsOnly,
+}
+
+impl Serves {
+    pub(crate) fn of(info: &rho_ui_core::DaemonInfo) -> Self {
+        if info.serves_host() {
+            Self::Host
+        } else {
+            Self::SessionsOnly
         }
     }
 }
@@ -192,6 +390,7 @@ pub(crate) enum MachineStatus {
         /// Whether the daemon is another build than rho-ui's, so a request
         /// may fail until it restarts.
         another_build: bool,
+        serves: Serves,
     },
     /// Its daemon refused rho-ui for speaking an older protocol; restarting
     /// it into the rho installed there lets it connect, if that rho is new
@@ -208,6 +407,9 @@ pub(crate) enum MachineStatus {
     /// Couldn't connect, or the connection closed; why, in rho's or ssh's
     /// words.
     Failed(SharedString),
+    /// Its bridge refused rho-ui, or rho-ui didn't send it the token: what
+    /// the user fixes in the machine's settings.
+    Refused(BridgeRefusal),
     /// Its daemon restarted, as rho-ui expected, but didn't answer again in
     /// time; why the last try failed, in rho's or ssh's words.
     NotBack(SharedString),
@@ -243,15 +445,18 @@ impl Connection {
                 | MachineStatus::OlderRho
                 | MachineStatus::NewerDaemon,
             ) => Self::Outdated,
-            Some(MachineStatus::Failed(_) | MachineStatus::NotBack(_)) | None => Self::Unreachable,
+            Some(
+                MachineStatus::Failed(_) | MachineStatus::Refused(_) | MachineStatus::NotBack(_),
+            )
+            | None => Self::Unreachable,
         }
     }
 
-    /// What its row says beside the label of `machine`.
-    pub(crate) fn words(self, machine: &MachineId) -> &'static str {
+    /// What its row says beside its label, with what it is reached over
+    /// when connected ([`Machines::reached_over`]).
+    pub(crate) fn words(self, over: &'static str) -> &'static str {
         match self {
-            Self::Connected if machine.is_local() => "this machine",
-            Self::Connected => "ssh",
+            Self::Connected => over,
             Self::Connecting => "connecting",
             Self::Stopped => "stopped",
             Self::Outdated => "needs update",
@@ -458,6 +663,7 @@ pub(crate) fn unreachable_note(machines: &Machines, machine: &MachineId) -> Opti
     match machines.status(machine) {
         None | Some(MachineStatus::Connecting) => Some(format!("Connecting to {label}…")),
         Some(MachineStatus::Failed(why)) => Some(format!("Can't reach {label}: {why}")),
+        Some(MachineStatus::Refused(why)) => Some(format!("Can't reach {label}: {why}")),
         Some(MachineStatus::OlderDaemon { .. }) => Some(format!(
             "Rho on {label} is older than rho-ui: restart its daemon to connect"
         )),
@@ -618,6 +824,19 @@ impl Machines {
         changed || outage_ended
     }
 
+    /// What `id` is reached over, as its row says while it is connected:
+    /// "this machine", "ssh" or "bridge".
+    pub(crate) fn reached_over(&self, id: &MachineId) -> &'static str {
+        if id.is_local() {
+            return "this machine";
+        }
+        match self.get(id).map(|machine| &machine.target) {
+            #[cfg(not(target_family = "wasm"))]
+            Some(DaemonTarget::Bridge(_)) => "bridge",
+            _ => "ssh",
+        }
+    }
+
     /// Whether `id`'s ssh link is down, and since when.
     pub(crate) fn outage(&self, id: &MachineId) -> Option<Outage> {
         self.entry(id)?.outage
@@ -769,19 +988,20 @@ mod tests {
         let remote = RemoteMachine::new("workstation");
         let id = remote.id();
         let mut machines = Machines::default();
-        let reach = remote.ssh_reach();
+        let targets = remote.targets(&Keychain::Os);
         machines.set(vec![Machine {
             id: id.clone(),
             label: "workstation".into(),
             icon: MachineIcon::Server,
-            target: reach.daemon,
-            rho: reach.rho,
+            target: targets.daemon,
+            rho: targets.rho,
             clone_folder: SharedString::default(),
         }]);
         let ready = || MachineStatus::Ready {
             version: "3.0.0".into(),
             pid: 7,
             another_build: false,
+            serves: Serves::Host,
         };
         assert!(machines.set_status(&id, ready()));
         let refused = |machines: &Machines| -> Vec<(Listing, String)> {
@@ -815,6 +1035,22 @@ mod tests {
             refused(&machines).is_empty(),
             "a new connection starts over"
         );
+    }
+
+    /// A new machine's ID is its host, made one the settings file keeps,
+    /// numbered past the IDs other machines have and this machine's.
+    #[test]
+    fn a_new_machine_takes_a_free_id_from_its_host() {
+        let taken = ["devbox", "devbox-2"];
+        let new = |base: &str| MachineId::new_remote(base, |id| taken.contains(&id)).to_string();
+        assert_eq!(new("100.101.102.103"), "100.101.102.103");
+        assert_eq!(new("devbox"), "devbox-3");
+        assert_eq!(new("local"), "local-2");
+        assert_eq!(new("-two words=x"), "two-words-x");
+        assert_eq!(new(""), "machine");
+        for id in ["100.101.102.103", "devbox-3", "local-2", "two-words-x"] {
+            assert_eq!(id_problem(id), None, "{id}");
+        }
     }
 
     #[test]
