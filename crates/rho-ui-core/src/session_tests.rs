@@ -10,6 +10,7 @@ use crate::{
     background::BackgroundId,
     input::{Form, InputChoice},
     options::{ModelChoice, ModelRef, PermissionMode},
+    prompt::ImageFormat,
     tool_card::{SearchLine, ToolBody, ToolFact},
     Row, RunEnd, Timeline,
 };
@@ -1152,26 +1153,42 @@ fn a_steer_waits_until_it_applies_and_comes_back_if_the_turn_drops_it() {
         json!({"type": "state", "state": "running", "turn": "t1"}),
     ));
 
-    session.steer_sent(SteerId("a".to_owned()), "use tabs".to_owned());
-    let pending: Vec<_> = session.pending_steers().map(PendingSteer::text).collect();
+    session.steer_sent(SteerId("a".to_owned()), "use tabs".into());
+    let pending: Vec<_> = session
+        .pending_steers()
+        .map(|steer| steer.prompt().text())
+        .collect();
     assert_eq!(pending, ["use tabs"]);
     session.apply(applied("a"));
     assert_eq!(session.pending_steers().count(), 0);
 
     session.apply(applied("b"));
-    session.steer_sent(SteerId("b".to_owned()), "use tabs".to_owned());
+    session.steer_sent(SteerId("b".to_owned()), "use tabs".into());
     assert_eq!(
         session.pending_steers().count(),
         0,
         "it had already applied"
     );
 
-    session.steer_sent(SteerId("c".to_owned()), "never read".to_owned());
+    // Dropped steers come back as one message, attachments and all.
+    let image = |byte: u8| Attachment::Image(Image::new(ImageFormat::Png, vec![byte]));
+    let never_read = Prompt::new("never read".to_owned(), vec![image(1)]);
+    session.steer_sent(SteerId("c".to_owned()), never_read);
+    session.steer_sent(
+        SteerId("d".to_owned()),
+        Prompt::new(String::new(), vec![image(2)]),
+    );
     session.apply(update(
         json!({"type": "turn_ended", "turn": "t1", "outcome": {"type": "cancelled"}}),
     ));
     assert_eq!(session.pending_steers().count(), 0);
-    assert_eq!(session.take_dropped_steers(), ["never read"]);
+    assert_eq!(
+        session.take_dropped_steers(),
+        Some(Prompt::new(
+            "never read".to_owned(),
+            vec![image(1), image(2)]
+        ))
+    );
     assert_eq!(session.state(), &RunState::Cancelled);
 }
 
@@ -1184,14 +1201,14 @@ fn a_steer_the_provider_took_cannot_be_withdrawn() {
     session.apply(update(
         json!({"type": "state", "state": "running", "turn": "t1"}),
     ));
-    session.steer_sent(SteerId("a".to_owned()), "use tabs".to_owned());
+    session.steer_sent(SteerId("a".to_owned()), "use tabs".into());
     session.apply(delivered("a"));
     session.apply(delivered("b"));
-    session.steer_sent(SteerId("b".to_owned()), "and spaces".to_owned());
-    session.steer_sent(SteerId("c".to_owned()), "not yet".to_owned());
+    session.steer_sent(SteerId("b".to_owned()), "and spaces".into());
+    session.steer_sent(SteerId("c".to_owned()), "not yet".into());
     let withdrawable: Vec<_> = session
         .pending_steers()
-        .map(|steer| (steer.text(), steer.can_withdraw()))
+        .map(|steer| (steer.prompt().text(), steer.can_withdraw()))
         .collect();
     assert_eq!(
         withdrawable,
@@ -1220,11 +1237,11 @@ fn a_steer_answered_after_its_turn_ended_is_settled_at_once() {
         json!({"type": "state", "state": "cancelled", "turn": "t1"}),
     ));
 
-    session.steer_sent(SteerId("a".to_owned()), "read".to_owned());
-    session.steer_sent(SteerId("b".to_owned()), "unread".to_owned());
+    session.steer_sent(SteerId("a".to_owned()), "read".into());
+    session.steer_sent(SteerId("b".to_owned()), "unread".into());
 
     assert_eq!(session.pending_steers().count(), 0);
-    assert_eq!(session.take_dropped_steers(), ["unread"]);
+    assert_eq!(session.take_dropped_steers(), Some("unread".into()));
 }
 
 fn turn(id: &str) -> TurnId {

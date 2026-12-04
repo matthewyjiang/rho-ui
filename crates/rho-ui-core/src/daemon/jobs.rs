@@ -61,7 +61,7 @@ impl Daemon {
     /// connection's jobs are followed already, since the changes of two
     /// follows on one connection can't be told apart.
     pub async fn follow_jobs(&self) -> Result<JobFeed, DaemonError> {
-        let source = if self.info.pushes_jobs {
+        let source = if self.info.pushes_jobs() {
             let kept = || {
                 self.job_changes
                     .lock()

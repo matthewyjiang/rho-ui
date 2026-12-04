@@ -11,12 +11,13 @@
 //! composer would be, it names the agent and model the subagent runs as.
 //!
 //! While a turn runs, whoever started it, the composer steers it: Enter adds
-//! the text to the turn's next model request, and it waits above the box
-//! until the model reads it. A message the turn can't take, as one sent
-//! just as the daemon began a turn of its own to deliver background work,
-//! waits above the box too, and goes as a prompt once that turn ends. So
-//! does a message with attachments, as a steer carries only text, and any
-//! message after one waiting, which would otherwise overtake it.
+//! the message, with its attachments, to the turn's next model request, and
+//! it waits above the box until the model reads it. A message the turn
+//! can't take, as one sent just as the daemon began a turn of its own to
+//! deliver background work, waits above the box too, and goes as a prompt
+//! once that turn ends. So does a message with attachments for a daemon
+//! whose steers carry text alone, and any message after one waiting, which
+//! would otherwise overtake it.
 //!
 //! A side chat is a fork of the session (`rho/session/fork`), started with
 //! `/side` or `/btw` in the composer, or from the right panel. It shows in
@@ -1057,10 +1058,7 @@ impl SessionView {
             self.transcript.changed(self.session.entries(), ix, cx);
         }
         // A turn that ended before reading a steer dropped it.
-        let dropped = self.session.take_dropped_steers();
-        if !dropped.is_empty() {
-            self.give_back(dropped.join("\n").into(), window, cx);
-        }
+        self.give_back_dropped_steers(window, cx);
         self.after_change(window, cx);
         if !asked {
             self.focus_new_card(window, cx);
@@ -1346,6 +1344,13 @@ impl SessionView {
             .update(cx, |composer, cx| composer.give_back(prompt, window, cx));
     }
 
+    /// Puts the steers a turn dropped, unread, back in the composer.
+    fn give_back_dropped_steers(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(dropped) = self.session.take_dropped_steers() {
+            self.give_back(dropped, window, cx);
+        }
+    }
+
     /// Brings the scroller, settings, timers and sidebar up to date with
     /// `session`.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1471,8 +1476,9 @@ impl SessionView {
     }
 
     /// Sends the composer's message: as a prompt, or while a turn runs, as
-    /// a steer for it. A message with attachments can't steer, so it waits
-    /// for the turn to end, and so does any message after one waiting.
+    /// a steer for it. A message that can't steer (see [`Self::can_steer`])
+    /// waits for the turn to end, and so does any message after one
+    /// waiting.
     fn send(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // Until a connection follows the session, the message stays in the
         // composer; while one is on its way back, only a prompt goes, and
@@ -1508,14 +1514,10 @@ impl SessionView {
             self.follow_up(prompt, window, cx);
         } else if !self.session.state().is_busy() {
             self.submit(prompt, window, cx);
-        } else if prompt.attachments().is_empty()
-            && self.session.held().is_none()
-            && self.unavailable(Capability::Steer).is_none()
-        {
-            self.steer(prompt.into_parts().0, window, cx);
+        } else if self.can_steer(&prompt) {
+            self.steer(prompt, window, cx);
         } else {
-            // After a held message, a steer would reach the model first; a
-            // runtime that takes no input mid-turn reads it after the turn.
+            // It can't steer; see `can_steer` for why.
             let ended = self.session.ended_turn().cloned();
             self.hold(prompt, ended, window, cx);
         }
@@ -1628,32 +1630,38 @@ impl SessionView {
         .detach();
     }
 
-    /// Adds `text` to the running turn. It shows above the composer until
+    /// Whether `prompt` can steer the running turn: the session's runtime
+    /// takes input mid-turn, no held message would be overtaken, and its
+    /// attachments, if any, go to a daemon whose steers carry them.
+    fn can_steer(&self, prompt: &Prompt) -> bool {
+        self.session.held().is_none()
+            && self.unavailable(Capability::Steer).is_none()
+            && (prompt.attachments().is_empty() || self.daemon.info().steers_with_attachments())
+    }
+
+    /// Adds `steer` to the running turn. It shows above the composer until
     /// the model reads it; a refused steer goes back in the composer.
-    fn steer(&mut self, text: String, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn steer(&mut self, steer: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.error = None;
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let ended = self.session.ended_turn().cloned();
         cx.spawn_in(window, async move |this, cx| {
-            let result = daemon.steer(&id, &text).await;
+            let result = daemon.steer(&id, &steer).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(steer) => {
-                        this.session.steer_sent(steer, text);
+                    Ok(accepted) => {
+                        this.session.steer_sent(accepted, steer);
                         // The turn may have ended before this answer came.
-                        let dropped = this.session.take_dropped_steers();
-                        if !dropped.is_empty() {
-                            this.give_back(dropped.join("\n").into(), window, cx);
-                        }
+                        this.give_back_dropped_steers(window, cx);
                     }
                     // The turn is past its last model request, or ended.
                     Err(DaemonError::Busy(error)) => {
-                        this.refused_busy(text.into(), ended, error, window, cx);
+                        this.refused_busy(steer, ended, error, window, cx);
                     }
                     Err(error) => {
                         this.error = Some(format!("Couldn't steer the turn: {error}"));
-                        this.give_back(text.into(), window, cx);
+                        this.give_back(steer, window, cx);
                     }
                 }
                 cx.notify();
@@ -1789,8 +1797,8 @@ impl SessionView {
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(Unsteered::Withdrawn) => {
-                        if let Some(text) = this.session.withdraw_steer(&steer) {
-                            this.give_back(text.into(), window, cx);
+                        if let Some(withdrawn) = this.session.withdraw_steer(&steer) {
+                            this.give_back(withdrawn, window, cx);
                         }
                     }
                     // The model has it; it joins the conversation shortly.
@@ -2509,7 +2517,7 @@ impl SessionView {
         let steers = self.session.pending_steers().enumerate();
         steers
             .map(|(ix, pending)| {
-                let (steer, text) = (pending.id().clone(), pending.text());
+                let (steer, text) = (pending.id().clone(), message_summary(pending.prompt()));
                 h_flex()
                     .id(SharedString::from(format!("steer-{ix}")))
                     .test_support()
@@ -2519,7 +2527,7 @@ impl SessionView {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(Icon::new(Lucide::CornerDownRight).xsmall().flex_shrink_0())
-                    .child(div().flex_1().min_w_0().truncate().child(text.to_owned()))
+                    .child(div().flex_1().min_w_0().truncate().child(text))
                     .when(pending.can_withdraw(), |row| {
                         row.child(
                             Button::new(SharedString::from(format!("unsteer-{ix}")))
@@ -2763,7 +2771,7 @@ impl SessionView {
     /// The message held for when the turn ends, with a button to take it
     /// back.
     fn render_held(&self, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
-        let text = held_summary(self.session.held()?);
+        let text = message_summary(self.session.held()?);
         let row = h_flex()
             .id("held")
             .test_support()
@@ -2989,10 +2997,10 @@ fn first_change(shown: &[Entry], differs: usize) -> usize {
         .unwrap_or(differs)
 }
 
-/// A held message on one line: its text, and what is attached to it, such
-/// as "look · 1 image, 2 files".
-fn held_summary(held: &Prompt) -> String {
-    let attachments = held.attachments();
+/// A held or steered message on one line: its text, and what is attached
+/// to it, such as "look · 1 image, 2 files".
+fn message_summary(message: &Prompt) -> String {
+    let attachments = message.attachments();
     let images = attachments
         .iter()
         .filter(|attachment| matches!(attachment, Attachment::Image(_)))
@@ -3007,10 +3015,10 @@ fn held_summary(held: &Prompt) -> String {
         count(attachments.len() - images, "file"),
     ];
     let attached: Vec<_> = attached.into_iter().flatten().collect();
-    match (held.text().is_empty(), attached.is_empty()) {
-        (_, true) => held.text().to_owned(),
+    match (message.text().is_empty(), attached.is_empty()) {
+        (_, true) => message.text().to_owned(),
         (true, false) => attached.join(", "),
-        (false, false) => format!("{} · {}", held.text(), attached.join(", ")),
+        (false, false) => format!("{} · {}", message.text(), attached.join(", ")),
     }
 }
 

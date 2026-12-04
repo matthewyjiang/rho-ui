@@ -1007,17 +1007,17 @@ fn a_job_another_client_started_is_listed_attached_and_steered() {
         assert_eq!(last_reply(&session), "Reading the parser.");
 
         // A steer the model has not read can be taken back.
-        let waiting = daemon.steer(session.id(), "wait").await.unwrap();
-        session.steer_sent(waiting.clone(), "wait".to_owned());
+        let waiting = daemon.steer(session.id(), &"wait".into()).await.unwrap();
+        session.steer_sent(waiting.clone(), "wait".into());
         let withdrawn = daemon.unsteer(session.id(), &waiting).await.unwrap();
         assert_eq!(withdrawn, Unsteered::Withdrawn);
-        assert_eq!(session.withdraw_steer(&waiting).as_deref(), Some("wait"));
+        assert_eq!(session.withdraw_steer(&waiting), Some("wait".into()));
 
         let steer = daemon
-            .steer(session.id(), "keep the old API")
+            .steer(session.id(), &"keep the old API".into())
             .await
             .unwrap();
-        session.steer_sent(steer, "keep the old API".to_owned());
+        session.steer_sent(steer, "keep the old API".into());
         until(&mut events, &mut session, |s| !s.state().is_busy()).await;
         assert_eq!(last_reply(&session), "steered: keep the old API");
         assert!(
@@ -1027,11 +1027,14 @@ fn a_job_another_client_started_is_listed_attached_and_steered() {
             session.entries()
         );
         assert_eq!(session.pending_steers().count(), 0);
-        assert_eq!(session.take_dropped_steers(), Vec::<String>::new());
+        assert_eq!(session.take_dropped_steers(), None);
         assert!(daemon.jobs().await.unwrap().active.is_empty());
 
         // Between turns nothing takes a steer.
-        let refused = daemon.steer(session.id(), "too late").await.unwrap_err();
+        let refused = daemon
+            .steer(session.id(), &"too late".into())
+            .await
+            .unwrap_err();
         assert_eq!(
             refused,
             DaemonError::Busy("no model request is taking input".to_owned())
@@ -1290,7 +1293,7 @@ fn background_work_is_listed_until_the_model_has_its_result() {
         let again = daemon.stop_background(session.id(), work.id()).await;
         assert!(matches!(again, Err(DaemonError::Refused(_))), "{again:?}");
 
-        daemon.steer(session.id(), "thanks").await.unwrap();
+        daemon.steer(session.id(), &"thanks".into()).await.unwrap();
         until(&mut events, &mut session, |session| {
             session.state() == &RunState::Idle && session.background().is_empty()
         })

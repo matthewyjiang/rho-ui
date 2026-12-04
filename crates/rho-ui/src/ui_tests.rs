@@ -765,7 +765,7 @@ impl Harness {
                         .prompt(&id, &text.into(), &PromptKey::generate())
                         .await
                         .map(drop),
-                    Send::Steer => daemon.steer(&id, &text).await.map(drop),
+                    Send::Steer => daemon.steer(&id, &text.into()).await.map(drop),
                 }
                 .expect("the daemon takes the other client's message");
             })
@@ -4779,8 +4779,10 @@ fn a_stopped_daemon_stays_stopped_until_started() {
 
 /// A turn rho's terminal UI started shows in the sidebar as running, though
 /// its session was long quiet. Opening it attaches mid-turn, and the
-/// composer steers the turn: a steer waits above the box until the model
-/// reads it, and can be taken back until then.
+/// composer steers the turn, attachments and all: a steer waits above the
+/// box until the model reads it, and can be taken back whole until then.
+/// Once read, its image shows in the transcript, live and when the session
+/// is opened afresh.
 #[test]
 fn a_job_started_elsewhere_is_listed_attached_and_steered() {
     let script = Script {
@@ -4807,19 +4809,31 @@ fn a_job_started_elsewhere_is_listed_attached_and_steered() {
     });
 
     // The fake's model never reads "wait", so it stays queued.
-    ui.act(|window, cx| {
-        window.input("wait", cx);
-        window.press("enter", cx);
-    });
+    let blue = crate::attachments::png(160, 90, BLUE);
+    ui.paste(pasted_png(160, 90, BLUE));
+    ui.send("wait");
     ui.wait_until("the queued steer", |window, _, _| {
-        is_visible(window, "steer-0")
+        is_visible(window, "steer-0") && composer_attachments(window).is_empty()
     });
+    let pending: Vec<_> = ui
+        .session()
+        .pending_steers()
+        .map(|steer| steer.prompt().clone())
+        .collect();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(image_bytes(pending[0].attachments()), [blue.as_slice()]);
     ui.shot("queued");
     ui.click("unsteer-0");
-    ui.wait_until("the steer back in the composer", |window, cx, app| {
-        let view = app.active_session().expect("a session is open");
-        !is_visible(window, "steer-0") && view.read(cx).composer_text(cx) == "wait"
+    ui.wait_until("the steer back in the composer", |window, _, _| {
+        !is_visible(window, "steer-0") && composer_attachments(window).len() == 1
     });
+    let app = ui.app.clone();
+    let back = ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.read(cx).composer_prompt(cx)
+    });
+    assert_eq!(back.text(), "wait");
+    assert_eq!(image_bytes(back.attachments()), [blue.as_slice()]);
 
     ui.act(|window, cx| {
         window.press("secondary-a", cx);
@@ -4830,16 +4844,56 @@ fn a_job_started_elsewhere_is_listed_attached_and_steered() {
         session.state() == &RunState::Idle
             && matches!(session.entries().last(), Some(Entry::Agent(m)) if m.text() == "steered: keep the old API")
     });
-    let session = ui.session();
-    let steer = &session.entries()[session.entries().len() - 2];
-    assert!(
-        matches!(steer, Entry::User(m) if m.text() == "keep the old API"),
-        "the steer joined the conversation: {steer:?}"
+    let received: Vec<_> = ui
+        .fake()
+        .steers(TUI_SESSION)
+        .iter()
+        .map(|steer| {
+            (
+                steer.text().to_owned(),
+                image_bytes(steer.attachments()) == [blue.as_slice()],
+            )
+        })
+        .collect();
+    assert_eq!(
+        received,
+        [
+            ("wait".to_owned(), true),
+            ("keep the old API".to_owned(), true)
+        ],
+        "each steer carried the image"
     );
+    assert_steer_shows_its_image(&mut ui, &blue);
     ui.act(|window, _| {
         assert!(!is_visible(window, "steer-0"), "nothing is left queued");
     });
     ui.shot("steered");
+
+    let mut ui = ui.reopen("job-replayed");
+    ui.wait_until("the session in the sidebar", |window, _, _| {
+        is_visible(window, "session-local-tui-1")
+    });
+    ui.click("session-local-tui-1");
+    ui.wait_for_session("the conversation replayed", |session| {
+        matches!(session.entries().last(), Some(Entry::Agent(m)) if m.text() == "steered: keep the old API")
+    });
+    assert_steer_shows_its_image(&mut ui, &blue);
+}
+
+/// Asserts the steer "keep the old API", second to last in the
+/// conversation, carries `image`, and that the transcript shows it.
+fn assert_steer_shows_its_image(ui: &mut Harness, image: &[u8]) {
+    let session = ui.session();
+    let at = session.entries().len() - 2;
+    let Entry::User(steer) = &session.entries()[at] else {
+        panic!("the steer joined the conversation: {:?}", session.entries());
+    };
+    assert_eq!(steer.text(), "keep the old API");
+    assert_eq!(image_bytes(steer.attachments()), [image]);
+    let tile = SharedString::from(format!("user-{at}-attachment-0"));
+    ui.wait_until("the steer's image in the transcript", |window, _, _| {
+        is_visible(window, tile.clone())
+    });
 }
 
 /// A daemon that pushes its job list tells the sidebar the moment a turn
@@ -4912,7 +4966,7 @@ fn a_steer_the_provider_took_offers_no_withdraw() {
     ui.wait_for_session("the steer taken", |session| {
         session
             .pending_steers()
-            .map(|steer| (steer.text(), steer.can_withdraw()))
+            .map(|steer| (steer.prompt().text(), steer.can_withdraw()))
             .eq([("taken", false)])
     });
     ui.wait_until("the queued steer", |window, _, _| {
@@ -8617,9 +8671,9 @@ fn pasted_images_show_as_removable_tiles() {
 }
 
 /// Pasted images go with the text as one message, and the transcript shows
-/// them with it, also when the session is opened afresh. While a turn
-/// runs, a message with images waits for the turn to end: a steer carries
-/// only text. A failed send puts the images back.
+/// them with it, also when the session is opened afresh. A turn waiting on
+/// an approval takes no steer, so a message with images sent meanwhile
+/// waits for the turn to end. A failed send puts the images back.
 #[test]
 fn images_go_with_the_message() {
     let mut ui = Harness::start("images", Script::default());
@@ -8833,16 +8887,24 @@ fn a_copy_offered_as_image_and_file_attaches_once() {
     assert_eq!(image_bytes(prompt.attachments()), [saved.as_slice()]);
 }
 
-/// A running turn takes steers but not images, so a message with images
-/// waits for the turn to end, and a message sent after it waits with it
-/// instead of reaching the model first as a steer.
+/// A daemon whose steers carry text alone, a rho from before
+/// `steer_attachments`, would drop a steer's images: a message with images
+/// waits for the turn to end instead, and a message sent after it waits
+/// with it rather than reach the model first as a steer.
 #[test]
-fn a_message_after_a_waiting_image_waits_too() {
-    let script = Script {
+fn images_wait_for_a_daemon_that_steers_with_text_alone() {
+    let daemon = FakeDaemon::start(Script {
         tui_job: TuiJob::Running,
         ..Script::default()
-    };
-    let mut ui = Harness::start_with("image-order", script, &[]);
+    });
+    daemon.steer_with_text_alone();
+    keep(&daemon, &[]);
+    let mut ui = Harness::open(
+        "image-order",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
     ui.wait_until("the running job", |window, _, _| {
         is_visible(window, "session-local-tui-1")
     });
@@ -8861,15 +8923,7 @@ fn a_message_after_a_waiting_image_waits_too() {
             held.text() == "look at this\nthen fix it" && held.attachments().len() == 1
         })
     });
-    let session = ui.session();
-    assert!(
-        !session
-            .entries()
-            .iter()
-            .any(|entry| matches!(entry, Entry::Agent(m) if m.text().starts_with("steered"))),
-        "nothing steered past the held message: {:?}",
-        session.entries()
-    );
+    assert_eq!(ui.fake().steers(TUI_SESSION), [], "nothing steered");
     ui.shot("held");
 }
 

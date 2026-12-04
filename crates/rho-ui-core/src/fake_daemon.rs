@@ -205,7 +205,8 @@
 //!   (`steering_delivered`), so it can't be withdrawn.
 //!   The steer "keep going" is read, and the turn runs on unanswered. The
 //!   steers "background" and "service" start the background process the
-//!   prompt of that name does, before the answer ends the turn.
+//!   prompt of that name does, before the answer ends the turn. A steer's
+//!   attachments join its text in the user message (`steers`).
 //! - `rho/session/background/list` lists each session's background work as
 //!   its `background` event last said, each item awaited unless it is a
 //!   service.
@@ -396,6 +397,7 @@ mod secrets;
 mod service;
 mod sessions;
 mod started;
+mod steers;
 pub mod surface;
 mod tree;
 
@@ -1307,6 +1309,7 @@ impl FakeDaemon {
     pub fn save_unknown_started_mode(&self, id: &UiSessionId) {
         let chosen = StartedSessionDefaults {
             permission_mode: Some(PermissionMode::Unknown),
+            runtime: None,
             model: Some(model("large")),
         };
         self.save_started_choice(id, StartedChoice::Chosen(chosen));
@@ -3572,7 +3575,7 @@ struct State {
     /// The environment the latest `rho/session/new` carried.
     new_session_environment: Option<ClientEnvironment>,
     turns: u64,
-    steers: u64,
+    steers: steers::FakeSteers,
     /// Jobs of runs no session writes, listed after the sessions' own.
     extra_jobs: Vec<JobSummary>,
     /// rho's own settings.
@@ -3774,7 +3777,7 @@ impl State {
             stops: 0,
             new_session_environment: None,
             turns: 0,
-            steers: 0,
+            steers: steers::FakeSteers::default(),
             extra_jobs: Vec::new(),
             config: FakeConfig::new(script.conversation_model),
             failed_provider_lists: script.failed_provider_lists,

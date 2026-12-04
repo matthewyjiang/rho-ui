@@ -972,7 +972,7 @@ pub enum Delay {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingSteer {
     id: SteerId,
-    text: String,
+    prompt: Prompt,
     /// The provider already took it mid-request: it applies at the turn's
     /// next model request, and can't be withdrawn.
     delivered: bool,
@@ -984,9 +984,9 @@ impl PendingSteer {
         &self.id
     }
 
-    /// What it says.
-    pub fn text(&self) -> &str {
-        &self.text
+    /// What it says, and what it carries.
+    pub fn prompt(&self) -> &Prompt {
+        &self.prompt
     }
 
     /// Whether it can still be withdrawn: the provider hasn't taken it.
@@ -1055,8 +1055,9 @@ pub struct Session {
     remembered_running: Vec<BackgroundWork>,
     /// A message the turn could not take; see [`Self::hold`].
     held: Option<Held>,
-    /// Steers a turn dropped when it ended; see [`Self::take_dropped_steers`].
-    dropped_steers: Vec<String>,
+    /// Steers a turn dropped when it ended, joined in order; see
+    /// [`Self::take_dropped_steers`].
+    dropped_steers: Option<Prompt>,
     /// IDs of steers that reached the conversation and that
     /// [`Self::steer_sent`] has not recorded. One sent from here lands in
     /// it when its event beats the daemon's answer to the steer; another
@@ -1152,7 +1153,7 @@ impl Session {
             ended_background: Vec::new(),
             remembered_running: Vec::new(),
             held: None,
-            dropped_steers: Vec::new(),
+            dropped_steers: None,
             early_steers: Vec::new(),
             early_deliveries: Vec::new(),
             ended_turn: None,
@@ -1210,8 +1211,7 @@ impl Session {
             .as_ref()
             .is_some_and(|was| *was != response.stream)
         {
-            let dropped = self.steers.drain(..).map(|steer| steer.text);
-            self.dropped_steers.extend(dropped);
+            self.drop_steers();
         }
         self.stream = Some(response.stream);
         self.workspace = Some(response.workspace);
@@ -1632,9 +1632,9 @@ impl Session {
     }
 
     /// Holds `prompt`, a message sent while a turn was under way that the
-    /// turn refused, or that a steer can't carry (attachments), or that
-    /// would overtake one already held. It goes as a prompt once that turn ends;
-    /// see [`Self::take_due`].
+    /// turn refused, or that a steer can't carry (attachments, for a daemon
+    /// that steers with text alone), or that would overtake one already
+    /// held. It goes as a prompt once that turn ends; see [`Self::take_due`].
     /// `sent_after` is [`Self::ended_turn`] as it was when `prompt` was
     /// sent: the refusing turn is a later one, which may have ended already,
     /// or whose events may not have arrived yet. A second message joins the
@@ -1704,20 +1704,20 @@ impl Session {
 
     /// Records a steer the running turn accepted, as `id`. It shows in
     /// [`Self::pending_steers`] until it reaches the conversation.
-    pub fn steer_sent(&mut self, id: SteerId, text: String) {
+    pub fn steer_sent(&mut self, id: SteerId, steer: Prompt) {
         if let Some(at) = self.early_steers.iter().position(|early| *early == id) {
             self.early_steers.swap_remove(at);
         } else if self.state.is_busy() {
             let delivered = self.early_deliveries.contains(&id);
             self.steers.push(PendingSteer {
                 id,
-                text,
+                prompt: steer,
                 delivered,
             });
         } else {
             // The turn ended before this answer arrived, and with it the
             // steer the model never read.
-            self.dropped_steers.push(text);
+            self.drop_steer(steer);
         }
     }
 
@@ -1739,16 +1739,31 @@ impl Session {
     }
 
     /// Forgets pending steer `id`, once the daemon withdrew it, and returns
-    /// its text.
-    pub fn withdraw_steer(&mut self, id: &SteerId) -> Option<String> {
+    /// its text and attachments.
+    pub fn withdraw_steer(&mut self, id: &SteerId) -> Option<Prompt> {
         let at = self.steers.iter().position(|steer| steer.id == *id)?;
-        Some(self.steers.remove(at).text)
+        Some(self.steers.remove(at).prompt)
     }
 
-    /// Steers a turn dropped because it ended before reading them, so the
-    /// UI can hand the text back. Each is returned once.
-    pub fn take_dropped_steers(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.dropped_steers)
+    /// Steers a turn dropped because it ended before reading them, joined
+    /// as one message, so the UI can hand them back. Each is returned once.
+    pub fn take_dropped_steers(&mut self) -> Option<Prompt> {
+        self.dropped_steers.take()
+    }
+
+    /// Drops every pending steer, as a turn that ended unread does.
+    fn drop_steers(&mut self) {
+        for pending in std::mem::take(&mut self.steers) {
+            self.drop_steer(pending.prompt);
+        }
+    }
+
+    /// Keeps `steer`, which its turn dropped, for
+    /// [`Self::take_dropped_steers`].
+    fn drop_steer(&mut self, steer: Prompt) {
+        self.dropped_steers
+            .get_or_insert_with(Prompt::default)
+            .append(steer);
     }
 
     /// Applies one event from [`crate::DaemonEvent::Update`]. Returns the
@@ -2355,8 +2370,7 @@ impl Session {
             _ => RunState::Idle,
         };
         // The daemon drops a steer its turn never read.
-        let dropped = self.steers.drain(..).map(|steer| steer.text);
-        self.dropped_steers.extend(dropped);
+        self.drop_steers();
     }
 
     fn push_notice(&mut self, notice: Notice) -> usize {
