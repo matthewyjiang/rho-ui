@@ -16,7 +16,7 @@ use rho_protocol::{
         SessionObserveQuery, SessionRenameParams, SessionRenameResponse, SessionReportParams,
         SessionReportResponse, SessionRewindParams, SessionRewindPreviewParams,
         SessionRewindPreviewResponse, SessionRewindResponse, SessionSummary, SessionTreeParams,
-        SessionTreeResponse, SessionUnsteerParams, SessionUnsteerResponse, SteerId, StreamId,
+        SessionTreeResponse, SessionUnsteerParams, SessionUnsteerResponse, StreamId,
     },
     AgentRuntime, ApprovalAsk, ApprovalSource, Ask, AuthChooseStoreParams, AuthChooseStoreResponse,
     AuthKeyParams, AuthKeyResponse, AuthListParams, AuthListResponse, AuthLoginCancelParams,
@@ -50,7 +50,7 @@ use rho_protocol::{
     SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
     SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
     SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
-    SessionSearchResponse, SessionSteerParams, SessionSteerResponse, SessionSurfaceActionParams,
+    SessionSearchResponse, SessionSteerQuery, SessionSteerResponse, SessionSurfaceActionParams,
     SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, Subscription,
     SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
     SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
@@ -77,7 +77,7 @@ use super::{
     runtimes::{self, RuntimeMethods},
     shell_card, shell_output,
     started::StartedChange,
-    surface, Card, FakeSession, JobLists, SessionLists, Settings, Started, State, Turn,
+    steers, surface, Card, FakeSession, JobLists, SessionLists, Settings, Started, State, Turn,
     AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
 
@@ -1005,6 +1005,9 @@ impl Service for Fake {
             features.insert(DaemonFeature::Browser);
         }
         features.insert(DaemonFeature::EntryCursors);
+        if state.steers.reads_attachments() {
+            features.insert(DaemonFeature::SteerAttachments);
+        }
         features
     }
 
@@ -1139,16 +1142,18 @@ impl Service for Fake {
         Ok(SessionCancelResponse {})
     }
 
-    async fn steer_session(
+    async fn steer_session_query(
         &self,
-        params: SessionSteerParams,
+        query: SessionSteerQuery,
     ) -> Result<SessionSteerResponse, RpcError> {
         let mut state = self.lock();
-        state.require(&params.session, SessionCapability::Steer)?;
-        state.steers += 1;
-        let id = SteerId::new(format!("steer-{}", state.steers));
+        state.require(&query.params.session, SessionCapability::Steer)?;
+        let id = state.steers.receive(&query)?;
+        let content = steers::user_content(&query);
+        let params = query.params;
         let date = state.next_date();
         let session = state.session(&params.session)?;
+        session.allow_prompt(&content)?;
         let Some(turn) = session.turn.as_mut().filter(|turn| turn.input.is_none()) else {
             return Err(not_steerable());
         };
@@ -1164,9 +1169,7 @@ impl Service for Fake {
         }
         session.publish(SessionEvent::UserMessage {
             message: MessageId::new(format!("u-{id}")),
-            content: vec![ContentBlock::Text {
-                text: params.text.clone(),
-            }],
+            content,
             steer: Some(id.clone()),
         });
         // The steer is saved with the session, as a prompt is.

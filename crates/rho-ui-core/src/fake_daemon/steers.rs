@@ -1,0 +1,78 @@
+//! What the daemon makes of `rho/session/steer`. It reads a steer's
+//! attachments and names `steer_attachments`, unless
+//! [`FakeDaemon::steer_with_text_alone`] has it act as a rho from before
+//! that feature: then it refuses a steer with attachments, as rho-protocol's
+//! default for such a daemon does, so a client that sends them anyway fails
+//! loudly. [`FakeDaemon::steers`] lists what each steer carried, refused or
+//! not.
+
+use std::collections::HashMap;
+
+use rho_protocol::{ContentBlock, ErrorCode, RpcError, SessionSteerQuery, SteerId};
+
+use super::FakeDaemon;
+use crate::Prompt;
+
+/// The steers the daemon received.
+#[derive(Debug, Default)]
+pub(super) struct FakeSteers {
+    /// How many it accepted, which names each.
+    accepted: u64,
+    /// Whether it acts as a rho from before `steer_attachments`.
+    text_alone: bool,
+    /// What each carried, by session, oldest first.
+    received: HashMap<String, Vec<Prompt>>,
+}
+
+impl FakeSteers {
+    /// Whether it reads a steer's attachments, and names
+    /// `steer_attachments` in its hello.
+    pub(super) fn reads_attachments(&self) -> bool {
+        !self.text_alone
+    }
+
+    /// Records `query` and names it.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidParams` for attachments, while it steers with text alone.
+    pub(super) fn receive(&mut self, query: &SessionSteerQuery) -> Result<SteerId, RpcError> {
+        let session = query.params.session.as_str().to_owned();
+        let received = self.received.entry(session).or_default();
+        received.push(Prompt::from_wire(&user_content(query)));
+        if self.text_alone && !query.attachments.is_empty() {
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                "this daemon steers with text alone",
+            ));
+        }
+        self.accepted += 1;
+        Ok(SteerId::new(format!("steer-{}", self.accepted)))
+    }
+}
+
+/// The user message `query` becomes: its text, unless empty, then its
+/// attachments.
+pub(super) fn user_content(query: &SessionSteerQuery) -> Vec<ContentBlock> {
+    let text = (!query.params.text.is_empty()).then(|| ContentBlock::Text {
+        text: query.params.text.clone(),
+    });
+    text.into_iter()
+        .chain(query.attachments.iter().cloned())
+        .collect()
+}
+
+impl FakeDaemon {
+    /// Has the daemon act as a rho from before `steer_attachments`: its
+    /// hellos don't name it, and it refuses a steer with attachments.
+    pub fn steer_with_text_alone(&self) {
+        self.service.lock().steers.text_alone = true;
+    }
+
+    /// What each steer of session `id` carried, refused or not, oldest
+    /// first.
+    pub fn steers(&self, id: &str) -> Vec<Prompt> {
+        let state = self.service.lock();
+        state.steers.received.get(id).cloned().unwrap_or_default()
+    }
+}

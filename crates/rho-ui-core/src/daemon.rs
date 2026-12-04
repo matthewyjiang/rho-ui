@@ -21,6 +21,7 @@
 #[cfg(not(target_family = "wasm"))]
 use std::process::Command;
 use std::{
+    collections::BTreeSet,
     io,
     path::{Path, PathBuf},
     sync::{
@@ -41,8 +42,8 @@ use rho_protocol::{
     SessionChange, SessionConfigureParams, SessionDeleteParams, SessionDetachParams,
     SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams, SessionNewQuery,
     SessionObserveParams, SessionObserveQuery, SessionPromptParams, SessionRenameParams,
-    SessionSteerParams, SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SignIn,
-    StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams, SessionUnsteerParams,
+    SettingChange, SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -271,6 +272,22 @@ impl From<ClientError> for DaemonError {
     }
 }
 
+/// A prompt's or steer's request error: one too long for the daemon to read
+/// is refused before any of it was written, which says what to send instead.
+fn message_error(error: ClientError) -> DaemonError {
+    match error {
+        ClientError::Frame(FrameError::LineTooLong { limit, observed }) => {
+            DaemonError::Refused(format!(
+                "it is {} encoded, over the {} the daemon reads in one message; \
+                 send fewer or smaller attachments",
+                mebibytes(observed),
+                mebibytes(limit)
+            ))
+        }
+        other => other.into(),
+    }
+}
+
 /// Why the daemon did not take an action on a surface
 /// ([`Daemon::surface_action`]).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -325,10 +342,8 @@ pub struct DaemonInfo {
     pid: u32,
     skew: Option<RestartCost>,
     home: Option<PathBuf>,
-    says_how_it_ends: bool,
-    /// Whether it pushes what changes in its job list (`job_changes`).
-    pushes_jobs: bool,
-    has_browser: bool,
+    /// What it does that an earlier daemon may not, as its hello named.
+    features: BTreeSet<DaemonFeature>,
 }
 
 impl DaemonInfo {
@@ -362,14 +377,25 @@ impl DaemonInfo {
     /// ended some other way, as by a crash. Earlier daemons close without
     /// a word.
     pub fn says_how_it_ends(&self) -> bool {
-        self.says_how_it_ends
+        self.features.contains(&DaemonFeature::StoppingNotice)
+    }
+
+    /// Whether it pushes what changes in its job list (`job_changes`).
+    pub(crate) fn pushes_jobs(&self) -> bool {
+        self.features.contains(&DaemonFeature::JobChanges)
     }
 
     /// Whether the daemon has a browser for its sessions: it serves the
     /// `rho/browser/*` methods. A rho before 3.10, or one built without
     /// the browser feature, has none.
     pub fn has_browser(&self) -> bool {
-        self.has_browser
+        self.features.contains(&DaemonFeature::Browser)
+    }
+
+    /// Whether a steer can carry attachments (`steer_attachments`). An
+    /// earlier daemon steers with the text alone, dropping them.
+    pub fn steers_with_attachments(&self) -> bool {
+        self.features.contains(&DaemonFeature::SteerAttachments)
     }
 }
 
@@ -859,11 +885,8 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         DaemonTarget::Ssh(target) => ssh::connect(&target, hello, start).await?,
         DaemonTarget::Server(target) => server::connect(&target, hello, start).await?,
     };
-    let features = client.daemon_features();
     let info = DaemonInfo {
-        says_how_it_ends: features.contains(&DaemonFeature::StoppingNotice),
-        pushes_jobs: features.contains(&DaemonFeature::JobChanges),
-        has_browser: features.contains(&DaemonFeature::Browser),
+        features: client.daemon_features().clone(),
         version: hello.daemon.version,
         pid: hello.daemon.pid,
         skew: hello.skew.map(|skew| skew.restart),
@@ -1426,40 +1449,33 @@ impl Daemon {
             .client
             .request::<methods::SessionPrompt>(&params)
             .await
-            .map_err(|error| match error {
-                // Refused before any of it was written.
-                ClientError::Frame(FrameError::LineTooLong { limit, observed }) => {
-                    DaemonError::Refused(format!(
-                        "it is {} encoded, over the {} the daemon reads in one message; \
-                         send fewer or smaller attachments",
-                        mebibytes(observed),
-                        mebibytes(limit)
-                    ))
-                }
-                other => other.into(),
-            })?;
+            .map_err(message_error)?;
         Ok(TurnId::from_wire(&response.turn))
     }
 
-    /// Adds `text` to the running turn's next model request, whichever
+    /// Adds `steer` to the running turn's next model request, whichever
     /// client started the turn. Returns once the turn accepted it; record
     /// it with [`crate::Session::steer_sent`]. It reaches the conversation
     /// as a user message when the model reads it, and a turn that ends
-    /// first drops it.
+    /// first drops it. Send attachments only to a daemon that
+    /// [`DaemonInfo::steers_with_attachments`]: an earlier one drops them.
     ///
     /// # Errors
     ///
     /// Fails with [`DaemonError::Busy`] if no model request is taking
-    /// input, as between turns.
-    pub async fn steer(&self, id: &SessionId, text: &str) -> Result<SteerId, DaemonError> {
+    /// input, as between turns, and with [`DaemonError::Refused`] if the
+    /// attachments don't fit in one message or the daemon refuses one.
+    pub async fn steer(&self, id: &SessionId, steer: &Prompt) -> Result<SteerId, DaemonError> {
         let params = SessionSteerParams {
             session: id.to_wire(),
-            text: text.to_owned(),
+            text: steer.text().to_owned(),
         };
+        let query = SessionSteerQuery::new(params, steer.attachments_to_wire());
         let response = self
             .client
-            .request::<methods::SessionSteer>(&params)
-            .await?;
+            .request::<methods::SessionSteerQueried>(&query)
+            .await
+            .map_err(message_error)?;
         Ok(SteerId(response.id.as_str().to_owned()))
     }
 

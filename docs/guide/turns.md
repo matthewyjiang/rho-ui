@@ -2,7 +2,7 @@
 
 ## Steering
 
-Pressing <kbd>Enter</kbd> while a turn runs doesn't queue your message: it steers the turn, joining the turn's next model request. Until the model reads it, it waits above the composer and you can take it back. A message the turn can't take, such as one with attachments, or one sent while the turn waits on you, goes as the next prompt once the turn ends.
+Pressing <kbd>Enter</kbd> while a turn runs doesn't queue your message: it steers the turn, joining the turn's next model request, attachments and all. Until the model reads it, it waits above the composer and you can take it back. A message the turn can't take goes as the next prompt once the turn ends: one sent while the turn waits on you, one to a Claude Code or Antigravity session, or one with attachments to rho 3.10 or older, which steers with text alone.
 
 ## Going back
 

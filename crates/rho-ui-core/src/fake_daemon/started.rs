@@ -27,6 +27,7 @@ impl StartedChoice {
             Self::Chosen(chosen) => chosen.clone(),
             Self::Unreadable => StartedSessionDefaults {
                 permission_mode: Some(PermissionMode::Unknown),
+                runtime: None,
                 model: None,
             },
         }
@@ -101,6 +102,7 @@ impl FakeSession {
         };
         self.keep_started(StartedSessionDefaults {
             permission_mode: mode,
+            runtime: None,
             model,
         });
         Ok(())

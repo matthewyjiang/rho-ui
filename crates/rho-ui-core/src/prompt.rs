@@ -365,9 +365,13 @@ impl Prompt {
         let text = (!self.text.is_empty()).then(|| ContentBlock::Text {
             text: self.text.clone(),
         });
-        text.into_iter()
-            .chain(self.attachments.iter().map(Attachment::to_wire))
-            .collect()
+        text.into_iter().chain(self.attachments_to_wire()).collect()
+    }
+
+    /// The content blocks of its attachments alone, as a steer's
+    /// `attachments` carries them after its text.
+    pub(crate) fn attachments_to_wire(&self) -> Vec<ContentBlock> {
+        self.attachments.iter().map(Attachment::to_wire).collect()
     }
 }
 

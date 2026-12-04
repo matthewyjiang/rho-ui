@@ -112,7 +112,7 @@ What the model gets depends on the file:
 
 Type `@` to attach a resource one of the session's MCP servers offers, such as a document or a database row. The menu matches what you type against each resource's URI and name. rho-ui reads the resource when you pick it, and the message can't be sent until the read is done. The model gets the resource's text under its URI, or a lone image as an image. Text beyond 200 KiB is cut off and says so, and binary parts are described rather than sent. A resource template, such as `docs://users/{id}`, is written into the message as text for you to fill in. Resources are offered only in an open session, not in a draft.
 
-One message carries at most 16 MiB of attachments, as the daemon reads a message as one line of up to 16 MiB. A message with attachments can't steer a running turn, so it waits and goes as the next prompt. A session on a remote machine can't take files that would go by path, since the path is on this machine.
+One message carries at most 16 MiB of attachments, as the daemon reads a message as one line of up to 16 MiB. With rho 3.10 or older, a message with attachments can't steer a running turn, so it waits and goes as the next prompt. A session on a remote machine can't take files that would go by path, since the path is on this machine.
 
 ## Things to know
 
