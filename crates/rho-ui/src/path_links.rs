@@ -6,11 +6,11 @@
 //!
 //! Only a path that is a file in the session's folder or one of its added
 //! directories, on the session's machine, links: [`PathLinks`] checks the
-//! paths a session mentions, a batch at a time, with [`EXISTS_SCRIPT`]
-//! there or the file system here, and a text draws as written until its
-//! paths are checked. A relative path is the first file it names from
-//! the folder, then from each directory in turn ([`candidates`]); an
-//! absolute one links if one of them holds it. A message's
+//! paths a session mentions, a batch at a time, through the machine's
+//! daemon, and a text draws as written until its paths are checked. A
+//! relative path is the first file it names from the folder, then from
+//! each directory in turn ([`candidates`]); an absolute one links if one
+//! of them holds it. A message's
 //! Markdown is given to Kit with its confirmed paths written as links
 //! ([`mention::mark`]), which [`Plugin`] draws: a link is atomic in a line,
 //! as Kit draws a plugin's node, and the rest of the text is Kit's own.
@@ -19,7 +19,6 @@ pub(crate) mod mention;
 
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsString,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::Range,
     path::{Path, PathBuf},
@@ -41,27 +40,9 @@ use gpui_kit::{
 };
 
 pub(crate) use mention::{Mention, Target, Written};
-use rho_ui_core::ToolCall;
+use rho_ui_core::{Host, ToolCall};
 
-use crate::{
-    attachments::file_icon,
-    folders::{find, Deadline, Reader},
-    machines::Place,
-    workspaces::Workspaces,
-};
-
-/// The POSIX `sh` script that says which of the absolute paths it is
-/// given are files: [`CHECKED`], then each that is, ended by a NUL. Read
-/// with [`parse_checked`]; [`check_here`] does the same here.
-pub(crate) const EXISTS_SCRIPT: &str = r#"printf 'rho-ui-exists\0'
-for path; do
-  if [ -f "$path" ]; then printf '%s\0' "$path"; fi
-done
-"#;
-
-/// Printed before the files, so whatever a login file prints comes first
-/// and is skipped.
-const CHECKED: &[u8] = b"rho-ui-exists\0";
+use crate::{attachments::file_icon, folders::NoHost, machines::Place, workspaces::Workspaces};
 
 /// What is known of a file a path may name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +66,7 @@ pub(crate) enum LinksEvent {
 
 /// A file a link opens, as [`PathLinks::resolve`] finds it, and where in
 /// it: its path is from the session's folder if the file is in it, else
-/// absolute, as [`crate::folders::Reader::read_file`] takes it.
+/// absolute, as [`crate::folders::read_file`] takes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Located(Target);
 
@@ -309,10 +290,9 @@ impl PathLinks {
         }
         self.checking = true;
         let paths = std::mem::take(&mut self.queue);
-        let reader = self.workspaces.read(cx).reader(&self.place.machine);
-        let executor = cx.background_executor().clone();
+        let host = self.workspaces.read(cx).host(&self.place.machine);
         cx.spawn(async move |this, cx| {
-            let found = check(reader, paths.clone(), &executor).await;
+            let found = check(host, &paths).await;
             let _ = this.update(cx, |this, cx| {
                 this.checking = false;
                 let files = found.unwrap_or_default();
@@ -401,47 +381,19 @@ fn candidates<'a>(roots: &'a [String], path: &'a str) -> impl Iterator<Item = St
     tried.take(if absolute { 1 } else { usize::MAX })
 }
 
-/// Which of `paths`, absolute, are files, read through `reader`.
+/// Which of `paths`, absolute, are files, through `host`.
 ///
 /// # Errors
 ///
-/// As [`Reader::query`]: the machine isn't connected, or the script
-/// printed something else.
-async fn check(
-    reader: Reader,
-    paths: Vec<String>,
-    executor: &gpui_kit::BackgroundExecutor,
-) -> Result<HashSet<String>, String> {
-    let args = paths.iter().map(OsString::from).collect();
-    reader
-        .query(
-            executor,
-            move || Ok(check_here(&paths)),
-            EXISTS_SCRIPT,
-            args,
-            Deadline::Script,
-            |output| parse_checked(&output),
-        )
-        .await
-}
-
-/// Which of `paths`, absolute, are files on this machine, as
-/// [`EXISTS_SCRIPT`] says there. Blocks; call it off the UI thread.
-fn check_here(paths: &[String]) -> HashSet<String> {
-    paths
+/// Says why if the machine can't be read.
+async fn check(host: Result<Host, NoHost>, paths: &[String]) -> Result<HashSet<String>, String> {
+    let host = host.map_err(|why| why.to_string())?;
+    let is_file = host.is_file(paths).await.map_err(|why| why.to_string())?;
+    Ok(paths
         .iter()
-        .filter(|path| Path::new(path).is_file())
-        .cloned()
-        .collect()
-}
-
-/// The files [`EXISTS_SCRIPT`] printed.
-fn parse_checked(output: &[u8]) -> Result<HashSet<String>, String> {
-    let at = find(output, CHECKED).ok_or("The path check printed something else.")?;
-    Ok(output[at + CHECKED.len()..]
-        .split(|&byte| byte == 0)
-        .filter(|field| !field.is_empty())
-        .map(|field| String::from_utf8_lossy(field).into_owned())
+        .zip(is_file)
+        .filter(|(_, is_file)| *is_file)
+        .map(|(path, _)| path.clone())
         .collect())
 }
 
@@ -759,37 +711,5 @@ mod tests {
             let tried: Vec<String> = candidates(&roots, path).collect();
             assert_eq!(tried, want, "{path} from {roots:?}");
         }
-    }
-
-    /// Says which of the absolute paths are files: not a folder, nor one
-    /// that isn't there. `check` checks the paths.
-    fn finds_the_files(check: impl Fn(&[String]) -> Result<HashSet<String>, String>) {
-        let dir = tempfile::tempdir().unwrap();
-        let at = |path: &str| dir.path().join(path).to_string_lossy().into_owned();
-        std::fs::create_dir_all(dir.path().join("src/sub")).unwrap();
-        std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
-        std::fs::write(dir.path().join("my file.md"), "").unwrap();
-        let paths: Vec<String> = ["src/a.rs", "src/sub", "src/gone.rs", "my file.md"]
-            .map(at)
-            .into();
-        let found = check(&paths).unwrap();
-        let want: HashSet<String> = ["src/a.rs", "my file.md"].map(at).into();
-        assert_eq!(found, want);
-    }
-
-    #[test]
-    fn checking_here_finds_the_files() {
-        finds_the_files(|paths| Ok(check_here(paths)));
-    }
-
-    /// [`EXISTS_SCRIPT`], which checks a remote machine's paths, finds the
-    /// same.
-    #[cfg(unix)]
-    #[test]
-    fn the_exists_script_finds_the_files() {
-        finds_the_files(|paths| {
-            let args: Vec<OsString> = paths.iter().map(OsString::from).collect();
-            crate::local::test::sh(EXISTS_SCRIPT, &args).and_then(|output| parse_checked(&output))
-        });
     }
 }

@@ -236,6 +236,8 @@ impl Remote {
     fn start() -> Self {
         let home = tempfile::tempdir().expect("a remote home");
         let daemon = FakeDaemon::start(Script::default());
+        daemon.set_home(home.path());
+        daemon.set_rho_home(&home.path().join(".rho"));
         std::fs::create_dir_all(home.path().join(".local/bin")).expect("~/.local/bin");
         write_program(
             &home.path().join(".local/bin/rho"),

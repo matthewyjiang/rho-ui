@@ -20,11 +20,11 @@ use std::{
 };
 
 use gpui_kit::{App, Context, Entity, SharedString, Task};
-use rho_ui_core::{platform, Daemon, Link};
+use rho_ui_core::{platform, Daemon, Host, Link};
 
 use crate::{
     badge::Mark,
-    folders::Reader,
+    folders::{NoHost, Reader},
     machines::{MachineId, Place},
     project_icon::{self, IconFile, ProjectIcon, Spotted},
     repo::{self, Repo},
@@ -235,6 +235,9 @@ pub(crate) fn reads_here(machine: &MachineId) -> bool {
 pub(crate) struct Workspaces {
     list: Vec<Workspace>,
     remotes: Vec<Remote>,
+    /// Each connected machine's host calls, or why it has none: its rho
+    /// is older.
+    hosts: Vec<(MachineId, Result<Host, NoHost>)>,
     /// Each machine's scratch root, resolved, once found.
     scratch_roots: Vec<Place>,
     /// Workspaces [`Self::index`] added this effect cycle, read together
@@ -258,6 +261,7 @@ impl Workspaces {
         Self {
             list: Vec::new(),
             remotes: Vec::new(),
+            hosts: Vec::new(),
             scratch_roots: Vec::new(),
             unread: Vec::new(),
             _reread: reread,
@@ -281,6 +285,31 @@ impl Workspaces {
             None if reads_here(machine) => Reader::Here,
             None => Reader::Unread,
         }
+    }
+
+    /// How to read and make files and folders on `machine`: through its
+    /// daemon's host calls, while it is connected and serves them.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be: its daemon isn't connected, or its rho is from
+    /// before host calls.
+    pub(crate) fn host(&self, machine: &MachineId) -> Result<Host, NoHost> {
+        match self.hosts.iter().find(|(known, _)| known == machine) {
+            Some((_, host)) => host.clone(),
+            None => Err(NoHost::Unconnected),
+        }
+    }
+
+    /// Takes `machine`'s newly connected `daemon`'s host calls, if it
+    /// serves them; `label` names the machine for a rho too old to.
+    pub(crate) fn set_host(&mut self, machine: &MachineId, label: SharedString, daemon: &Daemon) {
+        let host = daemon.host().cloned().ok_or_else(|| NoHost::Older {
+            machine: label,
+            version: daemon.info().version().to_owned().into(),
+        });
+        self.hosts.retain(|(known, _)| known != machine);
+        self.hosts.push((machine.clone(), host));
     }
 
     fn remote(&self, machine: &MachineId) -> Option<&Remote> {
@@ -324,10 +353,13 @@ impl Workspaces {
         self.read(theirs.collect(), cx);
     }
 
-    /// Stops reading remote `machine`'s repositories, as its daemon's
-    /// connection is gone, which the sidebar says instead of why they
-    /// couldn't be read. Its workspaces keep what was last read.
+    /// Forgets `machine`'s daemon, as its connection is gone, so its files
+    /// can't be read until it connects again, and stops reading its
+    /// repositories if it is remote: the sidebar says it is gone instead
+    /// of why they couldn't be read. Its workspaces keep what was last
+    /// read.
     pub(crate) fn disconnected(&mut self, machine: &MachineId) {
+        self.hosts.retain(|(known, _)| known != machine);
         if let Some(remote) = self
             .remotes
             .iter_mut()

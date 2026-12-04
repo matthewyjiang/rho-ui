@@ -4,11 +4,13 @@
 //! to), a folder's subfolders with their git checkouts ([`list`]), and the
 //! project a chosen folder belongs to ([`resolve`]). A path follows its
 //! machine's rules ([`PathStyle`]): this machine's, Windows' on Windows,
-//! and a remote machine's POSIX ones whatever this machine is. This
-//! machine's folders are read from its files; a remote machine's with
-//! [`REMOTE_SCRIPT`], one run per folder, over the ssh connection to its
-//! daemon. Also [`Reader`], which every feature that reads a machine goes
-//! through, and the file read that the Files surface and pictures share.
+//! and a remote machine's POSIX ones whatever this machine is. Every
+//! machine's folders are read through its daemon's host calls, one call
+//! per lookup; a machine whose rho is from before them (3.11) can't be
+//! read ([`NoHost`]), and [`ReadError`] says why a read failed. Also the
+//! file read that the Files surface, the Brief and pictures share
+//! ([`read_file`]), and [`Reader`], which the features that run `git` and
+//! forge CLIs go through.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -16,16 +18,15 @@ use std::{
     time::Duration,
 };
 
-use gpui_kit::BackgroundExecutor;
-use rho_ui_core::{platform, DaemonError, Link};
+use gpui_kit::{BackgroundExecutor, SharedString};
+use rho_ui_core::{platform, FsListing, FsResolved, Host, HostError, HostFile, Link};
 
 use crate::{machines::MachineId, repo};
 
 /// How long a remote lookup waits for the next key before it runs. Kit
-/// drops a search's task when the next one starts, so a burst of keys runs
-/// one ssh script, not one a key: each takes one of the few sessions the
-/// shared connection runs scripts in at once, which everything else read
-/// on the machine waits for too. 150 ms is longer than the gap between
+/// drops a search's task when the next one starts, so a burst of keys asks
+/// once, not once a key: each ask crosses the link and holds up what else
+/// the connection carries for a round trip. 150 ms is longer than the gap between
 /// keys at 80 words a minute (about 400 keys a minute, 150 ms apart) and
 /// short enough to read as instant.
 pub(crate) const REMOTE_PAUSE: Duration = Duration::from_millis(150);
@@ -313,8 +314,8 @@ pub(crate) struct Lookup {
     pub(crate) next: Vec<PathBuf>,
 }
 
-/// Where rho-ui reads a machine's files and runs `git`. A feature that
-/// reads a machine has two ways to, which [`Self::query`] picks between:
+/// Where rho-ui runs `git` and forge CLIs on a machine, for the features
+/// not yet read through its daemon. A feature that does has two ways to, which [`Self::query`] picks between:
 /// here, with the files themselves and `git` run as a program (see
 /// [`crate::local`]); on a remote machine, which is Unix, with a POSIX `sh`
 /// script over its ssh link, whose output it parses. Both give the feature
@@ -376,125 +377,75 @@ impl Reader {
     }
 }
 
-/// The POSIX `sh` script that prints the file at the path given as its
-/// second argument, from the folder given as its first: [`OPENED`], then
-/// as many of its bytes as the third argument says. [`GONE`] if it isn't a
-/// file. It fails if the folder isn't one. Read with [`parse_read`];
-/// [`read_here`] does the same here.
-pub(crate) const READ_SCRIPT: &str = r#"unset CDPATH
-cd -- "$1" || exit
-if [ -f "$2" ]; then
-  printf 'rho-ui-file\0'
-  head -c "$3" -- "$2"
-else
-  printf 'rho-ui-file-gone\0'
-fi
-"#;
-
-/// Printed before a file's bytes, so whatever a login file prints comes
-/// first and is skipped.
-const OPENED: &[u8] = b"rho-ui-file\0";
-
-/// Printed instead when the file isn't there.
-const GONE: &[u8] = b"rho-ui-file-gone\0";
-
-/// What [`Reader::read_file`] found.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum FileRead {
-    /// The file's bytes, no more than the limit asked.
-    Bytes(Vec<u8>),
-    /// It is larger than the limit asked.
-    TooLarge,
-    /// It isn't there, or isn't a file.
-    Gone,
+/// Why a machine's files and folders can't be read through its daemon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoHost {
+    /// Its daemon isn't connected.
+    Unconnected,
+    /// Its rho is from before the daemon read files for rho-ui (rho 3.11):
+    /// the machine, by its label, and the version it runs.
+    Older {
+        machine: SharedString,
+        version: SharedString,
+    },
 }
 
-impl FileRead {
-    /// What a read that stopped after `limit + 1` bytes of a file found.
-    fn within(bytes: Vec<u8>, limit: usize) -> Self {
-        if bytes.len() > limit {
-            Self::TooLarge
-        } else {
-            Self::Bytes(bytes)
+impl std::fmt::Display for NoHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unconnected => f.write_str(UNREAD),
+            Self::Older { machine, version } => {
+                write!(f, "Needs rho 3.11 · {machine} runs {version}")
+            }
         }
     }
 }
 
-impl Reader {
-    /// Reads the file at `path`, from `folder` when relative, if it holds
-    /// at most `limit` bytes: here with [`read_here`], there with
-    /// [`READ_SCRIPT`].
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::query`]: if the machine isn't connected, `folder` isn't
-    /// a folder, the file can't be read, or the script printed something
-    /// else.
-    pub(crate) async fn read_file(
-        self,
-        folder: &Path,
-        path: &str,
-        limit: usize,
-        executor: &BackgroundExecutor,
-    ) -> Result<FileRead, String> {
-        let args = vec![
-            folder.as_os_str().to_owned(),
-            OsString::from(path),
-            (limit + 1).to_string().into(),
-        ];
-        let (folder, path) = (folder.to_path_buf(), path.to_owned());
-        self.query(
-            executor,
-            move || read_here(&folder, &path, limit),
-            READ_SCRIPT,
-            args,
-            Deadline::Script,
-            move |output| parse_read(output, limit),
-        )
-        .await
+/// Why a machine's files or folders couldn't be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReadError {
+    /// Not through its daemon at all.
+    NoHost(NoHost),
+    /// Its daemon's host call failed.
+    Host(HostError),
+}
+
+impl From<NoHost> for ReadError {
+    fn from(why: NoHost) -> Self {
+        Self::NoHost(why)
     }
 }
 
-/// Reads the file at `path`, from `folder` when relative, on this machine,
-/// as [`READ_SCRIPT`] does: no more than `limit + 1` of its bytes, or
-/// [`FileRead::Gone`] if it isn't a file. Blocks; call it off the UI
-/// thread.
-///
-/// # Errors
-///
-/// Says why if `folder` isn't a folder, or the file can't be read.
-pub(crate) fn read_here(folder: &Path, path: &str, limit: usize) -> Result<FileRead, String> {
-    use std::io::Read as _;
-
-    if !folder.is_dir() {
-        return Err(format!("{} isn't a folder.", folder.display()));
+impl From<HostError> for ReadError {
+    fn from(why: HostError) -> Self {
+        Self::Host(why)
     }
-    let path = folder.join(path);
-    if !path.is_file() {
-        return Ok(FileRead::Gone);
-    }
-    let couldnt = |error: std::io::Error| format!("Couldn't read {}: {error}", path.display());
-    let file = std::fs::File::open(&path).map_err(couldnt)?;
-    let mut bytes = Vec::new();
-    let most = u64::try_from(limit).map_or(u64::MAX, |limit| limit.saturating_add(1));
-    file.take(most).read_to_end(&mut bytes).map_err(couldnt)?;
-    Ok(FileRead::within(bytes, limit))
 }
 
-/// The file [`READ_SCRIPT`] printed, told to stop after `limit + 1` bytes.
+impl std::fmt::Display for ReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoHost(why) => why.fmt(f),
+            Self::Host(why) => why.fmt(f),
+        }
+    }
+}
+
+/// Reads the file at `path`, from `folder` when relative, if it holds at
+/// most `limit` bytes, through `host`.
 ///
 /// # Errors
 ///
-/// If it printed something else.
-pub(crate) fn parse_read(mut output: Vec<u8>, limit: usize) -> Result<FileRead, String> {
-    if let Some(at) = find(&output, OPENED) {
-        output.drain(..at + OPENED.len());
-        return Ok(FileRead::within(output, limit));
-    }
-    match find(&output, GONE) {
-        Some(_) => Ok(FileRead::Gone),
-        None => Err("The file script printed something else.".to_owned()),
-    }
+/// Says why if the machine can't be read, `folder` isn't a folder, or the
+/// file can't be read.
+pub(crate) async fn read_file(
+    host: Result<Host, NoHost>,
+    folder: &Path,
+    path: &str,
+    limit: usize,
+) -> Result<HostFile, ReadError> {
+    let limit = u64::try_from(limit).unwrap_or(u64::MAX);
+    Ok(host?.read(folder, path, limit).await?)
 }
 
 /// Where `marker` first shows in `output`.
@@ -553,8 +504,7 @@ pub(crate) enum Unlisted {
     Gone,
     NotFolder,
     Denied,
-    /// Another reason, in the system's words. Only this machine gives one:
-    /// a remote machine's script tells only the others.
+    /// Another reason, in the daemon's words.
     Other(String),
 }
 
@@ -569,58 +519,88 @@ impl std::fmt::Display for Unlisted {
     }
 }
 
-/// What one run of [`REMOTE_SCRIPT`], or [`look_here`], found.
-#[derive(Debug, PartialEq, Eq)]
-struct Read {
-    /// The first path asked, when it is a folder.
-    folder: Option<Resolved>,
-    /// The second, when asked.
-    listed: Option<Result<Listing, Unlisted>>,
+impl Listing {
+    /// What the daemon listed of a folder, its subfolders sorted.
+    fn new(listing: FsListing) -> Result<Self, Unlisted> {
+        match listing {
+            FsListing::Listed {
+                real, subfolders, ..
+            } => Ok(Self {
+                real: real.map(|real| PathBuf::from(real.as_str())),
+                subfolders: sorted(subfolders.into_iter().map(|subfolder| Subfolder {
+                    name: subfolder.name.into(),
+                    git: subfolder.git.map(|checkout| GitRoot {
+                        head: checkout.head.as_ref().and_then(repo::Head::from_git),
+                    }),
+                })),
+            }),
+            FsListing::Gone => Err(Unlisted::Gone),
+            FsListing::NotFolder => Err(Unlisted::NotFolder),
+            FsListing::Denied => Err(Unlisted::Denied),
+            FsListing::Failed { message, .. } => Err(Unlisted::Other(message)),
+            _ => Err(Unlisted::Other(
+                "rho answered in a way this rho-ui doesn't know".to_owned(),
+            )),
+        }
+    }
 }
 
-/// A folder that is there.
+/// A folder that is there, as the daemon resolved it.
 #[derive(Debug, PartialEq, Eq)]
-struct Resolved {
+pub(crate) struct Resolved {
     /// Its path, with symlinks resolved.
-    real: PathBuf,
+    pub(crate) real: PathBuf,
     /// Its project's folder (see [`repo::Repo::root`]), resolved.
-    root: PathBuf,
+    pub(crate) root: PathBuf,
 }
 
-/// Looks `typed` up with `reader`, doing file I/O on `executor`.
+impl Resolved {
+    /// The folder the daemon resolved, if it is one.
+    fn new(resolved: Option<FsResolved>) -> Option<Self> {
+        match resolved? {
+            FsResolved::Folder { real, project, .. } => Some(Self {
+                real: PathBuf::from(real.as_str()),
+                root: PathBuf::from(project.as_str()),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Looks `typed` up through `host`.
 ///
 /// # Errors
 ///
-/// Fails if the machine isn't connected, or its script can't run there or
-/// prints something else.
+/// Says why if the machine can't be read.
 pub(crate) async fn look(
-    reader: Reader,
+    host: Result<Host, NoHost>,
     typed: Typed,
     executor: BackgroundExecutor,
-) -> Result<Lookup, DaemonError> {
-    pause(&reader, &executor).await;
-    let read = read(
-        reader,
-        Some(typed.path.clone()),
-        Some(typed.browse.clone()),
-        &executor,
-    )
-    .await?;
-    Ok(Lookup::new(&typed, read))
+) -> Result<Lookup, ReadError> {
+    let host = host?;
+    pause(typed.style, &executor).await;
+    let looked = host.look(Some(&typed.path), Some(&typed.browse)).await?;
+    Ok(Lookup::new(
+        &typed,
+        Resolved::new(looked.resolved),
+        looked.listing.map(Listing::new),
+    ))
 }
 
 impl Lookup {
     /// What `typed` names, from what was read of its path and browse
     /// folder. The search lists no subfolders it can't read.
-    fn new(typed: &Typed, read: Read) -> Self {
-        let subfolders = match read.listed {
+    fn new(
+        typed: &Typed,
+        folder: Option<Resolved>,
+        listed: Option<Result<Listing, Unlisted>>,
+    ) -> Self {
+        let subfolders = match listed {
             Some(Ok(listing)) => listing.subfolders,
             Some(Err(_)) | None => Vec::new(),
         };
         Self {
-            found: read
-                .folder
-                .map(|folder| Found::new(folder.root, &folder.real, &typed.path)),
+            found: folder.map(|folder| Found::new(folder.root, &folder.real, &typed.path)),
             next: subfolders
                 .into_iter()
                 .filter(|subfolder| typed.matches(&subfolder.name))
@@ -630,138 +610,72 @@ impl Lookup {
     }
 }
 
-/// Lists `folder`'s subfolders with `reader`, or says why they can't be,
-/// doing file I/O on `executor`. On a remote machine, one script lists
-/// them all, git roots and branches too, after [`REMOTE_PAUSE`]: a folder
-/// chooser drops the listing it no longer shows, so a burst of moves runs
-/// one script.
+/// Lists `folder`'s subfolders, with git roots and branches, through
+/// `host`, or says why they can't be, on a machine whose paths follow
+/// `style`. On a remote machine, after [`REMOTE_PAUSE`]: a folder chooser
+/// drops the listing it no longer shows, so a burst of moves asks once.
 ///
 /// # Errors
 ///
-/// Fails if the machine isn't connected, or its script can't run there or
-/// prints something else.
+/// Says why if the machine can't be read.
 pub(crate) async fn list(
-    reader: Reader,
+    host: Result<Host, NoHost>,
     folder: PathBuf,
+    style: PathStyle,
     executor: BackgroundExecutor,
-) -> Result<Result<Listing, Unlisted>, DaemonError> {
-    pause(&reader, &executor).await;
-    // Nothing to resolve: what it is in git costs most of the script.
-    let read = read(reader, None, Some(folder), &executor).await?;
-    read.listed.ok_or_else(printed_something_else)
+) -> Result<Result<Listing, Unlisted>, ReadError> {
+    let host = host?;
+    pause(style, &executor).await;
+    listing(&host, &folder).await
 }
 
-/// The project of `folder` with `reader`, as adding it finds it: its
+/// Lists `folder`'s subfolders through `host` at once, or says why they
+/// can't be.
+///
+/// # Errors
+///
+/// Says why if the machine can't be read.
+pub(crate) async fn listing(
+    host: &Host,
+    folder: &Path,
+) -> Result<Result<Listing, Unlisted>, ReadError> {
+    let looked = host.look(None, Some(folder)).await?;
+    let listing = looked.listing.ok_or(HostError::Unknown)?;
+    Ok(Listing::new(listing))
+}
+
+/// The project of `folder` through `host`, as adding it finds it: its
 /// repository's main checkout, or the folder, resolved. `None` if it isn't
 /// a folder.
 ///
 /// # Errors
 ///
-/// Fails if the machine isn't connected, or its script can't run there or
-/// prints something else.
+/// Says why if the machine can't be read.
 pub(crate) async fn resolve(
-    reader: Reader,
+    host: Result<Host, NoHost>,
     folder: PathBuf,
-    executor: BackgroundExecutor,
-) -> Result<Option<Found>, DaemonError> {
-    let read = read(reader, Some(folder.clone()), None, &executor).await?;
-    Ok(read
-        .folder
-        .map(|found| Found::new(found.root, &found.real, &folder)))
+) -> Result<Option<Found>, ReadError> {
+    let found = real(&host?, &folder).await?;
+    Ok(found.map(|found| Found::new(found.root, &found.real, &folder)))
 }
 
-/// Waits [`REMOTE_PAUSE`] before a remote machine's lookup, for the next
-/// key or move, which drops this one.
-async fn pause(reader: &Reader, executor: &BackgroundExecutor) {
-    if matches!(reader, Reader::There(_)) {
+/// `folder` through `host`, resolved, with its project; `None` if it isn't
+/// a folder.
+///
+/// # Errors
+///
+/// Says why if the machine can't be read.
+pub(crate) async fn real(host: &Host, folder: &Path) -> Result<Option<Resolved>, ReadError> {
+    let looked = host.look(Some(folder), None).await?;
+    Ok(Resolved::new(looked.resolved))
+}
+
+/// Waits [`REMOTE_PAUSE`] before a remote machine's lookup, whose paths
+/// are POSIX, for the next key or move, which drops this one.
+async fn pause(style: PathStyle, executor: &BackgroundExecutor) {
+    if style == PathStyle::Posix {
         executor.timer(REMOTE_PAUSE).await;
     }
-}
-
-/// Resolves `path` and lists `browse`'s subfolders, each if asked, with
-/// `reader`: here on `executor`, there with [`REMOTE_SCRIPT`].
-async fn read(
-    reader: Reader,
-    path: Option<PathBuf>,
-    browse: Option<PathBuf>,
-    executor: &BackgroundExecutor,
-) -> Result<Read, DaemonError> {
-    match reader {
-        Reader::Here => Ok(executor
-            .spawn(async move { look_here(path.as_deref(), browse.as_deref()) })
-            .await),
-        Reader::There(link) => {
-            // The script takes an empty argument as not asked.
-            let arg =
-                |path: Option<PathBuf>| path.map_or_else(OsString::new, PathBuf::into_os_string);
-            let output = link
-                .run_script(REMOTE_SCRIPT, &[arg(path), arg(browse)])
-                .await?;
-            parse_remote(&output).ok_or_else(printed_something_else)
-        }
-        Reader::Unread => Err(DaemonError::Unreachable("it isn't connected".into())),
-    }
-}
-
-fn printed_something_else() -> DaemonError {
-    DaemonError::Unreachable("the folder script printed something else".into())
-}
-
-/// Resolves `path` and lists `browse`'s subfolders, each if asked, on
-/// this machine, as [`REMOTE_SCRIPT`] does on another. Does file I/O;
-/// call it off the UI thread.
-fn look_here(path: Option<&Path>, browse: Option<&Path>) -> Read {
-    let folder = match path.map(platform::canonicalize) {
-        Some(Ok(real)) if real.is_dir() => Some(Resolved {
-            root: repo::inspect(&real).root,
-            real,
-        }),
-        _ => None,
-    };
-    Read {
-        folder,
-        listed: browse.map(list_here),
-    }
-}
-
-/// `folder`'s subfolders on this machine.
-fn list_here(folder: &Path) -> Result<Listing, Unlisted> {
-    use std::io::ErrorKind;
-
-    match std::fs::metadata(folder) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Err(Unlisted::Gone),
-        Ok(metadata) if !metadata.is_dir() => return Err(Unlisted::NotFolder),
-        _ => {}
-    }
-    let entries = std::fs::read_dir(folder).map_err(|error| match error.kind() {
-        ErrorKind::NotFound => Unlisted::Gone,
-        ErrorKind::PermissionDenied => Unlisted::Denied,
-        _ => Unlisted::Other(error.to_string()),
-    })?;
-    let subfolders = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .filter_map(|path| {
-            Some(Subfolder {
-                git: git_root(&path),
-                name: path.file_name()?.to_owned(),
-            })
-        });
-    Ok(Listing {
-        subfolders: sorted(subfolders),
-        real: platform::canonicalize(folder).ok(),
-    })
-}
-
-/// Whether `folder` is a git checkout's root, from its `.git` alone, as
-/// [`REMOTE_SCRIPT`] tells it.
-fn git_root(folder: &Path) -> Option<GitRoot> {
-    let git_dir = repo::git_dir_at(folder)?;
-    let head = repo::read_small(&git_dir.join("HEAD"));
-    Some(GitRoot {
-        head: head.as_deref().and_then(repo::parse_head),
-    })
 }
 
 /// `subfolders`, sorted by name, ignoring case.
@@ -776,129 +690,10 @@ fn sorted(subfolders: impl Iterator<Item = Subfolder>) -> Vec<Subfolder> {
         .collect()
 }
 
-/// The POSIX `sh` script that looks a folder up on a remote machine, given
-/// a path to resolve and a folder to list, each empty when not asked, as
-/// its arguments. After [`LOOKED`], it prints four fields, each ended by a
-/// NUL: `y` if the path is a folder, else `n`; its resolved path; and as
-/// `git` says, its work tree root and common git dir, empty outside a
-/// repository. Then, if asked to list a folder, it prints why it can't
-/// (`gone`, `file` or `denied`), or `listed`, its resolved path (empty if
-/// it can't be entered), and three fields for each subfolder: its name;
-/// `y` if it has a `.git` folder, or a `.git` file that points to one,
-/// else `n`; and the first line of that git dir's `HEAD`, empty if it
-/// can't be read. Only `sh` builtins run per subfolder, so a folder of
-/// hundreds lists in one quick script. Read with [`parse_remote`].
-pub(crate) const REMOTE_SCRIPT: &str = r#"unset CDPATH
-printf 'rho-ui-folder\0'
-if [ -n "$1" ] && [ -d "$1" ] && real=$(cd "$1" && pwd -P); then
-  if top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null); then
-    common=$(cd "$1" && cd "$(git rev-parse --git-common-dir)" && pwd -P)
-  else
-    top= common=
-  fi
-  printf 'y\0%s\0%s\0%s\0' "$real" "$top" "$common"
-else
-  printf 'n\0\0\0\0'
-fi
-[ -n "$2" ] || exit 0
-if [ ! -e "$2" ]; then
-  printf 'gone\0'
-elif [ ! -d "$2" ]; then
-  printf 'file\0'
-elif [ ! -r "$2" ]; then
-  printf 'denied\0'
-else
-  here=$(cd "$2" && pwd -P) || here=
-  printf 'listed\0%s\0' "$here"
-  for sub in "$2"/* "$2"/.*; do
-    [ -d "$sub" ] || continue
-    name=${sub##*/}
-    case $name in .|..) continue ;; esac
-    gitdir=
-    if [ -d "$sub/.git" ]; then
-      gitdir=$sub/.git
-    elif [ -f "$sub/.git" ]; then
-      pointer=
-      { IFS= read -r pointer < "$sub/.git"; } 2>/dev/null
-      case $pointer in
-        gitdir:*)
-          gitdir=${pointer#gitdir:}
-          gitdir=${gitdir#"${gitdir%%[! ]*}"}
-          case $gitdir in /*) ;; *) gitdir=$sub/$gitdir ;; esac
-          ;;
-      esac
-    fi
-    if [ -n "$gitdir" ]; then
-      head=
-      [ -f "$gitdir/HEAD" ] && { IFS= read -r head < "$gitdir/HEAD"; } 2>/dev/null
-      printf '%s\0y\0%s\0' "$name" "$head"
-    else
-      printf '%s\0n\0\0' "$name"
-    fi
-  done
-fi
-"#;
-
-/// Printed before [`REMOTE_SCRIPT`]'s fields, so whatever a login file
-/// prints comes first and is skipped.
-const LOOKED: &[u8] = b"rho-ui-folder\0";
-
-/// What [`REMOTE_SCRIPT`] printed. `None` if it printed something else.
-fn parse_remote(output: &[u8]) -> Option<Read> {
-    let fields = repo::nul_fields(after(output, LOOKED)?)?;
-    let ([is_dir, real, top, common], rest) = fields.split_first_chunk::<4>()?;
-    let path = platform::path_from_bytes;
-    let folder = match *is_dir {
-        b"y" => {
-            let real = path(real);
-            let root = if top.is_empty() || common.is_empty() {
-                real.clone()
-            } else {
-                repo::project_root(path(top), &path(common))
-            };
-            Some(Resolved { real, root })
-        }
-        b"n" => None,
-        _ => return None,
-    };
-    let listed = match rest.split_first() {
-        None => None,
-        Some((status, subfolders)) => Some(match *status {
-            b"gone" => Err(Unlisted::Gone),
-            b"file" => Err(Unlisted::NotFolder),
-            b"denied" => Err(Unlisted::Denied),
-            b"listed" => {
-                let (here, subfolders) = subfolders.split_first()?;
-                let (facts, []) = subfolders.as_chunks::<3>() else {
-                    return None;
-                };
-                let subfolders = facts
-                    .iter()
-                    .map(|[name, git, head]| {
-                        let git = match *git {
-                            b"y" => Some(GitRoot {
-                                head: repo::parse_head(&String::from_utf8_lossy(head)),
-                            }),
-                            b"n" => None,
-                            _ => return None,
-                        };
-                        let name = platform::path_from_bytes(name).into_os_string();
-                        Some(Subfolder { name, git })
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                Ok(Listing {
-                    real: (!here.is_empty()).then(|| platform::path_from_bytes(here)),
-                    subfolders: sorted(subfolders.into_iter()),
-                })
-            }
-            _ => return None,
-        }),
-    };
-    Some(Read { folder, listed })
-}
-
 #[cfg(test)]
 mod tests {
+    use rho_ui_core::{FsGitCheckout, FsSubfolder, GitHead, HostPath};
+
     use super::*;
 
     /// A typed path follows its machine's rules, a remote machine's POSIX
@@ -1036,212 +831,105 @@ mod tests {
         );
     }
 
-    /// Folders for [`REMOTE_SCRIPT`] to agree on with the files: a
-    /// checkout with a subfolder, a linked worktree of it, a plain folder,
-    /// symlinks to both, a hidden folder, a file, a `.git` file pointing to
-    /// the checkout's by a relative path, a detached checkout, and a folder
-    /// no one can read.
-    // The script runs on remote machines, which are Unix.
-    #[cfg(unix)]
-    struct Folders {
-        _temp: tempfile::TempDir,
-        dir: PathBuf,
-        /// Whether the unreadable folder is: root reads any folder.
-        unreadable: bool,
-    }
-
-    #[cfg(unix)]
-    impl Folders {
-        fn new() -> Self {
-            use std::os::unix::fs::PermissionsExt as _;
-
-            let temp = tempfile::tempdir().unwrap();
-            let dir = platform::canonicalize(temp.path()).unwrap();
-            let git = |args: &[&str]| crate::local::test::git(&dir, args);
-            git(&["init", "-q", "-b", "main", "project"]);
-            git(&["-C", "project", "commit", "-q", "--allow-empty", "-m", "x"]);
-            git(&[
-                "-C", "project", "worktree", "add", "-q", "-b", "feat", "../wt",
-            ]);
-            std::fs::create_dir_all(dir.join("project/docs")).unwrap();
-            std::fs::create_dir_all(dir.join("Plain")).unwrap();
-            std::fs::create_dir_all(dir.join(".hidden")).unwrap();
-            std::fs::write(dir.join("project-notes"), "a file").unwrap();
-            std::os::unix::fs::symlink(dir.join("Plain"), dir.join("link")).unwrap();
-            std::os::unix::fs::symlink(dir.join("project"), dir.join("plink")).unwrap();
-            std::fs::create_dir_all(dir.join("rel")).unwrap();
-            std::fs::write(dir.join("rel/.git"), "gitdir: ../project/.git\n").unwrap();
-            std::fs::create_dir_all(dir.join("det/.git")).unwrap();
-            std::fs::write(
-                dir.join("det/.git/HEAD"),
-                format!("{}\n", "ab12".repeat(10)),
-            )
-            .unwrap();
-            // A HEAD no one writes to, which reading would wait on forever.
-            std::fs::create_dir_all(dir.join("fifo/.git")).unwrap();
-            let status = std::process::Command::new("mkfifo")
-                .arg(dir.join("fifo/.git/HEAD"))
-                .status()
-                .unwrap();
-            assert!(status.success(), "mkfifo");
-            let denied = dir.join("denied");
-            std::fs::create_dir_all(&denied).unwrap();
-            std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
-            let unreadable = std::fs::read_dir(&denied).is_err();
-            Self {
-                _temp: temp,
-                dir,
-                unreadable,
-            }
-        }
-
-        /// What the files say of `path` and `browse`, once the script,
-        /// after what a login file that talks prints, says the same.
-        fn read(path: Option<&Path>, browse: Option<&Path>) -> Read {
-            let local = look_here(path, browse);
-            let path = path.map(Path::to_path_buf).unwrap_or_default();
-            let browse = browse.map(Path::to_path_buf).unwrap_or_default();
-            let output =
-                crate::local::test::sh(REMOTE_SCRIPT, &[&path, &browse]).expect("the script runs");
-            let output = [b"Welcome!\n".as_slice(), output.as_slice()].concat();
-            let remote = parse_remote(&output).expect("the script's fields");
-            assert_eq!(remote, local, "{path:?} listing {browse:?}");
-            local
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for Folders {
-        fn drop(&mut self) {
-            use std::os::unix::fs::PermissionsExt as _;
-
-            // So the temporary directory can be removed.
-            let _ = std::fs::set_permissions(
-                self.dir.join("denied"),
-                std::fs::Permissions::from_mode(0o755),
-            );
-        }
-    }
-
-    /// [`REMOTE_SCRIPT`], run with this machine's `sh` and `git`, finds
-    /// what reading the files here does for a typed path: a subfolder of a
-    /// checkout, a linked worktree, a plain folder, a symlink to one and to
-    /// a checkout, a prefix, a hidden folder, and a missing path.
-    #[cfg(unix)]
+    /// A typed path finds its folder's project as the daemon resolved it,
+    /// with the spelling typed when that differs, and goes on to the
+    /// subfolders its prefix starts, sorted, hidden ones only after a dot.
     #[test]
-    fn the_remote_script_finds_what_the_files_name() {
-        let folders = Folders::new();
-        let dir = &folders.dir;
-        let (main, plain) = (dir.join("project"), dir.join("Plain"));
-        let looked: Vec<Lookup> = [
-            "project/docs",
-            "wt",
-            "Plain/",
-            "link/",
-            "plink",
-            "p",
-            ".h",
-            "gone",
-        ]
-        .iter()
-        .map(|rest| {
-            let typed = Typed::parse(
-                &format!("{}/{rest}", dir.display()),
-                None,
-                PathStyle::Native,
-            )
-            .unwrap();
-            let read = Folders::read(Some(&typed.path), Some(&typed.browse));
-            Lookup::new(&typed, read)
-        })
-        .collect();
-
-        // What the cases name, so agreeing on nothing can't pass.
-        let found = |root: &Path, alias: Option<&str>| {
+    fn a_lookup_names_the_project_and_the_folders_to_go_on_to() {
+        let typed = |text: &str| Typed::parse(text, None, PathStyle::Posix).unwrap();
+        let folder = |real: &str, root: &str| {
+            Some(Resolved {
+                real: PathBuf::from(real),
+                root: PathBuf::from(root),
+            })
+        };
+        let listing = |names: &[&str]| {
+            let subfolders = names.iter().map(|name| FsSubfolder::new(*name, None));
+            Some(Listing::new(FsListing::Listed {
+                real: None,
+                subfolders: subfolders.collect(),
+            }))
+        };
+        let found = |root: &str, alias: Option<&str>| {
             Some(Found {
-                root: root.to_path_buf(),
-                alias: alias.map(|alias| dir.join(alias)),
+                root: PathBuf::from(root),
+                alias: alias.map(PathBuf::from),
             })
         };
-        assert_eq!(looked[0].found, found(&main, None));
+
+        let below = Lookup::new(&typed("/w/app/docs"), folder("/w/app/docs", "/w/app"), None);
         assert_eq!(
-            looked[1].found,
-            found(&main, None),
-            "a worktree is its repo's"
+            below.found,
+            found("/w/app", None),
+            "a folder below its project"
         );
-        assert_eq!(looked[2].found, found(&plain, None));
-        assert_eq!(looked[3].found, found(&plain, Some("link")));
-        assert_eq!(looked[4].found, found(&main, Some("plink")));
-        assert_eq!(looked[5].found, None, "no folder p");
-        assert_eq!(looked[5].next, [plain, dir.join("plink"), main]);
-        assert_eq!(looked[6].next, [dir.join(".hidden")], "hidden after a dot");
-        assert!(looked[7].found.is_none() && looked[7].next.is_empty());
+        let link = Lookup::new(&typed("/w/link"), folder("/w/app", "/w/app"), None);
+        assert_eq!(
+            link.found,
+            found("/w/app", Some("/w/link")),
+            "a symlink to the project keeps its spelling"
+        );
+
+        let next = Lookup::new(
+            &typed("/w/p"),
+            None,
+            listing(&["Plain", "zz", "plink", ".p", "app"]),
+        );
+        assert_eq!(next.found, None);
+        assert_eq!(
+            next.next,
+            [PathBuf::from("/w/Plain"), PathBuf::from("/w/plink")],
+            "matching names, ignoring case, sorted"
+        );
+        let hidden = Lookup::new(&typed("/w/.p"), None, listing(&["Plain", ".p", ".pq"]));
+        assert_eq!(
+            hidden.next,
+            [PathBuf::from("/w/.p"), PathBuf::from("/w/.pq")]
+        );
     }
 
-    /// [`REMOTE_SCRIPT`] lists a folder as reading the files here does,
-    /// asked as [`list`] asks, with nothing to resolve: every subfolder,
-    /// with git roots by a `.git` folder or a `.git` file pointing to one,
-    /// on a branch or detached; a symlink as the folder it leads to; and
-    /// why a folder that is gone, a file, or unreadable can't be listed.
-    #[cfg(unix)]
+    /// A listing keeps each subfolder's checkout, its branch by name and a
+    /// detached commit short, and says why a folder can't be listed.
     #[test]
-    fn the_remote_script_lists_what_the_files_hold() {
-        let folders = Folders::new();
-        let dir = &folders.dir;
-        let listed = |folder: &Path| Folders::read(None, Some(folder)).listed;
-        let branch = |name: &str| {
-            Some(GitRoot {
-                head: Some(repo::Head::Branch(name.to_owned())),
-            })
-        };
-        let subfolder = |name: &str, git: Option<GitRoot>| Subfolder {
-            name: name.into(),
-            git,
-        };
-        let detached = Some(GitRoot {
-            head: Some(repo::Head::Detached("ab12ab1".to_owned())),
+    fn a_listing_names_checkouts_by_branch() {
+        let checkout = |head: GitHead| Some(FsGitCheckout::new(Some(head)));
+        let listed = Listing::new(FsListing::Listed {
+            real: Some(HostPath::new("/w")),
+            subfolders: vec![
+                FsSubfolder::new(
+                    "web",
+                    checkout(GitHead::Branch {
+                        reference: "refs/heads/dev".to_owned(),
+                    }),
+                ),
+                FsSubfolder::new(
+                    "det",
+                    checkout(GitHead::Detached {
+                        commit: "ab12".repeat(10),
+                    }),
+                ),
+                FsSubfolder::new("Api", Some(FsGitCheckout::new(None))),
+            ],
         });
-        let want = vec![
-            subfolder(".hidden", None),
-            // A folder, though nothing in it can be read.
-            subfolder("denied", None),
-            subfolder("det", detached),
-            subfolder("fifo", Some(GitRoot { head: None })),
-            subfolder("link", None),
-            subfolder("Plain", None),
-            subfolder("plink", branch("main")),
-            subfolder("project", branch("main")),
-            subfolder("rel", branch("main")),
-            subfolder("wt", branch("feat")),
-        ];
+        let subfolder = |name: &str, head: Option<repo::Head>, git: bool| Subfolder {
+            name: name.into(),
+            git: git.then_some(GitRoot { head }),
+        };
         assert_eq!(
-            listed(dir),
-            Some(Ok(Listing {
-                real: Some(dir.clone()),
-                subfolders: want,
-            })),
-            "every subfolder, sorted, files left out"
+            listed,
+            Ok(Listing {
+                real: Some(PathBuf::from("/w")),
+                subfolders: vec![
+                    subfolder("Api", None, true),
+                    subfolder(
+                        "det",
+                        Some(repo::Head::Detached("ab12ab1".to_owned())),
+                        true
+                    ),
+                    subfolder("web", Some(repo::Head::Branch("dev".to_owned())), true),
+                ],
+            })
         );
-        assert_eq!(
-            listed(&dir.join("link")),
-            Some(Ok(Listing {
-                real: Some(dir.join("Plain")),
-                subfolders: Vec::new(),
-            })),
-            "a symlink lists as the folder it leads to"
-        );
-        assert_eq!(listed(&dir.join("gone")), Some(Err(Unlisted::Gone)));
-        assert_eq!(
-            listed(&dir.join("project-notes")),
-            Some(Err(Unlisted::NotFolder))
-        );
-        if folders.unreadable {
-            assert_eq!(listed(&dir.join("denied")), Some(Err(Unlisted::Denied)));
-        }
-        assert_eq!(
-            Folders::read(Some(&dir.join("wt")), None).listed,
-            None,
-            "nothing listed unasked"
-        );
+        assert_eq!(Listing::new(FsListing::Denied), Err(Unlisted::Denied));
     }
 }

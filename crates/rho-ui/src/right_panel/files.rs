@@ -32,14 +32,13 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 
-use rho_ui_core::platform;
+use rho_ui_core::{Files, Host, HostFile};
 
 use super::{message, RefreshAt};
 use crate::design::space;
 use crate::{
     design::{IconLine, OnIconLine as _, TOOL},
-    folders::{find, Deadline, FileRead, Reader},
-    local,
+    folders::{self, NoHost, ReadError},
     machines::Place,
     path_links::Located,
     workspaces::{tilde, Workspaces},
@@ -60,41 +59,6 @@ const FILE_LIMIT: usize = 2 << 20;
 /// How much of a file is searched for a NUL to call it binary, as git
 /// does.
 const BINARY_PROBE: usize = 8000;
-
-/// Printed before the file list, so whatever a login file prints comes
-/// first and is skipped.
-const LISTED: &[u8] = b"rho-ui-files\0";
-
-/// The POSIX `sh` script that lists the files under the folder given as
-/// its first argument, each path from that folder ended by a NUL, after
-/// [`LISTED`]. In a git work tree, first the tracked files missing from it,
-/// then a field `/` (which no path from the folder can be), then the
-/// tracked and untracked files git doesn't ignore, those missing among
-/// them. Outside one, `/` and then every file below the folder, each path
-/// starting `./`. The list stops after as many bytes as the second
-/// argument says. Read with [`parse_listing`]; [`list_here`] does the same
-/// here.
-pub(super) const LIST_SCRIPT: &str = r#"unset CDPATH
-cd -- "$1" || exit
-printf 'rho-ui-files\0'
-if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then
-  git ls-files -z --deleted || exit
-  printf '/\0'
-  git ls-files -z --cached --others --exclude-standard | head -c "$2"
-else
-  printf '/\0'
-  find . ! -type d -print0 | head -c "$2"
-fi
-"#;
-
-/// The files a folder holds, as [`listing`] makes them.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Listing {
-    /// Each file's path from the folder, in the order listed.
-    paths: Vec<String>,
-    /// Whether the list stopped at its limit, leaving files out.
-    cut: bool,
-}
 
 /// A folder or file of the tree, as [`nodes`] sorts them.
 #[derive(Debug, PartialEq, Eq)]
@@ -123,7 +87,7 @@ enum Status {
     /// Nothing read yet.
     Loading,
     /// The last read failed, and why.
-    Failed(SharedString),
+    Failed(ReadError),
     /// The files in [`FilesSurface::tree`], which may be none.
     Ready,
 }
@@ -131,7 +95,7 @@ enum Status {
 /// The file opened from the tree, or from a path link.
 struct OpenFile {
     /// From the session's folder, or absolute for a file outside it,
-    /// which a path link opens, as [`Reader::read_file`] takes it.
+    /// which a path link opens, as [`folders::read_file`] takes it.
     path: SharedString,
     /// `None` until the first read of it comes.
     read: Option<Result<Read, SharedString>>,
@@ -156,7 +120,7 @@ pub(super) struct FilesSurface {
     status: Status,
     /// The list in the tree, so a read that finds the same files leaves
     /// the tree, and its scroll position, alone.
-    listing: Listing,
+    listing: Files,
     /// The read under way; a newer one replaces it.
     load: Task<()>,
     /// The file showing in place of the tree, if any.
@@ -188,7 +152,7 @@ impl FilesSurface {
             tree,
             expanded: HashSet::new(),
             status: Status::Loading,
-            listing: Listing::default(),
+            listing: Files::default(),
             load: Task::ready(()),
             open: None,
             revealing: None,
@@ -203,11 +167,11 @@ impl FilesSurface {
     /// until they come.
     pub(super) fn reload(&mut self, cx: &mut Context<'_, Self>) {
         let place = &self.place;
-        let reader = self.workspaces.read(cx).reader(&place.machine);
+        let host = self.workspaces.read(cx).host(&place.machine);
         let folder = place.path.clone();
         let executor = cx.background_executor().clone();
         self.load = cx.spawn(async move |this, cx| {
-            let read = list(reader, folder, executor).await;
+            let read = list(host, folder, executor).await;
             let _ = this.update(cx, |this, cx| this.listed(read, cx));
         });
         if let Some(path) = self.open.as_ref().map(|open| open.path.clone()) {
@@ -215,7 +179,7 @@ impl FilesSurface {
         }
     }
 
-    fn listed(&mut self, read: Result<(Listing, Vec<Node>), String>, cx: &mut Context<'_, Self>) {
+    fn listed(&mut self, read: Result<(Files, Vec<Node>), ReadError>, cx: &mut Context<'_, Self>) {
         self.status = match read {
             Ok((listing, _)) if listing == self.listing => Status::Ready,
             Ok((listing, nodes)) => {
@@ -224,7 +188,7 @@ impl FilesSurface {
                 self.listing = listing;
                 Status::Ready
             }
-            Err(why) => Status::Failed(why.into()),
+            Err(why) => Status::Failed(why),
         };
         if let Some(path) = self.revealing.take() {
             self.select(&path, cx);
@@ -291,14 +255,13 @@ impl FilesSurface {
             return;
         };
         let place = &self.place;
-        let reader = self.workspaces.read(cx).reader(&place.machine);
+        let host = self.workspaces.read(cx).host(&place.machine);
         let folder = place.path.clone();
-        let executor = cx.background_executor().clone();
         open.load = cx.spawn(async move |this, cx| {
-            let read = reader
-                .read_file(&folder, &path, FILE_LIMIT, &executor)
+            let read = folders::read_file(host, &folder, &path, FILE_LIMIT)
                 .await
-                .map(Read::new);
+                .map(Read::new)
+                .map_err(|why| why.to_string());
             let _ = this.update(cx, |this, cx| this.file_read(&path, read, cx));
         });
         cx.notify();
@@ -342,6 +305,15 @@ impl FilesSurface {
         Some((open.path.to_string(), text))
     }
 
+    /// Why the last listing failed, if it did, for UI tests.
+    #[cfg(test)]
+    pub(super) fn failure(&self) -> Option<ReadError> {
+        match &self.status {
+            Status::Failed(why) => Some(why.clone()),
+            Status::Loading | Status::Ready => None,
+        }
+    }
+
     /// Where the open file's caret is, from 0, and the file the tree
     /// selects, for UI tests.
     #[cfg(test)]
@@ -362,7 +334,7 @@ impl FilesSurface {
             1 => "1 file".to_owned(),
             count => format!("{count} files"),
         };
-        if self.listing.cut {
+        if self.listing.truncated {
             text = format!("First {text} (truncated)");
         }
         let folder = self
@@ -577,7 +549,7 @@ impl Render for FilesSurface {
                 Some(Spinner::new().into_any_element()),
             ),
             Status::Failed(why) => super::message_with_action(
-                why.clone(),
+                why.to_string(),
                 None,
                 Some(refresh_button(RefreshAt::Message, cx).into_any_element()),
             ),
@@ -604,156 +576,21 @@ fn language(path: &str) -> String {
         .map_or_default(|token| token.to_string_lossy().into_owned())
 }
 
-/// Lists the files in `folder` with `reader`, up to [`LIST_LIMIT`], and
-/// sorts them into a tree, both on `executor`.
+/// Lists the files in `folder` through `host`, up to [`LIST_LIMIT`], and
+/// sorts them into a tree on `executor`.
 async fn list(
-    reader: Reader,
+    host: Result<Host, NoHost>,
     folder: PathBuf,
     executor: BackgroundExecutor,
-) -> Result<(Listing, Vec<Node>), String> {
-    let args = vec![
-        folder.as_os_str().to_owned(),
-        (LIST_LIMIT + 1).to_string().into(),
-    ];
-    let listing = reader
-        .query(
-            &executor,
-            move || list_here(&folder, LIST_LIMIT),
-            LIST_SCRIPT,
-            args,
-            Deadline::Script,
-            |output| parse_listing(&output, LIST_LIMIT),
-        )
-        .await?;
+) -> Result<(Files, Vec<Node>), ReadError> {
+    let limit = u64::try_from(LIST_LIMIT).unwrap_or(u64::MAX);
+    let listed = host?.files(&folder, limit).await?;
     executor
         .spawn(async move {
-            let nodes = nodes(&listing.paths);
-            Ok((listing, nodes))
+            let nodes = nodes(&listed.paths);
+            Ok((listed, nodes))
         })
         .await
-}
-
-/// Lists the files in `folder` on this machine, as [`LIST_SCRIPT`] does,
-/// reading no more than `limit + 1` bytes of paths. Blocks; call it off
-/// the UI thread.
-///
-/// # Errors
-///
-/// Says why if `folder` isn't one, or git can't list the work tree's
-/// missing files.
-fn list_here(folder: &Path, limit: usize) -> Result<Listing, String> {
-    if !folder.is_dir() {
-        return Err(format!("{} isn't a folder.", folder.display()));
-    }
-    let git = |args: &[&str]| local::git(folder, args);
-    let inside = local::line(&mut git(&["rev-parse", "--is-inside-work-tree"]))
-        .is_ok_and(|line| line == b"true");
-    if !inside {
-        return Ok(listing(&[], &walk(folder, limit + 1), limit));
-    }
-    let missing = local::stdout(&mut git(&["ls-files", "-z", "--deleted"]))?;
-    let mut listed = git(&[
-        "ls-files",
-        "-z",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-    ]);
-    let present = local::head(&mut listed, limit + 1)?;
-    Ok(listing(&missing, &present, limit))
-}
-
-/// The path from `folder` of every file under it that isn't a folder, each
-/// ended by a NUL and `/` between its parts, as `find . ! -type d` lists
-/// them, until there are `count` bytes or more. It goes in `find`'s order,
-/// depth first, each folder's entries in the order the system reads them,
-/// so a list cut at its limit keeps the same files here as on a remote
-/// machine. Like `find`, it doesn't follow symlinks, and skips folders it
-/// can't read.
-fn walk(folder: &Path, count: usize) -> Vec<u8> {
-    /// The entries of `dir`, in the order read: each one's path, its path
-    /// from the folder walked (`prefix` and its name), and whether it is a
-    /// folder.
-    fn entries(dir: &Path, prefix: &[u8]) -> Vec<(PathBuf, Vec<u8>, bool)> {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return Vec::new();
-        };
-        let entries = entries.flatten().map(|entry| {
-            let mut path = prefix.to_vec();
-            path.extend(platform::path_to_bytes(&entry.file_name()));
-            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            (entry.path(), path, is_dir)
-        });
-        entries.collect()
-    }
-
-    let mut listed = Vec::new();
-    // The entries left to visit, the next one on top. A folder's go on
-    // reversed, so they come off in the order read, and before the entries
-    // that follow the folder.
-    let mut unvisited = entries(folder, &[]);
-    unvisited.reverse();
-    while let Some((dir, mut path, is_dir)) = unvisited.pop() {
-        if is_dir {
-            path.push(b'/');
-            unvisited.extend(entries(&dir, &path).into_iter().rev());
-        } else {
-            listed.extend(path);
-            listed.push(0);
-            if listed.len() >= count {
-                break;
-            }
-        }
-    }
-    listed
-}
-
-/// The files [`LIST_SCRIPT`] printed, told to stop after `limit + 1`
-/// bytes.
-fn parse_listing(output: &[u8], limit: usize) -> Result<Listing, String> {
-    let printed = || "The file list script printed something else.".to_owned();
-    let at = find(output, LISTED).ok_or_else(printed)?;
-    let rest = &output[at + LISTED.len()..];
-    // No path ends with `/`, so the first `/` ending a field is the
-    // separator, and one that starts the output is too.
-    let split = find(rest, b"/\0").ok_or_else(printed)?;
-    Ok(listing(&rest[..split], &rest[split + 2..], limit))
-}
-
-/// The files of `present`, NUL-ended paths of which the first `limit` bytes
-/// count, less those in `missing`, NUL-ended too: the tracked files gone
-/// from the work tree, which git lists among those present. A leading `./`
-/// is dropped.
-fn listing(missing: &[u8], present: &[u8], limit: usize) -> Listing {
-    let missing: HashSet<&[u8]> = fields(missing).into_iter().collect();
-    let cut = present.len() > limit;
-    let present = if cut {
-        // Drop the path the limit cut short.
-        let end = present[..=limit]
-            .iter()
-            .rposition(|&byte| byte == 0)
-            .map_or(0, |at| at + 1);
-        &present[..end]
-    } else {
-        present
-    };
-    let paths = fields(present)
-        .into_iter()
-        .filter(|path| !missing.contains(path))
-        .map(|path| {
-            let path = path.strip_prefix(b"./").unwrap_or(path);
-            String::from_utf8_lossy(path).into_owned()
-        })
-        .collect();
-    Listing { paths, cut }
-}
-
-/// The NUL-ended fields of `bytes`, leaving out empty ones.
-fn fields(bytes: &[u8]) -> Vec<&[u8]> {
-    bytes
-        .split(|&byte| byte == 0)
-        .filter(|field| !field.is_empty())
-        .collect()
 }
 
 /// `paths` as a tree: in each folder, its folders and then its files, each
@@ -833,14 +670,14 @@ fn items(nodes: &[Node], expanded: &HashSet<SharedString>) -> Vec<TreeItem> {
 
 impl Read {
     /// What the open file shows of `read`.
-    fn new(read: FileRead) -> Self {
+    fn new(read: HostFile) -> Self {
         match read {
-            FileRead::Bytes(bytes) if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) => {
+            HostFile::Bytes(bytes) if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) => {
                 Self::Binary
             }
-            FileRead::Bytes(bytes) => Self::Text(String::from_utf8_lossy(&bytes).into_owned()),
-            FileRead::TooLarge => Self::TooLarge,
-            FileRead::Gone => Self::Gone,
+            HostFile::Bytes(bytes) => Self::Text(String::from_utf8_lossy(&bytes).into_owned()),
+            HostFile::TooLarge => Self::TooLarge,
+            HostFile::Gone => Self::Gone,
         }
     }
 }
@@ -848,83 +685,6 @@ impl Read {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Lists what git sees in a work tree, from any folder of it: tracked
-    /// files that are there and untracked ones not ignored. Outside one it
-    /// lists every file, and it stops at its limit with whole paths only.
-    /// `read` lists a folder, given the limit.
-    fn lists_what_git_sees(read: impl Fn(&Path, usize) -> Listing) {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let git = |args: &[&str]| local::test::git(dir, args);
-        let write = |path: &str| {
-            let path = dir.join(path);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "x\n").unwrap();
-        };
-        let list = |folder: &Path, limit: usize| {
-            let mut listing = read(folder, limit);
-            listing.paths.sort();
-            listing
-        };
-        let listing = |paths: &[&str], cut| Listing {
-            paths: paths.iter().map(|&path| path.to_owned()).collect(),
-            cut,
-        };
-
-        write("plain/a.txt");
-        write("plain/sub/b.txt");
-        assert_eq!(
-            list(&dir.join("plain"), LIST_LIMIT),
-            listing(&["a.txt", "sub/b.txt"], false),
-            "outside git, every file"
-        );
-
-        git(&["init", "-q", "-b", "main", "repo"]);
-        for path in [
-            ".gitignore",
-            "src/main.rs",
-            "src/gone.rs",
-            "target/out.o",
-            "new.md",
-        ] {
-            write(&format!("repo/{path}"));
-        }
-        std::fs::write(dir.join("repo/.gitignore"), "target/\n").unwrap();
-        git(&["-C", "repo", "add", ".gitignore", "src"]);
-        git(&["-C", "repo", "commit", "-q", "-m", "x"]);
-        std::fs::remove_file(dir.join("repo/src/gone.rs")).unwrap();
-        let repo = dir.join("repo");
-        assert_eq!(
-            list(&repo, LIST_LIMIT),
-            listing(&[".gitignore", "new.md", "src/main.rs"], false)
-        );
-        assert_eq!(
-            list(&repo.join("src"), LIST_LIMIT),
-            listing(&["main.rs"], false),
-            "from a subfolder, its files"
-        );
-        // ".gitignore\0new.md\0" is 18 bytes: 20 cuts `src/main.rs`.
-        assert_eq!(list(&repo, 20), listing(&[".gitignore", "new.md"], true));
-    }
-
-    #[test]
-    fn listing_here_lists_what_git_sees() {
-        lists_what_git_sees(|folder, limit| list_here(folder, limit).unwrap());
-    }
-
-    /// [`LIST_SCRIPT`], which lists a remote machine's files, lists the
-    /// same.
-    #[cfg(unix)]
-    #[test]
-    fn the_list_script_lists_what_git_sees() {
-        lists_what_git_sees(|folder, limit| {
-            let most = (limit + 1).to_string();
-            let output =
-                local::test::sh(LIST_SCRIPT, &[folder.as_os_str(), most.as_ref()]).unwrap();
-            parse_listing(&output, limit).unwrap()
-        });
-    }
 
     /// Folders come before files, and names sort ignoring case.
     #[test]
@@ -941,43 +701,20 @@ mod tests {
         assert_eq!(names(src[0].children.as_deref().unwrap()), ["src/a/b.rs"]);
     }
 
-    /// Reads a text file whole, and tells a binary file, one over the
-    /// limit, and one that isn't there apart, and fails in a folder that
-    /// isn't there. `read` reads a file from a folder, given the limit.
-    fn tells_text_from_the_rest(read: impl Fn(&Path, &str, usize) -> Result<FileRead, String>) {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.rs"), "fn main() {}\n").unwrap();
-        std::fs::write(dir.path().join("bin"), b"\x7fELF\0\0").unwrap();
-        std::fs::write(dir.path().join("big"), vec![b'x'; FILE_LIMIT + 1]).unwrap();
-        std::fs::create_dir(dir.path().join("folder")).unwrap();
-        let read_in = |folder: &Path, path: &str| read(folder, path, FILE_LIMIT).map(Read::new);
-        let read = |path: &str| read_in(dir.path(), path);
-        assert_eq!(read("a.rs"), Ok(Read::Text("fn main() {}\n".to_owned())));
-        assert_eq!(read("bin"), Ok(Read::Binary));
-        assert_eq!(read("big"), Ok(Read::TooLarge));
-        assert_eq!(read("gone"), Ok(Read::Gone));
-        assert_eq!(read("folder"), Ok(Read::Gone));
-        assert!(
-            read_in(&dir.path().join("gone"), "a.rs").is_err(),
-            "no folder"
+    /// A file shows as text unless a NUL in its start says it is binary,
+    /// as git tells them.
+    #[test]
+    fn a_read_tells_text_from_the_rest() {
+        let bytes = |bytes: &[u8]| Read::new(HostFile::Bytes(bytes.to_vec()));
+        assert_eq!(
+            bytes(b"fn main() {}\n"),
+            Read::Text("fn main() {}\n".to_owned())
         );
-    }
-
-    #[test]
-    fn reading_here_tells_text_from_the_rest() {
-        tells_text_from_the_rest(crate::folders::read_here);
-    }
-
-    /// [`crate::folders::READ_SCRIPT`], which reads a remote machine's files,
-    /// tells them apart the same.
-    #[cfg(unix)]
-    #[test]
-    fn the_read_script_tells_text_from_the_rest() {
-        tells_text_from_the_rest(|folder, path, limit| {
-            let most = (limit + 1).to_string();
-            let args = [folder.as_os_str(), path.as_ref(), most.as_ref()];
-            local::test::sh(crate::folders::READ_SCRIPT, &args)
-                .and_then(|output| crate::folders::parse_read(output, limit))
-        });
+        assert_eq!(bytes(b"\x7fELF\0\0"), Read::Binary);
+        let late_nul = [vec![b'x'; BINARY_PROBE], vec![0]].concat();
+        assert!(
+            matches!(bytes(&late_nul), Read::Text(_)),
+            "a NUL past the probe"
+        );
     }
 }

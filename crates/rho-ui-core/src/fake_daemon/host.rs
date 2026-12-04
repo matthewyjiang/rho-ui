@@ -1,0 +1,414 @@
+//! The fake daemon's host calls (`rho/host/info`, `rho/fs/*`), done on the
+//! test's own files as rho does them on its machine, simply: a test makes
+//! a folder or a repository in a temporary directory, and the app reads it
+//! through the daemon. A test gives the machine's home and rho home
+//! ([`super::FakeDaemon::set_home`], [`super::FakeDaemon::set_rho_home`]);
+//! a daemon from before host calls
+//! ([`HostMethods::Missing`]) names none of their features.
+
+use std::{
+    io::{ErrorKind, Read as _},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use base64::Engine as _;
+use rho_protocol::{
+    Caller, ClientEnvironment, ErrorCode, FsFilesParams, FsFilesResponse, FsGitCheckout,
+    FsIsFileParams, FsIsFileResponse, FsListing, FsLookParams, FsLookResponse, FsMakeFolderParams,
+    FsMakeFolderResponse, FsRead, FsReadContent, FsReadParams, FsRemoveEmptyFolderParams,
+    FsRemoveEmptyFolderResponse, FsResolved, FsService, FsSubfolder, GitHead, HostInfo,
+    HostInfoParams, HostPath, HostService, HostStreamWriter, RpcError,
+};
+
+use super::service::Fake;
+
+/// The version a fake daemon without host calls says it runs: one from
+/// before them.
+pub const OLDER_RHO: &str = "3.10.0";
+
+/// Whether the fake daemon serves host calls, as rho does from 3.11.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostMethods {
+    /// It names `host`, `host_fs`, `host_git` and `host_forge`, as rho
+    /// 3.11 does, and serves those it has on the test's files.
+    #[default]
+    Served,
+    /// As a daemon before rho 3.11, of version [`OLDER_RHO`]: it names
+    /// none. It still serves the
+    /// calls, which rho-ui doesn't make without the features.
+    Missing,
+}
+
+/// What the fake daemon's machine is, for its host calls.
+#[derive(Debug)]
+pub(super) struct FakeHost {
+    pub(super) methods: HostMethods,
+    /// Its home, which `~` names there.
+    pub(super) home: PathBuf,
+    /// Its rho home, where leads and scratch sessions keep their folders.
+    pub(super) rho_home: PathBuf,
+}
+
+impl FakeHost {
+    pub(super) fn new(methods: HostMethods) -> Self {
+        Self {
+            methods,
+            home: PathBuf::from("/nonexistent/home"),
+            rho_home: PathBuf::from("/nonexistent/rho"),
+        }
+    }
+}
+
+fn failed(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorCode::HostCallFailed, message)
+}
+
+fn host_path(path: &Path) -> HostPath {
+    HostPath::new(path.to_string_lossy())
+}
+
+fn path(path: &HostPath) -> PathBuf {
+    PathBuf::from(path.as_str())
+}
+
+/// Runs `work`, which touches the files, off the fake's one worker.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(work)
+        .await
+        .expect("the fake daemon's file work doesn't panic")
+}
+
+/// What `git` prints for `args` in `folder`, less its newline, when it
+/// succeeds.
+fn git_line(folder: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .ok()?;
+    let line = String::from_utf8(output.stdout).ok()?;
+    output
+        .status
+        .success()
+        .then(|| line.trim_end_matches('\n').to_owned())
+}
+
+/// The project `folder` belongs to, as rho finds it from the `.git` files
+/// alone: its repository's main checkout, else the checkout it is in, else
+/// itself.
+fn project(folder: &Path) -> PathBuf {
+    let Some((top, git_dir)) = folder
+        .ancestors()
+        .find_map(|top| Some((top, git_dir(top)?)))
+    else {
+        return folder.to_path_buf();
+    };
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(common) => {
+            crate::platform::canonicalize(&git_dir.join(common.trim())).unwrap_or(git_dir)
+        }
+        Err(_) => git_dir,
+    };
+    match common.parent() {
+        Some(main) if common.file_name().is_some_and(|name| name == ".git") => main.to_path_buf(),
+        _ => top.to_path_buf(),
+    }
+}
+
+/// The git dir `folder`'s `.git` names, when it is a checkout's top: the
+/// folder itself, or the one a `.git` file points to.
+fn git_dir(folder: &Path) -> Option<PathBuf> {
+    let dot_git = folder.join(".git");
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    let pointer = std::fs::read_to_string(&dot_git).ok()?;
+    let dir = Path::new(pointer.strip_prefix("gitdir:")?.trim());
+    Some(folder.join(dir))
+}
+
+/// What `folder`'s `.git` says its `HEAD` is, when it is a checkout's top.
+fn checkout(folder: &Path) -> Option<FsGitCheckout> {
+    let head = std::fs::read_to_string(git_dir(folder)?.join("HEAD")).ok();
+    let head = head.map(|head| match head.trim().strip_prefix("ref:") {
+        Some(reference) => GitHead::Branch {
+            reference: reference.trim().to_owned(),
+        },
+        None => GitHead::Detached {
+            commit: head.trim().to_owned(),
+        },
+    });
+    Some(FsGitCheckout::new(head))
+}
+
+fn list(folder: &Path) -> FsListing {
+    match std::fs::metadata(folder) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return FsListing::Gone,
+        Ok(metadata) if !metadata.is_dir() => return FsListing::NotFolder,
+        _ => {}
+    }
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => return FsListing::Denied,
+        Err(error) => {
+            return FsListing::Failed {
+                message: error.to_string(),
+            }
+        }
+    };
+    let subfolders = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.to_owned();
+            Some(FsSubfolder::new(name, checkout(&path)))
+        })
+        .collect();
+    FsListing::Listed {
+        real: crate::platform::canonicalize(folder)
+            .ok()
+            .map(|real| host_path(&real)),
+        subfolders,
+    }
+}
+
+/// The files of `folder` as `rho/fs/files` streams them: what git sees in
+/// a work tree, else every file under it.
+fn files(folder: &Path) -> Vec<String> {
+    let inside = git_line(folder, &["rev-parse", "--is-inside-work-tree"]);
+    if inside.as_deref() == Some("true") {
+        let listed = Command::new("git")
+            .args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ])
+            .current_dir(folder)
+            .output()
+            .map(|output| output.stdout)
+            .unwrap_or_default();
+        return listed
+            .split(|&byte| byte == 0)
+            .filter_map(|path| std::str::from_utf8(path).ok())
+            .filter(|path| !path.is_empty() && folder.join(path).exists())
+            .map(str::to_owned)
+            .collect();
+    }
+    let mut found = Vec::new();
+    let mut unvisited = vec![PathBuf::new()];
+    while let Some(dir) = unvisited.pop() {
+        let Ok(entries) = std::fs::read_dir(folder.join(&dir)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = dir.join(entry.file_name());
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                unvisited.push(path);
+            } else if let Some(path) = path.to_str() {
+                found.push(path.replace('\\', "/"));
+            }
+        }
+    }
+    found
+}
+
+/// Writes `bytes` to a stream, then ends it with `end`: cut at its call's
+/// limit, or whole.
+fn stream_out(mut writer: HostStreamWriter, bytes: Vec<u8>, end: fn(HostStreamWriter)) {
+    tokio::spawn(async move {
+        if writer.write(bytes).await.is_ok() {
+            end(writer);
+        }
+    });
+}
+
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the trait's methods return futures; a read of the state has nothing to await"
+)]
+impl HostService for Fake {
+    async fn host_info(&self, _: Caller, _: HostInfoParams) -> Result<HostInfo, RpcError> {
+        let state = self.lock();
+        Ok(HostInfo::new(
+            host_path(&state.host.home),
+            host_path(&state.host.rho_home),
+            ClientEnvironment::default(),
+        ))
+    }
+
+    fn fs(&self) -> &impl FsService {
+        self
+    }
+}
+
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the trait's methods return futures; some answer at once"
+)]
+impl FsService for Fake {
+    async fn look(&self, _: Caller, params: FsLookParams) -> Result<FsLookResponse, RpcError> {
+        let FsLookParams {
+            resolve,
+            list: listed,
+            ..
+        } = params;
+        Ok(blocking(move || {
+            let resolved =
+                resolve.map(
+                    |folder| match crate::platform::canonicalize(&path(&folder)) {
+                        Ok(real) if real.is_dir() => FsResolved::Folder {
+                            project: host_path(&project(&real)),
+                            real: host_path(&real),
+                        },
+                        _ => FsResolved::NotFolder,
+                    },
+                );
+            FsLookResponse::new(resolved, listed.map(|folder| list(&path(&folder))))
+        })
+        .await)
+    }
+
+    async fn files(
+        &self,
+        caller: Caller,
+        params: FsFilesParams,
+    ) -> Result<FsFilesResponse, RpcError> {
+        let folder = path(&params.folder);
+        if !folder.is_dir() {
+            return Err(failed(format!("{} isn't a folder", folder.display())));
+        }
+        let limit = usize::try_from(params.limit).unwrap_or(usize::MAX);
+        let paths = blocking(move || files(&folder)).await;
+        let mut bytes = Vec::new();
+        let mut truncated = false;
+        for path in paths {
+            if bytes.len() + path.len() + 1 > limit {
+                truncated = true;
+                break;
+            }
+            bytes.extend(path.as_bytes());
+            bytes.push(0);
+        }
+        let writer = caller.open_stream()?;
+        let stream = writer.id().clone();
+        let end = if truncated {
+            HostStreamWriter::truncate
+        } else {
+            HostStreamWriter::finish
+        };
+        stream_out(writer, bytes, end);
+        Ok(FsFilesResponse::new(stream))
+    }
+
+    async fn read(&self, caller: Caller, params: FsReadParams) -> Result<FsRead, RpcError> {
+        let folder = path(&params.folder);
+        if !folder.is_dir() {
+            return Err(failed(format!("{} isn't a folder", folder.display())));
+        }
+        let file = folder.join(params.path.as_str());
+        let limit = usize::try_from(params.limit).unwrap_or(usize::MAX);
+        let inline = usize::try_from(params.inline_limit()).unwrap_or(usize::MAX);
+        let read = blocking(move || -> Result<Option<(u64, Vec<u8>)>, String> {
+            if !file.is_file() {
+                return Ok(None);
+            }
+            let couldnt =
+                |error: std::io::Error| format!("couldn't read {}: {error}", file.display());
+            let opened = std::fs::File::open(&file).map_err(couldnt)?;
+            let size = opened.metadata().map_err(couldnt)?.len();
+            let mut bytes = Vec::new();
+            opened
+                .take(u64::try_from(limit).map_or(u64::MAX, |limit| limit.saturating_add(1)))
+                .read_to_end(&mut bytes)
+                .map_err(couldnt)?;
+            Ok(Some((size, bytes)))
+        })
+        .await
+        .map_err(failed)?;
+        let Some((size, mut bytes)) = read else {
+            return Ok(FsRead::Gone);
+        };
+        let truncated = bytes.len() > limit;
+        bytes.truncate(limit);
+        let content = if bytes.len() <= inline {
+            FsReadContent::Inline {
+                data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                truncated,
+            }
+        } else {
+            let writer = caller.open_stream()?;
+            let stream = writer.id().clone();
+            let end = if truncated {
+                HostStreamWriter::truncate
+            } else {
+                HostStreamWriter::finish
+            };
+            stream_out(writer, bytes, end);
+            FsReadContent::Stream { stream }
+        };
+        Ok(FsRead::File {
+            size,
+            modified_ns: None,
+            content,
+        })
+    }
+
+    async fn is_file(
+        &self,
+        _: Caller,
+        params: FsIsFileParams,
+    ) -> Result<FsIsFileResponse, RpcError> {
+        let is_file = params
+            .paths
+            .iter()
+            .map(|file| path(file).is_file())
+            .collect();
+        Ok(FsIsFileResponse::new(is_file))
+    }
+
+    async fn make_folder(
+        &self,
+        _: Caller,
+        params: FsMakeFolderParams,
+    ) -> Result<FsMakeFolderResponse, RpcError> {
+        let parent = path(&params.parent);
+        let name = params.name;
+        let made = blocking(move || -> Result<PathBuf, String> {
+            std::fs::create_dir_all(&parent)
+                .map_err(|error| format!("couldn't make {}: {error}", parent.display()))?;
+            let parent = crate::platform::canonicalize(&parent)
+                .map_err(|error| format!("couldn't open {}: {error}", parent.display()))?;
+            let Some(name) = name else {
+                return Ok(parent);
+            };
+            let mut n = 1;
+            let mut made = parent.join(&name);
+            loop {
+                match std::fs::create_dir(&made) {
+                    Ok(()) => return Ok(made),
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                        n += 1;
+                        made = parent.join(format!("{name}-{n}"));
+                    }
+                    Err(error) => return Err(format!("couldn't make {}: {error}", made.display())),
+                }
+            }
+        })
+        .await
+        .map_err(failed)?;
+        Ok(FsMakeFolderResponse::new(host_path(&made)))
+    }
+
+    async fn remove_empty_folder(
+        &self,
+        _: Caller,
+        params: FsRemoveEmptyFolderParams,
+    ) -> Result<FsRemoveEmptyFolderResponse, RpcError> {
+        std::fs::remove_dir(path(&params.path)).map_err(|error| failed(error.to_string()))?;
+        Ok(FsRemoveEmptyFolderResponse::default())
+    }
+}

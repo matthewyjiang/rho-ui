@@ -5,7 +5,7 @@
 
 use std::{
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
 };
 
 use rho_ui_core::platform;
@@ -75,38 +75,6 @@ pub(crate) fn line(command: &mut Command) -> Result<Vec<u8>, String> {
 /// Whether `command` starts and succeeds.
 pub(crate) fn succeeds(command: &mut Command) -> bool {
     run(command).is_ok_and(|output| output.status.success())
-}
-
-/// The first `count` bytes `command` prints to stdout, after which it is
-/// stopped, as `| head -c` stops it. How it ends doesn't matter.
-///
-/// # Errors
-///
-/// Says why if it can't start, or its output can't be read.
-pub(crate) fn head(command: &mut Command, count: usize) -> Result<Vec<u8>, String> {
-    use std::io::Read as _;
-
-    let program = command.get_program().to_string_lossy().into_owned();
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("Couldn't run {program}: {error}"))?;
-    let mut bytes = Vec::new();
-    let most = u64::try_from(count).unwrap_or(u64::MAX);
-    let read = child
-        .stdout
-        .take()
-        .expect("stdout is piped")
-        .take(most)
-        .read_to_end(&mut bytes);
-    if bytes.len() >= count {
-        // The rest is past what is read, as when `head` closes the pipe.
-        let _ = child.kill();
-    }
-    let _ = child.wait();
-    read.map_err(|error| format!("Couldn't read what {program} printed: {error}"))?;
-    Ok(bytes)
 }
 
 /// For tests: programs run as a fixture needs them, failing the test if

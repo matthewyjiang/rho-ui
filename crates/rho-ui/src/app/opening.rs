@@ -14,6 +14,7 @@ use rho_ui_core::{Checkout, Daemon, Prompt, Runtime, SessionSetup};
 use super::RhoApp;
 use crate::{
     draft::DraftView,
+    folders::PathStyle,
     machines::{MachineId, Place},
     no_project::{Folder, FolderMaker, Root},
 };
@@ -72,7 +73,7 @@ impl Opening {
                 folder,
                 added_dirs,
             } => {
-                let dir = maker.make(folder).await?;
+                let dir = maker.make(folder).await.map_err(|why| why.to_string())?;
                 let opened = daemon.new_lead(&dir, added_dirs).await;
                 (dir, opened)
             }
@@ -81,7 +82,7 @@ impl Opening {
                 folder,
                 runtime,
             } => {
-                let dir = maker.make(folder).await?;
+                let dir = maker.make(folder).await.map_err(|why| why.to_string())?;
                 let opened = daemon.new_session(&dir, Checkout::Local, *runtime).await;
                 (dir, opened)
             }
@@ -213,8 +214,7 @@ impl RhoApp {
 
     /// `machine`'s `root`, to make folders in.
     fn folder_maker(&self, root: Root, machine: &MachineId, cx: &App) -> FolderMaker {
-        let reader = self.workspaces.read(cx).reader(machine);
-        let executor = cx.background_executor().clone();
-        FolderMaker::new(root, reader, self.launch.rho_home.clone(), executor)
+        let host = self.workspaces.read(cx).host(machine);
+        FolderMaker::new(root, host, PathStyle::of(machine))
     }
 }

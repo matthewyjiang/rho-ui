@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rho_ui_core::{
     fake_bridge::FakeBridge,
-    fake_daemon::{FakeDaemon, Script},
+    fake_daemon::{FakeDaemon, HostMethods, Script},
     BridgeAddress, BridgeRefusal, BridgeTarget, Daemon, DaemonError, DaemonEvent, DaemonTarget,
     Keychain,
 };
@@ -34,7 +34,10 @@ fn target(address: BridgeAddress, keychain: &Keychain) -> DaemonTarget {
 /// connection.
 #[test]
 fn the_keychains_token_reaches_the_daemon_and_each_refusal_names_its_field() {
-    let fake = FakeDaemon::start(Script::default());
+    let fake = FakeDaemon::start(Script {
+        host: HostMethods::Missing,
+        ..Script::default()
+    });
     let bridge = FakeBridge::start(fake.socket(), TOKEN);
     let keychain = keychain_with(TOKEN);
     block_on(async {

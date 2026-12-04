@@ -6,7 +6,7 @@
 //! ([`PathStyle`]); what follows the last separator filters the folders,
 //! and Tab completes it. Places lead to home, the folders the machine's
 //! projects are in, and its recent projects. Folders are read with
-//! [`folders::list`], one ssh script a folder on a remote machine, which
+//! [`folders::list`], one call to the machine's daemon a folder, which
 //! also tells its git checkouts and their branches. Add waits for the
 //! folder shown to be read; one that can't be offers Go up.
 //!
@@ -426,13 +426,13 @@ impl FolderChooser {
             self.reading = Task::ready(());
             return;
         }
-        let reader = self.workspaces.read(cx).reader(&self.machine);
+        let host = self.workspaces.read(cx).host(&self.machine);
         let label = self.machines.read(cx).label(&self.machine);
         let name = self.list.read(cx).delegate().name(&folder);
-        let executor = cx.background_executor().clone();
+        let (style, executor) = (self.style, cx.background_executor().clone());
         let list = self.list.downgrade();
         self.reading = cx.spawn_in(window, async move |_, cx| {
-            let listing = folders::list(reader, folder, executor).await;
+            let listing = folders::list(host, folder, style, executor).await;
             let _ = list.update_in(cx, |list, window, cx| {
                 let delegate = list.delegate_mut();
                 delegate.set_contents(match listing {

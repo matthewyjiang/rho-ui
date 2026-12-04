@@ -6,7 +6,7 @@
 use rho_ui_core::{fake_bridge::FakeBridge, BridgeAddress, BridgeRefusal};
 
 use super::*;
-use crate::machines::{Reach, Serves};
+use crate::machines::Reach;
 
 const TOKEN: &str = "rho_daemon_test";
 /// The ID a machine added at the fake bridge's address gets: its host.
@@ -16,7 +16,7 @@ const DEVBOX: &str = "devbox";
 
 /// The app, with a workstation reached over ssh (a fake daemon's socket in
 /// its place) and `bridged` machines, which reach `bridge`'s fake daemon,
-/// on the Machines page.
+/// serving `host` calls, on the Machines page.
 struct Rig {
     ui: Harness,
     bridge: FakeBridge,
@@ -29,9 +29,13 @@ fn open(
     bridged: impl FnOnce(&FakeBridge) -> Vec<RemoteMachine>,
     keychain: Keychain,
     shown: &'static str,
+    host: HostMethods,
 ) -> Rig {
     let local = FakeDaemon::start(Script::default());
-    let remote = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script {
+        host,
+        ..Script::default()
+    });
     let DaemonTarget::Socket(remote_socket) = remote.target() else {
         panic!("a fake daemon listens on a socket");
     };
@@ -101,6 +105,7 @@ fn a_bridge_machine_is_added_with_its_token_in_the_keychain_and_leaves_with_it()
         |_| Vec::new(),
         Keychain::memory(),
         "new-machine-host",
+        HostMethods::Served,
     );
     click_label(&mut ui, "WebSocket bridge");
     ui.click("new-machine-address");
@@ -136,30 +141,7 @@ fn a_bridge_machine_is_added_with_its_token_in_the_keychain_and_leaves_with_it()
             "the token box stays shut"
         );
     });
-    // The fake daemon serves no host calls; with them, as rho 3.11's
-    // does, the page says nothing of rho.
-    ui.cx.update(|cx| {
-        let machines = ui.app.read(cx).machine_list().clone();
-        machines.update(cx, |machines, cx| {
-            let Some(MachineStatus::Ready {
-                version,
-                pid,
-                another_build,
-                ..
-            }) = machines.status(&there).cloned()
-            else {
-                panic!("{there} is connected");
-            };
-            let host = MachineStatus::Ready {
-                version,
-                pid,
-                another_build,
-                serves: Serves::Host,
-            };
-            machines.set_status(&there, host);
-            cx.notify();
-        });
-    });
+    // It serves host calls, as rho 3.11's does: the page says nothing of rho.
     ui.shot("peer");
 
     ui.click("remove-machine-127.0.0.1");
@@ -187,6 +169,7 @@ fn a_refused_token_reopens_its_box_and_a_new_one_connects() {
         |bridge| devbox(bridge.address()),
         keychain_with("rho_daemon_revoked"),
         "machine-token-devbox",
+        HostMethods::Missing,
     );
     ui.cx.update(|cx| {
         assert_eq!(
@@ -218,7 +201,7 @@ fn a_refused_token_reopens_its_box_and_a_new_one_connects() {
     });
     ui.act(|window, _| {
         let rho = window.find("machine-rho-devbox-sessions-only");
-        assert_eq!(rho.label(), Some("9.9.9, sessions only"));
+        assert_eq!(rho.label(), Some("3.10.0, sessions only"));
     });
     ui.shot("older-rho");
 }
@@ -237,6 +220,7 @@ fn a_refused_host_name_shows_under_the_address() {
         |bridge| devbox(bridge.address_by_name()),
         keychain_with(TOKEN),
         "machine-address-note-devbox",
+        HostMethods::Served,
     );
     ui.act(|window, _| {
         let note = window.find("machine-address-note-devbox");

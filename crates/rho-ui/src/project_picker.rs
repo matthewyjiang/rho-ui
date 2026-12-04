@@ -781,11 +781,10 @@ impl ProjectPicker {
     /// picks it.
     fn add_folder(&mut self, folder: Place, window: &mut Window, cx: &mut Context<'_, Self>) {
         let list = self.list.read(cx).delegate();
-        let reader = list.workspaces.read(cx).reader(&folder.machine);
+        let host = list.workspaces.read(cx).host(&folder.machine);
         let label = list.machines.read(cx).label(&folder.machine);
-        let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
-            let found = folders::resolve(reader, folder.path.clone(), executor).await;
+            let found = folders::resolve(host, folder.path.clone()).await;
             let _ = this.update_in(cx, |this, window, cx| match found {
                 Ok(Some(found)) => {
                     let root = Place::new(folder.machine, found.root);
@@ -1522,13 +1521,13 @@ impl ListDelegate for ProjectList {
             });
             self.found = vec![held.map_or(Row::Clone(source), Row::Project)];
         }
-        let reader = self.reader(cx);
+        let host = self.workspaces.read(cx).host(&machine);
         self.refilter(cx);
         let label = self.machines.read(cx).label(&machine);
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |list, cx| {
             let lookup = match typed {
-                Some(typed) => Some(folders::look(reader, typed, executor).await),
+                Some(typed) => Some(folders::look(host, typed, executor).await),
                 None => None,
             };
             let _ = list.update_in(cx, |list, window, cx| {

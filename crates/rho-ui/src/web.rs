@@ -92,7 +92,6 @@ pub(crate) fn main() {
             Rc::new(move |remote: &RemoteMachine| remote.server_targets(&server))
         },
         shell: TerminalShell::from_env(),
-        rho_home: None,
         notifier: Notifier::System,
     };
     gpui_kit::platform::single_threaded_web()
