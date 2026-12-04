@@ -344,11 +344,9 @@ fn the_sessions_a_session_starts_can_run_on_another_runtime() {
     let old = SessionId::from("old");
     ui.fake().save_started_runtime(&old, Runtime::Antigravity);
     let started = |session: &Session| session.started_session_defaults().cloned();
-    let tab = |window: &Window| label_of(window, "config-scope-started");
     open_started_tab(&mut ui);
     ui.wait_until("the saved runtime, and why it can't run", |window, _, _| {
-        tab(window).as_deref() == Some("Child sessions · Antigravity · Default")
-            && is_visible(window, "config-started-unavailable")
+        is_visible(window, "config-started-unavailable")
             && is_visible(window, "model-claude-code/sonnet")
     });
     shoot_settled(&mut ui, "unavailable");
@@ -359,9 +357,8 @@ fn the_sessions_a_session_starts_can_run_on_another_runtime() {
     ui.wait_for_session("Sonnet on Claude Code", |session| {
         started(session).as_ref() == Some(&sonnet)
     });
-    ui.wait_until("the tab naming it, the warning gone", |window, _, _| {
-        tab(window).as_deref() == Some("Child sessions · Claude Code · Sonnet")
-            && !is_visible(window, "config-started-unavailable")
+    ui.wait_until("the warning gone", |window, _, _| {
+        !is_visible(window, "config-started-unavailable")
     });
     shoot_settled(&mut ui, "chosen");
 

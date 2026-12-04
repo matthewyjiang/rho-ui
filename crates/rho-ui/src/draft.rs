@@ -837,6 +837,7 @@ fn show_open(
     settings.update(cx, |settings, cx| {
         settings.sync(session.options(), window, cx);
         settings.set_engine(session.engine(), window, cx);
+        settings.set_agent(session.agent(), cx);
         settings.sync_started(session.started_session_defaults(), window, cx);
     });
     let attach_refused = session

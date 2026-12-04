@@ -532,7 +532,7 @@ pub(super) struct SearchRefresh {
 
 /// A row's edge to its glyph slot: GPUI Kit's Medium list puts the search
 /// field's icon there (`px_2`), so the rows' glyphs line up under it.
-const ROW_INSET: Rems = space::SIBLING;
+pub(super) const ROW_INSET: Rems = space::SIBLING;
 
 /// The glyph slot: as wide as the search field's icon, which takes the
 /// field's `text_sm`, and as wide as [`Icon::small`].

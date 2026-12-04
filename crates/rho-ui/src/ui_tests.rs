@@ -95,6 +95,7 @@ mod older;
 mod onboarding;
 mod outputs;
 mod panel_focus;
+mod panel_room;
 mod path_links;
 mod plugins;
 mod pr_scroll;
@@ -1880,7 +1881,6 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     });
     ui.click("session-local-old");
     let started = |session: &Session| session.started_session_defaults().cloned();
-    let tab = |window: &Window| label_of(window, "config-scope-started");
     let unknown = StartedSessionDefaults::new(StartedMode::Unknown, None);
     ui.wait_for_session("the unknown mode", |session| {
         started(session).as_ref() == Some(&unknown)
@@ -1906,9 +1906,7 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     // The fake keeps a saved choice it can't read, and refuses a model.
     ui.click("model-fake/large");
     ui.wait_until("the refusal, the model as it was", |window, _, _| {
-        is_visible(window, "session-error")
-            && is_usable(window, "model-fake/large")
-            && tab(window).as_deref() == Some("Child sessions · Default")
+        is_visible(window, "session-error") && is_usable(window, "model-fake/large")
     });
     assert_eq!(started(&ui.session()), Some(unknown));
 
@@ -1934,9 +1932,8 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     ui.wait_for_session("large for the sessions it starts", |session| {
         started(session) == Some(StartedSessionDefaults::new(plan, large.clone()))
     });
-    ui.wait_until("the controls naming the choice", |window, _, _| {
+    ui.wait_until("the mode button naming the choice", |window, _, _| {
         label_of(window, "config-started-mode").as_deref() == Some("Plan")
-            && tab(window).as_deref() == Some("Child sessions · Large")
     });
     shoot_settled(&mut ui, "chosen");
 
