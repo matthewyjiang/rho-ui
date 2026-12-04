@@ -79,8 +79,8 @@ use crate::{
     kinetic::Kinetic,
     leads::Kind,
     machines::{
-        DaemonAction, Listing, Machine, MachineId, MachineStatus, Machines, Place, Reach,
-        SessionKey,
+        DaemonAction, Listing, Machine, MachineId, MachineStatus, Machines, Place, Serves,
+        SessionKey, Targets,
     },
     no_project::Root,
     onboarding::{self, Onboarding, OnboardingEvent},
@@ -154,6 +154,9 @@ pub(crate) const REPLACE_WAIT: Duration = Duration::from_secs(10);
 /// without a word: as when it crashes, or something killed it.
 pub(crate) const EXITED: &str = "Rho exited unexpectedly";
 
+/// How the app reaches a remote machine; `None` for one it can't.
+pub(crate) type RemoteTargets = Rc<dyn Fn(&RemoteMachine) -> Option<Targets>>;
+
 /// What the command line asked for.
 pub(crate) struct LaunchConfig {
     /// Where new sessions start on this machine; `None` for its home, as
@@ -162,11 +165,16 @@ pub(crate) struct LaunchConfig {
     /// directory.
     pub(crate) workspace: Option<PathBuf>,
     /// How to reach this machine's daemon and rho.
-    pub(crate) local: Reach,
-    /// How to reach a remote machine's: [`RemoteMachine::ssh_reach`],
+    pub(crate) local: Targets,
+    /// How to reach a remote machine's: [`RemoteMachine::targets`],
     /// except in tests, which reach fake daemons, and in a browser, which
-    /// reaches it through the server ([`RemoteMachine::server_reach`]).
-    pub(crate) remote: Rc<dyn Fn(&RemoteMachine) -> Reach>,
+    /// reaches it through the server ([`RemoteMachine::server_targets`]);
+    /// `None` for one it can't reach, which isn't listed.
+    pub(crate) remote: RemoteTargets,
+    /// Where the bridge machines' tokens are kept: the OS keychain, except
+    /// in tests.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) keychain: rho_ui_core::Keychain,
     /// What the right panel's terminal runs on this machine.
     pub(crate) shell: TerminalShell,
     /// This machine's rho home, which keeps the folders of its sessions in
@@ -189,16 +197,16 @@ impl LaunchConfig {
             rho: self.local.rho.clone(),
             clone_folder: settings.local_clone_folder.clone().into(),
         };
-        let remote = settings.machines.iter().map(|remote| {
-            let Reach { daemon, rho } = (self.remote)(remote);
-            Machine {
+        let remote = settings.machines.iter().filter_map(|remote| {
+            let Targets { daemon, rho } = (self.remote)(remote)?;
+            Some(Machine {
                 id: remote.id(),
-                label: remote.shown_label().to_owned().into(),
+                label: remote.shown_label().into(),
                 icon: settings.icon(&remote.id()),
                 target: daemon,
                 rho,
                 clone_folder: remote.clone_folder.clone().into(),
-            }
+            })
         });
         std::iter::once(local).chain(remote).collect()
     }
@@ -332,9 +340,9 @@ enum Route {
     /// This machine's own socket or pipe
     /// ([`rho_ui_core::DaemonTarget::is_direct`]).
     Direct,
-    /// An ssh link, which drops by itself, as when a laptop sleeps or a
-    /// plane's wifi goes.
-    Ssh,
+    /// An ssh link or a WebSocket bridge, which drops by itself, as when a
+    /// laptop sleeps or a plane's wifi goes.
+    Network,
     /// A `rho-ui serve` WebSocket.
     Server,
 }
@@ -360,7 +368,7 @@ fn after_close(closing: Closing) -> AfterClose {
         Ending::Unexpected if !says && updating => {
             wait(RESTART_DEADLINE, Start::IfNone, Unanswered::NotBack)
         }
-        Ending::Unexpected if route == Route::Ssh => AfterClose::Redial,
+        Ending::Unexpected if route == Route::Network => AfterClose::Redial,
         // A WebSocket may drop by itself too.
         Ending::Unexpected if says && route == Route::Direct => AfterClose::Exited,
         Ending::Unexpected | Ending::Stop => AfterClose::Closed,
@@ -531,6 +539,8 @@ impl RhoApp {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        #[cfg(not(target_family = "wasm"))]
+        cx.set_global(crate::machines::AppKeychain::new(launch.keychain.clone()));
         let workspaces = cx.new(Workspaces::new);
         let projects = cx.new(|_| projects);
         // Empty until `sync_machines` connects to each.
@@ -884,6 +894,7 @@ impl RhoApp {
             version: info.version().to_owned().into(),
             pid: info.pid(),
             another_build: info.skew().is_some(),
+            serves: Serves::of(info),
         };
         self.set_status(machine, status, cx);
         self.rho_settings.update(cx, |settings, cx| {
@@ -1010,6 +1021,7 @@ impl RhoApp {
                 fix: VersionFix::UpdateClient,
                 ..
             }) => MachineStatus::NewerDaemon,
+            DaemonError::Bridge(refusal) => MachineStatus::Refused(refusal.clone()),
             other if not_back => MachineStatus::NotBack(other.to_string().into()),
             other => MachineStatus::Failed(other.to_string().into()),
         };
@@ -1385,7 +1397,7 @@ impl RhoApp {
         let updating = self.installs.read(cx).updating(machine);
         let route = match self.target(machine, cx) {
             Some(target) if target.is_direct() => Route::Direct,
-            Some(target) if target.is_ssh() => Route::Ssh,
+            Some(target) if target.is_network() => Route::Network,
             _ => Route::Server,
         };
         let closing = Closing {
@@ -3009,6 +3021,10 @@ impl RhoApp {
             Pane::Empty | Pane::Session(_) => None,
         }
     }
+    /// Every machine, and how each is doing, for UI tests.
+    pub(crate) fn machine_list(&self) -> &Entity<Machines> {
+        &self.machines
+    }
     /// How `machine`'s connection is doing, for UI tests.
     pub(crate) fn machine_status(&self, machine: &MachineId, cx: &App) -> Option<MachineStatus> {
         self.machines.read(cx).status(machine).cloned()
@@ -3251,7 +3267,7 @@ mod tests {
     #[test]
     fn a_closed_connection_starts_a_daemon_only_when_none_may_answer() {
         use AfterClose::{Closed, Exited, Redial};
-        use Route::{Direct, Server, Ssh};
+        use Route::{Direct, Network, Server};
         let wait = |wait, start, then| AfterClose::Await { wait, start, then };
         let restart = wait(RESTART_DEADLINE, Start::Never, Unanswered::NotBack);
         let restart_starting = wait(RESTART_DEADLINE, Start::IfNone, Unanswered::NotBack);
@@ -3260,22 +3276,22 @@ mod tests {
         // (ending, says, updating, route) -> what follows
         let cases = [
             ((Ending::Restart, true, false, Direct), restart),
-            ((Ending::Restart, true, true, Ssh), restart),
+            ((Ending::Restart, true, true, Network), restart),
             // An earlier daemon's socket may be gone across its restart.
             ((Ending::Restart, false, false, Direct), restart_starting),
             ((Ending::Replace, true, true, Direct), replace),
             ((Ending::Unknown, true, false, Direct), unknown),
             ((Ending::Stop, true, true, Direct), Closed),
             ((Ending::Stop, false, true, Direct), Closed),
-            ((Ending::Stop, true, false, Ssh), Closed),
+            ((Ending::Stop, true, false, Network), Closed),
             ((Ending::Unexpected, true, false, Direct), Exited),
             ((Ending::Unexpected, true, true, Direct), Exited),
-            ((Ending::Unexpected, true, false, Ssh), Redial),
-            ((Ending::Unexpected, false, false, Ssh), Redial),
+            ((Ending::Unexpected, true, false, Network), Redial),
+            ((Ending::Unexpected, false, false, Network), Redial),
             ((Ending::Unexpected, true, false, Server), Closed),
             // An earlier daemon closes without a word for any reason.
             ((Ending::Unexpected, false, false, Direct), Closed),
-            ((Ending::Unexpected, false, true, Ssh), restart_starting),
+            ((Ending::Unexpected, false, true, Network), restart_starting),
         ];
         for ((ending, says, updating, route), then) in cases {
             let closing = Closing {

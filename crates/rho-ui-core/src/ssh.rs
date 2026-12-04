@@ -35,7 +35,6 @@
 mod auth;
 mod config;
 mod connection;
-mod heartbeat;
 mod host_key;
 mod script;
 mod shell;
@@ -51,12 +50,12 @@ use std::{
 use rho_protocol::{Client, ClientHello, HelloResponse, Notifications};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use crate::heartbeat::Heartbeat;
 pub(crate) use config::Resolved;
 #[cfg(feature = "test-support")]
 pub(crate) use config::{AgentKeys, IdentityAgent};
 pub use connection::MAX_SHELLS;
 use connection::{Lease, Purpose};
-pub(crate) use heartbeat::Heartbeat;
 
 use crate::{
     daemon::{handshake, DaemonError, Machine, Reach, Start},
@@ -208,6 +207,7 @@ pub(crate) async fn connect(
         environment: setup.environment,
         home: Some(setup.home),
         link: Some(link),
+        wire: None,
     };
     Ok((client, notifications, hello, machine))
 }

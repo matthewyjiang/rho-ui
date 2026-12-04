@@ -1,0 +1,803 @@
+//! Reaching a rho daemon on another machine over its WebSocket bridge, the
+//! `rho daemon serve --http` there, beside reaching it over ssh. One text
+//! frame carries one JSON-RPC message; each upgrade sends the bridge's
+//! token, which the OS keychain keeps ([`crate::keychain`]), as `Authorization:
+//! Bearer`. The bridge starts the daemon when none runs.
+//!
+//! The token crosses the network as the WebSocket does, so whether a
+//! `ws://` address may carry it depends on where it leads
+//! ([`Network`]): loopback and Tailscale carry it as is, another private
+//! network once the user said they trust it, and a public address only
+//! over `wss://`. The addresses a name resolves to are checked before the
+//! token is sent, and the connection goes to those very addresses.
+//!
+//! The connection has the heartbeat an ssh one has ([`crate::heartbeat`]):
+//! a WebSocket ping goes out when nothing has moved for a while, and one
+//! nothing comes over is stalled ([`crate::DaemonEvent::Stalled`]), so
+//! connecting again opens a fresh one beside it.
+
+use std::{
+    fmt,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
+
+use url::Url;
+
+/// A bridge's address as the user gave it: `ws://` or `wss://`, a host, a
+/// port, and a path, `/ws` when none is given, as the bridge serves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeAddress(Url);
+
+/// The path the bridge serves its WebSocket at.
+const ENDPOINT: &str = "/ws";
+
+impl BridgeAddress {
+    /// Reads `text`, such as `ws://100.101.102.103:8766`. One without a
+    /// scheme is `ws://`.
+    ///
+    /// # Errors
+    ///
+    /// Says, in words for the user, why `text` isn't a bridge's address.
+    pub fn parse(text: &str) -> Result<Self, &'static str> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Enter the bridge's address");
+        }
+        let with_scheme = if text.contains("://") {
+            text.to_owned()
+        } else {
+            format!("ws://{text}")
+        };
+        let mut url = Url::parse(&with_scheme).map_err(|_| "That isn't an address")?;
+        if !matches!(url.scheme(), "ws" | "wss") {
+            return Err("A bridge's address starts with ws:// or wss://");
+        }
+        if url.host().is_none() {
+            return Err("The address has no host");
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err("The token goes in its own field, not in the address");
+        }
+        if url.query().is_some() || url.fragment().is_some() {
+            return Err("A bridge's address has no ? or #");
+        }
+        if url.path() == "/" {
+            url.set_path(ENDPOINT);
+        }
+        Ok(Self(url))
+    }
+
+    /// Whether it is `wss://`, so TLS carries the token.
+    pub fn is_secure(&self) -> bool {
+        self.0.scheme() == "wss"
+    }
+
+    /// The host as the address names it: a name, or an IP address, an IPv6
+    /// one without its brackets.
+    pub fn host(&self) -> String {
+        match self.0.host() {
+            Some(url::Host::Domain(name)) => name.to_owned(),
+            Some(url::Host::Ipv4(ip)) => ip.to_string(),
+            Some(url::Host::Ipv6(ip)) => ip.to_string(),
+            // `parse` refuses an address without one.
+            None => String::new(),
+        }
+    }
+
+    /// The port: the one given, else the scheme's.
+    pub fn port(&self) -> u16 {
+        self.0
+            .port_or_known_default()
+            .unwrap_or(if self.is_secure() { 443 } else { 80 })
+    }
+
+    /// The whole address, as the settings file keeps it.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Display for BridgeAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Where an IP address leads, which says whether `ws://` may carry a token
+/// there: rho-ui's rule for the bridge's cleartext.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Network {
+    /// This machine.
+    Loopback,
+    /// A Tailscale address (100.64.0.0/10, `fd7a:115c:a1e0::/48`), which
+    /// `WireGuard` encrypts end to end.
+    Tailscale,
+    /// Another private or link-local network, as a home or office LAN,
+    /// whose other machines could read the token.
+    Private,
+    /// The internet.
+    Public,
+}
+
+impl Network {
+    /// Where `ip` leads.
+    pub fn of(ip: IpAddr) -> Self {
+        match ip {
+            IpAddr::V4(ip) => Self::of_v4(ip),
+            IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+                Some(ip) => Self::of_v4(ip),
+                None => Self::of_v6(ip),
+            },
+        }
+    }
+
+    fn of_v4(ip: Ipv4Addr) -> Self {
+        let [a, b, ..] = ip.octets();
+        if ip.is_loopback() {
+            Self::Loopback
+        } else if a == 100 && (64..128).contains(&b) {
+            Self::Tailscale
+        } else if ip.is_private() || ip.is_link_local() {
+            Self::Private
+        } else {
+            Self::Public
+        }
+    }
+
+    fn of_v6(ip: Ipv6Addr) -> Self {
+        let segments = ip.segments();
+        if ip.is_loopback() {
+            Self::Loopback
+        } else if segments[..3] == [0xfd7a, 0x115c, 0xa1e0] {
+            Self::Tailscale
+        } else if segments[0] & 0xfe00 == 0xfc00 || segments[0] & 0xffc0 == 0xfe80 {
+            // Unique local (fc00::/7) and link-local (fe80::/10).
+            Self::Private
+        } else {
+            Self::Public
+        }
+    }
+}
+
+/// Why `token`, as pasted, can't be a bridge's token: it travels in an
+/// HTTP header, so it is printable ASCII, without spaces.
+pub fn token_problem(token: &str) -> Option<&'static str> {
+    (token.is_empty() || !token.chars().all(|c| c.is_ascii_graphic()))
+        .then_some("That isn't a token.")
+}
+
+/// A local network, as rho-ui tells one from another when the user trusts
+/// it to carry a bridge's token over `ws://`: the subnet of this machine's
+/// interface that reaches the bridge, and the hardware address of that
+/// network's gateway, so a café that numbers its network as home does
+/// isn't taken for home. Written as `192.168.1.0/24 via 3c:84:6a:01:02:03`,
+/// or the subnet alone on a network without a gateway.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct LocalNetwork {
+    subnet: String,
+    gateway: Option<String>,
+}
+
+impl LocalNetwork {
+    /// Reads one as [`fmt::Display`] writes it.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (subnet, gateway) = match text.trim().split_once(" via ") {
+            Some((subnet, gateway)) => (subnet, Some(gateway.trim().to_owned())),
+            None => (text.trim(), None),
+        };
+        let (ip, prefix) = subnet.split_once('/')?;
+        ip.parse::<IpAddr>().ok()?;
+        prefix.parse::<u8>().ok()?;
+        Some(Self {
+            subnet: subnet.to_owned(),
+            gateway,
+        })
+    }
+}
+
+impl fmt::Display for LocalNetwork {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.gateway {
+            Some(gateway) => write!(f, "{} via {gateway}", self.subnet),
+            None => f.write_str(&self.subnet),
+        }
+    }
+}
+
+/// Why rho-ui didn't connect to a bridge, or the bridge refused it: each is
+/// something the user fixes in a field of their own.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BridgeRefusal {
+    /// The bridge answered 401: it doesn't know the token, or it was
+    /// revoked.
+    #[error("the bridge refused the token")]
+    Token,
+    /// The bridge answered 403 for the address's host name, which it
+    /// wasn't told to allow (`--allow-host`).
+    #[error("the bridge refused the name {name}")]
+    Host {
+        /// The name the address uses.
+        name: String,
+    },
+    /// `ws://` would carry the token over a private network that isn't
+    /// loopback or Tailscale, which the user hasn't said they trust.
+    #[error("ws:// to {host} is unencrypted on this network")]
+    Untrusted {
+        /// The address's host.
+        host: String,
+        /// The network it is reached on now, which the user may trust;
+        /// `None` where rho-ui can't tell which network that is.
+        network: Option<LocalNetwork>,
+    },
+    /// `ws://` would carry the token over the internet.
+    #[error("{host} is a public address: it needs wss://")]
+    Cleartext {
+        /// The address's host.
+        host: String,
+    },
+    /// The keychain keeps no token for the machine.
+    #[error("no token in the keychain")]
+    NoToken,
+    /// The keychain couldn't be read.
+    #[error(transparent)]
+    Keychain(#[from] crate::keychain::KeychainError),
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use self::native::{connect, Wire};
+#[cfg(not(target_family = "wasm"))]
+pub use self::native::{local_network, BridgeTarget};
+
+#[cfg(not(target_family = "wasm"))]
+mod native {
+    use std::{
+        net::{IpAddr, SocketAddr},
+        path::PathBuf,
+        sync::{Arc, OnceLock},
+        time::Duration,
+    };
+
+    use futures::{SinkExt as _, StreamExt as _};
+    use rho_protocol::{
+        frame_channel, methods, Client, ClientEnvironment, ClientHello, DaemonFeature, FrameStream,
+        HelloResponse, HostInfoParams, Notifications,
+    };
+    use tokio::{
+        io::{AsyncRead, AsyncWrite},
+        net::TcpStream,
+        sync::{mpsc, watch},
+    };
+    use tokio_tungstenite::{
+        tungstenite::{
+            client::IntoClientRequest as _,
+            http::{header::AUTHORIZATION, HeaderValue, StatusCode},
+            Bytes, Error as WsError, Message,
+        },
+        Connector, WebSocketStream,
+    };
+
+    use super::{BridgeAddress, BridgeRefusal, LocalNetwork, Network};
+    use crate::{
+        daemon::{handshake, DaemonError, Machine, Reach},
+        exec,
+        heartbeat::{self, Beating, Heartbeat, Monitored, Pulse},
+        keychain::Keychain,
+    };
+
+    /// How long reaching the bridge may take: the TCP connection, TLS, and
+    /// the WebSocket upgrade, which starts the daemon there if none runs.
+    /// ssh's for its connection and key exchange (`ssh/connection.rs`),
+    /// which covers more round trips than these.
+    const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+    /// A daemon reached over its machine's WebSocket bridge.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct BridgeTarget {
+        address: BridgeAddress,
+        /// What the keychain keeps the token as.
+        account: String,
+        keychain: Keychain,
+        /// The private networks the user trusts `ws://` to cross.
+        trusted: Vec<LocalNetwork>,
+        heartbeat: Heartbeat,
+    }
+
+    impl BridgeTarget {
+        /// The bridge at `address`, whose token `keychain` keeps as
+        /// `account`.
+        pub fn new(address: BridgeAddress, account: impl Into<String>, keychain: Keychain) -> Self {
+            Self {
+                address,
+                account: account.into(),
+                keychain,
+                trusted: Vec::new(),
+                heartbeat: Heartbeat::DEFAULT,
+            }
+        }
+
+        /// One whose `ws://` may carry the token over `trusted`, private
+        /// networks that aren't loopback or Tailscale, which the user
+        /// trusts ([`BridgeRefusal::Untrusted`]).
+        #[must_use]
+        pub fn trusting(mut self, trusted: Vec<LocalNetwork>) -> Self {
+            self.trusted = trusted;
+            self
+        }
+
+        /// As [`Self::new`], with a heartbeat that calls a connection
+        /// stalled after `stall_after` with nothing: for tests.
+        #[cfg(feature = "test-support")]
+        #[must_use]
+        pub fn with_stall_after(mut self, stall_after: Duration) -> Self {
+            self.heartbeat = Heartbeat {
+                probe_after: stall_after / 2,
+                stall_after,
+            };
+            self
+        }
+
+        /// Where the bridge listens.
+        pub fn address(&self) -> &BridgeAddress {
+            &self.address
+        }
+    }
+
+    /// The network connection under a bridge's daemon connection: whether
+    /// it stalled, and a switch that cuts it.
+    #[derive(Debug)]
+    pub(crate) struct Wire {
+        pulse: Arc<Pulse>,
+        /// Asks the writer for a WebSocket ping; closed once it ends.
+        pings: mpsc::UnboundedSender<()>,
+    }
+
+    impl Wire {
+        /// How long nothing had moved when it stalled, now and as it
+        /// changes; `None` while it flows.
+        pub(crate) fn stalls(&self) -> watch::Receiver<Option<Duration>> {
+            self.pulse.watch()
+        }
+
+        /// Cuts it at once, as one a fresh connection replaced: requests
+        /// waiting on it fail, and its events end.
+        pub(crate) fn close(&self) {
+            self.pulse.cut();
+        }
+    }
+
+    impl Beating for Wire {
+        fn pulse(&self) -> &Pulse {
+            &self.pulse
+        }
+
+        fn is_closed(&self) -> bool {
+            self.pings.is_closed()
+        }
+
+        /// The daemon's connection holds it while it is in use.
+        fn is_in_use(&self) -> bool {
+            true
+        }
+
+        /// A ping, whose pong is read off the stream.
+        async fn probe(self: Arc<Self>) {
+            let _ = self.pings.send(());
+        }
+    }
+
+    /// Connects to the daemon behind `target`'s bridge and completes rho's
+    /// handshake as `hello`. Runs on the I/O runtime.
+    ///
+    /// # Errors
+    ///
+    /// [`DaemonError::Bridge`] for what the user fixes in the machine's
+    /// settings; [`DaemonError::Offline`] when the network failed, so
+    /// trying again may get through; else why, for people.
+    pub(crate) async fn connect(
+        target: &BridgeTarget,
+        hello: ClientHello,
+    ) -> Result<(Client, Notifications, HelloResponse, Machine), DaemonError> {
+        let address = &target.address;
+        let token = read_token(target).await?;
+        let addrs = resolve(address).await?;
+        check_network(target, addrs.clone()).await?;
+        let pulse = Arc::new(Pulse::new());
+        let socket = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            upgrade(address, &addrs, &token, Arc::clone(&pulse)),
+        )
+        .await
+        .map_err(|_| {
+            DaemonError::Offline(format!(
+                "the bridge at {address} didn't answer within {} s",
+                CONNECT_TIMEOUT.as_secs()
+            ))
+        })??;
+        let (stream, wire) = relay(socket, pulse);
+        let wire = Arc::new(wire);
+        heartbeat::beat(&wire, target.heartbeat);
+        let (client, notifications, hello) = handshake(
+            stream,
+            hello,
+            &format!("behind the bridge at {address}"),
+            Reach::Bridge,
+        )
+        .await?;
+        let machine = machine(&client, wire).await?;
+        Ok((client, notifications, hello, machine))
+    }
+
+    /// The token, from the keychain, off the I/O runtime's worker.
+    async fn read_token(target: &BridgeTarget) -> Result<String, DaemonError> {
+        let (keychain, account) = (target.keychain.clone(), target.account.clone());
+        let read = tokio::task::spawn_blocking(move || keychain.get(&account))
+            .await
+            .map_err(|error| DaemonError::Unreachable(format!("the keychain failed: {error}")))?;
+        match read {
+            Ok(Some(token)) => Ok(token),
+            Ok(None) => Err(DaemonError::Bridge(BridgeRefusal::NoToken)),
+            Err(error) => Err(DaemonError::Bridge(error.into())),
+        }
+    }
+
+    /// The addresses `address`'s host resolves to.
+    async fn resolve(address: &BridgeAddress) -> Result<Vec<SocketAddr>, DaemonError> {
+        let host = address.host();
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), address.port()))
+            .await
+            // As ssh's connect does: with the network down, no name
+            // resolves, and trying again gets through once it is back.
+            .map_err(|error| DaemonError::Offline(format!("couldn't find {host}: {error}")))?
+            .collect();
+        if addrs.is_empty() {
+            return Err(DaemonError::Offline(format!("{host} has no address")));
+        }
+        Ok(addrs)
+    }
+
+    /// Whether `ws://` may carry the token to every one of `addrs`: none
+    /// public, and each private one on a network the user trusts, as this
+    /// machine is connected now.
+    async fn check_network(
+        target: &BridgeTarget,
+        addrs: Vec<SocketAddr>,
+    ) -> Result<(), DaemonError> {
+        if target.address.is_secure() {
+            return Ok(());
+        }
+        let host = target.address.host();
+        let networks = addrs.iter().map(|addr| Network::of(addr.ip()));
+        if networks.clone().any(|network| network == Network::Public) {
+            return Err(DaemonError::Bridge(BridgeRefusal::Cleartext { host }));
+        }
+        if !networks.clone().any(|network| network == Network::Private) {
+            return Ok(());
+        }
+        // Reads this machine's interfaces and routes.
+        let private = addrs
+            .into_iter()
+            .filter(|addr| Network::of(addr.ip()) == Network::Private)
+            .map(|addr| addr.ip());
+        let mut on = tokio::task::spawn_blocking(move || private.map(local_network).collect())
+            .await
+            .unwrap_or_else(|_| vec![None])
+            .into_iter();
+        match on.find(|network: &Option<LocalNetwork>| {
+            network
+                .as_ref()
+                .is_none_or(|network| !target.trusted.contains(network))
+        }) {
+            Some(network) => Err(DaemonError::Bridge(BridgeRefusal::Untrusted {
+                host,
+                network,
+            })),
+            None => Ok(()),
+        }
+    }
+
+    /// The local network this machine reaches `ip` on: the subnet of the
+    /// interface `ip` is on, else of the default route's, with its gateway.
+    /// `None` where neither is known. Blocks while it reads the system's
+    /// interfaces and routes.
+    pub fn local_network(ip: IpAddr) -> Option<LocalNetwork> {
+        let interfaces = netdev::get_interfaces();
+        let subnet_of = |interface: &netdev::Interface, ip: Option<IpAddr>| -> Option<String> {
+            let v4 = interface
+                .ipv4
+                .iter()
+                .map(|net| netdev::ipnet::IpNet::V4(*net));
+            let v6 = interface
+                .ipv6
+                .iter()
+                .map(|net| netdev::ipnet::IpNet::V6(*net));
+            v4.chain(v6)
+                .find(|net| ip.is_none_or(|ip| net.contains(&ip)))
+                .map(|net| net.trunc().to_string())
+        };
+        let (interface, subnet) = interfaces
+            .iter()
+            .find_map(|interface| Some((interface, subnet_of(interface, Some(ip))?)))
+            .or_else(|| {
+                let default = interfaces.iter().find(|interface| interface.default)?;
+                Some((default, subnet_of(default, None)?))
+            })?;
+        let gateway = interface
+            .gateway
+            .as_ref()
+            .map(|gateway| gateway.mac_addr)
+            .filter(|mac| *mac != netdev::MacAddr::zero())
+            .map(|mac| mac.to_string());
+        Some(LocalNetwork { subnet, gateway })
+    }
+
+    /// A WebSocket's stream, TLS or not, over a TCP stream whose traffic
+    /// the heartbeat counts.
+    type Socket = WebSocketStream<tokio_tungstenite::MaybeTlsStream<Monitored<TcpStream>>>;
+
+    /// Opens TCP to one of `addrs`, then TLS for `wss://`, and upgrades to
+    /// a WebSocket at `address`, with `token`.
+    async fn upgrade(
+        address: &BridgeAddress,
+        addrs: &[SocketAddr],
+        token: &str,
+        pulse: Arc<Pulse>,
+    ) -> Result<Socket, DaemonError> {
+        let stream = heartbeat::dial(addrs, pulse).await.map_err(|error| {
+            DaemonError::Offline(format!("couldn't reach the bridge at {address}: {error}"))
+        })?;
+        let mut request = address
+            .as_str()
+            .into_client_request()
+            .map_err(|error| DaemonError::Unreachable(format!("{address}: {error}")))?;
+        let bearer = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| DaemonError::Bridge(BridgeRefusal::Token))?;
+        request.headers_mut().insert(AUTHORIZATION, bearer);
+        let connector = address.is_secure().then(tls).transpose()?;
+        match tokio_tungstenite::client_async_tls_with_config(request, stream, None, connector)
+            .await
+        {
+            Ok((socket, _)) => Ok(socket),
+            Err(error) => Err(refusal(address, error)),
+        }
+    }
+
+    /// TLS for `wss://`, checked against the system's root certificates,
+    /// which are read once a process: each read blocks.
+    fn tls() -> Result<Connector, DaemonError> {
+        static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+        if let Some(config) = CONFIG.get() {
+            return Ok(Connector::Rustls(Arc::clone(config)));
+        }
+        let mut roots = rustls::RootCertStore::empty();
+        let found = rustls_native_certs::load_native_certs();
+        let (added, _) = roots.add_parsable_certificates(found.certs);
+        if added == 0 {
+            return Err(DaemonError::Unreachable(
+                "found no root certificates to check the bridge's TLS with".to_owned(),
+            ));
+        }
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|error| DaemonError::Unreachable(format!("TLS: {error}")))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let config = CONFIG.get_or_init(|| Arc::new(config));
+        Ok(Connector::Rustls(Arc::clone(config)))
+    }
+
+    /// Why the upgrade at `address` failed, as `error` says.
+    fn refusal(address: &BridgeAddress, error: WsError) -> DaemonError {
+        match error {
+            WsError::Http(response) => {
+                let body = response
+                    .body()
+                    .as_deref()
+                    .map(String::from_utf8_lossy)
+                    .unwrap_or_default();
+                match response.status() {
+                    StatusCode::UNAUTHORIZED => DaemonError::Bridge(BridgeRefusal::Token),
+                    StatusCode::FORBIDDEN if body.contains("Host") => {
+                        DaemonError::Bridge(BridgeRefusal::Host {
+                            name: address.host(),
+                        })
+                    }
+                    status => DaemonError::Unreachable(format!(
+                        "the bridge at {address} answered {status}: {}",
+                        body.trim()
+                    )),
+                }
+            }
+            WsError::Io(error) => DaemonError::Offline(format!(
+                "the connection to the bridge at {address} failed: {error}"
+            )),
+            other => DaemonError::Unreachable(format!(
+                "couldn't open a WebSocket to the bridge at {address}: {other}"
+            )),
+        }
+    }
+
+    /// Carries the daemon's messages between `socket` and the stream rho's
+    /// client reads and writes, one text frame each, and sends a ping when
+    /// the heartbeat asks. Ends when either side does.
+    fn relay<S>(socket: WebSocketStream<S>, pulse: Arc<Pulse>) -> (FrameStream, Wire)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let (stream, incoming, mut outgoing) = frame_channel();
+        let (pings, mut ping_asks) = mpsc::unbounded_channel::<()>();
+        let (mut sink, mut source) = socket.split();
+        exec::spawn_io(async move {
+            while let Some(message) = source.next().await {
+                match message {
+                    Ok(Message::Text(text)) => {
+                        if incoming.send(text.as_str()).is_err() {
+                            break;
+                        }
+                    }
+                    // Pings are answered by tungstenite, and pongs counted
+                    // by the heartbeat as they were read; the bridge sends
+                    // no binary frames.
+                    Ok(
+                        Message::Ping(_)
+                        | Message::Pong(_)
+                        | Message::Binary(_)
+                        | Message::Frame(_),
+                    ) => {}
+                    Ok(Message::Close(_)) | Err(_) => break,
+                }
+            }
+            // Dropping `incoming` ends the client's reads.
+        });
+        exec::spawn_io(async move {
+            let mut asking = true;
+            loop {
+                let message = tokio::select! {
+                    frame = outgoing.recv() => match frame {
+                        Some(frame) => Message::text(frame),
+                        None => break,
+                    },
+                    ask = ping_asks.recv(), if asking => {
+                        if ask.is_none() {
+                            asking = false;
+                            continue;
+                        }
+                        Message::Ping(Bytes::new())
+                    }
+                };
+                if sink.send(message).await.is_err() {
+                    break;
+                }
+            }
+            let _ = sink.close().await;
+        });
+        (stream, Wire { pulse, pings })
+    }
+
+    /// The machine behind the bridge, as its daemon says, with `wire`: its
+    /// home and login environment from `rho/host/info` (rho 3.11). An
+    /// earlier daemon says neither, and its sessions get the environment
+    /// the bridge's own process has.
+    async fn machine(client: &Client, wire: Arc<Wire>) -> Result<Machine, DaemonError> {
+        let (environment, home) = if client.daemon_features().contains(&DaemonFeature::Host) {
+            let info = client
+                .request::<methods::HostInfoMethod>(&HostInfoParams::default())
+                .await?;
+            (
+                info.login_environment,
+                Some(PathBuf::from(info.home.as_str())),
+            )
+        } else {
+            (ClientEnvironment::default(), None)
+        };
+        Ok(Machine {
+            environment,
+            home,
+            link: None,
+            wire: Some(wire),
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// `ws://` to a LAN address is refused until the user trusts the
+        /// network this machine reaches it on, and then goes through on that
+        /// network alone.
+        #[test]
+        fn trust_in_a_lan_holds_on_the_network_it_was_given_on() {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a runtime");
+            let address = BridgeAddress::parse("ws://192.168.0.1:9").expect("an address");
+            let addrs = vec!["192.168.0.1:9".parse().expect("an address")];
+            let target = BridgeTarget::new(address, "account", Keychain::memory());
+            let checked = |target: BridgeTarget| {
+                runtime.block_on(async { check_network(&target, addrs.clone()).await })
+            };
+            let Err(DaemonError::Bridge(BridgeRefusal::Untrusted { host, network })) =
+                checked(target.clone())
+            else {
+                panic!("an untrusted network");
+            };
+            assert_eq!(host, "192.168.0.1");
+            // A machine with no network at all can't say which this is.
+            let Some(network) = network else {
+                return;
+            };
+            assert!(checked(target.clone().trusting(vec![network.clone()])).is_ok());
+            let elsewhere =
+                LocalNetwork::parse("192.168.0.0/24 via 02:00:00:00:00:01").expect("a network");
+            assert_ne!(network, elsewhere);
+            assert!(
+                checked(target.trusting(vec![elsewhere])).is_err(),
+                "trust in another network with the same numbers"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_reads_as_the_bridge_serves_it() {
+        let address = BridgeAddress::parse("100.101.102.103:8766").expect("an address");
+        assert_eq!(address.as_str(), "ws://100.101.102.103:8766/ws");
+        assert_eq!(
+            (address.host().as_str(), address.port()),
+            ("100.101.102.103", 8766)
+        );
+        assert!(!address.is_secure());
+        let secure = BridgeAddress::parse("wss://devbox.example.com/rho/ws").expect("an address");
+        assert_eq!((secure.port(), secure.is_secure()), (443, true));
+        assert_eq!(secure.as_str(), "wss://devbox.example.com/rho/ws");
+        assert_eq!(
+            BridgeAddress::parse("ws://[fd7a:115c:a1e0::1]:8766").map(|a| a.host()),
+            Ok("fd7a:115c:a1e0::1".to_owned()),
+            "an IPv6 host without its brackets, for the resolver"
+        );
+        for bad in [
+            "",
+            "http://devbox:8766",
+            "ws://me:secret@devbox:8766",
+            "ws://devbox/ws?x=1",
+        ] {
+            assert!(BridgeAddress::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_local_network_reads_back_as_written() {
+        for text in ["192.168.1.0/24 via 3c:84:6a:01:02:03", "fd00::/64"] {
+            let network = LocalNetwork::parse(text).expect("a network");
+            assert_eq!(network.to_string(), text);
+        }
+        assert_eq!(LocalNetwork::parse("home"), None);
+    }
+
+    #[test]
+    fn only_loopback_and_tailscale_are_free_networks() {
+        let network = |ip: &str| Network::of(ip.parse().expect("an IP address"));
+        assert_eq!(network("127.0.0.1"), Network::Loopback);
+        assert_eq!(network("::1"), Network::Loopback);
+        assert_eq!(network("100.64.0.1"), Network::Tailscale);
+        assert_eq!(network("100.127.255.254"), Network::Tailscale);
+        assert_eq!(network("fd7a:115c:a1e0::1"), Network::Tailscale);
+        assert_eq!(network("100.128.0.1"), Network::Public, "past 100.64/10");
+        assert_eq!(network("192.168.1.20"), Network::Private);
+        assert_eq!(network("10.0.0.2"), Network::Private);
+        assert_eq!(network("172.16.0.1"), Network::Private);
+        assert_eq!(network("169.254.1.1"), Network::Private);
+        assert_eq!(network("fd00::1"), Network::Private);
+        assert_eq!(
+            network("::ffff:192.168.1.20"),
+            Network::Private,
+            "IPv4-mapped"
+        );
+        assert_eq!(network("8.8.8.8"), Network::Public);
+        assert_eq!(network("2001:4860::1"), Network::Public);
+    }
+}

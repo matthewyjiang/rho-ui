@@ -25,6 +25,22 @@ rho-ui has its own ssh client, the same on every OS. It follows your ssh config 
 
 If `rho` isn't on the `PATH` of an ssh command there, set the machine's rho path in **Settings → Machines**.
 
+## Over its WebSocket bridge
+
+A machine can also be reached over its daemon's WebSocket bridge, where ssh is slow or can't reach. Its connection skips ssh's sign-in, which takes seconds on a slow link. Set it up there once, in a terminal:
+
+```bash
+rho daemon token rotate rho-ui        # prints the token once
+rho daemon serve --http 100.101.102.103:8766
+```
+
+Then add the machine by that address, `ws://100.101.102.103:8766`, and paste the token. The bridge starts the daemon when rho-ui connects, so keep `rho daemon serve` running as a service there.
+
+- **The token is you on that machine.** Anyone who holds it and can reach the bridge can do anything you can there, as with an ssh key without a passphrase. rho-ui keeps it only in the OS keychain, never in its settings, and deletes it when you remove the machine. On Linux that needs gnome-keyring or KWallet; without either, rho-ui refuses the machine. Revoke the token there with `rho daemon token revoke rho-ui` to cut rho-ui off.
+- **Which addresses take `ws://`.** `ws://` sends the token unencrypted. rho-ui uses it freely to loopback and to Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), whose WireGuard encrypts it. To another private address, such as `192.168.1.20`, it asks whether you trust the network you reach it on, and asks again on any other: it tells networks apart by their gateway's hardware address, so a café's `192.168.1.0/24` isn't your home's. To a public address it refuses `ws://`: put TLS in front of the bridge, such as a tunnel, and use `wss://`.
+- **Names.** The bridge accepts its own address and the loopback names only. To reach it by a name, such as a Tailscale MagicDNS name or a tunnel's hostname, run it with `--allow-host NAME`.
+- **What runs over it.** Sessions, and with rho 3.11 or later there, its files, git and pull requests. Its terminal, and installing or updating rho, still need ssh.
+
 ## Connections
 
 rho-ui keeps two ssh connections to each machine: one for its daemon and reads, one for terminals. Each stays open for 10 minutes after rho-ui last used it, so a reconnect doesn't ask your agent again. With 1Password's agent, you approve the key once for each.

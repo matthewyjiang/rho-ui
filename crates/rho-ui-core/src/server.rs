@@ -179,13 +179,13 @@ impl ServerLink {
         };
         let ran = async move {
             match deadline {
-                Some(deadline) => within(deadline, ran)
+                Some(deadline) => Box::pin(within(deadline, ran))
                     .await
                     .unwrap_or(Err(ScriptError::TimedOut(deadline))),
                 None => ran.await,
             }
         };
-        on_io(ran).await.map_err(ScriptError::Session)?
+        Box::pin(on_io(ran)).await.map_err(ScriptError::Session)?
     }
 
     /// A stream to the Unix socket `socket` there, the daemon's.
@@ -252,6 +252,8 @@ pub(crate) async fn connect(
         environment: setup.environment,
         home: Some(setup.home),
         link: Some(link),
+        #[cfg(not(target_family = "wasm"))]
+        wire: None,
     };
     Ok((client, notifications, hello, machine))
 }

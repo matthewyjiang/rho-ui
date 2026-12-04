@@ -35,6 +35,8 @@ dunce = "1"
 # The fake daemon's browser draws its page at a person's viewport, a JPEG
 # as Chrome's screencast sends (`fake_daemon/browser.rs`). rho-ui's version.
 image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+# Reads a WebSocket bridge's address (`bridge.rs`). Already in the lock.
+url = "2"
 # Highlights what a search matched, with the pattern rho's grep used.
 regex = "1"
 # `fake_sshd`'s pseudo-terminals, for a remote terminal's tests. rho-ui runs
@@ -91,7 +93,19 @@ russh = { version = "0.65.1", default-features = false, features = ["flate2", "r
 tokio = { version = "1.36", features = ["net", "process", "rt-multi-thread", "time"] }
 # A WebSocket to `rho-ui serve`, off the browser (`server/ws.rs`): the same
 # version axum, which `rho-ui serve` answers with, uses.
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
+# A machine's WebSocket bridge too (`bridge.rs`), over TLS for `wss://`.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
+# `wss://` to a bridge: TLS with ring, russh's crypto backend above, checked
+# against the system's roots. Both in the lock already, under tungstenite.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+# A bridge's token, in the OS keychain (`keychain.rs`): rho's own choice,
+# the Secret Service over zbus on Linux, which GPUI's portal already uses.
+keyring = "4.1.2"
+# Which local network a bridge's private address is on, for the user's trust
+# in it (`bridge.rs`): the interface's subnet and its gateway's hardware
+# address. `gateway` reads the default route.
+netdev = { version = "0.46.3", default-features = false, features = ["gateway"] }
 
 # In a browser: its WebSocket and timer.
 [target.'cfg(target_family = "wasm")'.dependencies]

@@ -1,16 +1,21 @@
 //! The daemon connection's heartbeat: whether anything still moves over
 //! its TCP stream, as a plane's wifi may go dark under it for a while
 //! without TCP noticing for minutes. A stream that moves nothing for a
-//! while is stalled; the next lease then opens a fresh connection beside
-//! it, and the stalled one can be cut at once ([`Pulse::cut`]).
+//! while is stalled; connecting again then opens a fresh connection beside
+//! it, and the stalled one can be cut at once ([`Pulse::cut`]). Both ways
+//! to reach another machine have one: an ssh connection
+//! (`ssh/connection.rs`) and a WebSocket bridge's (`bridge.rs`).
 //!
-//! What counts is the TCP stream's own traffic, under ssh: any byte read,
-//! as a keepalive's answer, a window adjust or the daemon's data, and a
-//! write that waited for room and then went on, as only the host's
-//! acknowledgements make room. So a long upload on a slow link counts as
-//! moving, though russh reads nothing while it flushes one.
+//! What counts is the TCP stream's own traffic, under ssh or the
+//! WebSocket: any byte read, as a keepalive's or a ping's answer, a window
+//! adjust or the daemon's data, and a write that waited for room and then
+//! went on, as only the host's acknowledgements make room. So a long
+//! upload on a slow link counts as moving, though nothing is read while it
+//! flushes.
 
 use std::{
+    future::Future,
+    net::SocketAddr,
     pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -23,15 +28,16 @@ use std::{
 use futures::task::AtomicWaker;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
+    net::{TcpStream, ToSocketAddrs},
     sync::watch,
 };
 
-use super::connection::Connection;
 use crate::exec::io;
 
 /// When the daemon's connection counts as stalled: rho-ui asks the host
-/// for a keepalive answer once nothing has moved for `probe_after`, and a
-/// connection with nothing for `stall_after` is stalled.
+/// for an answer (a keepalive, or a ping) once nothing has moved for
+/// `probe_after`, and a connection with nothing for `stall_after` is
+/// stalled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Heartbeat {
     pub(crate) probe_after: Duration,
@@ -62,7 +68,7 @@ impl Heartbeat {
 /// When anything last moved over a connection's stream, whether it has
 /// stalled, and a switch that cuts the stream.
 #[derive(Debug)]
-pub(super) struct Pulse {
+pub(crate) struct Pulse {
     /// When something last moved, in milliseconds of wall time: a laptop's
     /// sleep counts, which `Instant` leaves out on Linux and macOS.
     last: AtomicU64,
@@ -74,7 +80,7 @@ pub(super) struct Pulse {
 }
 
 impl Pulse {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             last: AtomicU64::new(wall_millis()),
             stalled: watch::Sender::new(None),
@@ -85,7 +91,7 @@ impl Pulse {
     }
 
     /// Something moved: the connection flows again if it had stalled.
-    pub(super) fn hear(&self) {
+    pub(crate) fn hear(&self) {
         self.last.store(wall_millis(), Ordering::Relaxed);
         self.stalled
             .send_if_modified(|stalled| stalled.take().is_some());
@@ -107,20 +113,21 @@ impl Pulse {
         });
     }
 
-    pub(super) fn is_stalled(&self) -> bool {
+    pub(crate) fn is_stalled(&self) -> bool {
         self.stalled.borrow().is_some()
     }
 
     /// How long nothing had moved when the connection stalled, now and as
     /// it changes; `None` while it flows.
-    pub(super) fn watch(&self) -> watch::Receiver<Option<Duration>> {
+    pub(crate) fn watch(&self) -> watch::Receiver<Option<Duration>> {
         self.stalled.subscribe()
     }
 
-    /// Fails the stream's reads and writes from now on, so ssh ends the
-    /// connection at once: what waits on it, as a request whose prompt is
-    /// still going out, fails rather than wait for a dead link to time out.
-    pub(super) fn cut(&self) {
+    /// Fails the stream's reads and writes from now on, so ssh or the
+    /// WebSocket ends the connection at once: what waits on it, as a
+    /// request whose prompt is still going out, fails rather than wait for
+    /// a dead link to time out.
+    pub(crate) fn cut(&self) {
         self.cut.store(true, Ordering::Relaxed);
         self.reader.wake();
         self.writer.wake();
@@ -143,9 +150,44 @@ fn wall_millis() -> u64 {
     u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// How long one TCP connect may wait for the host's answer before it is
+/// dialed again. A dial into a link that is down retries its SYN after 1,
+/// 3 and 7 s, so a link that comes back would wait for the next of those;
+/// dialing afresh every 3 s puts a SYN on the link within about a second
+/// of its return. 3 s covers one lost SYN (Linux's first retry is at 1 s)
+/// and a plane's round trip (764 ms at the median, 820 ms at p99 of 150
+/// on emulated GEO wifi).
+const SYN_WAIT: Duration = Duration::from_secs(3);
+
+/// Opens TCP to `addrs`, dialing again every [`SYN_WAIT`] until the host
+/// answers or refuses, with no delay on small writes, such as a
+/// keystroke's or a request's, and watched by `pulse`. The caller bounds
+/// how long it may take.
+///
+/// # Errors
+///
+/// Every address refused the connection, or `addrs` resolve to nothing.
+pub(crate) async fn dial(
+    addrs: impl ToSocketAddrs,
+    pulse: Arc<Pulse>,
+) -> std::io::Result<Monitored<TcpStream>> {
+    let mut addrs: Vec<SocketAddr> = tokio::net::lookup_host(addrs).await?.collect();
+    // Dial again each time, rather than wait out the SYN's backoff, from
+    // the next address: the first may be one that never answers.
+    let stream = loop {
+        let dialed = TcpStream::connect(addrs.as_slice());
+        if let Ok(connected) = tokio::time::timeout(SYN_WAIT, dialed).await {
+            break connected?;
+        }
+        addrs.rotate_left(1);
+    };
+    let _ = stream.set_nodelay(true);
+    Ok(Monitored::new(stream, pulse))
+}
+
 /// A connection's TCP stream, which tells its [`Pulse`] what moves.
 #[derive(Debug)]
-pub(super) struct Monitored<S> {
+pub(crate) struct Monitored<S> {
     stream: S,
     pulse: Arc<Pulse>,
     /// Whether the last write waited for room.
@@ -153,7 +195,7 @@ pub(super) struct Monitored<S> {
 }
 
 impl<S> Monitored<S> {
-    pub(super) fn new(stream: S, pulse: Arc<Pulse>) -> Self {
+    pub(crate) fn new(stream: S, pulse: Arc<Pulse>) -> Self {
         Self {
             stream,
             pulse,
@@ -210,11 +252,25 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Monitored<S> {
     }
 }
 
+/// A connection with a heartbeat: what [`beat`] watches.
+pub(crate) trait Beating: Send + Sync + 'static {
+    /// What moves over it, and whether it stalled.
+    fn pulse(&self) -> &Pulse;
+    /// Whether it is gone, which ends its heartbeat.
+    fn is_closed(&self) -> bool;
+    /// Whether anything waits on it now. A connection lingering for the
+    /// next user, as an ssh connection does, is let be.
+    fn is_in_use(&self) -> bool;
+    /// Asks the host for an answer, which is read off the stream and so
+    /// counts. A stalled host may never answer; the connection's end then
+    /// ends the wait.
+    fn probe(self: Arc<Self>) -> impl Future<Output = ()> + Send;
+}
+
 /// Keeps `connection`'s [`Pulse`] as `heartbeat` says, on the I/O
-/// runtime, while anything leases it, until it closes or nothing holds
-/// it. A connection lingering unleased is let be: nothing waits on it.
-pub(super) fn beat(connection: &Arc<Connection>, heartbeat: Heartbeat) {
-    let weak: Weak<Connection> = Arc::downgrade(connection);
+/// runtime, while it is in use, until it closes or nothing holds it.
+pub(crate) fn beat<C: Beating>(connection: &Arc<C>, heartbeat: Heartbeat) {
+    let weak: Weak<C> = Arc::downgrade(connection);
     io().spawn(async move {
         let mut probe: Option<tokio::task::JoinHandle<()>> = None;
         loop {
@@ -225,7 +281,7 @@ pub(super) fn beat(connection: &Arc<Connection>, heartbeat: Heartbeat) {
             if connection.is_closed() {
                 return;
             }
-            if !connection.is_leased() {
+            if !connection.is_in_use() {
                 continue;
             }
             let pulse = connection.pulse();
@@ -235,12 +291,8 @@ pub(super) fn beat(connection: &Arc<Connection>, heartbeat: Heartbeat) {
             }
             let probing = probe.as_ref().is_some_and(|probe| !probe.is_finished());
             if quiet >= heartbeat.probe_after && !probing {
-                // Its own task: a stalled host may never answer, and the
-                // connection's end then ends the wait. The answer is read
-                // off the stream, which counts it.
-                probe = Some(io().spawn(async move {
-                    let _ = connection.ping().await;
-                }));
+                // Its own task, as the answer may never come.
+                probe = Some(io().spawn(connection.probe()));
             }
         }
     });

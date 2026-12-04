@@ -19,12 +19,13 @@ use rho_ui_core::server::{
     wire::{SettingsFile, StateWrite},
     StateWriter,
 };
+use rho_ui_core::{BridgeAddress, LocalNetwork};
 
 use crate::{
     attention::Call,
     forge::{CliPaths, ForgeCli},
     machine_icon::MachineIcon,
-    machines::{MachineId, RemoteMachine, LOCAL},
+    machines::{MachineId, Reach, RemoteMachine, LOCAL},
     store, themes,
 };
 
@@ -413,15 +414,22 @@ impl Settings {
         platform::app_dir(AppDir::Config).map(|dir| dir.join("settings"))
     }
 
-    /// The remote machine at `host`, if it is on the list.
-    pub(crate) fn machine(&self, host: &str) -> Option<&RemoteMachine> {
-        self.machines.iter().find(|machine| machine.host == host)
+    /// The remote machine of ID `id`, if it is on the list.
+    pub(crate) fn machine(&self, id: &str) -> Option<&RemoteMachine> {
+        self.machines
+            .iter()
+            .find(|machine| machine.id.as_str() == id)
     }
 
-    pub(crate) fn machine_mut(&mut self, host: &str) -> Option<&mut RemoteMachine> {
+    pub(crate) fn machine_mut(&mut self, id: &str) -> Option<&mut RemoteMachine> {
         self.machines
             .iter_mut()
-            .find(|machine| machine.host == host)
+            .find(|machine| machine.id.as_str() == id)
+    }
+
+    /// A new remote machine's ID, from `host`; see [`MachineId::new_remote`].
+    pub(crate) fn new_machine_id(&self, host: &str) -> MachineId {
+        MachineId::new_remote(host, |id| self.machine(id).is_some())
     }
 
     /// The program of `cli` set for `machine`; empty finds it there.
@@ -464,9 +472,9 @@ impl Settings {
 
     /// The settings file's text: `key = value` lines, `local.<program>` for
     /// each of this machine's CLIs with a program set, and for each remote
-    /// machine `machine.<host>.label`, `.rho`, `.clone_folder` and
-    /// `.<program>`; `local.icon` and `machine.<host>.icon` once one is
-    /// chosen.
+    /// machine `machine.<id>.label`, how it is reached (`.ssh` and `.rho`,
+    /// or `.bridge` and `.trusted`), `.clone_folder` and `.<program>`;
+    /// `local.icon` and `machine.<id>.icon` once one is chosen.
     fn to_text(&self) -> String {
         let mut text = format!(
             "appearance = {}\nlight_theme = {}\ndark_theme = {}\nui_scale = {}\nsmooth_scroll = {}\nnotifications = {}\nui_font = {}\ncode_font = {}\nwarn_other_builds = {}\nlocal.label = {}\nlocal.clone_folder = {}\n",
@@ -490,18 +498,32 @@ impl Settings {
             let _ = writeln!(text, "local.{} = {path}", cli.program());
         }
         for machine in &self.machines {
-            let host = &machine.host;
-            let (label, rho, folder) = (&machine.label, &machine.rho, &machine.clone_folder);
+            let id = &machine.id;
+            let (label, folder) = (&machine.label, &machine.clone_folder);
             // Writing to a String can't fail.
-            let _ = write!(
-                text,
-                "machine.{host}.label = {label}\nmachine.{host}.rho = {rho}\nmachine.{host}.clone_folder = {folder}\n"
-            );
+            let _ = writeln!(text, "machine.{id}.label = {label}");
+            let _ = match &machine.reach {
+                Reach::Ssh { host, rho } => {
+                    write!(
+                        text,
+                        "machine.{id}.ssh = {host}\nmachine.{id}.rho = {rho}\n"
+                    )
+                }
+                Reach::Bridge { address, trusted } => {
+                    let trusted: Vec<String> = trusted.iter().map(ToString::to_string).collect();
+                    write!(
+                        text,
+                        "machine.{id}.bridge = {address}\nmachine.{id}.trusted = {}\n",
+                        trusted.join("; ")
+                    )
+                }
+            };
+            let _ = writeln!(text, "machine.{id}.clone_folder = {folder}");
             if let Some(icon) = machine.icon {
-                let _ = writeln!(text, "machine.{host}.icon = {}", icon.name());
+                let _ = writeln!(text, "machine.{id}.icon = {}", icon.name());
             }
             for (cli, path) in machine.cli.iter() {
-                let _ = writeln!(text, "machine.{host}.{} = {path}", cli.program());
+                let _ = writeln!(text, "machine.{id}.{} = {path}", cli.program());
             }
         }
         text
@@ -588,9 +610,11 @@ pub(crate) fn read(path: &std::path::Path) -> SettingsFile {
 }
 
 /// Reads `key = value` lines. Unknown keys and bad values are skipped. A
-/// remote machine is listed where its first line is.
+/// remote machine is listed where its first line is, and one whose bridge
+/// address can't be read is skipped.
 fn parse(text: &str) -> Settings {
     let mut settings = Settings::default();
+    let mut unreadable = Vec::new();
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -632,41 +656,65 @@ fn parse(text: &str) -> Settings {
             key => {
                 if let Some(cli) = key.strip_prefix("local.").and_then(ForgeCli::from_program) {
                     settings.local_cli.set(cli, value.to_owned());
-                } else if let Some((host, field)) = key
+                } else if let Some((id, field)) = key
                     .strip_prefix("machine.")
                     .and_then(|rest| rest.rsplit_once('.'))
                 {
-                    machine_field(&mut settings.machines, host, field, value);
+                    if !machine_field(&mut settings.machines, id, field, value) {
+                        unreadable.push(id.to_owned());
+                    }
                 }
             }
         }
     }
     settings
+        .machines
+        .retain(|machine| !unreadable.iter().any(|id| machine.id.as_str() == id));
+    settings
 }
 
-/// Sets `field` of the remote machine at `host`, listing it if new. A host
-/// that can't name a machine is skipped.
-fn machine_field(machines: &mut Vec<RemoteMachine>, host: &str, field: &str, value: &str) {
-    if crate::machines::host_problem(host).is_some() {
-        return;
+/// Sets `field` of the remote machine `id`, listing it if new: one reached
+/// over ssh at the host `id` until a line says how it is reached. An ID
+/// that can't name a machine is skipped. Returns `false` for a bridge
+/// address that can't be read, which leaves the machine unreachable.
+fn machine_field(machines: &mut Vec<RemoteMachine>, id: &str, field: &str, value: &str) -> bool {
+    if crate::machines::id_problem(id).is_some() {
+        return true;
     }
-    let ix = machines.iter().position(|machine| machine.host == host);
+    let ix = machines
+        .iter()
+        .position(|machine| machine.id.as_str() == id);
     let ix = ix.unwrap_or_else(|| {
-        machines.push(RemoteMachine::new(host));
+        machines.push(RemoteMachine::new(id));
         machines.len() - 1
     });
     let machine = &mut machines[ix];
-    match field {
-        "label" => value.clone_into(&mut machine.label),
-        "icon" => machine.icon = MachineIcon::from_name(value),
-        "rho" if !value.is_empty() => value.clone_into(&mut machine.rho),
-        "clone_folder" => value.clone_into(&mut machine.clone_folder),
-        program => {
+    match (field, &mut machine.reach) {
+        ("label", _) => value.clone_into(&mut machine.label),
+        ("icon", _) => machine.icon = MachineIcon::from_name(value),
+        ("clone_folder", _) => value.clone_into(&mut machine.clone_folder),
+        ("ssh", Reach::Ssh { host, .. }) if !value.is_empty() => value.clone_into(host),
+        ("rho", Reach::Ssh { rho, .. }) if !value.is_empty() => value.clone_into(rho),
+        ("bridge", reach) => match BridgeAddress::parse(value) {
+            Ok(address) => {
+                let trusted = match reach {
+                    Reach::Bridge { trusted, .. } => std::mem::take(trusted),
+                    Reach::Ssh { .. } => Vec::new(),
+                };
+                *reach = Reach::Bridge { address, trusted };
+            }
+            Err(_) => return false,
+        },
+        ("trusted", Reach::Bridge { trusted, .. }) => {
+            *trusted = value.split(';').filter_map(LocalNetwork::parse).collect();
+        }
+        (program, _) => {
             if let Some(cli) = ForgeCli::from_program(program) {
                 machine.cli.set(cli, value.to_owned());
             }
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -704,13 +752,31 @@ mod tests {
             .set(ForgeCli::Gh, "/opt/gh/bin/gh".to_owned());
         let mut workstation = RemoteMachine::new("workstation");
         workstation.label = "Workstation".to_owned();
-        workstation.rho = "~/.cargo/bin/rho".to_owned();
+        workstation.reach = Reach::Ssh {
+            host: "me@workstation.example.edu".to_owned(),
+            rho: "~/.cargo/bin/rho".to_owned(),
+        };
         workstation.clone_folder = "/scratch/me".to_owned();
         workstation.icon = Some(MachineIcon::Gpu);
         workstation
             .cli
             .set(ForgeCli::Gh, "~/.local/bin/gh".to_owned());
-        settings.machines = vec![workstation, RemoteMachine::new("me@node0.example.edu")];
+        let address = BridgeAddress::parse("ws://192.168.1.20:8766").expect("an address");
+        let devbox = RemoteMachine {
+            reach: Reach::Bridge {
+                address: address.clone(),
+                trusted: ["192.168.1.0/24 via 3c:84:6a:01:02:03", "10.0.0.0/8"]
+                    .into_iter()
+                    .filter_map(LocalNetwork::parse)
+                    .collect(),
+            },
+            ..RemoteMachine::bridge(MachineId::remote("devbox"), address)
+        };
+        settings.machines = vec![
+            workstation,
+            RemoteMachine::new("me@node0.example.edu"),
+            devbox,
+        ];
         let read = parse(&settings.to_text());
         assert_eq!(read.machines, settings.machines);
         assert_eq!(read.light_theme, "Ayu Light");
@@ -726,7 +792,13 @@ mod tests {
             parse("machine.local.label = x\nmachine.-x.rho = y\n")
                 .machines
                 .is_empty(),
-            "hosts that can't name a machine are skipped"
+            "IDs that can't name a machine are skipped"
+        );
+        assert!(
+            parse("machine.devbox.label = x\nmachine.devbox.bridge = http://devbox\n")
+                .machines
+                .is_empty(),
+            "a machine whose bridge address can't be read is skipped"
         );
         assert_eq!(
             parse("local.icon = toaster\n").local_icon,

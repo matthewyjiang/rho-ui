@@ -1,9 +1,11 @@
 //! The Machines page: this machine's name, icon and clone folder, then each
-//! remote machine rho-ui reaches over SSH, with its name and icon, the `rho` it runs
-//! there, its clone folder, and Remove, then a field to add one, and last
-//! settings sync between two machines ([`super::sync`]). Adding a machine
-//! connects to it at once; removing one drops its sessions from the
-//! sidebar, and they stay on the machine.
+//! remote machine, with its name and icon, what it is reached over, its
+//! clone folder, and Remove: an ssh machine's `rho` there, or a bridge
+//! machine's address and token. Then a form to add one over ssh or over
+//! its daemon's WebSocket bridge, and last settings sync between two
+//! machines ([`super::sync`]). Adding a machine connects to it at once;
+//! removing one drops its sessions from the sidebar, and they stay on the
+//! machine. A bridge machine's own rows are in [`bridge`].
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -12,47 +14,72 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputGroup, InputGroupAddon, InputGroupButton, InputState},
     popover::{Popover, PopoverState},
+    radio::{Radio, RadioGroup},
     setting::{SettingField, SettingGroup, SettingItem, SettingPage},
-    v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
 };
 use gpui_kit::{
     div, rems, Anchor, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window,
+    Task, Window,
 };
+use rho_ui_core::{token_problem, BridgeAddress};
 
+use self::bridge::{forget_token, keep_token, BridgeFields};
 use super::{update, SettingsView, CONTROL_REMS};
 use crate::{
     design::space,
     machine_icon::{MachineIcon, GROUPS},
-    machines::{self, host_problem, MachineId, Machines, RemoteMachine, DEFAULT_REMOTE_RHO},
+    machines::{self, host_problem, MachineId, Machines, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
     settings::Settings,
 };
 
-/// The page's own state: this machine's name and clone folder, the host
-/// being typed, and each remote machine's fields. This machine's name and
+mod bridge;
+
+/// The page's own state: this machine's name and clone folder, the machine
+/// being added, and each remote machine's fields. This machine's name and
 /// clone folder apply as typed, and follow the settings when another
 /// window changes them.
 pub(super) struct MachineFields {
     local_name: Entity<InputState>,
     local_clone_folder: Entity<InputState>,
+    /// How the machine being added is reached.
+    adding: Adding,
     new_host: Entity<InputState>,
-    /// Why the typed host can't be added, once Add was pressed.
+    new_address: Entity<InputState>,
+    new_token: Entity<InputState>,
+    /// Why the machine typed can't be added, once Add was pressed.
     problem: Option<SharedString>,
+    /// Keeps a new bridge machine's token in the keychain, before the
+    /// machine joins the settings.
+    keeping: Option<Task<()>>,
     remote: Vec<RemoteFields>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 6],
+}
+
+/// How the machine being added is reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Adding {
+    Ssh,
+    Bridge,
 }
 
 /// One remote machine's fields. Its name shows the host while empty and
-/// applies as typed, as does its clone folder; its `rho` program applies
-/// on Enter or when it loses the keyboard, as a change reconnects to the
-/// machine.
+/// applies as typed, as does its clone folder; its `rho` program or its
+/// bridge's address applies on Enter or when it loses the keyboard, as a
+/// change reconnects to the machine.
 struct RemoteFields {
-    host: String,
+    id: MachineId,
     name: Entity<InputState>,
-    rho: Entity<InputState>,
     clone_folder: Entity<InputState>,
-    _subscriptions: [Subscription; 3],
+    reached: Reached,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// The fields of how a remote machine is reached.
+enum Reached {
+    Ssh { rho: Entity<InputState> },
+    Bridge(BridgeFields),
 }
 
 /// What an empty clone folder means, on any machine.
@@ -93,19 +120,30 @@ impl MachineFields {
         );
         let new_host =
             cx.new(|cx| InputState::new(window, cx).placeholder("SSH host, such as workstation"));
-        let subscription = cx.subscribe_in(
-            &new_host,
-            window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.add_machine(window, cx),
-                InputEvent::Change => {
-                    if this.machines.problem.take().is_some() {
-                        cx.notify();
-                    }
-                }
-                InputEvent::Focus | InputEvent::Blur => {}
-            },
-        );
+        let new_address = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Address, such as ws://100.101.102.103:8766")
+        });
+        let new_token = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Token, rho_daemon_…")
+        });
+        let [host_typed, address_typed, token_typed] =
+            [&new_host, &new_address, &new_token].map(|input| {
+                cx.subscribe_in(
+                    input,
+                    window,
+                    |this, _, event: &InputEvent, window, cx| match event {
+                        InputEvent::PressEnter { .. } => this.add_machine(window, cx),
+                        InputEvent::Change => {
+                            if this.machines.problem.take().is_some() {
+                                cx.notify();
+                            }
+                        }
+                        InputEvent::Focus | InputEvent::Blur => {}
+                    },
+                )
+            });
         // Machines come and go from this page, or from another window's.
         let machines = cx.observe_global_in::<Settings>(window, |this, window, cx| {
             this.sync_local_name(window, cx);
@@ -115,32 +153,105 @@ impl MachineFields {
         Self {
             local_name,
             local_clone_folder,
+            adding: Adding::Ssh,
             new_host,
+            new_address,
+            new_token,
             problem: None,
+            keeping: None,
             remote: Vec::new(),
-            _subscriptions: [local_name_typed, local_folder_typed, subscription, machines],
+            _subscriptions: [
+                local_name_typed,
+                local_folder_typed,
+                host_typed,
+                address_typed,
+                token_typed,
+                machines,
+            ],
         }
     }
 }
 
 impl SettingsView {
-    /// Adds the typed host as a machine, or says why it can't be one.
+    /// Adds the machine typed, or says why it can't be one.
     fn add_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        match self.machines.adding {
+            Adding::Ssh => self.add_ssh_machine(window, cx),
+            Adding::Bridge => self.add_bridge_machine(window, cx),
+        }
+    }
+
+    /// Adds the typed host as a machine reached over ssh.
+    fn add_ssh_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // A bridge machine being added holds the next free ID.
+        if self.machines.keeping.is_some() {
+            return;
+        }
         let host = self.machines.new_host.read(cx).value().trim().to_owned();
-        let known = cx.global::<Settings>().machine(&host).is_some();
+        let settings = cx.global::<Settings>();
+        let known = settings.machines.iter().any(
+            |machine| matches!(&machine.reach, Reach::Ssh { host: known, .. } if *known == host),
+        );
         let problem = host_problem(&host).or(known.then_some("That machine is on the list"));
         if let Some(problem) = problem {
             self.machines.problem = Some(problem.into());
             cx.notify();
             return;
         }
-        update(cx, |settings| {
-            settings.machines.push(RemoteMachine::new(&host));
-        });
+        let id = settings.new_machine_id(&host);
+        let machine = RemoteMachine {
+            id,
+            ..RemoteMachine::new(&host)
+        };
+        update(cx, |settings| settings.machines.push(machine));
         self.machines.problem = None;
         self.machines
             .new_host
             .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Keeps the typed token in the keychain, then adds the typed address
+    /// as a machine reached over its bridge.
+    fn add_bridge_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.machines.keeping.is_some() {
+            return;
+        }
+        let address = BridgeAddress::parse(&self.machines.new_address.read(cx).value());
+        let token = self.machines.new_token.read(cx).value().trim().to_owned();
+        let address = address.and_then(|address| match token_problem(&token) {
+            _ if token.is_empty() => Err("Paste the bridge's token"),
+            Some(problem) => Err(problem),
+            None => Ok(address),
+        });
+        let address = match address {
+            Ok(address) => address,
+            Err(problem) => {
+                self.machines.problem = Some(problem.into());
+                cx.notify();
+                return;
+            }
+        };
+        let id = cx.global::<Settings>().new_machine_id(&address.host());
+        let kept = keep_token(&id, token, cx);
+        self.machines.keeping = Some(cx.spawn_in(window, async move |this, cx| {
+            let kept = kept.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.machines.keeping = None;
+                match kept {
+                    Ok(()) => {
+                        let machine = RemoteMachine::bridge(id, address);
+                        update(cx, |settings| settings.machines.push(machine));
+                        this.machines.problem = None;
+                        for input in [&this.machines.new_address, &this.machines.new_token] {
+                            input.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                    }
+                    Err(why) => this.machines.problem = Some(why.into()),
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -172,65 +283,18 @@ impl SettingsView {
         let machines = cx.global::<Settings>().machines.clone();
         self.machines
             .remote
-            .retain(|fields| machines.iter().any(|machine| machine.host == fields.host));
+            .retain(|fields| machines.iter().any(|machine| machine.id == fields.id));
         for machine in machines {
             if self
                 .machines
                 .remote
                 .iter()
-                .any(|fields| fields.host == machine.host)
+                .any(|fields| fields.id == machine.id)
             {
                 continue;
             }
-            let name = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(machine.host.clone())
-                    .default_value(machine.label.clone())
-            });
-            let rho = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(DEFAULT_REMOTE_RHO)
-                    .default_value(machine.rho.clone())
-            });
-            let clone_folder = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(DEFAULT_CLONE_FOLDER)
-                    .default_value(machine.clone_folder.clone())
-            });
-            let name_host = machine.host.clone();
-            let rho_host = machine.host.clone();
-            let folder_host = machine.host.clone();
-            let subscriptions = [
-                cx.subscribe_in(&name, window, move |_, input, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let label = input.read(cx).value().trim().to_owned();
-                        set_label(&name_host, label, cx);
-                    }
-                }),
-                cx.subscribe_in(&rho, window, move |_, input, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        let rho = input.read(cx).value().trim().to_owned();
-                        set_rho(&rho_host, rho, cx);
-                    }
-                }),
-                cx.subscribe_in(
-                    &clone_folder,
-                    window,
-                    move |_, input, event: &InputEvent, _, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            let folder = input.read(cx).value().trim().to_owned();
-                            set_clone_folder(&folder_host, folder, cx);
-                        }
-                    },
-                ),
-            ];
-            self.machines.remote.push(RemoteFields {
-                host: machine.host,
-                name,
-                rho,
-                clone_folder,
-                _subscriptions: subscriptions,
-            });
+            let fields = remote_fields(&machine, window, cx);
+            self.machines.remote.push(fields);
         }
     }
 
@@ -239,11 +303,12 @@ impl SettingsView {
     pub(super) fn machines_page(&self, cx: &mut Context<'_, Self>) -> SettingPage {
         let machines = self.machine_list.read(cx);
         let local = MachineId::local();
+        let view = cx.entity().downgrade();
         let remote: Vec<SettingGroup> = self
             .machines
             .remote
             .iter()
-            .map(|fields| machine_group(fields, machines))
+            .map(|fields| machine_group(fields, machines, &view, cx))
             .collect();
         let this_machine = SettingGroup::new()
             .title("This machine")
@@ -269,41 +334,66 @@ impl SettingsView {
             .groups(self.sync_groups(cx))
     }
 
-    /// The field to add a machine by its SSH host, with why the typed one
-    /// can't be added once Add was pressed.
+    /// The form to add a machine: over ssh by its host, or over its bridge
+    /// by address and token, with why the typed one can't be added once
+    /// Add was pressed.
     fn add_group(&self, cx: &mut Context<'_, Self>) -> SettingGroup {
-        let input = self.machines.new_host.clone();
-        let problem = self.machines.problem.clone();
+        let fields = &self.machines;
+        let adding = fields.adding;
+        let (host, address, token) = (
+            fields.new_host.clone(),
+            fields.new_address.clone(),
+            fields.new_token.clone(),
+        );
+        let problem = fields.problem.clone();
+        let keeping = fields.keeping.is_some();
         let view = cx.entity().downgrade();
         let danger = cx.theme().danger;
         SettingGroup::new()
             .title("Add machine")
             .item(SettingItem::render(move |options, _, _| {
-                let view = view.clone();
+                let size = options.size();
+                let add = {
+                    let view = view.clone();
+                    Button::new("add-machine")
+                        .primary()
+                        .with_size(size)
+                        .label("Add")
+                        .disabled(keeping)
+                        .loading(keeping)
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |this, cx| this.add_machine(window, cx));
+                        })
+                };
+                let field = |input: &Entity<InputState>, id: &'static str| {
+                    Input::new(input).id(id).with_size(size)
+                };
+                let form = match adding {
+                    Adding::Ssh => h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(field(&host, "new-machine-host")))
+                        .child(add)
+                        .into_any_element(),
+                    Adding::Bridge => v_flex()
+                        .gap_2()
+                        .child(field(&address, "new-machine-address"))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(field(&token, "new-machine-token").mask_toggle()),
+                                )
+                                .child(add),
+                        )
+                        .into_any_element(),
+                };
                 v_flex()
                     .w_full()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div().flex_1().child(
-                                    Input::new(&input)
-                                        .id("new-machine-host")
-                                        .with_size(options.size()),
-                                ),
-                            )
-                            .child(
-                                Button::new("add-machine")
-                                    .primary()
-                                    .with_size(options.size())
-                                    .label("Add")
-                                    .on_click(move |_, window, cx| {
-                                        let _ = view
-                                            .update(cx, |this, cx| this.add_machine(window, cx));
-                                    }),
-                            ),
-                    )
+                    .gap_2()
+                    .children(reach_choice(adding, &view))
+                    .child(form)
                     .children(problem.clone().map(|note| {
                         div()
                             .id("new-machine-note")
@@ -317,47 +407,206 @@ impl SettingsView {
     }
 }
 
-/// One remote machine, titled by its host: its name, its `rho` program,
-/// its clone folder, and Remove, each named after it as `machines` call it.
-fn machine_group(fields: &RemoteFields, machines: &Machines) -> SettingGroup {
-    let host = fields.host.clone();
-    let id = MachineId::remote(&host);
-    let remove_host = host.clone();
-    let remove_name = SharedString::from(format!("Remove {}", machines.spoken_label(&id)));
-    SettingGroup::new()
-        .title(host.clone())
+/// Whether the machine being added is reached over ssh or its bridge. A
+/// browser offers ssh alone: it can't send a bridge its token.
+fn reach_choice(adding: Adding, view: &gpui_kit::WeakEntity<SettingsView>) -> Option<RadioGroup> {
+    if cfg!(target_family = "wasm") {
+        return None;
+    }
+    let view = view.clone();
+    let selected = match adding {
+        Adding::Ssh => 0,
+        Adding::Bridge => 1,
+    };
+    Some(
+        RadioGroup::horizontal("add-machine-reach")
+            .selected_index(Some(selected))
+            .child(Radio::new("add-machine-ssh").label("ssh"))
+            .child(Radio::new("add-machine-bridge").label("WebSocket bridge"))
+            .on_click(move |ix: &usize, _, cx| {
+                let adding = if *ix == 1 {
+                    Adding::Bridge
+                } else {
+                    Adding::Ssh
+                };
+                let _ = view.update(cx, |this, cx| {
+                    this.machines.adding = adding;
+                    this.machines.problem = None;
+                    cx.notify();
+                });
+            }),
+    )
+}
+
+/// The fields of `machine`, a remote machine new to the page.
+fn remote_fields(
+    machine: &RemoteMachine,
+    window: &mut Window,
+    cx: &mut Context<'_, SettingsView>,
+) -> RemoteFields {
+    let id = machine.id();
+    let name = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(machine.host())
+            .default_value(machine.label.clone())
+    });
+    let clone_folder = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(DEFAULT_CLONE_FOLDER)
+            .default_value(machine.clone_folder.clone())
+    });
+    let (name_id, folder_id) = (id.clone(), id.clone());
+    let mut subscriptions = vec![
+        cx.subscribe_in(&name, window, move |_, input, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let label = input.read(cx).value().trim().to_owned();
+                set_label(&name_id, &label, cx);
+            }
+        }),
+        cx.subscribe_in(
+            &clone_folder,
+            window,
+            move |_, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let folder = input.read(cx).value().trim().to_owned();
+                    set_clone_folder(&folder_id, &folder, cx);
+                }
+            },
+        ),
+    ];
+    let reached = reached_fields(&machine.reach, &id, &mut subscriptions, window, cx);
+    RemoteFields {
+        id,
+        name,
+        clone_folder,
+        reached,
+        _subscriptions: subscriptions,
+    }
+}
+
+/// The fields of how a remote machine `id` is reached, over `reach`; what
+/// they listen to joins `subscriptions`.
+fn reached_fields(
+    reach: &Reach,
+    id: &MachineId,
+    subscriptions: &mut Vec<Subscription>,
+    window: &mut Window,
+    cx: &mut Context<'_, SettingsView>,
+) -> Reached {
+    match reach {
+        Reach::Ssh { rho, .. } => {
+            let rho = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(DEFAULT_REMOTE_RHO)
+                    .default_value(rho.clone())
+            });
+            let rho_id = id.clone();
+            subscriptions.push(cx.subscribe_in(
+                &rho,
+                window,
+                move |_, input, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        let rho = input.read(cx).value().trim().to_owned();
+                        set_rho(&rho_id, rho, cx);
+                    }
+                },
+            ));
+            Reached::Ssh { rho }
+        }
+        Reach::Bridge { address, .. } => {
+            Reached::Bridge(BridgeFields::new(address, id, subscriptions, window, cx))
+        }
+    }
+}
+
+/// One remote machine, titled by its ID: its name, what it is reached
+/// over and how, its clone folder, and Remove, each named after it as
+/// `machines` call it.
+fn machine_group(
+    fields: &RemoteFields,
+    machines: &Machines,
+    view: &gpui_kit::WeakEntity<SettingsView>,
+    cx: &App,
+) -> SettingGroup {
+    let id = &fields.id;
+    let label = machines.label(id);
+    let group = SettingGroup::new()
+        .title(id.to_string())
         .item(SettingItem::new(
             Field::Name.title(),
-            field_input(Field::Name, &id, machines, &fields.name),
-        ))
-        .item(SettingItem::new(
-            Field::Rho.title(),
-            field_input(Field::Rho, &id, machines, &fields.rho),
-        ))
-        .item(SettingItem::new(
-            Field::CloneFolder.title(),
-            field_input(Field::CloneFolder, &id, machines, &fields.clone_folder),
-        ))
-        .item(
-            SettingItem::new(
-                "Remove machine",
-                SettingField::render(move |options, _, _| {
-                    let host = remove_host.clone();
-                    Button::new(SharedString::from(format!("remove-machine-{host}")))
-                        .outline()
-                        .with_size(options.size())
-                        .label("Remove")
-                        .accessibility_label(remove_name.clone())
-                        .on_click(move |_, _, cx| {
-                            let host = host.clone();
-                            update(cx, |settings| {
-                                settings.machines.retain(|machine| machine.host != host);
-                            });
-                        })
-                }),
-            )
-            .description(format!("Its sessions stay on {host}.")),
-        )
+            field_input(Field::Name, id, machines, &fields.name),
+        ));
+    let group = match &fields.reached {
+        Reached::Ssh { rho } => {
+            group
+                .item(reached_over(id, Lucide::Terminal, "ssh"))
+                .item(SettingItem::new(
+                    Field::Rho.title(),
+                    field_input(Field::Rho, id, machines, rho),
+                ))
+        }
+        Reached::Bridge(bridge) => {
+            let group = group
+                .item(reached_over(id, Lucide::Globe, "WebSocket bridge"))
+                .item(bridge::address_item(id, bridge, machines, view, cx))
+                .item(bridge::token_item(id, bridge, machines, view, cx));
+            match bridge::older_rho(id, machines) {
+                Some(rho) => group.item(rho),
+                None => group,
+            }
+        }
+    };
+    let remove_id = id.clone();
+    let remove_name = SharedString::from(format!("Remove {}", machines.spoken_label(id)));
+    let remove_note = match fields.reached {
+        Reached::Ssh { .. } => Some(format!("Its sessions stay on {label}.")),
+        Reached::Bridge(_) => None,
+    };
+    let group = group.item(SettingItem::new(
+        Field::CloneFolder.title(),
+        field_input(Field::CloneFolder, id, machines, &fields.clone_folder),
+    ));
+    // A browser can't reach the keychain the token is in: the desktop app
+    // removes a bridge machine, and its token with it.
+    if cfg!(target_family = "wasm") && matches!(fields.reached, Reached::Bridge(_)) {
+        return group;
+    }
+    let remove = SettingItem::new(
+        "Remove machine",
+        SettingField::render(move |options, _, _| {
+            let id = remove_id.clone();
+            Button::new(SharedString::from(format!("remove-machine-{id}")))
+                .outline()
+                .with_size(options.size())
+                .label("Remove")
+                .accessibility_label(remove_name.clone())
+                .on_click(move |_, _, cx| remove_machine(&id, cx))
+        }),
+    );
+    group.item(match remove_note {
+        Some(note) => remove.description(note),
+        None => remove,
+    })
+}
+
+/// What `machine` is reached over, which stays as it was added.
+fn reached_over(machine: &MachineId, icon: Lucide, how: &'static str) -> SettingItem {
+    let id = SharedString::from(format!("machine-reached-{machine}"));
+    SettingItem::new(
+        "Reached over",
+        SettingField::render(move |_, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            h_flex()
+                .id(id.clone())
+                .test_support()
+                .aria_label(how)
+                .gap_1()
+                .text_sm()
+                .text_color(muted)
+                .child(Icon::new(icon).small().text_color(muted))
+                .child(how)
+        }),
+    )
 }
 
 /// A text field a machine has on the page.
@@ -365,6 +614,7 @@ fn machine_group(fields: &RemoteFields, machines: &Machines) -> SettingGroup {
 enum Field {
     Name,
     Rho,
+    Address,
     CloneFolder,
 }
 
@@ -374,6 +624,7 @@ impl Field {
         match self {
             Self::Name => "Name",
             Self::Rho => "Rho path",
+            Self::Address => "Address",
             Self::CloneFolder => "Clone folder",
         }
     }
@@ -383,6 +634,7 @@ impl Field {
         match self {
             Self::Name => "machine-name",
             Self::Rho => "machine-rho",
+            Self::Address => "machine-address",
             Self::CloneFolder => "machine-clone-folder",
         }
     }
@@ -545,56 +797,75 @@ fn set_local_clone_folder(folder: String, cx: &mut App) {
     }
 }
 
-/// Sets the clone folder of the machine at `host`.
-fn set_clone_folder(host: &str, folder: String, cx: &mut App) {
-    let unchanged = cx
-        .global::<Settings>()
-        .machine(host)
-        .is_some_and(|machine| machine.clone_folder == folder);
-    if unchanged {
+/// Changes remote machine `id` as `change` does, unless `unchanged` says
+/// it already is.
+fn change_machine(
+    id: &MachineId,
+    unchanged: impl FnOnce(&RemoteMachine) -> bool,
+    change: impl FnOnce(&mut RemoteMachine),
+    cx: &mut App,
+) {
+    let settings = cx.global::<Settings>();
+    if settings.machine(id.as_str()).is_none_or(unchanged) {
         return;
     }
     update(cx, |settings| {
-        if let Some(machine) = settings.machine_mut(host) {
-            machine.clone_folder = folder;
+        if let Some(machine) = settings.machine_mut(id.as_str()) {
+            change(machine);
         }
     });
 }
 
-/// Sets the label of the machine at `host`; empty shows the host.
-fn set_label(host: &str, label: String, cx: &mut App) {
-    let unchanged = cx
-        .global::<Settings>()
-        .machine(host)
-        .is_some_and(|machine| machine.label == label);
-    if unchanged {
-        return;
-    }
-    update(cx, |settings| {
-        if let Some(machine) = settings.machine_mut(host) {
-            machine.label = label;
-        }
-    });
+/// Sets the clone folder of machine `id`.
+fn set_clone_folder(id: &MachineId, folder: &str, cx: &mut App) {
+    change_machine(
+        id,
+        |machine| machine.clone_folder == folder,
+        |machine| folder.clone_into(&mut machine.clone_folder),
+        cx,
+    );
 }
 
-/// Sets the `rho` program of the machine at `host`; empty means
+/// Sets the label of machine `id`; empty shows its host.
+fn set_label(id: &MachineId, label: &str, cx: &mut App) {
+    change_machine(
+        id,
+        |machine| machine.label == label,
+        |machine| label.clone_into(&mut machine.label),
+        cx,
+    );
+}
+
+/// Sets the `rho` program of ssh machine `id`; empty means
 /// [`DEFAULT_REMOTE_RHO`].
-fn set_rho(host: &str, rho: String, cx: &mut App) {
+fn set_rho(id: &MachineId, rho: String, cx: &mut App) {
     let rho = if rho.is_empty() {
         DEFAULT_REMOTE_RHO.to_owned()
     } else {
         rho
     };
-    let unchanged = cx
+    change_machine(
+        id,
+        |machine| !matches!(&machine.reach, Reach::Ssh { rho: was, .. } if *was != rho),
+        |machine| {
+            if let Reach::Ssh { rho: was, .. } = &mut machine.reach {
+                was.clone_from(&rho);
+            }
+        },
+        cx,
+    );
+}
+
+/// Removes machine `id`, and its bridge token from the keychain.
+fn remove_machine(id: &MachineId, cx: &mut App) {
+    let bridge = cx
         .global::<Settings>()
-        .machine(host)
-        .is_some_and(|machine| machine.rho == rho);
-    if unchanged {
-        return;
-    }
+        .machine(id.as_str())
+        .is_some_and(|machine| matches!(machine.reach, Reach::Bridge { .. }));
     update(cx, |settings| {
-        if let Some(machine) = settings.machine_mut(host) {
-            machine.rho = rho;
-        }
+        settings.machines.retain(|machine| machine.id != *id);
     });
+    if bridge {
+        forget_token(id, cx);
+    }
 }

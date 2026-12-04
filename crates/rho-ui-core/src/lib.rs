@@ -3,20 +3,26 @@
 
 pub mod agent_settings;
 mod background;
+mod bridge;
 mod browser_step;
 mod child;
 mod completion;
 mod daemon;
 mod exec;
 #[cfg(all(feature = "test-support", not(target_family = "wasm")))]
+pub mod fake_bridge;
+#[cfg(all(feature = "test-support", not(target_family = "wasm")))]
 pub mod fake_daemon;
 #[cfg(all(feature = "test-support", not(target_family = "wasm")))]
 pub mod fake_sshd;
+#[cfg(not(target_family = "wasm"))]
+mod heartbeat;
 #[cfg(all(feature = "test-support", not(target_family = "wasm")))]
 mod hold;
 mod hook_draft;
 mod input;
 mod jobs;
+mod keychain;
 mod link;
 mod mcp_draft;
 mod options;
@@ -43,6 +49,9 @@ mod tool_diff;
 
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
+#[cfg(not(target_family = "wasm"))]
+pub use bridge::{local_network, BridgeTarget};
+pub use bridge::{token_problem, BridgeAddress, BridgeRefusal, LocalNetwork, Network};
 pub use browser_step::{BrowserMark, BrowserStep, MarkAt};
 pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
@@ -64,6 +73,9 @@ pub use input::{
     Questions, Suggestion, SuggestionStyle, TextBox, Timeout,
 };
 pub use jobs::{Job, JobActivity, Jobs, QueueBudget, QueuePlace, Run, RunEnd, RunStatus, Runs};
+#[cfg(not(target_family = "wasm"))]
+pub use keychain::Keychain;
+pub use keychain::KeychainError;
 pub use link::Link;
 pub use mcp_draft::{
     paste as paste_mcp_config, DraftProblem, DraftSource, DraftValue, McpRuns, McpServerDraft,

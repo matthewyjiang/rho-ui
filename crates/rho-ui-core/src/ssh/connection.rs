@@ -5,7 +5,7 @@
 //! each per host, keeps it while anything uses it, and for [`LINGER`]
 //! after, for the next user to take.
 //!
-//! The daemon's connection has a heartbeat ([`heartbeat`]): a connection
+//! The daemon's connection has a heartbeat ([`crate::heartbeat`]): a connection
 //! nothing has moved over for a while is stalled, as on a plane's wifi,
 //! and the next lease opens a fresh connection beside it rather than wait
 //! out TCP's backoff on the old one.
@@ -24,19 +24,19 @@ use russh::{
     client::{self, Handle, Msg},
     compression, ChannelOpenFailure, ChannelReadHalf, ChannelStream, ChannelWriteHalf, Preferred,
 };
-use tokio::{
-    net::TcpStream,
-    sync::{OwnedSemaphorePermit, Semaphore},
-};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{
     auth::{self, Identities},
     config::{self, Resolved},
-    heartbeat::{self, Heartbeat, Monitored, Pulse},
     host_key::{self, KnownKey, Refusal, Verifier},
     read_files,
 };
-use crate::{daemon::DaemonError, exec::io};
+use crate::{
+    daemon::DaemonError,
+    exec::io,
+    heartbeat::{self, Beating, Heartbeat, Pulse},
+};
 
 /// How long reaching a host may take: the TCP connection and ssh's key
 /// exchange, not signing in, which may wait on the user to approve a key
@@ -82,15 +82,6 @@ fn compression() -> &'static [compression::Name] {
         COMPRESSION
     }
 }
-
-/// How long one TCP connect may wait for the host's answer before it is
-/// dialed again, within [`CONNECT_TIMEOUT`]. A dial into a link that is
-/// down retries its SYN after 1, 3 and 7 s, so a link that comes back
-/// would wait for the next of those; dialing afresh every 3 s puts a SYN
-/// on the link within about a second of its return. 3 s covers one lost
-/// SYN (Linux's first retry is at 1 s) and a plane's round trip (764 ms
-/// at the median, 820 ms at p99 of 150 on emulated GEO wifi).
-const SYN_WAIT: Duration = Duration::from_secs(3);
 
 /// How long a connection stays open after its last user lets it go, so a
 /// reconnect or retry soon after signs in no more: parity with the
@@ -242,6 +233,27 @@ pub(super) async fn shared(
     Ok(Lease::new(connection))
 }
 
+impl Beating for Connection {
+    fn pulse(&self) -> &Pulse {
+        &self.pulse
+    }
+
+    fn is_closed(&self) -> bool {
+        self.handle.is_closed()
+    }
+
+    /// Whether anything leases it, rather than it lingering for the next.
+    fn is_in_use(&self) -> bool {
+        self.leases.load(Ordering::Relaxed) > 0
+    }
+
+    /// Asks the host for a keepalive answer, which an OpenSSH sshd sends
+    /// as a refusal; either ends the wait.
+    async fn probe(self: Arc<Self>) {
+        let _ = self.handle.send_ping().await;
+    }
+}
+
 /// Where one host's connection for one purpose is found while anything
 /// holds it.
 type Slot = Arc<tokio::sync::Mutex<Weak<Connection>>>;
@@ -304,21 +316,13 @@ impl Connection {
         let pulse = Arc::new(Pulse::new());
         let (hostname, port) = (resolved.hostname.as_str(), resolved.port);
         let reach = async {
-            let stream = loop {
-                match tokio::time::timeout(SYN_WAIT, TcpStream::connect((hostname, port))).await {
-                    Ok(Ok(stream)) => break stream,
-                    Ok(Err(error)) => {
-                        return Err(DaemonError::Offline(format!(
-                            "couldn't reach {host} ({hostname} port {port}): {error}"
-                        )))
-                    }
-                    // Dial again, rather than wait out the SYN's backoff.
-                    Err(_) => {}
-                }
-            };
-            // Small writes, such as a keystroke's or a request's, go at once.
-            let _ = stream.set_nodelay(true);
-            let stream = Monitored::new(stream, Arc::clone(&pulse));
+            let stream = heartbeat::dial((hostname, port), Arc::clone(&pulse))
+                .await
+                .map_err(|error| {
+                    DaemonError::Offline(format!(
+                        "couldn't reach {host} ({hostname} port {port}): {error}"
+                    ))
+                })?;
             client::connect_stream(Arc::new(config), stream, verifier)
                 .await
                 .map_err(|refusal| match refusal {
@@ -362,17 +366,6 @@ impl Connection {
     /// What moves over it, and whether it stalled.
     pub(super) fn pulse(&self) -> &Pulse {
         &self.pulse
-    }
-
-    /// Whether anything leases it, rather than it lingering for the next.
-    pub(super) fn is_leased(&self) -> bool {
-        self.leases.load(Ordering::Relaxed) > 0
-    }
-
-    /// Asks the host for a keepalive answer, which an OpenSSH sshd sends
-    /// as a refusal; either ends the wait.
-    pub(super) async fn ping(&self) -> Result<(), russh::Error> {
-        self.handle.send_ping().await
     }
 
     /// Closes the connection, as one a fresh connection replaced, at once

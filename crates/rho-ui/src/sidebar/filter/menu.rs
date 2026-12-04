@@ -205,7 +205,7 @@ impl Rows<'_> {
                 id: machine.element_id(Part::Row),
                 only_id: machine.element_id(Part::Only),
                 name: machine.label.clone(),
-                sub: Some((None, machine.connection.words(&machine.id).into())),
+                sub: Some((None, machine.connection.words(machine.over).into())),
                 on: shown,
                 dimmed: !shown,
                 count: known.then_some(families),

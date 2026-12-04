@@ -57,9 +57,10 @@ use tokio::{
 };
 
 use crate::{
+    heartbeat::Heartbeat,
     hold::{Hold, Wake},
     platform,
-    ssh::{AgentKeys, Heartbeat, IdentityAgent, Resolved, SshTarget},
+    ssh::{AgentKeys, IdentityAgent, Resolved, SshTarget},
 };
 
 /// Which `known_hosts` file the client checks the server's key against.
