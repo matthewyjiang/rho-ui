@@ -33,60 +33,16 @@ use super::machine::{
 };
 use super::{Choice, Listing, Onboarding};
 use crate::design::space;
+use crate::logos;
 use crate::machines::{self, DaemonAction, MachineId};
 use crate::sign_in::prompt_details;
 
 /// The app's icon, in colour, as the welcome and the last step show it.
 const APP_ICON: &str = "onboarding/icon.svg";
 
-/// One bundled logo: the rho provider IDs it stands for, and its file
-/// in `assets/logos` (lobe-icons, MIT).
-macro_rules! logos {
-    ($([$($id:literal),+] => $file:literal,)+) => {
-        const LOGOS: &[(&[&str], &str, &[u8])] = &[$((
-            &[$($id),+],
-            concat!("logos/", $file),
-            include_bytes!(concat!("../../../../assets/logos/", $file)),
-        ),)+];
-    };
-}
-
-logos! {
-    ["anthropic"] => "anthropic.svg",
-    ["openai", "openai-codex"] => "openai.svg",
-    ["google", "gemini"] => "gemini.svg",
-    ["github-copilot"] => "githubcopilot.svg",
-    ["kimi-code"] => "kimi.svg",
-    ["meta"] => "meta.svg",
-    ["minimax"] => "minimax.svg",
-    ["mistral"] => "mistral.svg",
-    ["moonshot"] => "moonshot.svg",
-    ["ollama", "ollama-cloud"] => "ollama.svg",
-    ["opencode-go"] => "opencode.svg",
-    ["openrouter"] => "openrouter.svg",
-    ["poolside"] => "poolside.svg",
-    ["qwen-token-plan"] => "qwen.svg",
-    ["xai"] => "xai.svg",
-}
-
-/// The bundled files the onboarding draws, by asset path: the app's icon
-/// and each provider's logo.
+/// The app's icon, by its asset path, as [`APP_ICON`] names it.
 pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
-    if path == APP_ICON {
-        return Some(include_bytes!("../../../../assets/icon.svg"));
-    }
-    LOGOS
-        .iter()
-        .find(|(_, logo, _)| *logo == path)
-        .map(|(_, _, bytes)| *bytes)
-}
-
-/// The logo of rho provider `id`, if one is bundled.
-fn logo(id: &str) -> Option<&'static str> {
-    LOGOS
-        .iter()
-        .find(|(ids, _, _)| ids.contains(&id))
-        .map(|(_, logo, _)| *logo)
+    (path == APP_ICON).then_some(include_bytes!("../../../../assets/icon.svg"))
 }
 
 /// The column every step's content sits in.
@@ -657,7 +613,7 @@ impl Ui {
                     .test_support()
                     .gap(space::SIBLING)
                     .text_color(cx.theme().muted_foreground)
-                    .when_some(logo(model.provider()), |this, logo| {
+                    .when_some(logos::provider(model.provider()), |this, logo| {
                         this.child(
                             svg()
                                 .path(logo)
@@ -749,7 +705,7 @@ fn logo_tile(id: &str, name: &str, cx: &App) -> impl IntoElement {
         .rounded(theme.radius)
         .bg(theme.muted)
         .text_color(theme.foreground);
-    match logo(id) {
+    match logos::provider(id) {
         Some(path) => tile.child(
             svg()
                 .path(path)

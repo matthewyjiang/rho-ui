@@ -1842,7 +1842,7 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     ui.wait_until("the refusal, the model as it was", |window, _, _| {
         is_visible(window, "session-error")
             && is_usable(window, "model-fake/large")
-            && tab(window).as_deref() == Some("Sessions it starts · Default")
+            && tab(window).as_deref() == Some("Child sessions · Default")
     });
     assert_eq!(started(&ui.session()), Some(unknown));
 
@@ -1870,7 +1870,7 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
     });
     ui.wait_until("the controls naming the choice", |window, _, _| {
         label_of(window, "config-started-mode").as_deref() == Some("Plan")
-            && tab(window).as_deref() == Some("Sessions it starts · Large")
+            && tab(window).as_deref() == Some("Child sessions · Large")
     });
     shoot_settled(&mut ui, "chosen");
 
