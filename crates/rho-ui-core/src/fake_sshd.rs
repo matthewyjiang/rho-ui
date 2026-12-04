@@ -118,6 +118,8 @@ pub struct FakeSshd {
     key_offers: Arc<AtomicUsize>,
     /// Clients that signed in.
     sign_ins: Arc<AtomicUsize>,
+    /// The start of what each daemon channel carried to the client.
+    daemon_starts: DaemonStarts,
     /// Whether to refuse pseudo-terminals.
     refuse_terminals: Arc<AtomicBool>,
     /// How each session under a pseudo-terminal ended, in order.
@@ -200,6 +202,7 @@ impl FakeSshd {
         });
         let key_offers: Arc<AtomicUsize> = Arc::default();
         let sign_ins: Arc<AtomicUsize> = Arc::default();
+        let daemon_starts = DaemonStarts::default();
         let refuse_terminals: Arc<AtomicBool> = Arc::default();
         let (terminal_ended, ends) = mpsc::unbounded_channel();
         let hold_sessions = Hold::default();
@@ -210,6 +213,7 @@ impl FakeSshd {
             accepted: accepted.public_key().clone(),
             key_offers: Arc::clone(&key_offers),
             sign_ins: Arc::clone(&sign_ins),
+            daemon_starts: Arc::clone(&daemon_starts),
             refuse_terminals: Arc::clone(&refuse_terminals),
             terminal_ended,
             hold_sessions: hold_sessions.clone(),
@@ -229,6 +233,7 @@ impl FakeSshd {
             dir,
             key_offers,
             sign_ins,
+            daemon_starts,
             refuse_terminals,
             terminal_ends: Mutex::new(ends),
             hold_sessions,
@@ -359,6 +364,16 @@ impl FakeSshd {
         self.sign_ins.load(Ordering::SeqCst)
     }
 
+    /// The first [`DAEMON_START`] bytes each daemon channel carried to the
+    /// client, in the order the channels opened: the daemon's hello
+    /// answer, and how what follows it is encoded.
+    pub fn daemon_starts(&self) -> Vec<Vec<u8>> {
+        self.daemon_starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Refuses each pseudo-terminal asked for from now on, as an sshd
     /// whose `PermitTTY` is `no`; the command then runs without one.
     pub fn refuse_terminals(&self) {
@@ -463,6 +478,7 @@ struct Sshd {
     accepted: PublicKey,
     key_offers: Arc<AtomicUsize>,
     sign_ins: Arc<AtomicUsize>,
+    daemon_starts: DaemonStarts,
     refuse_terminals: Arc<AtomicBool>,
     terminal_ended: mpsc::UnboundedSender<TerminalEnd>,
     hold_sessions: Hold,
@@ -569,17 +585,67 @@ impl server::Handler for Sshd {
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
         match platform::endpoint::connect(Path::new(socket_path)).await {
-            Ok(mut daemon) => {
+            Ok(daemon) => {
                 reply.accept().await;
-                tokio::spawn(async move {
-                    let mut channel = channel.into_stream();
-                    let _ = tokio::io::copy_bidirectional(&mut channel, &mut daemon).await;
-                });
+                let start = {
+                    let mut starts = self
+                        .daemon_starts
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    starts.push(Vec::new());
+                    starts.len() - 1
+                };
+                let starts = Arc::clone(&self.daemon_starts);
+                tokio::spawn(relay_daemon(channel.into_stream(), daemon, move |read| {
+                    let mut starts = starts
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let kept = &mut starts[start];
+                    let room = DAEMON_START.saturating_sub(kept.len());
+                    kept.extend_from_slice(&read[..read.len().min(room)]);
+                }));
             }
             Err(_) => reply.reject(ChannelOpenFailure::ConnectFailed).await,
         }
         Ok(())
     }
+}
+
+/// How many bytes of each daemon channel [`FakeSshd::daemon_starts`]
+/// keeps: the hello answer and the start of what follows.
+pub const DAEMON_START: usize = 4096;
+
+/// The start of what each daemon channel carried, by channel.
+type DaemonStarts = Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
+
+/// Relays `channel` and `daemon` each way until both end, as
+/// `copy_bidirectional` does: an end shuts the other side's writing down,
+/// and an error ends both. Shows `seen` each read of the daemon's.
+async fn relay_daemon(
+    channel: impl AsyncRead + AsyncWrite,
+    daemon: impl AsyncRead + AsyncWrite,
+    mut seen: impl FnMut(&[u8]),
+) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let (mut from_client, mut to_client) = tokio::io::split(channel);
+    let (mut from_daemon, mut to_daemon) = tokio::io::split(daemon);
+    let up = async {
+        tokio::io::copy(&mut from_client, &mut to_daemon).await?;
+        to_daemon.shutdown().await
+    };
+    let down = async {
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            let read = from_daemon.read(&mut buffer).await?;
+            if read == 0 {
+                return to_client.shutdown().await;
+            }
+            seen(&buffer[..read]);
+            to_client.write_all(&buffer[..read]).await?;
+        }
+    };
+    let _: std::io::Result<_> = tokio::try_join!(up, down);
 }
 
 /// Runs the command of the session channel's `exec` request with `sh -c`

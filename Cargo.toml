@@ -142,8 +142,9 @@ debug = false
 [profile.ci.package."*"]
 debug = false
 
-# rho-protocol 1.11.0 from rho main (matthewyjiang/rho#2232, #2246, #2251
-# and #2259: entry cursors, replay windows, tool output on demand, the
-# compression offer and steer attachments), until rho 3.11.0 publishes it.
+# rho-protocol 1.11.0 from rho main (matthewyjiang/rho#2232, #2246, #2251,
+# #2259 and #2260: entry cursors, replay windows, tool output on demand,
+# steer attachments and zstd from the daemon), until rho 3.11.0 publishes
+# it.
 [patch.crates-io]
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "48717316801c97ea027617b39c9d109b5236ee23" }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "9a4c7028a807db8180e991fadb0553a30e6648b7" }

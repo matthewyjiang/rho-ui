@@ -56,15 +56,32 @@ const KEEPALIVE_MAX: usize = 3;
 
 /// The compression to ask for, most wanted first. On a slow link, such as
 /// a plane's wifi, a session's replay takes as long as its bytes do, and
-/// OpenSSH's sshd sends a transcript's JSON in two thirds of them.
-/// `zlib@openssh.com`, OpenSSH's default, starts only once signed in, so
-/// nothing a host sends before then is decompressed; `none` last, for a
-/// host that has neither.
+/// OpenSSH's sshd sends a transcript's JSON in two thirds of them. A
+/// daemon that compresses its own stream (zstd, `daemon.rs`'s
+/// `Reach::Remote`) sends it in a third, which zlib then barely shrinks;
+/// zlib stays for the rest, scripts, terminals, and a daemon that sends
+/// plain lines. `zlib@openssh.com`, OpenSSH's default, starts only once
+/// signed in, so nothing a host sends before then is decompressed; `none`
+/// last, for a host that has neither.
 const COMPRESSION: &[compression::Name] = &[
     compression::ZLIB_LEGACY,
     compression::ZLIB,
     compression::NONE,
 ];
+
+/// The compression to ask for: none when `RHO_PROTOCOL_COMPRESSION` is
+/// `off`, the switch rho's protocol docs give for a link where compressed
+/// sizes could give away what a session's tools read. zlib would compress
+/// the daemon's plain lines in one context with every other channel's.
+fn compression() -> &'static [compression::Name] {
+    let off = std::env::var_os(rho_protocol::COMPRESSION_ENV)
+        .is_some_and(|value| value.eq_ignore_ascii_case("off"));
+    if off {
+        &[compression::NONE]
+    } else {
+        COMPRESSION
+    }
+}
 
 /// How long one TCP connect may wait for the host's answer before it is
 /// dialed again, within [`CONNECT_TIMEOUT`]. A dial into a link that is
@@ -276,7 +293,7 @@ impl Connection {
         let config = client::Config {
             preferred: Preferred {
                 key: Cow::Owned(host_key::preferred(&known)),
-                compression: Cow::Borrowed(COMPRESSION),
+                compression: Cow::Borrowed(compression()),
                 ..Preferred::DEFAULT
             },
             keepalive_interval: Some(KEEPALIVE_INTERVAL),
