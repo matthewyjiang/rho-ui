@@ -1,7 +1,7 @@
 //! The right panel's Browser surface (`right_panel/browser.rs`): the
 //! session's browser as its daemon reports and streams it.
 
-use gpui_kit::{point, Bounds, DevicePixels, MouseMoveEvent, Pixels, Point, ScrollDelta};
+use gpui_kit::{point, rems, Bounds, DevicePixels, MouseMoveEvent, Pixels, Point, ScrollDelta};
 use rho_ui_core::{
     fake_daemon::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL},
     BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserElement, BrowserInput,
@@ -10,6 +10,7 @@ use rho_ui_core::{
 };
 
 use super::*;
+use crate::right_panel::BrowserSurface;
 
 /// The session's browser, running `tabs` with the agent on `current`.
 fn running(tabs: &[&str], current: &str) -> SessionBrowser {
@@ -450,11 +451,9 @@ fn check_fills(ui: &mut Harness) {
 /// as wide as the mockups draw it.
 fn drag_panel_wide(ui: &mut Harness) {
     ui.click("toggle-sidebar");
-    let edge = ui.bounds_of("right-panel");
-    let from = point(edge.left() + px(2.), edge.center().y);
+    let panel = ui.bounds_of("right-panel");
     let window = ui.bounds_of("browser").right();
-    ui.act(|w, cx| w.drag(from, point(window * 0.45, from.y), cx));
-    ui.cx.advance_clock(Duration::from_secs(1));
+    drag_panel_to(ui, panel.right() - window * 0.45);
 }
 
 /// As [`drag_panel_wide`], then waits for the tab's frame at that size.
@@ -674,7 +673,7 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
             .is_some_and(|browser| browser.driver == BrowserDriver::Agent)
     });
     // The unloaded browser can't be taken over until it runs again.
-    ui.wait_until("no driver pill, and the call going on", |window, _, _| {
+    ui.wait_until("no switch, and the call going on", |window, _, _| {
         !is_visible(window, "browser-hand-back")
             && !is_visible(window, "browser-take-over")
             && !is_visible(window, "browser-call-waiting")
@@ -832,6 +831,13 @@ fn a_person_drives_the_address_and_the_tabs() {
     ui.click("browser-new-tab");
     ui.wait_until("the refusal", |window, _, _| {
         is_visible(window, "browser-action-refused")
+    });
+    // The new tab that showed at once goes with the refusal.
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "browser-blank"));
+        let chips = window.within("browser-tabs");
+        assert!(chips.try_find(9_usize).is_some(), "the ten tabs");
+        assert!(chips.try_find(10_usize).is_none(), "and no new one");
     });
 
     ui.click("browser-more");
@@ -1051,4 +1057,307 @@ fn a_rho_without_a_browser_greys_browser_out() {
         assert!(!is_visible(window, "panel-tab-browser"));
         assert!(is_visible(window, "panel-surface-list"));
     });
+}
+
+/// Drags the right panel's edge so the panel is `width` wide.
+fn drag_panel_to(ui: &mut Harness, width: Pixels) {
+    let edge = ui.bounds_of("right-panel");
+    let from = point(edge.left() + px(2.), edge.center().y);
+    let to = point(edge.right() - width, from.y);
+    ui.act(|w, cx| w.drag(from, to, cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.frame();
+}
+
+/// The toolbar's controls in order, by their element ids, with where each
+/// is drawn: back and forward only while they fit.
+fn toolbar_parts(ui: &mut Harness) -> Vec<(&'static str, Bounds<Pixels>)> {
+    let ids = [
+        "browser-back",
+        "browser-forward",
+        "browser-reload",
+        "browser-url-field",
+        "browser-url",
+        "browser-hand-back",
+        "browser-take-over",
+        "browser-more",
+    ];
+    ui.cx
+        .update_window(ui.window, |_, window, _| {
+            ids.into_iter()
+                .filter(|id| is_visible(window, *id))
+                .map(|id| (id, window.find(id).bounds()))
+                .collect()
+        })
+        .expect("window is open")
+}
+
+/// Whether the toolbar's `parts` sit side by side inside `panel`, none
+/// cut off or over another.
+fn fit_side_by_side(parts: &[(&str, Bounds<Pixels>)], panel: Bounds<Pixels>) -> bool {
+    parts
+        .windows(2)
+        .all(|pair| pair[0].1.right() <= pair[1].1.left())
+        && parts
+            .iter()
+            .all(|(_, bounds)| bounds.left() >= panel.left() && bounds.right() <= panel.right())
+}
+
+/// What the toolbar keeps at a width.
+#[derive(Clone, Copy, Debug)]
+struct Toolbar {
+    /// Take over or Hand back shows its label.
+    labelled: bool,
+    /// Back and forward show.
+    steps: bool,
+    /// The address's width.
+    address: Pixels,
+}
+
+/// At every width of the panel, down to its narrowest, Take over or Hand
+/// back and the overflow menu stay in it, nothing cut off or overlapping:
+/// first the switch drops its label, then back and forward go into the
+/// menu, where Back still goes back. Each gives way only once the address
+/// is within a rem of its least, so the toolbar keeps all that fits.
+#[test]
+fn the_toolbar_keeps_its_switch_and_menu_at_every_width() {
+    let (mut ui, _key) = browse("browser-toolbar");
+    let rem = ui
+        .cx
+        .update_window(ui.window, |_, window, _| window.rem_size())
+        .expect("window is open");
+    let address_most = (BrowserSurface::ADDRESS_MIN + rems(1.)).to_pixels(rem);
+    for driver in ["browser-take-over", "browser-hand-back"] {
+        if driver == "browser-hand-back" {
+            drag_panel_to(&mut ui, px(384.));
+            take_over(&mut ui);
+        }
+        // Widest first.
+        let mut toolbars = Vec::new();
+        for width in (256_u16..=384).rev().step_by(8) {
+            let width = px(f32::from(width));
+            drag_panel_to(&mut ui, width);
+            let parts = toolbar_parts(&mut ui);
+            let panel = ui.bounds_of("right-panel");
+            assert!(
+                fit_side_by_side(&parts, panel),
+                "{driver} at {width:?}: {parts:?} in {panel:?}"
+            );
+            let part = |ids: &[&str]| {
+                parts
+                    .iter()
+                    .find(|(part, _)| ids.contains(part))
+                    .map(|(_, bounds)| bounds.size)
+            };
+            let switch = part(&[driver]).expect("the switch shows");
+            assert!(part(&["browser-more"]).is_some(), "the menu shows");
+            // The field while the person drives, its read-only form else.
+            let address = part(&["browser-url-field", "browser-url"])
+                .expect("the address shows")
+                .width;
+            toolbars.push(Toolbar {
+                labelled: switch.width > switch.height,
+                steps: part(&["browser-back"]).is_some(),
+                address,
+            });
+        }
+        // Each part gives way in turn, for good, and only once the
+        // address is within a rem of its least.
+        let gives_way = toolbars.windows(2).all(|pair| {
+            let (wider, next) = (pair[0], pair[1]);
+            (wider.labelled || !next.labelled)
+                && (wider.steps || !next.steps)
+                && (wider.steps || !wider.labelled)
+        });
+        assert!(gives_way, "{driver}: {toolbars:?}");
+        let kept_by: [fn(&Toolbar) -> bool; 2] =
+            [|toolbar| toolbar.labelled, |toolbar| toolbar.steps];
+        for keeps in kept_by {
+            let gave_way = toolbars.iter().any(|toolbar| !keeps(toolbar));
+            let last = toolbars.iter().rfind(|toolbar| keeps(toolbar));
+            assert!(
+                gave_way && last.is_some_and(|toolbar| toolbar.address <= address_most),
+                "{driver}: {toolbars:?}"
+            );
+        }
+        park_pointer(&mut ui);
+        ui.shot(if driver == "browser-hand-back" {
+            "narrowest-driving"
+        } else {
+            "narrowest"
+        });
+    }
+
+    ui.click("browser-more");
+    click_menu_item(&mut ui, "Back");
+    ui.wait_for_daemon("Back from the menu", |fake| {
+        actions(fake).last()
+            == Some(&BrowserCall::Navigate(
+                "tab-1".into(),
+                BrowserDestination::Back,
+            ))
+    });
+}
+
+/// New tab shows the tab at once, before the daemon answers: its chip, a
+/// skeleton of its page, and the address, which takes the keyboard. A URL
+/// typed meanwhile loads in the tab once the browser lists it, before or
+/// after the daemon answers, and + opens no second tab meanwhile. Reload,
+/// as back and forward, shows the tab loading from the click until the
+/// daemon answers.
+#[test]
+fn tab_actions_show_at_once() {
+    let (mut ui, _key) = browse("browser-at-once");
+    widen_panel(&mut ui);
+    take_over(&mut ui);
+    ui.fake().hold(Answers::BrowserActions);
+    ui.click("browser-new-tab");
+    ui.frame();
+    ui.act(|window, _| {
+        assert!(is_visible(window, "browser-blank"), "the empty page");
+        let chips = window.within("browser-tabs");
+        assert!(chips.try_find(1_usize).is_some(), "the new tab's chip");
+    });
+    park_pointer(&mut ui);
+    ui.shot("new-tab");
+    // One new tab at a time.
+    ui.act(|window, cx| {
+        assert!(!is_usable(window, "browser-new-tab"));
+        window.click("browser-new-tab", cx);
+    });
+    ui.act(|window, cx| window.input("example.test", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_daemon("New tab held", |fake| {
+        fake.waiting(Answers::BrowserActions) == 1
+    });
+    assert!(
+        !actions(ui.fake())
+            .iter()
+            .any(|call| matches!(call, BrowserCall::Tab(_) | BrowserCall::Navigate(..))),
+        "nothing acted yet"
+    );
+    ui.fake().release(Answers::BrowserActions);
+    ui.wait_for_session("the typed page in the new tab", |session| {
+        session.browser().is_some_and(|browser| {
+            browser.tabs.len() == 2 && browser.tabs[1].url == "https://example.test"
+        })
+    });
+    let tab = |tab: &str| tab.to_owned();
+    // After the take-over.
+    assert_eq!(
+        actions(ui.fake())[1..],
+        [
+            BrowserCall::Tab(BrowserTabAction::New),
+            BrowserCall::Navigate(
+                tab("tab-2"),
+                BrowserDestination::Url {
+                    url: "example.test".into()
+                }
+            ),
+        ]
+    );
+
+    ui.wait_until("the new tab on screen", |window, _, _| {
+        !is_visible(window, "browser-blank") && !is_visible(window, "browser-loading")
+    });
+    ui.fake().hold(Answers::BrowserActions);
+    ui.click("browser-reload");
+    ui.frame();
+    assert!(
+        ui.cx
+            .update_window(ui.window, |_, window, _| is_visible(
+                window,
+                "browser-loading"
+            ))
+            .expect("window is open"),
+        "the tab loads from the click"
+    );
+    ui.fake().release(Answers::BrowserActions);
+    ui.wait_until("the reload answered", |window, _, _| {
+        !is_visible(window, "browser-loading")
+    });
+
+    // The browser lists a new tab before its answer comes: its chip shows
+    // once, and the URL typed meanwhile loads in it.
+    ui.fake().hold(Answers::BrowserTabAnswers);
+    ui.click("browser-new-tab");
+    ui.act(|window, cx| window.input("third.test", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_session("the browser listing the third tab", |session| {
+        session
+            .browser()
+            .is_some_and(|browser| browser.tabs.len() == 3)
+    });
+    ui.frame();
+    ui.act(|window, _| {
+        assert!(is_visible(window, "browser-blank"));
+        let chips = window.within("browser-tabs");
+        assert!(chips.try_find(2_usize).is_some(), "the new tab's chip");
+        assert!(chips.try_find(3_usize).is_none(), "and no second one");
+    });
+    ui.fake().release(Answers::BrowserTabAnswers);
+    ui.wait_for_session("the typed page in the third tab", |session| {
+        session
+            .browser()
+            .is_some_and(|browser| browser.tabs[2].url == "https://third.test")
+    });
+}
+
+/// A new tab on its way lets go when it can't show. Closed before the
+/// daemon's answer came, it leaves the tab on screen showing again. After
+/// the person picks another tab and opens one more, the first's late
+/// answer never takes the second's place: a URL typed into the second
+/// loads there.
+#[test]
+fn a_new_tab_on_its_way_lets_go_when_it_cannot_show() {
+    let (mut ui, key) = browse("browser-new-tab-lets-go");
+    widen_panel(&mut ui);
+    take_over(&mut ui);
+    let tabs = |count: usize| {
+        move |session: &rho_ui_core::Session| {
+            session
+                .browser()
+                .is_some_and(|browser| browser.tabs.len() == count)
+        }
+    };
+
+    ui.fake().hold(Answers::BrowserTabAnswers);
+    ui.click("browser-new-tab");
+    ui.wait_for_session("the browser listing the new tab", tabs(2));
+    let mut closed = running(&["tab-1"], "tab-1");
+    closed.driver = BrowserDriver::User;
+    ui.fake().set_browser(&key.id, closed);
+    ui.wait_for_session("the new tab closed", tabs(1));
+    ui.fake().release(Answers::BrowserTabAnswers);
+    ui.wait_until("the tab on screen again", |window, _, _| {
+        !is_visible(window, "browser-blank") && is_visible(window, "browser-frame")
+    });
+
+    ui.fake().hold(Answers::BrowserTabAnswers);
+    ui.click("browser-new-tab");
+    ui.wait_for_session("the browser listing the first new tab", tabs(2));
+    click_chip(&mut ui, 0, 2);
+    ui.click("browser-new-tab");
+    ui.act(|window, cx| window.input("typed.test", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    // The connection sends the pick and the second New after the first
+    // New's answer, as rho answers them in turn.
+    ui.fake().release(Answers::BrowserTabAnswers);
+    ui.wait_for_session("the typed page in the second new tab", |session| {
+        session.browser().is_some_and(|browser| {
+            browser
+                .tabs
+                .get(2)
+                .is_some_and(|tab| tab.url == "https://typed.test")
+        })
+    });
+    let urls: Vec<String> = ui
+        .session()
+        .browser()
+        .map(|browser| browser.tabs.iter().map(|tab| tab.url.clone()).collect())
+        .unwrap_or_default();
+    assert!(
+        !urls[1].contains("typed.test"),
+        "the first new tab keeps its page: {urls:?}"
+    );
 }

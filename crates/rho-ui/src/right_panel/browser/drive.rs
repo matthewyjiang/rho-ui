@@ -3,7 +3,8 @@
 //! mouse, wheel, keys and input method on the
 //! frame, and the toolbar's and chips' calls. rho takes input only while a
 //! person drives; everything here waits for the session's next browser
-//! event to show what it did, as the daemon says.
+//! event to show what it did, as the daemon says, but a new tab and a
+//! load, which show from the click.
 //!
 //! With the frame focused and the person driving, every key goes to the
 //! page but Esc, which gives the keyboard back to rho-ui, and paste, which
@@ -16,14 +17,14 @@ use std::{future::Future, ops::Range, time::Duration};
 use web_time::Instant;
 
 use gpui_kit::{
-    App, Bounds, Context, EntityInputHandler, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollDelta, ScrollEvent, SharedString, Task, UTF16Selection, Window,
+    App, Bounds, Context, EntityInputHandler, FocusHandle, Focusable as _, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Task, UTF16Selection, Window,
 };
 use rho_ui_core::{
     BrowserDestination, BrowserDriver, BrowserInput, BrowserInputs, BrowserKeyAction,
     BrowserModifiers, BrowserMouseAction, BrowserMouseButton, BrowserSizing, BrowserState,
-    BrowserTabAction, BrowserViewport, Daemon, DaemonError, SessionId,
+    BrowserTab, BrowserTabAction, BrowserViewport, Daemon, DaemonError, SessionBrowser, SessionId,
 };
 
 use super::BrowserSurface;
@@ -72,7 +73,36 @@ pub(super) struct Driving {
     /// A URL the person typed with no tab to load it in, shown in the
     /// address while the browser starts for them and a new tab opens it.
     pub(super) opening: Option<String>,
+    /// A tab the person opened that the browser doesn't list yet: its chip,
+    /// an empty page and the address show at once, as a local browser's do.
+    pub(super) new_tab: Option<NewTab>,
+    /// How many tabs the person opened, each [`NewTab`]'s ticket, so the
+    /// answer for one never fills in another.
+    opened_tabs: u64,
+    /// The tab the person sent back, forward, reloading or to a URL: it
+    /// shows loading from the click until the daemon answers.
+    pub(super) loading: Option<String>,
     sizing: Sizing,
+}
+
+/// A tab the person opened, on its way.
+pub(super) struct NewTab {
+    /// Which of the person's new tabs it is.
+    ticket: u64,
+    /// The tabs the browser listed when the person opened it: one it lists
+    /// before the daemon answers is the new tab, its chip not shown twice.
+    before: Vec<String>,
+    /// The tabs the browser listed since, not in `before`: the new tab, if
+    /// gone again by the time the daemon answers, closed before it showed.
+    /// One that opened and closed between two of the session's browser
+    /// events goes unseen, and stays on its way until the person picks a
+    /// tab or hands back.
+    seen: Vec<String>,
+    /// The tab, once the daemon answered with it.
+    opened: Option<String>,
+    /// A URL typed into the address meanwhile, which loads in the tab once
+    /// the browser lists it.
+    typed: Option<String>,
 }
 
 /// The person's tabs sized to the frame's box. rho asks a client to send
@@ -115,6 +145,11 @@ enum Refusal {
 }
 
 impl Driving {
+    /// A URL typed for the new tab on its way, which loads once it shows.
+    pub(super) fn typed_for_new_tab(&self) -> Option<String> {
+        self.new_tab.as_ref()?.typed.clone()
+    }
+
     pub(super) fn new(cx: &mut Context<'_, BrowserSurface>) -> Self {
         Self {
             focus: cx.focus_handle(),
@@ -127,6 +162,9 @@ impl Driving {
             refused: None,
             url_refused: None,
             opening: None,
+            new_tab: None,
+            opened_tabs: 0,
+            loading: None,
             sizing: Sizing::default(),
         }
     }
@@ -246,19 +284,38 @@ impl BrowserSurface {
     /// Takes the tab on screen to `to`. A refused URL says why under the
     /// address.
     pub(super) fn navigate(&mut self, to: BrowserDestination, cx: &mut Context<'_, Self>) {
-        let Some(tab) = self
+        if let Some(tab) = self
             .browser(cx)
             .and_then(|browser| self.shown_tab(&browser))
-        else {
-            return;
-        };
+        {
+            self.navigate_tab(tab, to, cx);
+        }
+    }
+
+    /// Takes tab `tab` to `to`, which shows loading until the daemon
+    /// answers. A refused URL says why under the address.
+    fn navigate_tab(&mut self, tab: String, to: BrowserDestination, cx: &mut Context<'_, Self>) {
         let shows = match to {
             BrowserDestination::Url { .. } => Refusal::Address,
             _ => Refusal::Status,
         };
-        self.act(shows, cx, move |daemon, session| async move {
-            daemon.navigate_browser(&session, &tab, to).await
-        });
+        let (to_tab, loaded) = (tab.clone(), tab.clone());
+        let went =
+            self.act_then(
+                shows,
+                cx,
+                move |daemon, session| async move {
+                    daemon.navigate_browser(&session, &to_tab, to).await
+                },
+                move |this, _, _| {
+                    if this.driving.loading.as_ref() == Some(&loaded) {
+                        this.driving.loading = None;
+                    }
+                },
+            );
+        if went {
+            self.driving.loading = Some(tab);
+        }
     }
 
     /// Loads `url`, typed into the address: in the tab on screen while the
@@ -266,6 +323,11 @@ impl BrowserSurface {
     /// browser, it takes the browser over first, which starts one that
     /// isn't running: rho answers once it runs, the person driving.
     pub(super) fn enter_url(&mut self, url: String, cx: &mut Context<'_, Self>) {
+        // The new tab on its way loads it once it shows.
+        if let Some(new_tab) = &mut self.driving.new_tab {
+            new_tab.typed = Some(url);
+            return;
+        }
         let browser = self.browser(cx);
         let driving = self.driving(cx);
         if driving
@@ -297,14 +359,119 @@ impl BrowserSurface {
         });
     }
 
-    /// Opens, closes or switches to a tab. The panel follows the
-    /// browser's current tab again, which a new one becomes, though a
-    /// browser call's Show asked for another.
+    /// Closes or switches to a tab, and drops a new tab on its way: it shows
+    /// as any tab once the browser lists it. The panel follows the
+    /// browser's current tab again, though a browser call's Show asked for
+    /// another.
     pub(super) fn tab(&mut self, action: BrowserTabAction, cx: &mut Context<'_, Self>) {
         self.viewing = None;
+        self.driving.new_tab = None;
         self.act(Refusal::Status, cx, move |daemon, session| async move {
-            daemon.browser_tab(&session, action).await.map(drop)
+            daemon.browser_tab(&session, action).await
         });
+    }
+
+    /// Opens a new tab, whose chip, empty page and address show at once,
+    /// the address taking the keyboard: once the browser lists the tab, it
+    /// shows as any tab and loads what was typed meanwhile, or the refusal
+    /// says why. One opens at a time.
+    pub(super) fn open_tab(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.driving.new_tab.is_some() {
+            return;
+        }
+        let before = self
+            .browser(cx)
+            .map(|browser| browser.tabs.into_iter().map(|tab| tab.tab).collect())
+            .unwrap_or_default();
+        let ticket = self.driving.opened_tabs + 1;
+        let went =
+            self.act_then(
+                Refusal::Status,
+                cx,
+                |daemon, session| async move {
+                    daemon.browser_tab(&session, BrowserTabAction::New).await
+                },
+                move |this, answer, cx| {
+                    let Some(new_tab) =
+                        (this.driving.new_tab.as_mut()).filter(|new_tab| new_tab.ticket == ticket)
+                    else {
+                        return;
+                    };
+                    match answer {
+                        Ok(Some(opened)) => new_tab.opened = Some(opened.clone()),
+                        _ => this.driving.new_tab = None,
+                    }
+                    // The browser may have listed the tab before the answer.
+                    this.sync(cx);
+                },
+            );
+        if !went {
+            return;
+        }
+        self.viewing = None;
+        self.driving.url_refused = None;
+        self.driving.opened_tabs = ticket;
+        self.driving.new_tab = Some(NewTab {
+            ticket,
+            before,
+            seen: Vec::new(),
+            opened: None,
+            typed: None,
+        });
+        let field = self.url_input(window, cx);
+        field.update(cx, |field, cx| field.set_value("", window, cx));
+        window.focus(&field.focus_handle(cx), cx);
+    }
+
+    /// Once the browser lists the new tab on its way, shows it as any tab,
+    /// loading what the person typed meanwhile. A browser that stopped
+    /// shows why instead, and a tab that closed before it could show, the
+    /// tab on screen.
+    pub(super) fn settle_new_tab(
+        &mut self,
+        browser: Option<&SessionBrowser>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(new_tab) = &mut self.driving.new_tab else {
+            return;
+        };
+        let Some(browser) = browser.filter(|browser| browser.state == BrowserState::Running) else {
+            self.driving.new_tab = None;
+            return;
+        };
+        let listed = |tab: &String| browser.tabs.iter().any(|shown| shown.tab == *tab);
+        for shown in &browser.tabs {
+            if !new_tab.before.contains(&shown.tab) && !new_tab.seen.contains(&shown.tab) {
+                new_tab.seen.push(shown.tab.clone());
+            }
+        }
+        let Some(opened) = new_tab.opened.clone() else {
+            return;
+        };
+        if listed(&opened) {
+            let typed = new_tab.typed.take();
+            self.driving.new_tab = None;
+            if let Some(url) = typed {
+                self.navigate_tab(opened, BrowserDestination::Url { url }, cx);
+            }
+        } else if new_tab.seen.contains(&opened) {
+            // Closed before it could show.
+            self.driving.new_tab = None;
+        }
+    }
+
+    /// Whether the chips leave `tab` out: the browser listed it before the
+    /// daemon answered with the new tab on its way, whose chip it is.
+    pub(super) fn hides(&self, tab: &BrowserTab) -> bool {
+        self.driving
+            .new_tab
+            .as_ref()
+            .is_some_and(|new_tab| !new_tab.before.contains(&tab.tab))
+    }
+
+    /// Whether `tab` loads, as the browser says or from the person's click.
+    pub(super) fn loads(&self, tab: &BrowserTab) -> bool {
+        tab.loading || self.driving.loading.as_ref() == Some(&tab.tab)
     }
 
     /// Closes the session's browser, tabs and all.
@@ -316,14 +483,26 @@ impl BrowserSurface {
 
     /// Runs `call` with the session's daemon; a refusal says why where
     /// `shows` says. What it did shows in the session's next browser event.
-    fn act<F: Future<Output = Result<(), DaemonError>> + 'static>(
+    fn act<T: 'static, F: Future<Output = Result<T, DaemonError>> + 'static>(
         &mut self,
         shows: Refusal,
         cx: &mut Context<'_, Self>,
         call: impl FnOnce(Daemon, SessionId) -> F,
     ) {
+        self.act_then(shows, cx, call, |_, _, _| {});
+    }
+
+    /// [`Self::act`], `then` taking the daemon's answer first. Whether the
+    /// call went: not with the session's view gone.
+    fn act_then<T: 'static, F: Future<Output = Result<T, DaemonError>> + 'static>(
+        &mut self,
+        shows: Refusal,
+        cx: &mut Context<'_, Self>,
+        call: impl FnOnce(Daemon, SessionId) -> F,
+        then: impl FnOnce(&mut Self, &Result<T, DaemonError>, &mut Context<'_, Self>) + 'static,
+    ) -> bool {
         let Some((daemon, session)) = followed(&self.view, cx) else {
-            return;
+            return false;
         };
         match shows {
             Refusal::Status => self.driving.refused = None,
@@ -332,13 +511,18 @@ impl BrowserSurface {
         let answer = call(daemon, session);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
-            if answer.is_ok() && matches!(shows, Refusal::Status) {
-                return;
-            }
-            let why = answer
-                .err()
-                .map(|error| SharedString::from(error.to_string()));
             let _ = this.update(cx, |this, cx| {
+                then(this, &answer, cx);
+                cx.notify();
+                // A Status action that went shows in the next browser
+                // event, and leaves alone a refusal shown since and a
+                // take-over on its way.
+                if answer.is_ok() && matches!(shows, Refusal::Status) {
+                    return;
+                }
+                let why = answer
+                    .err()
+                    .map(|error| SharedString::from(error.to_string()));
                 // A refused take-over leaves the browser to whoever drives.
                 if !this.driving(cx) {
                     if let Sizing::TakingOver { .. } = this.driving.sizing {
@@ -353,11 +537,11 @@ impl BrowserSurface {
                         this.driving.opening = None;
                     }
                 }
-                cx.notify();
             });
         })
         .detach();
         cx.notify();
+        true
     }
 
     /// Sends `input` to the tab on screen, after the inputs before it and
@@ -460,6 +644,8 @@ impl BrowserSurface {
         self.driving.moved = None;
         self.driving.move_sent = None;
         self.driving.marked = None;
+        self.driving.new_tab = None;
+        self.driving.loading = None;
         // A take-over this view waits on outlasts the agent driving.
         if !matches!(self.driving.sizing, Sizing::TakingOver { .. }) {
             self.driving.sizing = Sizing::Idle;

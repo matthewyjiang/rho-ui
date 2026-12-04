@@ -160,8 +160,6 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         ArrowLeftRight,
-        // The browser's Take over (`right_panel/browser/chrome.rs`).
-        Hand,
         Webhook,
         GitBranch,
         GitFork,

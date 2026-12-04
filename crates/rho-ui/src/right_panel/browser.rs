@@ -37,7 +37,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, img, rems, size, transparent_black, AnyElement, App, AppContext as _, AsyncApp,
-    Bounds, Context, DevicePixels, DispatchPhase, ElementInputHandler, Entity, ImageSource,
+    Bounds, Context, DevicePixels, DispatchPhase, Div, ElementInputHandler, Entity, ImageSource,
     InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit,
     ParentElement as _, Pixels, Render, SharedString, Size, Styled, StyledImage as _, Subscription,
     Task, WeakEntity, Window,
@@ -94,6 +94,8 @@ pub(crate) struct BrowserSurface {
     /// The address field while the person drives, made the first time.
     url: Option<Entity<InputState>>,
     url_typed: Option<Subscription>,
+    /// What fits in the toolbar at its width as last laid out.
+    toolbar_room: Rc<Cell<chrome::Room>>,
 }
 
 /// A watch of one of the session's tabs, on one connection to its daemon.
@@ -146,6 +148,7 @@ impl BrowserSurface {
             viewing: None,
             url: None,
             url_typed: None,
+            toolbar_room: Rc::default(),
         }
     }
 
@@ -175,11 +178,11 @@ impl BrowserSurface {
         self.view.upgrade()?.read(cx).browser().cloned()
     }
 
-    /// The tab to show of `browser`, while it runs: the one a browser
-    /// call's Show asked for until the agent moves, else the agent's, else
-    /// the first.
+    /// The tab to show of `browser`, while it runs and no new tab the
+    /// person opened is on its way: the one a browser call's Show asked
+    /// for until the agent moves, else the agent's, else the first.
     fn shown_tab(&self, browser: &SessionBrowser) -> Option<String> {
-        if browser.state != BrowserState::Running {
+        if browser.state != BrowserState::Running || self.driving.new_tab.is_some() {
             return None;
         }
         let listed = |tab: &String| browser.tabs.iter().any(|listed| listed.tab == *tab);
@@ -202,6 +205,9 @@ impl BrowserSurface {
     pub(super) fn view_tab(&mut self, tab: String, cx: &mut Context<'_, Self>) {
         let agent_on = self.browser(cx).and_then(|browser| browser.current);
         self.viewing = Some(Viewing { tab, agent_on });
+        // A tab picked after New tab replaces it: the new tab shows as its
+        // own chip once the browser lists it.
+        self.driving.new_tab = None;
         self.sync(cx);
     }
 
@@ -216,6 +222,7 @@ impl BrowserSurface {
             self.stop_driving();
         }
         let browser = self.browser(cx);
+        self.settle_new_tab(browser.as_ref(), cx);
         // A refused address goes with the field that showed it.
         if !driving && !takes_address(browser.as_ref()) && self.driving.opening.is_none() {
             self.driving.url_refused = None;
@@ -502,6 +509,16 @@ impl BrowserSurface {
         .size_full()
     }
 
+    /// A new tab's page before the browser lists it: a skeleton of the
+    /// page, in the ring that says the person drives.
+    fn blank_page(cx: &Context<'_, Self>) -> AnyElement {
+        page_box(BrowserDriver::User, cx)
+            .id("browser-blank")
+            .test_support()
+            .child(Skeleton::new().size_full())
+            .into_any_element()
+    }
+
     /// The tab's frame, placed as [`Self::drawn`] says, or while none has
     /// come, a skeleton of it, or why it can't come.
     fn view(
@@ -511,8 +528,6 @@ impl BrowserSurface {
         window: &Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let driving = driver == BrowserDriver::User;
         let state = self.watch.as_ref().map(|watch| &watch.state);
         let placed = self.drawn(cx).zip(self.frame_box.get());
         let content = match (self.frames.of(tab), state) {
@@ -567,23 +582,13 @@ impl BrowserSurface {
                 .child(Spinner::new())
                 .into_any_element(),
         };
-        div()
+        page_box(driver, cx)
             .id("browser-view")
             .test_support()
             .key_context(drive::KEY_CONTEXT)
             .track_focus(&self.driving.focus)
             .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
             .relative()
-            .flex_1()
-            .min_h_0()
-            .bg(theme.muted)
-            .map(framed)
-            // The person drives: a ring says their input goes to the page.
-            .border_color(if driving {
-                theme.success
-            } else {
-                transparent_black()
-            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
@@ -611,6 +616,21 @@ impl BrowserSurface {
 /// sized to.
 fn framed<E: Styled>(element: E) -> E {
     element.p(space::SIBLING).border_2()
+}
+
+/// The box a tab's page fills, [`framed`], ringed while the person drives
+/// (`driver`) to say their input goes to the page.
+fn page_box(driver: BrowserDriver, cx: &App) -> Div {
+    let theme = cx.theme();
+    framed(div())
+        .flex_1()
+        .min_h_0()
+        .bg(theme.muted)
+        .border_color(if driver == BrowserDriver::User {
+            theme.success
+        } else {
+            transparent_black()
+        })
 }
 
 /// The width over the height of a frame of `sides`.
@@ -833,20 +853,21 @@ impl Render for BrowserSurface {
             .as_ref()
             .filter(|browser| browser.state == BrowserState::Running || driving)
             .map(|browser| browser.driver);
-        let loading = tab.is_some_and(|tab| tab.loading);
+        // A tab the person opened shows at once, before the browser lists
+        // it: its chip, an empty page and the address.
+        let new_tab = self.driving.new_tab.is_some();
+        let loading = tab.is_some_and(|tab| self.loads(tab));
         let tab = tab.cloned();
         let toolbar = self.toolbar(tab.as_ref(), driver, line, window, cx);
         let chips = running
-            .filter(|browser| !browser.tabs.is_empty())
-            .map(|browser| {
-                let shown = shown.as_deref().unwrap_or_default();
-                Self::chips(browser, shown, window, cx)
-            });
+            .filter(|browser| !browser.tabs.is_empty() || new_tab)
+            .map(|browser| self.chips(browser, shown.as_deref(), window, cx));
         // Only a tab on screen takes the person's input.
         let on_tab = driver.filter(|_| shown.is_some());
         let measure = self.measure(on_tab.unwrap_or(BrowserDriver::Agent), window, cx);
         let body = match shown.as_deref() {
             Some(tab) => self.view(tab, driver.unwrap_or(BrowserDriver::Agent), window, cx),
+            None if new_tab => Self::blank_page(cx),
             None => no_tab(browser.as_ref(), driving.then(|| Self::open_tab_button(cx))),
         };
         // The frame's box, measured over whatever the body shows.

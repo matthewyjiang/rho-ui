@@ -1903,6 +1903,12 @@ impl Service for Fake {
         params: BrowserNavigateParams,
     ) -> Result<BrowserNavigateResponse, RpcError> {
         let call = BrowserCall::Navigate(params.tab.clone(), params.to.clone());
+        let wait = self
+            .lock()
+            .answer_holds
+            .of(Answers::BrowserActions)
+            .arrive();
+        hold::released(wait).await?;
         self.lock()
             .drive_browser(&params.session, call, |browser| {
                 super::browser::navigate(browser, &params.tab, &params.to)
@@ -1912,11 +1918,23 @@ impl Service for Fake {
 
     async fn browser_tab(&self, params: BrowserTabParams) -> Result<BrowserTabResponse, RpcError> {
         let call = BrowserCall::Tab(params.action.clone());
+        let wait = self
+            .lock()
+            .answer_holds
+            .of(Answers::BrowserActions)
+            .arrive();
+        hold::released(wait).await?;
         let opened = self
             .lock()
             .drive_browser(&params.session, call, |browser| {
                 super::browser::tab(browser, &params.action)
             })?;
+        let wait = self
+            .lock()
+            .answer_holds
+            .of(Answers::BrowserTabAnswers)
+            .arrive();
+        hold::released(wait).await?;
         Ok(BrowserTabResponse::new(opened))
     }
 

@@ -23,6 +23,14 @@ pub enum Answers {
     /// `rho/session/attach`, followed once released, as on a slow link:
     /// its replay holds what the session published meanwhile.
     Attaches,
+    /// A person's `rho/browser/navigate` and `rho/browser/tab`, acted on
+    /// and answered once released, as a page that loads slowly is, or a
+    /// daemon slow to get to them.
+    BrowserActions,
+    /// A person's `rho/browser/tab`, acted on at once and answered once
+    /// released, as over a slow link: the session's browser event shows
+    /// the tab before the answer comes.
+    BrowserTabAnswers,
     /// `rho/browser/control` taking over a browser that isn't running,
     /// answered once released, as a slow start or download is: the browser
     /// shows starting meanwhile.
@@ -70,7 +78,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 15]);
+pub(super) struct Holds([Hold; 17]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -90,6 +98,8 @@ impl Holds {
             Answers::ToolOutputs => 12,
             Answers::Configures => 13,
             Answers::Updates => 14,
+            Answers::BrowserActions => 15,
+            Answers::BrowserTabAnswers => 16,
         };
         &self.0[index]
     }
