@@ -73,8 +73,12 @@ pub(crate) enum Pick {
         runtime: Runtime,
         model: Option<ModelRef>,
     },
-    /// The model the sessions it starts open on; `None` for the config's.
-    Started(Option<ModelRef>),
+    /// What the sessions it starts run on: `runtime`, on `model`, or with
+    /// `None`, the runtime's default, for rho's loop the config's model.
+    Started {
+        runtime: Runtime,
+        model: Option<ModelRef>,
+    },
 }
 
 /// Whose model the list picks.
@@ -82,12 +86,26 @@ pub(crate) enum Pick {
 pub(super) enum Target {
     /// The session's own.
     Session,
-    /// The sessions it starts: `chosen`, or with `None`, the config's
-    /// model, which `default` names once the daemon said.
+    /// The sessions it starts, on `runtime` (`None` for one this client
+    /// can't name) and `model`. Without a model on rho's loop they take
+    /// the config's, which `default` names once known. With `runtimes`,
+    /// any runtime the daemon lists.
     Started {
-        chosen: Option<ModelRef>,
+        runtime: Option<Runtime>,
+        model: Option<ModelRef>,
         default: Option<SharedString>,
+        runtimes: StartedRuntimes,
     },
+}
+
+/// Whether the daemon runs the sessions a session starts on other runtimes
+/// than rho's own loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartedRuntimes {
+    /// It names `started_session_runtimes`.
+    Any,
+    /// An earlier daemon: rho's loop alone.
+    RhoOnly,
 }
 
 /// What the list shows.
@@ -184,15 +202,27 @@ impl Catalog {
     fn sections(&self) -> Vec<Section> {
         match &self.target {
             Target::Session => self.own_sections(),
-            Target::Started { default, .. } => self.started_sections(default.clone()),
+            Target::Started {
+                default, runtimes, ..
+            } => self.started_sections(default.clone(), *runtimes),
         }
     }
 
     /// `Default`, then the models the session offers, which the daemon
-    /// takes for the sessions it starts.
-    fn started_sections(&self, default: Option<SharedString>) -> Vec<Section> {
-        let pick = |model: &ModelRef| Some(Pick::Started(Some(model.clone())));
-        vec![
+    /// takes for the sessions it starts on rho's loop; then, from a daemon
+    /// that runs them on others, each other runtime's.
+    fn started_sections(
+        &self,
+        default: Option<SharedString>,
+        runtimes: StartedRuntimes,
+    ) -> Vec<Section> {
+        let rho = |model: &ModelRef| {
+            Some(Pick::Started {
+                runtime: Runtime::Rho,
+                model: Some(model.clone()),
+            })
+        };
+        let mut sections = vec![
             Section {
                 heading: None,
                 rows: vec![Row::Default {
@@ -201,12 +231,28 @@ impl Catalog {
             },
             Section {
                 heading: Some(Heading {
-                    runtime: self.own_runtime,
+                    runtime: Runtime::Rho,
                     state: HeadingState::Open,
                 }),
-                rows: by_provider(&self.own, pick),
+                rows: by_provider(&self.own, rho),
             },
-        ]
+        ];
+        if let (StartedRuntimes::Any, Listing::Listed(listed)) = (runtimes, &self.runtimes) {
+            sections.extend(
+                listed
+                    .listed
+                    .iter()
+                    .filter(|info| info.runtime() != Runtime::Rho)
+                    .map(|info| {
+                        let runtime = info.runtime();
+                        other_section(info, &listed.rho_models, |model| Pick::Started {
+                            runtime,
+                            model: model.cloned(),
+                        })
+                    }),
+            );
+        }
+        sections
     }
 
     fn own_sections(&self) -> Vec<Section> {
@@ -247,67 +293,46 @@ impl Catalog {
 
     fn section(&self, info: &RuntimeInfo, runtimes: &Runtimes) -> Section {
         let runtime = info.runtime();
-        let is_own = runtime == self.own_runtime;
-        // An open session's runtime is fixed: the others fold to their
-        // heading, for new sessions only, or with why none can run there.
-        if !is_own && runtimes.scope != Scope::Draft {
-            let (state, rows) = match info.unavailable() {
-                Some(why) => (
-                    HeadingState::Refused,
-                    vec![Row::Reason(why.to_owned().into())],
-                ),
-                None => (HeadingState::NewSessionsOnly, Vec::new()),
-            };
-            return Section {
-                heading: Some(Heading { runtime, state }),
-                rows,
-            };
-        }
-        let reason = if is_own {
-            runtimes.engine.unavailable(Capability::SwitchModel)
-        } else {
-            info.unavailable()
-        };
-        let pick = |model: Option<&ModelRef>| {
-            if reason.is_some() {
-                return None;
+        if runtime != self.own_runtime {
+            // An open session's runtime is fixed: the others fold to their
+            // heading, for new sessions only, or with why none can run
+            // there.
+            if runtimes.scope != Scope::Draft {
+                let (state, rows) = match info.unavailable() {
+                    Some(why) => (
+                        HeadingState::Refused,
+                        vec![Row::Reason(why.to_owned().into())],
+                    ),
+                    None => (HeadingState::NewSessionsOnly, Vec::new()),
+                };
+                return Section {
+                    heading: Some(Heading { runtime, state }),
+                    rows,
+                };
             }
-            Some(match (is_own, model) {
-                (true, Some(model)) => Pick::Model(model.clone()),
-                (true, None) => return None,
-                (false, model) => Pick::Runtime {
-                    runtime,
-                    model: model.cloned(),
-                },
-            })
-        };
-        let models: Cow<'_, [ModelChoice]> = match (is_own, info.models()) {
-            (true, RuntimeModels::Listed { models, .. }) => own_listed(&self.own, models).into(),
-            (true, _) => (&self.own[..]).into(),
-            (false, RuntimeModels::Session) => (&runtimes.rho_models[..]).into(),
-            (false, RuntimeModels::Listed { models, .. }) => (&models[..]).into(),
-            (false, RuntimeModels::Unlisted) => (&[][..]).into(),
+            return other_section(info, &runtimes.rho_models, |model| Pick::Runtime {
+                runtime,
+                model: model.cloned(),
+            });
+        }
+        let reason = runtimes.engine.unavailable(Capability::SwitchModel);
+        let pick = |model: &ModelRef| reason.is_none().then(|| Pick::Model(model.clone()));
+        let models: Cow<'_, [ModelChoice]> = match info.models() {
+            RuntimeModels::Listed { models, .. } => own_listed(&self.own, models).into(),
+            RuntimeModels::Session | RuntimeModels::Unlisted => (&self.own[..]).into(),
         };
         let mut rows: Vec<Row> = reason
             .map(|why| Row::Reason(why.to_owned().into()))
             .into_iter()
             .collect();
-        match (runtime, info.models()) {
-            (Runtime::Rho, _) => rows.extend(by_provider(&models, |model| pick(Some(model)))),
-            // One that names no models opens on its own default, which only
-            // a runtime this machine runs can.
-            (_, RuntimeModels::Unlisted) if !is_own && info.unavailable().is_none() => {
-                rows.push(Row::Model {
-                    label: "Default".into(),
-                    model: None,
-                    pick: pick(None),
-                });
-            }
-            _ => rows.extend(
+        if matches!(info.models(), RuntimeModels::Session) {
+            rows.extend(by_provider(&models, pick));
+        } else {
+            rows.extend(
                 models
                     .iter()
-                    .map(|choice| model_row(choice, pick(Some(choice.model())))),
-            ),
+                    .map(|choice| model_row(choice, pick(choice.model()))),
+            );
         }
         let state = if reason.is_some() {
             HeadingState::Refused
@@ -324,12 +349,67 @@ impl Catalog {
     fn is_checked(&self, row: &Row) -> bool {
         match (&self.target, row) {
             (Target::Session, Row::Model { model, .. }) => model.as_ref() == Some(&self.current),
-            (Target::Started { chosen, .. }, Row::Model { model, .. }) => {
-                model.is_some() && model == chosen
+            // A row of the runtime and model chosen; one that can't be
+            // picked can't be the choice either.
+            (
+                Target::Started {
+                    runtime: chosen_runtime,
+                    model: chosen,
+                    ..
+                },
+                Row::Model {
+                    pick: Some(Pick::Started { runtime, model }),
+                    ..
+                },
+            ) => *chosen_runtime == Some(*runtime) && chosen == model,
+            (Target::Started { runtime, model, .. }, Row::Default { .. }) => {
+                *runtime == Some(Runtime::Rho) && model.is_none()
             }
-            (Target::Started { chosen, .. }, Row::Default { .. }) => chosen.is_none(),
             _ => false,
         }
+    }
+}
+
+/// The section of a runtime that isn't the session's own, whose rows
+/// `pick` what they name: its models, rho's (`rho_models`) under their
+/// providers, or for a runtime that names none, its own default. One this
+/// machine can't run says why, and picks nothing.
+fn other_section(
+    info: &RuntimeInfo,
+    rho_models: &[ModelChoice],
+    pick: impl Fn(Option<&ModelRef>) -> Pick,
+) -> Section {
+    let runtime = info.runtime();
+    let reason = info.unavailable();
+    let pick = |model: Option<&ModelRef>| reason.is_none().then(|| pick(model));
+    let mut rows: Vec<Row> = reason
+        .map(|why| Row::Reason(why.to_owned().into()))
+        .into_iter()
+        .collect();
+    match info.models() {
+        RuntimeModels::Session => rows.extend(by_provider(rho_models, |model| pick(Some(model)))),
+        RuntimeModels::Listed { models, .. } => rows.extend(
+            models
+                .iter()
+                .map(|choice| model_row(choice, pick(Some(choice.model())))),
+        ),
+        // It opens on its own default, which only a runtime this machine
+        // runs can.
+        RuntimeModels::Unlisted if reason.is_none() => rows.push(Row::Model {
+            label: "Default".into(),
+            model: None,
+            pick: pick(None),
+        }),
+        RuntimeModels::Unlisted => {}
+    }
+    let state = if reason.is_some() {
+        HeadingState::Refused
+    } else {
+        HeadingState::Open
+    };
+    Section {
+        heading: Some(Heading { runtime, state }),
+        rows,
     }
 }
 
@@ -472,7 +552,7 @@ pub(super) fn lane(glyph: Option<Icon>, content: impl IntoElement) -> Div {
 }
 
 /// A runtime's glyph in the list's headings.
-fn glyph(runtime: Runtime) -> Lucide {
+pub(super) fn glyph(runtime: Runtime) -> Lucide {
     match runtime {
         Runtime::Rho => Lucide::Bot,
         Runtime::ClaudeCode => Lucide::Asterisk,
@@ -695,7 +775,10 @@ impl ModelList {
         }
         let pick = |row: &Row| match row {
             Row::Model { pick, .. } => pick.clone(),
-            Row::Default { .. } => Some(Pick::Started(None)),
+            Row::Default { .. } => Some(Pick::Started {
+                runtime: Runtime::Rho,
+                model: None,
+            }),
             Row::Heading(_) | Row::Provider(_) | Row::Reason(_) => None,
         };
         let row = self.row(ix)?;

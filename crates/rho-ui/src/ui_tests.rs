@@ -9349,31 +9349,15 @@ fn a_new_session_can_work_in_a_new_worktree() {
     ui.click(main_row);
     ui.wait_until("back in it", in_checkout(&main, Checkout::NewWorktree));
 
-    // With Plan mode set in the draft, and Supervised for the sessions it
-    // starts, the first message starts a session in a new worktree with both.
-    let supervised = Some(StartedMode::Chosen(PermissionMode::Supervised));
-    ui.click("config-mode");
-    click_label(&mut ui, "Plan");
-    ui.wait_until("Plan mode in the draft", |_, cx, app| {
-        app.draft()
-            .and_then(|draft| draft.read(cx).session().and_then(permission_mode))
-            == Some(PermissionMode::Plan)
-    });
-    ui.click("config-panel");
-    ui.wait_until("the switch to the sessions it starts", |window, _, _| {
-        is_visible(window, "config-scope-started")
-    });
-    ui.click("config-scope-started");
-    ui.wait_until("the sessions it starts", |window, _, _| {
-        is_visible(window, "config-started-mode")
-    });
-    ui.click("config-started-mode");
-    click_menu_item(&mut ui, "Supervised");
-    ui.wait_until("Supervised for the sessions it starts", |_, cx, app| {
-        app.draft()
-            .and_then(|draft| draft.read(cx).session().and_then(started_mode))
-            == supervised
-    });
+    // With Plan mode set in the draft, and Supervised on Claude Code's
+    // Sonnet for the sessions it starts, the first message starts a session
+    // in a new worktree with both.
+    let chosen = StartedSessionDefaults::new(
+        StartedMode::Chosen(PermissionMode::Supervised),
+        Some(ModelRef::new("claude-code", "sonnet")),
+    )
+    .on(rho_ui_core::Runtime::ClaudeCode);
+    choose_in_draft(&mut ui, &chosen);
     ui.act(|window, cx| window.press("escape", cx));
     ui.send("list files");
     ui.wait_until("the session in its worktree, in Plan mode", |_, cx, app| {
@@ -9386,7 +9370,7 @@ fn a_new_session_can_work_in_a_new_worktree() {
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().starts_with("project-"))
                 && plan
-                && started_mode(view.session()) == supervised
+                && view.session().started_session_defaults() == Some(&chosen)
         })
     });
     assert_eq!(ui.fake().worktrees(), 1);
@@ -9402,6 +9386,44 @@ fn a_new_session_can_work_in_a_new_worktree() {
     ui.click(main_row);
     ui.wait_until("remembered", in_checkout(&main, Checkout::NewWorktree));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sets the draft's own mode to Plan, and `chosen` for the sessions it
+/// starts: Supervised, on Claude Code's Sonnet.
+fn choose_in_draft(ui: &mut Harness, chosen: &StartedSessionDefaults) {
+    let supervised = Some(StartedMode::Chosen(PermissionMode::Supervised));
+    ui.click("config-mode");
+    click_label(ui, "Plan");
+    ui.wait_until("Plan mode in the draft", |_, cx, app| {
+        app.draft()
+            .and_then(|draft| draft.read(cx).session().and_then(permission_mode))
+            == Some(PermissionMode::Plan)
+    });
+    ui.click("config-panel");
+    ui.wait_until("the switch to the sessions it starts", |window, _, _| {
+        is_visible(window, "config-scope-started")
+    });
+    ui.click("config-scope-started");
+    ui.wait_until("the sessions it starts", |window, _, _| {
+        is_visible(window, "config-started-mode")
+    });
+    ui.click("config-started-mode");
+    click_menu_item(ui, "Supervised");
+    ui.wait_until("Supervised for the sessions it starts", |_, cx, app| {
+        app.draft()
+            .and_then(|draft| draft.read(cx).session().and_then(started_mode))
+            == supervised
+    });
+    ui.click("model-claude-code/sonnet");
+    ui.wait_until("Sonnet on Claude Code for them", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            draft
+                .read(cx)
+                .session()
+                .and_then(Session::started_session_defaults)
+                == Some(chosen)
+        })
+    });
 }
 
 /// Whether the app shows a draft whose session is open in `dir`, to start

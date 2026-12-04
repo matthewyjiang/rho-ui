@@ -7,6 +7,8 @@ use std::fmt;
 
 use rho_protocol::{CommandAudience, SessionCommand};
 
+use crate::Runtime;
+
 /// Which tool calls a session runs without asking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PermissionMode {
@@ -379,17 +381,39 @@ impl OptionChange {
 /// control (the `sessions` tool's `new`), as the daemon last reported it.
 /// The sessions those start take it on too. The session's own settings
 /// ([`SessionOptions`]) are apart from it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartedSessionDefaults {
     mode: StartedMode,
+    /// `None` for a runtime a newer daemon knows and this client doesn't.
+    runtime: Option<Runtime>,
     model: Option<ModelRef>,
 }
 
+impl Default for StartedSessionDefaults {
+    fn default() -> Self {
+        Self::new(StartedMode::Default, None)
+    }
+}
+
 impl StartedSessionDefaults {
-    /// A choice of `mode` and `model`; `None` leaves the model to the
-    /// config.
+    /// A choice of `mode` and `model`, on rho's own loop; `None` leaves
+    /// the model to the config.
     pub fn new(mode: StartedMode, model: Option<ModelRef>) -> Self {
-        Self { mode, model }
+        Self {
+            mode,
+            runtime: Some(Runtime::Rho),
+            model,
+        }
+    }
+
+    /// The choice, on `runtime` instead, where `model` is one of its own,
+    /// or with `None`, its default.
+    #[must_use]
+    pub fn on(self, runtime: Runtime) -> Self {
+        Self {
+            runtime: Some(runtime),
+            ..self
+        }
     }
 
     /// The permission mode they open in.
@@ -397,8 +421,15 @@ impl StartedSessionDefaults {
         self.mode
     }
 
-    /// The model they open on, unless their agent names its own; `None`
-    /// when not chosen, so they take the config's.
+    /// What runs them: rho's own loop unless chosen, and `None` for a
+    /// runtime a newer daemon knows that this client can't name.
+    pub fn runtime(&self) -> Option<Runtime> {
+        self.runtime
+    }
+
+    /// The model they open on, unless their agent names its own: one of
+    /// the runtime's, or `None` when not chosen, so they take the
+    /// runtime's default, for rho's loop the config's model.
     pub fn model(&self) -> Option<&ModelRef> {
         self.model.as_ref()
     }
@@ -408,7 +439,10 @@ impl StartedSessionDefaults {
     pub fn apply_change(&mut self, change: &StartedSessionChange) {
         match change {
             StartedSessionChange::PermissionMode(mode) => self.mode = StartedMode::from(*mode),
-            StartedSessionChange::Model(model) => self.model.clone_from(model),
+            StartedSessionChange::Model { runtime, model } => {
+                self.runtime = Some(*runtime);
+                self.model.clone_from(model);
+            }
         }
     }
 
@@ -421,8 +455,14 @@ impl StartedSessionDefaults {
                 PermissionMode::from_wire(mode).map_or(StartedMode::Unknown, StartedMode::Chosen)
             }
         };
+        // An absent runtime is rho's loop, as from a daemon before
+        // `started_session_runtimes`.
+        let runtime = defaults
+            .runtime
+            .map_or(Some(Runtime::Rho), Runtime::from_wire);
         Self {
             mode,
+            runtime,
             model: defaults.model.as_ref().map(ModelRef::from_wire),
         }
     }
@@ -460,8 +500,18 @@ pub enum StartedSessionChange {
     /// Open them in this mode, one of the session's
     /// [`SessionOptions::permission_mode`] choices.
     PermissionMode(Option<PermissionMode>),
-    /// Open them on this model, one of [`ModelOptions::available`].
-    Model(Option<ModelRef>),
+    /// Open them on `runtime`, on `model`: for rho's own loop one of
+    /// [`ModelOptions::available`], for another runtime one it lists, or
+    /// with `None`, the runtime's default, for rho's loop the config's
+    /// model. Another runtime than rho's takes a daemon that
+    /// [chooses started runtimes](crate::DaemonInfo::chooses_started_runtimes);
+    /// rho's goes as the change every daemon takes.
+    Model {
+        /// What runs them, as its built-in agent for another runtime.
+        runtime: Runtime,
+        /// One of its models, or `None` for its default.
+        model: Option<ModelRef>,
+    },
 }
 
 impl StartedSessionChange {
@@ -472,7 +522,14 @@ impl StartedSessionChange {
                     mode: mode.map(PermissionMode::to_wire),
                 }
             }
-            Self::Model(model) => rho_protocol::SessionChange::StartedSessionModel {
+            Self::Model {
+                runtime: Runtime::Rho,
+                model,
+            } => rho_protocol::SessionChange::StartedSessionModel {
+                model: model.map(ModelRef::into_wire),
+            },
+            Self::Model { runtime, model } => rho_protocol::SessionChange::StartedSessionRuntime {
+                runtime: runtime.to_wire(),
                 model: model.map(ModelRef::into_wire),
             },
         }
