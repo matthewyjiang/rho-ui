@@ -344,6 +344,9 @@ mod native {
         frame_channel, Client, ClientEnvironment, ClientHello, DaemonFeature, FrameStream,
         HelloResponse, Notifications,
     };
+    #[cfg(feature = "test-support")]
+    use rustls::pki_types::CertificateDer;
+    use rustls_platform_verifier::BuilderVerifierExt as _;
     use tokio::{
         io::{AsyncRead, AsyncWrite},
         net::TcpStream,
@@ -381,6 +384,9 @@ mod native {
         keychain: Keychain,
         /// The private networks the user trusts `ws://` to cross.
         trusted: Vec<LocalNetwork>,
+        /// Certificate authorities `wss://` trusts beside the system's.
+        #[cfg(feature = "test-support")]
+        roots: Vec<CertificateDer<'static>>,
         heartbeat: Heartbeat,
     }
 
@@ -393,6 +399,8 @@ mod native {
                 account: account.into(),
                 keychain,
                 trusted: Vec::new(),
+                #[cfg(feature = "test-support")]
+                roots: Vec::new(),
                 heartbeat: Heartbeat::DEFAULT,
             }
         }
@@ -415,6 +423,16 @@ mod native {
                 probe_after: stall_after / 2,
                 stall_after,
             };
+            self
+        }
+
+        /// One whose `wss://` also trusts the certificate authority `der`
+        /// (DER), beside the system's: for tests, whose bridge a test CA
+        /// signs for.
+        #[cfg(feature = "test-support")]
+        #[must_use]
+        pub fn trusting_root(mut self, der: Vec<u8>) -> Self {
+            self.roots.push(CertificateDer::from(der));
             self
         }
 
@@ -515,7 +533,7 @@ mod native {
         let pulse = Arc::new(Pulse::new());
         let socket = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            upgrade(address, &addrs, &token, Arc::clone(&pulse)),
+            upgrade(target, &addrs, &token, Arc::clone(&pulse)),
         )
         .await
         .map_err(|_| {
@@ -821,13 +839,14 @@ mod native {
     type Socket = WebSocketStream<tokio_tungstenite::MaybeTlsStream<Monitored<TcpStream>>>;
 
     /// Opens TCP to one of `addrs`, then TLS for `wss://`, and upgrades to
-    /// a WebSocket at `address`, with `token`.
+    /// a WebSocket at `target`'s address, with `token`.
     async fn upgrade(
-        address: &BridgeAddress,
+        target: &BridgeTarget,
         addrs: &[SocketAddr],
         token: &str,
         pulse: Arc<Pulse>,
     ) -> Result<Socket, DaemonError> {
+        let address = &target.address;
         let stream = heartbeat::dial(addrs, pulse).await.map_err(|error| {
             DaemonError::Offline(format!("couldn't reach the bridge at {address}: {error}"))
         })?;
@@ -838,7 +857,7 @@ mod native {
         let bearer = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| DaemonError::Bridge(BridgeRefusal::Token))?;
         request.headers_mut().insert(AUTHORIZATION, bearer);
-        let connector = address.is_secure().then(tls).transpose()?;
+        let connector = address.is_secure().then(|| tls(target)).transpose()?;
         match tokio_tungstenite::client_async_tls_with_config(request, stream, None, connector)
             .await
         {
@@ -847,29 +866,67 @@ mod native {
         }
     }
 
-    /// TLS for `wss://`, checked against the system's root certificates,
-    /// which are read once a process: each read blocks.
-    fn tls() -> Result<Connector, DaemonError> {
+    /// TLS for `target`'s `wss://`, whose certificate the OS checks as it
+    /// checks its own connections' (`rustls-platform-verifier`, as rho's
+    /// web client does): Security.framework on macOS and iOS, the system's
+    /// trust store elsewhere. One configuration serves the process: where
+    /// the trust store is files, as on Linux, making it reads them, which
+    /// blocks.
+    #[cfg_attr(
+        not(feature = "test-support"),
+        expect(unused_variables, reason = "only a test's target adds roots")
+    )]
+    fn tls(target: &BridgeTarget) -> Result<Connector, DaemonError> {
         static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+        #[cfg(feature = "test-support")]
+        if !target.roots.is_empty() {
+            return tls_trusting(&target.roots);
+        }
         if let Some(config) = CONFIG.get() {
             return Ok(Connector::Rustls(Arc::clone(config)));
         }
-        let mut roots = rustls::RootCertStore::empty();
-        let found = rustls_native_certs::load_native_certs();
-        let (added, _) = roots.add_parsable_certificates(found.certs);
-        if added == 0 {
-            return Err(DaemonError::Unreachable(
-                "found no root certificates to check the bridge's TLS with".to_owned(),
-            ));
-        }
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|error| DaemonError::Unreachable(format!("TLS: {error}")))?
-            .with_root_certificates(roots)
+        let config = tls_builder()?
+            .with_platform_verifier()
+            .map_err(tls_failed)?
             .with_no_client_auth();
         let config = CONFIG.get_or_init(|| Arc::new(config));
         Ok(Connector::Rustls(Arc::clone(config)))
+    }
+
+    /// As [`tls`], trusting `roots` too: a test's CA.
+    #[cfg(feature = "test-support")]
+    fn tls_trusting(roots: &[CertificateDer<'static>]) -> Result<Connector, DaemonError> {
+        let builder = tls_builder()?;
+        let provider = Arc::clone(builder.crypto_provider());
+        let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(
+            roots.iter().cloned(),
+            provider,
+        )
+        .map_err(tls_failed)?;
+        let config = builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth();
+        Ok(Connector::Rustls(Arc::new(config)))
+    }
+
+    /// A TLS client configuration on ring, russh's crypto backend too,
+    /// with its safe default versions, waiting for its verifier.
+    fn tls_builder(
+    ) -> Result<rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>, DaemonError>
+    {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(tls_failed)
+    }
+
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "map_err passes the error by value"
+    )]
+    fn tls_failed(error: rustls::Error) -> DaemonError {
+        DaemonError::Unreachable(format!("TLS: {error}"))
     }
 
     /// Why the upgrade at `address` failed, as `error` says.

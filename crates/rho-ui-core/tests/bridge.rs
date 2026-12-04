@@ -2,7 +2,7 @@
 //! this process, relays to a fake daemon's socket, as `rho daemon serve
 //! --http` relays to its daemon's.
 
-use std::time::Duration;
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use rho_ui_core::{
     fake_bridge::FakeBridge,
@@ -183,6 +183,128 @@ fn a_stalled_websocket_is_replaced_by_a_fresh_one_beside_it() {
         let stuck = within("the stuck request", stuck).await;
         assert_eq!(stuck.err(), Some(DaemonError::Closed));
     });
+}
+
+/// `wss://` reaches a bridge whose certificate a CA it trusts signed, as
+/// the OS checks it (Security.framework on macOS and iOS), and the daemon
+/// behind it answers; without that trust, the same bridge is refused.
+#[test]
+fn wss_reaches_a_bridge_whose_certificate_it_trusts() {
+    let fake = FakeDaemon::start(Script::default());
+    let bridge = FakeBridge::start(fake.socket(), TOKEN);
+    let front = TlsFront::start(&bridge);
+    let keychain = keychain_with(TOKEN);
+    let secure = |roots: Option<Vec<u8>>| {
+        let target = BridgeTarget::new(front.address(), ACCOUNT, keychain.clone());
+        DaemonTarget::Bridge(match roots {
+            Some(ca) => target.trusting_root(ca),
+            None => target,
+        })
+    };
+    block_on(async {
+        let (daemon, _events) = within(
+            "the hello over TLS",
+            Box::pin(Daemon::connect(secure(Some(front.ca.clone())))),
+        )
+        .await
+        .expect("the fake daemon answers through TLS");
+        within("a session list", daemon.list_sessions())
+            .await
+            .expect("a session list over TLS");
+
+        let untrusted = within("a refusal", Box::pin(Daemon::connect(secure(None)))).await;
+        assert!(
+            untrusted.is_err(),
+            "the system doesn't trust the test CA: {:?}",
+            untrusted.map(|(daemon, _)| daemon)
+        );
+    });
+}
+
+/// TLS in front of a fake bridge, on 127.0.0.1, with a certificate for
+/// that address that a CA of its own signed.
+struct TlsFront {
+    addr: SocketAddr,
+    /// The CA's certificate, DER.
+    ca: Vec<u8>,
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl TlsFront {
+    fn start(bridge: &FakeBridge) -> Self {
+        use rcgen::{
+            BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+            KeyUsagePurpose,
+        };
+        // Apple's verifier takes a server certificate valid for 825 days at
+        // most, so these say a short while around now.
+        let now = time::OffsetDateTime::now_utc();
+        let valid = |params: &mut CertificateParams| {
+            params.not_before = now - time::Duration::days(1);
+            params.not_after = now + time::Duration::days(30);
+        };
+        let ca_key = KeyPair::generate().expect("a CA key");
+        let mut ca = CertificateParams::new(Vec::new()).expect("CA parameters");
+        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        valid(&mut ca);
+        let ca_cert = ca.self_signed(&ca_key).expect("a CA certificate");
+        let issuer = Issuer::new(ca, ca_key);
+        let key = KeyPair::generate().expect("a server key");
+        let mut server =
+            CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("server parameters");
+        server.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        valid(&mut server);
+        let cert = server
+            .signed_by(&key, &issuer)
+            .expect("a server certificate");
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("TLS versions")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            )
+            .expect("a server certificate and its key");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime for TLS");
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .expect("TLS listens on 127.0.0.1");
+        let addr = listener.local_addr().expect("a listener has an address");
+        let behind = bridge.address();
+        let behind = format!("127.0.0.1:{}", behind.port());
+        runtime.spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let (acceptor, behind) = (acceptor.clone(), behind.clone());
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        return;
+                    };
+                    let Ok(mut bridge) = tokio::net::TcpStream::connect(behind).await else {
+                        return;
+                    };
+                    let _ = tokio::io::copy_bidirectional(&mut tls, &mut bridge).await;
+                });
+            }
+        });
+        Self {
+            addr,
+            ca: ca_cert.der().to_vec(),
+            _runtime: runtime,
+        }
+    }
+
+    fn address(&self) -> BridgeAddress {
+        BridgeAddress::parse(&format!("wss://{}/ws", self.addr)).expect("a bridge address")
+    }
 }
 
 const WAIT: Duration = Duration::from_secs(10);
