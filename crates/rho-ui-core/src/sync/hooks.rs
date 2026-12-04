@@ -33,16 +33,6 @@ pub(super) fn rows(source: &Side, target: &Side) -> Vec<Row> {
         }),
         Err(why) => Copy::Cannot(why.clone()),
     };
-    // Replacing a file drops the target's own hooks, and a file that lands
-    // leaves its programs behind.
-    let note = match (to.is_ok(), from, there) {
-        (true, Some(_), Some(_)) => Some(format!(
-            "Replaces {}'s hooks file. Referenced scripts aren't copied.",
-            target.label
-        )),
-        (true, Some(_), None) => Some("Referenced scripts aren't copied.".to_owned()),
-        _ => None,
-    };
     vec![Row {
         key: RowKey {
             kind: GroupKind::Hooks,
@@ -54,7 +44,7 @@ pub(super) fn rows(source: &Side, target: &Side) -> Vec<Row> {
         action: Action::of(from, there),
         one_machine: false,
         restart: false,
-        note,
+        note: None,
         offer: None,
         copy,
     }]

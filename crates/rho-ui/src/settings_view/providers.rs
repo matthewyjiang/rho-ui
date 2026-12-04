@@ -295,12 +295,7 @@ impl SettingsView {
         store: &CredentialStoreStatus,
         cx: &App,
     ) -> SettingItem {
-        let chosen_by = match store.selected_by {
-            StoreSelectedBy::Default | StoreSelectedBy::Config => None,
-            StoreSelectedBy::Environment => Some("Set by RHO_CREDENTIAL_STORE.".to_owned()),
-            _ => Some("Chosen by something this version of rho-ui doesn't know.".to_owned()),
-        };
-        let notes = [
+        let problems = [
             store
                 .unreachable
                 .as_ref()
@@ -311,10 +306,7 @@ impl SettingsView {
                 .store_problem(machine)
                 .map(|why| format!("Couldn't change it: {why}")),
         ];
-        let lines: Vec<String> = chosen_by
-            .into_iter()
-            .chain(notes.into_iter().flatten())
-            .collect();
+        let lines: Vec<String> = problems.into_iter().flatten().collect();
         // A store or a choice this version doesn't know is shown, not
         // changed.
         let known = STORES.iter().find(|(kind, _, _)| *kind == store.store);

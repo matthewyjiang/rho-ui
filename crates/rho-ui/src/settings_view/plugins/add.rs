@@ -324,7 +324,7 @@ impl AddPlugin {
                 .selected_index(Some(selected))
                 .disabled(self.installing())
                 .child(Radio::new("plugin-how-copy").label("A copy"))
-                .child(Radio::new("plugin-how-link").label("A link, which picks up edits"))
+                .child(Radio::new("plugin-how-link").label("A link"))
                 .on_click(move |ix: &usize, _, cx| {
                     let how = if *ix == 1 { How::Link } else { How::Copy };
                     let _ = view.update(cx, |this, cx| {

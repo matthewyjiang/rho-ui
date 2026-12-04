@@ -1,5 +1,5 @@
 //! How the Add and Edit dialog draws: its fields with what each lacks,
-//! where it saves, why the daemon refused, and its buttons.
+//! why the daemon refused, and its buttons.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -7,10 +7,9 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     form::{field, h_form, Field},
-    h_flex,
     input::Input,
     tab::{Tab, TabBar},
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    v_flex, Disableable as _,
 };
 use gpui_kit::{
     div, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
@@ -19,7 +18,6 @@ use gpui_kit::{
 use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
 use super::{Phase, ServerForm, Test, LABEL_REMS};
-use crate::design::space;
 use crate::settings_view::configured::form::{lined, refused, Lines};
 
 /// Which field a problem shows by.
@@ -95,7 +93,7 @@ impl ServerForm {
                 .id("mcp-name")
                 .disabled(saving || editing),
         );
-        name = lined(name, lines.at(Spot::Name), None, "mcp-name-line");
+        name = lined(name, lines.at(Spot::Name), "mcp-name-line");
         let pick = cx.entity().downgrade();
         let runs = field().label("Runs").child(
             TabBar::new("mcp-runs")
@@ -126,7 +124,7 @@ impl ServerForm {
                 let mut command = field()
                     .label("Command")
                     .child(Input::new(&self.command).id("mcp-command").disabled(saving));
-                command = lined(command, lines.at(Spot::Command), None, "mcp-command-line");
+                command = lined(command, lines.at(Spot::Command), "mcp-command-line");
                 let folder = field()
                     .label("Folder")
                     .child(Input::new(&self.folder).id("mcp-folder").disabled(saving));
@@ -136,34 +134,21 @@ impl ServerForm {
                 let mut url = field()
                     .label("URL")
                     .child(Input::new(&self.url).id("mcp-url").disabled(saving));
-                url = lined(url, lines.at(Spot::Url), None, "mcp-url-line");
+                url = lined(url, lines.at(Spot::Url), "mcp-url-line");
                 vec![url]
             }
         }
     }
 
-    /// The variables or headers, with where their values go.
+    /// The variables or headers.
     fn values_field(&self, lines: &Lines<Spot>, cx: &mut Context<'_, Self>) -> Field {
         let (noun, label) = match self.runs {
             McpRuns::Command => ("variable", "Environment"),
             McpRuns::Url => ("header", "Headers"),
         };
-        let note = h_flex()
-            .gap(space::PART)
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(Lucide::Lock).xsmall())
-            .child(format!(
-                "Values go to Rho's credential store on {}, never into config.toml.",
-                self.target.place
-            ));
         let rows = self.rows().render(noun, &self.phase, cx);
-        let mut values = field()
-            .label(label)
-            .items_start()
-            .child(v_flex().gap(space::PART).child(rows).child(note));
-        values = lined(values, lines.at(Spot::Values), None, "mcp-values-line");
-        values
+        let values = field().label(label).items_start().child(rows);
+        lined(values, lines.at(Spot::Values), "mcp-values-line")
     }
 
     /// Test connection, Cancel and Save.

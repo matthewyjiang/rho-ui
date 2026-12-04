@@ -83,15 +83,12 @@ pub(super) fn mcp_group(
         Answer::Listed(entries) => Some(entries),
         Answer::TooOld | Answer::Failed(_) => None,
     };
-    // Its servers list, so this isn't too old: say why they can't change.
-    let group = match page.entries {
-        Answer::Failed(_) => group.items(unlisted(
-            page.entries,
-            "servers to change",
-            page.shown.label,
-        )),
-        _ => group,
-    };
+    // Its servers list: say why they can't change.
+    let group = group.items(unlisted(
+        page.entries,
+        "servers to change",
+        page.shown.label,
+    ));
     let target = entries.map(|entries| edit::Where {
         machine: page.shown.machine.clone(),
         place: page.shown.place(),
@@ -103,7 +100,7 @@ pub(super) fn mcp_group(
         configured: page.configured.clone(),
     });
     if list.servers.is_empty() {
-        return group.item(empty(&page.shown.place(), &config, target));
+        return group.item(empty(&page.shown.place(), target));
     }
     let group = group.items(target.clone().map(actions::item));
     let live = page.session.map(|session| session.read(cx).servers());
@@ -137,11 +134,8 @@ pub(super) fn mcp_group(
 
 /// What the group says with no server, with Add server… and Paste
 /// config… when `target` takes them.
-fn empty(machine: &str, config: &str, target: Option<edit::Where>) -> SettingItem {
+fn empty(machine: &str, target: Option<edit::Where>) -> SettingItem {
     let title = format!("No MCP servers on {machine}");
-    let about = target
-        .is_none()
-        .then(|| format!("Add one in {config}, or with a plugin."));
     SettingItem::render(move |options, _, cx| {
         v_flex()
             .id("mcp-none")
@@ -155,22 +149,18 @@ fn empty(machine: &str, config: &str, target: Option<edit::Where>) -> SettingIte
                     .large()
                     .text_color(cx.theme().muted_foreground),
             )
-            .child(div_text(title.clone()).font_weight(FontWeight::MEDIUM))
-            .children(about.clone().map(|about| {
-                div_text(about)
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-            }))
+            .child(
+                gpui_kit::div()
+                    .text_center()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title.clone()),
+            )
             .children(
                 target
                     .as_ref()
                     .map(|target| actions::buttons(target, options.size())),
             )
     })
-}
-
-fn div_text(text: String) -> gpui_kit::Div {
-    gpui_kit::div().text_center().child(text)
 }
 
 /// How a session reaches `server`, as one line: where it comes from when

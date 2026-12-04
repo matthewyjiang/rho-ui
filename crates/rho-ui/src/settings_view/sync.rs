@@ -19,9 +19,7 @@ use gpui_kit::{
     App, Axis, Context, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _,
     Subscription,
 };
-use rho_ui_core::sync::{
-    Action, Group, Offer, RevertRow, RevertState, Row, RowKey, RowState, Snapshot,
-};
+use rho_ui_core::sync::{Action, Group, Offer, RevertRow, RevertState, Row, RowKey, RowState};
 use rho_ui_core::{AuthStatus, AuthSummary};
 
 use super::{described, machine_dropdown, status_mark, value, Mark, SettingsView, Tone};
@@ -81,7 +79,7 @@ impl SettingsView {
         let Some(to) = sync.to().cloned() else {
             return vec![head.item(SettingItem::new(
                 "Machines",
-                value("Add a machine above to sync with it.", Tone::Muted),
+                value("No other machines", Tone::Muted),
             ))];
         };
         let target = machines.label(&to);
@@ -239,14 +237,8 @@ fn banners(
                     .on_click(move |_, _, cx| entity.update(cx, SettingsSync::start_revert))
             })
         });
-        let note = stopped.or_else(|| {
-            revertible.map(|_| {
-                let days = Snapshot::KEEP_FOR / (24 * 60 * 60);
-                format!("Available for {days} days.")
-            })
-        });
         let field = revert.unwrap_or_else(|| value("", Tone::Muted));
-        items.push(described(SettingItem::new(title, field), note));
+        items.push(described(SettingItem::new(title, field), stopped));
     }
     let Some(outcome) = outcome else {
         return items;
@@ -260,12 +252,7 @@ fn banners(
             failed, restart, ..
         } => {
             if outcome.ran.stop() == Some(Stop::Before) {
-                let again = match outcome.kind {
-                    RunKind::Sync => "sync again",
-                    RunKind::Revert => "revert again",
-                };
-                let why =
-                    format!("It changed since it was read. Check what differs now, then {again}.");
+                let why = "It changed since it was read.".to_owned();
                 items.push(unwritten_item(outcome.kind, why, target));
             }
             (failed, restart)
@@ -330,7 +317,7 @@ fn restart_item(
     SettingItem::new(title, field)
 }
 
-/// Why a run wrote nothing, and what to do about it.
+/// Why a run wrote nothing.
 fn unwritten_item(kind: RunKind, why: String, target: &str) -> SettingItem {
     let title = match kind {
         RunKind::Sync => format!("Nothing was synced to {target}"),
@@ -349,17 +336,14 @@ fn outcome_title(outcome: &Outcome, target: &str) -> Option<(String, Option<Stri
     Some(match (outcome.ran.stop(), outcome.kind) {
         (Some(Stop::Before), _) => return None,
         (Some(Stop::PartWay), RunKind::Sync) => {
-            let note = format!(
-                "{landed} of {total} landed, and Revert undoes them. Check what differs now, then sync again."
-            );
+            let note = format!("{landed} of {total} landed.");
             (
                 format!("Stopped: {target} changed while syncing"),
                 Some(note),
             )
         }
         (Some(Stop::PartWay), RunKind::Revert) => {
-            let note =
-                format!("{landed} of {total} reverted. Check what differs now, then revert again.");
+            let note = format!("{landed} of {total} reverted.");
             (
                 format!("Stopped: {target} changed while reverting"),
                 Some(note),
@@ -510,8 +494,8 @@ fn sign_in_item(row: &Row, profile: &AuthSummary, target: &Target<'_>, cx: &App)
     }
 }
 
-/// What a row says under its label: what syncing it changes, when it
-/// applies, and why it can't be copied.
+/// What a row says under its label: what syncing it changes, and what
+/// stands in its way.
 fn row_lines(row: &Row, target: &str) -> Vec<String> {
     let missing = String::new;
     let source = row.source.clone().unwrap_or_else(missing);
@@ -526,14 +510,6 @@ fn row_lines(row: &Row, target: &str) -> Vec<String> {
         RowState::Checked | RowState::Unchecked => None,
     };
     std::iter::once(change)
-        .chain(
-            row.restart
-                .then(|| format!("Applies once {target}'s Rho restarts.")),
-        )
-        .chain(
-            row.one_machine
-                .then(|| "Belongs to one machine.".to_owned()),
-        )
         .chain(row.note.clone())
         .chain(reason)
         .collect()
@@ -578,8 +554,7 @@ fn revert_group(
             changed.len()
         ),
         value("Kept as they are now", Tone::Muted),
-    )
-    .description("Check a row to overwrite the newer change.");
+    );
     let rows = changed.into_iter().map(|row| {
         let id = row_id("sync-revert-row", &row.key);
         let label = row.label.clone();

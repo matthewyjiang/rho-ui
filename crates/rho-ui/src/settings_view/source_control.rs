@@ -192,16 +192,11 @@ impl SettingsView {
                 SettingGroup::new().item(SettingItem::new("Status", value(why, Tone::Muted))),
             );
         }
-        let on = if machine.is_local() {
-            "this machine".to_owned()
-        } else {
-            machines.label(&machine).to_string()
-        };
         let groups: Vec<SettingGroup> = self
             .source_control
             .programs
             .iter()
-            .flat_map(|program| self.cli_groups(program, &machine, &on, cx))
+            .flat_map(|program| self.cli_groups(program, &machine, cx))
             .collect();
         page.groups(groups)
     }
@@ -213,7 +208,6 @@ impl SettingsView {
         &self,
         program: &ProgramInput,
         machine: &MachineId,
-        on: &str,
         cx: &App,
     ) -> Vec<SettingGroup> {
         let cli = program.cli;
@@ -293,7 +287,7 @@ impl SettingsView {
         };
         let accounts = SettingGroup::new()
             .title(format!("{} accounts", cli.forge_name()))
-            .items(account_items(cli, status, on));
+            .items(account_items(cli, status));
         vec![group, accounts]
     }
 }
@@ -315,12 +309,10 @@ fn program_item(program: &ProgramInput) -> SettingItem {
 }
 
 /// An item per account `status` knows, each saying whose it is and how it
-/// is signed in; with none, how to sign in. `on` names the machine, as
-/// "this machine" or its label.
-fn account_items(cli: ForgeCli, status: &CliStatus, on: &str) -> Vec<SettingItem> {
+/// is signed in; with none, the command that signs in.
+fn account_items(cli: ForgeCli, status: &CliStatus) -> Vec<SettingItem> {
     if status.accounts.is_empty() {
         let command = SharedString::from(cli.login_command(None));
-        let description = format!("Sign in from a terminal on {on}, then check again.");
         let field = SettingField::render(move |_, _, cx| {
             h_flex()
                 .gap_2()
@@ -338,24 +330,18 @@ fn account_items(cli: ForgeCli, status: &CliStatus, on: &str) -> Vec<SettingItem
                         .tooltip(format!("Copy {command}")),
                 )
         });
-        return vec![SettingItem::new("Account", field).description(description)];
+        return vec![SettingItem::new("Account", field)];
     }
     status
         .accounts
         .iter()
         .enumerate()
-        .map(|(ix, account)| account_item(cli, ix, account, status, on))
+        .map(|(ix, account)| account_item(cli, ix, account, status))
         .collect()
 }
 
 /// One account: its host, whose it is, and what `gh` says of it.
-fn account_item(
-    cli: ForgeCli,
-    ix: usize,
-    account: &Account,
-    status: &CliStatus,
-    on: &str,
-) -> SettingItem {
+fn account_item(cli: ForgeCli, ix: usize, account: &Account, status: &CliStatus) -> SettingItem {
     let shared_host = status
         .accounts
         .iter()
@@ -373,12 +359,12 @@ fn account_item(
         (AuthState::Refused(why), Some(TokenSource::Variable(variable))) => (
             Tone::Muted,
             None,
-            format!("{why} It comes from {variable} on {on}; change it there."),
+            format!("{} · token from {variable}", why.trim_end_matches('.')),
         ),
         (AuthState::Refused(why), _) => (
             Tone::Muted,
             Some(cli.login_command(Some(&account.host))),
-            format!("{why} Sign in again from a terminal on {on}."),
+            why.to_string(),
         ),
         (AuthState::Unreachable(why), _) => (
             Tone::Muted,

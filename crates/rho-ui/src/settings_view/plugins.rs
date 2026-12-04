@@ -33,9 +33,7 @@ use gpui_kit::{
 use rho_ui_core::{Plugin, PluginScope, PluginSource, PluginStatus, PluginTarget};
 
 use super::{
-    configured::{
-        project_picker, redacted_url, refresh_button, too_old, trust_hint, unlisted, Shown,
-    },
+    configured::{project_picker, redacted_url, refresh_button, too_old, unlisted, Shown},
     described, machine_picker, page_header, status_mark, value, Mark, SettingsView, Tone,
     CONTROL_REMS,
 };
@@ -252,28 +250,13 @@ impl Rows<'_> {
             .iter()
             .filter(|plugin| plugin.scope == scope)
             .collect();
-        let (title, none) = match scope {
-            PluginScope::Project => ("Project plugins", "None in .agents/plugins."),
-            _ => ("Your plugins", "None."),
+        let title = match scope {
+            PluginScope::Project => "Project plugins",
+            _ => "Your plugins",
         };
         let group = SettingGroup::new().title(title);
-        let untrusted = listed
-            .iter()
-            .any(|plugin| plugin.status == PluginStatus::Untrusted);
-        let group = if untrusted {
-            group.description(format!(
-                "Sessions load none of them. To trust project plugins, {}",
-                trust_hint(
-                    self.shown,
-                    "RHO_TRUST_PROJECT_PLUGINS",
-                    "every project's plugins"
-                )
-            ))
-        } else {
-            group
-        };
         if listed.is_empty() {
-            return group.item(SettingItem::new("No plugins", value(none, Tone::Muted)));
+            return group.item(SettingItem::new("No plugins", value("", Tone::Muted)));
         }
         let items: Vec<SettingItem> = listed
             .iter()
@@ -307,10 +290,7 @@ impl Rows<'_> {
                 )
             })
             .flatten();
-        let mut lines = self.lines(plugin, state.as_ref());
-        if unreachable.is_some() {
-            lines.push("Rho can't change it from here: it acts on the nearer one.".to_owned());
-        }
+        let lines = self.lines(plugin, state.as_ref());
         let field = row_field(
             plugin,
             row,
@@ -337,17 +317,14 @@ impl Rows<'_> {
             (None, None) => None,
         };
         let why = match plugin.status {
-            PluginStatus::Untrusted => {
-                Some("The project isn't trusted, so sessions skip it.".to_owned())
-            }
+            PluginStatus::Untrusted => Some("Sessions skip it.".to_owned()),
             PluginStatus::Shadowed => Some(self.shadowed_by(plugin)),
-            PluginStatus::Rejected => Some(format!(
-                "{}\nSessions skip it until it's fixed.",
+            PluginStatus::Rejected => Some(
                 plugin
                     .error
-                    .as_deref()
-                    .unwrap_or("Its plugin.json doesn't load.")
-            )),
+                    .clone()
+                    .unwrap_or_else(|| "Its plugin.json doesn't load.".to_owned()),
+            ),
             _ => None,
         };
         let source = match &plugin.source {
