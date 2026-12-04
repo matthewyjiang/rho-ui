@@ -18,7 +18,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window,
 };
-use rho_ui_core::{paste_mcp_config, DraftSource, McpRuns, McpServerDraft, PasteError};
+use rho_ui_core::{paste_mcp_config, McpRuns, McpServerDraft, PasteError};
 
 use super::edit::{self, Opened, Where};
 use crate::design::space;
@@ -38,7 +38,11 @@ struct PasteConfig {
 
 /// Opens the dialog over Settings, the paste field focused.
 pub(super) fn open(target: Where, window: &mut Window, cx: &mut App) {
-    let text = cx.new(|cx| TextareaState::new(window, cx).auto_grow(ROWS.0, ROWS.1));
+    let text = cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .auto_grow(ROWS.0, ROWS.1)
+            .placeholder("MCP server JSON or TOML")
+    });
     let view = cx.new(|cx| PasteConfig {
         target: Some(target),
         _edits: cx.subscribe(&text, |_, _, event, cx| {
@@ -107,21 +111,10 @@ fn found(drafts: &[McpServerDraft]) -> String {
         McpRuns::Command => format!("a command with {}", plural("variable")),
         McpRuns::Url => format!("a URL with {}", plural("header")),
     };
-    let mut said = format!("Found {name}: {how}.");
-    let typed = first
-        .values
-        .iter()
-        .any(|value| matches!(value.source, DraftSource::Secret(Some(_))));
-    if typed {
-        said.push_str(" Its values go to the credential store.");
+    match drafts.len() {
+        1 => format!("Found {name}: {how}."),
+        more => format!("Found {name}, the first of {more} servers: {how}."),
     }
-    if drafts.len() > 1 {
-        let more = drafts.len();
-        said = format!(
-            "{said} It names {more} servers: Continue adds {name}; paste again for the others."
-        );
-    }
-    said
 }
 
 impl Render for PasteConfig {
@@ -139,10 +132,6 @@ impl Render for PasteConfig {
             .id("mcp-paste")
             .test_support()
             .gap_3()
-            .child(
-                div_text("Paste MCP server JSON (Claude, Cursor, VS Code) or TOML.")
-                    .text_color(theme.muted_foreground),
-            )
             .child(
                 gpui_kit::div()
                     .id("mcp-paste-text")
@@ -180,8 +169,4 @@ impl Render for PasteConfig {
                     ),
             )
     }
-}
-
-fn div_text(text: &'static str) -> gpui_kit::Div {
-    gpui_kit::div().text_sm().child(text)
 }

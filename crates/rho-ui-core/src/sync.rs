@@ -168,8 +168,8 @@ pub struct Row {
     pub one_machine: bool,
     /// It applies on the target only once the target's rho restarts.
     pub restart: bool,
-    /// What else a person should know before syncing it, such as what it
-    /// leaves behind.
+    /// A problem the source has with it, such as an entry its rho doesn't
+    /// load.
     pub note: Option<String>,
     /// What the user can do on the target instead, for a row that can't be
     /// copied.

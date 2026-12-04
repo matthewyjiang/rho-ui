@@ -1,7 +1,8 @@
 //! rho's own settings: one page with a group for each category the chosen
 //! machine's daemon describes, drawn from its schema alone, so a setting rho adds shows up
-//! with no change here. Each item is the setting's label, its help and when
-//! a change applies, and a control for its kind: a switch, a dropdown of
+//! with no change here. Each item is the setting's label, why the file's
+//! value isn't used if it isn't, that a change waits for Rho to restart if
+//! it does, and a control for its kind: a switch, a dropdown of
 //! choices, a number or text box (applied on Enter or when it loses the
 //! keyboard), or, for a model, a searchable picker of the models the
 //! daemon lists ([`models`]). A daemon that can't list them shows the
@@ -326,7 +327,7 @@ impl SettingsView {
         notes.extend(file_notes(settings, &categories));
         if let ListedModels::Failed(why) = settings.models() {
             notes.push(Note::Warning(format!(
-                "Couldn't list the models Rho runs, so model settings only show their value: {why}"
+                "Couldn't list the models Rho runs: {why}"
             )));
         }
         let groups = categories
@@ -373,9 +374,9 @@ impl SettingsView {
         group
     }
 
-    /// The item for `spec`: its label, what it does and when a change
-    /// applies, and the control for its kind; `None` for a kind this app
-    /// doesn't know.
+    /// The item for `spec`: its label, why the file's value isn't used if
+    /// it isn't, that a change waits for a restart if it does, and the
+    /// control for its kind; `None` for a kind this app doesn't know.
     fn setting_item(
         &self,
         spec: &SettingSpec,
@@ -473,10 +474,17 @@ impl SettingsView {
             _ => return None,
         }
         .on_reset(move |cx| dirty.is_set(cx), move |_, cx| reset.reset(cx));
-        let desc = description(spec, settings);
+        let lines: Vec<String> = file_problem(spec, settings)
+            .into_iter()
+            .chain(
+                matches!(spec.applies, Applies::Restart)
+                    .then(|| "Applies once Rho restarts.".to_owned()),
+            )
+            .collect();
+        // The help shows nowhere, but search still finds the row by it.
         Some(super::described(
-            SettingItem::new(spec.label.clone(), field),
-            (!desc.is_empty()).then_some(desc),
+            SettingItem::new(spec.label.clone(), field).keywords([spec.help.clone()]),
+            (!lines.is_empty()).then(|| lines.join("\n")),
         ))
     }
 
@@ -509,7 +517,7 @@ fn file_notes(
         .map(|error| {
             let place = error.key.as_ref().map_or_default(|key| format!(" ({key})"));
             Note::Warning(format!(
-                "config.toml doesn't load{place}: {}. Rho uses the last values that did.",
+                "config.toml doesn't load{place}: {}",
                 error.message
             ))
         })
@@ -589,40 +597,15 @@ fn header_group(picker: Option<SettingItem>, notes: Vec<Note>) -> Option<Setting
     Some(group)
 }
 
-/// `spec`'s help, when a change applies, where to change a model on a rho
-/// too old to list the models, and the file's problem with its value, if
-/// any.
-fn description(spec: &SettingSpec, settings: &AgentSettings) -> String {
-    let mut text = spec.help.clone();
-    let model = (matches!(spec.kind, SettingKind::Model { .. })
-        && matches!(settings.models(), ListedModels::Unsupported))
-    .then_some("Change it with /config in Rho's terminal UI.");
-    for sentence in [applies(spec.applies), model].into_iter().flatten() {
-        if !text.is_empty() {
-            text.push(' ');
-        }
-        text.push_str(sentence);
-    }
-    for error in settings
+/// Why the file's value of `spec` isn't used, if it isn't.
+fn file_problem(spec: &SettingSpec, settings: &AgentSettings) -> Option<String> {
+    let problems: Vec<&str> = settings
         .errors()
         .iter()
         .filter(|error| error.key.as_ref() == Some(&spec.key))
-    {
-        text.push_str("\n\nThe file's value isn't used: ");
-        text.push_str(&error.message);
-    }
-    text
-}
-
-/// When a change takes effect, as a description ends; nothing for at once.
-fn applies(applies: Applies) -> Option<&'static str> {
-    match applies {
-        Applies::NextTurn => Some("Applies from the next turn."),
-        Applies::NextSession => Some("Applies to new sessions."),
-        Applies::Restart => Some("Applies once Rho restarts."),
-        // `Immediately`, or a time a newer daemon names.
-        _ => None,
-    }
+        .map(|error| error.message.as_str())
+        .collect();
+    (!problems.is_empty()).then(|| format!("The file's value isn't used: {}", problems.join("; ")))
 }
 
 /// A model setting's value as rho names it.

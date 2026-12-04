@@ -25,6 +25,8 @@ rho-ui has its own ssh client, the same on every OS. It follows your ssh config 
 
 If `rho` isn't on the `PATH` of an ssh command there, set the machine's rho path in **Settings → Machines**.
 
+Removing a machine reached over ssh only takes it off rho-ui's list: its sessions stay on it, and show again when you add it back.
+
 ## Over its WebSocket bridge
 
 A machine can also be reached over its daemon's WebSocket bridge, where ssh is slow or can't reach. Its connection skips ssh's sign-in, which takes seconds on a slow link. Set it up there once, in a terminal:
@@ -69,5 +71,6 @@ Open sessions stay open while their machine's connection comes and goes:
 - **Not rho-ui's own settings.** A machine's name and icon, and the list of machines itself, belong to this rho-ui, so a sync doesn't copy them, and another rho-ui keeps its own.
 - **Rows that start unchecked.** Something only the target has would be removed from it, so it syncs only if you check it. So does a setting that rho marks as belonging to one machine, such as the shell.
 - **Older rho.** A target whose rho can't write provider profiles, models or the hooks file shows those rows as can't-copy. Update its rho to copy them.
+- **Settings that need a restart.** Some of rho's settings apply on the target only once its rho restarts; after a sync that wrote one, the page offers the restart.
 - **A setting at its default** on the source resets it on the target, so the target follows its own default, unless that default differs.
 - **Revert** puts back what the target had before the last sync to it, for 7 days after it. It first reads the target again. Anything that changed there since the sync is left as it is now, unless you check it. A plugin replaced since by a copy of a folder can't be reverted, since Revert couldn't bring it back. rho-ui keeps no secrets for Revert: the target keeps the keys and MCP servers a sync replaced, for 7 days, and puts them back itself. A newer sync to the same machine replaces the last one, and the target forgets what it kept of it.

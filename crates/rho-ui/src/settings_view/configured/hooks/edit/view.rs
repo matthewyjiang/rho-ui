@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{takes_tools, HookDraft, HookProblem, HooksConfigScope, TimeUnit};
 
-use super::{HookForm, Phase, Trust, LABEL_REMS};
+use super::{HookForm, Phase, LABEL_REMS};
 use crate::design::space;
 use crate::settings_view::configured::form::{alerted, lined, refused, Lines};
 use crate::settings_view::configured::hooks::{heading, EVENTS};
@@ -116,13 +116,7 @@ impl HookForm {
             let tools = field()
                 .label("Tools")
                 .child(Input::new(&self.tools).id("hooks-tools").disabled(saving));
-            let hint = "Separated by commas; leave it empty for every tool.";
-            fields.push(lined(
-                tools,
-                lines.at(Spot::Tools),
-                Some(hint),
-                "hooks-tools-line",
-            ));
+            fields.push(lined(tools, lines.at(Spot::Tools), "hooks-tools-line"));
         }
         fields
     }
@@ -135,13 +129,7 @@ impl HookForm {
                 .id("hooks-command")
                 .disabled(saving),
         );
-        let hint = match self.file {
-            HooksConfigScope::Project { .. } => {
-                Some("From the project's folder; name the program by path.")
-            }
-            HooksConfigScope::User => None,
-        };
-        let command = lined(command, lines.at(Spot::Command), hint, "hooks-command-line");
+        let command = lined(command, lines.at(Spot::Command), "hooks-command-line");
         let pick = cx.entity().downgrade();
         let unit = Button::new("hooks-unit")
             .outline()
@@ -170,12 +158,11 @@ impl HookForm {
                 )
                 .child(unit),
         );
-        let timeout = lined(timeout, lines.at(Spot::Timeout), None, "hooks-timeout-line");
+        let timeout = lined(timeout, lines.at(Spot::Timeout), "hooks-timeout-line");
         let env = field()
             .label("Variables")
             .child(Input::new(&self.env).id("hooks-env").disabled(saving));
-        let hint = "Names separated by commas, passed on from Rho's environment.";
-        let env = lined(env, lines.at(Spot::Env), Some(hint), "hooks-env-line");
+        let env = lined(env, lines.at(Spot::Env), "hooks-env-line");
         vec![command, timeout, env]
     }
 
@@ -188,7 +175,7 @@ impl HookForm {
                 .id("hooks-name")
                 .disabled(saving || editing),
         );
-        lined(name, lines.at(Spot::Name), None, "hooks-name-line")
+        lined(name, lines.at(Spot::Name), "hooks-name-line")
     }
 
     /// The file it goes in, first: that decides how the command names its
@@ -267,26 +254,13 @@ impl Render for HookForm {
             .children(self.runs(&lines, cx))
             .child(self.name_field(&lines));
         let place = &self.target.place;
-        let trust = self.target.spot(&self.file).trust.as_ref().map(|trust| {
-            let (variant, title, text) = match trust {
-                Trust::Untrusted(hint) => (
-                    AlertVariant::Warning,
-                    "Not trusted yet",
-                    format!(
-                        "Rho on {place} doesn't run project hooks yet. It saves this one, and \
-                         runs it once you {hint}"
-                    ),
-                ),
-                Trust::Unknown(hint) => (
-                    AlertVariant::Info,
-                    "Runs once trusted",
-                    format!(
-                        "Rho on {place} runs a project's hooks only once project hooks are \
-                         trusted there. If they aren't, {hint}"
-                    ),
-                ),
-            };
-            alerted("hooks-form-untrusted", variant, Some(title), text)
+        let trust = self.target.spot(&self.file).untrusted.then(|| {
+            alerted(
+                "hooks-form-untrusted",
+                AlertVariant::Warning,
+                Some("Not trusted yet"),
+                format!("Rho on {place} skips this project's hooks."),
+            )
         });
         let refusal = match &self.phase {
             Phase::Editing(Some(why)) => Some(refused("hooks-form-refused", why)),

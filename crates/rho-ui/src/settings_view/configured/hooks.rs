@@ -1,6 +1,6 @@
 //! The page's hooks: a group with Add hook… and each hooks file, the
 //! user's and the project's, saying whether it loads and, when it doesn't,
-//! why and what to do; then a group per event, in the order a session meets
+//! why; then a group per event, in the order a session meets
 //! them, of the hooks that run on it. Each hook of a file its rho reads
 //! (`rho/hooks/config/get`) has a switch and a menu to edit or remove it
 //! ([`row`]); the dialog that adds and edits one is [`edit`], and the
@@ -25,7 +25,7 @@ use rho_ui_core::{
     HooksFileStatus, HooksListResponse,
 };
 
-use super::{status_item, trust_hint, unlisted, Shown};
+use super::{status_item, unlisted, Shown};
 use crate::{
     configured::{Answer, Configured, HookEntries},
     settings_view::configured::form::alerted,
@@ -137,14 +137,7 @@ pub(super) fn hooks_groups(
         if on.is_empty() {
             continue;
         }
-        let mut group = SettingGroup::new().title(heading(event)).items(on);
-        if event == HookEvent::BeforeToolUse {
-            group = group.description(
-                "Rho waits for these before the tool runs: one that fails or runs out of time \
-                 denies the tool call.",
-            );
-        }
-        groups.push(group);
+        groups.push(SettingGroup::new().title(heading(event)).items(on));
     }
     groups
 }
@@ -167,23 +160,9 @@ fn broken(list: &HooksListResponse, shown: &Shown<'_>) -> Option<SettingItem> {
         .files
         .iter()
         .find(|file| matches!(file.status, HooksFileStatus::Invalid { .. }))?;
-    let project = list
-        .files
-        .iter()
-        .any(|file| file.scope == HooksFileScope::Project);
     let text = match file.scope {
-        HooksFileScope::User if project => format!(
-            "Your hooks file doesn't load, so sessions on {} run no hooks, including the \
-             project's, until it's fixed.",
-            shown.place()
-        ),
-        HooksFileScope::User => format!(
-            "Your hooks file doesn't load, so sessions on {} run no hooks until it's fixed.",
-            shown.place()
-        ),
-        _ => "The project's hooks file doesn't load, so sessions in the project run no hooks, \
-              including yours, until it's fixed."
-            .to_owned(),
+        HooksFileScope::User => format!("Sessions on {} run no hooks.", shown.place()),
+        _ => "Sessions in this project run no hooks.".to_owned(),
     };
     Some(SettingItem::render(move |_, _, _| {
         alerted("hooks-broken", AlertVariant::Warning, None, text.clone())
@@ -251,36 +230,20 @@ fn file_status(status: &HooksFileStatus) -> (Mark, &'static str) {
     }
 }
 
-/// What a hooks file's status means for sessions, and what to do about it.
+/// Why sessions skip a hooks file, when they do.
 fn file_lines(file: &HooksFile, shown: &Shown<'_>) -> Vec<String> {
     match &file.status {
-        HooksFileStatus::Absent | HooksFileStatus::Loaded => Vec::new(),
-        HooksFileStatus::Untrusted { error } => {
-            let mut lines = vec![format!(
-                "Sessions skip it. To trust project hooks, {}",
-                trust_hint(
-                    shown,
-                    "RHO_TRUST_PROJECT_HOOKS",
-                    "every project's hooks file"
-                )
-            )];
-            lines.extend(
+        HooksFileStatus::Untrusted { error } => std::iter::once("Sessions skip it.".to_owned())
+            .chain(
                 error
                     .iter()
                     .map(|error| format!("It can't be loaded: {error}")),
-            );
-            lines
+            )
+            .collect(),
+        HooksFileStatus::Invalid { error } => vec![error.clone()],
+        HooksFileStatus::Disabled { by } => {
+            vec![format!("{} is invalid.", tilde(by, shown.home))]
         }
-        HooksFileStatus::Invalid { error } => {
-            vec![
-                error.clone(),
-                "Sessions run no hooks until it's fixed.".to_owned(),
-            ]
-        }
-        HooksFileStatus::Disabled { by } => vec![format!(
-            "{} is invalid, so sessions run no hooks.",
-            tilde(by, shown.home)
-        )],
-        _ => vec!["A status this rho-ui doesn't know.".to_owned()],
+        _ => Vec::new(),
     }
 }

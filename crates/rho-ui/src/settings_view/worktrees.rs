@@ -73,11 +73,11 @@ impl WorktreesFields {
     }
 }
 
-/// The line heading the page: what was found or done, why, and Remove
-/// when there is something to remove.
+/// The line heading the page: what was found or done, why a check
+/// failed, and Remove when there is something to remove.
 struct Summary {
     title: String,
-    about: Option<String>,
+    error: Option<String>,
     removable: bool,
 }
 
@@ -124,7 +124,7 @@ impl SettingsView {
             Some(Listing::Unchecked) | None => (
                 Summary {
                     title: "Checking worktrees…".to_owned(),
-                    about: None,
+                    error: None,
                     removable: false,
                 },
                 Vec::new(),
@@ -132,15 +132,13 @@ impl SettingsView {
             Some(Listing::Failed(why)) => (
                 Summary {
                     title: "Couldn't check worktrees".to_owned(),
-                    about: Some(why.to_string()),
+                    error: Some(why.to_string()),
                     removable: false,
                 },
                 Vec::new(),
             ),
             Some(Listing::Checked(all)) => (checked(all), all.iter().collect()),
-            Some(Listing::Pruned { removed, kept }) => {
-                (pruned(*removed, kept.len()), kept.iter().collect())
-            }
+            Some(Listing::Pruned { removed, kept }) => (pruned(*removed), kept.iter().collect()),
         };
         page = page.group(SettingGroup::new().item(summary_item(
             summary,
@@ -175,42 +173,33 @@ fn checked(all: &[ReportedWorktree]) -> Summary {
     if total == 0 {
         return Summary {
             title: "No session worktrees".to_owned(),
-            about: None,
+            error: None,
             removable: false,
         };
     }
     if removable == 0 {
         return Summary {
             title: "Nothing to remove".to_owned(),
-            about: None,
+            error: None,
             removable: false,
         };
     }
     Summary {
         title: format!("{removable} of {} can be removed", count(total)),
-        about: Some("Closed, clean and merged. Their branches are kept.".to_owned()),
+        error: None,
         removable: true,
     }
 }
 
-/// The summary of a prune that removed `removed` worktrees and kept `kept`.
-fn pruned(removed: usize, kept: usize) -> Summary {
-    let (title, about) = match removed {
-        0 => (
-            "Nothing was removed".to_owned(),
-            format!("{} stay.", count(kept)),
-        ),
-        n => (
-            format!("Removed {}", count(n)),
-            match kept {
-                0 => "Their branches are kept.".to_owned(),
-                kept => format!("Their branches are kept. {} stay.", count(kept)),
-            },
-        ),
+/// The summary of a prune that removed `removed` worktrees.
+fn pruned(removed: usize) -> Summary {
+    let title = match removed {
+        0 => "Nothing was removed".to_owned(),
+        n => format!("Removed {}", count(n)),
     };
     Summary {
         title,
-        about: Some(about),
+        error: None,
         removable: false,
     }
 }
@@ -246,7 +235,7 @@ fn summary_item(
             )
         })
     });
-    described(SettingItem::new(summary.title, field), summary.about)
+    described(SettingItem::new(summary.title, field), summary.error)
 }
 
 /// Runs `pass` on `machine`'s worktrees, from a click.

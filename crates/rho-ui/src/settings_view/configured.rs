@@ -4,7 +4,7 @@
 //! how a session reaches it and how it stands, which `config.toml`'s can
 //! be added, edited, turned on or off and removed ([`mcp`]); then its
 //! hooks files, the user's and the project's, each saying whether it loads
-//! and, when it doesn't, why and what to do, and their hooks by event,
+//! and, when it doesn't, why, and their hooks by event,
 //! which can be added, edited, turned on or off and removed ([`hooks`]).
 //!
 //! A project's plugins and hooks file apply only to sessions in it, so the
@@ -300,7 +300,7 @@ impl SettingsView {
 
 /// The quiet line of a rho too old to list `what`.
 pub(super) fn too_old(machine: &str, what: &str) -> SettingItem {
-    let text = format!("Rho on {machine} is too old to list {what}. Update it there to see them.");
+    let text = format!("Rho on {machine} is too old to list {what}.");
     SettingItem::render(move |_, _, cx| {
         h_flex()
             .id("configured-too-old")
@@ -422,17 +422,6 @@ pub(super) fn unlisted<T>(listed: &Answer<T>, what: &str, machine: &str) -> Opti
             vec![why.to_string()],
         )),
     }
-}
-
-/// How to trust what a project brings on the machine shown, as
-/// [`crate::configured::trust_hint`] says.
-pub(super) fn trust_hint(shown: &Shown<'_>, variable: &str, trusts: &str) -> String {
-    let place = if shown.machine.is_local() {
-        "rho-ui's environment".to_owned()
-    } else {
-        format!("the login environment on {}", shown.label)
-    };
-    crate::configured::trust_hint(&place, variable, trusts)
 }
 
 /// `url` with what most often holds a token by accident left out, as the

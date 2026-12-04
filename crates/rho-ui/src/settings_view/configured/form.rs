@@ -12,7 +12,6 @@ use gpui_kit::component::{
     form::Field,
     h_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
@@ -60,35 +59,22 @@ impl<S: Copy + Eq> Lines<S> {
     }
 }
 
-/// `field`, described by the line `id`: what it lacks, in the danger
-/// color, else `hint`; nothing without either.
-pub(super) fn lined(
-    field: Field,
-    problem: Option<String>,
-    hint: Option<&str>,
-    id: &'static str,
-) -> Field {
-    let (text, bad): (SharedString, bool) = match (problem, hint) {
-        (Some(problem), _) => (problem.into(), true),
-        (None, Some(hint)) => (hint.to_owned().into(), false),
-        (None, None) => return field,
+/// `field`, with what it lacks, if anything, under it in the danger color,
+/// in a line `id`.
+pub(super) fn lined(field: Field, problem: Option<String>, id: &'static str) -> Field {
+    let Some(problem) = problem else {
+        return field;
     };
+    let text = SharedString::from(problem);
     field.description_fn(move |_: &mut Window, cx: &mut App| -> AnyElement {
-        let theme = cx.theme();
         h_flex()
             .id(id)
             .test_support()
             .aria_label(text.clone())
             .gap(space::PART)
             .text_xs()
-            .text_color(if bad {
-                theme.danger
-            } else {
-                theme.muted_foreground
-            })
-            .when(bad, |this| {
-                this.child(Icon::new(Lucide::CircleAlert).xsmall())
-            })
+            .text_color(cx.theme().danger)
+            .child(Icon::new(Lucide::CircleAlert).xsmall())
             .child(text.clone())
             .into_any_element()
     })

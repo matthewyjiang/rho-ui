@@ -27,7 +27,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     suggested_hook_id, HookDraft, HookEvent, HookProblem, HooksConfigScope, HooksFileScope,
-    HooksListResponse, HooksProjectTrust, TimeUnit,
+    HooksFileStatus, HooksListResponse, HooksProjectTrust, TimeUnit,
 };
 
 use super::HooksPage;
@@ -52,18 +52,9 @@ pub(super) struct FileSpot {
     pub(super) path: String,
     /// The names its hooks have, which a new one can't take.
     pub(super) taken: Vec<String>,
-    /// What to say of project hooks not running, when they may not.
-    pub(super) trust: Option<Trust>,
-}
-
-/// Whether sessions run a project's hooks, when that needs saying; each
-/// with how to trust them.
-#[derive(Clone)]
-pub(super) enum Trust {
-    /// rho said it doesn't trust the project, so its sessions skip the file.
-    Untrusted(String),
-    /// rho didn't say, or said what this rho-ui doesn't know.
-    Unknown(String),
+    /// Whether rho said it doesn't trust the project, so its sessions
+    /// skip the file.
+    pub(super) untrusted: bool,
 }
 
 /// Where the dialog writes: the page's machine and its hooks files.
@@ -88,24 +79,16 @@ impl Where {
                 HooksConfigScope::User => it.scope == HooksFileScope::User,
                 HooksConfigScope::Project { .. } => it.scope == HooksFileScope::Project,
             });
-            let hint = || {
-                super::trust_hint(
-                    page.shown,
-                    "RHO_TRUST_PROJECT_HOOKS",
-                    "every project's hooks file",
-                )
-            };
-            // rho gives `trust` for a project's file only; the user's always
-            // loads.
-            let trust = match (&file, listed.and_then(|it| it.trust)) {
-                (HooksConfigScope::User, _) | (_, Some(HooksProjectTrust::Trusted)) => None,
-                (_, Some(HooksProjectTrust::Untrusted)) => Some(Trust::Untrusted(hint())),
-                _ => Some(Trust::Unknown(hint())),
-            };
+            // rho gives `trust` for a project's file only, from 3.10; an
+            // older rho says so in the file's status.
+            let untrusted = listed.is_some_and(|it| {
+                it.trust == Some(HooksProjectTrust::Untrusted)
+                    || matches!(it.status, HooksFileStatus::Untrusted { .. })
+            });
             Some(FileSpot {
                 path: tilde(&entries.path, page.shown.home),
                 taken: entries.hooks.iter().map(|it| it.id.clone()).collect(),
-                trust,
+                untrusted,
                 file,
             })
         };

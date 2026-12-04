@@ -529,7 +529,6 @@ fn machine_group(
     cx: &App,
 ) -> SettingGroup {
     let id = &fields.id;
-    let label = machines.label(id);
     let group = SettingGroup::new()
         .title(id.to_string())
         .item(SettingItem::new(
@@ -558,10 +557,6 @@ fn machine_group(
     };
     let remove_id = id.clone();
     let remove_name = SharedString::from(format!("Remove {}", machines.spoken_label(id)));
-    let remove_note = match fields.reached {
-        Reached::Ssh { .. } => Some(format!("Its sessions stay on {label}.")),
-        Reached::Bridge(_) => None,
-    };
     let group = group.item(SettingItem::new(
         Field::CloneFolder.title(),
         field_input(Field::CloneFolder, id, machines, &fields.clone_folder),
@@ -571,7 +566,7 @@ fn machine_group(
     if cfg!(target_family = "wasm") && matches!(fields.reached, Reached::Bridge(_)) {
         return group;
     }
-    let remove = SettingItem::new(
+    group.item(SettingItem::new(
         "Remove machine",
         SettingField::render(move |options, _, _| {
             let id = remove_id.clone();
@@ -582,11 +577,7 @@ fn machine_group(
                 .accessibility_label(remove_name.clone())
                 .on_click(move |_, _, cx| remove_machine(&id, cx))
         }),
-    );
-    group.item(match remove_note {
-        Some(note) => remove.description(note),
-        None => remove,
-    })
+    ))
 }
 
 /// What `machine` is reached over, which stays as it was added.
@@ -717,7 +708,7 @@ impl IconPicker {
             button
         };
         Popover::new(SharedString::from(format!("machine-icons-{machine}")))
-            // Over the row's description, inside the dialog.
+            // Opens leftward from the field, inside the dialog.
             .anchor(Anchor::TopRight)
             .trigger(button)
             .content(move |_, _, cx| icon_grid(&machine, icon, cx))

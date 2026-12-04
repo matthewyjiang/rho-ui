@@ -172,11 +172,7 @@ fn problem_row(file: &CustomFile, problem: &Problem, size: Size, cx: &App) -> Li
             .child(div().text_sm().child(names.join(", ")))
             .child(file_name(file, cx))
     };
-    let why = if names.is_empty() {
-        problem.to_string()
-    } else {
-        format!("{problem} Showing the last version that read.")
-    };
+    let why = problem.to_string();
     let icon = Icon::new(Lucide::TriangleAlert)
         .small()
         .mt_0p5()

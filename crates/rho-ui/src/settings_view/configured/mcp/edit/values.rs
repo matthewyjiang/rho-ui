@@ -207,7 +207,7 @@ impl Rows {
                     .text_xs()
                     .text_color(cx.theme().warning)
                     .child(Icon::new(Lucide::KeyRound).xsmall())
-                    .child("The server needs this one, and nothing is stored yet.")
+                    .child("Nothing stored yet")
             });
             v_flex()
                 .gap(space::PART)
