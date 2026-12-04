@@ -380,6 +380,8 @@ impl Harness {
         if let Some(daemon) = &daemon {
             let rho_home = rho_home.unwrap_or_else(|| PathBuf::from("/nonexistent/rho"));
             daemon.set_rho_home(&rho_home);
+            // Nor the machine's `sh`, which prompts `sh-3.2$ ` on macOS.
+            daemon.set_shell(&TEST_SHELL);
         }
         let notifications: Rc<RefCell<Vec<SystemNotification>>> = Rc::default();
         // Never the user's gh, which would ask GitHub about their account.
@@ -580,11 +582,6 @@ impl Harness {
     /// and has the keyboard, once the shell printed something.
     fn with_terminal(name: &'static str) -> Self {
         let mut ui = Self::start(name, Script::default());
-        // Not the user's shell, whose files may print or ask things.
-        ui.daemon
-            .as_ref()
-            .expect("the harness's fake daemon")
-            .set_shell(&TEST_SHELL);
         ui.click("new-session");
         ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
         ui.send("background");
