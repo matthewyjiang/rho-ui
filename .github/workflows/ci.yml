@@ -19,6 +19,9 @@ on:
   push:
     branches: [main]
     paths-ignore: *docs
+  # Runs every job, macOS's included, on a branch: `gh workflow run ci.yml
+  # --ref <branch>`, as for a fix of what broke on macOS alone.
+  workflow_dispatch:
 
 # A new push to a PR replaces its running check; main keeps every run.
 concurrency:
@@ -32,7 +35,8 @@ env:
   CARGO_TERM_COLOR: always
 
 # One job per OS, sharing their steps (`steps: *steps`), except Windows,
-# which splits its tests over two jobs. macOS runs on pushes to main only:
+# which splits its tests over two jobs. macOS runs on pushes to main and
+# on a run dispatched by hand, never on a PR:
 # the account runs at most 5 macOS jobs at once, shared with rho, and
 # GitHub's arm64 runners were short enough to drop about 8 PR jobs in a
 # day, each after about 20 min queued. A PR is checked on Linux and
@@ -202,7 +206,7 @@ jobs:
   # would list it as "matrix.os".
   macos:
     name: macos-15
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     strategy:
       matrix:
         os: [macos-15]
