@@ -95,6 +95,7 @@ use crate::{
     unseen::Unseen,
     updates::{self, Updates},
     window_chrome::{self, DragArea, MovesWindow as _},
+    window_fit::{Push, Side},
     workspaces::{Workspace, Workspaces},
 };
 
@@ -740,6 +741,25 @@ impl SidebarView {
     /// Saves the width a drag of the edge left.
     pub(crate) fn save_width(&self) {
         self.layout.save_width();
+    }
+
+    /// The sidebar as [`crate::window_fit`] sees it.
+    pub(crate) fn side(&self, cx: &App) -> Side {
+        self.layout.side(window_chrome::sidebar_least_rems(cx))
+    }
+
+    /// Collapses it for a window too narrow for it, or lets it open again.
+    pub(crate) fn push(&mut self, push: Push, cx: &mut Context<'_, Self>) {
+        if self.layout.push(push) {
+            self.hover = None;
+            self.draft_hover = None;
+            cx.notify();
+        }
+    }
+
+    /// The window narrowed: it may collapse the sidebar the user opened.
+    pub(crate) fn release(&mut self) {
+        self.layout.release();
     }
 
     /// Whether it is collapsed to its rail.

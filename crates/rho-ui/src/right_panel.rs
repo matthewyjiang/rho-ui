@@ -107,6 +107,7 @@ use crate::{
     store::{Key, StateDb},
     title_bar::TOP_ROW_REMS,
     window_chrome::{self, DragArea, MovesWindow as _},
+    window_fit::{Choice, Push, Side, Squeeze},
     workspaces::Workspaces,
 };
 
@@ -297,13 +298,17 @@ impl From<bool> for Visibility {
 
 /// Whether the panel shows, and how wide, remembered across runs under
 /// [`Key::RightPanel`] and [`Key::RightPanelWidth`]. A global, as the title
-/// bar of every pane offers the toggle while it is hidden.
+/// bar of every pane offers the toggle while it is hidden. A window too
+/// narrow for it hides it for as long as it stays so, unsaved
+/// ([`crate::window_fit`]).
 #[derive(Debug)]
 pub(crate) struct PanelLayout {
+    /// As the user left it.
     shown: bool,
     /// In rems, as the user last left it; [`Self::width`] fits it to the
     /// window.
     width: f32,
+    squeeze: Squeeze,
     db: StateDb,
 }
 
@@ -321,13 +326,50 @@ impl PanelLayout {
         Self {
             shown: db.get(Key::RightPanel).as_deref() == Some("shown"),
             width,
+            squeeze: Squeeze::default(),
             db: db.clone(),
         }
     }
 
     /// Whether the panel shows.
     pub(crate) fn get(cx: &App) -> bool {
-        cx.try_global::<Self>().is_some_and(|this| this.shown)
+        cx.try_global::<Self>()
+            .is_some_and(|this| this.shown && this.squeeze.push() == Push::Kept)
+    }
+
+    /// The panel as [`crate::window_fit`] sees it: at its narrowest, as the
+    /// window shrinks it before it hides it.
+    pub(crate) fn side(cx: &App) -> Side {
+        let this = cx.global::<Self>();
+        Side {
+            open: least(cx),
+            collapsed: 0.,
+            choice: if this.shown {
+                this.squeeze.choice()
+            } else {
+                Choice::Closed
+            },
+        }
+    }
+
+    /// Hides the panel for the window, or lets it show again.
+    pub(crate) fn push(push: Push, cx: &mut App) {
+        Self::squeeze(cx, |squeeze| squeeze.set(push));
+    }
+
+    /// The window narrowed: it may hide the panel the user showed.
+    pub(crate) fn release(cx: &mut App) {
+        Self::squeeze(cx, Squeeze::release);
+    }
+
+    /// Changes the panel's [`Squeeze`] with `change`, which says whether it
+    /// did; the global, and so its observers, hear of it only then, as this
+    /// runs on every frame.
+    fn squeeze(cx: &mut App, change: impl FnOnce(&mut Squeeze) -> bool) {
+        let mut squeeze = cx.global::<Self>().squeeze;
+        if change(&mut squeeze) {
+            cx.update_global(|this: &mut Self, _| this.squeeze = squeeze);
+        }
     }
 
     /// The panel's width in a row `row` wide that also holds a sidebar
@@ -347,10 +389,17 @@ impl PanelLayout {
         }
     }
 
-    /// Shows the panel, or hides it, and saves which.
+    /// Shows the panel, held against a narrow window, or hides it, and saves
+    /// which.
     pub(crate) fn toggle(cx: &mut App) {
+        let shown = !Self::get(cx);
         cx.update_global(|this: &mut Self, _| {
-            this.shown = !this.shown;
+            this.shown = shown;
+            if shown {
+                this.squeeze.opened();
+            } else {
+                this.squeeze.closed();
+            }
             let value = if this.shown { "shown" } else { "hidden" };
             this.db.set(Key::RightPanel, value);
         });
@@ -378,7 +427,8 @@ impl PanelLayout {
 }
 
 /// `width`, held to the `room` there is, but at least [`least`]: a window
-/// too narrow for both squeezes the pane, not the panel.
+/// too narrow for both hides the panel ([`crate::window_fit`]), unless the
+/// user holds it open, and then squeezes the pane.
 fn fit(width: f32, room: f32, cx: &App) -> f32 {
     width.min(room).max(least(cx))
 }

@@ -22,6 +22,7 @@ use crate::{
     session_list::Busy,
     store::{Key, StateDb},
     window_chrome,
+    window_fit::{Choice, Push, Side, Squeeze},
 };
 
 /// How much of the sidebar shows.
@@ -57,12 +58,15 @@ impl Layout {
 
 /// The sidebar's [`Layout`] and open width, remembered across runs under
 /// [`Key::SidebarLayout`] as `open` or `collapsed`, and
-/// [`Key::SidebarWidth`] in rems.
+/// [`Key::SidebarWidth`] in rems. A window too narrow for it collapses it
+/// for as long as it stays so, unsaved ([`crate::window_fit`]).
 #[derive(Debug)]
 pub(crate) struct SidebarLayout {
+    /// As the user left it.
     current: Layout,
     /// The open sidebar's width in rems, as the user last left it.
     open_width: f32,
+    squeeze: Squeeze,
     db: StateDb,
 }
 
@@ -84,19 +88,29 @@ impl SidebarLayout {
                 Layout::Open
             },
             open_width,
+            squeeze: Squeeze::default(),
             db: db.clone(),
         }
     }
 
+    /// As laid out: as the user left it, unless the window collapses it.
     pub(super) fn current(&self) -> Layout {
-        self.current
+        match self.squeeze.push() {
+            Push::Pushed => Layout::Rail,
+            Push::Kept => self.current,
+        }
     }
 
     /// How wide the sidebar is laid out, open or as the rail.
     pub(super) fn width(&self) -> Rems {
-        match self.current {
-            Layout::Open => rems(self.open_width),
-            Layout::Rail => rems(RAIL_REMS),
+        rems(self.width_as(self.current()))
+    }
+
+    /// How wide the sidebar is as `layout`, in rems.
+    fn width_as(&self, layout: Layout) -> f32 {
+        match layout {
+            Layout::Open => self.open_width,
+            Layout::Rail => RAIL_REMS,
         }
     }
 
@@ -118,9 +132,38 @@ impl SidebarLayout {
         self.save_width();
     }
 
-    /// Collapses an open sidebar or opens a collapsed one, and saves which.
+    /// The sidebar as [`crate::window_fit`] sees it, never narrower than
+    /// `least` rems.
+    pub(super) fn side(&self, least: f32) -> Side {
+        Side {
+            open: self.width_as(Layout::Open).max(least),
+            collapsed: self.width_as(Layout::Rail).max(least),
+            choice: match self.current {
+                Layout::Open => self.squeeze.choice(),
+                Layout::Rail => Choice::Closed,
+            },
+        }
+    }
+
+    /// Collapses it for the window, or lets it open again. Returns whether
+    /// that changed it.
+    pub(super) fn push(&mut self, push: Push) -> bool {
+        self.squeeze.set(push)
+    }
+
+    /// The window narrowed: it may collapse the sidebar again.
+    pub(super) fn release(&mut self) {
+        self.squeeze.release();
+    }
+
+    /// Collapses the sidebar as laid out, or opens it, held open against a
+    /// narrow window, and saves which.
     pub(super) fn toggle(&mut self) {
-        self.current = self.current.toggled();
+        self.current = self.current().toggled();
+        match self.current {
+            Layout::Open => self.squeeze.opened(),
+            Layout::Rail => self.squeeze.closed(),
+        }
         let value = match self.current {
             Layout::Open => "open",
             Layout::Rail => "collapsed",
