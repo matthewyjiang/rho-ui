@@ -185,6 +185,8 @@ gpui_kit::assets::icon_assets!(
         Plug,
         Workflow,
         Bot,
+        // Antigravity's glyph in the model list (`session_settings/model_list.rs`).
+        Orbit,
         Cog,
         Square,
         Paperclip,

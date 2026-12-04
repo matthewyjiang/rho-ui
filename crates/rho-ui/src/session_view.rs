@@ -117,6 +117,7 @@ use crate::{
     projects::Projects,
     pull_requests::PullRequests,
     rail,
+    rho_settings::RhoSettings,
     right_panel::Visibility,
     session_list::{Activity, LiveSession, NEW_SESSION, UNTITLED},
     session_settings::{Availability, Scope, SessionSettings, SettingsEvent, Turn},
@@ -708,6 +709,21 @@ impl SessionView {
             window,
             cx,
         ));
+        self
+    }
+
+    /// Names `Default` for the sessions it starts after the model rho's
+    /// config names on the session's machine, as `rho_settings` keeps it.
+    pub(crate) fn with_rho_settings(
+        self,
+        rho_settings: &Entity<RhoSettings>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let machine = self.cwd.machine.clone();
+        self.settings.update(cx, |settings, cx| {
+            settings.follow_config(rho_settings, machine, window, cx);
+        });
         self
     }
 
@@ -2077,7 +2093,7 @@ impl SessionView {
         self.settings.update(cx, |settings, cx| {
             settings.sync(self.session.options(), window, cx);
             settings.set_engine(self.session.engine(), window, cx);
-            settings.sync_started(self.session.started_session_defaults(), cx);
+            settings.sync_started(self.session.started_session_defaults(), window, cx);
             settings.set_allowed(allowed, cx);
             settings.set_turn(turn, cx);
         });

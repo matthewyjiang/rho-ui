@@ -1,13 +1,14 @@
-//! The panel's section for the sessions a session starts: the mode and model
-//! they open with, each `Default` until chosen, from the choices the session
-//! itself offers.
+//! The panel's part for the sessions a session starts: the scope switch's
+//! label, which names their model, and the band under the list, with the
+//! mode they open in. The list itself picks their model
+//! ([`super::model_list::Target::Started`]). Each is `Default` until chosen.
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
-    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -15,14 +16,16 @@ use gpui_kit::{
     SharedString, Styled as _, WeakEntity,
 };
 use rho_ui_core::{
-    Choices, SessionOptions, StartedMode, StartedSessionChange, StartedSessionDefaults,
+    Choices, ModelChoice, ModelRef, SessionOptions, StartedMode, StartedSessionChange,
+    StartedSessionDefaults,
 };
 
+use super::panel::band;
 use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
-use crate::design::{ghost_on_secondary, space, TOOL};
+use crate::design::{space, TOOL};
 
-/// The first entry of each menu: no choice, so the sessions take the
-/// config's.
+/// The first entry of the mode menu, and what the model is called while
+/// none is chosen: the sessions take the config's.
 const DEFAULT: &str = "Default";
 
 /// When a change to the choice applies.
@@ -35,10 +38,29 @@ pub(super) enum Applies {
     WhenTurnEnds,
 }
 
-/// The section: `started` as the controls show it, with a warning for a
-/// mode the daemon reports as unknown, and a note while a change waits for
-/// the turn to end.
-pub(super) fn render(
+/// The scope switch's label: what it chooses for, and the model the
+/// sessions open on.
+pub(super) fn tab_label(started: &StartedSessionDefaults, offered: &[ModelChoice]) -> SharedString {
+    let model = started.model().map_or_else(
+        || SharedString::from(DEFAULT),
+        |model| model_name(model, offered),
+    );
+    format!("Sessions it starts · {model}").into()
+}
+
+/// `model` by its label among `offered`, else its id.
+pub(super) fn model_name(model: &ModelRef, offered: &[ModelChoice]) -> SharedString {
+    offered
+        .iter()
+        .find(|choice| choice.model() == model)
+        .map_or_else(|| model.to_string(), |choice| choice.label().to_owned())
+        .into()
+}
+
+/// The band under the list: the mode the sessions open in, with a warning
+/// for a mode the daemon reports as unknown, and a note while a change
+/// waits for the turn to end.
+pub(super) fn render_band(
     started: &StartedSessionDefaults,
     applies: Applies,
     options: &SessionOptions,
@@ -46,24 +68,19 @@ pub(super) fn render(
     settings: &WeakEntity<SessionSettings>,
     cx: &App,
 ) -> impl IntoElement {
-    let row = |name: &'static str, control: AnyElement| {
-        h_flex()
-            .px_3()
-            .justify_between()
-            .text_sm()
-            .child(name)
-            .child(control)
-    };
+    let theme = cx.theme();
     v_flex()
-        .gap(space::PART)
+        .border_t_1()
+        .border_color(theme.border)
         .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().muted_foreground)
-                .px_3()
-                .pb_1()
-                .child("Sessions it starts"),
+            band()
+                .child(
+                    Label::new("Mode")
+                        .text_xs()
+                        .text_color(theme.muted_foreground),
+                )
+                .child(div().flex_1())
+                .child(mode_menu(started, options, availability, settings)),
         )
         // The daemon says `unknown` for a saved choice it can't read, under
         // which it starts no session, and for a mode it or this client
@@ -72,33 +89,25 @@ pub(super) fn render(
             this.child(note(
                 "config-started-unreadable",
                 "rho-ui can't read the saved mode. If sessions don't start, choose one.",
-                cx.theme().warning,
+                theme.warning,
             ))
         })
-        .child(row(
-            "Mode",
-            mode_menu(started, options, availability, settings, cx),
-        ))
-        .child(row(
-            "Model",
-            model_menu(started, options, availability, settings, cx),
-        ))
         .when(applies == Applies::WhenTurnEnds, |this| {
             this.child(note(
                 "config-started-waiting",
                 "Applies when the current turn ends.",
-                cx.theme().muted_foreground,
+                theme.muted_foreground,
             ))
         })
 }
 
-/// One line of small text in the section, in `color`.
+/// One line of small text under the band's controls, in `color`.
 fn note(id: &'static str, text: &'static str, color: Hsla) -> impl IntoElement {
     h_flex()
         .id(id)
         .test_support()
-        .px_3()
-        .pb_1()
+        .px(space::SIBLING)
+        .pb(space::SIBLING)
         .child(Label::new(text).text_xs().text_color(color))
 }
 
@@ -110,7 +119,6 @@ fn mode_menu(
     options: &SessionOptions,
     availability: Availability,
     settings: &WeakEntity<SessionSettings>,
-    cx: &App,
 ) -> AnyElement {
     let label: SharedString = match started.mode() {
         StartedMode::Default => DEFAULT.into(),
@@ -120,90 +128,27 @@ fn mode_menu(
     let modes = options
         .permission_mode()
         .map_or(&[][..], Choices::available);
-    let entries = menu_entries(
-        modes
-            .iter()
-            .map(|&mode| (SharedString::from(mode.label()), mode)),
-        |mode| started.mode() == StartedMode::from(mode.copied()),
-        StartedSessionChange::PermissionMode,
-    );
-    choice_menu(
-        Button::new("config-started-mode")
-            .custom(ghost_on_secondary(cx))
-            .with_size(TOOL)
-            .label(label),
-        availability,
-        Anchor::BottomRight,
-        entries,
-        settings,
-    )
-    .into_any_element()
-}
-
-/// The button naming the model the sessions this one starts open on, with
-/// a menu of `Default` and the models the session offers. It names a model
-/// the session doesn't offer by its id.
-fn model_menu(
-    started: &StartedSessionDefaults,
-    options: &SessionOptions,
-    availability: Availability,
-    settings: &WeakEntity<SessionSettings>,
-    cx: &App,
-) -> AnyElement {
-    let chosen = started.model();
-    let offered = options.model().available();
-    let label: SharedString = chosen.map_or_else(
-        || DEFAULT.into(),
-        |model| {
-            offered
-                .iter()
-                .find(|choice| choice.model() == model)
-                .map_or_else(|| model.to_string(), |choice| choice.label().to_owned())
-                .into()
-        },
-    );
-    let entries = menu_entries(
-        offered.iter().map(|choice| {
-            (
-                SharedString::from(choice.label().to_owned()),
-                choice.model().clone(),
-            )
-        }),
-        |model| model == chosen,
-        StartedSessionChange::Model,
-    );
-    choice_menu(
-        Button::new("config-started-model")
-            .custom(ghost_on_secondary(cx))
-            .with_size(TOOL)
-            .label(label),
-        availability,
-        Anchor::BottomRight,
-        entries,
-        settings,
-    )
-    .into_any_element()
-}
-
-/// A menu's entries: `Default`, which clears the choice, then `choices`,
-/// each a label and its value. `checked` says whether a value, `None` for
-/// `Default`, is the one in effect, and `change` makes the change that
-/// chooses it.
-fn menu_entries<T>(
-    choices: impl IntoIterator<Item = (SharedString, T)>,
-    checked: impl Fn(Option<&T>) -> bool,
-    change: fn(Option<T>) -> StartedSessionChange,
-) -> Vec<MenuChoice> {
-    std::iter::once((SharedString::from(DEFAULT), None))
+    let entries = std::iter::once((SharedString::from(DEFAULT), None))
         .chain(
-            choices
-                .into_iter()
-                .map(|(label, value)| (label, Some(value))),
+            modes
+                .iter()
+                .map(|&mode| (SharedString::from(mode.label()), Some(mode))),
         )
-        .map(|(label, value)| MenuChoice {
-            checked: checked(value.as_ref()),
-            change: Change::Started(change(value)),
+        .map(|(label, mode)| MenuChoice {
+            checked: started.mode() == StartedMode::from(mode),
+            change: Change::Started(StartedSessionChange::PermissionMode(mode)),
             label,
         })
-        .collect()
+        .collect();
+    choice_menu(
+        Button::new("config-started-mode")
+            .ghost()
+            .with_size(TOOL)
+            .label(label),
+        availability,
+        Anchor::BottomRight,
+        entries,
+        settings,
+    )
+    .into_any_element()
 }
