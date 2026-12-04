@@ -12,11 +12,12 @@ use rho_protocol::{
     methods::{
         JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId, Resolution,
         SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
-        SessionDeleteResponse, SessionId, SessionListParams, SessionListResponse,
-        SessionObserveQuery, SessionRenameParams, SessionRenameResponse, SessionReportParams,
-        SessionReportResponse, SessionRewindParams, SessionRewindPreviewParams,
-        SessionRewindPreviewResponse, SessionRewindResponse, SessionSummary, SessionTreeParams,
-        SessionTreeResponse, SessionUnsteerParams, SessionUnsteerResponse, StreamId,
+        SessionDeleteResponse, SessionHistoryParams, SessionHistoryResponse, SessionId,
+        SessionListParams, SessionListResponse, SessionObserveQuery, SessionRenameParams,
+        SessionRenameResponse, SessionReportParams, SessionReportResponse, SessionRewindParams,
+        SessionRewindPreviewParams, SessionRewindPreviewResponse, SessionRewindResponse,
+        SessionSummary, SessionTreeParams, SessionTreeResponse, SessionUnsteerParams,
+        SessionUnsteerResponse, StreamId,
     },
     AgentRuntime, ApprovalAsk, ApprovalSource, Ask, AuthChooseStoreParams, AuthChooseStoreResponse,
     AuthKeyParams, AuthKeyResponse, AuthListParams, AuthListResponse, AuthLoginCancelParams,
@@ -77,8 +78,8 @@ use super::{
     runtimes::{self, RuntimeMethods},
     shell_card, shell_output,
     started::{StartedChange, StartedRuntimes},
-    steers, surface, Card, FakeSession, JobLists, SessionLists, Settings, Started, State, Turn,
-    AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
+    steers, surface, Card, FakeSession, JobLists, SavedReplay, SessionLists, Settings, Started,
+    State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
 
 #[derive(Debug)]
@@ -1011,6 +1012,7 @@ impl Service for Fake {
         if state.started_runtimes == StartedRuntimes::Any {
             features.insert(DaemonFeature::StartedSessionRuntimes);
         }
+        features.insert(DaemonFeature::ReplayWindows);
         features
     }
 
@@ -1372,6 +1374,7 @@ impl Service for Fake {
             self.stream(session.stream_generation),
             params.after.as_ref(),
             query.after_entry.as_ref(),
+            query.window.as_ref(),
             runtimes,
         );
         session.publishers.push(publisher);
@@ -1397,6 +1400,7 @@ impl Service for Fake {
             self.stream(session.stream_generation),
             after,
             query.after_entry.as_ref(),
+            query.window.as_ref(),
             runtimes,
         );
         if loaded {
@@ -1405,6 +1409,37 @@ impl Service for Fake {
             publisher.close(DetachReason::NotLoaded);
         }
         Ok((response, subscription))
+    }
+
+    async fn session_history(
+        &self,
+        params: SessionHistoryParams,
+    ) -> Result<SessionHistoryResponse, RpcError> {
+        let (page, wait) = {
+            let mut state = self.lock();
+            let wait = state.answer_holds.of(Answers::HistoryPages).arrive();
+            let session = state.session(&params.session)?;
+            let SavedReplay {
+                conversation,
+                unmarked,
+                ..
+            } = session.saved_replay();
+            let page = super::history::page(
+                &conversation,
+                unmarked.as_ref(),
+                &params.through,
+                params.max_bytes,
+            );
+            (page, wait)
+        };
+        hold::released(wait).await?;
+        if self.lock().history_pages == super::HistoryPages::Refused {
+            return Err(RpcError::new(
+                ErrorCode::InternalError,
+                "the session's file could not be read",
+            ));
+        }
+        page
     }
 
     async fn session_background_stop(

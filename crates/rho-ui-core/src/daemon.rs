@@ -37,7 +37,7 @@ use rho_protocol::{
     ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams, ConfigSetParams,
     ConfigWriter, DaemonFeature, DaemonNotification, DeleteWork, DetachReason, ErrorCode,
     FrameError, HelloResponse, IdempotencyKey, IdleWake, JobChangedParams, LoginId, LoginOutcome,
-    LoginPrompt, ModelListParams, Notifications, RestartParams, SessionAnswerParams,
+    LoginPrompt, ModelListParams, Notifications, ReplayWindow, RestartParams, SessionAnswerParams,
     SessionAttachParams, SessionAttachQuery, SessionBackgroundStopParams, SessionCancelParams,
     SessionChange, SessionConfigureParams, SessionDeleteParams, SessionDetachParams,
     SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams, SessionNewQuery,
@@ -77,6 +77,7 @@ mod auth;
 mod browser;
 mod config_files;
 mod configured;
+mod history;
 mod hooks_config;
 mod jobs;
 mod marks;
@@ -96,6 +97,7 @@ mod worktrees;
 use browser::SharedRoutes;
 pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch};
 pub use config_files::{HooksFileRead, TableRead};
+pub use history::HistoryError;
 pub use hooks_config::HookEditError;
 use jobs::JobChanges;
 pub use jobs::JobFeed;
@@ -990,6 +992,18 @@ fn session_setup() -> rho_protocol::SessionSetup {
     }
 }
 
+/// How many bytes of a session's newest saved entries an attach or observe
+/// replays: rho #2242 measured 64 KiB to open p50, p90 and p99 sessions
+/// in about 5 s cold on the plane-geo netem rig, where a whole replay of a
+/// p99 one took minutes. The entries before them page in on scroll
+/// ([`Daemon::history`]). A daemon from before windows replays it all.
+const REPLAY_WINDOW_BYTES: u64 = 64 * 1024;
+
+/// The window every attach and observe asks for, local or remote alike.
+fn window() -> ReplayWindow {
+    ReplayWindow::new(REPLAY_WINDOW_BYTES)
+}
+
 impl Daemon {
     /// Connects to the daemon, starting it first if `target` says how.
     /// Dropping the future gives up the attempt: whatever it started to
@@ -1362,7 +1376,7 @@ impl Daemon {
             environment: ClientEnvironment::clone(&self.environment),
             setup: session_setup(),
         };
-        let mut query = SessionAttachQuery::new(params);
+        let mut query = SessionAttachQuery::new(params).with_window(window());
         if let Some(entry) = entry {
             query = query.with_after_entry(entry);
         }
@@ -1397,7 +1411,7 @@ impl Daemon {
             session: id.to_wire(),
             after,
         };
-        let mut query = SessionObserveQuery::new(params);
+        let mut query = SessionObserveQuery::new(params).with_window(window());
         if let Some(entry) = entry {
             query = query.with_after_entry(entry);
         }

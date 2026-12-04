@@ -1504,6 +1504,72 @@ fn a_session_resumes_after_its_last_saved_entry_across_a_restart() {
     });
 }
 
+/// A long session opens with only its newest saved turns, and pages in
+/// the rest, newest page first, until it shows every turn once, in order,
+/// back to its first message.
+#[test]
+fn a_long_session_opens_at_its_newest_turns_and_pages_in_the_rest() {
+    const TURNS: usize = 60;
+    let fake = FakeDaemon::start(Script {
+        replay_turns: TURNS,
+        ..Script::default()
+    });
+    block_on(async {
+        let (daemon, mut events) = connect(&fake).await;
+        let mut session = Session::new(SessionId::from("old"));
+        let attached = daemon.attach(session.id(), None).await.unwrap();
+        session.attached(attached);
+        until(&mut events, &mut session, |s| !s.is_replaying()).await;
+        let questions = |session: &Session| -> Vec<String> {
+            session
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::User(message) => Some(message.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let opened = questions(&session).len();
+        assert!(
+            (1..TURNS).contains(&opened),
+            "opened with {opened} of {TURNS} turns"
+        );
+        assert_eq!(
+            questions(&session).last().map(String::as_str),
+            Some("Question 59: what does this do?")
+        );
+
+        let mut pages = 0;
+        while let Some(through) = session.earlier().cloned() {
+            let page = daemon.history(session.id(), &through).await.unwrap();
+            let added = session.prepend_history(page);
+            assert!(added.is_some_and(|added| added > 0), "page {pages}");
+            pages += 1;
+        }
+        assert!(pages > 1, "{pages} pages");
+        let all: Vec<String> = (0..TURNS)
+            .map(|n| format!("Question {n}: what does this do?"))
+            .collect();
+        assert_eq!(questions(&session), all);
+        assert!(
+            matches!(session.entries().first(), Some(Entry::Agent(first)) if first.text() == "replayed")
+        );
+
+        let shown = session.entries().len();
+        fake.restart();
+        let (daemon, mut events) = connect(&fake).await;
+        let cursor = session.reattach();
+        let attached = daemon.attach(session.id(), cursor.as_ref()).await.unwrap();
+        session.attached(attached);
+        until(&mut events, &mut session, |s| !s.is_replaying()).await;
+        assert_eq!(fake.resumes("old"), 1, "resumed, not reset");
+        assert_eq!(questions(&session), all);
+        assert_eq!(session.entries().len(), shown, "each entry once");
+        assert_eq!(session.earlier(), None);
+    });
+}
+
 /// A prompt sent again with its key, as after a connection that closed
 /// before the daemon answered, answers with the turn it started and starts
 /// no other.

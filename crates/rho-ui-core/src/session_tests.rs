@@ -1,4 +1,5 @@
 use rho_protocol::{
+    methods::{HistoryEvent, SessionHistoryResponse},
     FastModeOptions, ModelChoice as WireModelChoice, ModelOptions as WireModelOptions,
     ModelRef as WireModelRef, PermissionMode as WirePermissionMode, PermissionModeOptions, Replay,
     SessionAttachResponse, StreamId,
@@ -1795,6 +1796,53 @@ fn a_resume_keeps_the_surfaces_a_cut_replay_placed() {
         .map(|placed| placed.shown().call().to_owned())
         .collect();
     assert_eq!(placed, ["toolu_ui_1", "toolu_ui_2"]);
+}
+
+/// Older history put before a turn under way keeps what follows indexed
+/// to the same entries: a discarded response drops only its own reply,
+/// and a resume after the window's first entry keeps the page.
+#[test]
+fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
+    let user = |id: &str| {
+        json!({"type": "user_message", "message": id,
+        "content": [{"type": "text", "text": id}]})
+    };
+    let mut session = Session::new(SessionId::from("s1"));
+    let mut windowed = attach_response(JobState::Running, 0);
+    windowed.0.earlier = Some(EntryId::new("e0"));
+    session.attached(windowed);
+    session.apply(SessionUpdate {
+        after_entry: Some(EntryId::new("e0")),
+        ..update(user("u1"))
+    });
+    session.apply(update(json!({"type": "provider_request"})));
+    session.apply(update(
+        json!({"type": "agent_message_chunk", "message": "m1", "text": "partial"}),
+    ));
+    let through = session.earlier().cloned().expect("the window left u0 out");
+    let page = SessionHistoryResponse::new(
+        vec![HistoryEvent::new(
+            serde_json::from_value(user("u0")).unwrap(),
+        )],
+        None,
+    );
+    assert_eq!(
+        session.prepend_history(HistoryPage::from_wire(through, page)),
+        Some(1)
+    );
+    assert_eq!(session.earlier(), None);
+
+    session.apply(update(json!({"type": "response_discarded"})));
+    let shown = [("user", "u0".to_owned()), ("user", "u1".to_owned())];
+    assert_eq!(texts(&session), shown);
+
+    session.reattach().expect("events arrived");
+    let mut resumed = attach_response(JobState::Idle, 1);
+    resumed.0.response.replay = Replay::Tail;
+    resumed.0.resumed_after = Some(EntryId::new("e0"));
+    session.attached(resumed);
+    session.apply(update(user("u1")));
+    assert_eq!(texts(&session), shown);
 }
 
 /// What a rho that sends no times showed, replayed whole by one that does,

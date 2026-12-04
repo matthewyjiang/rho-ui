@@ -348,9 +348,9 @@ use rho_protocol::{
         BackgroundItem, BackgroundStatus, BackgroundWork, Budget, FastModeOptions, IdempotencyKey,
         JobId, JobKind, JobState, JobSummary, MessageId, ModelChoice, ModelOptions, ModelRef,
         PendingUpgrade, PermissionModeOptions, QueuePlace, ReasoningLevel, ReasoningOptions,
-        Replay, Seq, SessionCommand, SessionId, SessionOptions, SessionSurfaceActionParams,
-        SessionWorktree, StartedSessionDefaults, SteerId, StreamId, ToolCallId, ToolCallUpdate,
-        TurnId,
+        Replay, ReplayWindow, Seq, SessionCommand, SessionId, SessionOptions,
+        SessionSurfaceActionParams, SessionWorktree, StartedSessionDefaults, SteerId, StreamId,
+        ToolCallId, ToolCallUpdate, TurnId,
     },
     serve_connection, subscription_of, AgentRuntime, AnswerStop, BuildId, CardTone, ChildInfo,
     ChildRole, Choice, ClientEnvironment, CommandAudience, CommandKind, CompactionCounts,
@@ -380,6 +380,7 @@ mod config;
 mod config_files;
 mod configured;
 mod handoff;
+mod history;
 mod hold;
 mod hooks_files;
 mod listener;
@@ -415,6 +416,8 @@ pub use configured::{
     ConfiguredList, ConfiguredMethods, ConfiguredRead, McpConfigSeed, INVALID_HOOKS_WORKSPACE,
     MCP_NOTES_SECRET,
 };
+pub use history::HistoryPages;
+use history::SavedStart;
 pub use hold::Answers;
 use hold::Holds;
 use hooks_files::{FakeHooksFiles, Whose};
@@ -1178,6 +1181,12 @@ impl FakeDaemon {
         })
     }
 
+    /// Whether `rho/session/history` answers, or fails as when the daemon
+    /// can't read the session's file.
+    pub fn history_pages(&self, pages: HistoryPages) {
+        self.service.lock().history_pages = pages;
+    }
+
     /// The title session `id` has saved, if it has one.
     pub fn title(&self, id: &str) -> Option<String> {
         self.service.lock().sessions.get(id)?.title.clone()
@@ -1289,6 +1298,23 @@ impl FakeDaemon {
         self.service
             .lock()
             .start_session(parent, id, title, started);
+    }
+
+    /// Runs `rounds` of [`Script::replay_turns`]' tool calls in session
+    /// `id`'s turn, each saved as it ends, as a long turn does.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn work(&self, id: &str, rounds: usize) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
+        for n in 0..rounds {
+            tool_calls(session, n);
+        }
     }
 
     /// Gives session `id` a saved choice for the sessions it starts that
@@ -2443,12 +2469,14 @@ impl FakeSession {
         stream: StreamId,
         after: Option<&Cursor>,
         after_entry: Option<&EntryId>,
+        window: Option<&ReplayWindow>,
         runtimes: RuntimeMethods,
     ) -> (SessionAttachAnswer, Publisher, Subscription) {
         let tail = after
             .filter(|after| after.stream == stream && after.seq.0 <= self.live_seq)
             .map(|after| after.seq.0);
         let mut resumed_after = None;
+        let mut earlier = None;
         let (replay, mut replayed, unmarked) = if let Some(after) = tail {
             self.tails += 1;
             (Replay::Tail, self.tail(after), None)
@@ -2464,22 +2492,17 @@ impl FakeSession {
                 let engine = runtimes::engine_event(self.engine());
                 state.insert(1, StreamEvent::new(Seq(0), engine));
             }
-            // From the event that marks the entry; one no saved event
-            // follows marks the first after the conversation.
-            let from = after_entry.and_then(|entry| {
-                conversation
-                    .iter()
-                    .position(|sent| sent.after_entry.as_ref() == Some(entry))
-                    .or_else(|| (unmarked.as_ref() == Some(entry)).then_some(conversation.len()))
-                    .map(|at| (entry, at))
-            });
-            let (replay, at) = match from {
-                Some((entry, at)) => {
+            let start = history::saved_start(&conversation, unmarked.as_ref(), after_entry, window);
+            let (replay, at) = match start {
+                SavedStart::After(entry, at) => {
                     self.resumes += 1;
-                    resumed_after = Some(entry.clone());
+                    resumed_after = Some(entry);
                     (Replay::Tail, at)
                 }
-                None => (Replay::Reset, 0),
+                SavedStart::Reset { at, left_out } => {
+                    earlier = left_out;
+                    (Replay::Reset, at)
+                }
             };
             let mut replayed: Vec<StreamEvent> = state
                 .into_iter()
@@ -2542,6 +2565,9 @@ impl FakeSession {
         let mut answer = SessionAttachAnswer::new(response);
         if let Some(entry) = resumed_after {
             answer = answer.with_resumed_after(entry);
+        }
+        if let Some(entry) = earlier {
+            answer = answer.with_earlier(entry);
         }
         let (publisher, subscription) = subscription_of(BACKLOG, replayed);
         (answer, publisher, subscription)
@@ -3361,7 +3387,30 @@ pub fn report() -> String {
     sections.concat()
 }
 
-/// The replayed turns of "old", as a saved conversation holds them.
+/// Session "old", as `script` has it, all of it saved as rho loads it
+/// from its file.
+fn old_session(script: &Script) -> FakeSession {
+    let mut old = FakeSession::new("/w/b", None, 1_767_225_600);
+    replay(&mut old, script.replay_turns);
+    if script.long_reply {
+        // One paragraph: rho-ui draws a reply of several blocks in
+        // parts, each parsed as a text of its own.
+        let sentences: Vec<String> = (0..60)
+            .map(|n| format!("Sentence {n} of a long reply, which says a good deal about very little, and then says it again."))
+            .collect();
+        old.say("long", &sentences.join(" "));
+    }
+    if script.old_cards {
+        old.say_cards("old-cards", cards::Sender::Typed);
+        old.say("old-cards", "One test fails; the rest is good news.");
+    }
+    old.reload();
+    old
+}
+
+/// The replayed turns of "old", as a saved conversation holds them: rho
+/// saves each row as it ends, a message or a tool's result, as an entry
+/// of its own, so a window or a page of history can start mid-turn.
 fn replay(session: &mut FakeSession, turns: usize) {
     session.say("m0", "replayed");
     for n in 0..turns {
@@ -3369,6 +3418,7 @@ fn replay(session: &mut FakeSession, turns: usize) {
             &format!("u{n}"),
             &format!("Question {n}: what does this do?"),
         ));
+        let _ = session.save();
         session.publish(SessionEvent::ThoughtChunk {
             message: MessageId::new(format!("th{n}")),
             text: format!(
@@ -3387,11 +3437,12 @@ fn replay(session: &mut FakeSession, turns: usize) {
                 items.join("\n")
             ),
         );
+        let _ = session.save();
     }
 }
 
 /// Turn `n`'s run of tool calls, as agents make them: a read, a search, a
-/// command and an edit.
+/// command and an edit, each saved as it ends.
 fn tool_calls(session: &mut FakeSession, n: usize) {
     let matches: Vec<String> = (0..60).map(|i| format!("src/{n}.rs:{i}: match")).collect();
     let found = matches.join("\n");
@@ -3412,6 +3463,7 @@ fn tool_calls(session: &mut FakeSession, n: usize) {
         vec![text(&found)],
         read,
     );
+    let _ = session.save();
     let search = card(
         ToolStatus::Completed,
         ToolFamily::FileCommand,
@@ -3435,6 +3487,7 @@ fn tool_calls(session: &mut FakeSession, n: usize) {
         vec![text(&grep_lines(n).join("\n"))],
         search,
     );
+    let _ = session.save();
     // A heredoc, so the command runs over several lines.
     let command = format!("python3 - <<'EOF'\nprint(walk({n}))\nEOF");
     session.tool(
@@ -3444,6 +3497,7 @@ fn tool_calls(session: &mut FakeSession, n: usize) {
         vec![shell_output(&found)],
         shell_card(&command, ToolStatus::Completed, Some(&found)),
     );
+    let _ = session.save();
     let (old, new) = (
         "fn walk(tree: &Tree) -> Vec<Node> {\n    let mut out = vec![];\n    out\n}\n",
         "fn walk(tree: &Tree) -> Vec<Node> {\n    let mut out = Vec::with_capacity(tree.len());\n    out.extend(tree.roots());\n    out\n}\n",
@@ -3486,6 +3540,7 @@ fn tool_calls(session: &mut FakeSession, n: usize) {
         ],
         edited,
     );
+    let _ = session.save();
     // A script, which rho's card shows as code.
     let script = format!("for path in glob(\"src/{n}/*.rs\"):\n    print(read_file(path)[:80])");
     let scripted = card(
@@ -3505,6 +3560,7 @@ fn tool_calls(session: &mut FakeSession, n: usize) {
         vec![text("fn walk(tree: &Tree) -> Vec<Node> {")],
         scripted,
     );
+    let _ = session.save();
 }
 
 /// What rho's grep prints for turn `n`'s search, as its card carries it: each
@@ -3620,6 +3676,8 @@ struct State {
     mcp: FakeMcp,
     /// The answers a test holds; see [`FakeDaemon::hold`].
     answer_holds: Holds,
+    /// Whether `rho/session/history` answers ([`FakeDaemon::history_pages`]).
+    history_pages: HistoryPages,
     configured: FakeConfigured,
     plugins: FakePlugins,
     /// Restart as the next prompt arrives; see
@@ -3738,23 +3796,7 @@ impl State {
             "s1".to_owned(),
             FakeSession::new("/w/a", Some("first"), 1_767_312_000),
         );
-        let mut old = FakeSession::new("/w/b", None, 1_767_225_600);
-        replay(&mut old, script.replay_turns);
-        if script.long_reply {
-            // One paragraph: rho-ui draws a reply of several blocks in
-            // parts, each parsed as a text of its own.
-            let sentences: Vec<String> = (0..60)
-                .map(|n| format!("Sentence {n} of a long reply, which says a good deal about very little, and then says it again."))
-                .collect();
-            old.say("long", &sentences.join(" "));
-        }
-        if script.old_cards {
-            old.say_cards("old-cards", cards::Sender::Typed);
-            old.say("old-cards", "One test fails; the rest is good news.");
-        }
-        // As rho loads it from its file: all of it saved.
-        old.reload();
-        sessions.insert("old".to_owned(), old);
+        sessions.insert("old".to_owned(), old_session(&script));
         let mut updated = 1_767_225_600;
         for n in 0..script.past_sessions {
             updated -= 3600;
@@ -3817,6 +3859,7 @@ impl State {
             reports: FakeReports::new(script.reports),
             mcp: FakeMcp::new(&script),
             answer_holds: Holds::default(),
+            history_pages: HistoryPages::Served,
             configured: FakeConfigured::new(&script),
             plugins: FakePlugins::new(&script),
             restart_at_prompt: false,
