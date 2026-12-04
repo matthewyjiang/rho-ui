@@ -30,6 +30,8 @@ mod panel;
 mod providers;
 mod started;
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -37,7 +39,7 @@ use gpui_kit::component::{
     list::{ListEvent, ListState},
     menu::{DropdownMenu as _, PopupMenuItem},
     popover::Popover,
-    Disableable as _, Sizable as _,
+    Disableable as _, ElementExt as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -54,6 +56,7 @@ use rho_ui_core::{
 
 use crate::auths::{Auths, Read};
 use crate::design::{ghost_on_secondary, CHROME};
+use crate::leads::Kind;
 use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
 use crate::rho_settings::{Loaded, RhoSettings};
@@ -62,7 +65,7 @@ use model_list::{
     set_refresh, Catalog, Listing, ModelList, Pick, Runtimes, SearchRefresh, StartedRuntimes,
     Target,
 };
-use panel::{render_panel, Panel, PANEL_INSET};
+use panel::{render_panel, Panel, Room, PANEL_INSET};
 use providers::ProviderNames;
 use started::Applies;
 
@@ -158,6 +161,10 @@ pub(crate) struct SessionSettings {
     opened_on: Runtime,
     /// Whether the settings panel is open.
     open: bool,
+    /// A lead or another session, by the agent it runs as.
+    kind: Kind,
+    /// Where the panel's button is, which sizes the panel's list.
+    room: Rc<Room>,
 }
 
 /// The model rho's config on the session's machine names, which the
@@ -246,6 +253,13 @@ impl SessionSettings {
             engine: Engine::default(),
             opened_on: Runtime::Rho,
             open: false,
+            // An open lead says so in `set_agent`: its list is a session's.
+            kind: if scope == Scope::Lead {
+                Kind::Lead
+            } else {
+                Kind::Session
+            },
+            room: Rc::default(),
         };
         settings.sync(options, window, cx);
         settings.list_runtimes(window, cx);
@@ -321,6 +335,16 @@ impl SessionSettings {
             _observe: observe,
         });
         self.show_catalog(window, cx);
+    }
+
+    /// Says which agent the session runs as, which names the panel's tab
+    /// for its own model: a lead's reads "Lead Session".
+    pub(crate) fn set_agent(&mut self, agent: Option<&str>, cx: &mut Context<'_, Self>) {
+        let kind = agent.map_or(Kind::Session, Kind::of);
+        if self.kind != kind {
+            self.kind = kind;
+            cx.notify();
+        }
     }
 
     /// Says what runs the session, and what it can't do; the picker and
@@ -423,25 +447,13 @@ impl SessionSettings {
             .filter(|_| self.engine.unavailable(Capability::Delegation).is_none())
     }
 
-    /// How the panel names `started`: its model's label, as the runtime it
-    /// runs on lists it, and why that runtime can't run here, if it can't.
+    /// What the panel shows of `started`: why the runtime it runs on can't
+    /// run here, if it can't.
     fn started_view(&self, started: &StartedSessionDefaults) -> started::Shown {
-        let runtime = started.runtime();
-        let offered = match runtime {
-            Some(Runtime::Rho) => self
-                .shown
-                .as_ref()
-                .map_or(&[][..], |options| options.model().available()),
-            Some(runtime) => self.listed_models(runtime),
-            None => &[],
-        };
         started::Shown {
             defaults: started.clone(),
-            model: self.started_model(started).map_or_else(
-                || "Default".into(),
-                |model| started::model_name(&model, offered),
-            ),
-            unavailable: runtime
+            unavailable: started
+                .runtime()
                 .and_then(|runtime| self.runtime_info(runtime))
                 .and_then(RuntimeInfo::unavailable)
                 .map(|why| why.to_owned().into()),
@@ -828,62 +840,66 @@ impl SessionSettings {
             started: settings
                 .started_controls()
                 .map(|started| (settings.started_view(started), settings.picking)),
+            kind: settings.kind,
             applies: settings.started_applies(),
             availability: settings.availability(),
             sets_own_reasoning: settings
                 .engine
                 .unavailable(Capability::ModelSettings)
                 .is_some(),
+            room: Rc::clone(&settings.room),
         };
+        let room = Rc::clone(&settings.room);
         let list = settings.models.as_ref()?.list.clone();
         let focus = list.focus_handle(cx);
         let weak = this.downgrade();
         let open = weak.clone();
+        let popover = Popover::new("settings-panel")
+            .anchor(Anchor::BottomRight)
+            .p(PANEL_INSET)
+            .open(settings.open)
+            .on_open_change(move |is_open, window, cx| {
+                let _ = open.update(cx, |this, cx| {
+                    if *is_open {
+                        this.open_panel(window, cx);
+                    } else {
+                        this.close_panel(cx);
+                    }
+                });
+            })
+            .track_focus(&focus)
+            // The footer's one control that gives way in a narrow pane,
+            // as far as the composer lets it: the model's name first.
+            .trigger_style(StyleRefinement::default().min_w_0())
+            .trigger(
+                Button::new("config-panel")
+                    .custom(ghost_on_secondary(cx))
+                    .with_size(CHROME)
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .when(options.fast_mode() == Some(true), |this| {
+                        this.icon(Lucide::Zap).tooltip("Fast mode")
+                    })
+                    .accessibility_label(label)
+                    // One child, so the button's gap doesn't split the
+                    // name from its reasoning level.
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .child(div().min_w_0().text_ellipsis().child(name))
+                            .children(
+                                reasoning.map(|reasoning| div().flex_shrink_0().child(reasoning)),
+                            ),
+                    )
+                    .dropdown_caret(true)
+                    .disabled(panel.availability == Availability::Disabled),
+            )
+            .content(move |_, window, cx| render_panel(&list, &options, &panel, &weak, window, cx));
         Some(
-            Popover::new("settings-panel")
-                .anchor(Anchor::BottomRight)
-                .p(PANEL_INSET)
-                .open(settings.open)
-                .on_open_change(move |is_open, window, cx| {
-                    let _ = open.update(cx, |this, cx| {
-                        if *is_open {
-                            this.open_panel(window, cx);
-                        } else {
-                            this.close_panel(cx);
-                        }
-                    });
-                })
-                .track_focus(&focus)
-                // The footer's one control that gives way in a narrow pane,
-                // as far as the composer lets it: the model's name first.
-                .trigger_style(StyleRefinement::default().min_w_0())
-                .trigger(
-                    Button::new("config-panel")
-                        .custom(ghost_on_secondary(cx))
-                        .with_size(CHROME)
-                        .flex_shrink_1()
-                        .min_w_0()
-                        .when(options.fast_mode() == Some(true), |this| {
-                            this.icon(Lucide::Zap).tooltip("Fast mode")
-                        })
-                        .accessibility_label(label)
-                        // One child, so the button's gap doesn't split the
-                        // name from its reasoning level.
-                        .child(
-                            h_flex()
-                                .min_w_0()
-                                .child(div().min_w_0().text_ellipsis().child(name))
-                                .children(
-                                    reasoning
-                                        .map(|reasoning| div().flex_shrink_0().child(reasoning)),
-                                ),
-                        )
-                        .dropdown_caret(true)
-                        .disabled(panel.availability == Availability::Disabled),
-                )
-                .content(move |_, window, cx| {
-                    render_panel(&list, &options, &panel, &weak, window, cx)
-                }),
+            h_flex()
+                .min_w_0()
+                .child(popover)
+                .on_prepaint(move |bounds, window, _| room.button_drawn(bounds.top(), window)),
         )
     }
 }

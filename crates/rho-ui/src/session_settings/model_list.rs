@@ -59,8 +59,9 @@ pub(crate) enum Scope {
     Draft,
     /// An open session, whose runtime is fixed.
     Session,
-    /// A lead's draft or session: rho's lead agent runs on rho's own loop
-    /// alone, so the list offers its own models and no other runtime.
+    /// A lead's draft: rho's lead agent runs on rho's own loop alone, so
+    /// the list offers its own models and no other runtime. An open lead's
+    /// runtime is fixed, as any open session's is.
     Lead,
 }
 
@@ -532,7 +533,7 @@ pub(super) struct SearchRefresh {
 
 /// A row's edge to its glyph slot: GPUI Kit's Medium list puts the search
 /// field's icon there (`px_2`), so the rows' glyphs line up under it.
-const ROW_INSET: Rems = space::SIBLING;
+pub(super) const ROW_INSET: Rems = space::SIBLING;
 
 /// The glyph slot: as wide as the search field's icon, which takes the
 /// field's `text_sm`, and as wide as [`Icon::small`].
@@ -582,10 +583,10 @@ const RHO_SCALE: f32 = 1.4;
 /// baseline, its tail hangs 3.8 px low in a 14 px square, in Noto Sans.
 const RHO_LIFT: f32 = 0.27;
 
-/// A runtime's glyph in the list's headings and the switch's tab, `size`
+/// A runtime's glyph in the list's headings, `size`
 /// square, in the text colour: the letter ρ for rho's own loop, else its
 /// brand mark (Claude's for Claude Code).
-pub(super) fn glyph(runtime: Runtime, size: Rems) -> AnyElement {
+fn glyph(runtime: Runtime, size: Rems) -> AnyElement {
     let mark = |path: &'static str| Icon::empty().path(path).size(size).into_any_element();
     match runtime {
         Runtime::Rho => rho_letter(size).into_any_element(),

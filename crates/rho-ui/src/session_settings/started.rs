@@ -1,7 +1,7 @@
 //! The panel's part for the sessions a session starts: the scope switch's
-//! label, which names their model, and the band under the list, with the
-//! mode they open in. The list itself picks their model
-//! ([`super::model_list::Target::Started`]). Each is `Default` until chosen.
+//! name for them, and the band under the list, with the mode they open in.
+//! The list itself picks their model ([`super::model_list::Target::Started`]).
+//! Each is `Default` until chosen.
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -13,20 +13,19 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, Anchor, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Rems, SharedString, Styled as _, WeakEntity,
+    SharedString, Styled as _, WeakEntity,
 };
 use rho_ui_core::{
-    Choices, ModelChoice, ModelRef, Runtime, SessionOptions, StartedMode, StartedSessionChange,
+    Choices, ModelChoice, ModelRef, SessionOptions, StartedMode, StartedSessionChange,
     StartedSessionDefaults,
 };
 
-use super::model_list::glyph;
-use super::panel::band;
+use super::model_list::{lane, ROW_INSET};
 use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
-use crate::design::{space, TOOL};
+use crate::design::{space, CHROME};
 
-/// The first entry of the mode menu, and what the model is called while
-/// none is chosen: the sessions take the config's.
+/// The first entry of the mode menu, and the mode's name while none is
+/// chosen: the sessions take the config's.
 const DEFAULT: &str = "Default";
 
 /// When a change to the choice applies.
@@ -42,48 +41,13 @@ pub(super) enum Applies {
 /// What the sessions a session starts open with, as the panel names it.
 pub(super) struct Shown {
     pub(super) defaults: StartedSessionDefaults,
-    /// Their model: its label, or `Default` for their runtime's.
-    pub(super) model: SharedString,
     /// Why their runtime can't run on the session's machine, in the
     /// daemon's words: each of them fails to start.
     pub(super) unavailable: Option<SharedString>,
 }
 
-/// The scope switch's label: what it chooses for, and what the sessions
-/// run on, the runtime named when it isn't rho's.
-pub(super) fn tab_label(shown: &Shown) -> SharedString {
-    match shown.defaults.runtime() {
-        Some(Runtime::Rho) => format!("{TAB} · {}", shown.model),
-        Some(runtime) => format!("{TAB} · {} · {}", runtime.label(), shown.model),
-        None => format!("{TAB} · another runtime"),
-    }
-    .into()
-}
-
-/// The runtime glyph's size in the tab, as an extra-small icon's.
-const TAB_GLYPH: Rems = Rems(0.75);
-
-/// What the scope switch's tab for them chooses for.
-const TAB: &str = "Child sessions";
-
-/// The tab's content: [`tab_label`], with the runtime as its glyph rather
-/// than its name, which leaves the model more of the tab.
-pub(super) fn tab_content(shown: &Shown) -> AnyElement {
-    match shown.defaults.runtime() {
-        Some(runtime) if runtime != Runtime::Rho => h_flex()
-            .min_w_0()
-            .gap(space::PART)
-            .child(format!("{TAB} ·"))
-            .child(glyph(runtime, TAB_GLYPH))
-            .child(div().min_w_0().truncate().child(shown.model.clone()))
-            .into_any_element(),
-        _ => div()
-            .min_w_0()
-            .truncate()
-            .child(tab_label(shown))
-            .into_any_element(),
-    }
-}
+/// The scope switch's name for them.
+pub(super) const TAB: &str = "Child Sessions";
 
 /// `model` by its label among `offered`, else its id.
 pub(super) fn model_name(model: &ModelRef, offered: &[ModelChoice]) -> SharedString {
@@ -110,16 +74,11 @@ pub(super) fn render_band(
     v_flex()
         .border_t_1()
         .border_color(theme.border)
-        .child(
-            band()
-                .child(
-                    Label::new("Mode")
-                        .text_xs()
-                        .text_color(theme.muted_foreground),
-                )
-                .child(div().flex_1())
-                .child(mode_menu(started, options, availability, settings)),
-        )
+        .child(band(
+            "Mode",
+            mode_menu(started, options, availability, settings),
+            cx,
+        ))
         // The daemon says `unknown` for a saved choice it can't read, under
         // which it starts no session, and for a mode it or this client
         // doesn't know, under which sessions start; rho-ui can't tell which.
@@ -140,6 +99,28 @@ pub(super) fn render_band(
                 theme.muted_foreground,
             ))
         })
+}
+
+/// A band of controls under the list: `label` on the rows' text lane, and
+/// `controls` at its far end, on one centre line.
+fn band(label: &'static str, controls: impl IntoElement, cx: &App) -> impl IntoElement {
+    h_flex()
+        .py(space::PART)
+        .pl(ROW_INSET)
+        .pr(space::PART)
+        .child(lane(
+            None,
+            h_flex()
+                .gap(space::SIBLING)
+                .child(
+                    Label::new(label)
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .flex_1()
+                        .truncate(),
+                )
+                .child(controls),
+        ))
 }
 
 /// Small text under the band's controls, in `color`.
@@ -187,7 +168,7 @@ fn mode_menu(
     choice_menu(
         Button::new("config-started-mode")
             .ghost()
-            .with_size(TOOL)
+            .with_size(CHROME)
             .label(label),
         availability,
         Anchor::BottomRight,
