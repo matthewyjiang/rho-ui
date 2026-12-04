@@ -30,9 +30,10 @@ fn target(address: BridgeAddress, keychain: &Keychain) -> DaemonTarget {
 /// answers, in binary frames of zstd once asked for it (unless
 /// `RHO_PROTOCOL_COMPRESSION` is `off`, which takes the offer back). Each
 /// refusal names the field the user fixes: a token the bridge doesn't know
-/// (401) or none at all, and a host name it wasn't told to allow (403). `ws://` never carries the token to a private network
-/// the user hasn't trusted, or to a public one: refused before any
-/// connection.
+/// (401) or none at all, and a host name it wasn't told to allow (403).
+/// `ws://` never carries the token to a public address: refused before
+/// any connection. (A private network's trust is `bridge.rs`'s unit
+/// tests', which don't depend on this machine's networks.)
 #[test]
 fn the_keychains_token_reaches_the_daemon_and_each_refusal_names_its_field() {
     let fake = FakeDaemon::start(Script {
@@ -80,12 +81,6 @@ fn the_keychains_token_reaches_the_daemon_and_each_refusal_names_its_field() {
             BridgeRefusal::Host {
                 name: "localhost".to_owned()
             }
-        );
-        let lan = BridgeAddress::parse("ws://192.168.0.1:9").expect("an address");
-        let untrusted = refused(lan.clone(), keychain.clone()).await;
-        assert!(
-            matches!(&untrusted, BridgeRefusal::Untrusted { host, .. } if host == "192.168.0.1"),
-            "{untrusted:?}"
         );
         let public = BridgeAddress::parse("ws://8.8.8.8:9").expect("an address");
         assert_eq!(

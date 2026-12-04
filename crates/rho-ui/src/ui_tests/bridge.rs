@@ -485,3 +485,46 @@ fn an_older_bridge_daemon_with_nothing_newer_offers_no_update() {
     assert_eq!(remote.update_checks(), 1);
     ui.shot("older");
 }
+
+/// A bridge machine whose connection stalls, and whose redial the bridge
+/// refuses, as on a network the user hasn't trusted, says why, with
+/// Retry, rather than leave the stalled connection to recover by itself
+/// with nothing dialing it.
+#[test]
+fn a_refused_redial_shows_its_refusal() {
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
+    let DaemonTarget::Socket(remote_socket) = remote.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    let bridge = FakeBridge::start(&remote_socket, TOKEN);
+    let keychain = keychain_with(TOKEN);
+    let mut settings = Settings::default();
+    settings.machines = devbox(bridge.address());
+    let mut ui = Harness::open_with(
+        "bridge-redial-refused",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            keychain: TestKeychain(keychain.clone()),
+            bridge_stall_after: Some(Duration::from_millis(1500)),
+            ..Machines::default()
+        },
+    );
+    let there = MachineId::remote(DEVBOX);
+    ui.wait_until("devbox connected", |_, cx, app| {
+        matches!(
+            app.machine_status(&there, cx),
+            Some(MachineStatus::Ready { .. })
+        )
+    });
+
+    keychain
+        .set(&account(DEVBOX), "rho_daemon_revoked")
+        .expect("a memory keychain");
+    bridge.stall();
+    ui.wait_until("the redial's refusal shown", |_, cx, app| {
+        app.machine_status(&there, cx) == Some(MachineStatus::Refused(BridgeRefusal::Token))
+    });
+}

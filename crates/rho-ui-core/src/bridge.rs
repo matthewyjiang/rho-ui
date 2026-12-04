@@ -227,8 +227,9 @@ pub enum BridgeRefusal {
     Untrusted {
         /// The address's host.
         host: String,
-        /// The network it is reached on now, which the user may trust;
-        /// `None` where rho-ui can't tell which network that is.
+        /// The network it is reached on now, which the user may trust.
+        /// Always there: a network rho-ui can't tell is no refusal, but
+        /// the settings page still reads an `Option`.
         network: Option<LocalNetwork>,
     },
     /// `ws://` would carry the token over the internet.
@@ -246,14 +247,14 @@ pub enum BridgeRefusal {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use self::native::{connect, open, Wire};
+pub use self::native::BridgeTarget;
 #[cfg(not(target_family = "wasm"))]
-pub use self::native::{local_network, BridgeTarget};
+pub(crate) use self::native::{connect, open, Wire};
 
 #[cfg(not(target_family = "wasm"))]
 mod native {
     use std::{
-        net::{IpAddr, SocketAddr},
+        net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
         path::PathBuf,
         sync::{Arc, OnceLock},
         time::Duration,
@@ -481,6 +482,12 @@ mod native {
     /// Whether `ws://` may carry the token to every one of `addrs`: none
     /// public, and each private one on a network the user trusts, as this
     /// machine is connected now.
+    ///
+    /// # Errors
+    ///
+    /// [`BridgeRefusal::Cleartext`] or [`BridgeRefusal::Untrusted`]; or
+    /// [`DaemonError::Offline`] while this machine can't tell which network
+    /// it is on, as during an outage, which a redial asks again.
     async fn check_network(
         target: &BridgeTarget,
         addrs: Vec<SocketAddr>,
@@ -493,37 +500,110 @@ mod native {
         if networks.clone().any(|network| network == Network::Public) {
             return Err(DaemonError::Bridge(BridgeRefusal::Cleartext { host }));
         }
-        if !networks.clone().any(|network| network == Network::Private) {
+        let private: Vec<IpAddr> = addrs
+            .iter()
+            .map(SocketAddr::ip)
+            .filter(|ip| Network::of(*ip) == Network::Private)
+            .collect();
+        if private.is_empty() {
             return Ok(());
         }
-        // Reads this machine's interfaces and routes.
-        let private = addrs
-            .into_iter()
-            .filter(|addr| Network::of(addr.ip()) == Network::Private)
-            .map(|addr| addr.ip());
-        let mut on = tokio::task::spawn_blocking(move || private.map(local_network).collect())
-            .await
-            .unwrap_or_else(|_| vec![None])
-            .into_iter();
-        match on.find(|network: &Option<LocalNetwork>| {
-            network
-                .as_ref()
-                .is_none_or(|network| !target.trusted.contains(network))
-        }) {
+        // Reads this machine's interfaces and routes, and may send.
+        let readings = tokio::task::spawn_blocking(move || {
+            let interfaces = netdev::get_interfaces();
+            let readings: Vec<Reading> = private
+                .iter()
+                .map(|ip| read_network(&interfaces, *ip))
+                .collect();
+            for reading in &readings {
+                if let Reading::Unresolved {
+                    gateway: Some(gateway),
+                    ..
+                } = reading
+                {
+                    ask_for(*gateway);
+                }
+            }
+            readings
+        })
+        .await
+        .map_err(|error| {
+            DaemonError::Unreachable(format!("couldn't read this machine's networks: {error}"))
+        })?;
+        judge(&target.trusted, host, readings)
+    }
+
+    /// What this machine can tell of the local network it reaches an
+    /// address on.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Reading {
+        /// That network.
+        On(LocalNetwork),
+        /// A network on `subnet` whose gateway's hardware address isn't
+        /// known: it has no gateway, or one whose address doesn't resolve,
+        /// as once it stopped answering ARP while the link was down.
+        /// `gateway` is where to ask it again, where a route names one.
+        Unresolved {
+            subnet: String,
+            gateway: Option<SocketAddr>,
+        },
+        /// No interface reaches the address.
+        Off,
+    }
+
+    /// Whether `ws://` may carry the token to the bridge at `host`, over
+    /// the networks `readings` say, given the `trusted` ones. A network
+    /// that can't be told now, as during an outage, fails as the network
+    /// does, for a redial to read again, and before any refusal: no
+    /// interface reaches the bridge, or its subnet is trusted with a
+    /// gateway that hasn't answered. Another unresolved one is its subnet
+    /// alone, as a LAN without a router is, which the user may trust.
+    fn judge(
+        trusted: &[LocalNetwork],
+        host: String,
+        readings: Vec<Reading>,
+    ) -> Result<(), DaemonError> {
+        let unknown = || {
+            Err(DaemonError::Offline(format!(
+                "couldn't tell which network {host} is on"
+            )))
+        };
+        let mut untrusted = None;
+        for reading in readings {
+            let network = match reading {
+                Reading::On(network) => network,
+                Reading::Off => return unknown(),
+                Reading::Unresolved { subnet, .. }
+                    if trusted
+                        .iter()
+                        .any(|known| known.subnet == subnet && known.gateway.is_some()) =>
+                {
+                    return unknown()
+                }
+                Reading::Unresolved { subnet, .. } => LocalNetwork {
+                    subnet,
+                    gateway: None,
+                },
+            };
+            if !trusted.contains(&network) {
+                untrusted.get_or_insert(network);
+            }
+        }
+        match untrusted {
             Some(network) => Err(DaemonError::Bridge(BridgeRefusal::Untrusted {
                 host,
-                network,
+                network: Some(network),
             })),
             None => Ok(()),
         }
     }
 
-    /// The local network this machine reaches `ip` on: the subnet of the
-    /// interface `ip` is on, else of the default route's, with its gateway.
-    /// `None` where neither is known. Blocks while it reads the system's
-    /// interfaces and routes.
-    pub fn local_network(ip: IpAddr) -> Option<LocalNetwork> {
-        let interfaces = netdev::get_interfaces();
+    /// The local network this machine reaches `ip` on, among `interfaces`:
+    /// the subnet of the interface `ip` is on, else of the default
+    /// route's, with its gateway's hardware address. An interface with no
+    /// hardware address of its own, as a VPN's tunnel, has a gateway
+    /// without one, so its subnet alone tells its network.
+    fn read_network(interfaces: &[netdev::Interface], ip: IpAddr) -> Reading {
         let subnet_of = |interface: &netdev::Interface, ip: Option<IpAddr>| -> Option<String> {
             let v4 = interface
                 .ipv4
@@ -537,20 +617,68 @@ mod native {
                 .find(|net| ip.is_none_or(|ip| net.contains(&ip)))
                 .map(|net| net.trunc().to_string())
         };
-        let (interface, subnet) = interfaces
+        let on = interfaces
             .iter()
             .find_map(|interface| Some((interface, subnet_of(interface, Some(ip))?)))
             .or_else(|| {
                 let default = interfaces.iter().find(|interface| interface.default)?;
                 Some((default, subnet_of(default, None)?))
-            })?;
-        let gateway = interface
-            .gateway
-            .as_ref()
-            .map(|gateway| gateway.mac_addr)
-            .filter(|mac| *mac != netdev::MacAddr::zero())
-            .map(|mac| mac.to_string());
-        Some(LocalNetwork { subnet, gateway })
+            });
+        let Some((interface, subnet)) = on else {
+            return Reading::Off;
+        };
+        let zero = netdev::MacAddr::zero();
+        let gateway = match &interface.gateway {
+            Some(device) if device.mac_addr != zero => Some(device.mac_addr.to_string()),
+            // A tunnel has no hardware address, nor its gateway: its
+            // subnet is its network.
+            _ if interface.mac_addr.is_none_or(|mac| mac == zero) => None,
+            None => {
+                return Reading::Unresolved {
+                    subnet,
+                    gateway: None,
+                }
+            }
+            Some(device) => {
+                return Reading::Unresolved {
+                    subnet,
+                    gateway: ask_at(device, interface.index),
+                }
+            }
+        };
+        Reading::On(LocalNetwork { subnet, gateway })
+    }
+
+    /// Where to ask the gateway `device`, on interface `index`, for its
+    /// hardware address: its discard port, where nothing answers, scoped
+    /// to the interface where its address is link-local, as a router's
+    /// IPv6 one is.
+    fn ask_at(device: &netdev::NetworkDevice, index: u32) -> Option<SocketAddr> {
+        /// The discard service's port.
+        const DISCARD: u16 = 9;
+        if let Some(v4) = device.ipv4.first() {
+            return Some(SocketAddr::new(IpAddr::V4(*v4), DISCARD));
+        }
+        let v6 = *device.ipv6.first()?;
+        let scope = if v6.is_unicast_link_local() { index } else { 0 };
+        Some(SocketAddr::V6(std::net::SocketAddrV6::new(
+            v6, DISCARD, 0, scope,
+        )))
+    }
+
+    /// Sends `gateway` an empty datagram, so this machine asks for its
+    /// hardware address again: a neighbour entry that failed during an
+    /// outage is otherwise asked for only once something else goes
+    /// through the gateway, and the check fails before the dial would.
+    /// Best effort.
+    fn ask_for(gateway: SocketAddr) {
+        let any: IpAddr = match gateway {
+            SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+            SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+        };
+        if let Ok(socket) = std::net::UdpSocket::bind((any, 0)) {
+            let _ = socket.send_to(&[], gateway);
+        }
     }
 
     /// A WebSocket's stream, TLS or not, over a TCP stream whose traffic
@@ -735,6 +863,105 @@ mod native {
     mod tests {
         use super::*;
 
+        /// This machine's hardware address on the LAN.
+        const OWN: [u8; 6] = [2, 0x77, 0, 0, 0, 2];
+        /// The trusted LAN's gateway's.
+        const HOME_GATEWAY: [u8; 6] = [2, 0x77, 0, 0, 0, 1];
+
+        /// An interface at 10.77.0.2/24, with hardware address `mac` (none
+        /// for a tunnel), whose default route, if `gateway_mac`, goes
+        /// through 10.77.0.1, at that address (zero while unresolved).
+        fn interface(mac: Option<[u8; 6]>, gateway_mac: Option<[u8; 6]>) -> netdev::Interface {
+            let mac_of = |[a, b, c, d, e, f]: [u8; 6]| netdev::MacAddr::new(a, b, c, d, e, f);
+            let mut interface = netdev::Interface::dummy();
+            interface.mac_addr = mac.map(mac_of);
+            interface.ipv4 = vec!["10.77.0.2/24".parse().expect("a subnet")];
+            interface.gateway = gateway_mac.map(|gateway_mac| {
+                let mut gateway = netdev::NetworkDevice::new();
+                gateway.mac_addr = mac_of(gateway_mac);
+                gateway.ipv4 = vec!["10.77.0.1".parse().expect("an address")];
+                gateway
+            });
+            interface
+        }
+
+        /// A trusted LAN whose gateway stopped answering ARP in an outage
+        /// is read as unresolved, not as the same subnet without a
+        /// gateway, which is another, untrusted network: the try fails as
+        /// the network does, so a redial goes on, and asks the gateway
+        /// again. Once it answers, the network is the trusted one again.
+        #[test]
+        fn an_unresolved_gateway_of_a_trusted_lan_is_asked_again() {
+            let bridge: IpAddr = "10.77.0.1".parse().expect("an address");
+            let home =
+                LocalNetwork::parse("10.77.0.0/24 via 02:77:00:00:00:01").expect("a network");
+            let judged = |interface: netdev::Interface| {
+                judge(
+                    std::slice::from_ref(&home),
+                    "10.77.0.1".to_owned(),
+                    vec![read_network(&[interface], bridge)],
+                )
+            };
+
+            let dark = interface(Some(OWN), Some([0; 6]));
+            assert_eq!(
+                read_network(std::slice::from_ref(&dark), bridge),
+                Reading::Unresolved {
+                    subnet: "10.77.0.0/24".to_owned(),
+                    gateway: Some(SocketAddr::new(bridge, 9)),
+                }
+            );
+            assert!(matches!(judged(dark), Err(DaemonError::Offline(_))));
+            // Its default route not back yet, as while the network is set
+            // up again.
+            assert!(matches!(
+                judged(interface(Some(OWN), None)),
+                Err(DaemonError::Offline(_))
+            ));
+
+            assert!(judged(interface(Some(OWN), Some(HOME_GATEWAY))).is_ok());
+            assert!(matches!(
+                judged(interface(Some(OWN), Some([2, 0x77, 0, 0, 0, 9]))),
+                Err(DaemonError::Bridge(BridgeRefusal::Untrusted { .. }))
+            ));
+            assert!(matches!(
+                judge(
+                    std::slice::from_ref(&home),
+                    "10.77.0.1".to_owned(),
+                    vec![read_network(&[], bridge)]
+                ),
+                Err(DaemonError::Offline(_))
+            ));
+        }
+
+        /// A LAN whose gateway never answers, or that has none, as a lab's
+        /// switch, is its subnet alone, which the user may trust; so is a
+        /// tunnel's, whose gateway has no hardware address.
+        #[test]
+        fn a_lan_without_a_gateway_is_its_subnet() {
+            let bridge: IpAddr = "10.77.0.1".parse().expect("an address");
+            let subnet = LocalNetwork::parse("10.77.0.0/24").expect("a network");
+            for interface in [
+                interface(Some(OWN), Some([0; 6])),
+                interface(Some(OWN), None),
+                interface(None, Some([0; 6])),
+            ] {
+                let readings = || vec![read_network(std::slice::from_ref(&interface), bridge)];
+                let Err(DaemonError::Bridge(BridgeRefusal::Untrusted { network, .. })) =
+                    judge(&[], "10.77.0.1".to_owned(), readings())
+                else {
+                    panic!("an untrusted network");
+                };
+                assert_eq!(network.as_ref(), Some(&subnet));
+                assert!(judge(
+                    std::slice::from_ref(&subnet),
+                    "10.77.0.1".to_owned(),
+                    readings()
+                )
+                .is_ok());
+            }
+        }
+
         /// `ws://` to a LAN address is refused until the user trusts the
         /// network this machine reaches it on, and then goes through on that
         /// network alone.
@@ -749,15 +976,15 @@ mod native {
             let checked = |target: BridgeTarget| {
                 runtime.block_on(async { check_network(&target, addrs.clone()).await })
             };
-            let Err(DaemonError::Bridge(BridgeRefusal::Untrusted { host, network })) =
-                checked(target.clone())
-            else {
-                panic!("an untrusted network");
-            };
-            assert_eq!(host, "192.168.0.1");
-            // A machine with no network at all can't say which this is.
-            let Some(network) = network else {
-                return;
+            let network = match checked(target.clone()) {
+                Err(DaemonError::Bridge(BridgeRefusal::Untrusted {
+                    host,
+                    network: Some(network),
+                })) if host == "192.168.0.1" => network,
+                // A machine with no network, or whose gateway doesn't
+                // answer, can't say which this is.
+                Err(DaemonError::Offline(_)) => return,
+                other => panic!("an untrusted network, not {other:?}"),
             };
             assert!(checked(target.clone().trusting(vec![network.clone()])).is_ok());
             let elsewhere =
