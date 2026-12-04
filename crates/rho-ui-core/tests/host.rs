@@ -8,6 +8,8 @@ use std::{
 };
 
 use futures::FutureExt;
+#[cfg(unix)]
+use rho_ui_core::{fake_daemon::HostMethods, Shells, MAX_SHELLS};
 use rho_ui_core::{
     fake_daemon::{FakeDaemon, Script},
     Daemon, DaemonEvents, ForgeFetchError, Host, HostError, HostFile,
@@ -29,6 +31,18 @@ async fn connect(fake: &FakeDaemon) -> (Daemon, DaemonEvents, Host) {
         .cloned()
         .expect("the fake daemon serves host calls");
     (daemon, events, host)
+}
+
+/// A connection to `fake`, kept open while its daemon and events are,
+/// and its terminals.
+#[cfg(unix)]
+async fn connect_shells(fake: &FakeDaemon) -> (Daemon, DaemonEvents, Shells) {
+    let (daemon, events, _) = connect(fake).await;
+    let shells = daemon
+        .shells()
+        .cloned()
+        .expect("the fake daemon runs shells");
+    (daemon, events, shells)
 }
 
 /// Writes `big` in `folder`, `len` bytes that don't repeat every
@@ -179,5 +193,195 @@ fn a_picture_too_big_is_refused_and_a_missing_one_fails() {
             .fetch(&format!("{pictures}/gone"), "127.0.0.1", None)
             .await;
         assert!(matches!(gone, Err(ForgeFetchError::Failed(_))), "{gone:?}");
+    });
+}
+
+/// How long a test waits on a shell before it fails: far longer than one
+/// on this machine takes to answer.
+#[cfg(unix)]
+const SHELL_WAIT: Duration = Duration::from_secs(30);
+
+/// `future`'s output, failing the test if it takes over [`SHELL_WAIT`].
+#[cfg(unix)]
+async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
+    let timeout = async {
+        smol::Timer::after(SHELL_WAIT).await;
+        None
+    };
+    smol::future::or(async { Some(future.await) }, timeout)
+        .await
+        .unwrap_or_else(|| panic!("{what} took over {SHELL_WAIT:?}"))
+}
+
+/// Reads `shell`'s output until it holds `want`, and returns all it read.
+#[cfg(unix)]
+async fn read_until(shell: &mut rho_ui_core::HostShell, want: &str) -> String {
+    let mut printed = Vec::new();
+    // Where the search starts: the bytes before it were searched, and
+    // searching 3 MiB again for each read is quadratic.
+    let mut searched = 0;
+    within(&format!("the shell printing {want:?}"), async {
+        while let Some(bytes) = shell.output.recv().await {
+            printed.extend(bytes);
+            if printed[searched..]
+                .windows(want.len())
+                .any(|window| window == want.as_bytes())
+            {
+                return;
+            }
+            searched = printed.len().saturating_sub(want.len());
+        }
+        panic!(
+            "the shell ended before printing {want:?}: {:?}",
+            String::from_utf8_lossy(&printed)
+        );
+    })
+    .await;
+    String::from_utf8_lossy(&printed).into_owned()
+}
+
+/// Waits until `fake` runs `shells` shells.
+#[cfg(unix)]
+async fn running(fake: &FakeDaemon, shells: usize) {
+    within(&format!("{shells} shells running"), async {
+        while fake.running_shells() != shells {
+            smol::Timer::after(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+/// A terminal's shell runs through the daemon in its folder, with the
+/// variables given, at the size it was last given, in order with what is
+/// typed; all it prints comes, however much, though the daemon holds only
+/// 64 KiB of it unread; the daemon names the program in its foreground;
+/// and its exit ends it. So it does, but for the name, through a daemon
+/// that neither queues reads nor names that program.
+#[cfg(unix)]
+#[test]
+fn a_shell_runs_through_the_daemon() {
+    for host in [HostMethods::Served, HostMethods::ShellAlone] {
+        let work = tempfile::tempdir().unwrap();
+        let fake = FakeDaemon::start(Script {
+            host,
+            ..Script::default()
+        });
+        block_on(async {
+            let (_daemon, _events, shells) = connect_shells(&fake).await;
+            // A `TERM` here, as in the environment of a rho-ui started from a
+            // terminal, doesn't outdo the terminal's own.
+            let variables = vec![
+                ("RHO_UI_GIVEN".to_owned(), "given".to_owned()),
+                ("TERM".to_owned(), "dumb".to_owned()),
+            ];
+            let mut shell = shells.open(work.path(), "xterm-256color", (80, 24), variables);
+            shell.control.resize(100, 30);
+            // 3 MiB of `#` (`\043`, which the echoed command and a temporary
+            // folder's name lack). Exiting before all of it came could lose
+            // output still on its way, so the shell exits once it did.
+            shell.input.write(
+                b"echo \"size=$(stty size)\"; echo \"pwd=$(pwd)\"; echo \"given=$RHO_UI_GIVEN\"; echo \"term=$TERM\"; \
+              head -c 3145728 /dev/zero | tr '\\0' '\\043'; echo DONE-$((6*7))\n",
+            );
+            let printed = read_until(&mut shell, "DONE-42").await;
+            let foreground = shell.control.foreground().await;
+            match host {
+                // `sh`, which macOS runs as bash.
+                HostMethods::Served => assert!(foreground.is_some_and(|name| !name.is_empty())),
+                _ => assert_eq!(foreground, None),
+            }
+            shell.input.write(b"exit\n");
+            within("the shell's end", shell.ended.wait())
+                .await
+                .expect("the shell exits");
+            // Each answer is labelled: the terminal echoes the typed line.
+            assert!(printed.contains("size=30 100\r\n"), "{printed:?}");
+            let work = rho_ui_core::platform::canonicalize(work.path()).unwrap();
+            assert!(
+                printed.contains(&format!("pwd={}\r\n", work.display())),
+                "{printed:?}"
+            );
+            assert!(printed.contains("given=given\r\n"), "{printed:?}");
+            assert!(printed.contains("term=xterm-256color\r\n"), "{printed:?}");
+            assert_eq!(printed.matches('#').count(), 3 << 20);
+        });
+    }
+}
+
+/// Input the daemon refuses as full, as while a shell hasn't read 12 MiB
+/// of it, goes again, in order with the rest it refused and before
+/// anything typed after: none is lost.
+#[cfg(unix)]
+#[test]
+fn input_refused_as_full_goes_again_in_order() {
+    let work = tempfile::tempdir().unwrap();
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (_daemon, _events, shells) = connect_shells(&fake).await;
+        let mut shell = shells.open(work.path(), "xterm-256color", (80, 24), Vec::new());
+        fake.refuse_shell_input(2);
+        shell.input.write(b"echo one");
+        shell.input.write(b"-$((1+1))\n");
+        read_until(&mut shell, "one-2").await;
+    });
+}
+
+/// A machine runs `MAX_SHELLS` terminals at once, so they leave the
+/// connection's host streams room for file reads and the like: one more
+/// says so and never reaches the daemon, until one of them goes, which
+/// frees its room at once.
+#[cfg(unix)]
+#[test]
+fn a_machine_runs_max_shells_at_once() {
+    let work = tempfile::tempdir().unwrap();
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (_daemon, _events, shells) = connect_shells(&fake).await;
+        let open = || shells.open(work.path(), "xterm-256color", (80, 24), Vec::new());
+        let mut held: Vec<_> = (0..MAX_SHELLS).map(|_| open()).collect();
+        running(&fake, MAX_SHELLS).await;
+        let why = "10 terminals open on this machine";
+        assert_eq!(shells.refusal().as_deref(), Some(why));
+        let ended = within("the refused shell's end", open().ended.wait()).await;
+        assert!(
+            matches!(&ended, Err(rho_ui_core::ShellError::NotStarted(said)) if said == why),
+            "{ended:?}"
+        );
+        assert_eq!(fake.running_shells(), MAX_SHELLS);
+
+        held.pop();
+        assert_eq!(shells.refusal(), None);
+        let mut shell = open();
+        shell.input.write(b"echo up-$((1+1))\n");
+        read_until(&mut shell, "up-2").await;
+    });
+}
+
+/// The shell goes when its terminal does, as on a terminal window closed,
+/// and when the connection does, which says the shell stopped rather than
+/// that it exited.
+#[cfg(unix)]
+#[test]
+fn a_shell_ends_with_its_terminal_or_its_connection() {
+    let work = tempfile::tempdir().unwrap();
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (_daemon, _events, shells) = connect_shells(&fake).await;
+        let mut shell = shells.open(work.path(), "xterm-256color", (80, 24), Vec::new());
+        shell.input.write(b"echo up-$((1+1))\n");
+        read_until(&mut shell, "up-2").await;
+        drop(shell);
+        running(&fake, 0).await;
+
+        let mut shell = shells.open(work.path(), "xterm-256color", (80, 24), Vec::new());
+        shell.input.write(b"echo up-$((1+1))\n");
+        read_until(&mut shell, "up-2").await;
+        fake.crash();
+        let ended = within("the shell's end", shell.ended.wait()).await;
+        assert!(
+            matches!(ended, Err(rho_ui_core::ShellError::Stopped(_))),
+            "{ended:?}"
+        );
+        running(&fake, 0).await;
     });
 }

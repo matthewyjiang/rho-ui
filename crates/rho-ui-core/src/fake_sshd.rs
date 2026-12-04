@@ -4,18 +4,12 @@
 //! machine's `sh`, in a home of the test's choosing and an environment of
 //! only `HOME`, `PATH` (`/usr/bin:/bin`) and `SHELL` (`/bin/sh`), and
 //! the variables the client sets (as an sshd whose `AcceptEnv` names
-//! them all). After a `pty-req` the command runs under a real
-//! pseudo-terminal of the size asked, with `TERM` as asked, and each
-//! `window-change` resizes it, as sshd does; a client that closes the
-//! channel first hangs up on it. [`FakeSshd::terminal_ended`] says how
-//! each such session ended, and [`FakeSshd::refuse_terminals`] makes it
-//! refuse pseudo-terminals, as `PermitTTY no` does. It refuses a
-//! connection's session channels past [`MAX_SESSIONS`] open at once, as
-//! sshd's `MaxSessions` does. [`FakeSshd::hold_sessions`] leaves the
-//! session channels asked for unconfirmed, as a slow link does for a
-//! moment, and it counts those it took and those over. It forwards each
-//! `direct-streamlocal` channel to the local socket it names, such as a
-//! [`FakeDaemon`](crate::fake_daemon::FakeDaemon)'s.
+//! them all). It refuses a connection's session channels past
+//! [`MAX_SESSIONS`] open at once, as sshd's `MaxSessions` does.
+//! [`FakeSshd::hold_sessions`] leaves the session channels asked for
+//! unconfirmed, as a slow link does for a moment, and it counts those it
+//! took and those over. It forwards each `direct-streamlocal` channel to
+//! the local socket it names, such as a [`FakeDaemon`](crate::fake_daemon::FakeDaemon)'s.
 //!
 //! [`FakeSshd::stall`] makes every connection open then go quiet both
 //! ways, as a link that went dark does, while new ones work, as after a
@@ -30,7 +24,6 @@
 
 use std::{
     ffi::OsString,
-    io::{Read as _, Write as _},
     path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
@@ -42,18 +35,17 @@ use std::{
     time::Duration,
 };
 
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use russh::{
     keys::{key::safe_rng, ssh_key::LineEnding, Algorithm, PrivateKey, PublicKey},
     server::{self, Auth, ChannelOpenHandle, Msg, PublicKeyOffer, Session, VerifiedPublicKey},
     Channel, ChannelId, ChannelMsg, ChannelOpenFailure, ChannelReadHalf, ChannelWriteHalf,
-    MethodKind, MethodSet, Pty,
+    MethodKind, MethodSet,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     runtime::Runtime,
-    sync::{mpsc, watch, Mutex, Semaphore},
+    sync::{watch, Semaphore},
 };
 
 use crate::{
@@ -86,16 +78,6 @@ pub enum ClientKey {
     Encrypted,
 }
 
-/// How a session under a pseudo-terminal ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TerminalEnd {
-    /// Its command exited with this status, after all it printed went.
-    Exited(u32),
-    /// The client closed the channel first, and the command, hung up on,
-    /// exited.
-    HungUp,
-}
-
 /// The session channels open at once on one connection, past which it
 /// refuses another: the default of sshd's `MaxSessions`.
 pub const MAX_SESSIONS: usize = 10;
@@ -121,10 +103,6 @@ pub struct FakeSshd {
     sign_ins: Arc<AtomicUsize>,
     /// The start of what each daemon channel carried to the client.
     daemon_starts: DaemonStarts,
-    /// Whether to refuse pseudo-terminals.
-    refuse_terminals: Arc<AtomicBool>,
-    /// How each session under a pseudo-terminal ended, in order.
-    terminal_ends: Mutex<mpsc::UnboundedReceiver<TerminalEnd>>,
     /// Whether session channels asked for wait unconfirmed.
     hold_sessions: Hold,
     /// The session channels it took, and those of them over.
@@ -204,8 +182,6 @@ impl FakeSshd {
         let key_offers: Arc<AtomicUsize> = Arc::default();
         let sign_ins: Arc<AtomicUsize> = Arc::default();
         let daemon_starts = DaemonStarts::default();
-        let refuse_terminals: Arc<AtomicBool> = Arc::default();
-        let (terminal_ended, ends) = mpsc::unbounded_channel();
         let hold_sessions = Hold::default();
         let sessions = watch::Sender::new(Sessions::default());
         let links: Arc<std::sync::Mutex<Vec<Arc<LinkState>>>> = Arc::default();
@@ -215,8 +191,6 @@ impl FakeSshd {
             key_offers: Arc::clone(&key_offers),
             sign_ins: Arc::clone(&sign_ins),
             daemon_starts: Arc::clone(&daemon_starts),
-            refuse_terminals: Arc::clone(&refuse_terminals),
-            terminal_ended,
             hold_sessions: hold_sessions.clone(),
             sessions: sessions.clone(),
             open_sessions: Arc::new(Semaphore::new(MAX_SESSIONS)),
@@ -235,8 +209,6 @@ impl FakeSshd {
             key_offers,
             sign_ins,
             daemon_starts,
-            refuse_terminals,
-            terminal_ends: Mutex::new(ends),
             hold_sessions,
             sessions,
             targets: AtomicUsize::new(0),
@@ -375,18 +347,6 @@ impl FakeSshd {
             .clone()
     }
 
-    /// Refuses each pseudo-terminal asked for from now on, as an sshd
-    /// whose `PermitTTY` is `no`; the command then runs without one.
-    pub fn refuse_terminals(&self) {
-        self.refuse_terminals.store(true, Ordering::SeqCst);
-    }
-
-    /// How the next session under a pseudo-terminal ended, in the order
-    /// they did. Waits for one to end.
-    pub async fn terminal_ended(&self) -> Option<TerminalEnd> {
-        self.terminal_ends.lock().await.recv().await
-    }
-
     /// Leaves each session channel asked for from now on unconfirmed, as
     /// a slow link does for a moment, until [`Self::confirm_sessions`].
     pub fn hold_sessions(&self) {
@@ -480,8 +440,6 @@ struct Sshd {
     key_offers: Arc<AtomicUsize>,
     sign_ins: Arc<AtomicUsize>,
     daemon_starts: DaemonStarts,
-    refuse_terminals: Arc<AtomicBool>,
-    terminal_ended: mpsc::UnboundedSender<TerminalEnd>,
     hold_sessions: Hold,
     sessions: watch::Sender<Sessions>,
     /// A permit for each session channel open on this connection, held
@@ -547,26 +505,6 @@ impl server::Handler for Sshd {
             drop(open);
         });
         Ok(())
-    }
-
-    // `run_session` takes the request from the channel; this answers it,
-    // as sshd does.
-    fn pty_request(
-        &mut self,
-        channel: ChannelId,
-        _term: &str,
-        _col_width: u32,
-        _row_height: u32,
-        _pix_width: u32,
-        _pix_height: u32,
-        _modes: &[(Pty, u32)],
-        session: &mut Session,
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
-        std::future::ready(if self.refuse_terminals.load(Ordering::SeqCst) {
-            session.channel_failure(channel)
-        } else {
-            session.channel_success(channel)
-        })
     }
 
     fn exec_request(
@@ -650,11 +588,8 @@ async fn relay_daemon(
 }
 
 /// Runs the command of the session channel's `exec` request with `sh -c`
-/// in `sshd`'s home: under a pseudo-terminal if the client asked for one
-/// first and `sshd` didn't refuse it, else with its stdin from the channel
-/// and its stdout and stderr to it. Then sends its exit status and closes
-/// the channel; a session under a pseudo-terminal tells `sshd` how it
-/// ended.
+/// in `sshd`'s home, with its stdin from the channel and its stdout and
+/// stderr to it. Then sends its exit status and closes the channel.
 async fn run_session(channel: Channel<Msg>, sshd: Sshd) {
     let home = sshd.home;
     let (mut read, write) = channel.split();
@@ -663,18 +598,8 @@ async fn run_session(channel: Channel<Msg>, sshd: Sshd) {
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("SHELL".into(), "/bin/sh".into()),
     ];
-    let mut terminal = None;
     let command = loop {
         match read.wait().await {
-            Some(ChannelMsg::RequestPty {
-                term,
-                col_width,
-                row_height,
-                ..
-            }) if !sshd.refuse_terminals.load(Ordering::SeqCst) => {
-                env.push(("TERM".into(), term.into()));
-                terminal = Some(pty_size(col_width, row_height));
-            }
             Some(ChannelMsg::SetEnv {
                 variable_name,
                 variable_value,
@@ -687,17 +612,7 @@ async fn run_session(channel: Channel<Msg>, sshd: Sshd) {
             None => return,
         }
     };
-    let code = match terminal {
-        Some(size) => {
-            let end = in_terminal(&mut read, &write, &command, &home, &env, size).await;
-            let _ = sshd.terminal_ended.send(end);
-            match end {
-                TerminalEnd::Exited(code) => code,
-                TerminalEnd::HungUp => return,
-            }
-        }
-        None => piped(&mut read, &write, &command, &home, &env).await,
-    };
+    let code = piped(&mut read, &write, &command, &home, &env).await;
     let _ = write.exit_status(code).await;
     let _ = write.eof().await;
     let _ = write.close().await;
@@ -748,109 +663,6 @@ async fn piped(
         .and_then(|status| status.code())
         .and_then(|code| u32::try_from(code).ok())
         .unwrap_or(255)
-}
-
-/// Runs `command` with `sh -c` in `home` with `env`, under a
-/// pseudo-terminal of `size`: what it prints goes to the channel, the
-/// channel's data to it, and each `window-change` resizes it. Returns its
-/// exit status once it exits, as sshd sends it, after what it printed
-/// that has reached the server: a background job that keeps the
-/// pseudo-terminal open holds up nothing. A client that closes the
-/// channel first hangs up on it.
-async fn in_terminal(
-    read: &mut ChannelReadHalf,
-    write: &ChannelWriteHalf<Msg>,
-    command: &str,
-    home: &Path,
-    env: &[(OsString, OsString)],
-    size: PtySize,
-) -> TerminalEnd {
-    let Ok(pair) = native_pty_system().openpty(size) else {
-        return TerminalEnd::Exited(127);
-    };
-    let mut shell = CommandBuilder::new("sh");
-    shell.args(["-c", command]);
-    shell.cwd(home);
-    shell.env_clear();
-    for (name, value) in env {
-        shell.env(name, value);
-    }
-    let Ok(mut child) = pair.slave.spawn_command(shell) else {
-        return TerminalEnd::Exited(127);
-    };
-    drop(pair.slave);
-    let mut killer = child.clone_killer();
-    let (Ok(mut reader), Ok(mut writer)) =
-        (pair.master.try_clone_reader(), pair.master.take_writer())
-    else {
-        let _ = killer.kill();
-        return TerminalEnd::Exited(127);
-    };
-    // Threads of their own, as a read and the wait block: not the
-    // runtime's blocking pool, which dropping the runtime waits on.
-    let (printed, mut output) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
-    std::thread::spawn(move || {
-        let mut buffer = [0; 4096];
-        while let Ok(read @ 1..) = reader.read(&mut buffer) {
-            if printed.blocking_send(buffer[..read].to_vec()).is_err() {
-                return;
-            }
-        }
-    });
-    let (exited, mut exit) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = exited.send(child.wait());
-    });
-    loop {
-        tokio::select! {
-            Some(bytes) = output.recv() => {
-                let _ = write.data_bytes(bytes).await;
-            }
-            message = read.wait() => match message {
-                // A blocking write, but a test types far less than the
-                // pseudo-terminal holds.
-                Some(ChannelMsg::Data { data }) => {
-                    let _ = writer.write_all(&data);
-                }
-                Some(ChannelMsg::WindowChange {
-                    col_width,
-                    row_height,
-                    ..
-                }) => {
-                    let _ = pair.master.resize(pty_size(col_width, row_height));
-                }
-                Some(_) => {}
-                None => {
-                    // SIGHUP, as sshd's closing the pseudo-terminal sends.
-                    let _ = killer.kill();
-                    let _ = (&mut exit).await;
-                    return TerminalEnd::HungUp;
-                }
-            },
-            status = &mut exit => {
-                while let Ok(bytes) = output.try_recv() {
-                    let _ = write.data_bytes(bytes).await;
-                }
-                return TerminalEnd::Exited(
-                    status
-                        .ok()
-                        .and_then(Result::ok)
-                        .map_or(255, |status| status.exit_code()),
-                );
-            }
-        }
-    }
-}
-
-/// A pseudo-terminal of `columns` by `rows`, as a `pty-req` or
-/// `window-change` gives them.
-fn pty_size(columns: u32, rows: u32) -> PtySize {
-    PtySize {
-        rows: u16::try_from(rows).unwrap_or(u16::MAX),
-        cols: u16::try_from(columns).unwrap_or(u16::MAX),
-        pixel_width: 0,
-        pixel_height: 0,
-    }
 }
 
 /// Whether one connection's link passes bytes ([`FakeSshd::stall`]).

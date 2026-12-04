@@ -1,6 +1,7 @@
-//! A machine's files and folders, read and made, and its forge CLI, through
-//! its daemon's host calls (`rho/host/*`, `rho/fs/*`, `rho/forge/*`, rho
-//! 3.11 on), whichever way rho-ui
+//! A machine's files and folders, read and made, its forge CLI, and a
+//! terminal's shell there, through its daemon's host calls (`rho/host/*`,
+//! `rho/fs/*`, `rho/forge/*`, rho 3.11 on; `rho/host/shell/*`, rho 3.12
+//! on), whichever way rho-ui
 //! reaches that daemon: its local socket, ssh, or `rho-ui serve`. Each call
 //! is one request on the connection already open; what is too big for one
 //! answer comes on a host stream, which [`Host`] reads to its end and
@@ -30,9 +31,13 @@ use crate::{exec, DaemonError};
 
 mod forge;
 mod git;
+mod shell;
 
 pub use forge::ForgeFetchError;
 pub use git::Patch;
+pub use shell::{
+    HostShell, ShellControl, ShellEnded, ShellError, ShellInput, ShellOutput, Shells, MAX_SHELLS,
+};
 
 /// The most bytes one stream read asks for. The daemon holds at most
 /// 1 MiB of a stream that no read took yet (rho-protocol's
@@ -40,9 +45,9 @@ pub use git::Patch;
 /// takes all the daemon has in one round trip.
 pub(crate) const READ_BYTES: NonZeroU32 = NonZeroU32::new(1 << 20).expect("1 MiB isn't zero");
 
-/// A machine's files, folders, git repositories and forge CLI, through its
-/// daemon. Cheap to
-/// clone: it shares the daemon's connection, and goes with it.
+/// A machine's files, folders, git repositories, forge CLI and terminals,
+/// through its daemon. Cheap to clone: it shares the daemon's connection,
+/// and goes with it.
 #[derive(Clone)]
 pub struct Host {
     client: Arc<Client>,

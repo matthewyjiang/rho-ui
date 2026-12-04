@@ -1,25 +1,23 @@
 //! The Terminal surface: shells in the folder of the session its tab
 //! belongs to, on the session's machine. Ghostty's libghostty-vt keeps the
 //! screen: it parses what the shell prints and encodes keys the way the
-//! program in it asked. rho-ui runs the shell and draws the cells with GPUI.
+//! program in it asked. rho-ui draws the cells with GPUI.
 //!
-//! On this machine the shell is [`TerminalShell`], under a pseudo-terminal
-//! here; on a remote one it is the login shell there, under a
-//! pseudo-terminal sshd makes, in a channel on the ssh connection the
-//! machine's terminals share, which asks the key agent once for them all. A
-//! [`Program`] is either ([`program`] says how each runs).
+//! The shell is the user's login shell on the session's machine, under a
+//! pseudo-terminal the machine's daemon makes, this machine's included
+//! ([`rho_ui_core::Shells::open`] says how it runs).
 //!
 //! Each Terminal tab ([`TerminalTab`]) splits into panes ([`TerminalPane`]),
 //! side by side or one above another. Each pane runs one terminal, started
 //! the first time the pane shows. When its shell exits, the pane closes
 //! ([`ShellExited`]), as a terminal window does, though a job it left
 //! running in the background still holds the pseudo-terminal open. A shell
-//! that couldn't start, or whose ssh connection went, leaves why in its
-//! place, with Restart.
+//! that couldn't start, or whose daemon connection went, leaves why in its
+//! place, with Restart; so does a machine whose rho is too old to run one.
 //!
-//! A tab is named for the program its shell runs now ([`TerminalView::program`]):
-//! the pseudo-terminal's foreground process on this machine, or the title
-//! the program sets on a remote one.
+//! A tab is named for the program its shell runs now
+//! ([`TerminalView::program`]): the one in the shell's foreground, as the
+//! machine's daemon names it, else the title the program sets.
 //!
 //! The mouse goes to a program that asks for it, such as vim or htop, and
 //! otherwise selects text ([`mouse`]), scrolling while a drag is past the
@@ -35,9 +33,9 @@ mod program;
 mod symbols;
 mod tab;
 
-use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
+use std::{ops::Range, sync::Arc, time::Duration};
 
-use futures::{FutureExt as _, StreamExt as _};
+use futures::FutureExt as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button,
@@ -46,13 +44,13 @@ use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _,
 };
 use gpui_kit::{
-    canvas, div, fill, point, px, size, AnyElement, App, AppContext as _, Bounds, ClipboardItem,
-    Context, DispatchPhase, ElementInputHandler, Entity, EntityId, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hitbox, HitboxBehavior,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, RenderImage,
-    ScrollEvent, SharedString, Size, Styled as _, Task, TextAlign, TextRun, UTF16Selection,
-    UnderlineStyle, Window,
+    canvas, div, fill, point, px, size, AnyElement, App, AppContext as _, AsyncApp, Bounds,
+    ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EntityId,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hitbox,
+    HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render,
+    RenderImage, ScrollEvent, SharedString, Size, Styled as _, Subscription, Task, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
 };
 use libghostty_vt::{
     color::Rgb,
@@ -66,15 +64,11 @@ use libghostty_vt::{
     terminal::ScrollViewport,
     RenderState, Terminal,
 };
-#[cfg(not(target_family = "wasm"))]
-use portable_pty::CommandBuilder;
-use rho_ui_core::platform;
+use rho_ui_core::{HostShell, ShellControl, ShellInput};
 
 use self::emoji::EmojiImages;
 use self::mouse::{Mouse, Pressed, Released};
-use self::program::{Control, Input, Program, OUTPUT_QUEUE, TERM};
-#[cfg(unix)]
-pub(crate) use self::program::{TERM_PROGRAM, TERM_PROGRAM_VERSION};
+use self::program::{OUTPUT_QUEUE, TERM};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::symbols::add_symbols_font;
 #[cfg(test)]
@@ -83,43 +77,26 @@ use self::symbols::{IconFont, Symbol};
 pub(crate) use self::tab::{Direction, PaneCommand};
 pub(super) use self::tab::{Emptied, TerminalTab};
 use crate::design::TOOL;
-use crate::{machines::Place, workspaces::Workspaces};
-
-/// The program a terminal on this machine runs: the user's shell in the
-/// app ([`platform::default_shell`]), a plain `sh` in tests, so they don't
-/// read the user's shell files.
-#[derive(Clone, Debug)]
-pub(crate) struct TerminalShell(
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(
-            dead_code,
-            reason = "a browser runs no shell here, only through its link"
-        )
-    )]
-    pub(crate) PathBuf,
-);
-
-impl TerminalShell {
-    /// The user's shell.
-    pub(crate) fn from_env() -> Self {
-        Self(platform::default_shell())
-    }
-}
+use crate::{folders::NoHost, machines::Place, workspaces::Workspaces};
 
 /// Autoscroll ticks in a row with no frame drawn, after which the terminal
 /// counts as hidden: 8 ticks of 15 ms is 120 ms, where a shown terminal,
 /// notified each tick, draws every 16.7 ms at 60 Hz.
 const HIDDEN_AFTER_TICKS: u8 = 8;
 
+/// How often a terminal that is drawn asks its daemon for the program in
+/// its foreground, which the tab is named for, as rho's protocol asks:
+/// "every few seconds", not on every key. A tab's name lags a program that
+/// starts other than from Enter by up to this.
+const FOREGROUND_POLL: Duration = Duration::from_secs(2);
+
+/// How long after Enter a terminal asks for the program in its
+/// foreground: the command typed has started by then, and no longer bears
+/// the shell's name, as it may just after its fork.
+const AFTER_ENTER: Duration = Duration::from_millis(250);
+
 /// Lines kept above the screen.
 const SCROLLBACK_LINES: usize = 10_000;
-
-/// How often a pane reads the program its terminal runs, as a new one
-/// may start without printing, as `sleep` does. A read of
-/// `/proc/<pid>/comm` takes about 11 µs, so a tab costs a few thousandths
-/// of a percent of a core; a tab's name lags the program by up to this.
-pub(crate) const PROGRAM_POLL: Duration = Duration::from_millis(500);
 
 /// Emitted when the pane's shell exits, so the tab closes the pane.
 struct ShellExited;
@@ -127,47 +104,28 @@ struct ShellExited;
 /// A pane of a [`TerminalTab`]: one terminal in its session's folder.
 struct TerminalPane {
     workspaces: Entity<Workspaces>,
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(
-            dead_code,
-            reason = "a browser runs no shell here, only through its link"
-        )
-    )]
-    shell: TerminalShell,
     /// The session's folder, where the shell starts.
     place: Place,
     /// The terminal, or why it couldn't start; `None` until the pane first
     /// shows.
     terminal: Option<Result<Entity<TerminalView>, SharedString>>,
-    /// The program the terminal runs, as last read.
+    /// The program the terminal runs, as last read: each time the
+    /// terminal changes.
     program: Option<SharedString>,
-    /// Reads `program` every [`PROGRAM_POLL`]; dropped with the pane.
-    _poll: Task<()>,
+    /// Follows the terminal's changes into `program`.
+    follow: Option<Subscription>,
 }
 
 impl EventEmitter<ShellExited> for TerminalPane {}
 
 impl TerminalPane {
-    fn new(
-        workspaces: Entity<Workspaces>,
-        shell: TerminalShell,
-        place: Place,
-        cx: &mut Context<'_, Self>,
-    ) -> Self {
-        let poll = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(PROGRAM_POLL).await;
-            if this.update(cx, Self::follow_program).is_err() {
-                break;
-            }
-        });
+    fn new(workspaces: Entity<Workspaces>, place: Place) -> Self {
         Self {
             workspaces,
-            shell,
             place,
             terminal: None,
             program: None,
-            _poll: poll,
+            follow: None,
         }
     }
 
@@ -201,26 +159,27 @@ impl TerminalPane {
     /// Starts the shell, in place of any it had.
     fn start(&mut self, cx: &mut Context<'_, Self>) {
         let place = &self.place;
-        let link = self.workspaces.read(cx).link(&place.machine);
         // The first frame sizes it to the panel.
         let grid = (80, 24);
-        let couldnt = |why: String| SharedString::from(format!("Couldn't start: {why}"));
-        let program = match link {
-            Some(link) => Ok(Program::remote(&link, &place.path, grid)),
-            #[cfg(not(target_family = "wasm"))]
-            None if crate::workspaces::reads_here(&place.machine) => {
-                let mut command = CommandBuilder::new(&self.shell.0);
-                command.cwd(&place.path);
-                Program::local(command, grid).map_err(couldnt)
-            }
-            None => Err("The session's machine isn't connected.".into()),
+        let shell = match self.workspaces.read(cx).shells(&place.machine) {
+            Ok(shells) => Ok(shells.open(&place.path, TERM, grid, program::variables())),
+            Err(NoHost::Unconnected) => Err("The session's machine isn't connected.".into()),
+            Err(older @ NoHost::Older { .. }) => Err(older.to_string().into()),
         };
-        let terminal = program.and_then(|program| TerminalView::new(program, cx).map_err(couldnt));
+        let terminal = shell.and_then(|shell| {
+            TerminalView::new(shell, grid, cx)
+                .map_err(|why| SharedString::from(format!("Couldn't start: {why}")))
+        });
+        self.follow = terminal
+            .as_ref()
+            .ok()
+            .map(|view| cx.observe(view, |pane, _, cx| pane.follow_program(cx)));
         self.terminal = Some(terminal);
+        self.follow_program(cx);
     }
 
     /// Follows terminal `view`'s shell ending: [`Self::shell_exited`] when
-    /// it exited; when it couldn't start, or its ssh connection went, the
+    /// it exited; when it couldn't start, or its daemon connection went, the
     /// pane shows why in its place, with Restart.
     fn shell_ended(
         &mut self,
@@ -301,10 +260,9 @@ impl Render for TerminalPane {
     }
 }
 
-/// One terminal: a [`Program`], and libghostty-vt's screen of it. All on
-/// the UI thread, as libghostty's handles must stay on one; threads of
-/// their own, or rho-ui-core's I/O runtime, read, write and wait for the
-/// shell.
+/// One terminal: a [`HostShell`], and libghostty-vt's screen of it. All on
+/// the UI thread, as libghostty's handles must stay on one; rho-ui-core's
+/// I/O runtime reads, writes and waits for the shell.
 pub(crate) struct TerminalView {
     terminal: Terminal<'static, 'static>,
     render: RenderState<'static>,
@@ -313,10 +271,10 @@ pub(crate) struct TerminalView {
     keys: Keys,
     /// What is written to the program, in order; the terminal's replies
     /// to the program's queries go here too.
-    input: Input,
-    /// Sizes the program's terminal and names what runs in it; hangs up on
-    /// the shell when the view goes.
-    control: Control,
+    input: ShellInput,
+    /// Sizes the program's terminal; hangs up on the shell when the view
+    /// goes.
+    control: ShellControl,
     mouse: Mouse,
     /// Where the grid was last drawn; its size is what the shell was told.
     layout: Option<Grid>,
@@ -340,28 +298,37 @@ pub(crate) struct TerminalView {
     reader: Task<()>,
     /// Tells the pane when the shell ends; dropped with the view.
     waiter: Task<()>,
+    /// The program in the shell's foreground, as its daemon last named it.
+    foreground: Option<SharedString>,
+    /// Whether the grid was drawn since [`Self::namer`] last looked.
+    drawn: bool,
+    /// Asks for `foreground` every [`FOREGROUND_POLL`] while the terminal
+    /// is drawn; dropped with the view.
+    namer: Task<()>,
+    /// Asks for it [`AFTER_ENTER`] after the last Enter.
+    after_enter: Task<()>,
 }
 
 impl TerminalView {
-    /// The terminal of `program`, sized as the terminal it started in; the
-    /// first frame sizes it to the panel.
-    fn new(program: Program, cx: &mut Context<'_, TerminalPane>) -> Result<Entity<Self>, String> {
-        let Program {
-            grid,
-            output,
+    /// The terminal of `shell`, sized as the `grid` it started in, columns
+    /// by rows; the first frame sizes it to the panel.
+    fn new(
+        shell: HostShell,
+        grid: (u16, u16),
+        cx: &mut Context<'_, TerminalPane>,
+    ) -> Result<Entity<Self>, String> {
+        let HostShell {
+            mut output,
             input,
             control,
             ended,
-        } = program;
-        // Fused: a frame's batch below may reach the end, and the loop
-        // then asks once more.
-        let mut output = output.fuse();
+        } = shell;
         let mut terminal = Terminal::new(grid.0, grid.1).map_err(|error| error.to_string())?;
         let replies = input.clone();
         terminal
             .set_scrollback_max_lines(Some(SCROLLBACK_LINES))
             .and_then(|terminal| terminal.set_terminfo_name(TERM))
-            .and_then(|terminal| terminal.on_pty_write(move |_, data| replies.write(data.to_vec())))
+            .and_then(|terminal| terminal.on_pty_write(move |_, data| replies.write(data)))
             .and_then(|terminal| terminal.on_xtversion(|_| Some(program::XTVERSION)))
             // An emoji sequence, a flag or a skin tone takes one cell pair,
             // as in Ghostty, rather than a pair for each of its characters,
@@ -394,6 +361,11 @@ impl TerminalView {
             focus: cx.focus_handle(),
             reader: Task::ready(()),
             waiter: Task::ready(()),
+            foreground: None,
+            // It opens as its pane shows.
+            drawn: true,
+            namer: Task::ready(()),
+            after_enter: Task::ready(()),
         };
         let view = cx.new(|cx| {
             // Its emoji images go with it.
@@ -404,11 +376,11 @@ impl TerminalView {
         let read = cx.spawn({
             let view = view.downgrade();
             async move |_, cx| {
-                while let Some(mut bytes) = output.next().await {
+                while let Some(mut bytes) = output.recv().await {
                     // What was queued, in one write and one frame; no more,
                     // as the reader refills the queue meanwhile.
                     for _ in 0..OUTPUT_QUEUE {
-                        let Some(more) = output.next().now_or_never().flatten() else {
+                        let Some(more) = output.recv().now_or_never().flatten() else {
                             break;
                         };
                         bytes.extend(more);
@@ -428,40 +400,73 @@ impl TerminalView {
         let wait = cx.spawn({
             let view = view.downgrade();
             async move |pane, cx| {
-                let ended = ended.await;
+                let ended = ended.wait().await.map_err(program::why);
                 let _ = pane.update(cx, |pane, cx| pane.shell_ended(view.entity_id(), ended, cx));
             }
         });
-        view.update(cx, |view, _| {
+        view.update(cx, |view, cx| {
             view.reader = read;
             view.waiter = wait;
+            // The first look comes as soon as after Enter, so a new tab
+            // soon names the shell.
+            let mut wait = AFTER_ENTER;
+            view.namer = cx.spawn(async move |view, cx| loop {
+                cx.background_executor().timer(wait).await;
+                wait = FOREGROUND_POLL;
+                // Drawn since the last look, it shows; notified, it draws
+                // again by the next if it still does.
+                let asked = view.update(cx, |view, cx| {
+                    cx.notify();
+                    std::mem::take(&mut view.drawn).then(|| view.control.foreground())
+                });
+                match asked {
+                    Ok(Some(asked)) => Self::named(&view, asked.await, cx),
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+            });
         });
         Ok(view)
     }
 
-    /// The name of the program the shell runs now, or of the shell when it
-    /// runs none; `None` when there is no name to read.
-    fn program(&self) -> Option<SharedString> {
-        let title = || {
-            let title = self.terminal.title().ok()?;
-            let title = String::from_utf8_lossy(title).trim().to_owned();
-            Some(title).filter(|title| !title.is_empty())
+    /// Keeps `program`, as the daemon named the one in the shell's
+    /// foreground, if it named one: while a job runs whose leader exited
+    /// it names none, and the last name holds.
+    fn named(view: &WeakEntity<Self>, program: Option<String>, cx: &mut AsyncApp) {
+        let Some(program) = program.map(SharedString::from) else {
+            return;
         };
-        self.control
-            .foreground_program()
-            .or_else(title)
+        let _ = view.update(cx, |view, cx| {
+            if view.foreground.as_ref() != Some(&program) {
+                view.foreground = Some(program);
+                cx.notify();
+            }
+        });
+    }
+
+    /// The name of the program the shell runs now: the one in its
+    /// foreground, as its daemon named it, else the title it set; `None`
+    /// when it has neither, as on Windows before a title.
+    fn program(&self) -> Option<SharedString> {
+        if let Some(foreground) = &self.foreground {
+            return Some(foreground.clone());
+        }
+        let title = self.terminal.title().ok()?;
+        let title = String::from_utf8_lossy(title).trim().to_owned();
+        Some(title)
+            .filter(|title| !title.is_empty())
             .map(SharedString::from)
     }
 
     /// Queues `bytes` for the program.
-    fn write(&self, bytes: Vec<u8>) {
+    fn write(&self, bytes: &[u8]) {
         if !bytes.is_empty() {
             self.input.write(bytes);
         }
     }
 
     /// Writes what a key, a paste or an input method types.
-    fn send(&mut self, bytes: Vec<u8>) {
+    fn send(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
@@ -499,7 +504,17 @@ impl TerminalView {
             key::Action::Press
         };
         let bytes = self.keys.encode(&self.terminal, keystroke, action);
-        self.send(bytes);
+        self.send(&bytes);
+        if keystroke.key == "enter" {
+            // A command may start, or the one running end.
+            self.after_enter = cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(AFTER_ENTER).await;
+                let Ok(asked) = view.update(cx, |view, _| view.control.foreground()) else {
+                    return;
+                };
+                Self::named(&view, asked.await, cx);
+            });
+        }
         cx.stop_propagation();
         cx.notify();
     }
@@ -525,7 +540,7 @@ impl TerminalView {
         let mut buffer = vec![0; data.len() + 16];
         if let Ok(written) = paste::encode(&mut data, bracketed, &mut buffer) {
             buffer.truncate(written);
-            self.send(buffer);
+            self.send(&buffer);
         }
     }
 
@@ -548,7 +563,7 @@ impl TerminalView {
             .layout
             .and_then(|grid| self.mouse.wheel(&self.terminal, &grid, lines, at));
         if let Some(bytes) = report {
-            self.write(bytes);
+            self.write(&bytes);
         } else {
             self.terminal.scroll_viewport(ScrollViewport::Delta(
                 isize::try_from(-lines).unwrap_or_default(),
@@ -570,7 +585,7 @@ impl TerminalView {
         match self.mouse.down(&self.terminal, &grid, event) {
             Pressed::Nothing => {}
             Pressed::Report(bytes) => {
-                self.write(bytes);
+                self.write(&bytes);
                 // The program's, not the pane's menu.
                 cx.stop_propagation();
             }
@@ -591,7 +606,7 @@ impl TerminalView {
         };
         let held = self.mouse.is_held();
         let bytes = self.mouse.moved(&self.terminal, &grid, event);
-        self.write(bytes);
+        self.write(&bytes);
         if held {
             self.follow_autoscroll(cx);
             cx.notify();
@@ -641,7 +656,7 @@ impl TerminalView {
         };
         match self.mouse.up(&self.terminal, &grid, event) {
             Released::Nothing => return,
-            Released::Report(bytes) => self.write(bytes),
+            Released::Report(bytes) => self.write(&bytes),
             Released::Selection => {
                 if let Some(text) = self.selected_text() {
                     write_primary(text, cx);
@@ -655,6 +670,7 @@ impl TerminalView {
     /// shell when the grid that fits the panel changes.
     fn resize(&mut self, layout: Grid) {
         self.undrawn_ticks = 0;
+        self.drawn = true;
         let size = |grid: &Grid| (grid.columns, grid.rows, grid.unit());
         let resized = self.layout.is_none_or(|last| size(&last) != size(&layout));
         self.layout = Some(layout);
@@ -668,7 +684,7 @@ impl TerminalView {
         let _ = self
             .terminal
             .resize(columns, rows, u32::from(width), u32::from(height));
-        self.control.resize((columns, rows));
+        self.control.resize(columns, rows);
     }
 
     /// Gives the terminal the theme's colors when they change.
@@ -930,7 +946,7 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<'_, Self>,
     ) {
         self.marked = None;
-        self.send(text.as_bytes().to_vec());
+        self.send(text.as_bytes());
         cx.notify();
     }
 

@@ -9,22 +9,15 @@ use std::{
     net::TcpStream,
     os::unix::ffi::OsStrExt as _,
     path::Path,
-    pin::pin,
     process::{Child, ChildStderr, Command, Stdio},
-    time::Duration,
 };
 
-use futures::{
-    channel::oneshot,
-    executor::block_on,
-    future::{select, Either},
-};
+use futures::executor::block_on;
 use rho_ui_core::{
     fake_daemon::{write_program, FakeDaemon, Script},
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     server::wire::{self, SettingsFile, StateWrite},
-    Checkout, Daemon, DaemonError, DaemonTarget, RemoteShell, Runtime, ServerTarget, ShellError,
-    ShellInput, ShellOutput,
+    Checkout, Daemon, DaemonError, DaemonTarget, Runtime, ServerTarget,
 };
 
 /// `rho-ui serve`, running until dropped.
@@ -105,54 +98,6 @@ impl Server {
     }
 }
 
-/// How long the shell's 3 MiB may take: all of it takes 0.1 s here, so
-/// this only stops a test whose output stalled from hanging the run.
-const SHELL_BOUND: Duration = Duration::from_secs(60);
-
-/// Resolves once `limit` passes, timed on a thread of its own.
-fn after(limit: Duration) -> oneshot::Receiver<()> {
-    let (done, passed) = oneshot::channel();
-    std::thread::spawn(move || {
-        std::thread::sleep(limit);
-        let _ = done.send(());
-    });
-    passed
-}
-
-/// Reads all `output` a shell prints, typing `exit` once it printed
-/// `DONE-42`: exiting before then could lose output still on its way.
-///
-/// # Panics
-///
-/// If the output stops coming for [`SHELL_BOUND`].
-async fn read_until_exit(output: &mut ShellOutput, input: &ShellInput) -> Vec<u8> {
-    let read_all = async {
-        let mut printed = Vec::new();
-        let mut exited = false;
-        // Where the search for the marker starts: the bytes before it were
-        // searched. Searching them all again for each read is quadratic,
-        // which over macOS's 1 KiB reads of 3 MiB takes minutes.
-        let mut searched = 0;
-        while let Some(bytes) = output.recv().await {
-            printed.extend(bytes);
-            if !exited
-                && printed[searched..]
-                    .windows(7)
-                    .any(|window| window == b"DONE-42")
-            {
-                input.write(b"exit\n".to_vec());
-                exited = true;
-            }
-            searched = printed.len().saturating_sub(6);
-        }
-        printed
-    };
-    match select(pin!(read_all), after(SHELL_BOUND)).await {
-        Either::Left((printed, _)) => printed,
-        Either::Right(_) => panic!("the shell's output stopped coming"),
-    }
-}
-
 /// Gives the machine whose home is `home` a `rho` where the setup script
 /// looks for one not on PATH, `~/.local/bin`, whose `daemon status --json`
 /// names `fake`'s socket.
@@ -170,11 +115,9 @@ fn install_rho(home: &Path, fake: &FakeDaemon) {
 /// Through `rho-ui serve`, a client reaches the daemon on the server's
 /// machine, whose sessions run in that machine's login environment; runs
 /// scripts there with their arguments as they are, quotes and bytes that
-/// aren't UTF-8 too; and runs the terminal's shell there, in its folder,
-/// at the size it was last given, with all it prints however much: what
-/// rho-ui's web build does in a browser.
+/// aren't UTF-8 too: what rho-ui's web build does in a browser.
 #[test]
-fn a_daemon_through_the_server_runs_sessions_scripts_and_shells_on_its_machine() {
+fn a_daemon_through_the_server_runs_sessions_and_scripts_on_its_machine() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
     let fake = FakeDaemon::start(Script::default());
@@ -214,40 +157,6 @@ fn a_daemon_through_the_server_runs_sessions_scripts_and_shells_on_its_machine()
             failed.to_string().ends_with("failed: no such thing"),
             "{failed}"
         );
-
-        let work = home.join("work");
-        std::fs::create_dir_all(&work).expect("a folder for the shell");
-        let RemoteShell {
-            mut output,
-            input,
-            control,
-            ended,
-        } = link.open_shell(&work, "xterm-256color", 80, 24);
-        control.resize(100, 30);
-        // Three windows of output (`wire::SHELL_WINDOW`) of `#` (`\043`,
-        // which the echoed command and a temporary folder's name lack): it
-        // all comes only if the client says what it took, else the read
-        // hangs. The shell exits only once all of it came, as output still
-        // on its way when it hangs up can be lost.
-        input.write(
-            b"echo \"size=$(stty size)\"; echo \"pwd=$(pwd)\"; head -c 3145728 /dev/zero | tr '\\0' '\\043'; echo DONE-$((6*7))\n"
-                .to_vec(),
-        );
-        let printed = read_until_exit(&mut output, &input).await;
-        ended.wait().await.expect("the shell exits");
-        drop(control);
-        // Each answer is labelled: the terminal echoes the typed line, and
-        // the prompt may share a line with what follows it.
-        let printed = String::from_utf8_lossy(&printed);
-        assert!(printed.contains("size=30 100\r\n"), "{printed:?}");
-        // The folder as the shell resolves it: on macOS a temporary one is
-        // under `/var`, a link to `/private/var`.
-        let work = rho_ui_core::platform::canonicalize(&work).expect("the folder resolves");
-        assert!(
-            printed.contains(&format!("pwd={}\r\n", work.display())),
-            "{printed:?}"
-        );
-        assert_eq!(printed.matches('#').count(), 3 * wire::SHELL_WINDOW);
 
         daemon
             .new_session(&home, Checkout::Local, Runtime::Rho)
@@ -375,14 +284,13 @@ fn the_page_shares_the_desktop_apps_settings_and_state() {
 
 /// Through `rho-ui serve`, a client reaches a remote machine that the
 /// server reaches over ssh, as the desktop app on its machine would: the
-/// daemon there, scripts there, which fail in their own words, and a
-/// shell there, in its folder at its size. Every script and the daemon's
-/// socket share one ssh connection, and the terminals one more, as on the
-/// desktop: each sign-in is one a key agent such as 1Password's would ask
-/// the user to approve. `fake_sshd` plays the remote machine, and the
+/// daemon there, and scripts there, which fail in their own words. Every
+/// script and the daemon's socket share one ssh connection, as on the
+/// desktop: a sign-in is one a key agent such as 1Password's would ask the
+/// user to approve. `fake_sshd` plays the remote machine, and the
 /// server's ssh config, which its `ssh -G` reads, names it.
 #[test]
-fn a_remote_machine_through_the_server_runs_sessions_scripts_and_shells_there() {
+fn a_remote_machine_through_the_server_runs_sessions_and_scripts_there() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
     let remote = dir.path().join("remote");
@@ -431,39 +339,6 @@ fn a_remote_machine_through_the_server_runs_sessions_scripts_and_shells_there() 
             "{failed}"
         );
 
-        let RemoteShell {
-            mut output,
-            input,
-            control,
-            ended,
-        } = link.open_shell(&remote, "xterm-256color", 80, 24);
-        control.resize(100, 30);
-        // `HOME` tells the remote shell from one here in the same folder.
-        input.write(b"echo \"size=$(stty size)\"; echo \"pwd=$(pwd)\"; echo \"home=$HOME\"; echo DONE-$((6*7))\n".to_vec());
-        let printed = read_until_exit(&mut output, &input).await;
-        ended.wait().await.expect("the remote shell exits");
-        drop(control);
-        let printed = String::from_utf8_lossy(&printed);
-        assert!(printed.contains("size=30 100\r\n"), "{printed:?}");
-        assert!(
-            printed.contains(&format!("pwd={}\r\n", remote.display())),
-            "{printed:?}"
-        );
-        assert!(
-            printed.contains(&format!("home={}\r\n", remote.display())),
-            "{printed:?}"
-        );
-        // A shell the machine won't start says why, as on the desktop,
-        // rather than closing as if it exited.
-        sshd.refuse_terminals();
-        let refused = link.open_shell(&remote, "xterm-256color", 80, 24);
-        match select(pin!(refused.ended.wait()), after(SHELL_BOUND)).await {
-            Either::Left((Err(ShellError::NotStarted(why)), _))
-                if why.contains("pseudo-terminal") => {}
-            Either::Left((other, _)) => panic!("not a refused pseudo-terminal: {other:?}"),
-            Either::Right(_) => panic!("the refused shell never ended"),
-        }
-
         daemon
             .new_session(&remote, Checkout::Local, Runtime::Rho)
             .await
@@ -471,8 +346,8 @@ fn a_remote_machine_through_the_server_runs_sessions_scripts_and_shells_there() 
     });
     assert_eq!(
         sshd.sign_ins(),
-        2,
-        "one connection for the daemon and scripts, one for terminals"
+        1,
+        "one connection for the daemon and scripts"
     );
 }
 

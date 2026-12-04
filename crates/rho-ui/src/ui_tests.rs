@@ -31,8 +31,8 @@ use rho_ui_core::{
         report, write_program, Acted, Answers, FakeDaemon, HostMethods, JobLists, ProjectHooks,
         PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED, KEY_AUTH, LOGIN_AUTH,
         OLDER_RHO, PULL_REQUEST_BODY, QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY,
-        SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD,
-        WORKFLOW_ERROR,
+        RHO_WITHOUT_SHELL, SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION,
+        UNCHECKED_KEY, WIDGETS_HEAD, WORKFLOW_ERROR,
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
     Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, ForgePullRequestAction, Form,
@@ -50,7 +50,7 @@ use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
 use crate::{
     app::{LaunchConfig, RhoApp},
     attention::Notifier,
-    folders::{NoHost, ReadError},
+    folders::{NoHost, ReadError, SHELL_RHO},
     forge::{
         picture::{self, test::serve_pictures},
         Check, ForgeCli,
@@ -60,7 +60,7 @@ use crate::{
     projects::Projects,
     pull_requests::{Serving, Shown, Which},
     rho_install::Offer,
-    right_panel::{PanelLayout, Surface, TerminalShell, TerminalView, PROGRAM_POLL, SYMBOLS_FONT},
+    right_panel::{PanelLayout, Surface, TerminalView, SYMBOLS_FONT},
     settings::{Appearance, Settings, SmoothScroll, UiScale},
     sidebar::{SavedFilter, SidebarLayout, SidebarState},
     store::{Key, StateDb},
@@ -182,8 +182,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// `/bin/sh` as dash runs it, whatever shell it is: prompting `$ `, where
 /// bash, as on Arch and macOS, prompts `sh-5.3$ `, and without line editing, so the
-/// terminal echoes a control key such as Ctrl+B as `^B`. A script named
-/// `sh`, so the shell it runs keeps the name the terminal tab shows. Kept
+/// terminal echoes a control key such as Ctrl+B as `^B`. Kept
 /// in `target/`, beside the screenshots, as a static is never dropped to
 /// clean up a temporary folder.
 #[cfg(unix)]
@@ -420,8 +419,6 @@ impl Harness {
                 rho,
             ),
             keychain,
-            // Not the user's shell, whose files may print or ask things.
-            shell: TerminalShell(TEST_SHELL.clone()),
             notifier: Notifier::Kept(Rc::clone(&notifications)),
         };
         let sidebar = SidebarState {
@@ -580,30 +577,43 @@ impl Harness {
     }
 
     /// A harness named `name` whose session's terminal runs its shell
-    /// and has the keyboard.
+    /// and has the keyboard, once the shell printed something.
     fn with_terminal(name: &'static str) -> Self {
         let mut ui = Self::start(name, Script::default());
+        // Not the user's shell, whose files may print or ask things.
+        ui.daemon
+            .as_ref()
+            .expect("the harness's fake daemon")
+            .set_shell(&TEST_SHELL);
         ui.click("new-session");
         ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
         ui.send("background");
         ui.wait_for_session("the session", |session| session.state() == &RunState::Idle);
         ui.act(|window, cx| window.press("secondary-alt-b", cx));
         ui.click("open-surface-terminal");
-        ui.wait_for_terminal("the shell's prompt", |lines| {
-            lines.iter().any(|line| line.starts_with('$'))
-        });
+        ui.wait_for_shell();
         ui.click("terminal");
         ui
     }
 
+    /// Waits for the terminal on screen's shell to print its first output:
+    /// the POSIX test shell's `$ ` prompt, or `cmd.exe`'s banner, so the
+    /// shell runs on either.
+    fn wait_for_shell(&mut self) {
+        self.wait_for_terminal("the shell's first output", |lines| {
+            lines.iter().any(|line| !line.trim().is_empty())
+        });
+    }
+
     /// Waits for element `id` to be labelled `want`, moving the clock on
-    /// for timers that poll, such as a terminal tab's program.
+    /// half a second a frame for timers that poll, such as an agent card's
+    /// pull request.
     fn wait_for_label(&mut self, id: &'static str, want: &str) {
         self.poll(
             WAIT,
             &format!("{id} to say {want:?}"),
             |ui| {
-                ui.cx.advance_clock(PROGRAM_POLL);
+                ui.cx.advance_clock(Duration::from_millis(500));
                 ui.frame();
                 ui.label(id).as_deref() == Some(want)
             },
@@ -7519,12 +7529,41 @@ fn files_need_rho_3_11() {
         let label = app.machine_list().read(cx).label(&MachineId::local());
         matches!(
             app.files_failure(cx),
-            Some(ReadError::NoHost(NoHost::Older { machine, version }))
+            Some(ReadError::NoHost(NoHost::Older { machine, version, .. }))
                 if machine == label && version == OLDER_RHO
         ) && is_visible(window, "files-refresh")
             && !is_visible(window, "files-entry-README.md")
     });
     ui.shot("files");
+}
+
+/// A machine whose rho serves host calls but runs no terminal (3.11) says
+/// which rho the terminal needs in its place, and starts no shell.
+#[test]
+fn the_terminal_needs_rho_3_12() {
+    let mut ui = Harness::start(
+        "terminal-older-rho",
+        Script {
+            host: HostMethods::NoShell,
+            ..Script::default()
+        },
+    );
+    ui.click("new-session");
+    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
+    ui.send("background");
+    ui.wait_for_session("the session", |session| session.state() == &RunState::Idle);
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.click("open-surface-terminal");
+    ui.wait_until("rho 3.12 asked for", |window, cx, app| {
+        matches!(
+            app.no_shell(&MachineId::local(), cx),
+            Some(NoHost::Older { version, needs, .. })
+                if version == RHO_WITHOUT_SHELL && needs == SHELL_RHO
+        ) && is_visible(window, "terminal-error")
+            && !is_visible(window, "terminal")
+    });
+    assert_eq!(ui.daemon.as_ref().map(FakeDaemon::running_shells), Some(0));
+    ui.shot("notice");
 }
 
 /// The Terminal surface runs a shell in the session's folder: what the
@@ -7719,7 +7758,7 @@ fn a_terminal_selection_scrolls_past_its_edges() {
 }
 
 /// The Terminal surface opens as many tabs as asked, each named for the
-/// program its shell runs, and splits into panes from a pane's menu or
+/// program in its shell's foreground, and splits into panes from a pane's menu or
 /// Ghostty's keys. The keys act on the terminal with the keyboard, or
 /// else, with the keyboard elsewhere, the one under the pointer, and on
 /// nothing with neither, as when the pointer has left the window.
@@ -7729,16 +7768,18 @@ fn terminal_tabs_split_and_name_their_programs() {
     const SPLIT_DOWN: &str = key("ctrl-shift-e", "cmd-shift-d");
     const CLOSE: &str = key("ctrl-shift-w", "cmd-w");
     let mut ui = Harness::with_terminal("terminal-tabs");
-    // Only Linux names a tab for the program on this machine
-    // (`foreground_program`); elsewhere it says Terminal.
-    #[cfg(target_os = "linux")]
+    // As the daemon names it: a Windows console has no foreground job, and
+    // macOS runs `sh` as bash.
+    #[cfg(unix)]
     {
+        #[cfg(target_os = "linux")]
         ui.wait_for_label("panel-tab-terminal", "sh");
         ui.input_method(|input, cx| input.commit_text("sleep 30", cx));
         ui.act(|window, cx| window.press("enter", cx));
         ui.wait_for_label("panel-tab-terminal", "sleep");
         ui.shot("program");
         ui.act(|window, cx| window.press("ctrl-c", cx));
+        #[cfg(target_os = "linux")]
         ui.wait_for_label("panel-tab-terminal", "sh");
     }
 
@@ -7842,6 +7883,62 @@ fn terminal_tabs_split_and_name_their_programs() {
         window.press(CLOSE, cx);
     });
     assert_eq!(ui.terminal_panes(), 2);
+}
+
+/// A machine runs `MAX_SHELLS` terminals at once, across its sessions: at
+/// the limit no key, split or menu opens another, and a session's list
+/// greys Terminal out, saying why. Closing one makes room at once.
+#[test]
+fn a_machine_runs_ten_terminals_at_most() {
+    const NEW_TAB: &str = key("ctrl-shift-t", "cmd-t");
+    const SPLIT_DOWN: &str = key("ctrl-shift-e", "cmd-shift-d");
+    const CLOSE: &str = key("ctrl-shift-w", "cmd-w");
+    let mut ui = Harness::with_terminal("terminal-limit");
+    let past = SharedString::from(format!(
+        "panel-tab-terminal-{}",
+        rho_ui_core::MAX_SHELLS + 1
+    ));
+    for tab in 2..=rho_ui_core::MAX_SHELLS {
+        ui.act(|window, cx| window.press(NEW_TAB, cx));
+        let id = SharedString::from(format!("panel-tab-terminal-{tab}"));
+        ui.act(|window, _| assert!(is_visible(window, id)));
+        ui.wait_for_shell();
+    }
+    ui.wait_for_daemon("ten shells", |fake| {
+        fake.running_shells() == rho_ui_core::MAX_SHELLS
+    });
+
+    ui.act(|window, cx| window.press(NEW_TAB, cx));
+    ui.act(|window, cx| window.press(SPLIT_DOWN, cx));
+    ui.act(|window, _| assert!(!is_visible(window, past.clone())));
+    assert_eq!(ui.terminal_panes(), 1);
+    // Greyed out, the menus' items do nothing.
+    ui.act(|window, cx| window.right_click("terminal", cx));
+    click_menu_item(&mut ui, "Split right");
+    assert_eq!(ui.terminal_panes(), 1);
+    ui.click("panel-surfaces");
+    ui.shot("menu");
+    click_menu_item(&mut ui, "Terminal");
+    ui.act(|window, _| assert!(!is_visible(window, past.clone())));
+    ui.click("terminal");
+    ui.act(|window, cx| window.press(CLOSE, cx));
+    ui.act(|window, cx| window.press(NEW_TAB, cx));
+    ui.act(|window, _| assert!(is_visible(window, past.clone())));
+    ui.wait_for_shell();
+
+    // Another session on the machine counts them too.
+    ui.click("new-session");
+    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
+    ui.send("background");
+    ui.wait_until("the new session's surfaces", |window, _, _| {
+        is_visible(window, "open-surface-terminal")
+    });
+    ui.click("open-surface-terminal");
+    ui.act(|window, _| assert!(!is_visible(window, "panel-tab-terminal")));
+    ui.act(|window, cx| window.hover("open-surface-terminal", cx));
+    // Past the tooltip's delay, so the shot shows why.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("list");
 }
 
 /// A shell that exits closes its pane, as a terminal window closes, even

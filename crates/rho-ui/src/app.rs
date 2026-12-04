@@ -89,9 +89,7 @@ use crate::{
     pull_requests::{Focus, PullRequests},
     rho_install::{Installs, InstallsEvent},
     rho_settings::RhoSettings,
-    right_panel::{
-        PanelLayout, ResizeRightPanel, RightPanel, TerminalShell, TerminalShortcut, MIN_PANE_REMS,
-    },
+    right_panel::{PanelLayout, ResizeRightPanel, RightPanel, TerminalShortcut, MIN_PANE_REMS},
     session_list::DraftRow,
     session_search::{self, OpenHit},
     session_view::{Link, Loading, SessionEvent, SessionView},
@@ -177,8 +175,6 @@ pub(crate) struct LaunchConfig {
     /// in tests.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) keychain: rho_ui_core::Keychain,
-    /// What the right panel's terminal runs on this machine.
-    pub(crate) shell: TerminalShell,
     /// Where notifications go: the desktop's, except in tests.
     pub(crate) notifier: Notifier,
 }
@@ -597,10 +593,9 @@ impl RhoApp {
             )
         });
         let onboarding_subscriptions = Self::onboarding_subscriptions(&onboarding, cx);
-        let shell = launch.shell.clone();
         let notifier = launch.notifier.clone();
-        let panel = cx
-            .new(|cx| RightPanel::new(workspaces.clone(), shell, prs.clone(), sidebar.clone(), cx));
+        let panel =
+            cx.new(|cx| RightPanel::new(workspaces.clone(), prs.clone(), sidebar.clone(), cx));
         let mut app = Self {
             launch,
             machines,
@@ -887,7 +882,7 @@ impl RhoApp {
             .update(cx, |forges, cx| forges.forget(machine, cx));
         let label = self.machines.read(cx).label(machine);
         self.workspaces.update(cx, |workspaces, cx| {
-            workspaces.set_host(machine, label, &daemon, cx);
+            workspaces.set_host(machine, &label, &daemon, cx);
             if !workspaces::reads_here(machine) {
                 workspaces.connected(machine, &daemon, cx);
             }
@@ -3153,6 +3148,11 @@ impl RhoApp {
     /// `machine`'s home directory, as its daemon said, for UI tests.
     pub(crate) fn workspaces_home(&self, machine: &MachineId, cx: &App) -> Option<PathBuf> {
         self.workspaces.read(cx).home(machine)
+    }
+    /// Why `machine`'s terminals can't run, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn no_shell(&self, machine: &MachineId, cx: &App) -> Option<crate::folders::NoHost> {
+        self.workspaces.read(cx).shells(machine).err()
     }
     /// The files the right panel's Diff surface shows, if it is open, for
     /// UI tests.

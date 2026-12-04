@@ -9,7 +9,7 @@ use super::{
     diff::DiffSurface, files::FilesSurface, history::HistorySurface, hooks::HooksSurface,
     pull_request::PullRequestSurface, terminal::TerminalTab, Surface,
 };
-use crate::{leads::Kind, machines::Place, session_view::SessionView};
+use crate::{leads::Kind, machines::Place, session_view::SessionView, workspaces::Workspaces};
 
 /// Why Browser is greyed in + for a daemon whose hello names no browser.
 const NO_BROWSER: &str =
@@ -204,12 +204,16 @@ impl TabSet {
         }
     }
 
-    /// The surfaces + and the list offer, each with why the session's
-    /// runtime can't show it if it can't ([`Self::refused`]): those that
+    /// The surfaces + and the list offer, each with why the session can't
+    /// show it if it can't ([`Self::refused`]): those that
     /// open many, and those without a tab; Side chat while the session can
     /// start one ([`SessionView::side_chat_refusal`]) or its runtime says
     /// why not; [`Surface::LEAD`] for a lead alone.
-    pub(super) fn openable(&self, cx: &App) -> Vec<(Surface, Option<SharedString>)> {
+    pub(super) fn openable(
+        &self,
+        workspaces: &Workspaces,
+        cx: &App,
+    ) -> Vec<(Surface, Option<SharedString>)> {
         let side_chats = self
             .view
             .upgrade()
@@ -218,7 +222,7 @@ impl TabSet {
         Surface::ALL
             .into_iter()
             .filter(|surface| lead || !Surface::LEAD.contains(surface))
-            .map(|surface| (surface, self.refused(surface, cx)))
+            .map(|surface| (surface, self.refused(surface, workspaces, cx)))
             .filter(|(surface, refused)| match surface {
                 Surface::SideChat => side_chats || refused.is_some(),
                 &surface => {
@@ -229,10 +233,20 @@ impl TabSet {
             .collect()
     }
 
-    /// Why the session can't show `surface`: its daemon has no browser
-    /// ([`rho_ui_core::DaemonInfo::has_browser`]), or its runtime can't, as the daemon
-    /// says ([`Surface::needs`]); `None` when it can.
-    pub(super) fn refused(&self, surface: Surface, cx: &App) -> Option<SharedString> {
+    /// Why the session can't show `surface`: its machine runs as many
+    /// terminals as rho-ui allows ([`rho_ui_core::Shells::refusal`]), its
+    /// daemon has no browser ([`rho_ui_core::DaemonInfo::has_browser`]),
+    /// or its runtime can't, as the daemon says ([`Surface::needs`]);
+    /// `None` when it can.
+    pub(super) fn refused(
+        &self,
+        surface: Surface,
+        workspaces: &Workspaces,
+        cx: &App,
+    ) -> Option<SharedString> {
+        if surface == Surface::Terminal {
+            return workspaces.terminal_refusal(&self.place.machine);
+        }
         let view = self.view.upgrade()?;
         let view = view.read(cx);
         if surface == Surface::Browser && !view.daemon().info().has_browser() {

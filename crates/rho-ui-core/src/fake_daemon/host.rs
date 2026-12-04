@@ -5,7 +5,8 @@
 //! through the daemon. A test gives the machine's home and rho home
 //! ([`super::FakeDaemon::set_home`], [`super::FakeDaemon::set_rho_home`]);
 //! a daemon from before host calls
-//! ([`HostMethods::Missing`]) names none of their features.
+//! ([`HostMethods::Missing`]) names none of their features. Its terminals
+//! are in [`super::shell`].
 
 use std::{
     io::{ErrorKind, Read as _},
@@ -28,14 +29,29 @@ use super::{forge::FakeForge, service::Fake};
 /// before them.
 pub const OLDER_RHO: &str = "3.10.0";
 
+/// The version a fake daemon with host calls but no terminals says it
+/// runs: one from before those.
+pub const RHO_WITHOUT_SHELL: &str = "3.11.0";
+
 /// Whether the fake daemon serves host calls, and updates its rho
-/// ([`super::FakeUpdate`]), as rho does from 3.11.
+/// ([`super::FakeUpdate`]), as rho does from 3.11, and runs terminals, as
+/// from 3.12.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HostMethods {
-    /// It names `host`, `host_fs`, `host_git` and `host_forge`, as rho
-    /// 3.11 does, and serves those it has on the test's files.
+    /// It names `host`, `host_fs`, `host_git`, `host_forge`, `host_shell`,
+    /// `host_stream_queued_reads` and `host_shell_foreground`, as rho 3.12
+    /// does, and serves those it has on the
+    /// test's files.
     #[default]
     Served,
+    /// As rho main between its shell (rho#2301) and its queued reads
+    /// (#2309): it names `host_shell` but neither
+    /// `host_stream_queued_reads` nor `host_shell_foreground`.
+    ShellAlone,
+    /// As rho 3.11, of version [`RHO_WITHOUT_SHELL`]: it names them all but
+    /// `host_shell`. It still serves the shell calls, which rho-ui doesn't
+    /// make without the feature.
+    NoShell,
     /// As a daemon before rho 3.11, of version [`OLDER_RHO`]: it names
     /// none. It still serves the
     /// calls, which rho-ui doesn't make without the features.
@@ -61,6 +77,8 @@ pub(super) struct FakeHost {
     pub(super) check: Option<super::FakeCheck>,
     /// How many times clients asked.
     pub(super) checks: usize,
+    /// Its terminals.
+    pub(super) shells: super::shell::FakeShells,
 }
 
 impl FakeHost {
@@ -74,6 +92,7 @@ impl FakeHost {
             updates: 0,
             check: None,
             checks: 0,
+            shells: super::shell::FakeShells::default(),
         }
     }
 }
@@ -268,6 +287,10 @@ impl HostService for Fake {
     }
 
     fn forge(&self) -> &impl rho_protocol::ForgeService {
+        self
+    }
+
+    fn shell(&self) -> &impl rho_protocol::ShellService {
         self
     }
 

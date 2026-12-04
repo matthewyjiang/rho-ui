@@ -8,9 +8,9 @@ rust-version.workspace = true
 
 # Everything the desktop UI needs from the rho daemon, with no GUI dependency.
 [features]
-# `fake_daemon`: a scripted daemon for tests, this crate's and rho-ui's.
-# `fake_sshd`: an ssh server in the test's process, for the ssh tests; it
+# `fake_daemon`: a scripted daemon for tests, this crate's and rho-ui's; it
 # runs a terminal's shell under a real pseudo-terminal (`portable-pty`).
+# `fake_sshd`: an ssh server in the test's process, for the ssh tests.
 test-support = ["dep:image", "dep:portable-pty", "dep:tempfile", "tokio/time"]
 
 [dependencies]
@@ -39,8 +39,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg"], optio
 url = "2"
 # Highlights what a search matched, with the pattern rho's grep used.
 regex = "1"
-# `fake_sshd`'s pseudo-terminals, for a remote terminal's tests. rho-ui runs
-# its own terminals with it, so it is in the lock already.
+# The fake daemon's terminals' pseudo-terminals (`fake_daemon/shell.rs`).
 portable-pty = { version = "0.9", optional = true }
 # Polls `rho-ui serve`'s WebSockets (`server/ws.rs`), and joins a connection's
 # reads and writes.

@@ -1,6 +1,6 @@
 //! What rho-ui and `rho-ui serve` say to each other. Each endpoint is a
 //! WebSocket of its own, opened per use, as an ssh session channel is: one
-//! per script, daemon connection or shell.
+//! per script or daemon connection.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,8 +12,8 @@ pub fn token_protocol(token: &str) -> String {
     format!("rho-ui-token.{token}")
 }
 
-/// The query key that names a remote machine: on [`SCRIPT`], [`SOCKET`]
-/// and [`SHELL`], `machine=HOST` does the work on ssh host `HOST` instead,
+/// The query key that names a remote machine: on [`SCRIPT`] and
+/// [`SOCKET`], `machine=HOST` does the work on ssh host `HOST` instead,
 /// which the server reaches as the desktop app on its machine would.
 pub const MACHINE: &str = "machine";
 
@@ -49,55 +49,6 @@ pub enum Ending {
     Killed(String),
     /// `sh` didn't start: why, in words for people.
     NotStarted(String),
-}
-
-/// Runs the login shell, `$SHELL -l`, under a pseudo-terminal of the
-/// query's size and type, in its folder:
-/// `/shell?dir=...&term=...&columns=...&rows=...`. Binary messages from
-/// the client are what is typed, and text messages are [`ShellControl`]s
-/// as JSON; binary messages from the server are what it prints, at most
-/// [`SHELL_WINDOW`] bytes of it ahead of what the client said it took. The
-/// server closes when the shell exits, and hangs up on it when the client
-/// closes. A shell that doesn't start, or whose machine's connection goes,
-/// ends with one text message from the server, a [`ShellEnd`] as JSON, as
-/// a failed handshake can't say why to a browser.
-pub const SHELL: &str = "/shell";
-
-/// Why a shell on [`SHELL`] ended other than by exiting.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShellEnd {
-    /// It never ran: why, in words for people.
-    NotStarted(String),
-    /// It ran, then the connection to its machine went: why, in words for
-    /// people.
-    Stopped(String),
-}
-
-/// How many bytes of a [`SHELL`]'s output the server sends before the
-/// client says it took them. A browser can't hold back a WebSocket's
-/// reads, so without it a shell printing faster than the page draws would
-/// fill the page's memory. 1 MiB, as the desktop app's terminal queues
-/// from a shell here: 16 reads of 64 KiB.
-pub const SHELL_WINDOW: usize = 1 << 20;
-
-/// What the client of a [`SHELL`] tells the server, besides what is typed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ShellControl {
-    /// The terminal is now this size, in cells.
-    Resize {
-        /// Its width.
-        columns: u16,
-        /// Its height.
-        rows: u16,
-    },
-    /// The terminal took this many more bytes of the output, so the server
-    /// may send as many more.
-    Took {
-        /// How many.
-        bytes: usize,
-    },
 }
 
 /// The desktop app's own state on the server's machine, for the page to

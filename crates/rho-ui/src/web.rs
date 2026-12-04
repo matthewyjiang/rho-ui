@@ -26,7 +26,6 @@ use crate::{
     attention::Notifier,
     machines::{RemoteMachine, Targets},
     open_app,
-    right_panel::TerminalShell,
     settings::Settings,
     store::StateDb,
     themes::CustomThemes,
@@ -91,7 +90,6 @@ pub(crate) fn main() {
             let server = server.clone();
             Rc::new(move |remote: &RemoteMachine| remote.server_targets(&server))
         },
-        shell: TerminalShell::from_env(),
         notifier: Notifier::System,
     };
     gpui_kit::platform::single_threaded_web()

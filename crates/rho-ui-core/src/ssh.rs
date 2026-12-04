@@ -10,14 +10,12 @@
 //! protocol over it. Every script after that runs in a session channel
 //! of its own on the same connection ([`script`]), 5 at once, half the
 //! sessions sshd allows a connection by default; the rest wait their
-//! turn. The terminals' login shells, under a pseudo-terminal there
-//! ([`shell`]), run on a second connection, made when the first terminal
-//! opens, so they never take the sessions scripts need; [`MAX_SHELLS`]
-//! at most. A new connection costs a key
+//! turn. A terminal's shell runs through the daemon, as every machine's
+//! does ([`crate::Shells::open`]). A new connection costs a key
 //! signature, which an agent such as 1Password's asks the user to
-//! approve, so the user approves once per host, and once more for its
-//! terminals, while the app uses the host and the link stays up; a
-//! connection nothing uses closes 10 minutes later.
+//! approve, so the user approves once per host while the app uses the host
+//! and the link stays up; a connection nothing uses closes 10 minutes
+//! later.
 //!
 //! The daemon's connection has a heartbeat: one nothing comes over for a
 //! while is stalled ([`crate::DaemonEvent::Stalled`]), and connecting
@@ -37,7 +35,6 @@ mod config;
 mod connection;
 mod host_key;
 mod script;
-mod shell;
 
 use std::{
     collections::HashMap,
@@ -54,8 +51,7 @@ use crate::heartbeat::Heartbeat;
 pub(crate) use config::Resolved;
 #[cfg(feature = "test-support")]
 pub(crate) use config::{AgentKeys, IdentityAgent};
-pub use connection::MAX_SHELLS;
-use connection::{Lease, Purpose};
+use connection::Lease;
 
 use crate::{
     daemon::{handshake, DaemonError, Machine, Reach, Start},
@@ -135,13 +131,7 @@ impl SshTarget {
                 "{host:?} is not an ssh destination"
             )));
         }
-        let lease = connection::shared(
-            host,
-            self.route.as_deref(),
-            Purpose::Daemon,
-            Some(self.heartbeat),
-        )
-        .await?;
+        let lease = connection::shared(host, self.route.as_deref(), Some(self.heartbeat)).await?;
         Ok(SshLink {
             lease: Arc::new(lease),
         })
@@ -258,8 +248,7 @@ where
 }
 
 /// The ssh connection to one remote machine, shared by its daemon
-/// connection and every script run there; its terminals open one of their
-/// own through it ([`Self::open_shell`]). The connection stays open while
+/// connection and every script run there. The connection stays open while
 /// any link to it does, and 10 minutes after. Links are equal when they
 /// share a connection.
 #[derive(Clone)]

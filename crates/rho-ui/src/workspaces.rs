@@ -18,11 +18,11 @@ use std::{
 };
 
 use gpui_kit::{App, Context, Entity, SharedString, Task};
-use rho_ui_core::{platform, Daemon, Host, Link};
+use rho_ui_core::{platform, Daemon, Host, Shells};
 
 use crate::{
     badge::Mark,
-    folders::NoHost,
+    folders::{NoHost, HOST_RHO, SHELL_RHO},
     machines::{MachineId, Place},
     project_icon::{self, ProjectIcon, Spotted},
     repo::{self, Repo},
@@ -215,8 +215,6 @@ struct Remote {
     machine: MachineId,
     /// Its home directory, as its daemon said.
     home: Option<PathBuf>,
-    /// While its daemon is connected: the link that reaches it.
-    link: Option<Link>,
 }
 
 /// Whether `machine` is this machine, reached without a link, where
@@ -226,14 +224,22 @@ pub(crate) fn reads_here(machine: &MachineId) -> bool {
     machine.is_local() && cfg!(not(target_family = "wasm"))
 }
 
+/// A connected machine's host calls, or why it has none: its rho is older.
+struct Hosted {
+    machine: MachineId,
+    /// For its files, folders, git and forge.
+    host: Result<Host, NoHost>,
+    /// For its terminals, which a rho that serves the rest may not run.
+    shells: Result<Shells, NoHost>,
+}
+
 /// Every workspace seen so far. Only ever appended to, so callers hold
 /// indices instead of paths.
 pub(crate) struct Workspaces {
     list: Vec<Workspace>,
     remotes: Vec<Remote>,
-    /// Each connected machine's host calls, or why it has none: its rho
-    /// is older.
-    hosts: Vec<(MachineId, Result<Host, NoHost>)>,
+    /// Each connected machine's host calls.
+    hosts: Vec<Hosted>,
     /// Why each machine's repositories couldn't be read, until a read
     /// succeeds or its connection goes.
     repos_unread: Vec<(MachineId, SharedString)>,
@@ -277,12 +283,6 @@ impl Workspaces {
         }
     }
 
-    /// The link that reaches `machine`'s daemon while it is connected
-    /// through one: a remote machine's, or in a browser this one's.
-    pub(crate) fn link(&self, machine: &MachineId) -> Option<Link> {
-        self.remote(machine)?.link.clone()
-    }
-
     /// How to read and make files and folders, and read git, on `machine`:
     /// through its daemon's host calls, while it is connected and serves
     /// them.
@@ -292,10 +292,32 @@ impl Workspaces {
     /// Why it can't be: its daemon isn't connected, or its rho is from
     /// before host calls.
     pub(crate) fn host(&self, machine: &MachineId) -> Result<Host, NoHost> {
-        match self.hosts.iter().find(|(known, _)| known == machine) {
-            Some((_, host)) => host.clone(),
-            None => Err(NoHost::Unconnected),
-        }
+        self.hosted(machine)
+            .map_or(Err(NoHost::Unconnected), |hosted| hosted.host.clone())
+    }
+
+    /// How to run a terminal's shell on `machine`: through its daemon,
+    /// while it is connected and runs them.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be: its daemon isn't connected, or its rho is from
+    /// before it ran a terminal's shell.
+    pub(crate) fn shells(&self, machine: &MachineId) -> Result<Shells, NoHost> {
+        self.hosted(machine)
+            .map_or(Err(NoHost::Unconnected), |hosted| hosted.shells.clone())
+    }
+
+    /// Why `machine` can't run another terminal now: it runs as many as
+    /// rho-ui allows ([`Shells::refusal`]). `None` while it can, or while it
+    /// runs none at all, as the terminal's pane says itself.
+    pub(crate) fn terminal_refusal(&self, machine: &MachineId) -> Option<SharedString> {
+        let shells = self.shells(machine).ok()?;
+        shells.refusal().map(SharedString::from)
+    }
+
+    fn hosted(&self, machine: &MachineId) -> Option<&Hosted> {
+        self.hosts.iter().find(|hosted| hosted.machine == *machine)
     }
 
     /// Takes `machine`'s newly connected `daemon`'s host calls, if it
@@ -304,16 +326,23 @@ impl Workspaces {
     pub(crate) fn set_host(
         &mut self,
         machine: &MachineId,
-        label: SharedString,
+        label: &SharedString,
         daemon: &Daemon,
         cx: &mut Context<'_, Self>,
     ) {
-        let host = daemon.host().cloned().ok_or_else(|| NoHost::Older {
-            machine: label,
-            version: daemon.info().version().to_owned().into(),
-        });
-        self.hosts.retain(|(known, _)| known != machine);
-        self.hosts.push((machine.clone(), host));
+        let version = SharedString::from(daemon.info().version().to_owned());
+        let older = |needs| NoHost::Older {
+            machine: label.clone(),
+            version: version.clone(),
+            needs,
+        };
+        let hosted = Hosted {
+            machine: machine.clone(),
+            host: daemon.host().cloned().ok_or_else(|| older(HOST_RHO)),
+            shells: daemon.shells().cloned().ok_or_else(|| older(SHELL_RHO)),
+        };
+        self.hosts.retain(|known| known.machine != *machine);
+        self.hosts.push(hosted);
         let theirs = (0..self.list.len()).filter(|&ix| self.list[ix].machine() == machine);
         self.read(&theirs.collect::<Vec<_>>(), cx);
     }
@@ -354,7 +383,6 @@ impl Workspaces {
         self.remotes.push(Remote {
             machine: machine.clone(),
             home,
-            link: daemon.link().cloned(),
         });
     }
 
@@ -363,15 +391,8 @@ impl Workspaces {
     /// says it is gone instead of why they couldn't be read. Its
     /// workspaces keep what was last read.
     pub(crate) fn disconnected(&mut self, machine: &MachineId) {
-        self.hosts.retain(|(known, _)| known != machine);
+        self.hosts.retain(|known| known.machine != *machine);
         self.repos_unread.retain(|(known, _)| known != machine);
-        if let Some(remote) = self
-            .remotes
-            .iter_mut()
-            .find(|remote| remote.machine == *machine)
-        {
-            remote.link = None;
-        }
     }
 
     /// The index for `cwd`. A new one shows its folder name until its
@@ -525,21 +546,24 @@ impl Workspaces {
     /// waits for [`Self::set_host`]; one whose rho is too old keeps its
     /// folder names.
     fn read(&self, indices: &[usize], cx: &mut Context<'_, Self>) {
-        let by_machine = self.hosts.iter().filter_map(|(machine, host)| {
-            let host = host.as_ref().ok()?;
-            let theirs: Vec<usize> = indices
-                .iter()
-                .copied()
-                .filter(|&ix| self.list[ix].machine() == machine)
-                // The daemon reads absolute, UTF-8 paths, as session folders
-                // are; one other fails the whole call.
-                .filter(|&ix| {
-                    let cwd = self.list[ix].cwd();
-                    cwd.to_str().is_some() && cwd.is_absolute()
-                })
-                .collect();
-            (!theirs.is_empty()).then(|| (machine.clone(), host.clone(), theirs))
-        });
+        let by_machine = self
+            .hosts
+            .iter()
+            .filter_map(|Hosted { machine, host, .. }| {
+                let host = host.as_ref().ok()?;
+                let theirs: Vec<usize> = indices
+                    .iter()
+                    .copied()
+                    .filter(|&ix| self.list[ix].machine() == machine)
+                    // The daemon reads absolute, UTF-8 paths, as session folders
+                    // are; one other fails the whole call.
+                    .filter(|&ix| {
+                        let cwd = self.list[ix].cwd();
+                        cwd.to_str().is_some() && cwd.is_absolute()
+                    })
+                    .collect();
+                (!theirs.is_empty()).then(|| (machine.clone(), host.clone(), theirs))
+            });
         let by_machine: Vec<_> = by_machine.collect();
         for (machine, host, indices) in by_machine {
             let dirs = self.dirs(&indices);

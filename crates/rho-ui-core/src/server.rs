@@ -7,7 +7,6 @@
 //! where it listens, the server relays that socket, and every script after
 //! runs as `sh -s` there.
 
-mod shell;
 mod state;
 mod stream;
 pub mod wire;

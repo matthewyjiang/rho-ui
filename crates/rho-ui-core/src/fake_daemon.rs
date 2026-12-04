@@ -402,6 +402,7 @@ mod search;
 mod secrets;
 mod service;
 mod sessions;
+mod shell;
 mod started;
 mod steers;
 pub mod surface;
@@ -429,7 +430,7 @@ use history::SavedStart;
 pub use hold::Answers;
 use hold::Holds;
 use hooks_files::{FakeHooksFiles, Whose};
-pub use host::{HostMethods, OLDER_RHO};
+pub use host::{HostMethods, OLDER_RHO, RHO_WITHOUT_SHELL};
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
@@ -716,7 +717,8 @@ pub struct Script {
     /// How many `rho/provider/list` requests fail before one answers, as
     /// when the daemon's config won't load.
     pub failed_provider_lists: usize,
-    /// Whether the daemon serves host calls, or is from before rho 3.11.
+    /// Whether the daemon serves host calls and terminals, or is from
+    /// before rho 3.12 or 3.11.
     pub host: HostMethods,
 }
 
@@ -907,6 +909,23 @@ impl FakeDaemon {
     /// `~` names there.
     pub fn set_home(&self, home: &Path) {
         self.service.lock().host.home = home.to_path_buf();
+    }
+
+    /// Has its terminals run `program`, which `sh` is until then.
+    pub fn set_shell(&self, program: &Path) {
+        self.service.lock().host.shells.program = program.to_path_buf();
+    }
+
+    /// Refuses the next `inputs` to its terminals as full, as rho does
+    /// while a shell holds 12 MiB of input it hasn't read.
+    pub fn refuse_shell_input(&self, inputs: usize) {
+        self.service.lock().host.shells.refuse_input = inputs;
+    }
+
+    /// How many of its terminals' shells run: those it started that
+    /// neither exited nor were hung up on.
+    pub fn running_shells(&self) -> usize {
+        self.service.lock().host.shells.running()
     }
 
     /// Has checking `gh` at `program`, as Settings name it, find `status`;
@@ -4036,7 +4055,8 @@ impl State {
             plugins: FakePlugins::new(&script),
             restart_at_prompt: false,
             version: match script.host {
-                HostMethods::Served => "9.9.9",
+                HostMethods::Served | HostMethods::ShellAlone => "9.9.9",
+                HostMethods::NoShell => RHO_WITHOUT_SHELL,
                 HostMethods::Missing => OLDER_RHO,
             }
             .to_owned(),
