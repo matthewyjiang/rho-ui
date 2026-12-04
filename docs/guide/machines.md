@@ -29,18 +29,19 @@ Removing a machine reached over ssh only takes it off rho-ui's list: its session
 
 ## Over its WebSocket bridge
 
-A machine can also be reached over its daemon's WebSocket bridge, where ssh is slow or can't reach. Its connection skips ssh's sign-in, which takes seconds on a slow link. Set it up there once, in a terminal:
+A machine can also be reached over its daemon's WebSocket bridge, where ssh is slow or can't reach. Its connection skips ssh's sign-in, which takes seconds on a slow link. With rho 3.12 or later there, set it up once, in a terminal:
 
 ```bash
-rho daemon token rotate rho-ui        # prints the token once
-rho daemon serve --http 100.101.102.103:8766
+rho daemon bridge setup
 ```
 
-Then add the machine by that address, `ws://100.101.102.103:8766`, and paste the token. The bridge starts the daemon when rho-ui connects, so keep `rho daemon serve` running as a service there, from the same rho as the daemon: a bridge from an older rho can't relay a newer daemon to rho-ui.
+It runs the bridge as a service and prints a pairing string, once: one line that starts with `rho_pair_`. Paste it in **Add machine**, with **WebSocket bridge** chosen. It carries the bridge's address, the machine's name and a token. Running setup again prints a new string and ends the old one: paste the new one in the machine's **Token** row. If its address changed, the machine moves there.
 
-- **The token is you on that machine.** Anyone who holds it and can reach the bridge can do anything you can there, as with an ssh key without a passphrase. rho-ui keeps it only in the OS keychain, never in its settings, and deletes it when you remove the machine. On Linux that needs gnome-keyring or KWallet; without either, rho-ui refuses the machine. Revoke the token there with `rho daemon token revoke rho-ui` to cut rho-ui off.
+For a bridge you run yourself, as on Windows or before rho 3.12, paste the token that `rho daemon token rotate rho-ui` prints instead, then type the bridge's address in the field that appears, such as `ws://100.101.102.103:8766`. Keep the bridge running as a service there, from the same rho as the daemon: a bridge from an older rho can't relay a newer daemon to rho-ui.
+
+- **The token is you on that machine.** Anyone who holds it and can reach the bridge can do anything you can there, as with an ssh key without a passphrase. rho-ui keeps it only in the OS keychain, never in its settings, and deletes it when you remove the machine. On Linux that needs gnome-keyring or KWallet; without either, rho-ui refuses the machine, and while the keychain is locked it waits for you to unlock it and press **Try again**. Revoke the token there with `rho daemon token revoke rho-ui` to cut rho-ui off.
 - **Which addresses take `ws://`.** `ws://` sends the token unencrypted. rho-ui uses it freely to loopback and to Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), whose WireGuard encrypts it. To another private address, such as `192.168.1.20`, it asks whether you trust the network you reach it on, and asks again on any other: it tells networks apart by their gateway's hardware address, so a café's `192.168.1.0/24` isn't your home's. To a public address it refuses `ws://`: put TLS in front of the bridge, such as a tunnel, and use `wss://`.
-- **Names.** The bridge accepts its own address and the loopback names only. To reach it by a name, such as a Tailscale MagicDNS name or a tunnel's hostname, run it with `--allow-host NAME`.
+- **Names.** The bridge accepts its own address and the loopback names only, and setup adds the machine's Tailscale or NetBird names. To reach it by another name, such as a tunnel's hostname, pass `--allow-host NAME` to setup or the bridge.
 - **What runs over it.** Sessions, and with rho 3.11 or later there, its files, git and pull requests; with rho 3.12 or later, its terminal too. Installing rho still needs ssh.
 - **Updating rho.** With rho 3.11 or later there, **Update** on the machine's **Rho** row in **Settings → Machines** has the daemon update rho itself, the way it was installed, then restart into it once nothing would be cut short. Before 3.11, update rho in a terminal there once. With a rho newer than 3.11.0 there, rho-ui offers **Update** only when the daemon finds a newer rho out, which it looks up on GitHub from that machine. A 3.11.0 daemon can't tell, so its row always offers **Update**. If the daemon doesn't come back after the update, as when the bridge's service stopped, restart the bridge there.
 

@@ -1,19 +1,21 @@
 //! Settings → Machines for a machine reached over its daemon's WebSocket
-//! bridge (`settings_view/machines.rs`): adding one keeps its token in the
-//! keychain, never in the settings, and each refusal shows where the user
-//! fixes it. A fake bridge relays to a fake daemon.
+//! bridge (`settings_view/machines.rs`): adding one by its pairing string,
+//! or by a token and address for a bridge run by hand, keeps its token in
+//! the keychain, never in the settings, and each refusal shows where the
+//! user fixes it. A fake bridge relays to a fake daemon.
 
 use rho_ui_core::{
     fake_bridge::FakeBridge,
     fake_daemon::{FakeCheck, FakeUpdate},
-    BridgeAddress, BridgeRefusal,
+    BridgeAddress, BridgeRefusal, KeychainError,
 };
 
 use super::*;
 use crate::machines::Reach;
 
-const TOKEN: &str = "rho_daemon_test";
-/// The ID a machine added at the fake bridge's address gets: its host.
+const TOKEN: &str = "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// The ID a machine added at the fake bridge's address by a token alone
+/// gets: its host.
 const ADDED: &str = "127.0.0.1";
 /// The ID of the bridge machine the settings list.
 const DEVBOX: &str = "devbox";
@@ -98,11 +100,72 @@ fn devbox(address: BridgeAddress) -> Vec<RemoteMachine> {
     }]
 }
 
-/// Added by address and token, a machine connects over its bridge with the
-/// token the keychain now keeps, which the settings never hold and the
-/// page never shows again. Removing it takes the token from the keychain.
+/// Chooses what Add machine reaches the machine over, `label`: its radio,
+/// not a machine's "Reached over" row of the same words.
+fn choose_reach(ui: &mut Harness, label: &str) {
+    let center = ui
+        .cx
+        .update_window(ui.window, |_, window, _| {
+            window
+                .within("add-machine-reach")
+                .find_by_label(label)
+                .bounds()
+                .center()
+        })
+        .expect("window is open");
+    ui.act(|window, cx| {
+        window.pointer_down(center, MouseButton::Left, cx);
+        window.pointer_up(center, MouseButton::Left, cx);
+    });
+}
+
+/// Pastes `text` into the field `id`, as from the clipboard.
+fn paste_into(ui: &mut Harness, id: &'static str, text: &str) {
+    ui.click(id);
+    let text = text.to_owned();
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+        window.press("secondary-v", cx);
+    });
+}
+
+/// The pairing string of the fake bridge at `address`, on devbox.
+fn pairing(address: &BridgeAddress) -> String {
+    FakeBridge::pairing(address.as_str(), TOKEN, DEVBOX)
+}
+
+/// Waits until machine `id` is connected and its token row is In the
+/// keychain.
+fn wait_connected(ui: &mut Harness, id: &str) {
+    let there = MachineId::remote(id);
+    let replace = SharedString::from(format!("machine-token-replace-{id}"));
+    ui.wait_until("the bridge machine connected", |window, cx, app| {
+        matches!(
+            app.machine_status(&there, cx),
+            Some(MachineStatus::Ready { .. })
+        ) && is_visible(window, replace.clone())
+    });
+}
+
+/// The address machine `id` is reached at, as the settings keep it.
+fn kept_address(ui: &mut Harness, id: &str) -> String {
+    ui.cx.update(|cx| {
+        let settings = cx.global::<Settings>();
+        let machine = settings.machine(id).expect("the machine");
+        let Reach::Bridge { address, .. } = &machine.reach else {
+            panic!("a bridge machine: {:?}", machine.reach);
+        };
+        address.as_str().to_owned()
+    })
+}
+
+/// Added by its pairing string, a machine takes the name and address it
+/// carries and connects with its token, which the keychain now keeps, the
+/// settings never hold, and the page never shows again. Removing it takes
+/// the token from the keychain.
 #[test]
-fn a_bridge_machine_is_added_with_its_token_in_the_keychain_and_leaves_with_it() {
+fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
     let Rig {
         mut ui,
         bridge,
@@ -115,62 +178,108 @@ fn a_bridge_machine_is_added_with_its_token_in_the_keychain_and_leaves_with_it()
         "new-machine-host",
         remote(HostMethods::Served),
     );
-    click_label(&mut ui, "WebSocket bridge");
-    ui.click("new-machine-address");
+    choose_reach(&mut ui, "WebSocket bridge");
+    paste_into(&mut ui, "new-machine-paste", &pairing(&bridge.address()));
     let address = bridge.address().to_string();
-    ui.act(|window, cx| window.input(&address, cx));
-    ui.click("new-machine-token");
-    ui.act(|window, cx| window.input(TOKEN, cx));
+    ui.act(|window, _| {
+        let paired = window.find("new-machine-paired");
+        assert_eq!(paired.label(), Some(format!("devbox, {address}").as_str()));
+    });
     ui.shot("form");
 
     ui.click("add-machine");
-    let there = MachineId::remote(ADDED);
-    ui.wait_until("the bridge machine connected", |window, cx, app| {
-        matches!(
-            app.machine_status(&there, cx),
-            Some(MachineStatus::Ready { .. })
-        ) && is_visible(window, "machine-token-replace-127.0.0.1")
-    });
-    assert_eq!(keychain.get(&account(ADDED)), Ok(Some(TOKEN.to_owned())));
+    wait_connected(&mut ui, DEVBOX);
+    assert_eq!(keychain.get(&account(DEVBOX)), Ok(Some(TOKEN.to_owned())));
+    assert_eq!(kept_address(&mut ui, DEVBOX), address);
     ui.cx.update(|cx| {
-        let settings = cx.global::<Settings>();
-        let machine = settings.machine(ADDED).expect("the machine added");
-        assert!(
-            matches!(&machine.reach, Reach::Bridge { address: added, trusted } if added.as_str() == address && trusted.is_empty()),
-            "{:?}",
-            machine.reach
+        let machine = cx.global::<Settings>().machine(DEVBOX).cloned();
+        assert_eq!(
+            machine.map(|machine| machine.label),
+            Some(DEVBOX.to_owned())
         );
     });
     ui.act(|window, _| {
-        let reached = window.find("machine-reached-127.0.0.1");
+        let reached = window.find("machine-reached-devbox");
         assert_eq!(reached.label(), Some("WebSocket bridge"));
         assert!(
-            window.try_find("machine-token-127.0.0.1").is_none(),
+            window.try_find("machine-token-devbox").is_none(),
             "the token box stays shut"
+        );
+        assert!(
+            window.try_find("new-machine-paired").is_none(),
+            "the form empties"
         );
     });
     // It serves host calls, as rho 3.11's does: the page says nothing of rho.
     ui.shot("peer");
 
-    ui.click("remove-machine-127.0.0.1");
+    ui.click("remove-machine-devbox");
     ui.wait_until("the machine gone", |window, _, _| {
-        !is_visible(window, "remove-machine-127.0.0.1")
+        !is_visible(window, "remove-machine-devbox")
     });
     ui.wait_until("the token gone from the keychain", |_, _, _| {
-        keychain.get(&account(ADDED)) == Ok(None)
+        keychain.get(&account(DEVBOX)) == Ok(None)
     });
 }
 
-/// A token the bridge refuses (401) reopens the token box, saying so;
-/// saving another keeps it over the old and connects with it. A daemon
-/// without host calls, as before rho 3.11, gets its sessions alone, and
-/// the page says so.
+/// A paste that isn't a pairing string says why, under the bridge's form
+/// alone; a token alone, from a
+/// bridge run by hand, brings the address field with the keyboard in it,
+/// and the machine is added at the address typed there.
 #[test]
-fn a_refused_token_reopens_its_box_and_a_new_one_connects() {
+fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
+    let Rig {
+        mut ui,
+        bridge,
+        keychain,
+        remote: _remote,
+    } = open(
+        "bridge-by-hand",
+        |_| Vec::new(),
+        Keychain::memory(),
+        "new-machine-host",
+        remote(HostMethods::Served),
+    );
+    choose_reach(&mut ui, "WebSocket bridge");
+    let paired = pairing(&bridge.address());
+    paste_into(&mut ui, "new-machine-paste", &paired[..paired.len() - 12]);
+    ui.act(|window, _| {
+        let note = window.find("new-machine-note");
+        assert_eq!(
+            note.label(),
+            Some("This pairing string is damaged. Copy all of it.")
+        );
+        assert!(window.try_find("new-machine-address").is_none());
+    });
+    // ssh's form says ssh's problems alone.
+    choose_reach(&mut ui, "ssh");
+    ui.act(|window, _| assert!(window.try_find("new-machine-note").is_none()));
+    choose_reach(&mut ui, "WebSocket bridge");
+
+    paste_into(&mut ui, "new-machine-paste", TOKEN);
+    ui.wait_until("the address field", |window, _, _| {
+        is_visible(window, "new-machine-address") && window.try_find("new-machine-note").is_none()
+    });
+    // Typed where the keyboard went.
+    let address = bridge.address().to_string();
+    ui.act(|window, cx| window.input(&address, cx));
+    ui.shot("token");
+    ui.act(|window, cx| window.press("enter", cx));
+    wait_connected(&mut ui, ADDED);
+    assert_eq!(keychain.get(&account(ADDED)), Ok(Some(TOKEN.to_owned())));
+    assert_eq!(kept_address(&mut ui, ADDED), address);
+}
+
+/// A token the bridge refuses (401) reopens the token box, saying so;
+/// saving the pairing string setup printed again keeps its token over the
+/// old and connects with it. A daemon without host calls, as before rho
+/// 3.11, gets its sessions alone, and the page says so.
+#[test]
+fn a_refused_token_reopens_its_box_and_a_new_pairing_string_connects() {
     let Rig {
         mut ui,
         keychain,
-        bridge: _bridge,
+        bridge,
         remote: _remote,
     } = open(
         "bridge-refused",
@@ -191,18 +300,17 @@ fn a_refused_token_reopens_its_box_and_a_new_one_connects() {
         let note = window.find("machine-token-note-devbox");
         assert_eq!(note.label(), Some("The bridge refused this token."));
     });
-    ui.click("machine-token-devbox");
-    ui.act(|window, cx| window.input(TOKEN, cx));
+    paste_into(&mut ui, "machine-token-devbox", &pairing(&bridge.address()));
+    ui.act(|window, _| {
+        assert!(
+            window.try_find("machine-token-moves-devbox").is_none(),
+            "the same address"
+        );
+    });
     ui.shot("refused");
 
     ui.click("machine-token-save-devbox");
-    let there = MachineId::remote(DEVBOX);
-    ui.wait_until("the bridge machine connected", |window, cx, app| {
-        matches!(
-            app.machine_status(&there, cx),
-            Some(MachineStatus::Ready { .. })
-        ) && is_visible(window, "machine-token-replace-devbox")
-    });
+    wait_connected(&mut ui, DEVBOX);
     assert_eq!(keychain.get(&account(DEVBOX)), Ok(Some(TOKEN.to_owned())));
     ui.wait_until("the Rho row", |window, _, _| {
         is_visible(window, "machine-rho-devbox-sessions-only")
@@ -219,12 +327,13 @@ fn a_refused_token_reopens_its_box_and_a_new_one_connects() {
 }
 
 /// A host name the bridge wasn't told to allow (403) is said under the
-/// address; the token stays kept.
+/// address, the token kept. Replace takes the pairing string setup prints
+/// for another address, says the machine moves there, and Save moves it.
 #[test]
-fn a_refused_host_name_shows_under_the_address() {
+fn a_refused_host_name_shows_under_the_address_and_a_pairing_string_moves_it() {
     let Rig {
         mut ui,
-        bridge: _bridge,
+        bridge,
         keychain: _keychain,
         remote: _remote,
     } = open(
@@ -240,6 +349,70 @@ fn a_refused_host_name_shows_under_the_address() {
         assert!(is_visible(window, "machine-token-replace-devbox"));
     });
     ui.shot("refused");
+
+    ui.click("machine-token-replace-devbox");
+    paste_into(&mut ui, "machine-token-devbox", &pairing(&bridge.address()));
+    let moves = format!("Moves to {}", bridge.address().authority());
+    ui.act(|window, _| {
+        let line = window.find("machine-token-moves-devbox");
+        assert_eq!(line.label(), Some(moves.as_str()));
+    });
+    ui.shot("moves");
+    ui.click("machine-token-save-devbox");
+    wait_connected(&mut ui, DEVBOX);
+    let address = bridge.address().to_string();
+    assert_eq!(kept_address(&mut ui, DEVBOX), address);
+    ui.act(|window, _| {
+        let field = window.find("machine-address-devbox");
+        assert_eq!(field.value(), Some(address.as_str()), "the field follows");
+        assert!(window.try_find("machine-address-note-devbox").is_none());
+    });
+}
+
+/// A locked keychain says so in one line on each path: on the token row,
+/// with Try again and no box to paste into, as nothing could be kept there
+/// either, and under Add machine, which adds nothing and is the retry.
+/// Once unlocked, Try again connects.
+#[test]
+fn a_locked_keychain_says_so_and_try_again_connects_once_it_is_unlocked() {
+    let keychain = keychain_with(TOKEN);
+    keychain.fail_with(Some(KeychainError::Locked));
+    let Rig {
+        mut ui,
+        keychain,
+        bridge: _bridge,
+        remote: _remote,
+    } = open(
+        "bridge-locked",
+        |bridge| devbox(bridge.address()),
+        keychain,
+        "machine-token-retry-devbox",
+        remote(HostMethods::Served),
+    );
+    ui.act(|window, _| {
+        let note = window.find("machine-token-note-devbox");
+        assert_eq!(note.label(), Some("The keychain is locked."));
+        assert!(window.try_find("machine-token-devbox").is_none());
+        assert!(window.try_find("machine-token-replace-devbox").is_none());
+    });
+    ui.shot("locked");
+
+    choose_reach(&mut ui, "WebSocket bridge");
+    let other = FakeBridge::pairing("ws://100.101.102.103:8766/ws", TOKEN, "other");
+    paste_into(&mut ui, "new-machine-paste", &other);
+    ui.click("add-machine");
+    ui.wait_until("the add form's note", |window, _, _| {
+        window
+            .try_find("new-machine-note")
+            .is_some_and(|note| note.label() == Some("The keychain is locked."))
+    });
+    ui.cx.update(|cx| {
+        assert!(cx.global::<Settings>().machine("other").is_none());
+    });
+
+    keychain.fail_with(None);
+    ui.click("machine-token-retry-devbox");
+    wait_connected(&mut ui, DEVBOX);
 }
 
 /// What the fake updater installs.

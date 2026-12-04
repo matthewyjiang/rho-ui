@@ -51,7 +51,9 @@ pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
 #[cfg(not(target_family = "wasm"))]
 pub use bridge::BridgeTarget;
-pub use bridge::{token_problem, BridgeAddress, BridgeRefusal, LocalNetwork, Network};
+pub use bridge::{
+    BridgeAddress, BridgePaste, BridgeRefusal, BridgeToken, LocalNetwork, Network, PasteProblem,
+};
 pub use browser_step::{BrowserMark, BrowserStep, MarkAt};
 pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};

@@ -247,11 +247,11 @@ impl RemoteMachine {
 /// as something else, or the settings file couldn't keep it.
 pub(crate) fn host_problem(host: &str) -> Option<&'static str> {
     if host.is_empty() {
-        Some("Enter the SSH host")
+        Some("Enter the SSH host.")
     } else if host == LOCAL {
-        Some("\"local\" names this machine")
+        Some("\"local\" names this machine.")
     } else if host.starts_with('-') || host.contains(|c: char| c.is_whitespace() || c == '=') {
-        Some("An SSH host has no spaces or =, and doesn't start with -")
+        Some("An SSH host has no spaces or =, and doesn't start with -.")
     } else {
         None
     }

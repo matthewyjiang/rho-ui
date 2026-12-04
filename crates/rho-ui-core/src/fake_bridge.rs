@@ -139,6 +139,21 @@ impl FakeBridge {
             .expect("a bridge address")
     }
 
+    /// The pairing string of the bridge at `address`, which takes `token`,
+    /// on the machine `name`, as `rho daemon bridge setup` prints it.
+    ///
+    /// # Panics
+    ///
+    /// If `address` or `token` isn't a bridge's.
+    pub fn pairing(address: &str, token: &str, name: &str) -> String {
+        rho_protocol::Pairing::new(
+            address.parse().expect("a bridge's address"),
+            token.parse().expect("a bridge's token"),
+            name,
+        )
+        .to_string()
+    }
+
     /// Makes every WebSocket open now go quiet both ways, answering no
     /// ping. New ones work.
     pub fn stall(&self) {

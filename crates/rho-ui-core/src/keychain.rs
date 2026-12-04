@@ -11,7 +11,10 @@ pub enum KeychainError {
     /// Service.
     #[error("no keychain: install gnome-keyring or KWallet")]
     Missing,
-    /// It refused or failed, as when the user didn't unlock it. Holds why,
+    /// It is locked, or the user dismissed its prompt to unlock it.
+    #[error("the keychain is locked")]
+    Locked,
+    /// It refused or failed otherwise. Holds why,
     /// in the keychain's words.
     #[error("the keychain failed: {0}")]
     Failed(String),
@@ -42,7 +45,26 @@ mod native {
         Os,
         /// A map in memory, shared by its clones: for tests.
         #[cfg(feature = "test-support")]
-        Memory(Arc<Mutex<HashMap<String, String>>>),
+        Memory(Arc<Mutex<Memory>>),
+    }
+
+    /// A keychain in memory: its secrets, and how every call fails while
+    /// [`Keychain::fail_with`] says so.
+    #[cfg(feature = "test-support")]
+    #[derive(Debug, Default)]
+    pub struct Memory {
+        secrets: HashMap<String, String>,
+        failing: Option<KeychainError>,
+    }
+
+    #[cfg(feature = "test-support")]
+    impl Memory {
+        fn secrets(&mut self) -> Result<&mut HashMap<String, String>, KeychainError> {
+            match &self.failing {
+                Some(error) => Err(error.clone()),
+                None => Ok(&mut self.secrets),
+            }
+        }
     }
 
     impl std::fmt::Debug for Keychain {
@@ -77,6 +99,20 @@ mod native {
             Self::Memory(Arc::default())
         }
 
+        /// Makes every call to this memory keychain fail with `error`, as
+        /// one that is locked does, until `None`: for tests.
+        ///
+        /// # Panics
+        ///
+        /// On the OS keychain.
+        #[cfg(feature = "test-support")]
+        pub fn fail_with(&self, error: Option<KeychainError>) {
+            let Self::Memory(memory) = self else {
+                panic!("only a memory keychain fails on demand");
+            };
+            lock(memory).failing = error;
+        }
+
         /// The secret kept as `account`, if any. The OS keychain is read once
         /// per account and process, so a reconnect doesn't wait on it again.
         ///
@@ -99,7 +135,7 @@ mod native {
                     }
                 }
                 #[cfg(feature = "test-support")]
-                Self::Memory(map) => Ok(lock(map).get(account).cloned()),
+                Self::Memory(memory) => Ok(lock(memory).secrets()?.get(account).cloned()),
             }
         }
 
@@ -120,8 +156,10 @@ mod native {
                     Ok(())
                 }
                 #[cfg(feature = "test-support")]
-                Self::Memory(map) => {
-                    lock(map).insert(account.to_owned(), secret.to_owned());
+                Self::Memory(memory) => {
+                    lock(memory)
+                        .secrets()?
+                        .insert(account.to_owned(), secret.to_owned());
                     Ok(())
                 }
             }
@@ -142,8 +180,8 @@ mod native {
                     }
                 }
                 #[cfg(feature = "test-support")]
-                Self::Memory(map) => {
-                    lock(map).remove(account);
+                Self::Memory(memory) => {
+                    lock(memory).secrets()?.remove(account);
                     Ok(())
                 }
             }
@@ -160,16 +198,41 @@ mod native {
     }
 
     /// `error`, as [`KeychainError`] tells it. A keychain that isn't there
-    /// fails before this, in [`entry`]; one that is locked, or whose prompt
-    /// the user dismissed, refuses access.
+    /// fails before this, in [`entry`].
     fn failed(error: &keyring::Error) -> KeychainError {
         match error {
             keyring::Error::NoDefaultStore => KeychainError::Missing,
-            keyring::Error::NoStorageAccess(why) => {
-                KeychainError::Failed(format!("it is locked, or its prompt was dismissed ({why})"))
+            keyring::Error::NoStorageAccess(why) if is_locked(why.as_ref()) => {
+                KeychainError::Locked
             }
             other => KeychainError::Failed(other.to_string()),
         }
+    }
+
+    /// Whether the Secret Service refused as it is locked, or as the user
+    /// dismissed its prompt to unlock it. Its store also refuses access
+    /// for want of a default keyring, which unlocking doesn't fix.
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    fn is_locked(why: &(dyn std::error::Error + 'static)) -> bool {
+        use secret_service::Error;
+        matches!(
+            why.downcast_ref::<Error>(),
+            Some(Error::Locked | Error::Prompt)
+        )
+    }
+
+    /// macOS and Windows refuse access for reasons unlocking doesn't fix:
+    /// another app's item, a read-only or missing keychain, no logon
+    /// session. A locked macOS keychain asks the user itself.
+    #[cfg(not(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    )))]
+    fn is_locked(_: &(dyn std::error::Error + 'static)) -> bool {
+        false
     }
 
     /// The secrets this process read from the OS keychain, or kept there,
@@ -200,5 +263,35 @@ mod native {
         mutex
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(all(
+        test,
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    mod tests {
+        use super::*;
+
+        /// The Secret Service locked, or its prompt dismissed, reads as
+        /// locked; its other refusal, no default keyring, as a failure.
+        #[test]
+        fn only_a_lock_reads_as_locked() {
+            let refused = |why: secret_service::Error| {
+                failed(&keyring::Error::NoStorageAccess(Box::new(why)))
+            };
+            assert_eq!(
+                refused(secret_service::Error::Locked),
+                KeychainError::Locked
+            );
+            assert_eq!(
+                refused(secret_service::Error::Prompt),
+                KeychainError::Locked
+            );
+            assert!(matches!(
+                refused(secret_service::Error::NoResult),
+                KeychainError::Failed(_)
+            ));
+        }
     }
 }
