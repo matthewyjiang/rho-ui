@@ -253,7 +253,12 @@ impl SessionSettings {
             engine: Engine::default(),
             opened_on: Runtime::Rho,
             open: false,
-            kind: Kind::Session,
+            // An open lead says so in `set_agent`: its list is a session's.
+            kind: if scope == Scope::Lead {
+                Kind::Lead
+            } else {
+                Kind::Session
+            },
             room: Rc::default(),
         };
         settings.sync(options, window, cx);
@@ -835,10 +840,7 @@ impl SessionSettings {
             started: settings
                 .started_controls()
                 .map(|started| (settings.started_view(started), settings.picking)),
-            own_tab: match settings.kind {
-                Kind::Lead => "Lead Session",
-                Kind::Session => "This Session",
-            },
+            kind: settings.kind,
             applies: settings.started_applies(),
             availability: settings.availability(),
             sets_own_reasoning: settings
@@ -897,7 +899,7 @@ impl SessionSettings {
             h_flex()
                 .min_w_0()
                 .child(popover)
-                .on_prepaint(move |bounds, _, _| room.button_drawn(bounds.top())),
+                .on_prepaint(move |bounds, window, _| room.button_drawn(bounds.top(), window)),
         )
     }
 }

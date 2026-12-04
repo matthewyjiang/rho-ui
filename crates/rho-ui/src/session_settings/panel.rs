@@ -12,22 +12,22 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Toggle, ToggleVariants as _},
     h_flex,
-    label::Label,
     list::{List, ListState},
     tab::{Tab, TabBar},
-    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rems, App, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
+    div, px, rems, App, Decorations, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Pixels, Rems, SharedString, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{Choices, OptionChange, ReasoningLevel, SessionOptions};
 
-use super::model_list::{lane, ModelList, ROW_INSET};
+use super::model_list::ModelList;
 use super::started::{self, Applies, Shown};
 use super::{Availability, Change, Picking, SessionSettings};
 use crate::design::{space, CHROME};
+use crate::leads::Kind;
 
 /// The width of the settings panel, which the list fills: ten rows of
 /// model names (Claude Fable 5.2, Kimi K3) with room for a provider id.
@@ -45,62 +45,52 @@ const LIST_HEIGHT: Rems = Rems(22.);
 /// button rather than hide a bar.
 const LIST_LEAST: Rems = Rems(8.);
 
-/// Where the panel's button is and how tall the panel's parts besides the
-/// list are, as last drawn: what sizes the list to the room above the
-/// button.
+/// The gap Kit's popover leaves between its button and the panel, by
+/// default.
+const POPOVER_OFFSET: Rems = space::PART;
+
+/// Where the panel's button was last drawn, which caps the panel's height
+/// to the room above it.
 #[derive(Default)]
 pub(super) struct Room {
     /// The top of the panel's button, in the window.
     button_top: Cell<Option<Pixels>>,
-    /// The panel's height less its list's.
-    rest: Cell<Option<Pixels>>,
 }
 
 impl Room {
-    /// Notes where the panel's button was drawn.
-    pub(super) fn button_drawn(&self, top: Pixels) {
-        self.button_top.set(Some(top));
+    /// Notes where the panel's button was drawn, and draws again when it
+    /// moved, so an open panel follows a resize or a new UI scale at once.
+    pub(super) fn button_drawn(&self, top: Pixels, window: &mut Window) {
+        if self.button_top.replace(Some(top)) != Some(top) {
+            window.request_animation_frame();
+        }
     }
 
-    /// The list's height: the room above the button, less the panel's
-    /// other parts, Kit's popover offset (a quarter rem) and its margin from
-    /// the window's edge (8 px), within [`LIST_LEAST`] and [`LIST_HEIGHT`].
-    /// Before the panel was ever drawn, [`LIST_HEIGHT`].
+    /// The most the panel's content takes: the room above the button, less
+    /// [`POPOVER_OFFSET`], the surface's padding, and the margin Kit's popup
+    /// keeps from the window's top: 8 px, past the shadow a window with
+    /// client-side decorations draws there unless it is tiled (gpui-base's
+    /// `positioner.rs`, `frame_insets`).
     #[expect(
         clippy::disallowed_methods,
-        reason = "Kit's popup keeps a fixed 8 px from the window's edge"
+        reason = "Kit's popup margin is a fixed 8 px"
     )]
-    fn list_height(&self, window: &Window) -> Pixels {
+    fn most_height(&self, window: &Window) -> Option<Pixels> {
         let rem = window.rem_size();
-        let most = LIST_HEIGHT.to_pixels(rem);
-        let (Some(top), Some(rest)) = (self.button_top.get(), self.rest.get()) else {
-            return most;
+        let frame = match window.window_decorations() {
+            Decorations::Client { tiling } if !tiling.top => {
+                window.client_inset().unwrap_or_default()
+            }
+            _ => Pixels::default(),
         };
-        let room = top - rem * 0.25 - px(8.) - rest;
-        room.clamp(LIST_LEAST.to_pixels(rem), most)
+        let top = self.button_top.get()?;
+        Some(
+            top - POPOVER_OFFSET.to_pixels(rem)
+                - (PANEL_INSET * 2.).to_pixels(rem)
+                - frame
+                - px(8.),
+        )
     }
-}
-
-/// A band of controls over or under the list: `label` on the rows' text
-/// lane, and `controls` at its far end, on one centre line.
-pub(super) fn band(label: &'static str, controls: impl IntoElement, cx: &App) -> impl IntoElement {
-    h_flex()
-        .py(space::PART)
-        .pl(ROW_INSET)
-        .pr(space::PART)
-        .child(lane(
-            None,
-            h_flex()
-                .gap(space::SIBLING)
-                .child(
-                    Label::new(label)
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .flex_1()
-                        .truncate(),
-                )
-                .child(controls),
-        ))
 }
 
 /// What the panel shows besides the list, read from the settings as the
@@ -109,9 +99,9 @@ pub(super) struct Panel {
     /// The switch over the list, while the sessions it starts can be
     /// chosen for: their choice, and whose model the list picks.
     pub(super) started: Option<(Shown, Picking)>,
-    /// The switch's name for the session itself: a lead is the lead of the
-    /// sessions it starts.
-    pub(super) own_tab: &'static str,
+    /// A lead or another session, which names the switch's tab for its
+    /// own model.
+    pub(super) kind: Kind,
     pub(super) applies: Applies,
     pub(super) availability: Availability,
     /// The session's runtime sets its model's reasoning and fast mode
@@ -131,11 +121,13 @@ pub(super) fn render_panel(
     cx: &App,
 ) -> impl IntoElement {
     let typed = settings.clone();
-    let list_drawn = Rc::new(Cell::new(None));
-    let list_height = Rc::clone(&list_drawn);
-    let room = Rc::clone(&panel.room);
     v_flex()
+        .id("config-panel-content")
+        .test_support()
         .w(rems(PANEL_WIDTH.0 - 2. * PANEL_INSET.0))
+        .when_some(panel.room.most_height(window), |this, most| {
+            this.max_h(most)
+        })
         // Typing searches, whichever control of the panel was used last.
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             let took = typed
@@ -146,12 +138,13 @@ pub(super) fn render_panel(
             }
         })
         .when_some(panel.started.as_ref(), |this, (_, picking)| {
-            this.child(scope_switch(*picking, panel.own_tab, settings))
+            this.child(scope_switch(*picking, panel.kind, settings))
         })
         .child(
+            // The one part that gives way to a short window.
             div()
-                .h(panel.room.list_height(window))
-                .on_prepaint(move |bounds, _, _| list_drawn.set(Some(bounds.size.height)))
+                .h(LIST_HEIGHT)
+                .min_h(LIST_LEAST)
                 .child(List::new(models).search_placeholder("Search models")),
         )
         .map(|this| match &panel.started {
@@ -169,30 +162,27 @@ pub(super) fn render_panel(
                     .flatten(),
             ),
         })
-        // After the list among the panel's children, so the list's height
-        // is noted first.
-        .on_prepaint(move |bounds, _, _| {
-            if let Some(list) = list_height.get() {
-                room.rest.set(Some(bounds.size.height - list));
-            }
-        })
 }
 
 /// The switch over the list, in two equal halves: the session's own
 /// model, or the sessions it starts'.
 fn scope_switch(
     picking: Picking,
-    own: &'static str,
+    kind: Kind,
     settings: &WeakEntity<SessionSettings>,
 ) -> impl IntoElement {
     let settings = settings.clone();
+    let own = match kind {
+        Kind::Lead => "Lead Session",
+        Kind::Session => "This Session",
+    };
     let tab = |id: &'static str, label: &'static str| {
         Tab::new()
             .flex_1()
             .aria_label(label)
             .child(div().id(id).test_support().child(label))
     };
-    div().pb(space::PART).child(
+    div().flex_shrink_0().pb(space::PART).child(
         TabBar::new("config-scope")
             .segmented()
             .with_size(CHROME)
@@ -245,16 +235,21 @@ fn own_band(
             })
     });
     Some(
-        div().border_t_1().border_color(cx.theme().border).child(
-            h_flex()
-                .p(space::PART)
-                .gap(space::PART)
-                .children(
-                    reasoning.map(|reasoning| reasoning_levels(reasoning, availability, settings)),
-                )
-                .when(reasoning.is_none(), |this| this.child(div().flex_1()))
-                .children(fast_toggle),
-        ),
+        div()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .p(space::PART)
+                    .gap(space::PART)
+                    .children(
+                        reasoning
+                            .map(|reasoning| reasoning_levels(reasoning, availability, settings)),
+                    )
+                    .when(reasoning.is_none(), |this| this.child(div().flex_1()))
+                    .children(fast_toggle),
+            ),
     )
 }
 

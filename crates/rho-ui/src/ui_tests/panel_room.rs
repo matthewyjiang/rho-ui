@@ -1,11 +1,11 @@
 //! The session settings panel in a short window (`session_settings/panel.rs`,
-//! `Room`): its list gives up height so both of its bars stay on screen.
+//! `Room`): its list gives way so both of its bars stay on screen, above
+//! the button that opened it.
 
 use super::*;
 
-/// At 150% in a 720x480 window, the panel's scope tabs and its reasoning
-/// bar both show, above the button that opened it; the list between them
-/// takes what room is left.
+/// At 150% in a 720x480 window, the panel's scope tabs and the band under
+/// its list both show, on either tab, and the panel ends above its button.
 #[test]
 fn the_settings_panel_keeps_both_bars_in_a_short_window() {
     let mut ui = Harness::start("panel-room", Script::default());
@@ -30,17 +30,29 @@ fn the_settings_panel_keeps_both_bars_in_a_short_window() {
     ui.wait_until("the panel", |window, _, _| {
         is_visible(window, "model-fake/small") && is_visible(window, "config-reasoning-high")
     });
-    ui.shot("150-720x480");
-    ui.act(|window, _| {
-        let tabs = window.find("config-scope-own").bounds();
-        let fast = window.find("config-fast_mode").bounds();
-        let button = window.find("config-panel").bounds();
-        assert!(tabs.top() >= px(0.), "the tabs start at {:?}", tabs.top());
-        assert!(
-            fast.bottom() <= button.top(),
-            "the reasoning bar ends at {:?}, the button starts at {:?}",
-            fast.bottom(),
-            button.top()
-        );
+    shoot_settled(&mut ui, "own");
+    ui.act(|window, _| assert_above_button(window, "config-reasoning-high"));
+
+    ui.click("config-scope-started");
+    ui.wait_until("the child sessions' band", |window, _, _| {
+        is_visible(window, "config-started-mode")
     });
+    shoot_settled(&mut ui, "child");
+    ui.act(|window, _| assert_above_button(window, "config-started-mode"));
+}
+
+/// Asserts the panel, with its surface's padding and the popover's gap
+/// (a quarter rem each), ends above its button, and its tabs and `band`
+/// control show.
+fn assert_above_button(window: &Window, band: &'static str) {
+    let panel = window.find("config-panel-content").bounds();
+    let button = window.find("config-panel").bounds();
+    assert!(
+        panel.bottom() + window.rem_size() * 0.5 <= button.top(),
+        "the panel ends at {:?}, its button starts at {:?}",
+        panel.bottom(),
+        button.top()
+    );
+    assert!(is_visible(window, "config-scope-own"));
+    assert!(is_visible(window, band));
 }

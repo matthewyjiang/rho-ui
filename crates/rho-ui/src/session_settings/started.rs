@@ -6,6 +6,8 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
+    h_flex,
+    label::Label,
     v_flex, ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -18,12 +20,12 @@ use rho_ui_core::{
     StartedSessionDefaults,
 };
 
-use super::panel::band;
+use super::model_list::{lane, ROW_INSET};
 use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
 use crate::design::{space, CHROME};
 
-/// The first entry of the mode menu, and what the model is called while
-/// none is chosen: the sessions take the config's.
+/// The first entry of the mode menu, and the mode's name while none is
+/// chosen: the sessions take the config's.
 const DEFAULT: &str = "Default";
 
 /// When a change to the choice applies.
@@ -97,6 +99,28 @@ pub(super) fn render_band(
                 theme.muted_foreground,
             ))
         })
+}
+
+/// A band of controls under the list: `label` on the rows' text lane, and
+/// `controls` at its far end, on one centre line.
+fn band(label: &'static str, controls: impl IntoElement, cx: &App) -> impl IntoElement {
+    h_flex()
+        .py(space::PART)
+        .pl(ROW_INSET)
+        .pr(space::PART)
+        .child(lane(
+            None,
+            h_flex()
+                .gap(space::SIBLING)
+                .child(
+                    Label::new(label)
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .flex_1()
+                        .truncate(),
+                )
+                .child(controls),
+        ))
 }
 
 /// Small text under the band's controls, in `color`.
