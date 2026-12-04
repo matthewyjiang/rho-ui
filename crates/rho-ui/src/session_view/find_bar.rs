@@ -19,6 +19,7 @@ use gpui_kit::{
     Window,
 };
 
+use super::older::Progress;
 use super::SessionView;
 use crate::design::{space, IconLine, OnIconLine as _, CONTENT_WIDTH, FIELD};
 use crate::transcript::find::{Count, Direction};
@@ -38,8 +39,8 @@ impl FindBar {
             cx.subscribe_in(
                 &input,
                 window,
-                |this, _, event: &InputEvent, _, cx| match event {
-                    InputEvent::Change => this.find_query(cx),
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => this.find_query(window, cx),
                     InputEvent::PressEnter { shift: false, .. } => {
                         this.find_step(Direction::Next, cx);
                     }
@@ -80,10 +81,12 @@ impl FindBar {
         });
     }
 
-    /// The bar, given what the transcript found.
+    /// The bar, given what the transcript found, and how far back it
+    /// searched while it pages in older history, `progress`.
     pub(super) fn render(
         &self,
         count: Count,
+        progress: Option<Progress>,
         window: &Window,
         cx: &mut Context<'_, SessionView>,
     ) -> impl IntoElement {
@@ -91,6 +94,8 @@ impl FindBar {
         let line = IconLine::of(rems(0.75), window, cx);
         let label: SharedString = match count {
             Count::NoQuery => SharedString::default(),
+            // No miss is said before the search reaches the beginning.
+            Count::NoMatches if progress.is_some() => SharedString::default(),
             Count::NoMatches => "No results".into(),
             Count::At { current, total } => format!("{current} of {total}").into(),
         };
@@ -174,5 +179,42 @@ impl FindBar {
                             ),
                     ),
             )
+            .children(progress.map(|progress| progress_line(progress, cx)))
+    }
+}
+
+/// Find's line under the field while it pages in older history.
+fn progress_line(progress: Progress, cx: &mut Context<'_, SessionView>) -> impl IntoElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let warning = theme.warning;
+    let line = h_flex()
+        .id("find-progress")
+        .test_support()
+        .w_full()
+        .max_w(CONTENT_WIDTH)
+        .mx_auto()
+        .pt_1()
+        .gap_1p5()
+        .text_xs()
+        .text_color(muted);
+    match progress {
+        Progress::Searching(text) => line.child(text),
+        Progress::Failed(text) => line
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .xsmall()
+                    .text_color(warning),
+            )
+            .child(text)
+            .child(
+                Button::new("find-retry")
+                    .label("Retry")
+                    .xsmall()
+                    .outline()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.retry_older(window, cx);
+                    })),
+            ),
     }
 }

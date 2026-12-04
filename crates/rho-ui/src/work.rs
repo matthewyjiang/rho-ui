@@ -6,7 +6,7 @@
 //! shows the newest step instead. A step that acted on another session, as
 //! a lead's `sessions` calls do, links to it, with what it is doing now.
 
-use std::{borrow::Cow, collections::HashMap, ops::Range, rc::Rc, time::Duration};
+use std::{borrow::Cow, cell::Cell, collections::HashMap, ops::Range, rc::Rc, time::Duration};
 
 use web_time::Instant;
 
@@ -303,6 +303,8 @@ fn markdown_body(step: Step<'_>) -> Option<MarkdownBody<'_>> {
 pub(crate) struct BodyView {
     /// The step's entry index.
     pub(crate) entry: usize,
+    /// The step's row, which moves as older history loads before it.
+    row: Rc<Cell<usize>>,
     kind: BodyKind,
     state: Entity<TextViewState>,
     source: String,
@@ -310,25 +312,37 @@ pub(crate) struct BodyView {
 }
 
 impl BodyView {
-    /// The view for step `entry`, if its details draw Markdown. `relayout`
-    /// runs when the view lays out anew, as once a long text's parse
-    /// arrives.
+    /// The view for step `entry`, on `row`, if its details draw Markdown.
+    /// `relayout` runs with the step's row when the view lays out anew, as
+    /// once a long text's parse arrives.
     pub(crate) fn new(
-        entry: usize,
+        (entry, row): (usize, usize),
         step: Step<'_>,
-        relayout: impl Fn(&mut App) + 'static,
+        relayout: impl Fn(usize, &mut App) + 'static,
         cx: &mut App,
     ) -> Option<Self> {
         let MarkdownBody { kind, source } = markdown_body(step)?;
         let state = cx.new(|cx| TextViewState::markdown(&source, cx));
-        let relayout = cx.observe(&state, move |_, cx| relayout(cx));
+        let row = Rc::new(Cell::new(row));
+        let moved = Rc::clone(&row);
+        let relayout = cx.observe(&state, move |_, cx| relayout(moved.get(), cx));
         Some(Self {
             entry,
+            row,
             kind,
             state,
             source: source.into_owned(),
             _relayout: relayout,
         })
+    }
+
+    /// The step moved to entry `entry`, on `row`, as older history loaded
+    /// before it.
+    pub(crate) fn moved(&mut self, entry: usize, row: Option<usize>) {
+        self.entry = entry;
+        if let Some(row) = row {
+            self.row.set(row);
+        }
     }
 
     /// Shows `step`'s details as they are now.

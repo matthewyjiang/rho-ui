@@ -89,6 +89,9 @@ pub(crate) struct Pictures {
     /// shared connection, which runs only a few scripts at once, and the
     /// Files surface and git need some too.
     queue: VecDeque<(Key, String)>,
+    /// How many entries older history put before the first, so far: a
+    /// read finds its picture where its entry moved.
+    prepended: usize,
     reading: bool,
     /// Bumped by [`Self::clear`], so a read started before it lands
     /// nowhere.
@@ -190,6 +193,7 @@ impl Pictures {
             workspaces,
             loads: HashMap::new(),
             queue: VecDeque::new(),
+            prepended: 0,
             reading: false,
             epoch: 0,
         }
@@ -258,6 +262,26 @@ impl Pictures {
         }
     }
 
+    /// Moves the pictures along by `added` entries, put before the first
+    /// as older history loads.
+    pub(crate) fn prepend(&mut self, added: usize) {
+        let moved = |(entry, src): Key| (entry + added, src);
+        self.loads = std::mem::take(&mut self.loads)
+            .into_iter()
+            .map(|(key, load)| (moved(key), load))
+            .collect();
+        for (key, _) in &mut self.queue {
+            key.0 += added;
+        }
+        if let Source::Web(web) = &mut self.source {
+            web.admitted = std::mem::take(&mut web.admitted)
+                .into_iter()
+                .map(moved)
+                .collect();
+        }
+        self.prepended += added;
+    }
+
     /// Forgets the pictures of texts from `entry` on, which went or
     /// moved.
     pub(crate) fn forget_from(&mut self, entry: usize) {
@@ -303,6 +327,7 @@ impl Pictures {
         };
         self.reading = true;
         let epoch = self.epoch;
+        let prepended = self.prepended;
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let load = match job {
@@ -314,6 +339,7 @@ impl Pictures {
                     return;
                 }
                 this.reading = false;
+                let key = (key.0 + this.prepended - prepended, key.1);
                 // A picture forgotten while it was read: its text went.
                 if let Some(slot) = this.loads.get_mut(&key) {
                     let (load, decoded) = load;

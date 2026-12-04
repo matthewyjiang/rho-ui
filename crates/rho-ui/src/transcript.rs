@@ -23,12 +23,13 @@
 mod child_card;
 pub(crate) mod find;
 pub(crate) mod moves;
+mod older;
 mod viewport;
 
 pub(crate) use viewport::Viewport;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
@@ -82,6 +83,7 @@ pub(crate) use child_card::{Linked, LinkedPr};
 use find::{CardPart, Field, Find};
 pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
 use moves::{Moves, Offer};
+pub(crate) use older::{Older, RetryHandler};
 
 /// [`figures::extensions`] and the plugins for images by path and links
 /// to files, for a `TextView` showing message `entry` of a session whose
@@ -255,6 +257,8 @@ pub(crate) struct Handlers {
     pub(crate) act: ActionHandler,
     pub(crate) open: rail::OpenHandler,
     pub(crate) moves: MoveHandler,
+    /// The older-history row's Retry.
+    pub(crate) retry_older: RetryHandler,
 }
 
 /// Builds the content of the scroller's item at a [`Place`]:
@@ -287,6 +291,18 @@ struct Running {
     /// the daemon began itself opens with its first entry ([`Entry::Wake`]).
     turn: usize,
     since: Instant,
+    opened: Opened,
+}
+
+/// Where the running turn's prompt is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opened {
+    /// Among the loaded rows, or yet to come.
+    Loaded,
+    /// In older history not loaded yet: the rows before the first prompt
+    /// are the turn's, and its index is the newest prompt's of the page
+    /// that brings it.
+    Older,
 }
 
 /// An entry's Markdown, or one part of a reply's, parsed once and kept
@@ -299,6 +315,8 @@ struct Running {
 /// 15px, then 2,884px, and the transcript jumped as it scrolled up.
 struct Markdown {
     text: Entity<TextViewState>,
+    /// Its entry's row, which moves as older history loads before it.
+    row: Rc<Cell<usize>>,
     /// The Markdown the text was last given: the part's, with its
     /// confirmed paths written as links ([`path_links::mention::mark`]).
     shown: String,
@@ -366,6 +384,8 @@ pub(crate) struct Transcript {
     refused: Option<SharedString>,
     /// Whether the marks are the tree as it is, so the moves take clicks.
     read: TreeRead,
+    /// The session's older history, which the row above the first shows.
+    older: Older,
 }
 
 impl Transcript {
@@ -401,6 +421,7 @@ impl Transcript {
             marks: HashMap::new(),
             refused: None,
             read: TreeRead::Stale,
+            older: Older::None,
         }
     }
 
@@ -951,11 +972,11 @@ impl Transcript {
         }
         let scroller = self.scroller.clone();
         let items = Rc::clone(&self.items);
-        let relayout = move |cx: &mut App| {
+        let relayout = move |row: usize, cx: &mut App| {
             let items = items.borrow().of(row..row + 1);
             scroller.update(cx, |scroller, cx| scroller.remeasure_items(items, cx));
         };
-        if let Some(body) = BodyView::new(ix, step, relayout, cx) {
+        if let Some(body) = BodyView::new((ix, row), step, relayout, cx) {
             self.bodies.push(body);
             self.find_opened(ix, entries, cx);
         }
@@ -979,7 +1000,10 @@ impl Transcript {
         let text = cx.new(|cx| TextViewState::markdown(&source, cx));
         let scroller = self.scroller.clone();
         let items = Rc::clone(&self.items);
+        let row = Rc::new(Cell::new(row));
+        let at = Rc::clone(&row);
         let relayout = cx.observe(&text, move |_, cx| {
+            let row = at.get();
             let item = items.borrow().of(row..row + 1).start + part;
             scroller.update(cx, |scroller, cx| {
                 scroller.remeasure_items(item..item + 1, cx)
@@ -987,6 +1011,7 @@ impl Transcript {
         });
         Markdown {
             text,
+            row,
             shown: source,
             _relayout: relayout,
         }
@@ -1072,16 +1097,22 @@ impl Transcript {
         self.running = Some(Running {
             turn: self.timeline.turns().len(),
             since,
+            opened: Opened::Loaded,
         });
     }
 
     /// The session was attached with a turn under way since `since`: it is
-    /// the newest one, which unfolds.
+    /// the newest one, which unfolds. A long one may have opened before
+    /// the rows loaded.
     pub(crate) fn resume_turn(&mut self, since: Instant, cx: &mut App) {
-        let newest = self.timeline.turns().len().saturating_sub(1);
+        let (newest, opened) = match self.timeline.turns().len().checked_sub(1) {
+            Some(newest) => (newest, Opened::Loaded),
+            None => (0, Opened::Older),
+        };
         self.running = Some(Running {
             turn: newest,
             since,
+            opened,
         });
         self.remeasure(self.timeline.turn_rows(newest), cx);
     }
@@ -1136,7 +1167,11 @@ impl Transcript {
         };
         let now = Instant::now();
         self.time(joined, now, entries, cx);
-        self.running = Some(Running { turn, since: now });
+        self.running = Some(Running {
+            turn,
+            since: now,
+            opened: Opened::Loaded,
+        });
     }
 
     /// Times `running`, which finished at `end`, and folds it. Its time is
@@ -1144,7 +1179,7 @@ impl Transcript {
     /// daemon began itself has none, and a prompt that never arrived
     /// leaves no turn to time.
     fn time(&mut self, running: Running, end: Instant, entries: &[Entry], cx: &mut App) {
-        let Running { turn, since } = running;
+        let Running { turn, since, .. } = running;
         let Some(slot) = self.took.get_mut(turn) else {
             return;
         };
@@ -1258,6 +1293,9 @@ impl Transcript {
         content: &ItemContent,
         cx: &App,
     ) -> AnyElement {
+        if item < self.items.borrow().lead() {
+            return self.render_older(&handlers.retry_older, cx);
+        }
         let measure = div().w_full().max_w(CONTENT_WIDTH).mx_auto();
         let Some(place) = self.items.borrow().locate(item) else {
             return measure.into_any_element();

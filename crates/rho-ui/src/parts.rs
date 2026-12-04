@@ -284,17 +284,64 @@ pub(crate) struct Edit {
 }
 
 /// Which of the scroller's items each transcript row takes: one, but a
-/// long reply's row one for each of its parts.
+/// long reply's row one for each of its parts. Items may lead the rows':
+/// the row that stands for older history yet to load.
 #[derive(Debug, Default)]
 pub(crate) struct Items {
+    /// How many items come before the first row's.
+    lead: usize,
     /// Per row, the item after its last.
     ends: Vec<usize>,
 }
 
 impl Items {
-    /// How many items the rows take.
+    /// How many items there are, the lead's included.
     pub(crate) fn len(&self) -> usize {
-        self.ends.last().copied().unwrap_or(0)
+        self.ends.last().copied().unwrap_or(self.lead)
+    }
+
+    /// How many items come before the first row's.
+    pub(crate) fn lead(&self) -> usize {
+        self.lead
+    }
+
+    /// Puts `lead` items before the first row's.
+    pub(crate) fn set_lead(&mut self, lead: usize) -> Edit {
+        let had = self.lead;
+        if lead == had {
+            return Edit {
+                old: 0..0,
+                count: 0,
+            };
+        }
+        for end in &mut self.ends {
+            *end = *end + lead - had;
+        }
+        self.lead = lead;
+        Edit {
+            old: 0..had,
+            count: lead,
+        }
+    }
+
+    /// Puts rows of as many items as `counts` says in place of the first
+    /// `replaced` rows, after the lead.
+    pub(crate) fn prepend(&mut self, replaced: usize, counts: &[usize]) -> Edit {
+        let old = self.of(0..replaced);
+        let added: usize = counts.iter().sum();
+        let mut ends = Vec::with_capacity(counts.len() + self.ends.len() - replaced);
+        let mut end = self.lead;
+        for count in counts {
+            end += count;
+            ends.push(end);
+        }
+        ends.extend(
+            self.ends[replaced..]
+                .iter()
+                .map(|&kept| kept + added - old.len()),
+        );
+        self.ends = ends;
+        Edit { old, count: added }
     }
 
     /// Adds rows at the end, each of as many items as `counts` says.
@@ -337,13 +384,16 @@ impl Items {
     pub(crate) fn of(&self, rows: Range<usize>) -> Range<usize> {
         let before = |row: usize| match row.checked_sub(1) {
             Some(last) => self.ends.get(last).copied().unwrap_or(self.len()),
-            None => 0,
+            None => self.lead,
         };
         before(rows.start)..before(rows.end)
     }
 
-    /// Where item `item` is, if there is one.
+    /// Where item `item` is, if a row has it.
     pub(crate) fn locate(&self, item: usize) -> Option<Place> {
+        if item < self.lead {
+            return None;
+        }
         let row = self.ends.partition_point(|&end| end <= item);
         let end = *self.ends.get(row)?;
         Some(Place {

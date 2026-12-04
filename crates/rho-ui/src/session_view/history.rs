@@ -673,8 +673,11 @@ impl SessionView {
 
     /// Puts the transcript where the last select asked, once its replay has
     /// caught up and the rows are drawn again.
-    pub(super) fn land_history(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(viewport) = self.history.land.take() {
+    pub(super) fn land_history(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(viewport) = self.history.land.take() else {
+            return;
+        };
+        if let Some(viewport) = self.seek_landing(viewport, window, cx) {
             self.transcript
                 .restore_viewport(viewport, self.session.entries(), cx);
         }

@@ -211,6 +211,7 @@ fn open_edit_history() -> Harness {
     ui.wait_for_session("the long transcript", |session| {
         matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.id() == "r7")
     });
+    ui.load_whole_history();
     ui.act(|window, cx| window.press("secondary-alt-b", cx));
     ui.click("open-surface-history");
     ui.click("history-row-u2");
@@ -299,6 +300,9 @@ fn cancelling_an_edit_restores_the_transcript_view() {
                 matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.id() == "r7")
             }
         });
+        // A landing in history the replay's window left out pages it in.
+        let lands = view.clone();
+        ui.wait_until("the landing", move |_, cx, _| !lands.read(cx).seeks_older());
         if !follow && !escape {
             ui.shot("cancelled");
         }

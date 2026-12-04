@@ -84,6 +84,7 @@ mod machines;
 mod mcp;
 mod message_times;
 mod models;
+mod older;
 mod onboarding;
 mod panel_focus;
 mod path_links;
@@ -655,6 +656,31 @@ impl Harness {
             result = Some(act(&mut TestInput::new(handler, window), cx));
         });
         result.expect("the input method ran")
+    }
+
+    /// Scrolls the open session to the top of what is loaded, where older
+    /// history pages in, again after each page, until it reaches the first
+    /// turn.
+    fn load_whole_history(&mut self) {
+        let app = self.app.clone();
+        let scroller = self.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.read(cx).transcript().scroller().clone()
+        });
+        // A page keeps the row read in view below it: the user scrolls up
+        // again for the next.
+        self.poll(
+            WAIT,
+            "the whole history",
+            |ui| {
+                ui.cx.update(|cx| {
+                    scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx));
+                });
+                ui.frame();
+                ui.session().earlier().is_none()
+            },
+            |_| String::new(),
+        );
     }
 
     /// Opens the fake daemon's saved session "old", and waits for its
@@ -4355,6 +4381,7 @@ fn an_open_session_survives_lag_and_restarts() {
     let scroller = ui
         .cx
         .update(|cx| view.read(cx).transcript().scroller().clone());
+    ui.load_whole_history();
     ui.cx
         .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
     ui.frame();
@@ -4440,6 +4467,7 @@ fn a_left_session_is_let_go_and_shown_again_at_once() {
     };
     let mut ui = Harness::start("let-go", script);
     ui.open_old_session();
+    ui.load_whole_history();
     let app = ui.app.clone();
     let view = ui
         .cx
