@@ -3980,17 +3980,17 @@ fn a_long_reply_scrolled_back_keeps_its_height() {
     let mut ui = Harness::start("long-reply", script);
     ui.open_old_session();
     let app = ui.app.clone();
-    let (view, last) = ui.cx.update(|cx| {
-        let view = app.read(cx).active_session().expect("a session is open");
-        let last = view.read(cx).session().entries().len() - 1;
-        (view, last)
-    });
-    let reply = gpui_kit::SharedString::from(format!("reply-{last}"));
+    let view = ui
+        .cx
+        .update(|cx| app.read(cx).active_session().expect("a session is open"));
+    // The long reply is the last entry, whose index moves as older history
+    // pages in above it.
     let height = |ui: &mut Harness| {
         ui.cx
-            .update_window(ui.window, |_, window, _| {
+            .update_window(ui.window, |_, window, cx| {
+                let last = view.read(cx).session().entries().len() - 1;
                 window
-                    .try_find(reply.clone())
+                    .try_find(gpui_kit::SharedString::from(format!("reply-{last}")))
                     .filter(gpui_kit::test::ElementSnapshot::visible)
                     .map(|element| f32::from(element.bounds().size.height))
             })
@@ -4006,6 +4006,13 @@ fn a_long_reply_scrolled_back_keeps_its_height() {
     ui.cx
         .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
     ui.frame();
+    // The session opened at its newest turns, so at the top a page of older
+    // history comes in, on CI sometimes only now. Wait for it: the page
+    // keeps the top row in place, so none follows.
+    let opened = ui.cx.update(|cx| view.read(cx).session().entries().len());
+    ui.wait_for_session("a page of older history", |session| {
+        session.entries().len() > opened
+    });
     assert_eq!(height(&mut ui), None, "the reply is out of the drawn range");
 
     // One frame, with no time for a parse in the background.
