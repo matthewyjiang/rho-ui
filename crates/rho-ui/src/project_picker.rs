@@ -72,7 +72,7 @@ use crate::{
     cloning::{self, Source},
     design::{pill, Pill as _},
     folder_chooser,
-    folders::{self, PathStyle, Reader, Typed},
+    folders::{self, PathStyle, Typed},
     leads::Kind,
     machine_icon::MachineIcon,
     machines::{MachineId, MachineStatus, Machines, Place},
@@ -667,12 +667,12 @@ impl ProjectPicker {
             return;
         }
         let machine = list.machine().clone();
-        let reader = list.reader(cx);
+        let host = list.workspaces.read(cx).host(&machine);
         let folder = list.machines.read(cx).clone_folder(&machine).to_string();
-        let executor = cx.background_executor().clone();
+        let style = PathStyle::of(&machine);
         self.set_cloning(Some(source.url.clone()), cx);
         cx.spawn_in(window, async move |this, cx| {
-            let cloned = cloning::clone(reader, source.clone(), folder, executor).await;
+            let cloned = cloning::clone(host, source.clone(), folder, style).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.set_cloning(None, cx);
                 match cloned {
@@ -777,7 +777,7 @@ impl ProjectPicker {
         );
     }
 
-    /// Adds the project of `folder`, as [`repo::inspect`] finds it, and
+    /// Adds the project of `folder`, as its machine's daemon finds it, and
     /// picks it.
     fn add_folder(&mut self, folder: Place, window: &mut Window, cx: &mut Context<'_, Self>) {
         let list = self.list.read(cx).delegate();
@@ -1195,11 +1195,6 @@ impl ProjectList {
                 .child(format!("Clone to {machine}"))
         };
         tag.child(content)
-    }
-
-    /// How the draft's machine's folders are read.
-    fn reader(&self, cx: &App) -> Reader {
-        self.workspaces.read(cx).reader(self.machine())
     }
 
     /// Unix seconds of the newest session in the project at `ix`; 0 with

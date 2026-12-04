@@ -381,6 +381,7 @@ mod config_files;
 mod configured;
 mod deferral;
 mod forge;
+mod git;
 mod handoff;
 mod history;
 mod hold;

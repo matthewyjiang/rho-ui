@@ -1,12 +1,11 @@
 //! Workspace directories, each on one machine, and what their git
 //! repositories say: one table shared by the sidebar rows and the session
-//! header, so both show the same workspace and branch. Read from `.git`
-//! files on the background executor, then re-read every [`REREAD`] to pick
-//! up branch switches. A machine reached through a link, ssh or
-//! `rho-ui serve`, has its read with `git` there, over that link, and they
-//! show their folder's name until then; in a browser, that is this machine
-//! too. A remote machine whose repositories can't be read says why at the
-//! foot of the sidebar until a read succeeds. The saved sessions say how
+//! header, so both show the same workspace and branch. Each machine's
+//! daemon reads them (`rho/git/repos`) once it connects, then every
+//! [`REREAD`] to pick up branch switches; they show their folder's name
+//! until then, and with a rho too old to read them. A machine whose
+//! repositories can't be read says why at the foot of the sidebar until a
+//! read succeeds. The saved sessions say how
 //! recently each was used, which dates the projects in the new-session
 //! picker. Each read also finds the project's own icon
 //! ([`crate::project_icon`]), whose bytes are read again only when it
@@ -15,7 +14,6 @@
 use std::{
     cmp::Reverse,
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 
@@ -24,9 +22,9 @@ use rho_ui_core::{platform, Daemon, Host, Link};
 
 use crate::{
     badge::Mark,
-    folders::{NoHost, Reader},
+    folders::NoHost,
     machines::{MachineId, Place},
-    project_icon::{self, IconFile, ProjectIcon, Spotted},
+    project_icon::{self, ProjectIcon, Spotted},
     repo::{self, Repo},
 };
 
@@ -109,15 +107,15 @@ impl Workspace {
     }
 
     /// The project it belongs to; see [`Repo::root`]. Its own directory
-    /// until its repository has been read, and on another machine.
+    /// until its repository has been read.
     pub(crate) fn root(&self) -> Place {
         Place::new(self.place.machine.clone(), self.repo.root.clone())
     }
 
     /// What makes two checkouts, on any machines, the same project: the
     /// repository's name without its owner, or outside git the folder's
-    /// name. Not the owner, as a remote checkout shows only its folder's
-    /// name until its repository is read over ssh; so forks of a
+    /// name. Not the owner, as a checkout shows only its folder's name
+    /// until its machine's daemon reads its repository; so forks of a
     /// repository, and same-named folders, count as one project.
     pub(crate) fn project_key(&self) -> &str {
         &self.short_name
@@ -217,15 +215,13 @@ struct Remote {
     machine: MachineId,
     /// Its home directory, as its daemon said.
     home: Option<PathBuf>,
-    /// While its daemon is connected: how to read its repositories.
+    /// While its daemon is connected: the link that reaches it.
     link: Option<Link>,
-    /// Why its repositories couldn't be read, until a read succeeds.
-    unread: Option<SharedString>,
 }
 
-/// Whether rho-ui reads `machine`'s files itself: this machine's, unless
-/// rho-ui runs in a browser, which reaches even this machine only through
-/// its link.
+/// Whether `machine` is this machine, reached without a link, where
+/// rho-ui runs programs itself, such as a terminal's shell and `rho`: not
+/// in a browser, which reaches even this machine only through its link.
 pub(crate) fn reads_here(machine: &MachineId) -> bool {
     machine.is_local() && cfg!(not(target_family = "wasm"))
 }
@@ -238,14 +234,15 @@ pub(crate) struct Workspaces {
     /// Each connected machine's host calls, or why it has none: its rho
     /// is older.
     hosts: Vec<(MachineId, Result<Host, NoHost>)>,
+    /// Why each machine's repositories couldn't be read, until a read
+    /// succeeds or its connection goes.
+    repos_unread: Vec<(MachineId, SharedString)>,
     /// Each machine's scratch root, resolved, once found.
     scratch_roots: Vec<Place>,
     /// Workspaces [`Self::index`] added this effect cycle, read together
-    /// at its end: a session list of a remote machine names many at once,
-    /// and reading each alone would run an ssh script per workspace, ahead
-    /// of everything else read there: the connection runs only a few
-    /// scripts at once.
-    unread: Vec<usize>,
+    /// at its end: a session list names many at once, which one call to
+    /// their machine's daemon reads.
+    pending: Vec<usize>,
     _reread: Task<()>,
 }
 
@@ -253,7 +250,9 @@ impl Workspaces {
     pub(crate) fn new(cx: &mut Context<'_, Self>) -> Self {
         let reread = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(REREAD).await;
-            let all = this.update(cx, |this, cx| this.read((0..this.list.len()).collect(), cx));
+            let all = this.update(cx, |this, cx| {
+                this.read(&(0..this.list.len()).collect::<Vec<_>>(), cx);
+            });
             if all.is_err() {
                 break;
             }
@@ -262,8 +261,9 @@ impl Workspaces {
             list: Vec::new(),
             remotes: Vec::new(),
             hosts: Vec::new(),
+            repos_unread: Vec::new(),
             scratch_roots: Vec::new(),
-            unread: Vec::new(),
+            pending: Vec::new(),
             _reread: reread,
         }
     }
@@ -277,18 +277,15 @@ impl Workspaces {
         }
     }
 
-    /// How to read files and run `git` on `machine`: over its link while
-    /// its daemon is connected through one, else here for this machine.
-    pub(crate) fn reader(&self, machine: &MachineId) -> Reader {
-        match self.remote(machine) {
-            Some(linked) => linked.link.clone().map_or(Reader::Unread, Reader::There),
-            None if reads_here(machine) => Reader::Here,
-            None => Reader::Unread,
-        }
+    /// The link that reaches `machine`'s daemon while it is connected
+    /// through one: a remote machine's, or in a browser this one's.
+    pub(crate) fn link(&self, machine: &MachineId) -> Option<Link> {
+        self.remote(machine)?.link.clone()
     }
 
-    /// How to read and make files and folders on `machine`: through its
-    /// daemon's host calls, while it is connected and serves them.
+    /// How to read and make files and folders, and read git, on `machine`:
+    /// through its daemon's host calls, while it is connected and serves
+    /// them.
     ///
     /// # Errors
     ///
@@ -302,14 +299,23 @@ impl Workspaces {
     }
 
     /// Takes `machine`'s newly connected `daemon`'s host calls, if it
-    /// serves them; `label` names the machine for a rho too old to.
-    pub(crate) fn set_host(&mut self, machine: &MachineId, label: SharedString, daemon: &Daemon) {
+    /// serves them, and reads its workspaces' repositories through them;
+    /// `label` names the machine for a rho too old to serve them.
+    pub(crate) fn set_host(
+        &mut self,
+        machine: &MachineId,
+        label: SharedString,
+        daemon: &Daemon,
+        cx: &mut Context<'_, Self>,
+    ) {
         let host = daemon.host().cloned().ok_or_else(|| NoHost::Older {
             machine: label,
             version: daemon.info().version().to_owned().into(),
         });
         self.hosts.retain(|(known, _)| known != machine);
         self.hosts.push((machine.clone(), host));
+        let theirs = (0..self.list.len()).filter(|&ix| self.list[ix].machine() == machine);
+        self.read(&theirs.collect::<Vec<_>>(), cx);
     }
 
     fn remote(&self, machine: &MachineId) -> Option<&Remote> {
@@ -318,15 +324,17 @@ impl Workspaces {
             .find(|remote| remote.machine == *machine)
     }
 
-    /// Why remote `machine`'s repositories couldn't be read, until a read
+    /// Why `machine`'s repositories couldn't be read, until a read
     /// succeeds or its connection goes.
-    pub(crate) fn unread(&self, machine: &MachineId) -> Option<&SharedString> {
-        self.remote(machine)?.unread.as_ref()
+    pub(crate) fn repos_error(&self, machine: &MachineId) -> Option<&SharedString> {
+        self.repos_unread
+            .iter()
+            .find_map(|(known, why)| (known == machine).then_some(why))
     }
 
     /// Takes what remote `machine`'s newly connected `daemon` says: shows
-    /// its workspaces' paths from its home directory, and reads their
-    /// repositories over its ssh link.
+    /// its workspaces' paths from its home directory, and keeps the link
+    /// that reaches it.
     pub(crate) fn connected(
         &mut self,
         machine: &MachineId,
@@ -347,26 +355,22 @@ impl Workspaces {
             machine: machine.clone(),
             home,
             link: daemon.link().cloned(),
-            unread: None,
         });
-        let theirs = (0..self.list.len()).filter(|&ix| self.list[ix].machine() == machine);
-        self.read(theirs.collect(), cx);
     }
 
     /// Forgets `machine`'s daemon, as its connection is gone, so its files
-    /// can't be read until it connects again, and stops reading its
-    /// repositories if it is remote: the sidebar says it is gone instead
-    /// of why they couldn't be read. Its workspaces keep what was last
-    /// read.
+    /// and repositories can't be read until it connects again: the sidebar
+    /// says it is gone instead of why they couldn't be read. Its
+    /// workspaces keep what was last read.
     pub(crate) fn disconnected(&mut self, machine: &MachineId) {
         self.hosts.retain(|(known, _)| known != machine);
+        self.repos_unread.retain(|(known, _)| known != machine);
         if let Some(remote) = self
             .remotes
             .iter_mut()
             .find(|remote| remote.machine == *machine)
         {
             remote.link = None;
-            remote.unread = None;
         }
     }
 
@@ -386,16 +390,16 @@ impl Workspaces {
         workspace.scratch = self.under_scratch_root(cwd);
         self.list.push(workspace);
         let ix = self.list.len() - 1;
-        if self.unread.is_empty() {
+        if self.pending.is_empty() {
             let this = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = this.update(cx, |this, cx| {
-                    let unread = std::mem::take(&mut this.unread);
-                    this.read(unread, cx);
+                    let pending = std::mem::take(&mut this.pending);
+                    this.read(&pending, cx);
                 });
             });
         }
-        self.unread.push(ix);
+        self.pending.push(ix);
         ix
     }
 
@@ -516,107 +520,71 @@ impl Workspaces {
         }
     }
 
-    /// Reads the repositories of `indices` in the background: this
-    /// machine's from their files, each connected remote machine's with one
-    /// script over ssh. A remote machine not connected waits for
-    /// [`Self::connected`].
-    fn read(&self, indices: Vec<usize>, cx: &mut Context<'_, Self>) {
-        let mut local = Vec::new();
-        let mut by_link: Vec<(Link, Vec<usize>)> = Vec::new();
-        for ix in indices {
-            let machine = self.list[ix].machine();
-            if let Some(link) = self.remote(machine).and_then(|remote| remote.link.as_ref()) {
-                match by_link.iter_mut().find(|(known, _)| known == link) {
-                    Some((_, theirs)) => theirs.push(ix),
-                    None => by_link.push((link.clone(), vec![ix])),
-                }
-            } else if reads_here(machine) {
-                local.push(ix);
-            }
-        }
-        if !local.is_empty() {
-            let dirs = self.dirs(&local);
-            // Every project's icon here, by its root, which its worktrees
-            // share: each is read once.
-            let known: Vec<(PathBuf, ProjectIcon)> = self
-                .list
+    /// Reads the repositories of `indices` in the background, with one
+    /// call to each connected machine's daemon. A machine not connected
+    /// waits for [`Self::set_host`]; one whose rho is too old keeps its
+    /// folder names.
+    fn read(&self, indices: &[usize], cx: &mut Context<'_, Self>) {
+        let by_machine = self.hosts.iter().filter_map(|(machine, host)| {
+            let host = host.as_ref().ok()?;
+            let theirs: Vec<usize> = indices
                 .iter()
-                .filter(|workspace| reads_here(workspace.machine()))
-                .filter_map(|workspace| {
-                    let icon = workspace.icon.clone()?;
-                    Some((workspace.root_path().to_owned(), icon))
+                .copied()
+                .filter(|&ix| self.list[ix].machine() == machine)
+                // The daemon reads absolute, UTF-8 paths, as session folders
+                // are; one other fails the whole call.
+                .filter(|&ix| {
+                    let cwd = self.list[ix].cwd();
+                    cwd.to_str().is_some() && cwd.is_absolute()
                 })
                 .collect();
-            cx.spawn(async move |this, cx| {
-                let read: Vec<(Repo, Option<ProjectIcon>)> = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let mut icons: Vec<(PathBuf, Option<ProjectIcon>)> = Vec::new();
-                        dirs.iter()
-                            .map(|dir| {
-                                let repo = repo::inspect(dir);
-                                let read = icons.iter().find(|(root, _)| *root == repo.root);
-                                let icon = if let Some((_, icon)) = read {
-                                    icon.clone()
-                                } else {
-                                    let known = known
-                                        .iter()
-                                        .find(|(root, _)| *root == repo.root)
-                                        .map(|(_, icon)| icon);
-                                    let icon = project_icon::read_here(&repo.root, known);
-                                    icons.push((repo.root.clone(), icon.clone()));
-                                    icon
-                                };
-                                (repo, icon)
-                            })
-                            .collect()
-                    })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    let (repos, icons): (Vec<_>, Vec<_>) = read.into_iter().unzip();
-                    this.set_repos(&local, repos, cx);
-                    this.set_icons(local.iter().copied().zip(icons), cx);
-                });
-            })
-            .detach();
-        }
-        for (ssh, indices) in by_link {
+            (!theirs.is_empty()).then(|| (machine.clone(), host.clone(), theirs))
+        });
+        let by_machine: Vec<_> = by_machine.collect();
+        for (machine, host, indices) in by_machine {
             let dirs = self.dirs(&indices);
+            let candidates = project_icon::CANDIDATES
+                .iter()
+                .map(|file| (*file).to_owned())
+                .collect();
             cx.spawn(async move |this, cx| {
-                let args = repo::remote_args(&dirs);
-                let read = match ssh.run_script(repo::REMOTE_SCRIPT, &args).await {
-                    Ok(output) => repo::parse_remote(&dirs, &output)
-                        .ok_or_else(|| "The script printed something else.".to_owned()),
-                    Err(error) => Err(error.to_string()),
-                };
+                let read = host.repos(&dirs, candidates).await;
                 let _ = this.update(cx, |this, cx| match read {
-                    Ok(read) => {
-                        this.set_unread(&ssh, None, cx);
-                        let (repos, spotted): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+                    // Its connection went while it read: the sidebar says so.
+                    Err(_) if this.host(&machine).is_err() => {}
+                    Ok(folders) => {
+                        this.set_unread(&machine, None, cx);
+                        let (repos, spotted): (Vec<_>, Vec<_>) = dirs
+                            .iter()
+                            .zip(&folders)
+                            .map(|(dir, folder)| {
+                                let spotted = folder.icon.as_ref().and_then(Spotted::from_git);
+                                (Repo::from_git(dir, folder), spotted)
+                            })
+                            .unzip();
                         this.set_repos(&indices, repos, cx);
-                        this.spotted(&ssh, &indices, spotted, cx);
+                        this.spotted(&host, &indices, spotted, cx);
                     }
-                    Err(why) => this.set_unread(&ssh, Some(why.as_str()), cx),
+                    Err(why) => this.set_unread(&machine, Some(why.to_string()), cx),
                 });
             })
             .detach();
         }
     }
 
-    /// Takes the icons a remote machine's read spotted for `indices`: keeps
-    /// each that hasn't changed, and fetches the bytes of the rest over
-    /// `link`. A fetch that fails leaves them as they were, for the next
-    /// read to fetch again.
+    /// Takes the icons a read spotted for `indices`: keeps each that hasn't
+    /// changed, and reads the bytes of the rest through `host`. A read that
+    /// fails leaves them as they were, for the next to read again.
     fn spotted(
         &mut self,
-        link: &Link,
+        host: &Host,
         indices: &[usize],
         spotted: Vec<Option<Spotted>>,
         cx: &mut Context<'_, Self>,
     ) {
         let mut settled = Vec::new();
-        // Each file to fetch once, for every workspace of its project.
-        let mut fetch: Vec<(Vec<usize>, &'static str, PathBuf)> = Vec::new();
+        // Each file to read once, for every workspace of its project.
+        let mut fetch: Vec<(Vec<usize>, PathBuf, Spotted)> = Vec::new();
         for (&ix, spotted) in indices.iter().zip(spotted) {
             let Some(spotted) = spotted else {
                 settled.push((ix, None));
@@ -632,44 +600,30 @@ impl Workspaces {
                 settled.push((ix, Some(icon)));
                 continue;
             }
-            let path = root.path.join(spotted.file);
-            match fetch.iter_mut().find(|(_, _, known)| *known == path) {
+            match fetch
+                .iter_mut()
+                .find(|(_, known, theirs)| *known == root.path && theirs.file == spotted.file)
+            {
                 Some((theirs, _, _)) => theirs.push(ix),
-                None => fetch.push((vec![ix], spotted.file, path)),
+                None => fetch.push((vec![ix], root.path.clone(), spotted)),
             }
         }
         self.set_icons(settled, cx);
-        if fetch.is_empty() {
-            return;
-        }
-        let link = link.clone();
-        cx.spawn(async move |this, cx| {
-            let args = project_icon::fetch_args(fetch.iter().map(|(_, _, path)| path.clone()));
-            let Ok(output) = link.run_script(project_icon::FETCH_SCRIPT, &args).await else {
-                return;
-            };
+        for (indices, root, spotted) in fetch {
+            let host = host.clone();
             // Hashing the bytes takes milliseconds at the cap: off the UI thread.
-            let icons = cx.background_executor().spawn(async move {
-                let fetched = project_icon::parse_fetched(&output, fetch.len())?;
-                let icons: Vec<(usize, Option<ProjectIcon>)> = fetch
-                    .into_iter()
-                    .zip(fetched)
-                    .flat_map(|((indices, file, _), fetched)| {
-                        let icon = fetched.map(|fetched| {
-                            let file = IconFile::new(file, fetched.stamp, fetched.bytes);
-                            ProjectIcon::Read(Arc::new(file))
-                        });
-                        indices.into_iter().map(move |ix| (ix, icon.clone()))
-                    })
-                    .collect();
-                Some(icons)
-            });
-            let Some(icons) = icons.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| this.set_icons(icons, cx));
-        })
-        .detach();
+            let read = cx
+                .background_executor()
+                .spawn(async move { project_icon::read(&host, &root, spotted).await });
+            cx.spawn(async move |this, cx| {
+                let Ok(icon) = read.await else {
+                    return;
+                };
+                let icons = indices.into_iter().map(|ix| (ix, icon.clone()));
+                let _ = this.update(cx, |this, cx| this.set_icons(icons, cx));
+            })
+            .detach();
+        }
     }
 
     /// Takes each icon read for the workspace at its index, and notifies
@@ -699,23 +653,19 @@ impl Workspaces {
             .collect()
     }
 
-    /// Records why the repositories of the machines `link` reaches couldn't
-    /// be read, or with `None` that they were. Each [`REREAD`] tries again,
-    /// so stderr hears of a failure only when it changes.
-    fn set_unread(&mut self, link: &Link, why: Option<&str>, cx: &mut Context<'_, Self>) {
-        let mut changed = false;
-        for remote in &mut self.remotes {
-            if remote.link.as_ref() == Some(link) && remote.unread.as_deref() != why {
-                remote.unread = why.map(|why| SharedString::from(why.to_owned()));
-                changed = true;
-            }
+    /// Records why `machine`'s repositories couldn't be read, or with
+    /// `None` that they were. Each [`REREAD`] tries again, so stderr hears
+    /// of a failure only when it changes.
+    fn set_unread(&mut self, machine: &MachineId, why: Option<String>, cx: &mut Context<'_, Self>) {
+        if self.repos_error(machine).map(SharedString::as_ref) == why.as_deref() {
+            return;
         }
-        if changed {
-            if let Some(why) = why {
-                say_unread(why);
-            }
-            cx.notify();
+        self.repos_unread.retain(|(known, _)| known != machine);
+        if let Some(why) = why {
+            say_unread(machine, &why);
+            self.repos_unread.push((machine.clone(), why.into()));
         }
+        cx.notify();
     }
 
     /// Takes the repositories read for `indices`, and notifies only if one
@@ -739,8 +689,8 @@ impl Workspaces {
     clippy::print_stderr,
     reason = "rho-ui has no log; stderr reaches the terminal or the journal"
 )]
-fn say_unread(why: &str) {
-    eprintln!("rho-ui couldn't read a remote machine's repositories: {why}");
+fn say_unread(machine: &MachineId, why: &str) {
+    eprintln!("rho-ui couldn't read the repositories on {machine}: {why}");
 }
 
 #[cfg(test)]

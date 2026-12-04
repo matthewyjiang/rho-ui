@@ -1,0 +1,213 @@
+//! The fake daemon's git calls (`rho/git/*`), run with the real `git` on
+//! the test's own folders as rho runs them on its machine, simply: what a
+//! folder's repository, project and icon are, a repository's patch, and a
+//! clone, whose progress streams empty.
+
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use rho_protocol::{
+    Caller, GitCloneParams, GitCloneResponse, GitDiff, GitDiffParams, GitFolder, GitIcon, GitRepo,
+    GitReposParams, GitReposResponse, GitService, HostStreamWriter, RpcError,
+};
+
+use super::{
+    host::{blocking, checkout, failed, git_dir, git_line, host_path, path, project, stream_out},
+    service::Fake,
+};
+
+/// `git diff` as rho runs it, for a patch that keeps git's own bytes.
+const DIFF: &[&str] = &[
+    "-c",
+    "core.quotepath=off",
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+];
+
+/// Where one file's patch starts, past the first.
+const FILE_START: &[u8] = b"\ndiff --git ";
+
+/// What `folder` is, with the first of `candidates` that is a file in its
+/// project.
+fn folder(asked: &Path, candidates: &[String]) -> GitFolder {
+    // A folder that isn't there is in no repository, and named as asked.
+    let Ok(folder) = crate::platform::canonicalize(asked) else {
+        return GitFolder::new(None, host_path(asked), None);
+    };
+    let folder = folder.as_path();
+    // From the `.git` files, as rho reads them.
+    let top = folder.ancestors().find(|top| git_dir(top).is_some());
+    let repo = top.map(|top| {
+        let head = checkout(top).and_then(|checkout| checkout.head);
+        let origin = git_line(top, &["config", "--get", "remote.origin.url"]);
+        GitRepo::new(head, origin)
+    });
+    let project = match &repo {
+        Some(_) => project(folder),
+        None => folder.to_path_buf(),
+    };
+    let icon = candidates.iter().find_map(|file| {
+        let metadata = std::fs::metadata(project.join(file)).ok()?;
+        let modified = metadata.modified().ok()?;
+        let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+        metadata.is_file().then(|| {
+            GitIcon::new(
+                file.clone(),
+                metadata.len(),
+                u64::try_from(since.as_nanos()).ok(),
+            )
+        })
+    });
+    GitFolder::new(repo, host_path(&project), icon)
+}
+
+/// What `git` prints for `args` run in `folder`, failing in its words.
+fn git(folder: &Path, args: &[&str], ok: &[i32]) -> Result<Vec<u8>, String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.code().is_some_and(|code| ok.contains(&code)) {
+        Ok(output.stdout)
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+/// The patch of the repository at `top`: its tracked changes against
+/// `HEAD`, or every file before the first commit, then each untracked
+/// file as a new one.
+fn patch(top: &Path) -> Result<Vec<u8>, String> {
+    let base = match git_line(top, &["rev-parse", "-q", "--verify", "HEAD"]) {
+        Some(_) => "HEAD".to_owned(),
+        None => git_line(top, &["hash-object", "-t", "tree", "/dev/null"])
+            .ok_or("git can't hash the empty tree")?,
+    };
+    let mut patch = git(top, &[DIFF, &[base.as_str(), "--"]].concat(), &[0])?;
+    let untracked = git(
+        top,
+        &["ls-files", "-z", "--others", "--exclude-standard"],
+        &[0],
+    )?;
+    for name in untracked
+        .split(|&byte| byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        let name = String::from_utf8_lossy(name);
+        // 1 says the files differ, which they do every time here.
+        let new = [DIFF, &["--no-index", "--", "/dev/null", &name]].concat();
+        patch.extend(git(top, &new, &[0, 1])?);
+    }
+    Ok(patch)
+}
+
+/// The whole files of `patch` within `limit` bytes, and whether any were
+/// left out.
+fn cut(mut patch: Vec<u8>, limit: usize) -> (Vec<u8>, bool) {
+    if patch.len() <= limit {
+        return (patch, false);
+    }
+    let end = patch[..(limit + FILE_START.len() - 1).min(patch.len())]
+        .windows(FILE_START.len())
+        .rposition(|window| window == FILE_START)
+        .map_or(0, |at| at + 1);
+    patch.truncate(end);
+    (patch, true)
+}
+
+/// Clones `url` into `folder` as `name`, or takes a clone of it with a
+/// commit already there; returns its path, and whether it cloned.
+fn clone(url: &str, folder: &Path, name: &str) -> Result<(PathBuf, bool), String> {
+    std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let dest = crate::platform::canonicalize(folder)
+        .map_err(|error| error.to_string())?
+        .join(name);
+    if !dest.exists() {
+        let dest_name = dest.to_string_lossy();
+        git(folder, &["clone", "--quiet", "--", url, &dest_name], &[0])?;
+        return Ok((dest, true));
+    }
+    let origin = git_line(&dest, &["config", "--get", "remote.origin.url"]);
+    let committed = git_line(&dest, &["rev-parse", "-q", "--verify", "HEAD"]).is_some();
+    match origin {
+        Some(origin) if origin == url && committed => Ok((dest, false)),
+        Some(origin) if origin == url => Err(format!("{} has no commit yet.", dest.display())),
+        _ => Err(format!("{} already holds something else.", dest.display())),
+    }
+}
+
+impl GitService for Fake {
+    async fn repos(&self, _: Caller, params: GitReposParams) -> Result<GitReposResponse, RpcError> {
+        let GitReposParams {
+            folders,
+            icon_candidates,
+            ..
+        } = params;
+        let folders = blocking(move || {
+            folders
+                .iter()
+                .map(|asked| folder(&path(asked), &icon_candidates))
+                .collect()
+        })
+        .await;
+        Ok(GitReposResponse::new(folders))
+    }
+
+    async fn diff(&self, caller: Caller, params: GitDiffParams) -> Result<GitDiff, RpcError> {
+        let folder = path(&params.folder);
+        let limit = usize::try_from(params.limit).unwrap_or(usize::MAX);
+        let diffed = blocking(move || {
+            let Some(top) = git_line(&folder, &["rev-parse", "--show-toplevel"]) else {
+                return Ok::<_, String>(None);
+            };
+            let top = PathBuf::from(top);
+            Ok(Some((cut(patch(&top)?, limit), top)))
+        })
+        .await
+        .map_err(failed)?;
+        let Some(((bytes, truncated), top)) = diffed else {
+            return Ok(GitDiff::NotRepo);
+        };
+        let writer = caller.open_stream()?;
+        let stream = writer.id().clone();
+        let end = if truncated {
+            HostStreamWriter::truncate
+        } else {
+            HostStreamWriter::finish
+        };
+        stream_out(writer, bytes, end);
+        Ok(GitDiff::Patch {
+            top: host_path(&top),
+            stream,
+        })
+    }
+
+    async fn clone_repo(
+        &self,
+        caller: Caller,
+        params: GitCloneParams,
+    ) -> Result<GitCloneResponse, RpcError> {
+        let GitCloneParams {
+            url, folder, name, ..
+        } = params;
+        let folder = path(&folder);
+        let (dest, cloned) = blocking(move || clone(&url, &folder, &name))
+            .await
+            .map_err(failed)?;
+        // A fresh clone streams git's progress, as rho's does; the fake's
+        // says nothing.
+        let progress = if cloned {
+            let writer = caller.open_stream()?;
+            let stream = writer.id().clone();
+            stream_out(writer, Vec::new(), HostStreamWriter::finish);
+            Some(stream)
+        } else {
+            None
+        };
+        Ok(GitCloneResponse::new(host_path(&dest), progress))
+    }
+}

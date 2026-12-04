@@ -515,7 +515,11 @@ mod tests {
         RgbaImage::new(MAX_SIDE + 1, 1)
             .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
             .unwrap();
-        let file = Arc::new(IconFile::new("favicon.png", String::new(), png));
+        let file = Arc::new(IconFile::new(
+            "favicon.png",
+            crate::project_icon::Stamp::default(),
+            png,
+        ));
         let drawing = Drawing::new(file, 56, Scheme::Light);
         assert!(matches!(drawing.draw(), Err(Undrawn::TooLarge(_))));
     }

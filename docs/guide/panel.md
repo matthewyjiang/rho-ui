@@ -47,7 +47,7 @@ A side chat asks something aside without changing the session. Start one with `/
 
 Both read the session's folder on its machine when the turn ends and on **Refresh**, not while the agent works. In a git repository they show what git sees: tracked files, and untracked files `.gitignore` doesn't exclude. Diff compares against `HEAD`, staged or not.
 
-Files needs rho 3.11 or later on the session's machine, and so do file links; with an older rho, Files says so.
+Both need rho 3.11 or later on the session's machine, and so do file links; with an older rho, they say so.
 
 Both have limits: Files won't open a file over 2 MiB or a binary one, and lists at most 8 MiB of paths. Diff shows at most 8 MiB of changes.
 

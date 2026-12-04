@@ -11,9 +11,10 @@ use crate::ssh::SshLink;
 use crate::{daemon::DaemonError, platform, remote_shell::RemoteShell, server::ServerLink};
 
 /// How long a script that has a deadline may run: a tripwire for a
-/// script stuck on a hung disk. rho-ui's longest, reading the git
-/// repositories of every workspace, took 1.3 s for 133 worktrees (about
-/// 10 ms each), so this leaves room for thousands.
+/// script stuck on a hung disk. It was sized for the longest rho-ui ran,
+/// reading the git repositories of every workspace, which took 1.3 s for
+/// 133 worktrees and now goes through the daemon; the checks of rho that
+/// remain take far less.
 pub(crate) const SCRIPT_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How rho-ui reaches a machine it runs scripts on. Links are equal when
@@ -78,7 +79,7 @@ impl Link {
     }
 
     /// [`Self::run_script`] with no deadline, for a script whose time the
-    /// network and the work set, such as a `git clone`: it ends when the
+    /// network and the work set, such as installing rho: it ends when the
     /// script does, the link does, or the caller drops the future, which
     /// stops the script.
     ///
