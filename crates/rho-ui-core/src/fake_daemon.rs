@@ -350,17 +350,17 @@ use rho_protocol::{
         PendingUpgrade, PermissionModeOptions, QueuePlace, ReasoningLevel, ReasoningOptions,
         Replay, ReplayWindow, Seq, SessionCommand, SessionId, SessionOptions,
         SessionSurfaceActionParams, SessionWorktree, StartedSessionDefaults, SteerId, StreamId,
-        ToolCallId, ToolCallUpdate, TurnId,
+        ToolCallId, ToolCallUpdate, ToolOutputDeferral, TurnId,
     },
     serve_connection, subscription_of, AgentRuntime, AnswerStop, BuildId, CardTone, ChildInfo,
     ChildRole, Choice, ClientEnvironment, CommandAudience, CommandKind, CompactionCounts,
     CompactionId, CompactionStatus, CompactionTrigger, ConfigTable, ContentBlock, Cursor,
     DaemonEnding, DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, EntryId,
     ErrorCode, InputRequest, McpSecretKind, McpSecretSlot, ModelList, PermissionMode, PlanEntry,
-    PlanStatus, ProcessStream, ProtocolVersion, Published, Publisher, Question, Resolution,
-    RestartCost, RetryReason, RpcError, Selection, SessionActivity, SessionAttachAnswer,
-    SessionAttachResponse, SessionEvent, StreamEvent, Subscription, ToolContent, ToolKind,
-    ToolStatus, TurnOutcome, VersionMismatch, WorktreeReport, WorktreeVerdict, PROTOCOL_VERSION,
+    PlanStatus, ProcessStream, ProtocolVersion, Published, Question, Resolution, RestartCost,
+    RetryReason, RpcError, Selection, SessionActivity, SessionAttachAnswer, SessionAttachResponse,
+    SessionEvent, StreamEvent, Subscription, ToolContent, ToolKind, ToolStatus, TurnOutcome,
+    VersionMismatch, WorktreeReport, WorktreeVerdict, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -379,6 +379,7 @@ pub use children::{AGENTS_SESSION, AGENTS_SESSION_TITLE};
 mod config;
 mod config_files;
 mod configured;
+mod deferral;
 mod handoff;
 mod history;
 mod hold;
@@ -416,6 +417,7 @@ pub use configured::{
     ConfiguredList, ConfiguredMethods, ConfiguredRead, McpConfigSeed, INVALID_HOOKS_WORKSPACE,
     MCP_NOTES_SECRET,
 };
+pub use deferral::ToolOutputs;
 pub use history::HistoryPages;
 use history::SavedStart;
 pub use hold::Answers;
@@ -688,6 +690,8 @@ pub struct Script {
     /// Whether "old"'s replay ends with [`CARDS`] and a reply, as rho saved
     /// them.
     pub old_cards: bool,
+    /// Whether "old" ends with a turn whose image and diff rho defers.
+    pub old_outputs: OldOutputs,
     /// Whether the daemon pushes what changes in its job list, or is from
     /// before that.
     pub jobs: JobLists,
@@ -704,6 +708,17 @@ pub struct Script {
     /// How many `rho/provider/list` requests fail before one answers, as
     /// when the daemon's config won't load.
     pub failed_provider_lists: usize,
+}
+
+/// Whether "old" ends with a turn of big tool output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OldOutputs {
+    /// Its turns' output is all small.
+    #[default]
+    Small,
+    /// It ends with a turn whose read and edit carry an image and a diff
+    /// rho defers at 16 KiB, for a client that asks it to.
+    Big,
 }
 
 /// Whether the fake daemon's rho has a conversation model, the agent
@@ -1184,7 +1199,7 @@ impl FakeDaemon {
     /// Whether `rho/session/history` answers, or fails as when the daemon
     /// can't read the session's file.
     pub fn history_pages(&self, pages: HistoryPages) {
-        self.service.lock().history_pages = pages;
+        self.service.lock().on_demand.history = pages;
     }
 
     /// The title session `id` has saved, if it has one.
@@ -2298,7 +2313,7 @@ struct FakeSession {
     /// The messages rho shows but saves no row for, as a `/compact` turn's
     /// prompt and reply: a reset replays them only before their turn saves.
     unreplayed: Vec<MessageId>,
-    publishers: Vec<Publisher>,
+    publishers: Vec<deferral::Follower>,
     /// How many times clients attached to it.
     attaches: usize,
     /// How many of those got only the events after their cursor.
@@ -2470,9 +2485,10 @@ impl FakeSession {
         stream: StreamId,
         after: Option<&Cursor>,
         after_entry: Option<&EntryId>,
-        window: Option<&ReplayWindow>,
+        (window, deferral): (Option<&ReplayWindow>, Option<ToolOutputDeferral>),
         runtimes: RuntimeMethods,
-    ) -> (SessionAttachAnswer, Publisher, Subscription) {
+    ) -> (SessionAttachAnswer, deferral::Follower, Subscription) {
+        let thin = |sent| deferral::thinned(sent, deferral.as_ref());
         let tail = after
             .filter(|after| after.stream == stream && after.seq.0 <= self.live_seq)
             .map(|after| after.seq.0);
@@ -2480,7 +2496,11 @@ impl FakeSession {
         let mut earlier = None;
         let (replay, mut replayed, unmarked) = if let Some(after) = tail {
             self.tails += 1;
-            (Replay::Tail, self.tail(after), None)
+            (
+                Replay::Tail,
+                self.tail(after).into_iter().map(thin).collect(),
+                None,
+            )
         } else {
             let SavedReplay {
                 mut state,
@@ -2493,6 +2513,9 @@ impl FakeSession {
                 let engine = runtimes::engine_event(self.engine());
                 state.insert(1, StreamEvent::new(Seq(0), engine));
             }
+            // A window counts what is sent: deferred items as their
+            // placeholders.
+            let conversation: Vec<StreamEvent> = conversation.into_iter().map(thin).collect();
             let start = history::saved_start(&conversation, unmarked.as_ref(), after_entry, window);
             let (replay, at) = match start {
                 SavedStart::After(entry, at) => {
@@ -2571,7 +2594,8 @@ impl FakeSession {
             answer = answer.with_earlier(entry);
         }
         let (publisher, subscription) = subscription_of(BACKLOG, replayed);
-        (answer, publisher, subscription)
+        let follower = deferral::Follower::new(publisher, deferral);
+        (answer, follower, subscription)
     }
 
     /// The events after seq `after`, as they were published: the `n`th
@@ -3405,6 +3429,9 @@ fn old_session(script: &Script) -> FakeSession {
         old.say_cards("old-cards", cards::Sender::Typed);
         old.say("old-cards", "One test fails; the rest is good news.");
     }
+    if script.old_outputs == OldOutputs::Big {
+        deferral::big_outputs(&mut old);
+    }
     old.reload();
     old
 }
@@ -3578,6 +3605,28 @@ fn grep_lines(n: usize) -> Vec<String> {
     lines
 }
 
+/// What clients fetch on demand, history pages and deferred tool output:
+/// how the fake answers, and how often it was asked.
+#[derive(Debug)]
+struct OnDemand {
+    /// Whether `rho/session/history` answers ([`FakeDaemon::history_pages`]).
+    history: HistoryPages,
+    /// How `rho/session/tool_output` answers ([`FakeDaemon::tool_outputs`]).
+    outputs: ToolOutputs,
+    /// How many `rho/session/tool_output` requests came.
+    output_reads: usize,
+}
+
+impl Default for OnDemand {
+    fn default() -> Self {
+        Self {
+            history: HistoryPages::Served,
+            outputs: ToolOutputs::Served,
+            output_reads: 0,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct State {
     sessions: BTreeMap<String, FakeSession>,
@@ -3677,8 +3726,8 @@ struct State {
     mcp: FakeMcp,
     /// The answers a test holds; see [`FakeDaemon::hold`].
     answer_holds: Holds,
-    /// Whether `rho/session/history` answers ([`FakeDaemon::history_pages`]).
-    history_pages: HistoryPages,
+    /// How history pages and deferred output are answered.
+    on_demand: OnDemand,
     configured: FakeConfigured,
     plugins: FakePlugins,
     /// Restart as the next prompt arrives; see
@@ -3860,7 +3909,7 @@ impl State {
             reports: FakeReports::new(script.reports),
             mcp: FakeMcp::new(&script),
             answer_holds: Holds::default(),
-            history_pages: HistoryPages::Served,
+            on_demand: OnDemand::default(),
             configured: FakeConfigured::new(&script),
             plugins: FakePlugins::new(&script),
             restart_at_prompt: false,

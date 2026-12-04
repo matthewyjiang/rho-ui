@@ -18,7 +18,7 @@ use rho_ui_core::fake_sshd::FakeSshd;
 /// link is down waits, and runs once when it is back.
 #[test]
 fn a_remote_session_carries_on_across_a_stalled_and_a_dropped_link() {
-    let (_dir, remote, sshd, mut ui) = open_old_on_box("reconnect");
+    let (_dir, remote, sshd, mut ui) = open_old_on_box("reconnect", Script::default());
     let there = MachineId::remote("box");
     let entries = ui.session().entries().len();
     let waiting = |ui: &mut Harness| {
@@ -106,7 +106,7 @@ fn a_remote_session_carries_on_across_a_stalled_and_a_dropped_link() {
 /// that link, once it moves again.
 #[test]
 fn a_message_sent_during_a_stall_goes_once_the_link_moves_again() {
-    let (_dir, remote, sshd, mut ui) = open_old_on_box("reconnect-stall");
+    let (_dir, remote, sshd, mut ui) = open_old_on_box("reconnect-stall", Script::default());
 
     // No fresh link gets through: the redial waits on the test's clock.
     sshd.unreachable();
@@ -240,7 +240,7 @@ fn a_follow_up_waiting_out_a_stall_can_be_taken_back() {
 fn stall_after_a_subagent(
     name: &'static str,
 ) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness, String) {
-    let (dir, remote, sshd, mut ui) = open_old_on_box(name);
+    let (dir, remote, sshd, mut ui) = open_old_on_box(name, Script::default());
     let parent = ui.session().id().clone();
     ui.send("subagent");
     ui.wait_for_session("the turn to end with its subagent running", |session| {
@@ -263,13 +263,17 @@ fn stall_after_a_subagent(
     (dir, remote, sshd, ui, child)
 }
 
-/// Opens UI test `name` with remote machine "box" behind a fake sshd, and
-/// session "old" there open: the fake daemon there, the sshd, and the
-/// folder they live in, which must outlast the test.
-fn open_old_on_box(name: &'static str) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness) {
+/// Opens UI test `name` with remote machine "box" behind a fake sshd, its
+/// daemon started with `script`, and session "old" there open: the fake
+/// daemon there, the sshd, and the folder they live in, which must outlast
+/// the test.
+pub(super) fn open_old_on_box(
+    name: &'static str,
+    script: Script,
+) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
-    let remote = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(script);
     install_rho(&home, &remote);
     let sshd = FakeSshd::start(&home);
     let mut settings = Settings::default();

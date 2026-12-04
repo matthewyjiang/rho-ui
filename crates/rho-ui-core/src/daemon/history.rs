@@ -51,8 +51,11 @@ impl Daemon {
         session: &SessionId,
         through: &Earlier,
     ) -> Result<HistoryPage, HistoryError> {
-        let params =
+        let mut params =
             SessionHistoryParams::new(session.to_wire(), through.0.clone(), HISTORY_PAGE_BYTES);
+        if let Some(deferral) = self.deferral() {
+            params = params.with_defer_tool_output(deferral);
+        }
         let page = self
             .client
             .request::<methods::SessionHistory>(&params)

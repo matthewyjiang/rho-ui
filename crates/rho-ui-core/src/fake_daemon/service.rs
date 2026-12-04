@@ -16,8 +16,9 @@ use rho_protocol::{
         SessionListParams, SessionListResponse, SessionObserveQuery, SessionRenameParams,
         SessionRenameResponse, SessionReportParams, SessionReportResponse, SessionRewindParams,
         SessionRewindPreviewParams, SessionRewindPreviewResponse, SessionRewindResponse,
-        SessionSummary, SessionTreeParams, SessionTreeResponse, SessionUnsteerParams,
-        SessionUnsteerResponse, StreamId,
+        SessionSummary, SessionToolOutputParams, SessionToolOutputResponse, SessionTreeParams,
+        SessionTreeResponse, SessionUnsteerParams, SessionUnsteerResponse, StreamId,
+        ToolOutputItem,
     },
     AgentRuntime, ApprovalAsk, ApprovalSource, Ask, AuthChooseStoreParams, AuthChooseStoreResponse,
     AuthKeyParams, AuthKeyResponse, AuthListParams, AuthListResponse, AuthLoginCancelParams,
@@ -52,12 +53,12 @@ use rho_protocol::{
     SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
     SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
     SessionSearchResponse, SessionSteerQuery, SessionSteerResponse, SessionSurfaceActionParams,
-    SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, Subscription,
-    SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
+    SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, StreamEvent,
+    Subscription, SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
     SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
     SyncRecipientParams, SyncRecipientResponse, SyncRevertParams, SyncRevertResponse,
-    SyncStatusParams, SyncStatusResponse, ToolKind, ToolStatus, TurnOutcome, UnsteerOutcome,
-    WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
+    SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus, TurnOutcome,
+    UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
 };
 
 use rho_protocol::{methods::CONVERSATION_MODEL, ProviderListParams, ProviderListResponse};
@@ -1013,6 +1014,7 @@ impl Service for Fake {
             features.insert(DaemonFeature::StartedSessionRuntimes);
         }
         features.insert(DaemonFeature::ReplayWindows);
+        features.insert(DaemonFeature::DeferredToolOutput);
         features
     }
 
@@ -1370,14 +1372,14 @@ impl Service for Fake {
             ));
         }
         session.attaches += 1;
-        let (response, publisher, subscription) = session.follow(
+        let (response, follower, subscription) = session.follow(
             self.stream(session.stream_generation),
             params.after.as_ref(),
             query.after_entry.as_ref(),
-            query.window.as_ref(),
+            (query.window.as_ref(), query.defer_tool_output),
             runtimes,
         );
-        session.publishers.push(publisher);
+        session.publishers.push(follower);
         Ok((response, subscription))
     }
 
@@ -1396,17 +1398,17 @@ impl Service for Fake {
         // A session observed unloaded has no stream: it resumes after a
         // saved entry, or replays whole.
         let after = params.after.as_ref().filter(|_| loaded);
-        let (response, publisher, subscription) = session.follow(
+        let (response, follower, subscription) = session.follow(
             self.stream(session.stream_generation),
             after,
             query.after_entry.as_ref(),
-            query.window.as_ref(),
+            (query.window.as_ref(), query.defer_tool_output),
             runtimes,
         );
         if loaded {
-            session.publishers.push(publisher);
+            session.publishers.push(follower);
         } else {
-            publisher.close(DetachReason::NotLoaded);
+            follower.close(DetachReason::NotLoaded);
         }
         Ok((response, subscription))
     }
@@ -1424,6 +1426,10 @@ impl Service for Fake {
                 unmarked,
                 ..
             } = session.saved_replay();
+            let conversation: Vec<StreamEvent> = conversation
+                .into_iter()
+                .map(|sent| super::deferral::thinned(sent, params.defer_tool_output.as_ref()))
+                .collect();
             let page = super::history::page(
                 &conversation,
                 unmarked.as_ref(),
@@ -1433,13 +1439,55 @@ impl Service for Fake {
             (page, wait)
         };
         hold::released(wait).await?;
-        if self.lock().history_pages == super::HistoryPages::Refused {
+        if self.lock().on_demand.history == super::HistoryPages::Refused {
             return Err(RpcError::new(
                 ErrorCode::InternalError,
                 "the session's file could not be read",
             ));
         }
         page
+    }
+
+    async fn session_tool_output(
+        &self,
+        params: SessionToolOutputParams,
+    ) -> Result<SessionToolOutputResponse, RpcError> {
+        let (found, wait) = {
+            let mut state = self.lock();
+            state.on_demand.output_reads += 1;
+            let wait = state.answer_holds.of(Answers::ToolOutputs).arrive();
+            let session = state.session(&params.session)?;
+            let found: Vec<_> = params
+                .items
+                .iter()
+                .map(|item| (item.clone(), super::deferral::find(&session.history, item)))
+                .collect();
+            (found, wait)
+        };
+        hold::released(wait).await?;
+        let outputs = self.lock().on_demand.outputs;
+        let gone: Vec<_> = found
+            .iter()
+            .filter(|(_, content)| content.is_none() || outputs == super::ToolOutputs::Gone)
+            .map(|(item, _)| item.clone())
+            .collect();
+        if outputs == super::ToolOutputs::Failing {
+            return Err(RpcError::new(
+                ErrorCode::InternalError,
+                "the session's file could not be read",
+            ));
+        }
+        if !gone.is_empty() {
+            let data = serde_json::to_value(ToolOutputGone::new(gone)).unwrap_or_default();
+            return Err(
+                RpcError::new(ErrorCode::ToolOutputGone, "the output is gone").with_data(data),
+            );
+        }
+        let items = found
+            .into_iter()
+            .filter_map(|(item, content)| Some(ToolOutputItem::new(item, content?)))
+            .collect();
+        Ok(SessionToolOutputResponse::new(items))
     }
 
     async fn session_background_stop(

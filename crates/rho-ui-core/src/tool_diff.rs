@@ -9,7 +9,10 @@ use std::{
 
 use rho_protocol::ToolContent as Wire;
 
-use crate::{prompt::Image, session::ToolContent};
+use crate::{
+    prompt::Image,
+    session::{Deferred, ToolContent},
+};
 
 /// How long one tool-card diff may take. It runs on the UI thread, in
 /// [`crate::Session::apply`] and again for each diff an attach replays, and
@@ -135,6 +138,7 @@ pub(crate) fn tool_contents(content: Vec<Wire>, workspace: Option<&Path>) -> Vec
                 let patch = git_patch(&path, &change, workspace);
                 Some(ToolContent::Diff { path, patch })
             }
+            Wire::Deferred(item) => Some(ToolContent::Deferred(Deferred::from_wire(item))),
             // A move, paired above or else shown by its diffs; a process,
             // which the background list shows; and what a newer rho sends.
             _ => None,
