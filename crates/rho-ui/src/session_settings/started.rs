@@ -8,7 +8,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
-    v_flex, ActiveTheme as _, Sizable as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -16,10 +16,11 @@ use gpui_kit::{
     SharedString, Styled as _, WeakEntity,
 };
 use rho_ui_core::{
-    Choices, ModelChoice, ModelRef, SessionOptions, StartedMode, StartedSessionChange,
+    Choices, ModelChoice, ModelRef, Runtime, SessionOptions, StartedMode, StartedSessionChange,
     StartedSessionDefaults,
 };
 
+use super::model_list::glyph;
 use super::panel::band;
 use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
 use crate::design::{space, TOOL};
@@ -38,14 +39,47 @@ pub(super) enum Applies {
     WhenTurnEnds,
 }
 
-/// The scope switch's label: what it chooses for, and the model the
-/// sessions open on.
-pub(super) fn tab_label(started: &StartedSessionDefaults, offered: &[ModelChoice]) -> SharedString {
-    let model = started.model().map_or_else(
-        || SharedString::from(DEFAULT),
-        |model| model_name(model, offered),
-    );
-    format!("Sessions it starts · {model}").into()
+/// What the sessions a session starts open with, as the panel names it.
+pub(super) struct Shown {
+    pub(super) defaults: StartedSessionDefaults,
+    /// Their model: its label, or `Default` for their runtime's.
+    pub(super) model: SharedString,
+    /// Why their runtime can't run on the session's machine, in the
+    /// daemon's words: each of them fails to start.
+    pub(super) unavailable: Option<SharedString>,
+}
+
+/// The scope switch's label: what it chooses for, and what the sessions
+/// run on, the runtime named when it isn't rho's.
+pub(super) fn tab_label(shown: &Shown) -> SharedString {
+    match shown.defaults.runtime() {
+        Some(Runtime::Rho) => format!("{TAB} · {}", shown.model),
+        Some(runtime) => format!("{TAB} · {} · {}", runtime.label(), shown.model),
+        None => format!("{TAB} · another runtime"),
+    }
+    .into()
+}
+
+/// What the scope switch's tab for them chooses for.
+const TAB: &str = "Sessions it starts";
+
+/// The tab's content: [`tab_label`], with the runtime as its glyph rather
+/// than its name, which leaves the model more of the tab.
+pub(super) fn tab_content(shown: &Shown) -> AnyElement {
+    match shown.defaults.runtime() {
+        Some(runtime) if runtime != Runtime::Rho => h_flex()
+            .min_w_0()
+            .gap(space::PART)
+            .child(format!("{TAB} ·"))
+            .child(Icon::new(glyph(runtime)).xsmall().flex_shrink_0())
+            .child(div().min_w_0().truncate().child(shown.model.clone()))
+            .into_any_element(),
+        _ => div()
+            .min_w_0()
+            .truncate()
+            .child(tab_label(shown))
+            .into_any_element(),
+    }
 }
 
 /// `model` by its label among `offered`, else its id.
@@ -58,10 +92,10 @@ pub(super) fn model_name(model: &ModelRef, offered: &[ModelChoice]) -> SharedStr
 }
 
 /// The band under the list: the mode the sessions open in, with a warning
-/// for a mode the daemon reports as unknown, and a note while a change
-/// waits for the turn to end.
+/// for a mode the daemon reports as unknown or a runtime that can't run
+/// here, and a note while a change waits for the turn to end.
 pub(super) fn render_band(
-    started: &StartedSessionDefaults,
+    shown: &Shown,
     applies: Applies,
     options: &SessionOptions,
     availability: Availability,
@@ -69,6 +103,7 @@ pub(super) fn render_band(
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
+    let started = &shown.defaults;
     v_flex()
         .border_t_1()
         .border_color(theme.border)
@@ -92,6 +127,9 @@ pub(super) fn render_band(
                 theme.warning,
             ))
         })
+        .when_some(shown.unavailable.clone(), |this, why| {
+            this.child(note("config-started-unavailable", why, theme.warning))
+        })
         .when(applies == Applies::WhenTurnEnds, |this| {
             this.child(note(
                 "config-started-waiting",
@@ -101,14 +139,17 @@ pub(super) fn render_band(
         })
 }
 
-/// One line of small text under the band's controls, in `color`.
-fn note(id: &'static str, text: &'static str, color: Hsla) -> impl IntoElement {
-    h_flex()
+/// Small text under the band's controls, in `color`.
+fn note(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> impl IntoElement {
+    // A div, not a label row, so a long reason wraps in the panel.
+    div()
         .id(id)
         .test_support()
         .px(space::SIBLING)
         .pb(space::SIBLING)
-        .child(Label::new(text).text_xs().text_color(color))
+        .text_xs()
+        .text_color(color)
+        .child(text.into())
 }
 
 /// The button naming the mode the sessions this one starts open in, with a

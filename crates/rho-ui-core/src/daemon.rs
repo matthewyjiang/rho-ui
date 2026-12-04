@@ -397,6 +397,16 @@ impl DaemonInfo {
     pub fn steers_with_attachments(&self) -> bool {
         self.features.contains(&DaemonFeature::SteerAttachments)
     }
+
+    /// Whether the sessions a session starts can run on another runtime
+    /// than rho's own loop (`started_session_runtimes`): it takes
+    /// [`StartedSessionChange::Model`] on another runtime. An earlier daemon
+    /// refuses that, and
+    /// starts them on rho's loop.
+    pub fn chooses_started_runtimes(&self) -> bool {
+        self.features
+            .contains(&DaemonFeature::StartedSessionRuntimes)
+    }
 }
 
 /// rho's built-in agent that runs a goal through other sessions it starts,
@@ -1688,7 +1698,8 @@ impl Daemon {
 
     /// Gives session `id`, which has chosen nothing for the sessions it
     /// starts, the parts `wanted` chose, such as another session's: the
-    /// mode, then the model. An unknown mode is not copied.
+    /// mode, then the runtime and model. An unknown mode or runtime is not
+    /// copied.
     ///
     /// # Errors
     ///
@@ -1711,9 +1722,16 @@ impl Daemon {
                 // Nothing chosen, or a mode this client can't name.
             }
         }
-        if let Some(model) = wanted.model() {
-            self.set_started_session_default(id, StartedSessionChange::Model(Some(model.clone())))
-                .await?;
+        // rho's loop on the config's model is what nothing chosen means.
+        let chosen = match (wanted.runtime(), wanted.model()) {
+            (Some(Runtime::Rho), None) | (None, _) => None,
+            (Some(runtime), model) => Some(StartedSessionChange::Model {
+                runtime,
+                model: model.cloned(),
+            }),
+        };
+        if let Some(change) = chosen {
+            self.set_started_session_default(id, change).await?;
         }
         Ok(())
     }

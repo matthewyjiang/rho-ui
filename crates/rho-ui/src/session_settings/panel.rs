@@ -19,10 +19,10 @@ use gpui_kit::{
     KeyDownEvent, ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _,
     Styled as _, WeakEntity, Window,
 };
-use rho_ui_core::{Choices, OptionChange, ReasoningLevel, SessionOptions, StartedSessionDefaults};
+use rho_ui_core::{Choices, OptionChange, ReasoningLevel, SessionOptions};
 
 use super::model_list::ModelList;
-use super::started::{self, Applies};
+use super::started::{self, Applies, Shown};
 use super::{choice_menu, Availability, Change, MenuChoice, Picking, SessionSettings};
 use crate::design::{space, TOOL};
 
@@ -34,6 +34,10 @@ pub(super) const PANEL_WIDTH: Rems = Rems(26.);
 /// The panel's edge to its parts: the list's rows, the search field and
 /// the bands, whose hairlines it insets alike.
 pub(super) const PANEL_INSET: Rems = space::PART;
+
+/// The width of the switch's tab for the session's own model: "This
+/// session" at `text_sm`, with the tab's padding.
+const OWN_TAB: Rems = Rems(7.);
 
 /// The height of the model list, with its search field: ten rows.
 const LIST_HEIGHT: Rems = Rems(22.);
@@ -62,7 +66,7 @@ pub(super) fn band() -> Div {
 pub(super) struct Panel {
     /// The switch over the list, while the sessions it starts can be
     /// chosen for: their choice, and whose model the list picks.
-    pub(super) started: Option<(StartedSessionDefaults, Picking)>,
+    pub(super) started: Option<(Shown, Picking)>,
     pub(super) applies: Applies,
     pub(super) availability: Availability,
     /// The session's runtime sets its model's reasoning and fast mode
@@ -93,7 +97,7 @@ pub(super) fn render_panel(
             }
         })
         .when_some(panel.started.as_ref(), |this, (started, picking)| {
-            this.child(scope_switch(*picking, started, options, settings, window))
+            this.child(scope_switch(*picking, started, settings, window))
         })
         .child(
             div()
@@ -121,39 +125,44 @@ pub(super) fn render_panel(
 /// starts', whose tab names their model.
 fn scope_switch(
     picking: Picking,
-    started: &StartedSessionDefaults,
-    options: &SessionOptions,
+    started: &Shown,
     settings: &WeakEntity<SessionSettings>,
     window: &Window,
 ) -> impl IntoElement {
     let settings = settings.clone();
-    // Each tab takes half the bar, and a long model name gives way.
-    let half = rems((PANEL_WIDTH.0 - 2. * PANEL_INSET.0) / 2.).to_pixels(window.rem_size());
-    let tab = |id: &'static str, label: SharedString| {
-        Tab::new().flex_1().child(
+    // This session's tab fits its label; the other takes the rest of the
+    // bar, where a long model name gives way.
+    let rest = rems(PANEL_WIDTH.0 - 2. * PANEL_INSET.0 - 2. * space::PART.0 - OWN_TAB.0)
+        .to_pixels(window.rem_size());
+    let tab = |id: &'static str, label: SharedString, content: AnyElement| {
+        Tab::new().child(
             div()
                 .id(id)
                 .test_support()
-                .aria_label(label.clone())
+                .aria_label(label)
                 .min_w_0()
-                .truncate()
-                .child(label),
+                .child(content),
         )
     };
+    let own: SharedString = "This session".into();
     div().p(space::PART).child(
         TabBar::new("config-scope")
             .segmented()
             .w_full()
-            .max_width(half)
+            .max_width(rest)
             .selected_index(match picking {
                 Picking::Own => 0,
                 Picking::Started => 1,
             })
-            .child(tab("config-scope-own", "This session".into()))
-            .child(tab(
-                "config-scope-started",
-                started::tab_label(started, options.model().available()),
-            ))
+            .child(tab("config-scope-own", own.clone(), own.into_any_element()).w(OWN_TAB))
+            .child(
+                tab(
+                    "config-scope-started",
+                    started::tab_label(started),
+                    started::tab_content(started),
+                )
+                .flex_1(),
+            )
             .on_click(move |ix: &usize, window, cx| {
                 let picking = if *ix == 0 {
                     Picking::Own

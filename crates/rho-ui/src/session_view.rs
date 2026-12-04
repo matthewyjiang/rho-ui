@@ -2106,7 +2106,7 @@ impl SessionView {
             settings.sync(self.session.options(), window, cx);
             settings.set_engine(self.session.engine(), window, cx);
             settings.sync_started(self.session.started_session_defaults(), window, cx);
-            settings.set_allowed(allowed, cx);
+            settings.set_allowed(allowed, window, cx);
             settings.set_turn(turn, cx);
         });
         let dirs_refused = self

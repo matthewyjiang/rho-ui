@@ -76,7 +76,7 @@ use super::{
     report,
     runtimes::{self, RuntimeMethods},
     shell_card, shell_output,
-    started::StartedChange,
+    started::{StartedChange, StartedRuntimes},
     steers, surface, Card, FakeSession, JobLists, SessionLists, Settings, Started, State, Turn,
     AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
@@ -1008,6 +1008,9 @@ impl Service for Fake {
         if state.steers.reads_attachments() {
             features.insert(DaemonFeature::SteerAttachments);
         }
+        if state.started_runtimes == StartedRuntimes::Any {
+            features.insert(DaemonFeature::StartedSessionRuntimes);
+        }
         features
     }
 
@@ -1316,13 +1319,22 @@ impl Service for Fake {
         let answered = {
             let mut state = self.lock();
             state.allow_change(&params.session, &params.change)?;
+            if let SessionChange::StartedSessionRuntime { runtime, model } = &params.change {
+                state.check_started_runtime(*runtime, model.as_ref())?;
+            }
             let session = state.session(&params.session)?;
             match params.change {
                 SessionChange::StartedSessionPermissionMode { mode } => {
                     session.change_started(StartedChange::Mode(mode))
                 }
                 SessionChange::StartedSessionModel { model } => {
-                    session.change_started(StartedChange::Model(model))
+                    session.change_started(StartedChange::Model {
+                        runtime: AgentRuntime::Rho,
+                        model,
+                    })
+                }
+                SessionChange::StartedSessionRuntime { runtime, model } => {
+                    session.change_started(StartedChange::Model { runtime, model })
                 }
                 SessionChange::ModelAfterCompaction { model, .. } => {
                     session.model_after_compaction(model)

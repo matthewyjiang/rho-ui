@@ -56,7 +56,10 @@ use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
 use crate::rho_settings::{Loaded, RhoSettings};
 pub(crate) use model_list::Scope;
-use model_list::{set_refresh, Catalog, Listing, ModelList, Pick, Runtimes, SearchRefresh, Target};
+use model_list::{
+    set_refresh, Catalog, Listing, ModelList, Pick, Runtimes, SearchRefresh, StartedRuntimes,
+    Target,
+};
 use panel::{render_panel, Panel, PANEL_INSET};
 use started::Applies;
 
@@ -107,8 +110,7 @@ enum Picking {
 enum RuntimeList {
     /// It hasn't answered yet.
     Listing,
-    /// It lists none: a daemon before rho 3.10, one whose list failed, or a
-    /// lead's picker, which never asks.
+    /// It lists none: a daemon before rho 3.10, or one whose list failed.
     Unsupported,
     Listed(Listed),
 }
@@ -214,10 +216,7 @@ impl SessionSettings {
             started_shown: None,
             models: None,
             scope,
-            runtimes: match scope {
-                Scope::Lead => RuntimeList::Unsupported,
-                Scope::Draft | Scope::Session => RuntimeList::Listing,
-            },
+            runtimes: RuntimeList::Listing,
             picking: Picking::Own,
             config: None,
             engine: Engine::default(),
@@ -233,10 +232,8 @@ impl SessionSettings {
     /// grouped by runtime. A daemon before rho 3.10 lists none, and the
     /// picker keeps the session's own models alone; a first list that
     /// fails does too, and a later one keeps the runtimes listed before.
+    /// A lead lists them for the sessions it starts alone.
     fn list_runtimes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.scope == Scope::Lead {
-            return;
-        }
         let daemon = self.daemon.clone();
         cx.spawn_in(window, async move |this, cx| {
             let listed = match daemon.list_runtimes().await {
@@ -324,23 +321,47 @@ impl SessionSettings {
     /// shows it, where it lists the model; else the options'.
     fn model_label<'a>(&'a self, options: &'a SessionOptions) -> Option<&'a str> {
         let current = options.model().current();
-        let runtime = self.runtime();
-        let listed = match &self.runtimes {
+        self.listed_models(self.runtime())
+            .iter()
+            .find(|choice| choice.model() == current)
+            .or_else(|| options.model().current_choice())
+            .map(ModelChoice::label)
+    }
+
+    /// What the daemon listed of `runtime`, once it has.
+    fn runtime_info(&self, runtime: Runtime) -> Option<&RuntimeInfo> {
+        match &self.runtimes {
             RuntimeList::Listed(listed) => listed
                 .runtimes
                 .iter()
-                .filter(|info| info.runtime() == runtime)
-                .find_map(|info| match info.models() {
-                    RuntimeModels::Listed { models, .. } => {
-                        models.iter().find(|choice| choice.model() == current)
-                    }
-                    RuntimeModels::Session | RuntimeModels::Unlisted => None,
-                }),
+                .find(|info| info.runtime() == runtime),
             RuntimeList::Listing | RuntimeList::Unsupported => None,
-        };
-        listed
-            .or_else(|| options.model().current_choice())
-            .map(ModelChoice::label)
+        }
+    }
+
+    /// The model `started` opens on: its own, or, on another runtime that
+    /// lists its models, the one the runtime names its default. `None` for
+    /// a default rho-ui can't name: rho's loop's, the config's, is named on
+    /// its own row.
+    fn started_model(&self, started: &StartedSessionDefaults) -> Option<ModelRef> {
+        let runtime = started.runtime()?;
+        started.model().cloned().or_else(|| {
+            match self.runtime_info(runtime).map(RuntimeInfo::models) {
+                Some(RuntimeModels::Listed { default, .. }) if runtime != Runtime::Rho => {
+                    Some(default.clone())
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// The models the daemon lists for `runtime` before a session runs on
+    /// it, with their labels: none for rho's loop, whose are the session's.
+    fn listed_models(&self, runtime: Runtime) -> &[ModelChoice] {
+        match self.runtime_info(runtime).map(RuntimeInfo::models) {
+            Some(RuntimeModels::Listed { models, .. }) => models,
+            Some(RuntimeModels::Session | RuntimeModels::Unlisted) | None => &[],
+        }
     }
 
     /// The session's runtime: as its engine says, else the one it was
@@ -356,6 +377,31 @@ impl SessionSettings {
         self.started_shown
             .as_ref()
             .filter(|_| self.engine.unavailable(Capability::Delegation).is_none())
+    }
+
+    /// How the panel names `started`: its model's label, as the runtime it
+    /// runs on lists it, and why that runtime can't run here, if it can't.
+    fn started_view(&self, started: &StartedSessionDefaults) -> started::Shown {
+        let runtime = started.runtime();
+        let offered = match runtime {
+            Some(Runtime::Rho) => self
+                .shown
+                .as_ref()
+                .map_or(&[][..], |options| options.model().available()),
+            Some(runtime) => self.listed_models(runtime),
+            None => &[],
+        };
+        started::Shown {
+            defaults: started.clone(),
+            model: self.started_model(started).map_or_else(
+                || "Default".into(),
+                |model| started::model_name(&model, offered),
+            ),
+            unavailable: runtime
+                .and_then(|runtime| self.runtime_info(runtime))
+                .and_then(RuntimeInfo::unavailable)
+                .map(|why| why.to_owned().into()),
+        }
     }
 
     /// The sessions it starts' choice, while the list picks for them.
@@ -380,7 +426,13 @@ impl SessionSettings {
         };
         let target = match self.picking_started() {
             Some(started) => Target::Started {
-                chosen: started.model().cloned(),
+                runtime: started.runtime(),
+                model: self.started_model(started),
+                runtimes: if self.daemon.info().chooses_started_runtimes() {
+                    StartedRuntimes::Any
+                } else {
+                    StartedRuntimes::RhoOnly
+                },
                 default: self
                     .config
                     .as_ref()
@@ -388,6 +440,11 @@ impl SessionSettings {
                     .map(|config| started::model_name(&config, model.available())),
             },
             None => Target::Session,
+        };
+        // A lead runs on rho's loop alone: its own list is rho's models.
+        let runtimes = match (self.scope, &target) {
+            (Scope::Lead, Target::Session) => Listing::None,
+            _ => runtimes,
         };
         Some(Catalog {
             current: model.current().clone(),
@@ -483,10 +540,17 @@ impl SessionSettings {
         self.daemon = daemon;
     }
 
-    pub(crate) fn set_allowed(&mut self, allowed: Availability, cx: &mut Context<'_, Self>) {
+    /// Says whether the owner lets the user change settings; the list takes
+    /// picks only while it does.
+    pub(crate) fn set_allowed(
+        &mut self,
+        allowed: Availability,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.allowed != allowed {
             self.allowed = allowed;
-            cx.notify();
+            self.show_catalog(window, cx);
         }
     }
 
@@ -699,7 +763,7 @@ impl SessionSettings {
         let panel = Panel {
             started: settings
                 .started_controls()
-                .map(|started| (started.clone(), settings.picking)),
+                .map(|started| (settings.started_view(started), settings.picking)),
             applies: settings.started_applies(),
             availability: settings.availability(),
             sets_own_reasoning: settings
@@ -799,7 +863,7 @@ fn setting_name(change: &Change) -> &'static str {
         Change::Own(OptionChange::Reasoning(_)) => "reasoning",
         Change::Own(OptionChange::FastMode(_)) => "fast mode",
         Change::Started(StartedSessionChange::PermissionMode(_)) => "the started sessions' mode",
-        Change::Started(StartedSessionChange::Model(_)) => "the started sessions' model",
+        Change::Started(StartedSessionChange::Model { .. }) => "the started sessions' model",
     }
 }
 
@@ -922,8 +986,8 @@ fn new_model_picker(
                     }
                     // The panel stays open on the tab, which names the
                     // choice.
-                    Pick::Started(model) => this.request(
-                        Change::Started(StartedSessionChange::Model(model)),
+                    Pick::Started { runtime, model } => this.request(
+                        Change::Started(StartedSessionChange::Model { runtime, model }),
                         window,
                         cx,
                     ),

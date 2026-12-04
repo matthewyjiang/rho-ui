@@ -5,7 +5,7 @@
 
 use rho_ui_core::fake_daemon::{
     runtimes::{ANTIGRAVITY_UNAVAILABLE, LOST_PROMPT},
-    Antigravity, RuntimeMethods,
+    Antigravity, RuntimeMethods, StartedRuntimes,
 };
 use rho_ui_core::Runtime;
 
@@ -301,4 +301,125 @@ fn a_draft_moved_to_another_machine_opens_on_rho() {
     assert_eq!(remote.asked_runtime(), None, "no runtime goes to the box");
     // The box's daemon lasts the test.
     drop(remote);
+}
+
+/// Opens "old"'s settings panel on the sessions it starts, once the
+/// daemon has listed its runtimes: the session's own list folds the others.
+fn open_started_tab(ui: &mut Harness) {
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-old")
+    });
+    ui.click("session-local-old");
+    ui.wait_until("the session settings, open to change", |window, _, _| {
+        is_usable(window, "config-panel")
+    });
+    ui.click("config-panel");
+    ui.wait_until("the switch, the runtimes listed", |window, _, _| {
+        is_visible(window, "config-scope-started")
+            && is_visible(window, "model-runtime-claude-code")
+    });
+    ui.click("config-scope-started");
+}
+
+/// The sessions a session starts can run on another runtime: the started
+/// tab lists every runtime's models, and a pick sends the runtime and model
+/// together. A saved runtime this machine can't run says why, as each
+/// start would fail; the runtime itself is greyed out. Default puts them
+/// back on rho's loop.
+#[test]
+fn the_sessions_a_session_starts_can_run_on_another_runtime() {
+    let script = Script {
+        antigravity: Antigravity::Missing,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("started-runtimes", script);
+    let old = SessionId::from("old");
+    ui.fake().save_started_runtime(&old, Runtime::Antigravity);
+    let started = |session: &Session| session.started_session_defaults().cloned();
+    let tab = |window: &Window| label_of(window, "config-scope-started");
+    open_started_tab(&mut ui);
+    ui.wait_until("the saved runtime, and why it can't run", |window, _, _| {
+        tab(window).as_deref() == Some("Sessions it starts · Antigravity · Default")
+            && is_visible(window, "config-started-unavailable")
+            && is_visible(window, "model-claude-code/sonnet")
+    });
+    shoot_settled(&mut ui, "unavailable");
+
+    ui.click("model-claude-code/sonnet");
+    let sonnet = StartedSessionDefaults::new(StartedMode::Default, Some(claude("sonnet")))
+        .on(Runtime::ClaudeCode);
+    ui.wait_for_session("Sonnet on Claude Code", |session| {
+        started(session).as_ref() == Some(&sonnet)
+    });
+    ui.wait_until("the tab naming it, the warning gone", |window, _, _| {
+        tab(window).as_deref() == Some("Sessions it starts · Claude Code · Sonnet")
+            && !is_visible(window, "config-started-unavailable")
+    });
+    shoot_settled(&mut ui, "chosen");
+
+    // Antigravity can't run here: its models aren't offered.
+    ui.act(|window, cx| window.input("antigravity", cx));
+    ui.wait_until("Antigravity's reason", |window, _, _| {
+        is_visible(window, "model-reason-antigravity")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "model-antigravity-default")));
+
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+    });
+    ui.click("model-started-default");
+    ui.wait_for_session("back on rho's loop", |session| {
+        started(session) == Some(StartedSessionDefaults::default())
+    });
+}
+
+/// A daemon that can't start sessions on another runtime offers only rho's
+/// models for them.
+#[test]
+fn an_older_daemon_starts_sessions_on_rhos_loop_alone() {
+    let script = Script {
+        started_runtimes: StartedRuntimes::RhoOnly,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("started-rho-only", script);
+    open_started_tab(&mut ui);
+    ui.wait_until("rho's models", |window, _, _| {
+        is_visible(window, "model-fake/large")
+    });
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "model-runtime-claude-code"));
+        assert!(!is_visible(window, "model-runtime-antigravity"));
+    });
+}
+
+/// A lead runs on rho's own loop alone, so its own list is rho's models;
+/// the sessions it starts can still run on another runtime.
+#[test]
+fn a_leads_draft_offers_other_runtimes_for_the_sessions_it_starts() {
+    let rho_home = tempfile::tempdir().expect("a rho home");
+    let daemon = FakeDaemon::start(Script::default());
+    let machines = Machines {
+        rho_home: Some(rho_home.path().to_path_buf()),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("lead-runtimes", daemon.target(), Some(daemon), machines);
+    ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new-lead"));
+    ui.click("new-lead");
+    ui.wait_until("the lead's draft", |_, cx, app| {
+        app.draft()
+            .is_some_and(|draft| draft.read(cx).session_key().is_some())
+    });
+    ui.click("config-panel");
+    ui.wait_until("the switch", |window, _, _| {
+        is_visible(window, "config-scope-started")
+    });
+    ui.click("config-scope-started");
+    ui.wait_until("Claude Code for the sessions it starts", |window, _, _| {
+        is_visible(window, "model-claude-code/sonnet")
+    });
+    ui.click("config-scope-own");
+    ui.wait_until("rho's models alone for the lead", |window, _, _| {
+        is_visible(window, "model-fake/small") && !is_visible(window, "model-runtime-claude-code")
+    });
 }

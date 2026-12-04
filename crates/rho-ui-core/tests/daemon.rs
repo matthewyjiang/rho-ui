@@ -578,7 +578,10 @@ fn a_session_follows_the_choice_for_the_sessions_it_starts() {
         let large = ModelRef::new("fake", "large");
         for change in [
             StartedSessionChange::PermissionMode(Some(PermissionMode::Plan)),
-            StartedSessionChange::Model(Some(large.clone())),
+            StartedSessionChange::Model {
+                runtime: Runtime::Rho,
+                model: Some(large.clone()),
+            },
         ] {
             daemon
                 .set_started_session_default(session.id(), change)
@@ -602,7 +605,10 @@ fn a_session_follows_the_choice_for_the_sessions_it_starts() {
 
         for change in [
             StartedSessionChange::PermissionMode(None),
-            StartedSessionChange::Model(None),
+            StartedSessionChange::Model {
+                runtime: Runtime::Rho,
+                model: None,
+            },
         ] {
             daemon
                 .set_started_session_default(session.id(), change)

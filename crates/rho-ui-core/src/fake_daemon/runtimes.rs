@@ -28,7 +28,7 @@ use rho_protocol::{
     SessionEvent, SessionId, TurnError, TurnErrorKind, TurnOutcome,
 };
 
-use super::{FakeDaemon, FakeSession, Settings, State, Turn};
+use super::{FakeDaemon, FakeSession, Settings, StartedRuntimes, State, Turn};
 use crate::Runtime;
 
 /// Whether the fake daemon runs sessions on other runtimes than rho's own
@@ -350,6 +350,7 @@ fn change_needs(engine: AgentRuntime, change: &SessionChange) -> Option<SessionC
         Change::PermissionMode { .. } => Needs::PermissionMode,
         Change::StartedSessionPermissionMode { .. }
         | Change::StartedSessionModel { .. }
+        | Change::StartedSessionRuntime { .. }
         | Change::AgentCatalog => Needs::Delegation,
         Change::Context { .. } => Needs::AddContext,
         Change::AddDirectory { .. } => Needs::AddDirectory,
@@ -478,6 +479,43 @@ impl State {
         self.sessions
             .get(id.as_str())
             .map_or(Ok(()), |session| session.require(capability))
+    }
+
+    /// Whether the sessions a session starts may run on `runtime`, on
+    /// `model`, as rho checks `started_session_runtime`: a daemon without
+    /// the feature can't read the change, and a model must be one the
+    /// runtime lists. rho's own loop is checked as a model change is. A
+    /// runtime this machine can't run is taken: starting a session on it
+    /// fails instead.
+    pub(super) fn check_started_runtime(
+        &self,
+        runtime: AgentRuntime,
+        model: Option<&ModelRef>,
+    ) -> Result<(), RpcError> {
+        let refuse = |why: &str| Err(RpcError::new(ErrorCode::InvalidParams, why));
+        if self.started_runtimes == StartedRuntimes::RhoOnly {
+            return refuse("unknown variant `started_session_runtime`");
+        }
+        if runtime == AgentRuntime::Rho {
+            return Ok(());
+        }
+        let listed = runtime_list(self.antigravity)
+            .runtimes
+            .into_iter()
+            .find(|info| info.runtime == runtime);
+        let Some(info) = listed else {
+            return refuse("the daemon does not run sessions on that runtime");
+        };
+        let lists = |model: &ModelRef| match &info.models {
+            RuntimeModels::Static { models, .. } | RuntimeModels::LastSeen { models, .. } => {
+                models.iter().any(|choice| choice.model == *model)
+            }
+            _ => false,
+        };
+        match model {
+            Some(model) if !lists(model) => refuse("the runtime does not list that model"),
+            _ => Ok(()),
+        }
     }
 
     /// Refuses, typed, `change` where session `id`'s engine can't take it.

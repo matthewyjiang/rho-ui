@@ -438,6 +438,7 @@ pub use runtimes::{Antigravity, RuntimeMethods};
 use secrets::FakeSecrets;
 use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
+pub use started::StartedRuntimes;
 use started::{HeldChange, StartedChoice};
 pub use tree::{tree_start, tree_turn, TreeChange};
 
@@ -692,6 +693,9 @@ pub struct Script {
     pub runtimes: RuntimeMethods,
     /// Whether the daemon's machine has agy.
     pub antigravity: Antigravity,
+    /// Whether a client can choose the runtime of the sessions a session
+    /// starts, or only their model, on rho's own loop.
+    pub started_runtimes: StartedRuntimes,
     /// Whether rho has its conversation model, or needs setting up.
     pub conversation_model: ConversationModel,
     /// How many `rho/provider/list` requests fail before one answers, as
@@ -1311,6 +1315,21 @@ impl FakeDaemon {
             permission_mode: Some(PermissionMode::Unknown),
             runtime: None,
             model: Some(model("large")),
+        };
+        self.save_started_choice(id, StartedChoice::Chosen(chosen));
+    }
+
+    /// Gives session `id` a saved choice for the sessions it starts: on
+    /// `runtime`, on its default model.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn save_started_runtime(&self, id: &UiSessionId, runtime: crate::Runtime) {
+        let chosen = StartedSessionDefaults {
+            permission_mode: None,
+            runtime: Some(runtime.to_wire()),
+            model: None,
         };
         self.save_started_choice(id, StartedChoice::Chosen(chosen));
     }
@@ -3523,6 +3542,8 @@ struct State {
     runtimes: RuntimeMethods,
     /// Whether its machine has agy.
     antigravity: Antigravity,
+    /// Whether it takes a runtime for the sessions a session starts.
+    started_runtimes: StartedRuntimes,
     /// How many `rho/runtime/list` requests it got, each refusal one.
     runtime_lists: usize,
     /// The runtime the latest `rho/session/new` named, if it named one.
@@ -3753,6 +3774,7 @@ impl State {
             job_lists: 0,
             runtimes: script.runtimes,
             antigravity: script.antigravity,
+            started_runtimes: script.started_runtimes,
             runtime_lists: 0,
             asked_runtime: None,
             subagent_engine: None,
