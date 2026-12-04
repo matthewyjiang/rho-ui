@@ -13,7 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, Anchor, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, WeakEntity,
+    Rems, SharedString, Styled as _, WeakEntity,
 };
 use rho_ui_core::{
     Choices, ModelChoice, ModelRef, Runtime, SessionOptions, StartedMode, StartedSessionChange,
@@ -60,6 +60,9 @@ pub(super) fn tab_label(shown: &Shown) -> SharedString {
     .into()
 }
 
+/// The runtime glyph's size in the tab, as an extra-small icon's.
+const TAB_GLYPH: Rems = Rems(0.75);
+
 /// What the scope switch's tab for them chooses for.
 const TAB: &str = "Child sessions";
 
@@ -71,7 +74,7 @@ pub(super) fn tab_content(shown: &Shown) -> AnyElement {
             .min_w_0()
             .gap(space::PART)
             .child(format!("{TAB} ·"))
-            .child(glyph(runtime).xsmall().flex_shrink_0())
+            .child(glyph(runtime, TAB_GLYPH))
             .child(div().min_w_0().truncate().child(shown.model.clone()))
             .into_any_element(),
         _ => div()

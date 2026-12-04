@@ -695,7 +695,8 @@ impl SessionView {
 
     /// Offers the sign-in the session's model needs, above the composer,
     /// while its auth profile is signed out on its machine, as `auths`
-    /// says. A subagent's session has no composer, so it gets none.
+    /// says, and names the model list's providers as it lists them. A
+    /// subagent's session has no composer, so it gets neither.
     pub(crate) fn with_sign_in(
         mut self,
         auths: Entity<Auths>,
@@ -703,6 +704,9 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let machine = self.cwd.machine.clone();
+        self.settings.update(cx, |settings, cx| {
+            settings.follow_providers(&auths, machine.clone(), window, cx);
+        });
         self.sign_in = Some(SignInSlot::new(
             auths,
             machine,

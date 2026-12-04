@@ -1,7 +1,7 @@
 //! The brand marks rho-ui bundles, from lobe-icons (MIT, in
-//! `assets/logos`): providers' in the onboarding, and the runtimes' a
-//! session runs on, beside their names. Each is an asset at `logos/<file>`,
-//! drawn in the text colour.
+//! `assets/logos`): providers', in the onboarding and over their models,
+//! and the runtimes' a session runs on besides rho's own loop. Each is an
+//! asset at `logos/<file>`, drawn in the text colour.
 
 /// One bundled mark: the rho provider IDs it stands for, its file in
 /// `assets/logos`, and for a runtime's, which no provider ID names, the

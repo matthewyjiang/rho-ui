@@ -27,6 +27,7 @@
 
 mod model_list;
 mod panel;
+mod providers;
 mod started;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -51,6 +52,7 @@ use rho_ui_core::{
     StartedSessionDefaults, CONVERSATION_MODEL,
 };
 
+use crate::auths::{Auths, Read};
 use crate::design::{ghost_on_secondary, CHROME};
 use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
@@ -61,6 +63,7 @@ use model_list::{
     Target,
 };
 use panel::{render_panel, Panel, PANEL_INSET};
+use providers::ProviderNames;
 use started::Applies;
 
 /// Whether the user can change settings right now.
@@ -147,6 +150,8 @@ pub(crate) struct SessionSettings {
     picking: Picking,
     /// Where `Default` for the sessions it starts is read.
     config: Option<Config>,
+    /// Where the model list's providers are named.
+    providers: Option<ProviderSource>,
     /// What runs the session, and what it can't do, as it last said.
     engine: Engine,
     /// The runtime the session was opened on, until its engine says.
@@ -175,6 +180,24 @@ impl Config {
                 Some(ModelRef::new(provider, model))
             }
             _ => None,
+        }
+    }
+}
+
+/// The providers the session's machine lists, as the app's sign-ins keep
+/// them, which name the model list's provider groups.
+struct ProviderSource {
+    auths: Entity<Auths>,
+    machine: MachineId,
+    _observe: Subscription,
+}
+
+impl ProviderSource {
+    /// The providers, once read.
+    fn names(&self, cx: &App) -> ProviderNames {
+        match self.auths.read(cx).providers(&self.machine) {
+            Some(Read::Ready(entries)) => ProviderNames(entries.clone()),
+            _ => ProviderNames::default(),
         }
     }
 }
@@ -219,6 +242,7 @@ impl SessionSettings {
             runtimes: RuntimeList::Listing,
             picking: Picking::Own,
             config: None,
+            providers: None,
             engine: Engine::default(),
             opened_on: Runtime::Rho,
             open: false,
@@ -273,6 +297,26 @@ impl SessionSettings {
         });
         self.config = Some(Config {
             settings: settings.clone(),
+            machine,
+            _observe: observe,
+        });
+        self.show_catalog(window, cx);
+    }
+
+    /// Names the model list's providers as `auths` lists them for
+    /// `machine`, following the list as it's read again.
+    pub(crate) fn follow_providers(
+        &mut self,
+        auths: &Entity<Auths>,
+        machine: MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let observe = cx.observe_in(auths, window, |this, _, window, cx| {
+            this.show_catalog(window, cx);
+        });
+        self.providers = Some(ProviderSource {
+            auths: auths.clone(),
             machine,
             _observe: observe,
         });
@@ -452,6 +496,11 @@ impl SessionSettings {
             own_runtime: self.runtime(),
             runtimes,
             target,
+            providers: self
+                .providers
+                .as_ref()
+                .map(|providers| providers.names(cx))
+                .unwrap_or_default(),
             availability: self.availability(),
         })
     }
