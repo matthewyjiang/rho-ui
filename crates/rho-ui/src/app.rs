@@ -101,6 +101,7 @@ use crate::{
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
     updates::Updates,
     window_chrome,
+    window_fit::{self, Push},
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
     FindInTranscript, NewSession, NewSessionIn, OpenSettings, SearchSessions, ToggleRightPanel,
@@ -495,6 +496,10 @@ pub(crate) struct RhoApp {
     sidebar: Entity<SidebarView>,
     /// The panel at the right, laid out while [`PanelLayout`].
     panel: Entity<RightPanel>,
+    /// How wide the window's row was at the last frame, in rems: narrower
+    /// now, as a smaller window or a larger UI scale makes it, it lets go of
+    /// the sides the user held open ([`window_fit`]).
+    row: Option<f32>,
     /// Sessions opened in this run, with the subagents' opened under them.
     /// Each keeps its view for the rest of the run, so switching back to
     /// one shows it at once; only its deletion, a reread, or the end of its
@@ -615,6 +620,7 @@ impl RhoApp {
             last_project: None,
             sidebar,
             panel,
+            row: None,
             sessions: Vec::new(),
             drafts: Vec::new(),
             pane: Pane::Empty,
@@ -1284,8 +1290,19 @@ impl RhoApp {
             SidebarEvent::OpenSettings => self.open_settings(window, cx),
             SidebarEvent::SearchSessions { query } => self.search_sessions(query, window, cx),
             SidebarEvent::ToggleCollapsed => self.toggle_sidebar(window, cx),
-            // The sidebar's width is laid out here.
-            SidebarEvent::Resized => cx.notify(),
+            // Back at its default width, but leaving the pane its room as a
+            // drag does.
+            SidebarEvent::Resized => {
+                let rem = f32::from(window.rem_size());
+                let row = f32::from(window.viewport_size().width) / rem;
+                let width = self.sidebar.read(cx).width(cx).0;
+                let room = self.sidebar_room(row, cx);
+                self.sidebar.update(cx, |sidebar, _| {
+                    sidebar.resize(width, room);
+                    sidebar.save_width();
+                });
+                cx.notify();
+            }
         }
     }
 
@@ -1875,6 +1892,50 @@ impl RhoApp {
         }
         // The sidebar's width is laid out here.
         cx.notify();
+    }
+
+    /// Collapses the sidebar or hides the right panel, or brings it back, as
+    /// a row `row` rems wide leaves the main pane its room
+    /// ([`window_fit`]), letting go of the holds that keep nothing open, or
+    /// of all once the window narrows. The keyboard leaves what goes for the main pane, as
+    /// when the user collapses it. It runs on every frame, so it changes the
+    /// sidebar and the panel, which notifies, only when they change.
+    fn fit_sides(&mut self, row: f32, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let narrowed = self.row.is_some_and(|last| row < last);
+        self.row = Some(row);
+        let loose = window_fit::loose(row, self.sidebar.read(cx).side(cx), PanelLayout::side(cx));
+        if narrowed || loose.sidebar {
+            self.sidebar.update(cx, |sidebar, _| sidebar.release());
+        }
+        if narrowed || loose.panel {
+            PanelLayout::release(cx);
+        }
+        let sidebar = self.sidebar.read(cx);
+        let pushes = window_fit::push(row, sidebar.side(cx), PanelLayout::side(cx));
+        let search_goes = pushes.sidebar == Push::Pushed
+            && !sidebar.is_collapsed()
+            && sidebar.search_focus_handle(cx).is_focused(window);
+        let panel_goes = pushes.panel == Push::Pushed
+            && PanelLayout::get(cx)
+            && self.panel.read(cx).has_keyboard(window, cx);
+        if search_goes || panel_goes {
+            self.focus_pane(window, cx);
+        }
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.push(pushes.sidebar, cx));
+        PanelLayout::push(pushes.panel, cx);
+    }
+
+    /// The most the open sidebar may take of a row `row` rems wide, leaving
+    /// the main pane [`MIN_PANE_REMS`] beside the right panel.
+    fn sidebar_room(&self, row: f32, cx: &App) -> f32 {
+        let sidebar = self.sidebar.read(cx).width(cx).0;
+        let panel = if PanelLayout::get(cx) {
+            PanelLayout::width(row, sidebar, cx).0
+        } else {
+            0.
+        };
+        row - panel - MIN_PANE_REMS
     }
 
     /// Find, where no session view has the keyboard (a session view opens
@@ -3189,9 +3250,10 @@ impl Render for RhoApp {
             return root.child(onboarding).into_any_element();
         }
         let pane_style = || StyleRefinement::default().flex_1().min_w_0().h_full();
-        let sidebar_width = self.sidebar.read(cx).width(cx);
         let rem = f32::from(window.rem_size());
         let row = f32::from(window.viewport_size().width) / rem;
+        self.fit_sides(row, window, cx);
+        let sidebar_width = self.sidebar.read(cx).width(cx);
         let main = self.render_main(pane_style(), window, cx);
         root.child(
             h_flex()
@@ -3219,13 +3281,7 @@ impl Render for RhoApp {
                         let bounds = event.bounds;
                         let width = f32::from(event.event.position.x - bounds.left()) / rem;
                         let row = f32::from(bounds.size.width) / rem;
-                        let sidebar = this.sidebar.read(cx).width(cx).0;
-                        let panel = if PanelLayout::get(cx) {
-                            PanelLayout::width(row, sidebar, cx).0
-                        } else {
-                            0.
-                        };
-                        let space = row - panel - MIN_PANE_REMS;
+                        let space = this.sidebar_room(row, cx);
                         this.sidebar
                             .update(cx, |sidebar, _| sidebar.resize(width, space));
                         cx.notify();

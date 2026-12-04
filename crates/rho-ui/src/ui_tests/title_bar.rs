@@ -32,7 +32,8 @@ const TITLE_KEEPS: f32 = 20.;
 /// step each leaves the bar at: wide, medium (the user's, whose chips go
 /// compact so the title keeps its least), and the narrowest window rho-ui
 /// allows (`window_min_size` in main.rs), whose pane is 176 px beside the
-/// open sidebar and panel.
+/// sidebar and panel the user opens again after the window pushed them out
+/// ([`crate::window_fit`]).
 const WIDTHS: [(f32, &str, Step); 3] = [
     (1600., "wide", Step::Whole),
     (1200., "medium", Step::Compact),
@@ -58,7 +59,14 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
     let chars = f32::from(u8::try_from(TITLE.chars().count()).expect("a short title"));
     let title_least = title_whole * TITLE_KEEPS / chars;
     for (window_width, name, step) in WIDTHS {
-        resize_to(&mut ui, window_width, step);
+        resize(&mut ui, window_width);
+        if step == Step::Bare {
+            ui.act(|window, cx| {
+                window.press("secondary-b", cx);
+                window.press("secondary-alt-b", cx);
+            });
+        }
+        settle_at(&mut ui, step);
         ui.act(|window, _| assert_parts_apart(window, name, step));
         ui.shot(name);
         if step == Step::Bare {
@@ -91,13 +99,24 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
 }
 
 /// Makes the window `width` wide, and waits for the title bar to settle at
-/// `step` and be drawn so. It draws as a live frame does, redrawing only
-/// what was notified, so a step that redraws nothing never settles.
+/// `step` ([`settle_at`]).
 fn resize_to(ui: &mut Harness, width: f32, step: Step) {
+    resize(ui, width);
+    settle_at(ui, step);
+}
+
+/// Makes the window `width` wide.
+fn resize(ui: &mut Harness, width: f32) {
     ui.act(|window, cx| {
         window.resize(size(px(width), px(800.)));
         window.bounds_changed(cx);
     });
+}
+
+/// Waits for the title bar to settle at `step` and be drawn so. It draws as
+/// a live frame does, redrawing only what was notified, so a step that
+/// redraws nothing never settles.
+fn settle_at(ui: &mut Harness, step: Step) {
     let app = ui.app.clone();
     let mut drawn_at = None;
     for _ in 0..20 {

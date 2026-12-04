@@ -1,8 +1,10 @@
-//! The composer's footer in a pane too narrow for it at its ease.
+//! The composer's footer in a pane too narrow for it at its ease, and the
+//! sidebar and right panel giving way to that pane in a narrow window.
 
 use rho_ui_core::fake_daemon::McpStartup;
 
 use super::*;
+use crate::right_panel::MIN_PANE_REMS;
 
 /// A model name as long as a local server's tags make them.
 const LONG_MODEL: &str = "inkling-2-mini-uncensored:latest";
@@ -86,6 +88,82 @@ fn the_composer_footer_fits_a_narrow_pane() {
         "a narrower pane"
     );
     ui.act(|window, _| footer_fits(window));
+}
+
+/// In windows too narrow for the open sidebar, the right panel and the main
+/// pane at its narrowest, the sidebar and the panel give way, the pane keeps
+/// [`MIN_PANE_REMS`] and the composer's footer fits. The sidebar the user
+/// opens again stays open, until the window narrows. Widened again, the
+/// window brings both back.
+#[test]
+fn a_narrow_window_keeps_the_pane_its_room() {
+    let mut ui = Harness::start("narrow-window", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-old")
+    });
+    ui.click("session-local-old");
+    ui.send("list files");
+    ui.wait_until("the turn, which Stop ends", |window, _, _| {
+        is_visible(window, "approval-allow-once") && is_visible(window, "composer-stop")
+    });
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.wait_until("the right panel", |window, _, _| {
+        is_visible(window, "right-panel")
+    });
+
+    resize_window(&mut ui, 900.);
+    ui.shot("900");
+    ui.act(|window, _| {
+        assert_pane_fits(window);
+        assert!(is_visible(window, "sidebar-rail"), "the sidebar goes first");
+        assert!(is_visible(window, "right-panel"), "the panel stays");
+    });
+    // Opened again, the sidebar stays; the panel goes instead.
+    ui.act(|window, cx| window.press("secondary-b", cx));
+    ui.act(|window, _| {
+        assert_pane_fits(window);
+        assert!(
+            !is_visible(window, "sidebar-rail"),
+            "the sidebar stays open"
+        );
+        assert!(!is_visible(window, "right-panel"), "the panel goes");
+    });
+
+    resize_window(&mut ui, 720.);
+    ui.shot("720");
+    ui.act(|window, _| {
+        assert_pane_fits(window);
+        assert!(
+            is_visible(window, "sidebar-rail"),
+            "narrower, the sidebar goes"
+        );
+    });
+
+    resize_window(&mut ui, 1200.);
+    ui.act(|window, _| {
+        assert!(is_visible(window, "right-panel"), "the panel is back");
+        assert!(!is_visible(window, "sidebar-rail"), "the sidebar is open");
+    });
+    ui.shot("widened");
+}
+
+/// Makes the window `width` px wide.
+fn resize_window(ui: &mut Harness, width: f32) {
+    ui.act(|window, cx| {
+        window.resize(size(px(width), px(600.)));
+        window.bounds_changed(cx);
+    });
+}
+
+/// Asserts the main pane keeps [`MIN_PANE_REMS`], and the composer's footer
+/// fits in it.
+fn assert_pane_fits(window: &Window) {
+    let pane = window.find("session-view").bounds().size.width;
+    assert!(
+        pane >= window.rem_size() * MIN_PANE_REMS,
+        "the pane is {pane:?}"
+    );
+    footer_fits(window);
 }
 
 /// Asserts the [`FOOTER`] controls sit in order inside the composer, none

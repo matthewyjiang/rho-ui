@@ -94,6 +94,7 @@ mod usage;
 #[cfg(target_family = "wasm")]
 mod web;
 mod window_chrome;
+mod window_fit;
 mod work;
 mod workspaces;
 mod worktrees;
