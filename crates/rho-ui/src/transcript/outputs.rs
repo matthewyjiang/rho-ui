@@ -19,10 +19,16 @@ impl Transcript {
             if !self.details.get(ix).is_some_and(|open| open.is_open()) {
                 continue;
             }
-            for item in deferred::shown(tool).map(rho_ui_core::Deferred::item) {
-                if !self.outputs.contains_key(item) {
+            for shown in deferred::shown(tool) {
+                let item = shown.item();
+                if self.outputs.contains_key(item) {
+                    continue;
+                }
+                if shown.fits_an_answer() {
                     self.outputs.insert(item.clone(), OutputFetch::Loading);
                     wanted.push(item.clone());
+                } else {
+                    self.outputs.insert(item.clone(), OutputFetch::TooLarge);
                 }
             }
         }
@@ -62,6 +68,7 @@ impl Transcript {
     /// The session attached anew: what failed over the old connection, or
     /// was still on its way there, is asked for again over the new one.
     pub(crate) fn reattached(&mut self) {
-        self.outputs.retain(|_, fetch| *fetch == OutputFetch::Gone);
+        self.outputs
+            .retain(|_, fetch| matches!(fetch, OutputFetch::Gone | OutputFetch::TooLarge));
     }
 }
