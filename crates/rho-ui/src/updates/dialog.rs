@@ -24,7 +24,7 @@ use crate::{
     app::RESTART_DEADLINE,
     design,
     machines::{self, DaemonAction, MachineId, Machines},
-    rho_install::{last_lines, render_command},
+    rho_install::{last_lines, render_command, Installs},
 };
 
 /// The dialog's width: the mockup's 600 px at a 16 px rem.
@@ -43,6 +43,8 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let installs = updates.read(cx).installs.clone();
+    installs.update(cx, Installs::check_bridges);
     let view = cx.new(|cx| UpdatesDialog::new(updates.clone(), machines.clone(), cx));
     window.open_dialog(cx, move |dialog, window, _| {
         let view = view.clone();

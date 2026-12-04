@@ -1031,6 +1031,9 @@ impl Service for Fake {
             features.insert(DaemonFeature::HostGit);
             features.insert(DaemonFeature::HostForge);
             features.insert(DaemonFeature::DaemonUpdate);
+            if state.host.check.is_some() {
+                features.insert(DaemonFeature::DaemonUpdateCheck);
+            }
         }
         features
     }

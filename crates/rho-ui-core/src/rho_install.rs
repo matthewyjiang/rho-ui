@@ -14,7 +14,9 @@
 mod through_daemon;
 
 #[cfg(not(target_family = "wasm"))]
-pub use self::through_daemon::{update_through_bridge, DaemonUpdate, UpdateProgress};
+pub use self::through_daemon::{
+    check_through_bridge, update_through_bridge, DaemonUpdate, UpdateProgress,
+};
 
 #[cfg(not(target_family = "wasm"))]
 use std::{
@@ -446,6 +448,33 @@ struct CheckJson {
     needs_terminal: bool,
 }
 
+impl CheckJson {
+    /// What a check of rho found, as it says: over ssh, or as a daemon's
+    /// `rho/daemon/update/check` answers it, in the same fields.
+    fn found(self) -> RhoCheck {
+        RhoCheck::Installed {
+            current: self.current,
+            update: match (self.update_available, self.needs_terminal) {
+                (false, _) => Update::UpToDate,
+                (true, false) => Update::Available {
+                    latest: self.latest,
+                },
+                (true, true) => Update::InTerminal {
+                    latest: self.latest,
+                    command: self.command.unwrap_or_else(|| "rho update".to_owned()),
+                },
+            },
+        }
+    }
+}
+
+/// Why `current` can't tell whether a newer rho is out: from before
+/// `update --check`, or, through its daemon, before
+/// `rho/daemon/update/check`.
+fn cant_check(current: &str) -> Update {
+    Update::Unknown(format!("rho {current} can't check for updates"))
+}
+
 /// Reads [`CHECK_SCRIPT`]'s output.
 fn parse_check(output: &str) -> Result<RhoCheck, String> {
     if output.ends_with(MISSING) {
@@ -469,19 +498,7 @@ fn read_check(code: Option<i32>, version: &str, said: &str) -> Result<RhoCheck, 
     if code == Some(0) {
         let json: CheckJson = serde_json::from_str(said)
             .map_err(|error| format!("printed what isn't its JSON ({error}): {said}"))?;
-        return Ok(RhoCheck::Installed {
-            current: json.current,
-            update: match (json.update_available, json.needs_terminal) {
-                (false, _) => Update::UpToDate,
-                (true, false) => Update::Available {
-                    latest: json.latest,
-                },
-                (true, true) => Update::InTerminal {
-                    latest: json.latest,
-                    command: json.command.unwrap_or_else(|| "rho update".to_owned()),
-                },
-            },
-        });
+        return Ok(json.found());
     }
     // `rho 3.1.0`, as clap prints it.
     let current = version
@@ -492,7 +509,7 @@ fn read_check(code: Option<i32>, version: &str, said: &str) -> Result<RhoCheck, 
     let update = match code {
         // clap's exit status for an option it doesn't know: a rho from
         // before `update --check`. It may still be the newest release.
-        Some(2) => Update::Unknown(format!("rho {current} can't check for updates")),
+        Some(2) => cant_check(&current),
         _ => Update::Unknown(said.strip_prefix("Error: ").unwrap_or(said).to_owned()),
     };
     Ok(RhoCheck::Installed { current, update })

@@ -7,13 +7,17 @@
 //! of an older protocol ([`super::FakeDaemon::speak_older_protocol`]),
 //! is replaced by one that accepts them. It serves the update on such a
 //! refused connection too, by hand, as rho-protocol's server speaks only
-//! its own protocol.
+//! its own protocol. Asked whether a newer rho is out
+//! (`rho/daemon/update/check`, after rho 3.11.0), it answers what
+//! [`FakeCheck`] says, once a test said; until then it is a daemon of
+//! rho 3.11.0, which can't tell.
 
 use base64::Engine as _;
 use rho_protocol::{
-    methods::PendingUpgrade, Caller, DaemonUpdateParams, DaemonUpdateResponse, DaemonUpdateResult,
-    DaemonUpdateResultParams, ErrorCode, HostStreamCloseResponse, HostStreamEnd, HostStreamId,
-    HostStreamReadResponse, RpcError, UpdateMethod, UpdateOutcome, UpdateRestarting,
+    methods::PendingUpgrade, Caller, DaemonUpdateCheck, DaemonUpdateParams, DaemonUpdateResponse,
+    DaemonUpdateResult, DaemonUpdateResultParams, ErrorCode, HostStreamCloseResponse,
+    HostStreamEnd, HostStreamId, HostStreamReadResponse, RpcError, UpdateMethod, UpdateOutcome,
+    UpdateRestarting,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt as _, Lines};
@@ -91,7 +95,27 @@ impl FakeUpdate {
     }
 }
 
+/// What the fake daemon finds when asked whether a newer rho is out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FakeCheck {
+    /// The latest release is the one the daemon runs.
+    UpToDate,
+    /// The latest release is this version, which the daemon runs or not.
+    Latest(String),
+}
+
 impl FakeDaemon {
+    /// Has the daemon tell whether a newer rho is out as `check` says,
+    /// naming the `daemon_update_check` feature from its next hello on.
+    pub fn answer_update_checks(&self, check: FakeCheck) {
+        self.service.lock().host.check = Some(check);
+    }
+
+    /// How many times clients asked whether a newer rho is out.
+    pub fn update_checks(&self) -> usize {
+        self.service.lock().host.checks
+    }
+
     /// Has the next updates do as `update` says.
     pub fn answer_updates(&self, update: FakeUpdate) {
         self.service.lock().host.update = update;
@@ -104,6 +128,29 @@ impl FakeDaemon {
 }
 
 impl Fake {
+    /// Whether a newer rho is out than the one the daemon runs, as the
+    /// test's [`FakeCheck`] says.
+    pub(super) fn check_update(&self) -> Result<DaemonUpdateCheck, RpcError> {
+        let mut state = self.lock();
+        state.host.checks += 1;
+        let current = state.version.clone();
+        let latest = match state.host.check.clone() {
+            Some(FakeCheck::UpToDate) => current.clone(),
+            Some(FakeCheck::Latest(latest)) => latest,
+            None => {
+                return Err(RpcError::new(
+                    ErrorCode::MethodNotFound,
+                    "this daemon can't tell whether a newer rho is out",
+                ))
+            }
+        };
+        Ok(if latest == current {
+            DaemonUpdateCheck::up_to_date(current, latest, UpdateMethod::Script, false)
+        } else {
+            DaemonUpdateCheck::available(current, latest, UpdateMethod::Script, "rho update", false)
+        })
+    }
+
     /// Starts an update for `caller`: its output streams, and ends once
     /// [`Answers::Updates`] lets it.
     pub(super) fn start_update(
@@ -222,6 +269,7 @@ where
                 )))
             }
             "rho/host/stream/close" => Ok(result(HostStreamCloseResponse::default())),
+            "rho/daemon/update/check" => service.check_update().map(result),
             "rho/daemon/update/result" => service.update_over().map(|(outcome, installed)| {
                 moves = installed.map(|(to, waits)| {
                     let wait = (waits > 0)

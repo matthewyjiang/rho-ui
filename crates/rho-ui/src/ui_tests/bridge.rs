@@ -3,7 +3,11 @@
 //! keychain, never in the settings, and each refusal shows where the user
 //! fixes it. A fake bridge relays to a fake daemon.
 
-use rho_ui_core::{fake_bridge::FakeBridge, fake_daemon::FakeUpdate, BridgeAddress, BridgeRefusal};
+use rho_ui_core::{
+    fake_bridge::FakeBridge,
+    fake_daemon::{FakeCheck, FakeUpdate},
+    BridgeAddress, BridgeRefusal,
+};
 
 use super::*;
 use crate::machines::Reach;
@@ -302,6 +306,12 @@ fn a_bridge_machine_updates_rho_through_its_daemon() {
     assert!(!updating(&mut ui));
     ui.shot("failed");
 
+    // Opening Settings again checks nothing, so the failure stays.
+    close_dialogs(&mut ui);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    ui.act(|window, _| assert!(is_visible(window, "machine-rho-failed-devbox-notice")));
+
     remote.answer_updates(FakeUpdate::installs(
         NEWER,
         &["   Compiling rho-coding-agent v10.0.0"],
@@ -357,4 +367,121 @@ fn an_older_bridge_daemon_updates_rho_over_its_refused_connection() {
     remote.release(Answers::Updates);
     wait_for_rho(&mut ui, NEWER, &format!("{NEWER}, up to date"));
     assert_eq!(remote.updates(), 1);
+}
+
+/// Waits until devbox's Rho row says what `says` accepts.
+fn wait_for_row(ui: &mut Harness, what: &str, says: impl Fn(&str) -> bool + 'static) {
+    ui.wait_until(what, move |window, _, _| {
+        window
+            .try_find("machine-rho-devbox")
+            .and_then(|row| row.label().map(&says))
+            .unwrap_or_default()
+    });
+}
+
+/// A bridge machine whose daemon finds a newer rho out is listed in the
+/// Updates dialog, as an ssh machine is, and the dialog's Update has the
+/// daemon install it.
+#[test]
+fn a_bridge_machine_with_a_newer_rho_updates_from_the_updates_dialog() {
+    let remote = remote(HostMethods::Served);
+    remote.answer_update_checks(FakeCheck::Latest(NEWER.to_owned()));
+    remote.answer_updates(FakeUpdate::installs(NEWER, &[]));
+    let Rig {
+        mut ui,
+        remote,
+        bridge: _bridge,
+        keychain: _keychain,
+    } = open(
+        "bridge-check",
+        |bridge| devbox(bridge.address()),
+        keychain_with(TOKEN),
+        "machine-rho-update-devbox",
+        remote,
+    );
+    ui.wait_until("devbox's update out", |_, cx, app| {
+        entry(app, cx) == Some(UpdatesEntry::Available { count: 1 })
+    });
+    close_dialogs(&mut ui);
+    open_updates(&mut ui);
+    ui.act(|window, _| assert!(is_visible(window, "update-check-devbox")));
+    ui.shot("dialog");
+
+    ui.click("updates-update");
+    let devbox = MachineId::remote(DEVBOX);
+    ui.wait_until("devbox on the new rho", move |_, cx, app| {
+        matches!(
+            app.machine_status(&devbox, cx),
+            Some(MachineStatus::Ready { version, .. }) if version == NEWER
+        )
+    });
+    assert_eq!(remote.updates(), 1);
+}
+
+/// A bridge machine whose daemon finds its rho the newest offers no
+/// update, and opening Settings again asks the daemon nothing more within
+/// the hour: each ask is a lookup on GitHub.
+#[test]
+fn an_up_to_date_bridge_machine_offers_no_update_and_isnt_asked_again() {
+    let remote = remote(HostMethods::Served);
+    remote.answer_update_checks(FakeCheck::UpToDate);
+    let Rig {
+        mut ui,
+        remote,
+        bridge: _bridge,
+        keychain: _keychain,
+    } = open(
+        "bridge-check-current",
+        |bridge| devbox(bridge.address()),
+        keychain_with(TOKEN),
+        "machine-rho-devbox",
+        remote,
+    );
+    wait_for_row(&mut ui, "up to date", |says| says.ends_with(", up to date"));
+    ui.act(|window, _| assert!(!is_visible(window, "machine-rho-update-devbox")));
+    ui.shot("up-to-date");
+
+    close_dialogs(&mut ui);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    wait_for_row(&mut ui, "still up to date", |says| {
+        says.ends_with(", up to date")
+    });
+    assert_eq!(remote.update_checks(), 1);
+}
+
+/// A bridge daemon that refused rho-ui for being older, and whose rho is
+/// the newest out, says so over its refused connection: rho-ui offers no
+/// update, which would install nothing.
+#[test]
+fn an_older_bridge_daemon_with_nothing_newer_offers_no_update() {
+    let remote = remote(HostMethods::Served);
+    let never = tempfile::tempdir().expect("a folder");
+    let cost = RestartCost {
+        in_progress: 0,
+        clients: 0,
+    };
+    remote.speak_older_protocol(cost, &never.path().join("never"));
+    remote.answer_update_checks(FakeCheck::UpToDate);
+    let Rig {
+        mut ui,
+        remote,
+        bridge: _bridge,
+        keychain: _keychain,
+    } = open(
+        "bridge-check-older",
+        |bridge| devbox(bridge.address()),
+        keychain_with(TOKEN),
+        "machine-rho-devbox",
+        remote,
+    );
+    // Update shows until the check answers.
+    ui.wait_until("older, with nothing to update to", |window, _, _| {
+        window
+            .try_find("machine-rho-devbox")
+            .is_some_and(|row| row.label() == Some("Older than rho-ui"))
+            && !is_visible(window, "machine-rho-update-devbox")
+    });
+    assert_eq!(remote.update_checks(), 1);
+    ui.shot("older");
 }

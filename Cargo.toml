@@ -47,8 +47,11 @@ rust-version = "1.98"
 # feature) and says which secrets an MCP server is missing
 # (`missing_secrets`). 1.11 sizes the browser a person drives to their
 # view (`rho/browser/viewport`, `rho/browser/control`'s `viewport`), and
-# says which viewport each frame shows.
-rho-protocol = "1.11.0"
+# says which viewport each frame shows. 1.12 asks a daemon whether a
+# newer rho is out (`rho/daemon/update/check`, the `daemon_update_check`
+# hello feature), runs a terminal's shell on its machine, and reads the
+# bridge's pairing string.
+rho-protocol = "1.12.0"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.11.0", features = ["syntect"] }
 
@@ -141,3 +144,10 @@ debug = false
 
 [profile.ci.package."*"]
 debug = false
+
+# rho-protocol 1.12.0 from rho main (matthewyjiang/rho#2297 and #2298:
+# `rho/daemon/update/check`; #2301: a terminal's shell on the daemon's
+# machine; #2295: the bridge pairing string), until a rho release
+# publishes it.
+[patch.crates-io]
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "186c031b91be9df7839602ef6438a96682720a6e" }

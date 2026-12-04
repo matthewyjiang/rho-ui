@@ -7,9 +7,15 @@
 //! ([`crate::updates`]).
 //!
 //! A machine reached over its daemon's WebSocket bridge has no `rho` of
-//! rho-ui's to run: its daemon updates rho itself
-//! ([`rho_ui_core::update_through_bridge`]), which Settings › Machines
-//! offers, and what that update finds stands for a check there.
+//! rho-ui's to run: its daemon checks for a newer rho
+//! ([`rho_ui_core::check_through_bridge`]) and updates rho itself
+//! ([`rho_ui_core::update_through_bridge`]), which Settings › Machines and
+//! the Updates dialog offer. Its check looks the release up on GitHub at
+//! each ask, so rho-ui asks when it connects and when the user opens
+//! either view ([`Installs::check_bridges`]), never on a timer, and
+//! within [`CHECK_EVERY`] of an answer only if the daemon moved. A daemon
+//! that refused rho-ui for being older is asked again after a failed
+//! lookup: it names no version to keep the failure with.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -206,6 +212,47 @@ impl Installs {
             )
     }
 
+    /// Whether to offer updating `machine`'s rho through its daemon: it
+    /// can, and no check found the newest rho there, or one that needs a
+    /// terminal.
+    pub(crate) fn offers_daemon_update(&self, machine: &MachineId, cx: &App) -> bool {
+        let found = matches!(
+            self.states.get(machine),
+            Some(State::Checked {
+                check: RhoCheck::Installed {
+                    update: Update::UpToDate | Update::InTerminal { .. },
+                    ..
+                },
+                ..
+            })
+        );
+        !found && self.updates_through_daemon(machine, cx)
+    }
+
+    /// Checks the rho of each machine rho-ui updates through its daemon,
+    /// unless a check is fresh, or its update failed, which stays until
+    /// tried again: when the user opens a view that offers its update.
+    pub(crate) fn check_bridges(&mut self, cx: &mut Context<'_, Self>) {
+        let machines = self.machines.read(cx);
+        let machines: Vec<(MachineId, Option<SharedString>)> = machines
+            .iter()
+            .filter(|machine| {
+                !matches!(self.states.get(&machine.id), Some(State::Failed { .. }))
+                    && self.updates_through_daemon(&machine.id, cx)
+            })
+            .map(|machine| {
+                let running = match machines.status(&machine.id) {
+                    Some(MachineStatus::Ready { version, .. }) => Some(version.clone()),
+                    _ => None,
+                };
+                (machine.id.clone(), running)
+            })
+            .collect();
+        for (machine, running) in machines {
+            self.check(&machine, running.as_deref(), cx);
+        }
+    }
+
     /// The newest line the updater printed, while `machine`'s daemon
     /// updates rho.
     pub(crate) fn progress(&self, machine: &MachineId) -> Option<&Progress> {
@@ -378,31 +425,46 @@ impl Installs {
         None
     }
 
-    /// Checks `machine`'s rho. A machine whose rho rho-ui can't run, as
-    /// one reached over its bridge, is checked by nothing: what its last
-    /// update found, or why it failed, goes once it is stale.
+    /// Checks `machine`'s rho with its `rho`, or through its daemon, over
+    /// its bridge. A machine checked by neither, as one whose daemon is
+    /// too old to tell, keeps nothing a check found: what its last update
+    /// found, or why it failed, goes once it is stale.
     fn run_check(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        let Some(rho) = self.rho(machine, cx) else {
-            if self.states.remove(machine).is_some() {
-                cx.notify();
-            }
-            return;
-        };
+        let check: LocalBoxFuture<'static, Result<Option<RhoCheck>, DaemonError>> =
+            match (self.rho(machine, cx), self.bridge(machine, cx)) {
+                (Some(rho), _) => async move { rho.check().await.map(Some) }.boxed_local(),
+                #[cfg(not(target_family = "wasm"))]
+                (None, Some(bridge)) if self.updates_through_daemon(machine, cx) => {
+                    rho_ui_core::check_through_bridge(bridge).boxed_local()
+                }
+                _ => {
+                    if self.states.remove(machine).is_some() {
+                        cx.notify();
+                    }
+                    return;
+                }
+            };
         self.states.insert(machine.clone(), State::Checking);
         cx.notify();
         let id = machine.clone();
         let task = cx.spawn(async move |this, cx| {
-            let checked = rho.check().await;
+            let checked = check.await;
             let _ = this.update(cx, |this, cx| {
-                let state = match checked {
-                    Ok(check) => State::Checked {
-                        check,
-                        at: Instant::now(),
-                    },
-                    Err(error) => State::CheckFailed(error.to_string().into()),
-                };
                 this.tasks.remove(&id);
-                this.states.insert(id, state);
+                match checked {
+                    Ok(Some(check)) => {
+                        let at = Instant::now();
+                        this.states.insert(id, State::Checked { check, at });
+                    }
+                    // Its daemon can't tell.
+                    Ok(None) => {
+                        this.states.remove(&id);
+                    }
+                    Err(error) => {
+                        let why = error.to_string().into();
+                        this.states.insert(id, State::CheckFailed(why));
+                    }
+                }
                 cx.notify();
             });
         });

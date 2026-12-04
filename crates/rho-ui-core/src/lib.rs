@@ -97,7 +97,7 @@ pub use remote_shell::{
     RemoteShell, ShellControl, ShellEnded, ShellError, ShellInput, ShellOutput,
 };
 #[cfg(not(target_family = "wasm"))]
-pub use rho_install::{update_through_bridge, DaemonUpdate, UpdateProgress};
+pub use rho_install::{check_through_bridge, update_through_bridge, DaemonUpdate, UpdateProgress};
 pub use rho_install::{RhoCheck, RhoInstall, Update};
 /// What a notification card is about, which [`Notice::items`] tells, as
 /// rho-protocol has it.

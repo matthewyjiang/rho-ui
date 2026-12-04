@@ -31,6 +31,7 @@ use tokio::{
 use tokio_tungstenite::tungstenite::{
     handshake::server::{ErrorResponse, Request, Response},
     http::{header, StatusCode},
+    protocol::{frame::coding::CloseCode, CloseFrame},
     Message,
 };
 
@@ -204,7 +205,16 @@ async fn serve(tcp: TcpStream, rules: Arc<Rules>, mut darkness: watch::Receiver<
                 Some(Ok(_)) => {}
             },
             message = from_daemon(&mut daemon_read, &mut line, &mut chunk) => {
-                let Some(message) = message else { return };
+                let Some(message) = message else {
+                    // As rho 3.11's bridge closes a client's socket once its
+                    // daemon restarts or stops: 1000, not 1001.
+                    let close = CloseFrame {
+                        code: CloseCode::Normal,
+                        reason: "".into(),
+                    };
+                    let _ = sink.send(Message::Close(Some(close))).await;
+                    return;
+                };
                 if matches!(message, Message::Binary(_)) {
                     rules.binary_frames.fetch_add(1, Ordering::Relaxed);
                 }
