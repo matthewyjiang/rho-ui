@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Datelike as _, Local, Utc};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 /// `at` as a wall-clock time here, 24-hour: "14:05".
@@ -16,6 +16,20 @@ pub(crate) fn stamp(at: DateTime<Utc>) -> String {
     at.with_timezone(&Local)
         .format("%a %-d %b %Y, %H:%M:%S")
         .to_string()
+}
+
+/// The day `at` was, here, as of `now`, which says how far back a search
+/// reached: "09:14" today, "Nov 28" this year, "Nov 28, 2025" before.
+pub(crate) fn day(at: DateTime<Utc>, now: DateTime<Local>) -> String {
+    let at = at.with_timezone(&Local);
+    let format = if at.date_naive() == now.date_naive() {
+        "%H:%M"
+    } else if at.year() == now.year() {
+        "%b %-d"
+    } else {
+        "%b %-d, %Y"
+    };
+    at.format(format).to_string()
 }
 
 /// Seconds since the Unix epoch, or 0 if the clock is before it.
@@ -96,6 +110,8 @@ fn hms(seconds: u128) -> String {
 
 #[cfg(test)]
 mod tests {
+    use chrono::TimeZone as _;
+
     use super::*;
 
     #[test]
@@ -107,6 +123,26 @@ mod tests {
         assert_eq!(took(ms(59_600)), "1m");
         assert_eq!(took(ms(80_000)), "1m 20s");
         assert_eq!(took(ms(7_500_000)), "2h 5m");
+    }
+
+    /// A day reads shorter the nearer it is, in local time.
+    #[test]
+    fn a_day_reads_as_far_back_as_it_is() {
+        let local = |y, mo, d, h, mi| {
+            Local
+                .with_ymd_and_hms(y, mo, d, h, mi, 0)
+                .single()
+                .expect("a local time that exists")
+        };
+        let now = local(2026, 12, 3, 14, 15);
+        let cases = [
+            (local(2026, 12, 3, 9, 14), "09:14"),
+            (local(2026, 11, 28, 9, 14), "Nov 28"),
+            (local(2025, 11, 28, 9, 14), "Nov 28, 2025"),
+        ];
+        for (at, want) in cases {
+            assert_eq!(day(at.with_timezone(&Utc), now), want, "{at}");
+        }
     }
 
     #[test]

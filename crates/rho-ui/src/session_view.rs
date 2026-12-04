@@ -53,6 +53,7 @@
 mod find_bar;
 mod handoff;
 mod history;
+mod older;
 pub(crate) use history::{HistoryShown, Moves};
 mod rewind_dialog;
 mod runtime;
@@ -127,7 +128,7 @@ use crate::{
     title_bar::{TitleBar, TitleFit},
     transcript::{
         find::Direction, ActionHandler, Handlers, ItemContent, Linked, LinkedPr, MoveHandler,
-        Transcript,
+        RetryHandler, Transcript,
     },
     usage::UsageRing,
     work::{BrowserCalls, Browsing, Disclosure},
@@ -374,6 +375,8 @@ pub(crate) struct SessionView {
     /// Where [`Self::find_at`] wants find's current match, until the
     /// transcript is built.
     pending_find: Option<PendingFind>,
+    /// Its pages of older history.
+    paging: older::Paging,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
     /// What the title bar reads besides the session.
@@ -520,6 +523,7 @@ impl SessionView {
             selected: None,
             find: None,
             pending_find: None,
+            paging: older::Paging::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
             title_bar: TitleBarSources::default(),
@@ -1400,11 +1404,13 @@ impl SessionView {
                 self.transcript.truncate(from, self.session.entries(), cx);
             }
             self.transcript.sync(self.session.entries(), cx);
+            self.sync_older(cx);
             if replaced {
-                self.land_history(cx);
+                self.older_replayed(window, cx);
             }
             self.sync_sessions(cx);
-            self.find_pending(cx);
+            self.find_pending(window, cx);
+            self.page_on(window, cx);
             self.surfaces.sync(&mut self.session, window, cx);
             self.transcript.set_delay(self.session.delay());
             let browser = self.session.browser();
@@ -2329,8 +2335,15 @@ impl SessionView {
                 MessageScroller::new(
                     SharedString::from(format!("transcript-{}", self.session.id())),
                     self.transcript.scroller().clone(),
-                    move |ix, _, cx| match view.upgrade() {
+                    move |ix, window, cx| match view.upgrade() {
                         Some(view) => {
+                            if ix < view.read(cx).transcript.lead() {
+                                let view = view.downgrade();
+                                window.defer(cx, move |window, cx| {
+                                    let _ =
+                                        view.update(cx, |this, cx| this.older_drawn(window, cx));
+                                });
+                            }
                             let this = view.read(cx);
                             this.transcript.render_item(
                                 ix,
@@ -2666,11 +2679,22 @@ impl SessionView {
                 let _ = view.update(cx, |this, cx| this.open_link(link.clone(), cx));
             })
         };
+        let moves: MoveHandler = {
+            let view = view.clone();
+            Rc::new(move |action, window, cx| {
+                let _ = view.update(cx, |this, cx| this.take_move(&action, window, cx));
+            })
+        };
         let view = view.clone();
-        let moves: MoveHandler = Rc::new(move |action, window, cx| {
-            let _ = view.update(cx, |this, cx| this.take_move(&action, window, cx));
+        let retry_older: RetryHandler = Rc::new(move |window, cx| {
+            let _ = view.update(cx, |this, cx| this.retry_older(window, cx));
         });
-        Handlers { act, open, moves }
+        Handlers {
+            act,
+            open,
+            moves,
+            retry_older,
+        }
     }
 
     /// Opens what a card on the rail or a transcript step links: a session,
@@ -2834,6 +2858,7 @@ impl SessionView {
     fn scroller_changed(&mut self, _: Entity<MessageScrollerState>, cx: &mut Context<'_, Self>) {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.find_reparsed(drawn, cx);
+        self.older_scrolled(cx);
         cx.notify();
     }
 
@@ -2864,16 +2889,19 @@ impl SessionView {
             query: query.to_owned(),
             at,
         });
-        self.find_pending(cx);
+        self.find_pending(window, cx);
     }
 
     /// Finds what [`Self::find_at`] asked for, once the transcript is
-    /// built.
-    fn find_pending(&mut self, cx: &mut Context<'_, Self>) {
+    /// built and holds its message.
+    fn find_pending(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !matches!(self.loading, Loading::Ready) {
             return;
         }
-        let Some(PendingFind { query, at }) = self.pending_find.take() else {
+        let Some(pending) = self.pending_find.take() else {
+            return;
+        };
+        let Some(PendingFind { query, at }) = self.seek_hit(pending, window, cx) else {
             return;
         };
         let from = at.and_then(|at| self.session.entry_at(&at)).unwrap_or(0);
@@ -2882,8 +2910,8 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Finds what the find bar holds now.
-    fn find_query(&mut self, cx: &mut Context<'_, Self>) {
+    /// Finds what the find bar holds now, paging in older history for it.
+    fn find_query(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // The user's own query replaces the one a search opened with.
         self.pending_find = None;
         let Some(bar) = &self.find else {
@@ -2892,6 +2920,7 @@ impl SessionView {
         let query = bar.query(cx);
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.find(&query, drawn, cx);
+        self.seek_find(window, cx);
         cx.notify();
     }
 
@@ -2908,6 +2937,7 @@ impl SessionView {
         if self.find.take().is_some() {
             let drawn = self.loading.drawn(&self.session).unwrap_or_default();
             self.transcript.close_find(drawn, cx);
+            self.seek_find(window, cx);
             window.focus(&self.focus_target(cx), cx);
             cx.notify();
         }
@@ -2997,11 +3027,10 @@ impl Render for SessionView {
             .when(!self.is_side(), |this| {
                 this.child(self.render_title_bar(cx))
             })
-            .children(
-                self.find
-                    .as_ref()
-                    .map(|bar| bar.render(self.transcript.find_count(), window, cx)),
-            )
+            .children(self.find.as_ref().map(|bar| {
+                let progress = self.find_progress();
+                bar.render(self.transcript.find_count(), progress, window, cx)
+            }))
             .child(self.render_transcript(cx))
             .child(self.render_footer(cx))
             .on_prepaint({

@@ -109,6 +109,14 @@ impl Transcript {
         });
     }
 
+    /// Whether `viewport`'s row is among `entries`' rows.
+    pub(crate) fn holds(&self, viewport: &Viewport, entries: &[Entry]) -> bool {
+        match viewport {
+            Viewport::Tail => true,
+            Viewport::Reading(anchor) => self.locate_anchor(anchor, entries).is_some(),
+        }
+    }
+
     fn locate_anchor(&self, anchor: &Anchor, entries: &[Entry]) -> Option<ListOffset> {
         let (entry, _) = entries
             .iter()

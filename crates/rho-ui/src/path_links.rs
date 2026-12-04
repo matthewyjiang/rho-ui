@@ -108,6 +108,9 @@ pub(crate) struct PathLinks {
     /// as finding them parses its Markdown, 60 ms for 531 real messages
     /// (605 KB) in a release build.
     mentions: Vec<Scanned>,
+    /// How many entries older history put before the first, so far: a
+    /// scan finds its entry where it moved.
+    prepended: usize,
     /// Every path the messages and tool calls mention, as written, to
     /// look for again in a directory added later.
     wanted: HashSet<String>,
@@ -132,6 +135,7 @@ impl PathLinks {
             place,
             workspaces,
             mentions: Vec::new(),
+            prepended: 0,
             wanted: HashSet::new(),
             known: HashMap::new(),
             queue: Vec::new(),
@@ -221,6 +225,7 @@ impl PathLinks {
             parts: Vec::new(),
         };
         let sources: Vec<String> = parts.iter().map(|&part| part.to_owned()).collect();
+        let prepended = self.prepended;
         let scan = cx.background_spawn(async move {
             let scan = |source: &String| mention::scan(source);
             sources.iter().map(scan).collect::<Vec<_>>()
@@ -228,6 +233,7 @@ impl PathLinks {
         cx.spawn(async move |this, cx| {
             let parts = scan.await;
             let _ = this.update(cx, |this, cx| {
+                let ix = ix + this.prepended - prepended;
                 // The entry changed, or went, while it was scanned.
                 let Some(scanned) = this.mentions.get_mut(ix).filter(|it| it.hash == hash) else {
                     return;
@@ -244,6 +250,14 @@ impl PathLinks {
             });
         })
         .detach();
+    }
+
+    /// Makes room for `added` entries put before the first, as older
+    /// history loads.
+    pub(crate) fn prepend(&mut self, added: usize) {
+        self.mentions
+            .splice(0..0, std::iter::repeat_with(Scanned::default).take(added));
+        self.prepended += added;
     }
 
     /// Forgets the paths entries from `from` on mention.

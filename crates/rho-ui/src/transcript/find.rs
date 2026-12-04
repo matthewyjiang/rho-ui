@@ -187,6 +187,16 @@ impl Hits {
         }
     }
 
+    /// Makes room for `added` entries put before the first, with no
+    /// matches until searched.
+    fn prepend(&mut self, added: usize) {
+        self.entries
+            .splice(0..0, std::iter::repeat_with(Vec::new).take(added));
+        if let Some(at) = &mut self.current {
+            at.entry += added;
+        }
+    }
+
     /// Forgets the matches in entries from `from` on.
     pub(crate) fn truncate(&mut self, from: usize) {
         if from >= self.entries.len() {
@@ -614,6 +624,22 @@ impl Transcript {
             self.search(entry, all, cx);
             self.paint(entry, cx);
         }
+    }
+
+    /// `added` entries were put before the first, as older history loads:
+    /// what find knows of the others moves along, and the new ones are
+    /// searched.
+    pub(super) fn find_prepended(&mut self, added: usize, entries: &[Entry], cx: &mut App) {
+        let find = &mut self.find;
+        find.hits.prepend(added);
+        let moved = |set: &BTreeSet<usize>| set.iter().map(|entry| entry + added).collect();
+        find.painted = moved(&find.painted);
+        find.pending = moved(&find.pending);
+        find.shown.splice(0..0, std::iter::repeat_n(None, added));
+        if let Some(from) = &mut find.from {
+            *from += added;
+        }
+        self.find_changed(0..added, entries, cx);
     }
 
     /// Forgets the matches in entries from `from` on.

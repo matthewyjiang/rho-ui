@@ -49,12 +49,12 @@ pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, 
 pub use daemon::{
     BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached, Enablement,
-    Excerpt, ExcerptRole, HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, Location,
-    McpEditError, McpProbeError, McpSave, PendingUpgrade, PluginError, PromptKey, PullRequestError,
-    Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview,
-    SearchHit, SearchPage, SecretStep, SessionId, SessionMark, SessionSummary, Start,
-    SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, LEAD_AGENT,
-    MAX_RESOURCE_TEXT_BYTES,
+    Excerpt, ExcerptRole, HistoryError, HookEditError, HooksFileRead, IfExists, JobFeed,
+    LeftSecret, Location, McpEditError, McpProbeError, McpSave, PendingUpgrade, PluginError,
+    PromptKey, PullRequestError, Report, ReportError, ReportedWorktree, ResourceAttachment,
+    RestartCost, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionMark,
+    SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix,
+    VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
@@ -189,9 +189,10 @@ pub use runtime::{Capability, Engine, Runtime, RuntimeInfo, RuntimeModels};
 pub use server::{ServerLink, ServerTarget};
 pub use session::{
     Attached, CallLink, Checkout, ChildCall, ChildResult, Compaction, ContextSize, Continuity,
-    Cursor, Delay, Entry, Message, Notice, NoticeTone, PendingSteer, PlanItem, PlanStatus,
-    RetryReason, RunState, Session, SessionSetup, SessionUpdate, SteerId, ToolCall, ToolContent,
-    ToolKind, ToolStatus, TurnId, Urgency, Usage, UserMessage, Wake, Worktree,
+    Cursor, Delay, Earlier, Entry, HistoryPage, Message, Notice, NoticeTone, PendingSteer,
+    PlanItem, PlanStatus, RetryReason, RunState, Session, SessionSetup, SessionUpdate, SteerId,
+    ToolCall, ToolContent, ToolKind, ToolStatus, TurnId, Urgency, Usage, UserMessage, Wake,
+    Worktree,
 };
 pub use session_tree::{Outlined, SessionTree, TreeRow, Versions};
 #[cfg(not(target_family = "wasm"))]

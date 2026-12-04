@@ -21,6 +21,7 @@
 //! replays the whole conversation, which replaces what the session showed.
 
 mod children;
+mod history;
 
 use std::{
     path::{Path, PathBuf},
@@ -57,6 +58,7 @@ use crate::{
 };
 
 pub use children::{CallLink, ChildCall, ChildResult, Wake};
+pub use history::{Earlier, HistoryPage};
 
 /// An opaque event for one session. Only [`Session::apply`] reads it.
 #[derive(Clone, Debug)]
@@ -88,8 +90,7 @@ impl SessionUpdate {
         let update = Self {
             seq: params.seq,
             event: params.event,
-            // Unix milliseconds.
-            at: at.and_then(|at| DateTime::from_timestamp_millis(i64::try_from(at).ok()?)),
+            at: at.and_then(unix_millis),
             notification,
             after_entry,
         };
@@ -864,8 +865,9 @@ pub enum Entry {
 }
 
 impl Entry {
-    /// When a message or notice arrived, if this client saw it come live.
-    fn arrived(&self) -> Option<DateTime<Utc>> {
+    /// When a message or notice arrived, if this client saw it come live
+    /// or the daemon said.
+    pub fn arrived(&self) -> Option<DateTime<Utc>> {
         match self {
             Self::User(message) => message.arrived,
             Self::Agent(message) | Self::Thought(message) => message.arrived,
@@ -1090,6 +1092,9 @@ pub struct Session {
     /// The surfaces placed since [`Self::take_placed_surfaces`], with
     /// their messages.
     placed_surfaces: Vec<PlacedSurface>,
+    /// The newest saved entry before the ones shown, from a reset that
+    /// opened with only the newest: see [`Self::prepend_history`].
+    earlier: Option<Earlier>,
 }
 
 /// What [`Session`] follows of the turn under way, all of which goes when
@@ -1122,6 +1127,14 @@ enum Sync {
     Replaying(u64),
     /// Every event is something happening now.
     Live,
+    /// A page of older history, reduced on its own: every event is
+    /// replayed, and it never catches up.
+    Older,
+}
+
+/// The time `at`, in Unix milliseconds, as rho stamps events.
+fn unix_millis(at: u64) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(i64::try_from(at).ok()?)
 }
 
 impl Session {
@@ -1165,6 +1178,7 @@ impl Session {
             seq: Seq(0),
             saved: None,
             placed_surfaces: Vec::new(),
+            earlier: None,
         }
     }
 
@@ -1189,7 +1203,10 @@ impl Session {
         let rewind = match answer.start() {
             ReplayStart::Tail => None,
             ReplayStart::AfterEntry(entry) => Some(self.saved_through(entry)),
-            ReplayStart::Reset { .. } => Some(Mark::start()),
+            ReplayStart::Reset { earlier } => {
+                self.earlier = earlier.cloned().map(Earlier);
+                Some(Mark::start())
+            }
         };
         let response = answer.response;
         let continuity = match rewind {
@@ -1776,7 +1793,7 @@ impl Session {
                 held.push(update);
                 None
             }
-            Sync::Replaying(_) | Sync::Live => self.apply_event(update),
+            Sync::Replaying(_) | Sync::Live | Sync::Older => self.apply_event(update),
         }
     }
 
@@ -1817,7 +1834,7 @@ impl Session {
         // conversation was read again, not when it happened.
         let arrival = match self.sync {
             Sync::Live => Arrival::Live(at.unwrap_or_else(now)),
-            Sync::Attaching(_) | Sync::Replaying(_) => Arrival::Replayed(at),
+            Sync::Attaching(_) | Sync::Replaying(_) | Sync::Older => Arrival::Replayed(at),
         };
         let mut caught_up = false;
         if let Sync::Replaying(left) = &mut self.sync {

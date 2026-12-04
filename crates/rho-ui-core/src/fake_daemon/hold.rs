@@ -30,6 +30,9 @@ pub enum Answers {
     /// `rho/browser/viewport`, applied as it is asked but answered once
     /// released, as over a slow link.
     BrowserViewports,
+    /// `rho/session/history`, read as it is asked but answered once
+    /// released, as a page comes late over a slow link.
+    HistoryPages,
     /// `rho/mcp/probe`, answered once released, as a slow server's start
     /// is.
     McpProbes,
@@ -58,7 +61,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 11]);
+pub(super) struct Holds([Hold; 12]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -74,6 +77,7 @@ impl Holds {
             Answers::AuthLists => 8,
             Answers::BrowserStarts => 9,
             Answers::BrowserViewports => 10,
+            Answers::HistoryPages => 11,
         };
         &self.0[index]
     }
