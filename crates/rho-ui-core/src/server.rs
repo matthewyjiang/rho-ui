@@ -203,7 +203,7 @@ impl ServerLink {
 /// How `rho-ui serve` says a script it ran over ssh ended, `ran`, on the
 /// remote machine at `host`: the inverse of what [`ServerLink::script`]
 /// reads. `None` if the connection went with no word of how.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(ssh)]
 pub(crate) fn script_end(
     ran: Result<Output, DaemonError>,
     host: &str,

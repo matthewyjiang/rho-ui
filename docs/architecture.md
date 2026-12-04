@@ -114,6 +114,8 @@ On Windows, rho-protocol's `LocalDaemon` (Windows since rho-protocol 1.2.0) reac
 
 Neither crate is published to crates.io.
 
+`rho-ui-core` has two default features, which the desktop app builds with: `local`, this machine's daemon and `rho` program (`DaemonTarget::Home` and `Socket`, `RhoInstall::Here`, and rho-ui's own updates, `release.rs`), and `ssh`, a daemon on another machine over ssh (`DaemonTarget::Ssh`, `RhoInstall::Ssh`, `Link::Ssh`) with russh. Without them (`default-features = false`), as the iOS app builds it, it reaches daemons only over their WebSocket bridge or through `rho-ui serve`, runs no program, and builds no russh. `build.rs` names the cfgs the code is gated on, `ssh` and `local`, each its feature off the browser, which has neither. CI's `rho-ui-core (bridge only)` job keeps that build compiling and clippy-clean.
+
 The ssh client is russh 0.65 with its `ring` crypto backend rather than its default, aws-lc-rs, which needs cmake and NASM to build on Windows.
 
 The right panel's terminal links Ghostty's libghostty-vt 1.0.1 through the `libghostty-vt` crate, taken from git until its next release. Its build script clones Ghostty at the pinned commit and builds the library with Zig 0.17, which the repository's `mise.toml` installs; there is no prebuilt library for Linux. Set `GHOSTTY_SOURCE_DIR` to a Ghostty checkout to build without the network.

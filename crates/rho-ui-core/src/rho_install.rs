@@ -18,7 +18,7 @@ pub use self::through_daemon::{
     check_through_bridge, update_through_bridge, DaemonUpdate, UpdateProgress,
 };
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 use std::{
     ffi::OsStr,
     io,
@@ -27,12 +27,12 @@ use std::{
 };
 
 use serde::Deserialize;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 use tokio::sync::oneshot;
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 use crate::platform;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(ssh)]
 use crate::ssh::SshTarget;
 use crate::{link::Link, server::ServerTarget, DaemonError};
 
@@ -41,13 +41,13 @@ use crate::{link::Link, server::ServerTarget, DaemonError};
 pub enum RhoInstall {
     /// This machine, running `rho`: a name looked up on `PATH`, or a path.
     /// Not in a browser, which reaches every machine through `rho-ui serve`.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(local)]
     Here {
         /// The program.
         rho: PathBuf,
     },
     /// A remote machine, running its target's `rho` over ssh.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(ssh)]
     Ssh(SshTarget),
     /// The machine of a `rho-ui serve`, running its target's `rho` there.
     Server(ServerTarget),
@@ -102,7 +102,7 @@ impl RhoInstall {
     /// the machine.
     pub async fn check(&self) -> Result<RhoCheck, DaemonError> {
         let checked = match self.place().await? {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(local)]
             Place::Here(rho) => {
                 let rho = rho.to_owned();
                 on_own_thread(move || check_here(&find_rho(&rho))).await?
@@ -117,7 +117,7 @@ impl RhoInstall {
 
     /// Installs the newest rho with its installer, where the program is if
     /// it is a path, else in the installer's own folder
-    /// ([`platform::rho_install_dir`] here, `~/.local/bin` on a remote
+    /// ([`crate::platform::rho_install_dir`] here, `~/.local/bin` on a remote
     /// machine).
     ///
     /// # Errors
@@ -125,7 +125,7 @@ impl RhoInstall {
     /// Fails, with what the installer printed, if it fails or can't run.
     pub async fn install(&self) -> Result<(), DaemonError> {
         match self.place().await? {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(local)]
             Place::Here(rho) => {
                 let rho = rho.to_owned();
                 on_own_thread(move || install_here(&rho)).await?
@@ -140,14 +140,14 @@ impl RhoInstall {
     #[must_use]
     pub fn install_dir(&self) -> Option<std::path::PathBuf> {
         match self {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(local)]
             Self::Here { rho } if rho.components().count() > 1 => {
                 rho.parent().map(Path::to_path_buf)
             }
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(local)]
             Self::Here { .. } => platform::rho_install_dir(),
             // As `INSTALL_SCRIPT` places it.
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(ssh)]
             Self::Ssh(target) => Some(std::path::PathBuf::from(
                 target
                     .rho()
@@ -167,7 +167,7 @@ impl RhoInstall {
     /// Fails, with what rho printed, if it fails or can't run.
     pub async fn update(&self) -> Result<(), DaemonError> {
         match self.place().await? {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(local)]
             Place::Here(rho) => {
                 let rho = rho.to_owned();
                 on_own_thread(move || update_here(&find_rho(&rho))).await?
@@ -188,7 +188,7 @@ impl RhoInstall {
     /// Fails, with what rho printed, if it fails or can't run.
     pub async fn restart_daemon(&self) -> Result<(), DaemonError> {
         match self.place().await? {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(local)]
             Place::Here(rho) => {
                 let rho = find_rho(rho);
                 on_own_thread(move || {
@@ -203,7 +203,7 @@ impl RhoInstall {
     /// Where `rho` runs: here, or through the link to its machine, opened
     /// if none is.
     #[cfg_attr(
-        target_family = "wasm",
+        not(ssh),
         expect(
             clippy::unused_async,
             clippy::unused_async_trait_impl,
@@ -212,9 +212,9 @@ impl RhoInstall {
     )]
     async fn place(&self) -> Result<Place<'_>, DaemonError> {
         Ok(match self {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(local)]
             Self::Here { rho } => Place::Here(rho),
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(ssh)]
             Self::Ssh(target) => Place::There(Link::Ssh(target.link().await?), target.rho()),
             Self::Server(target) => Place::There(Link::Server(target.link()), target.rho()),
         })
@@ -224,13 +224,13 @@ impl RhoInstall {
 /// Where a [`RhoInstall`]'s `rho` runs.
 enum Place<'a> {
     /// This machine, running this program.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(local)]
     Here(&'a Path),
     /// Another machine, running this program there.
     There(Link, &'a str),
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 /// Runs `job` on a thread of its own, and waits for it without blocking:
 /// it may wait minutes on the network, and isn't the daemon socket's work
 /// (see `exec::io`).
@@ -248,7 +248,7 @@ pub(crate) async fn on_own_thread<T: Send + 'static>(
     ran.await.map_err(|_| DaemonError::Closed)
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 /// Runs `command` here and returns how it ended and what it printed.
 /// Blocks until it ends.
 ///
@@ -262,7 +262,7 @@ pub(crate) fn output(command: &mut Command) -> Result<Output, DaemonError> {
     })
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 /// Whether a program that ended as `output` says succeeded, else an error
 /// with what it printed in `said`, or how it ended if that is empty.
 pub(crate) fn succeeded(output: &Output, said: &[u8]) -> Result<(), DaemonError> {
@@ -281,13 +281,13 @@ pub(crate) fn succeeded(output: &Output, said: &[u8]) -> Result<(), DaemonError>
 /// # Errors
 ///
 /// Fails, with what it wrote to stderr, if it fails or can't start.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 fn run(command: &mut Command) -> Result<(), DaemonError> {
     let output = output(command)?;
     succeeded(&output, &output.stderr)
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 /// Runs `rho update` with the program `rho` here. Blocks until it ends.
 ///
 /// # Errors
@@ -302,7 +302,7 @@ fn update_here(rho: &Path) -> Result<(), DaemonError> {
     )
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 /// What the program `rho` here says of itself and of the newest release,
 /// read as [`parse_check`] reads [`CHECK_SCRIPT`]'s output. A program that
 /// isn't there is [`RhoCheck::Missing`]. Blocks while rho asks GitHub.
@@ -332,7 +332,7 @@ fn check_here(rho: &Path) -> Result<RhoCheck, String> {
 
 /// Runs rho's `install.sh` here with [`INSTALL_SCRIPT`], as on a remote
 /// machine: the installer is a POSIX `sh` script.
-#[cfg(unix)]
+#[cfg(all(local, unix))]
 fn install_here(rho: &Path) -> Result<(), DaemonError> {
     let mut command = platform::background_command("sh");
     command.arg("-c").arg(INSTALL_SCRIPT).arg("sh").arg(rho);
@@ -342,7 +342,7 @@ fn install_here(rho: &Path) -> Result<(), DaemonError> {
 /// Runs rho's [`INSTALL_PS1`] with `powershell`, into the folder of the
 /// program `rho` when it is a path, as [`INSTALL_SCRIPT`] does with
 /// `install.sh`.
-#[cfg(windows)]
+#[cfg(all(local, windows))]
 fn install_here(rho: &Path) -> Result<(), DaemonError> {
     let mut command = platform::background_command("powershell");
     command
@@ -413,7 +413,7 @@ printf '%s\n' "$script" | sh
 
 /// rho's installer for Windows, a PowerShell script published beside the
 /// `install.sh` that [`INSTALL_SCRIPT`] fetches.
-#[cfg(windows)]
+#[cfg(all(local, windows))]
 const INSTALL_PS1: &str = "https://matthewyjiang.github.io/rho/install.ps1";
 
 /// Runs `rho update` on a remote machine, with no terminal. Output goes
@@ -515,7 +515,7 @@ fn read_check(code: Option<i32>, version: &str, said: &str) -> Result<RhoCheck, 
     Ok(RhoCheck::Installed { current, update })
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 /// The program `rho` names on this machine: itself, its leading `~/` the
 /// home directory, unless it is plain `rho`, which `PATH` lacks, and rho's
 /// installer put one in its folder ([`platform::rho_install_dir`]): a
@@ -531,7 +531,7 @@ pub(crate) fn find_rho(rho: &Path) -> PathBuf {
     )
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 fn find_rho_in(
     rho: &Path,
     path: Option<&OsStr>,
@@ -555,7 +555,7 @@ fn find_rho_in(
         .unwrap_or(rho)
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 /// `rho` with a leading `~` as `home` (see [`platform::expand_tilde`]),
 /// as `sh` reads the program's setting.
 fn expand_home(rho: &Path, home: Option<&Path>) -> PathBuf {

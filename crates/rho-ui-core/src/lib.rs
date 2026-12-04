@@ -9,15 +9,15 @@ mod child;
 mod completion;
 mod daemon;
 mod exec;
-#[cfg(all(feature = "test-support", not(target_family = "wasm")))]
+#[cfg(all(feature = "test-support", local))]
 pub mod fake_bridge;
-#[cfg(all(feature = "test-support", not(target_family = "wasm")))]
+#[cfg(all(feature = "test-support", local))]
 pub mod fake_daemon;
-#[cfg(all(feature = "test-support", not(target_family = "wasm")))]
+#[cfg(all(feature = "test-support", ssh))]
 pub mod fake_sshd;
 #[cfg(not(target_family = "wasm"))]
 mod heartbeat;
-#[cfg(all(feature = "test-support", not(target_family = "wasm")))]
+#[cfg(all(feature = "test-support", local))]
 mod hold;
 mod hook_draft;
 mod host;
@@ -30,7 +30,7 @@ mod options;
 pub mod platform;
 mod process_log;
 mod prompt;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 pub mod release;
 mod rho_install;
 mod runtime;
@@ -38,7 +38,7 @@ pub mod server;
 mod session;
 mod session_tree;
 mod setup;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(ssh)]
 mod ssh;
 mod streamed_reply;
 pub mod surface;
@@ -224,7 +224,7 @@ pub use session::{
     TurnId, Urgency, Usage, UserMessage, Wake, Worktree,
 };
 pub use session_tree::{Outlined, SessionTree, TreeRow, Versions};
-#[cfg(not(target_family = "wasm"))]
+#[cfg(ssh)]
 pub use ssh::{SshLink, SshTarget};
 pub use timeline::{
     summary, thought_line, worst_ending, Lead, Row, Step, Summary, Synced, Timeline,

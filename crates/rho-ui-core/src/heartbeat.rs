@@ -113,6 +113,9 @@ impl Pulse {
         });
     }
 
+    /// Whether the connection is stalled now, for ssh, which shares a
+    /// connection only while it flows.
+    #[cfg(ssh)]
     pub(crate) fn is_stalled(&self) -> bool {
         self.stalled.borrow().is_some()
     }

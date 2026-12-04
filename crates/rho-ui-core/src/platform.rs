@@ -10,11 +10,12 @@
 //! reading variables or naming an OS itself. Each function says what it
 //! does on Unix and on Windows; Unix covers Linux, macOS and the BSDs.
 
+#[cfg(any(local, ssh))]
+use std::process::{Command, Stdio};
 use std::{
     ffi::{OsStr, OsString},
     io,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
 };
 
 /// The user's home directory: `$HOME`, else on Windows `%USERPROFILE%`,
@@ -160,7 +161,9 @@ fn rho_install_dir_from(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBu
 /// A command for `program` that runs in the background of the app, as
 /// `rho` and `curl` do for it: its stdin is empty, and on Windows it opens no
 /// console window, which would otherwise flash up for each one a GUI app
-/// starts.
+/// starts. Only with the `local` or `ssh` feature: nothing else runs a
+/// program.
+#[cfg(any(local, ssh))]
 #[must_use]
 pub fn background_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
@@ -175,7 +178,7 @@ pub fn background_command(program: impl AsRef<OsStr>) -> Command {
 
 /// The process creation flag that starts a console program without a
 /// console window (`CREATE_NO_WINDOW` in the Win32 API).
-#[cfg(windows)]
+#[cfg(all(any(local, ssh), windows))]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// `path` resolved, as [`std::fs::canonicalize`] does. On Windows, without
@@ -259,8 +262,10 @@ mod imp {
 }
 
 /// The daemon's local endpoint: a Unix socket, or on Windows a named pipe.
-/// A browser has neither, and reaches the daemon through `rho-ui serve`.
-#[cfg(not(target_family = "wasm"))]
+/// A browser has neither, and reaches the daemon through `rho-ui serve`;
+/// nor has a build without `local`, which reaches no daemon on this
+/// machine.
+#[cfg(local)]
 pub(crate) mod endpoint {
     use std::{
         io,

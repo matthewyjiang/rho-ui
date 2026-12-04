@@ -6,7 +6,7 @@
 
 use std::{ffi::OsStr, time::Duration};
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(ssh)]
 use crate::ssh::SshLink;
 use crate::{daemon::DaemonError, platform, server::ServerLink};
 
@@ -22,7 +22,7 @@ pub(crate) const SCRIPT_DEADLINE: Duration = Duration::from_secs(60);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Link {
     /// Over ssh, from the desktop app.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(ssh)]
     Ssh(SshLink),
     /// Through `rho-ui serve`, from a browser.
     Server(ServerLink),
@@ -36,7 +36,7 @@ impl Link {
         &self,
     ) -> Option<tokio::sync::watch::Receiver<Option<std::time::Duration>>> {
         match self {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(ssh)]
             Self::Ssh(ssh) => Some(ssh.stalls()),
             Self::Server(_) => None,
         }
@@ -46,7 +46,7 @@ impl Link {
     /// stalled; a server's link closes with its last user.
     pub(crate) fn close(&self) {
         match self {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(ssh)]
             Self::Ssh(ssh) => ssh.close(),
             Self::Server(_) => {}
         }
@@ -56,7 +56,7 @@ impl Link {
     /// address.
     pub fn name(&self) -> &str {
         match self {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(ssh)]
             Self::Ssh(ssh) => ssh.host(),
             Self::Server(server) => server.name(),
         }
@@ -142,7 +142,7 @@ impl Link {
         deadline: Option<Duration>,
     ) -> Result<Vec<u8>, ScriptError> {
         match self {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(ssh)]
             Self::Ssh(ssh) => ssh.script(input, deadline).await,
             // Boxed: this future is some 14 kB, which every script's caller
             // would otherwise carry in its own.
@@ -159,7 +159,7 @@ pub(crate) enum ScriptError {
     /// It never started: its deadline, `waited`, passed while the machine
     /// was running `at_once` others, the most its link runs at once.
     #[cfg_attr(
-        target_family = "wasm",
+        not(ssh),
         expect(dead_code, reason = "only an ssh link's scripts wait for a slot")
     )]
     NoSlot { waited: Duration, at_once: usize },
@@ -203,16 +203,10 @@ pub(crate) enum Ending {
     /// `sh` didn't start; why, in words for people.
     NotStarted(String),
     /// sshd wouldn't run `sh`.
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "only an ssh script ends so")
-    )]
+    #[cfg_attr(not(ssh), expect(dead_code, reason = "only an ssh script ends so"))]
     Refused,
     /// The link closed with no word of how, as when the connection died.
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "only an ssh script ends so")
-    )]
+    #[cfg_attr(not(ssh), expect(dead_code, reason = "only an ssh script ends so"))]
     Cut,
 }
 

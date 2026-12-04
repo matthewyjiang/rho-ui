@@ -7565,6 +7565,7 @@ name = "rho-ui-core"
 version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
+ "cfg_aliases 0.2.2",
  "chrono",
  "dunce",
  "futures",

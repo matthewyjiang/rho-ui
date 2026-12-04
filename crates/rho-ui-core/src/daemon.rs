@@ -18,7 +18,7 @@
 //! any executor can await, and replies cross over on channels or task
 //! handles.
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 use std::process::Command;
 use std::{
     collections::BTreeSet,
@@ -53,6 +53,12 @@ use tokio::{
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::bridge::BridgeRefusal;
+#[cfg(not(target_family = "wasm"))]
+use crate::bridge::{self, BridgeTarget, Wire};
+#[cfg(local)]
+use crate::platform;
+#[cfg(ssh)]
+use crate::ssh::{self, SshTarget};
 use crate::{
     agent_settings::{AgentSettings, AgentSettingsChanged, Changed, ListedModels},
     background::BackgroundId,
@@ -69,12 +75,6 @@ use crate::{
     server::{self, ServerTarget},
     session::{Attached, Checkout, Cursor, SessionSetup, SessionUpdate, SteerId, TurnId, Worktree},
     surface::SurfaceAction,
-};
-#[cfg(not(target_family = "wasm"))]
-use crate::{
-    bridge::{self, BridgeTarget, Wire},
-    platform,
-    ssh::{self, SshTarget},
 };
 
 mod auth;
@@ -124,7 +124,7 @@ pub enum DaemonTarget {
     /// The daemon of the rho home `home`, found where rho-protocol's
     /// `LocalDaemon` says it listens. When none runs there, `rho daemon
     /// start` through the program `rho` starts it.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(local)]
     Home {
         /// The rho home, such as `~/.rho`.
         home: PathBuf,
@@ -132,12 +132,12 @@ pub enum DaemonTarget {
         rho: PathBuf,
     },
     /// A daemon already listening on this socket.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(local)]
     Socket(PathBuf),
     /// The daemon of the default rho home on another machine, reached over
     /// ssh and started there when none runs. Its sessions run in that
     /// machine's login environment.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(ssh)]
     Ssh(SshTarget),
     /// The daemon of the default rho home on another machine, reached over
     /// the WebSocket bridge there (`rho daemon serve --http`), which starts
@@ -156,7 +156,7 @@ impl DaemonTarget {
     /// WebSocket.
     pub fn is_direct(&self) -> bool {
         match self {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(local)]
             Self::Home { .. } | Self::Socket(_) => true,
             _ => false,
         }
@@ -167,14 +167,16 @@ impl DaemonTarget {
     /// when a laptop sleeps or a plane's wifi goes.
     pub fn is_network(&self) -> bool {
         match self {
+            #[cfg(ssh)]
+            Self::Ssh(_) => true,
             #[cfg(not(target_family = "wasm"))]
-            Self::Ssh(_) | Self::Bridge(_) => true,
+            Self::Bridge(_) => true,
             _ => false,
         }
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 impl DaemonTarget {
     /// The daemon of the rho home `rho` itself uses
     /// ([`platform::rho_home`]), started through the program `rho`; `None`
@@ -832,7 +834,7 @@ pub(crate) struct Machine {
     pub(crate) wire: Option<Arc<Wire>>,
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(local)]
 impl Machine {
     /// This machine, as this process sees it.
     fn this_process() -> Self {
@@ -898,10 +900,10 @@ pub(crate) enum Reach {
     /// A socket on this machine: the messages come as JSON lines, as
     /// compressing them costs CPU and saves nothing.
     #[cfg_attr(
-        target_family = "wasm",
+        not(local),
         expect(
             dead_code,
-            reason = "a browser reaches a daemon only through rho-ui serve"
+            reason = "only this machine's daemon is reached so, which needs `local`"
         )
     )]
     Local,
@@ -980,7 +982,7 @@ pub(crate) fn hello() -> ClientHello {
 async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvents), DaemonError> {
     let hello = hello();
     let (client, notifications, hello, machine) = match target {
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(local)]
         DaemonTarget::Home { home, rho } => {
             let (client, notifications, hello) = match start {
                 Start::IfNone => {
@@ -991,7 +993,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
             };
             (client, notifications, hello, Machine::this_process())
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(local)]
         DaemonTarget::Socket(socket) => {
             let stream = platform::endpoint::connect(&socket)
                 .await
@@ -1006,7 +1008,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
                 handshake(stream, hello, &where_, Reach::Local).await?;
             (client, notifications, hello, Machine::this_process())
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(ssh)]
         DaemonTarget::Ssh(target) => ssh::connect(&target, hello, start).await?,
         #[cfg(not(target_family = "wasm"))]
         DaemonTarget::Bridge(target) => bridge::connect(&target, hello).await?,
