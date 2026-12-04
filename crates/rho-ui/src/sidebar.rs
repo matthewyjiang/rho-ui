@@ -1877,7 +1877,7 @@ impl SidebarView {
             if machines.outage(&machine.id).is_some() {
                 continue;
             }
-            let Some(why) = workspaces.unread(&machine.id) else {
+            let Some(why) = workspaces.repos_error(&machine.id) else {
                 continue;
             };
             let on = machines

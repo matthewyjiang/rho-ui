@@ -4,10 +4,10 @@
 //! doesn't draw (`.icns`), T3's own settings (`t3.json`, an icon the user
 //! picks) and its scan of `index.html` and the like for `<link rel="icon">`.
 //!
-//! [`crate::workspaces`] finds and reads it with the repository, here from
-//! the files and on a remote machine with [`crate::repo::REMOTE_SCRIPT`]
-//! and [`FETCH_SCRIPT`], so a changed or deleted icon shows within one
-//! re-read. [`Drawing`] draws it.
+//! [`crate::workspaces`] has the machine's daemon spot it with the
+//! repository (`rho/git/repos`), and reads its bytes through the daemon
+//! too when they changed ([`read`]), so a changed or deleted icon shows
+//! within one re-read. [`Drawing`] draws it.
 //!
 //! The file comes from a repository, so it is not trusted: it is read only
 //! up to [`MAX_BYTES`].
@@ -17,14 +17,12 @@ mod draw;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    io::Read as _,
     path::Path,
     sync::Arc,
 };
 
 use gpui_kit::SharedString;
-
-use crate::folders;
+use rho_ui_core::{GitIcon, Host, HostError, HostFile};
 
 pub(crate) use draw::{Drawing, Scheme, Undrawn};
 
@@ -69,23 +67,37 @@ pub(crate) const MAX_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) struct Spotted {
     /// One of [`CANDIDATES`].
     pub(crate) file: &'static str,
+    pub(crate) stamp: Stamp,
+}
+
+/// What changes when an icon file does: its size and when it last
+/// changed, where its machine says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stamp {
     pub(crate) size: u64,
-    /// What changes when the file does: here its size and modified time,
-    /// there what `cksum` prints for it.
-    pub(crate) stamp: String,
+    pub(crate) modified_ns: Option<u64>,
+}
+
+impl Stamp {
+    /// Whether a file of this stamp is unchanged since one of `read`: not
+    /// when its machine names no time, as a rewrite may keep its size.
+    fn unchanged_since(self, read: Self) -> bool {
+        self.modified_ns.is_some() && self == read
+    }
 }
 
 impl Spotted {
-    /// The candidate `file` names, with `size` and `stamp` as a script
-    /// printed them.
-    pub(crate) fn parse(file: &[u8], size: &[u8], stamp: &[u8]) -> Option<Self> {
+    /// The candidate the daemon spotted; `None` for one rho-ui didn't ask.
+    pub(crate) fn from_git(icon: &GitIcon) -> Option<Self> {
         let file = CANDIDATES
             .iter()
-            .find(|candidate| candidate.as_bytes() == file)?;
+            .find(|candidate| **candidate == icon.file)?;
         Some(Self {
             file,
-            size: std::str::from_utf8(size).ok()?.trim().parse().ok()?,
-            stamp: String::from_utf8_lossy(stamp).into_owned(),
+            stamp: Stamp {
+                size: icon.size,
+                modified_ns: icon.modified_ns,
+            },
         })
     }
 }
@@ -107,10 +119,10 @@ impl ProjectIcon {
     /// project: kept while the file is unchanged, too big when over
     /// [`MAX_BYTES`], and `None` when its bytes need reading.
     pub(crate) fn settle(known: Option<&Self>, spotted: &Spotted) -> Option<Self> {
-        if spotted.size > MAX_BYTES {
+        if spotted.stamp.size > MAX_BYTES {
             return Some(Self::TooBig {
                 file: spotted.file,
-                size: spotted.size,
+                size: spotted.stamp.size,
             });
         }
         known
@@ -166,7 +178,7 @@ pub(crate) struct IconFile {
     /// One of [`CANDIDATES`].
     pub(crate) file: &'static str,
     format: Format,
-    stamp: String,
+    stamp: Stamp,
     /// A hash of the bytes, which keys their drawings.
     hash: u64,
     /// Whether it draws differently for a dark theme: an SVG with
@@ -184,7 +196,7 @@ impl PartialEq for IconFile {
 impl Eq for IconFile {}
 
 impl IconFile {
-    pub(crate) fn new(file: &'static str, stamp: String, bytes: Vec<u8>) -> Self {
+    pub(crate) fn new(file: &'static str, stamp: Stamp, bytes: Vec<u8>) -> Self {
         let mut hasher = DefaultHasher::new();
         bytes.hash(&mut hasher);
         let format = Format::of(file);
@@ -204,149 +216,75 @@ impl IconFile {
 
     /// Whether it is the file `spotted` found, unchanged.
     fn is(&self, spotted: &Spotted) -> bool {
-        self.file == spotted.file && self.stamp == spotted.stamp
+        self.file == spotted.file && spotted.stamp.unchanged_since(self.stamp)
     }
 }
 
-/// The first of [`CANDIDATES`] that is a file at `root`, on this machine.
-/// Does file I/O; call it off the UI thread.
-pub(crate) fn spot_here(root: &Path) -> Option<Spotted> {
-    CANDIDATES.iter().find_map(|file| {
-        let metadata = std::fs::metadata(root.join(file)).ok()?;
-        if !metadata.is_file() {
-            return None;
-        }
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .unwrap_or_default();
-        Some(Spotted {
-            file,
-            size: metadata.len(),
-            stamp: format!("{} {}", metadata.len(), modified.as_nanos()),
-        })
-    })
-}
-
-/// The icon of the project at `root`, on this machine, reading its bytes
-/// only if they changed since `known`. Does file I/O; call it off the UI
-/// thread.
-pub(crate) fn read_here(root: &Path, known: Option<&ProjectIcon>) -> Option<ProjectIcon> {
-    let spotted = spot_here(root)?;
-    if let Some(settled) = ProjectIcon::settle(known, &spotted) {
-        return Some(settled);
-    }
-    // Never more than a byte over the cap, if the file grew since.
-    let mut bytes = Vec::new();
-    std::fs::File::open(root.join(spotted.file))
-        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
-        .ok()?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_BYTES {
-        return Some(ProjectIcon::TooBig {
+/// The icon `spotted` at the project `root`, read through `host`.
+///
+/// # Errors
+///
+/// Fails if the daemon can't read it this time.
+pub(crate) async fn read(
+    host: &Host,
+    root: &Path,
+    spotted: Spotted,
+) -> Result<Option<ProjectIcon>, HostError> {
+    Ok(match host.read(root, spotted.file, MAX_BYTES).await? {
+        HostFile::Bytes(bytes) => Some(ProjectIcon::Read(Arc::new(IconFile::new(
+            spotted.file,
+            spotted.stamp,
+            bytes,
+        )))),
+        // It grew since it was spotted.
+        HostFile::TooLarge => Some(ProjectIcon::TooBig {
             file: spotted.file,
-            size: spotted.size.max(MAX_BYTES + 1),
-        });
-    }
-    Some(ProjectIcon::Read(Arc::new(IconFile::new(
-        spotted.file,
-        spotted.stamp,
-        bytes,
-    ))))
-}
-
-/// The POSIX `sh` script that prints the icon files given as its arguments
-/// after the first, [`MAX_BYTES`], on a remote machine: after [`FETCHED`],
-/// for each what `cksum` prints for it, ended by a NUL, then its bytes, or
-/// an empty field alone for a file it can't read or one over the cap. It
-/// reads no more of a file than one byte past the cap. Read with [`parse_fetched`].
-pub(crate) const FETCH_SCRIPT: &str = r#"unset CDPATH
-printf 'rho-ui-icons\0'
-max=$1
-shift
-for file do
-  stamp=$(dd bs=$((max + 1)) count=1 2>/dev/null < "$file" | cksum) && size=${stamp#* } && [ "$size" -gt 0 ] && [ "$size" -le "$max" ] || stamp=
-  printf '%s\0' "$stamp"
-  if [ -n "$stamp" ]; then dd bs=$((max + 1)) count=1 2>/dev/null < "$file"; fi
-done
-"#;
-
-/// Printed before [`FETCH_SCRIPT`]'s fields, so whatever a login file
-/// prints comes first and is skipped.
-const FETCHED: &[u8] = b"rho-ui-icons\0";
-
-/// The arguments of [`FETCH_SCRIPT`] for `files`.
-pub(crate) fn fetch_args(
-    files: impl IntoIterator<Item = std::path::PathBuf>,
-) -> Vec<std::ffi::OsString> {
-    std::iter::once(MAX_BYTES.to_string().into())
-        .chain(files.into_iter().map(std::path::PathBuf::into_os_string))
-        .collect()
-}
-
-/// A file [`FETCH_SCRIPT`] printed.
-pub(crate) struct Fetched {
-    /// What `cksum` printed for it, as [`Spotted::stamp`] there.
-    pub(crate) stamp: String,
-    pub(crate) bytes: Vec<u8>,
-}
-
-/// Each of the `count` files whose [`FETCH_SCRIPT`] printed `output`;
-/// `None` for one it couldn't print. `None` if it printed something else,
-/// as when a file changed while it was printed.
-pub(crate) fn parse_fetched(output: &[u8], count: usize) -> Option<Vec<Option<Fetched>>> {
-    let mut rest = folders::after(output, FETCHED)?;
-    let mut files = Vec::with_capacity(count);
-    for _ in 0..count {
-        let end = rest.iter().position(|&byte| byte == 0)?;
-        let stamp = std::str::from_utf8(&rest[..end]).ok()?.to_owned();
-        rest = &rest[end + 1..];
-        if stamp.is_empty() {
-            files.push(None);
-            continue;
-        }
-        let length: usize = stamp.rsplit(' ').next()?.parse().ok()?;
-        let bytes = rest.get(..length)?.to_vec();
-        rest = &rest[length..];
-        files.push(Some(Fetched { stamp, bytes }));
-    }
-    rest.is_empty().then_some(files)
+            size: spotted.stamp.size.max(MAX_BYTES + 1),
+        }),
+        HostFile::Gone => None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn read(file: &'static str, stamp: &str) -> ProjectIcon {
-        ProjectIcon::Read(Arc::new(IconFile::new(file, stamp.to_owned(), Vec::new())))
+    fn stamp(size: u64, modified_ns: Option<u64>) -> Stamp {
+        Stamp { size, modified_ns }
+    }
+
+    fn read(file: &'static str, stamp: Stamp) -> ProjectIcon {
+        ProjectIcon::Read(Arc::new(IconFile::new(file, stamp, Vec::new())))
     }
 
     /// A re-read keeps the icon it read while the file is unchanged, and
-    /// reads again when it changed, moved to another candidate, or first
-    /// shows; one over the cap is never read.
+    /// reads again when it changed, moved to another candidate, first
+    /// shows, or its machine names no time it changed; one over the cap is
+    /// never read.
     #[test]
     fn a_reread_reads_an_icon_again_only_when_it_changed() {
-        let spotted = |file, size, stamp: &str| Spotted {
+        let spotted = |file, size, modified_ns| Spotted {
             file,
-            size,
-            stamp: stamp.to_owned(),
+            stamp: stamp(size, modified_ns),
         };
-        let known = read("assets/icon.svg", "1 10");
+        let known = read("assets/icon.svg", stamp(10, Some(1)));
+        let timeless = read("assets/icon.svg", stamp(10, None));
         let too_big = ProjectIcon::TooBig {
             file: "assets/icon.svg",
             size: MAX_BYTES + 1,
         };
         for (spotted, known, settled) in [
             (
-                spotted("assets/icon.svg", 10, "1 10"),
+                spotted("assets/icon.svg", 10, Some(1)),
                 Some(&known),
                 Some(&known),
             ),
-            (spotted("assets/icon.svg", 11, "2 11"), Some(&known), None),
-            (spotted("favicon.svg", 10, "1 10"), Some(&known), None),
-            (spotted("assets/icon.svg", 10, "1 10"), None, None),
+            (spotted("assets/icon.svg", 11, Some(2)), Some(&known), None),
+            (spotted("favicon.svg", 10, Some(1)), Some(&known), None),
+            (spotted("assets/icon.svg", 10, Some(1)), None, None),
+            (spotted("assets/icon.svg", 10, None), Some(&timeless), None),
             (
-                spotted("assets/icon.svg", MAX_BYTES + 1, ""),
+                spotted("assets/icon.svg", MAX_BYTES + 1, None),
                 Some(&known),
                 Some(&too_big),
             ),

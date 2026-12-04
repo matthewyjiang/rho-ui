@@ -881,7 +881,7 @@ impl RhoApp {
             .update(cx, |forges, cx| forges.forget(machine, cx));
         let label = self.machines.read(cx).label(machine);
         self.workspaces.update(cx, |workspaces, cx| {
-            workspaces.set_host(machine, label, &daemon);
+            workspaces.set_host(machine, label, &daemon, cx);
             if !workspaces::reads_here(machine) {
                 workspaces.connected(machine, &daemon, cx);
             }

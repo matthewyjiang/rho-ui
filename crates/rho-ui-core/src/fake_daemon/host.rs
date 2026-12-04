@@ -1,5 +1,5 @@
-//! The fake daemon's host calls (`rho/host/info`, `rho/fs/*`; `rho/forge/*`
-//! are in [`super::forge`]), done on the
+//! The fake daemon's host calls (`rho/host/info`, `rho/fs/*`; `rho/git/*`
+//! and `rho/forge/*` are in [`super::git`] and [`super::forge`]), done on the
 //! test's own files as rho does them on its machine, simply: a test makes
 //! a folder or a repository in a temporary directory, and the app reads it
 //! through the daemon. A test gives the machine's home and rho home
@@ -69,16 +69,16 @@ pub(super) fn failed(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorCode::HostCallFailed, message)
 }
 
-fn host_path(path: &Path) -> HostPath {
+pub(super) fn host_path(path: &Path) -> HostPath {
     HostPath::new(path.to_string_lossy())
 }
 
-fn path(path: &HostPath) -> PathBuf {
+pub(super) fn path(path: &HostPath) -> PathBuf {
     PathBuf::from(path.as_str())
 }
 
 /// Runs `work`, which touches the files, off the fake's one worker.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+pub(super) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(work)
         .await
         .expect("the fake daemon's file work doesn't panic")
@@ -86,7 +86,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 
 /// What `git` prints for `args` in `folder`, less its newline, when it
 /// succeeds.
-fn git_line(folder: &Path, args: &[&str]) -> Option<String> {
+pub(super) fn git_line(folder: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(folder)
@@ -102,7 +102,7 @@ fn git_line(folder: &Path, args: &[&str]) -> Option<String> {
 /// The project `folder` belongs to, as rho finds it from the `.git` files
 /// alone: its repository's main checkout, else the checkout it is in, else
 /// itself.
-fn project(folder: &Path) -> PathBuf {
+pub(super) fn project(folder: &Path) -> PathBuf {
     let Some((top, git_dir)) = folder
         .ancestors()
         .find_map(|top| Some((top, git_dir(top)?)))
@@ -123,7 +123,7 @@ fn project(folder: &Path) -> PathBuf {
 
 /// The git dir `folder`'s `.git` names, when it is a checkout's top: the
 /// folder itself, or the one a `.git` file points to.
-fn git_dir(folder: &Path) -> Option<PathBuf> {
+pub(super) fn git_dir(folder: &Path) -> Option<PathBuf> {
     let dot_git = folder.join(".git");
     if dot_git.is_dir() {
         return Some(dot_git);
@@ -134,7 +134,7 @@ fn git_dir(folder: &Path) -> Option<PathBuf> {
 }
 
 /// What `folder`'s `.git` says its `HEAD` is, when it is a checkout's top.
-fn checkout(folder: &Path) -> Option<FsGitCheckout> {
+pub(super) fn checkout(folder: &Path) -> Option<FsGitCheckout> {
     let head = std::fs::read_to_string(git_dir(folder)?.join("HEAD")).ok();
     let head = head.map(|head| match head.trim().strip_prefix("ref:") {
         Some(reference) => GitHead::Branch {
@@ -246,6 +246,10 @@ impl HostService for Fake {
     }
 
     fn fs(&self) -> &impl FsService {
+        self
+    }
+
+    fn git(&self) -> &impl rho_protocol::GitService {
         self
     }
 

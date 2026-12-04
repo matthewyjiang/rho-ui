@@ -158,7 +158,7 @@ fn rho_install_dir_from(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBu
 }
 
 /// A command for `program` that runs in the background of the app, as
-/// `git` and `rho` do for it: its stdin is empty, and on Windows it opens no
+/// `rho` and `curl` do for it: its stdin is empty, and on Windows it opens no
 /// console window, which would otherwise flash up for each one a GUI app
 /// starts.
 #[must_use]

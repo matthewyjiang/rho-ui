@@ -9,8 +9,7 @@
 //! per lookup; a machine whose rho is from before them (3.11) can't be
 //! read ([`NoHost`]), and [`ReadError`] says why a read failed. Also the
 //! file read that the Files surface, the Brief and pictures share
-//! ([`read_file`]), and [`Reader`], which the features that run `git` and
-//! forge CLIs go through.
+//! ([`read_file`]).
 
 use std::{
     ffi::{OsStr, OsString},
@@ -19,7 +18,7 @@ use std::{
 };
 
 use gpui_kit::{BackgroundExecutor, SharedString};
-use rho_ui_core::{platform, FsListing, FsResolved, Host, HostError, HostFile, Link};
+use rho_ui_core::{platform, FsListing, FsResolved, Host, HostError, HostFile};
 
 use crate::{machines::MachineId, repo};
 
@@ -314,68 +313,8 @@ pub(crate) struct Lookup {
     pub(crate) next: Vec<PathBuf>,
 }
 
-/// Where rho-ui runs `git` and forge CLIs on a machine, for the features
-/// not yet read through its daemon. A feature that does has two ways to, which [`Self::query`] picks between:
-/// here, with the files themselves and `git` run as a program (see
-/// [`crate::local`]); on a remote machine, which is Unix, with a POSIX `sh`
-/// script over its ssh link, whose output it parses. Both give the feature
-/// the same value.
-#[derive(Clone)]
-pub(crate) enum Reader {
-    /// From this machine's files.
-    Here,
-    /// Through a remote machine's link: ssh, or `rho-ui serve`.
-    There(Link),
-    /// Not at all: the remote machine isn't connected.
-    Unread,
-}
-
-/// How long a remote machine's script in [`Reader::query`] may run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Deadline {
-    /// [`Link::run_script`]'s, for a script that reads.
-    Script,
-    /// None, for a script whose time the network and the work set, such as
-    /// a `git clone` (see [`Link::run_long_script`]).
-    Never,
-}
-
-/// Why a [`Reader::Unread`] machine can't be read.
+/// Why a machine that isn't connected can't be read.
 const UNREAD: &str = "The machine isn't connected.";
-
-impl Reader {
-    /// Finds something out on the machine: here by calling `here` on
-    /// `executor`; there by running the POSIX `sh` script `script` with
-    /// `args` as its positional parameters, within `deadline`, and reading
-    /// what it printed with `parse` on `executor`.
-    ///
-    /// # Errors
-    ///
-    /// Says why, in ssh's words or those of `here` or `parse`, if the
-    /// machine isn't connected, the script fails, or either of those does.
-    pub(crate) async fn query<T: Send + 'static>(
-        self,
-        executor: &BackgroundExecutor,
-        here: impl FnOnce() -> Result<T, String> + Send + 'static,
-        script: &'static str,
-        args: Vec<OsString>,
-        deadline: Deadline,
-        parse: impl FnOnce(Vec<u8>) -> Result<T, String> + Send + 'static,
-    ) -> Result<T, String> {
-        match self {
-            Reader::Here => executor.spawn(async move { here() }).await,
-            Reader::There(ssh) => {
-                let output = match deadline {
-                    Deadline::Script => ssh.run_script(script, &args).await,
-                    Deadline::Never => ssh.run_long_script(script, &args).await,
-                }
-                .map_err(|error| error.to_string())?;
-                executor.spawn(async move { parse(output) }).await
-            }
-            Reader::Unread => Err(UNREAD.to_owned()),
-        }
-    }
-}
 
 /// Why a machine's files and folders can't be read through its daemon.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -447,29 +386,6 @@ pub(crate) async fn read_file(
 ) -> Result<HostFile, ReadError> {
     let limit = u64::try_from(limit).unwrap_or(u64::MAX);
     Ok(host?.read(folder, path, limit).await?)
-}
-
-/// Where `marker` first shows in `output`.
-pub(crate) fn find(output: &[u8], marker: &[u8]) -> Option<usize> {
-    output
-        .windows(marker.len())
-        .position(|window| window == marker)
-}
-
-/// What `output` holds after the first `marker`, which a script prints
-/// before its fields so that whatever a login file prints is skipped.
-pub(crate) fn after<'a>(output: &'a [u8], marker: &[u8]) -> Option<&'a [u8]> {
-    let at = find(output, marker)?;
-    output.get(at + marker.len()..)
-}
-
-/// The path a script printed last, as a field ended by a NUL, after
-/// whatever a login file printed.
-pub(crate) fn last_path(output: &[u8]) -> Option<PathBuf> {
-    output
-        .split(|&byte| byte == 0)
-        .rfind(|field| !field.is_empty())
-        .map(platform::path_from_bytes)
 }
 
 /// What a folder holds, as [`list`] reads it.

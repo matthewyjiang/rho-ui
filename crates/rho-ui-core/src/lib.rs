@@ -69,7 +69,7 @@ pub use daemon::{
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
 };
-pub use host::{Files, ForgeFetchError, Host, HostError, HostFile};
+pub use host::{Files, ForgeFetchError, Host, HostError, HostFile, Patch};
 pub use input::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, QuestionChoice,
     Questions, Suggestion, SuggestionStyle, TextBox, Timeout,
@@ -170,10 +170,11 @@ pub use rho_protocol::{
 pub use rho_protocol::{
     ForgePullRequestAction, GhAccount, GhAuth, GhFoundBy, GhState, GhStatus, GhTokenSource,
 };
-/// What a machine's folders are, as [`Host::look`] answers, as
+/// What a machine's folders are, as [`Host::look`] and [`Host::repos`] answer, as
 /// rho-protocol has it.
 pub use rho_protocol::{
-    FsGitCheckout, FsListing, FsLookResponse, FsResolved, FsSubfolder, GitHead, HostPath,
+    FsGitCheckout, FsListing, FsLookResponse, FsResolved, FsSubfolder, GitFolder, GitHead, GitIcon,
+    GitRepo, HostPath,
 };
 /// The entries of `config.toml`'s MCP servers, as [`Daemon::mcp_config`]
 /// reads them for Settings' Edit, as rho-protocol has them.

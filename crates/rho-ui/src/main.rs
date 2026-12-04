@@ -38,6 +38,7 @@ mod input_card;
 mod kinetic;
 mod leads;
 mod lightbox;
+#[cfg(test)]
 mod local;
 mod logos;
 mod machine_icon;

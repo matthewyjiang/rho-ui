@@ -7334,8 +7334,9 @@ fn an_older_daemon_serves_no_pull_requests() {
 }
 
 /// The Diff surface shows the uncommitted changes where the session on
-/// screen works, read with this machine's `git`, and reads them again when
-/// the session's turn ends.
+/// screen works, read through its machine's daemon, and reads them again
+/// when the session's turn ends; past 8 MiB it shows the whole files that
+/// fit, and says so.
 #[test]
 fn the_diff_surface_follows_the_sessions_changes() {
     let repo = tempfile::tempdir().unwrap();
@@ -7386,6 +7387,16 @@ fn the_diff_surface_follows_the_sessions_changes() {
     ui.send("background");
     ui.wait_until("the file the turn added", |_, cx, app| {
         app.diff_paths(cx) == Some(vec!["a.txt".to_owned(), "new.txt".to_owned()])
+    });
+
+    // Past 8 MiB, the whole files that fit, and the summary says so: an
+    // untracked file over it is listed before `new.txt`, which goes too.
+    std::fs::write(repo.join("big.txt"), "a line of text\n".repeat(600_000)).unwrap();
+    ui.send("background");
+    ui.wait_until("the diff cut at 8 MiB", |window, cx, app| {
+        app.diff_paths(cx) == Some(vec!["a.txt".to_owned()])
+            && label_of(window, "diff-summary").as_deref()
+                == Some("The first 1 file changed: the diff stops at 8 MiB")
     });
 }
 

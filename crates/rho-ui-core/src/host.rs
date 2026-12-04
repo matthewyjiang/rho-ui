@@ -29,8 +29,10 @@ use rho_protocol::{
 use crate::{exec, DaemonError};
 
 mod forge;
+mod git;
 
 pub use forge::ForgeFetchError;
+pub use git::Patch;
 
 /// The most bytes one stream read asks for. The daemon holds at most
 /// 1 MiB of a stream that no read took yet (rho-protocol's
@@ -38,7 +40,8 @@ pub use forge::ForgeFetchError;
 /// takes all the daemon has in one round trip.
 const READ_BYTES: NonZeroU32 = NonZeroU32::new(1 << 20).expect("1 MiB isn't zero");
 
-/// A machine's files, folders and forge CLI, through its daemon. Cheap to
+/// A machine's files, folders, git repositories and forge CLI, through its
+/// daemon. Cheap to
 /// clone: it shares the daemon's connection, and goes with it.
 #[derive(Clone)]
 pub struct Host {

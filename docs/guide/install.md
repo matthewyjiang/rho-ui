@@ -40,7 +40,7 @@ $env:RHO_UI_VERSION = "0.1.0"; irm https://matthewyjiang.github.io/rho-ui/instal
 - **macOS:** Apple silicon.
 - **Windows:** x86_64.
 - **rho 3 or later**, which runs your sessions. rho-ui doesn't need it to start: on a machine without it, rho-ui's setup starts with **Install Rho**, which runs [rho's own installer](https://matthewyjiang.github.io/rho/), and then connects. rho-ui starts the daemon itself when none is running.
-- **rho 3.11 or later for files and `gh`.** Files in the panel, file links in the transcript, browsing folders to add a project, leads and **No project** read a machine's files through its daemon, this machine's too, and a pull request's comments, merges and pictures use its `gh` through it. With an older rho, sessions work without them.
+- **rho 3.11 or later for files, git and `gh`.** Files and Diff in the panel, file links in the transcript, browsing folders to add a project, cloning one, leads and **No project** read a machine's files through its daemon, this machine's too; so do the sidebar's branches and project icons, and a pull request's comments, merges and pictures use its `gh` through it. With an older rho, sessions work without them, and the sidebar names projects by their folders.
 - **Or a machine you reach over ssh** that runs rho 3.1 or later. rho-ui connects to its daemon, starts it if needed, and offers to install rho there too. [Remote machines](./machines) lists what ssh and that machine need.
 
 ## Update

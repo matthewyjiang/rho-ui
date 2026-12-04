@@ -83,7 +83,7 @@ use self::symbols::{IconFont, Symbol};
 pub(crate) use self::tab::{Direction, PaneCommand};
 pub(super) use self::tab::{Emptied, TerminalTab};
 use crate::design::TOOL;
-use crate::{folders::Reader, machines::Place, workspaces::Workspaces};
+use crate::{machines::Place, workspaces::Workspaces};
 
 /// The program a terminal on this machine runs: the user's shell in the
 /// app ([`platform::default_shell`]), a plain `sh` in tests, so they don't
@@ -201,21 +201,19 @@ impl TerminalPane {
     /// Starts the shell, in place of any it had.
     fn start(&mut self, cx: &mut Context<'_, Self>) {
         let place = &self.place;
-        let reader = self.workspaces.read(cx).reader(&place.machine);
+        let link = self.workspaces.read(cx).link(&place.machine);
         // The first frame sizes it to the panel.
         let grid = (80, 24);
         let couldnt = |why: String| SharedString::from(format!("Couldn't start: {why}"));
-        let program = match reader {
+        let program = match link {
+            Some(link) => Ok(Program::remote(&link, &place.path, grid)),
             #[cfg(not(target_family = "wasm"))]
-            Reader::Here => {
+            None if crate::workspaces::reads_here(&place.machine) => {
                 let mut command = CommandBuilder::new(&self.shell.0);
                 command.cwd(&place.path);
                 Program::local(command, grid).map_err(couldnt)
             }
-            #[cfg(target_family = "wasm")]
-            Reader::Here => unreachable!("a browser reads no machine's files itself"),
-            Reader::There(link) => Ok(Program::remote(&link, &place.path, grid)),
-            Reader::Unread => Err("The session's machine isn't connected.".into()),
+            None => Err("The session's machine isn't connected.".into()),
         };
         let terminal = program.and_then(|program| TerminalView::new(program, cx).map_err(couldnt));
         self.terminal = Some(terminal);
