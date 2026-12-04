@@ -142,7 +142,8 @@ debug = false
 [profile.ci.package."*"]
 debug = false
 
-# rho-protocol 1.11.0 from rho main (matthewyjiang/rho#2226 and #2228, a
-# person's browser at the size they view it), until rho 3.11.0 publishes it.
+# rho-protocol 1.11.0 from rho main (matthewyjiang/rho#2232, #2246 and
+# #2251: entry cursors, replay windows, tool output on demand and the
+# compression offer), until rho 3.11.0 publishes it.
 [patch.crates-io]
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "f64b316e9eaae58a26edc2fd3916a160a050eb09" }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "891ae54c0de6d30c7da8017ade24c5367a43086b" }
