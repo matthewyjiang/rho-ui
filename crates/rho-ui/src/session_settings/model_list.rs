@@ -552,10 +552,15 @@ pub(super) fn lane(glyph: Option<Icon>, content: impl IntoElement) -> Div {
         .child(div().flex_1().min_w_0().child(content))
 }
 
-/// A runtime's glyph in the list's headings and the switch's tab: its
-/// brand mark, and for rho's own loop, rho's bot.
+/// A runtime's glyph in the list's headings and the switch's tab: rho's
+/// bot for rho's own loop, else the runtime's brand mark (Claude's for
+/// Claude Code).
 pub(super) fn glyph(runtime: Runtime) -> Icon {
-    logos::runtime(runtime).map_or_else(|| Icon::new(Lucide::Bot), |mark| Icon::empty().path(mark))
+    match runtime {
+        Runtime::Rho => Icon::new(Lucide::Bot),
+        Runtime::ClaudeCode => Icon::empty().path(logos::CLAUDE),
+        Runtime::Antigravity => Icon::empty().path(logos::ANTIGRAVITY),
+    }
 }
 
 /// The size of a reason's text, `text_xs`'s.

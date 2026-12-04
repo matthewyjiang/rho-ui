@@ -3,17 +3,17 @@
 //! session runs on, beside their names. Each is an asset at `logos/<file>`,
 //! drawn in the text colour.
 
-use rho_ui_core::Runtime;
-
-/// One bundled mark: the rho provider IDs it stands for, none for a
-/// runtime's, and its file in `assets/logos`.
+/// One bundled mark: the rho provider IDs it stands for, its file in
+/// `assets/logos`, and for a runtime's, which no provider ID names, the
+/// constant its asset path is under.
 macro_rules! logos {
-    ($([$($id:literal),*] => $file:literal,)+) => {
+    ($([$($id:literal),*] => $file:literal $(as $name:ident)?,)+) => {
         const LOGOS: &[(&[&str], &str, &[u8])] = &[$((
             &[$($id),*],
             concat!("logos/", $file),
             include_bytes!(concat!("../../../assets/logos/", $file)),
         ),)+];
+        $($(pub(crate) const $name: &str = concat!("logos/", $file);)?)+
     };
 }
 
@@ -33,8 +33,8 @@ logos! {
     ["poolside"] => "poolside.svg",
     ["qwen-token-plan"] => "qwen.svg",
     ["xai"] => "xai.svg",
-    [] => "claude.svg",
-    [] => "antigravity.svg",
+    [] => "claude.svg" as CLAUDE,
+    [] => "antigravity.svg" as ANTIGRAVITY,
 }
 
 /// A bundled mark, by its asset path.
@@ -51,14 +51,4 @@ pub(crate) fn provider(id: &str) -> Option<&'static str> {
         .iter()
         .find(|(ids, _, _)| ids.contains(&id))
         .map(|(_, logo, _)| *logo)
-}
-
-/// The mark of a runtime other than rho's own loop, which has none here:
-/// Claude's for Claude Code, Antigravity's own for Antigravity.
-pub(crate) fn runtime(runtime: Runtime) -> Option<&'static str> {
-    match runtime {
-        Runtime::Rho => None,
-        Runtime::ClaudeCode => Some("logos/claude.svg"),
-        Runtime::Antigravity => Some("logos/antigravity.svg"),
-    }
 }
