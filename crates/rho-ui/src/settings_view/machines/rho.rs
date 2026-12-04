@@ -1,5 +1,6 @@
 //! A bridge machine's Rho row on the Machines page: the version its daemon
-//! runs, with Update, which has the daemon update rho itself
+//! runs, with Update unless its check found nothing newer. Update has the
+//! daemon update rho itself
 //! ([`Installs::update`]), as the machine has no ssh to run `rho update`
 //! over. The update's progress, failure and the daemon's restart into the
 //! new rho show in the row, in the Updates dialog's words. A daemon too old
@@ -34,14 +35,16 @@ enum Shown {
     /// A daemon before rho 3.11, `version`: its sessions alone, and no
     /// update rho-ui can run.
     SessionsOnly { version: SharedString },
-    /// Rho `version`, which the last update found the newest if
-    /// `up_to_date`: Update.
+    /// Rho `version`, which the last check found the newest if
+    /// `up_to_date`: Update, if `update`.
     Runs {
         version: SharedString,
         up_to_date: bool,
+        update: bool,
     },
-    /// The daemon refused rho-ui for being older: Update.
-    Older,
+    /// The daemon refused rho-ui for being older: Update, if a newer rho
+    /// may be out.
+    Older { update: bool },
     /// The daemon is updating rho, its updater's newest line `said`.
     Updating { said: Option<SharedString> },
     /// The update failed, `why`: Try again.
@@ -103,9 +106,12 @@ fn shown(machine: &MachineId, machines: &Machines, installs: &Installs, cx: &App
             (_, Some(MachineStatus::Ready { version, .. })) if updates => Shown::Runs {
                 version: version.clone(),
                 up_to_date: installs.newest(machine) == Some(version.as_ref()),
+                update: installs.offers_daemon_update(machine, cx),
             },
             (_, Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho)) if updates => {
-                Shown::Older
+                Shown::Older {
+                    update: installs.offers_daemon_update(machine, cx),
+                }
             }
             _ => return None,
         },
@@ -215,6 +221,7 @@ fn render(
         Shown::Runs {
             version,
             up_to_date,
+            update: offered,
         } => {
             let (icon, text) = if *up_to_date {
                 (
@@ -224,14 +231,16 @@ fn render(
             } else {
                 (None, version.clone())
             };
-            let button = update("update", "Update", Lucide::ArrowDown, &names.update);
-            with(status(icon, text, muted).into_any_element(), Some(button))
+            let button =
+                offered.then(|| update("update", "Update", Lucide::ArrowDown, &names.update));
+            with(status(icon, text, muted).into_any_element(), button)
         }
-        Shown::Older => {
+        Shown::Older { update: offered } => {
             let text = "Older than rho-ui".into();
             let shown = status(Some(Lucide::TriangleAlert), text, warning).into_any_element();
-            let button = update("update", "Update", Lucide::ArrowDown, &names.update);
-            with(shown, Some(button))
+            let button =
+                offered.then(|| update("update", "Update", Lucide::ArrowDown, &names.update));
+            with(shown, button)
         }
         Shown::Updating { said: None } => working("Updating…").into_any_element(),
         // The line keeps the row's width, so the row holds still as the

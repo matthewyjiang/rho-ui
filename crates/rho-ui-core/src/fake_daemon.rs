@@ -453,7 +453,7 @@ pub use sessions::{WORKER, WORKER_TITLE};
 pub use started::StartedRuntimes;
 use started::{HeldChange, StartedChoice};
 pub use tree::{tree_start, tree_turn, TreeChange};
-pub use update::FakeUpdate;
+pub use update::{FakeCheck, FakeUpdate};
 
 /// The session [`Script::tui_job`] runs.
 pub const TUI_SESSION: &str = "tui-1";
@@ -3892,9 +3892,10 @@ async fn refuse(stream: impl AsyncRead + AsyncWrite, mismatch: VersionMismatch, 
         .is_some_and(|capabilities| capabilities.contains(&Value::from("answer")));
     let frontend = params.and_then(|params| params.get("role")) == Some(&Value::from("frontend"));
     let serves = mismatch.fix == VersionFix::RestartDaemon && frontend && answers;
+    let checks = service.lock().host.check.is_some();
     let refusal = VersionRefusal::new(
         mismatch,
-        serves.then(|| RefusedConnection::new(true, false)),
+        serves.then(|| RefusedConnection::new(true, false).with_update_check(checks)),
     );
     let data = serde_json::to_value(refusal).expect("a refusal is JSON");
     let error = RpcError::new(ErrorCode::VersionMismatch, mismatch.to_string()).with_data(data);

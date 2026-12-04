@@ -56,6 +56,11 @@ pub(super) struct FakeHost {
     pub(super) update: super::FakeUpdate,
     /// How many updates clients started.
     pub(super) updates: usize,
+    /// What it finds when asked whether a newer rho is out; `None` for a
+    /// daemon that can't tell, as rho 3.11.0.
+    pub(super) check: Option<super::FakeCheck>,
+    /// How many times clients asked.
+    pub(super) checks: usize,
 }
 
 impl FakeHost {
@@ -67,6 +72,8 @@ impl FakeHost {
             forge: FakeForge::default(),
             update: super::FakeUpdate::default(),
             updates: 0,
+            check: None,
+            checks: 0,
         }
     }
 }
@@ -278,6 +285,14 @@ impl HostService for Fake {
         params: rho_protocol::DaemonUpdateResultParams,
     ) -> Result<rho_protocol::DaemonUpdateResult, RpcError> {
         self.finish_update(&params)
+    }
+
+    async fn update_check(
+        &self,
+        _: Caller,
+        _: rho_protocol::DaemonUpdateCheckParams,
+    ) -> Result<rho_protocol::DaemonUpdateCheck, RpcError> {
+        self.check_update()
     }
 }
 

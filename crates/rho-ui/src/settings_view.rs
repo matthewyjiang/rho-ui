@@ -105,6 +105,7 @@ pub(crate) fn open(app: AppState, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
+    app.installs.update(cx, Installs::check_bridges);
     let view = cx.new(|cx| SettingsView::new(app, window, cx));
     window.open_dialog(cx, move |dialog, window, _| {
         let view = view.clone();

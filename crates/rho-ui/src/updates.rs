@@ -435,7 +435,7 @@ impl Updates {
             let status = machines.status(id);
             // An older daemon over a bridge updates rho itself.
             let update_out = matches!(offer, Some(Offer::Update { .. }))
-                || installs.updates_through_daemon(id, cx);
+                || installs.offers_daemon_update(id, cx);
             let older = |restarts: bool| {
                 let fix = if update_out {
                     OlderFix::Update

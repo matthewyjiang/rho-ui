@@ -1006,11 +1006,8 @@ impl RhoApp {
         self.prs.update(cx, |prs, cx| prs.forget(machine, cx));
         self.workspaces
             .update(cx, |workspaces, _| workspaces.disconnected(machine));
-        self.installs.update(cx, |installs, cx| {
-            installs.set_upgrade(machine, None, cx);
-            // A machine without rho can't connect: say so, and offer it.
-            installs.check(machine, None, cx);
-        });
+        self.installs
+            .update(cx, |installs, cx| installs.set_upgrade(machine, None, cx));
         let status = match error {
             _ if stopped => MachineStatus::Stopped,
             DaemonError::Incompatible(VersionMismatch {
@@ -1031,6 +1028,11 @@ impl RhoApp {
             other => MachineStatus::Failed(other.to_string().into()),
         };
         self.set_status(machine, status, cx);
+        // A machine without rho can't connect: say so, and offer it. After
+        // `set_status`: `Installs` checks a bridge machine through its
+        // daemon only once the status says it refused rho-ui as older.
+        self.installs
+            .update(cx, |installs, cx| installs.check(machine, None, cx));
         self.restart_drafts(machine, window, cx);
         cx.notify();
     }

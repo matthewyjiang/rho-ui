@@ -4,22 +4,26 @@
 //! the rho it installed once it has said what it did
 //! (`rho/daemon/update/result`).
 //!
-//! The update gets a connection of its own, which a daemon older than
-//! rho-ui still serves after refusing its hello for its version: that is
-//! when an update is needed. rho-protocol's `Client::handshake_or_refused`
-//! takes no handshake options, so this connection asks for no zstd; it
-//! carries the updater's output alone.
+//! Whether a newer rho is out there is the daemon's to say too
+//! (`rho/daemon/update/check`), which looks it up on GitHub at each ask.
+//!
+//! The update, and the check, get a connection of their own, which a
+//! daemon older than rho-ui still serves after refusing its hello for its
+//! version: that is when an update is needed. rho-protocol's
+//! `Client::handshake_or_refused` takes no handshake options, so this
+//! connection asks for no zstd; it carries the updater's output alone.
 
 use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedSender;
 use rho_protocol::{
-    methods, Client, ClientError, DaemonFeature, DaemonUpdateParams, DaemonUpdateResponse,
-    DaemonUpdateResultParams, Handshaken, HostStreamId, HostStreamReadParams,
-    HostStreamReadResponse, RefusedClient, UpdateOutcome, UpdateRestarting, VersionFix,
+    methods, Client, ClientError, DaemonFeature, DaemonUpdateCheck, DaemonUpdateCheckParams,
+    DaemonUpdateParams, DaemonUpdateResponse, DaemonUpdateResultParams, FrameStream, Handshaken,
+    HostStreamId, HostStreamReadParams, HostStreamReadResponse, RefusedClient, RefusedConnection,
+    UpdateOutcome, UpdateRestarting, VersionFix,
 };
 
-use super::{RhoCheck, Update};
+use super::{cant_check, CheckJson, RhoCheck, Update};
 use crate::{
     bridge, daemon, exec,
     host::{self, HostError, READ_BYTES},
@@ -117,25 +121,17 @@ pub async fn update_through_bridge(
 ) -> Result<DaemonUpdate, DaemonError> {
     exec::on_io(async move {
         let (stream, wire) = bridge::open(&target).await?;
-        let mut stalls = wire.stalls();
-        let stalled = async move {
-            let _ = stalls.wait_for(Option::is_some).await;
-        };
         let update = tokio::select! {
             update = update(&target, stream, &progress) => update,
-            () = stalled => Err(DaemonError::Offline(format!(
-                "the link to the bridge at {} went quiet during the update",
-                target.address()
-            ))),
+            () = stalled(&wire) => Err(went_quiet(&target, "update")),
         };
         // The connection stays open until the daemon closes it.
         let (update, moves, updater) = update?;
         let refused = matches!(updater, Updater::Refused(_));
         let restarted = async {
-            let mut stalls = wire.stalls();
             tokio::select! {
                 () = wire.ended() => {},
-                _ = stalls.wait_for(Option::is_some) => {},
+                () = stalled(&wire) => {},
             }
         };
         match moves {
@@ -158,15 +154,89 @@ pub async fn update_through_bridge(
     .await?
 }
 
-/// Runs the update on a connection over `stream` to `target`'s daemon,
-/// sending its output to `progress`: what it did, when the daemon moves
-/// onto a rho it installed, and the connection, still open.
-async fn update(
+/// Asks the daemon behind `target`'s bridge whether a newer rho is out.
+/// The daemon looks it up on GitHub at each ask, so a caller asks when the
+/// user looks, never on a timer. A daemon that accepted rho-ui answers
+/// what a check of rho there finds, as `rho update --check` over ssh does:
+/// [`Update::Unknown`] when its lookup failed, or it can't check, as rho
+/// 3.11.0. One that refused rho-ui for being older answers `None` when it
+/// can't check, as it names no rho version.
+///
+/// # Errors
+///
+/// Why a lookup on a refused connection failed; [`DaemonError::Offline`]
+/// once the bridge's link went quiet; [`DaemonError::Incompatible`] for a
+/// daemon newer than rho-ui; else why the bridge couldn't be reached.
+pub async fn check_through_bridge(target: BridgeTarget) -> Result<Option<RhoCheck>, DaemonError> {
+    exec::on_io(async move {
+        let (stream, wire) = bridge::open(&target).await?;
+        let check = async {
+            let handshaken = handshake(&target, stream).await?;
+            let current = match &handshaken {
+                Ok(Handshaken::Accepted(_, _, hello)) => Some(hello.daemon.version.clone()),
+                _ => None,
+            };
+            let Some(checker) = Updater::of(handshaken, Asks::Check)? else {
+                return Ok(current.map(|current| {
+                    let update = cant_check(&current);
+                    RhoCheck::Installed { current, update }
+                }));
+            };
+            match (checker.check().await, current) {
+                (Ok(check), _) => Ok(Some(found(check))),
+                // Its lookup failed, as one over ssh can.
+                (Err(ClientError::Rpc { error, .. }), Some(current)) => {
+                    Ok(Some(RhoCheck::Installed {
+                        current,
+                        update: Update::Unknown(error.message),
+                    }))
+                }
+                (Err(error), _) => Err(error.into()),
+            }
+        };
+        tokio::select! {
+            check = check => check,
+            () = stalled(&wire) => Err(went_quiet(&target, "check")),
+        }
+    })
+    .await?
+}
+
+/// What a check of rho finds, from the daemon's `check`, which has the
+/// fields `rho update --check --json` prints.
+fn found(check: DaemonUpdateCheck) -> RhoCheck {
+    CheckJson {
+        current: check.current,
+        latest: check.latest,
+        update_available: check.update_available,
+        command: check.command,
+        needs_terminal: check.needs_terminal,
+    }
+    .found()
+}
+
+/// Resolves once the heartbeat on `wire` finds its link quiet: a dead link
+/// leaves a request unanswered until the OS gives up on it, minutes on.
+async fn stalled(wire: &bridge::Wire) {
+    let mut stalls = wire.stalls();
+    let _ = stalls.wait_for(Option::is_some).await;
+}
+
+/// Why `what` didn't end: the link to `target` went quiet.
+fn went_quiet(target: &BridgeTarget, what: &str) -> DaemonError {
+    DaemonError::Offline(format!(
+        "the link to the bridge at {} went quiet during the {what}",
+        target.address()
+    ))
+}
+
+/// Says hello to `target`'s daemon over `stream`, which answers in time,
+/// accepting it or refusing it.
+async fn handshake(
     target: &BridgeTarget,
-    stream: rho_protocol::FrameStream,
-    progress: &UnboundedSender<UpdateProgress>,
-) -> Result<(DaemonUpdate, Moves, Updater), DaemonError> {
-    let handshaken = exec::within(
+    stream: FrameStream,
+) -> Result<Result<Handshaken, ClientError>, DaemonError> {
+    exec::within(
         daemon::HANDSHAKE_DEADLINE,
         Client::handshake_or_refused(stream, daemon::hello()),
     )
@@ -177,8 +247,21 @@ async fn update(
             target.address(),
             daemon::HANDSHAKE_DEADLINE.as_secs()
         ))
-    })?;
-    let updater = Updater::of(handshaken)?;
+    })
+}
+
+/// Runs the update on a connection over `stream` to `target`'s daemon,
+/// sending its output to `progress`: what it did, when the daemon moves
+/// onto a rho it installed, and the connection, still open.
+async fn update(
+    target: &BridgeTarget,
+    stream: FrameStream,
+    progress: &UnboundedSender<UpdateProgress>,
+) -> Result<(DaemonUpdate, Moves, Updater), DaemonError> {
+    let updater =
+        Updater::of(handshake(target, stream).await?, Asks::Update)?.ok_or_else(|| {
+            DaemonError::Unreachable("Rho there is too old to update from here".into())
+        })?;
     let started = updater.start().await?;
     follow(&updater, &started.progress, progress).await?;
     let outcome = updater.result(started.progress).await?;
@@ -197,43 +280,78 @@ enum Moves {
     Stays,
 }
 
-/// A connection that serves the update: one whose hello the daemon
-/// accepted, or refused for its version.
+/// What a connection to the daemon is opened to ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asks {
+    /// To update rho.
+    Update,
+    /// Whether a newer rho is out.
+    Check,
+}
+
+impl Asks {
+    /// The feature of a daemon that serves it.
+    fn feature(self) -> DaemonFeature {
+        match self {
+            Self::Update => DaemonFeature::DaemonUpdate,
+            Self::Check => DaemonFeature::DaemonUpdateCheck,
+        }
+    }
+
+    /// Whether a connection whose hello the daemon refused serves it.
+    fn served(self, connection: RefusedConnection) -> bool {
+        match self {
+            Self::Update => connection.update,
+            Self::Check => connection.update_check,
+        }
+    }
+}
+
+/// A connection that serves the update, or the check: one whose hello the
+/// daemon accepted, or refused for its version.
 enum Updater {
     Accepted(Client),
     Refused(RefusedClient),
 }
 
 impl Updater {
-    /// The connection `handshaken` opened, if it serves the update.
+    /// The connection `handshaken` opened, if it serves what it `asks`.
     ///
     /// # Errors
     ///
-    /// [`DaemonError::Unreachable`] for a daemon that can't update rho;
-    /// the refusal of one newer than rho-ui.
-    fn of(handshaken: Result<Handshaken, ClientError>) -> Result<Self, DaemonError> {
-        let too_old =
-            || DaemonError::Unreachable("Rho there is too old to update from here".into());
+    /// The refusal of a daemon newer than rho-ui.
+    fn of(
+        handshaken: Result<Handshaken, ClientError>,
+        asks: Asks,
+    ) -> Result<Option<Self>, DaemonError> {
         match handshaken {
             Ok(Handshaken::Accepted(client, ..))
-                if client
-                    .daemon_features()
-                    .contains(&DaemonFeature::DaemonUpdate) =>
+                if client.daemon_features().contains(&asks.feature()) =>
             {
-                Ok(Self::Accepted(client))
+                Ok(Some(Self::Accepted(client)))
             }
             Ok(Handshaken::Refused(client, refusal))
-                if refusal.connection.is_some_and(|serves| serves.update) =>
+                if refusal.connection.is_some_and(|serves| asks.served(serves)) =>
             {
-                Ok(Self::Refused(client))
+                Ok(Some(Self::Refused(client)))
             }
             Err(ClientError::VersionMismatch(mismatch))
                 if mismatch.fix == VersionFix::UpdateClient =>
             {
                 Err(DaemonError::Incompatible(mismatch))
             }
-            Ok(_) | Err(ClientError::VersionMismatch(_)) => Err(too_old()),
+            Ok(_) | Err(ClientError::VersionMismatch(_)) => Ok(None),
             Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Whether a newer rho is out, which the daemon looks up now.
+    async fn check(&self) -> Result<DaemonUpdateCheck, ClientError> {
+        match self {
+            Self::Accepted(client) => client
+                .request::<methods::DaemonUpdateCheckMethod>(&DaemonUpdateCheckParams::default())
+                .await,
+            Self::Refused(client) => client.update_check().await,
         }
     }
 
