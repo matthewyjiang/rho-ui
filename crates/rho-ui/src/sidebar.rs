@@ -17,6 +17,8 @@
 //! session's Agents tab lists), behind a line that counts them and
 //! opens on a click, or by itself when one of them comes on screen, or
 //! while the search or the filter shows some of them and not their starter.
+//! Hovering one offers Settle; settled, it moves to a line at the fold's
+//! end that opens into them, each offering Restore.
 //! Hovering a row shows its details in a card. The filter beside the
 //! search hides machines or keeps to chosen projects, shown as chips under
 //! the search while it does (see [`filter`]), and the footer says
@@ -155,7 +157,7 @@ fn item_rems(item: Item) -> f32 {
         Item::Draft(_) | Item::Session(_) => ROW_REMS,
         Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
         Item::Header(_) | Item::Leads | Item::Sessions => HEADER_REMS,
-        Item::Fold(_) => FOLD_REMS,
+        Item::Fold(_) | Item::Settled(_) => FOLD_REMS,
         Item::Child(_) => children::CHILD_ROW_REMS,
         Item::Gap => 0.,
     }
@@ -216,13 +218,24 @@ impl ShelfAction {
     /// What a row offers, inline and in its menu. A busy session offers
     /// nothing: it shows as active until its turn ends, as does a session
     /// whose family is busy. Nor does a pinned one, which stays active
-    /// until unpinned, one a session started, which moves with that one, or
-    /// one its daemon has saved nothing of, which it keeps no mark for.
+    /// until unpinned, or one its daemon has saved nothing of, which it
+    /// keeps no mark for. One a session started moves with that one, but
+    /// in an active family it settles on its own, leaving the fold for its
+    /// settled line ([`Row::away`]), and Restore brings it back. Not while
+    /// its family rests settled, as one busy session keeps it active: that
+    /// settle would leave it where it is.
     fn for_row(row: &Row) -> &'static [ShelfAction] {
-        if row.pinned.is_some() || row.family == Family::Started || row.busy() || !row.saved {
+        if row.pinned.is_some() || row.busy() || !row.saved {
             return &[];
         }
-        Self::offered(row.shelf)
+        match row.family {
+            Family::Top(_) => Self::offered(row.shelf),
+            Family::Started { .. } if row.away() => &[ShelfAction::Restore],
+            Family::Started { rest } if row.shelf == Shelf::Active && rest != Shelf::Settled => {
+                &[ShelfAction::Settle]
+            }
+            Family::Started { .. } | Family::Hidden => &[],
+        }
     }
 
     fn offered(shelf: Shelf) -> &'static [ShelfAction] {
@@ -780,6 +793,11 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
+    fn toggle_settled(&mut self, starter: &SessionKey, cx: &mut Context<'_, Self>) {
+        self.list.toggle_settled(starter);
+        self.rebuild(cx);
+    }
+
     /// Asks the app to open listed session `id`, as a click on its row
     /// does, and says whether it is listed: one that isn't can't open.
     pub(crate) fn open(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) -> bool {
@@ -808,7 +826,7 @@ impl SidebarView {
     }
 
     fn shelve(&mut self, id: &SessionKey, action: ShelfAction, cx: &mut Context<'_, Self>) {
-        // A family moves as one.
+        // A family moves as one; a session under a starter, alone.
         let mark = action.mark(now());
         let family = self.list.family(id);
         self.mark(
@@ -1098,6 +1116,7 @@ impl SidebarView {
                 Item::Leads => Self::render_kind_header("leads-header", "Leads"),
                 Item::Sessions => Self::render_kind_header("sessions-header", "Sessions"),
                 Item::Fold(line) => self.render_fold(line, cx),
+                Item::Settled(line) => self.render_settled(line, cx),
                 Item::Child(row) => {
                     let row = self.list.row_at(row);
                     self.render_child(row, clock, &view, cx)
@@ -1314,7 +1333,7 @@ impl SidebarView {
         div()
             .h(height)
             .px_2()
-            .when(row.family == Family::Started, |this| {
+            .when(matches!(row.family, Family::Started { .. }), |this| {
                 this.pl(rems(NEST_REMS))
             })
             .py(rems(GUTTER_REMS))
@@ -1322,6 +1341,43 @@ impl SidebarView {
                 let (view, row) = &menu;
                 row_menu(popup, view, row, window, cx)
             }))
+    }
+
+    /// The moves a one-line row offers, Settle and Restore, as buttons with
+    /// only their icons, which take the place of its status while it is
+    /// hovered; `None` when it offers none.
+    fn icon_actions(row: &Row, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let offered = ShelfAction::for_row(row);
+        let buttons: Vec<Button> = offered
+            .iter()
+            .filter_map(|&action| {
+                let id = match action {
+                    ShelfAction::Restore => "restore",
+                    ShelfAction::Settle => "settle",
+                    ShelfAction::Snooze(_) => return None,
+                };
+                let row_id = row.id.clone();
+                Some(
+                    Button::new(id)
+                        .ghost()
+                        .with_size(TOOL)
+                        .icon(action.icon())
+                        .accessibility_label(action.label())
+                        .tooltip(action.label())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.shelve(&row_id, action, cx);
+                        })),
+                )
+            })
+            .collect();
+        (!buttons.is_empty()).then(|| {
+            h_flex()
+                .gap(space::PART)
+                // The buttons act on the row; they must not also open it.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .children(buttons)
+                .into_any_element()
+        })
     }
 
     /// A snoozed or settled session on one line: badge, title, and when it
@@ -1341,43 +1397,19 @@ impl SidebarView {
         let projects = &self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
         let state = self.row_state(row);
         let wakes = shelf::wakes(row.mark);
-        let offered = ShelfAction::for_row(row);
-        let right = if state.hovered && !offered.is_empty() {
-            // Icon-only: the row is one line.
-            h_flex()
-                .gap(space::PART)
-                // The buttons act on the row; they must not also open it.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(offered.iter().filter_map(|&action| {
-                    let id = match action {
-                        ShelfAction::Restore => "restore",
-                        ShelfAction::Settle => "settle",
-                        ShelfAction::Snooze(_) => return None,
-                    };
-                    let row_id = row.id.clone();
-                    Some(
-                        Button::new(id)
-                            .ghost()
-                            .with_size(TOOL)
-                            .icon(action.icon())
-                            .accessibility_label(action.label())
-                            .tooltip(action.label())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.shelve(&row_id, action, cx);
-                            })),
-                    )
-                }))
-                .into_any_element()
-        } else if let (Shelf::Snoozed, Some(wakes)) = (row.shelf, wakes) {
-            h_flex()
-                .gap_1()
-                .text_color(theme.blue)
-                .child(Icon::new(Lucide::AlarmClock).xsmall())
-                .child(time::relative_age(wakes - clock.now))
-                .into_any_element()
-        } else {
-            status(row, clock, theme)
-        };
+        let right =
+            if let Some(actions) = state.hovered.then(|| Self::icon_actions(row, cx)).flatten() {
+                actions
+            } else if let (Shelf::Snoozed, Some(wakes)) = (row.shelf, wakes) {
+                h_flex()
+                    .gap_1()
+                    .text_color(theme.blue)
+                    .child(Icon::new(Lucide::AlarmClock).xsmall())
+                    .child(time::relative_age(wakes - clock.now))
+                    .into_any_element()
+            } else {
+                status(row, clock, theme)
+            };
         let card = Card {
             title: row.title(),
             projects: projects
@@ -2623,7 +2655,7 @@ impl MenuRow {
             cwd: row.cwd.clone(),
             offered: ShelfAction::for_row(row),
             pin: match (row.family, row.pinned) {
-                (Family::Started | Family::Hidden, _) => None,
+                (Family::Started { .. } | Family::Hidden, _) => None,
                 (Family::Top(_), Some(_)) => Some(Pin::Unpin),
                 (Family::Top(_), None) => row.saved.then_some(Pin::Pin),
             },
@@ -2639,8 +2671,10 @@ mod tests {
     use super::*;
     use crate::session_list::Activity;
 
-    /// A busy session offers no moves, nor a starter at rest while a
-    /// session it started works, as its family stays active until then;
+    /// A busy session offers no moves, a session another started included,
+    /// nor a starter at rest while a session it started works, as its
+    /// family stays active until then, nor an idle session under it when
+    /// the family rests settled, which settling would leave where it is;
     /// nor does a session the daemon has saved nothing of, or a pin, as the
     /// daemon would refuse its mark. Shelves offer a way back.
     #[test]
@@ -2662,7 +2696,11 @@ mod tests {
         let sessions = vec![
             session("busy", None),
             session("w1", Some("lead")),
-            session("lead", None),
+            session("w2", Some("lead")),
+            SavedSession {
+                mark: Some(SessionMark::Done { at: 1 }),
+                ..session("lead", None)
+            },
             session("idle", None),
         ];
         list.set_saved(&MachineId::local(), sessions);
@@ -2688,7 +2726,7 @@ mod tests {
         list.rebuild(1, &HashSet::new(), |_, _, _: &[usize]| {
             vec![("w", Path::new("/w"))]
         });
-        for id in ["busy", "lead", "fresh"] {
+        for id in ["busy", "w1", "w2", "lead", "fresh"] {
             let row = list.row(&SessionKey::local(id)).expect("listed");
             assert_eq!(ShelfAction::for_row(row), [], "{id}");
         }

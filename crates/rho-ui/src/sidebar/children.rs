@@ -18,7 +18,7 @@ use super::{
 };
 use crate::design::{self, space};
 use crate::pr_mark::{mark_label, state_icon};
-use crate::session_list::{Fold, FoldLine, Parent, Row};
+use crate::session_list::{Fold, FoldLine, Parent, Row, SettledLine};
 
 /// A child's row: one line, as tall as a shelved row.
 pub(super) const CHILD_ROW_REMS: f32 = SHELVED_ROW_REMS;
@@ -33,7 +33,9 @@ impl SidebarView {
     /// in the Agents tab: how it ends (kept, as a session), its title, cut
     /// to fit, the agent it names and its runtime, which give way from the
     /// last in a narrow row ([`design::title_and_marks`]), its PR, and its
-    /// status at the right. Renaming it, the box takes all but the glyph.
+    /// status at the right, which hovering swaps for Settle, or Restore
+    /// once it is away from the fold ([`Row::away`]), muted as a shelved
+    /// row is. Renaming it, the box takes all but the glyph.
     pub(super) fn render_child(
         &self,
         row: &Row,
@@ -45,9 +47,10 @@ impl SidebarView {
         let state = self.row_state(row);
         let right = state
             .hovered
-            .then(|| self.render_actions(row, cx))
+            .then(|| Self::icon_actions(row, cx))
             .flatten()
             .unwrap_or_else(|| status(row, clock, theme));
+        let away = row.away();
         // Only a row with a parent folds under one.
         let Some(Parent { child, .. }) = &row.parent else {
             return div().h(rems(CHILD_ROW_REMS)).into_any_element();
@@ -70,6 +73,9 @@ impl SidebarView {
                 .test_support()
                 .text_sm()
                 .when(state.active, gpui_kit::component::StyledExt::font_medium)
+                .when(away && !state.active, |this| {
+                    this.text_color(theme.muted_foreground)
+                })
                 .child(row.display_title());
             let marks = child_marks(&row.element_id, child, row.runtime, theme);
             let pr = self.prs.read(cx).mark(&row.id).map(|mark| {
@@ -131,6 +137,29 @@ impl SidebarView {
             this.on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(&key, cx)))
         })
         .children(words);
+        nested_slot(line)
+    }
+
+    /// "› 12 settled": the line over the sessions of an active family
+    /// settled or snoozed on their own ([`SettledLine`]), indented as they
+    /// are. A click shows them under it, or hides them.
+    pub(super) fn render_settled(&self, line: SettledLine, cx: &Context<'_, Self>) -> AnyElement {
+        let starter = self.list.row_at(line.starter);
+        let chevron = if line.open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let label = format!("{} settled", line.count);
+        let key = starter.id.clone();
+        let line = nested_line(
+            SharedString::from(format!("{}-settled", starter.element_id)),
+            label.clone(),
+            Some(chevron),
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.toggle_settled(&key, cx)))
+        .child(label);
         nested_slot(line)
     }
 }
