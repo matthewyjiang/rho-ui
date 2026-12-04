@@ -100,7 +100,7 @@ mod tree;
 mod worktrees;
 
 use browser::SharedRoutes;
-pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch};
+pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched};
 pub use config_files::{HooksFileRead, TableRead};
 pub use history::HistoryError;
 pub use hooks_config::HookEditError;
@@ -673,7 +673,7 @@ pub struct DaemonEvents {
     job_changes: mpsc::UnboundedSender<JobChangedParams>,
     /// Where each browser watch's frames go: they are no event of their
     /// own either.
-    browser_frames: SharedRoutes,
+    browser_watches: SharedRoutes,
     /// Whether the ssh link or the bridge's WebSocket stalled, for a daemon
     /// reached over one, until it is gone.
     stalls: Option<watch::Receiver<Option<Duration>>>,
@@ -714,7 +714,7 @@ impl DaemonEvents {
                 Next::Notification(Some(notification)) => notification,
                 Next::Notification(None) => {
                     self.job_changes.close_channel();
-                    self.browser_frames.close();
+                    self.browser_watches.close();
                     return None;
                 }
                 Next::Stalled(Some(quiet)) => return Some(DaemonEvent::Stalled { quiet }),
@@ -776,7 +776,10 @@ impl DaemonEvents {
                     let _ = self.job_changes.unbounded_send(changed);
                 }
                 DaemonNotification::BrowserFrame(frame) => {
-                    self.browser_frames.route(frame);
+                    self.browser_watches.route(frame);
+                }
+                DaemonNotification::BrowserCursor(cursor) => {
+                    self.browser_watches.route_cursor(cursor);
                 }
                 // Other clients' settings, which this client does not use.
                 _ => {}
@@ -810,7 +813,7 @@ pub struct Daemon {
     /// The job list's changes, for [`Self::follow_jobs`] to take.
     job_changes: JobChanges,
     /// Where the frames of this connection's browser watches go.
-    browser_frames: SharedRoutes,
+    browser_watches: SharedRoutes,
 }
 
 /// The machine the daemon runs on, as the sessions this client opens see it.
@@ -1020,7 +1023,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
     let stalls = machine.link.as_ref().and_then(Link::stalls);
     #[cfg(not(target_family = "wasm"))]
     let stalls = stalls.or_else(|| machine.wire.as_deref().map(Wire::stalls));
-    let browser_frames = SharedRoutes::default();
+    let browser_watches = SharedRoutes::default();
     let client = Arc::new(client);
     let host = info.serves_host().then(|| Host::new(&client));
     let environment = Arc::new(machine.environment);
@@ -1038,13 +1041,13 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         wire: machine.wire,
         plain_lists: Arc::default(),
         job_changes: Arc::new(Mutex::new(Some(changes))),
-        browser_frames: browser_frames.clone(),
+        browser_watches: browser_watches.clone(),
     };
     // Each event with when it happened, and a card with what it is about.
     let events = DaemonEvents {
         notifications: notifications.with_session_event_envelopes(),
         job_changes: sender,
-        browser_frames,
+        browser_watches,
         stalls,
     };
     Ok((daemon, events))

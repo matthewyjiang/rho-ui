@@ -43,7 +43,8 @@ use gpui_kit::{
     Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    BrowserDriver, BrowserState, BrowserViewport, BrowserWatch, Daemon, SessionBrowser, SessionId,
+    BrowserCursor, BrowserDriver, BrowserState, BrowserViewport, BrowserWatch, BrowserWatched,
+    Daemon, SessionBrowser, SessionId,
 };
 
 pub(crate) use self::drive::KEY_CONTEXT;
@@ -106,6 +107,9 @@ struct Watching {
     /// The largest frame asked for, in device pixels.
     max: (u32, u32),
     state: Watch,
+    /// The page's cursor under the person's pointer, as the watch last
+    /// said: none before it says, and while the agent drives.
+    cursor: Option<BrowserCursor>,
     /// Asks for the watch, then decodes its frames as they come.
     _task: Task<()>,
 }
@@ -351,12 +355,13 @@ impl BrowserSurface {
             tab,
             max,
             state: Watch::Asking,
+            cursor: None,
             _task: task,
         });
     }
 
-    /// Decodes and shows each of `watch`'s frames, of tab `tab`, until the
-    /// watch ends or the surface goes.
+    /// Decodes and shows each of `watch`'s frames, of tab `tab`, and the
+    /// page's cursor it sends, until the watch ends or the surface goes.
     async fn stream(
         mut watch: BrowserWatch,
         daemon: Daemon,
@@ -365,7 +370,19 @@ impl BrowserSurface {
         cx: &mut AsyncApp,
     ) {
         let started = watch.viewport();
-        while let Some(frame) = watch.next_frame().await {
+        while let Some(watched) = watch.next().await {
+            let frame = match watched {
+                BrowserWatched::Frame(frame) => frame,
+                BrowserWatched::Cursor(cursor) => {
+                    if this
+                        .update(cx, |this, cx| this.show_page_cursor(cursor, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
+            };
             let (seq, named) = (frame.seq, frame.viewport);
             let image = cx.background_spawn(async move { decode(&frame) }).await;
             let ack = Ack {
@@ -540,6 +557,9 @@ impl BrowserSurface {
                         .top(at.y)
                         .w(drawn.size.width)
                         .h(drawn.size.height)
+                        // Over the page alone: the bars beside it send no
+                        // input, so no cursor of theirs comes.
+                        .when_some(self.page_cursor(), Styled::cursor)
                         .child(
                             img(ImageSource::Render(Arc::clone(&frame.image)))
                                 .object_fit(ObjectFit::Fill)

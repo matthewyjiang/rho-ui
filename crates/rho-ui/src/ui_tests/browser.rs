@@ -1,9 +1,11 @@
 //! The right panel's Browser surface (`right_panel/browser.rs`): the
 //! session's browser as its daemon reports and streams it.
 
-use gpui_kit::{point, rems, Bounds, DevicePixels, MouseMoveEvent, Pixels, Point, ScrollDelta};
+use gpui_kit::{
+    point, rems, Bounds, CursorStyle, DevicePixels, MouseMoveEvent, Pixels, Point, ScrollDelta,
+};
 use rho_ui_core::{
-    fake_daemon::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL},
+    fake_daemon::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL, PAGE_HEADER},
     BrowserControlDriver, BrowserDestination, BrowserDriver, BrowserElement, BrowserInput,
     BrowserKeyAction, BrowserMouseAction, BrowserRect, BrowserState, BrowserTab, BrowserTabAction,
     BrowserViewport, SessionBrowser,
@@ -557,6 +559,51 @@ fn take_over(ui: &mut Harness) -> BrowserViewport {
     let (_, viewport) = frame_box(ui);
     wait_for_page_at(ui, viewport);
     viewport
+}
+
+/// Moves the pointer to `(x, y)` on the page, in its CSS pixels, with
+/// the frame showing a page at `page`.
+fn hover_page(ui: &mut Harness, page: BrowserViewport, (x, y): (f64, f64)) {
+    let frame = ui.bounds_of("browser-frame");
+    let scale = f64::from(frame.size.width.as_f32()) / f64::from(page.width);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a point on the panel, far inside f32"
+    )]
+    let at = |css: f64| px((css * scale) as f32);
+    ui.act(|window, cx| {
+        move_pointer(window, frame.origin + point(at(x), at(y)), cx);
+        // A move goes on the next display frame, and the next move no
+        // sooner than the page takes it.
+        window.simulate_next_frame(cx);
+    });
+    ui.cx.advance_clock(Duration::from_millis(17));
+}
+
+/// Waits for the cursor over the frame to be `want`.
+fn wait_for_cursor(ui: &mut Harness, want: Option<CursorStyle>) {
+    ui.wait_until(&format!("the cursor {want:?}"), |_, cx, app| {
+        app.browser(cx)
+            .and_then(|surface| surface.read(cx).page_cursor())
+            == want
+    });
+}
+
+/// While the person drives, the cursor over the frame is the page's under
+/// their pointer: a hand over a link, an I-beam over text. Handed back,
+/// it is the app's again.
+#[test]
+fn the_page_shows_its_cursor_under_the_persons_pointer() {
+    let (mut ui, _key) = browse("browser-cursor");
+    let page = take_over(&mut ui);
+    hover_page(&mut ui, page, (10., PAGE_HEADER / 2.));
+    wait_for_cursor(&mut ui, Some(CursorStyle::PointingHand));
+    hover_page(&mut ui, page, middle(page));
+    wait_for_cursor(&mut ui, Some(CursorStyle::IBeam));
+
+    ui.click("browser-hand-back");
+    wait_for_cursor(&mut ui, None);
 }
 
 /// While the agent drives, a click on the page sends nothing. Take over

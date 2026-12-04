@@ -1,10 +1,11 @@
 //! Watching a tab of a session's browser (`rho/browser/watch`): the daemon
 //! answers with the watch and its viewport, then sends the tab's frames as
 //! `rho/browser/frame` notifications, at most
-//! [`BrowserWatchParams::FRAMES_IN_FLIGHT`] ahead of the client's acks.
-//! [`DaemonEvents::recv`](super::DaemonEvents::recv) hands each frame to the
-//! [`BrowserWatch`] it belongs to through [`SharedRoutes`], so frames never
-//! reach the app's event loop.
+//! [`BrowserWatchParams::FRAMES_IN_FLIGHT`] ahead of the client's acks, and
+//! while a person drives, the page's cursor under their pointer as
+//! `rho/browser/cursor` ones. [`DaemonEvents::recv`](super::DaemonEvents::recv)
+//! hands each to the [`BrowserWatch`] it belongs to through
+//! [`SharedRoutes`], so neither reaches the app's event loop.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -18,10 +19,11 @@ use futures::{
     StreamExt as _,
 };
 use rho_protocol::{
-    methods, BrowserCloseParams, BrowserControlDriver, BrowserControlParams, BrowserDestination,
-    BrowserFrameAckParams, BrowserFrameParams, BrowserInput, BrowserInputParams,
-    BrowserNavigateParams, BrowserTabAction, BrowserTabParams, BrowserUnwatchParams,
-    BrowserViewport, BrowserViewportParams, BrowserWatchId, BrowserWatchParams, ErrorCode,
+    methods, BrowserCloseParams, BrowserControlDriver, BrowserControlParams, BrowserCursor,
+    BrowserCursorParams, BrowserDestination, BrowserFrameAckParams, BrowserFrameParams,
+    BrowserInput, BrowserInputParams, BrowserNavigateParams, BrowserTabAction, BrowserTabParams,
+    BrowserUnwatchParams, BrowserViewport, BrowserViewportParams, BrowserWatchId,
+    BrowserWatchParams, ErrorCode,
 };
 
 use super::{Daemon, DaemonError, SessionId};
@@ -34,20 +36,39 @@ use crate::exec;
 /// streams overlap; older ones, as a watch's that ended, go first.
 const EARLY_FRAMES: usize = 2 * BrowserWatchParams::FRAMES_IN_FLIGHT;
 
-/// Where each watch's frames go, shared by a connection's [`Daemon`] and
+/// Cursors that arrive before their watch's answer is read, as a watch
+/// that starts under the pointer sends one at once: the latest of the new
+/// watch and of the one it replaces, as only the latest shows. Apart from
+/// [`EARLY_FRAMES`], as acks don't pace cursors: a burst of them must not
+/// push out a frame, which the watch waits on until it is acked.
+const EARLY_CURSORS: usize = 2;
+
+/// What a watch brings: a frame of its tab, or the page's cursor under
+/// the pointer of the person driving.
+#[derive(Debug)]
+pub enum BrowserWatched {
+    /// A frame to draw, then ack.
+    Frame(BrowserFrameParams),
+    /// The cursor to show over the frame.
+    Cursor(BrowserCursor),
+}
+
+/// Where each watch's frames and cursors go, shared by a connection's [`Daemon`] and
 /// its event stream.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct SharedRoutes(Arc<Mutex<FrameRoutes>>);
+pub(crate) struct SharedRoutes(Arc<Mutex<WatchRoutes>>);
 
 #[derive(Debug, Default)]
-struct FrameRoutes {
-    watches: HashMap<BrowserWatchId, mpsc::UnboundedSender<BrowserFrameParams>>,
+struct WatchRoutes {
+    watches: HashMap<BrowserWatchId, mpsc::UnboundedSender<BrowserWatched>>,
     /// Frames of watches not yet routed, oldest first.
-    early: VecDeque<BrowserFrameParams>,
+    early_frames: VecDeque<BrowserFrameParams>,
+    /// The latest cursor of each watch not yet routed, oldest first.
+    early_cursors: VecDeque<BrowserCursorParams>,
 }
 
 impl SharedRoutes {
-    fn lock(&self) -> MutexGuard<'_, FrameRoutes> {
+    fn lock(&self) -> MutexGuard<'_, WatchRoutes> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -57,36 +78,65 @@ impl SharedRoutes {
         let mut routes = self.lock();
         if let Some(watch) = routes.watches.get(&frame.watch) {
             // A watch whose receiver went is unwatched, or soon will be.
-            let _ = watch.unbounded_send(frame);
+            let _ = watch.unbounded_send(BrowserWatched::Frame(frame));
             return;
         }
-        if routes.early.len() == EARLY_FRAMES {
-            routes.early.pop_front();
+        if routes.early_frames.len() == EARLY_FRAMES {
+            routes.early_frames.pop_front();
         }
-        routes.early.push_back(frame);
+        routes.early_frames.push_back(frame);
     }
 
-    /// Ends every watch's frames, as the connection has.
+    /// Hands `cursor` to its watch, or keeps it for a watch whose answer
+    /// hasn't been read yet.
+    pub(crate) fn route_cursor(&self, cursor: BrowserCursorParams) {
+        let mut routes = self.lock();
+        if let Some(watch) = routes.watches.get(&cursor.watch) {
+            let _ = watch.unbounded_send(BrowserWatched::Cursor(cursor.cursor));
+            return;
+        }
+        let early = &mut routes.early_cursors;
+        if let Some(latest) = early.iter_mut().find(|early| early.watch == cursor.watch) {
+            *latest = cursor;
+            return;
+        }
+        if routes.early_cursors.len() == EARLY_CURSORS {
+            routes.early_cursors.pop_front();
+        }
+        routes.early_cursors.push_back(cursor);
+    }
+
+    /// Ends every watch, as the connection has.
     pub(crate) fn close(&self) {
         let mut routes = self.lock();
         routes.watches.clear();
-        routes.early.clear();
+        routes.early_frames.clear();
+        routes.early_cursors.clear();
     }
 
-    /// Routes `watch`'s frames, those that came early first.
-    fn register(&self, watch: &BrowserWatchId) -> mpsc::UnboundedReceiver<BrowserFrameParams> {
-        let (sender, frames) = mpsc::unbounded();
+    /// Routes `watch`'s frames and cursors, those that came early first.
+    fn register(&self, watch: &BrowserWatchId) -> mpsc::UnboundedReceiver<BrowserWatched> {
+        let (sender, watched) = mpsc::unbounded();
         let mut routes = self.lock();
-        let (early, later) = routes
-            .early
+        let (frames, later) = routes
+            .early_frames
             .drain(..)
             .partition::<Vec<_>, _>(|frame| frame.watch == *watch);
-        routes.early.extend(later);
-        for frame in early {
-            let _ = sender.unbounded_send(frame);
+        routes.early_frames.extend(later);
+        let (cursors, later) = routes
+            .early_cursors
+            .drain(..)
+            .partition::<Vec<_>, _>(|cursor| cursor.watch == *watch);
+        routes.early_cursors.extend(later);
+        let frames = frames.into_iter().map(BrowserWatched::Frame);
+        let cursors = cursors
+            .into_iter()
+            .map(|cursor| BrowserWatched::Cursor(cursor.cursor));
+        for early in frames.chain(cursors) {
+            let _ = sender.unbounded_send(early);
         }
         routes.watches.insert(watch.clone(), sender);
-        frames
+        watched
     }
 
     fn unregister(&self, watch: &BrowserWatchId) {
@@ -94,14 +144,14 @@ impl SharedRoutes {
     }
 }
 
-/// One watch of a tab: its frames, newest last, until the tab closes, the
-/// connection does, or this is dropped, which ends it on the daemon. A
-/// running watch keeps the daemon's browser from unloading.
+/// One watch of a tab: its frames and its cursors, each newest last, until the tab
+/// closes, the connection does, or this is dropped, which ends it on the
+/// daemon. A running watch keeps the daemon's browser from unloading.
 #[derive(Debug)]
 pub struct BrowserWatch {
     id: BrowserWatchId,
     viewport: BrowserViewport,
-    frames: mpsc::UnboundedReceiver<BrowserFrameParams>,
+    watched: mpsc::UnboundedReceiver<BrowserWatched>,
     daemon: Daemon,
 }
 
@@ -118,18 +168,22 @@ impl BrowserWatch {
         self.viewport
     }
 
-    /// The next frame, or `None` once the watch ended. The daemon sends
-    /// no frame while the tab doesn't change, and none past
+    /// The next frame or cursor, or `None` once the watch ended. The
+    /// daemon sends no frame while the tab doesn't change, and none past
     /// [`BrowserWatchParams::FRAMES_IN_FLIGHT`] unacked ones: ack each once
-    /// it is drawn ([`Daemon::ack_browser_frame`]).
-    pub async fn next_frame(&mut self) -> Option<BrowserFrameParams> {
-        self.frames.next().await
+    /// it is drawn ([`Daemon::ack_browser_frame`]). It sends a cursor while
+    /// a person drives, as it changes after their mouse input, and none
+    /// from a rho that predates `rho/browser/cursor`: show the default
+    /// cursor before the first, and while the agent drives, ignoring one
+    /// that arrives then.
+    pub async fn next(&mut self) -> Option<BrowserWatched> {
+        self.watched.next().await
     }
 }
 
 impl Drop for BrowserWatch {
     fn drop(&mut self) {
-        self.daemon.browser_frames.unregister(&self.id);
+        self.daemon.browser_watches.unregister(&self.id);
         let (daemon, params) = (
             self.daemon.clone(),
             BrowserUnwatchParams::new(self.id.clone()),
@@ -174,7 +228,7 @@ impl Daemon {
                 .await
             {
                 Ok(response) => Ok(BrowserWatch {
-                    frames: daemon.browser_frames.register(&response.watch),
+                    watched: daemon.browser_watches.register(&response.watch),
                     id: response.watch,
                     viewport: response.viewport,
                     daemon,
@@ -413,5 +467,41 @@ impl BrowserRefusals {
     /// without one.
     pub async fn next_refusal(&mut self) -> Option<DaemonError> {
         self.0.next().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cursor that arrives before its watch's answer is read, as rho
+    /// sends one when a watch starts under the person's pointer, reaches
+    /// the watch once it is, the latest alone; another watch's stays out,
+    /// and its later cursors can't push this one out.
+    #[test]
+    fn a_cursor_ahead_of_its_watch_waits_for_it() {
+        let routes = SharedRoutes::default();
+        let (watch, other) = (BrowserWatchId::new("w1"), BrowserWatchId::new("w2"));
+        let early = |watch: &BrowserWatchId, cursor| {
+            routes.route_cursor(BrowserCursorParams::new(watch.clone(), cursor));
+        };
+        early(&watch, BrowserCursor::Pointer);
+        early(&watch, BrowserCursor::Text);
+        for cursor in [
+            BrowserCursor::Pointer,
+            BrowserCursor::Grab,
+            BrowserCursor::Copy,
+        ] {
+            early(&other, cursor);
+        }
+        let mut watched = routes.register(&watch);
+        assert!(
+            matches!(
+                watched.try_recv(),
+                Ok(BrowserWatched::Cursor(BrowserCursor::Text))
+            ),
+            "the latest early cursor"
+        );
+        assert!(watched.try_recv().is_err(), "and nothing else");
     }
 }
