@@ -49,7 +49,7 @@ impl SidebarView {
             .hovered
             .then(|| Self::icon_actions(row, cx))
             .flatten()
-            .unwrap_or_else(|| status(row, clock, theme));
+            .unwrap_or_else(|| status(row, self.asked(row), clock, theme));
         let away = row.away();
         // Only a row with a parent folds under one.
         let Some(Parent { child, .. }) = &row.parent else {

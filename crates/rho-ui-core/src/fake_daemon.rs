@@ -1335,6 +1335,44 @@ impl FakeDaemon {
         }
     }
 
+    /// Prompts session `id` with `prompt` as the session that started it
+    /// does through session control: rho gives that session a question its
+    /// turn asks ([`rho_protocol::InputRequest::told_starter`]).
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`, or it refuses the prompt: the
+    /// test has a bug.
+    pub fn prompt_from_starter(&self, id: &str, prompt: &str) {
+        let params = rho_protocol::SessionPromptParams {
+            session: SessionId::new(id),
+            content: vec![ContentBlock::Text {
+                text: prompt.to_owned(),
+            }],
+            timeout_ms: None,
+            environment: ClientEnvironment::default(),
+            grant: None,
+            idempotency_key: None,
+            author: rho_protocol::PromptAuthor::Person,
+        };
+        service::start_prompt(&mut self.service.lock(), &params, Prompter::Starter)
+            .expect("the fake daemon runs the prompt");
+    }
+
+    /// Takes the question open in session `id`'s turn back from the session
+    /// that started it, as rho does once that session's turn ends without
+    /// answering it: in the job list alone, with no session event.
+    ///
+    /// # Panics
+    ///
+    /// If session `id` has no open request: the test has a bug.
+    pub fn clear_told_starter(&self, id: &str) {
+        let mut state = self.service.lock();
+        let session = state.sessions.get_mut(id).expect("a session of the test's");
+        let request = session.turn.as_mut().and_then(|turn| turn.input.as_mut());
+        request.expect("an open request").told_starter = false;
+    }
+
     /// Gives session `id` a saved choice for the sessions it starts that
     /// the daemon can't read, as one a newer rho saved: the next reset
     /// replay reports its mode as `unknown`.
@@ -2243,6 +2281,16 @@ fn not_a_directory(path: &Path) -> RpcError {
         ErrorCode::InvalidParams,
         format!("{} is not a directory", path.display()),
     )
+}
+
+/// Who prompts a session's turn: rho gives the session that started it
+/// the questions of a turn it prompted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Prompter {
+    /// A person, through a client.
+    Person,
+    /// The session that started it, through session control.
+    Starter,
 }
 
 /// The turn a session runs.

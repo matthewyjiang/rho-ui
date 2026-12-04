@@ -328,6 +328,7 @@ pub struct InputRequest {
     description: Option<String>,
     form: Form,
     asker: InputAsker,
+    for_person: bool,
 }
 
 /// Where to answer what this app can't.
@@ -368,6 +369,14 @@ impl InputRequest {
         self.asker == InputAsker::Subagent
     }
 
+    /// Whether it waits on a person, so the app asks for their attention:
+    /// every request but a question rho gave the session that started the
+    /// asking one, which answers it or asks the person itself. It stays
+    /// answerable here either way.
+    pub fn for_person(&self) -> bool {
+        self.for_person
+    }
+
     /// Drops the timeout, as the daemon does once a client holds it.
     pub(crate) fn hold(&mut self) {
         if let Form::Questions(questions) = &mut self.form {
@@ -388,6 +397,7 @@ impl InputRequest {
     }
 
     pub(crate) fn from_wire(request: rho_protocol::InputRequest) -> Self {
+        let for_person = request.for_person();
         let (title, description, form) = match request.ask {
             Ask::Approval(ask) => {
                 let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
@@ -476,6 +486,7 @@ impl InputRequest {
             description,
             form,
             asker: request.asker,
+            for_person,
         }
     }
 }

@@ -51,6 +51,7 @@ impl Call {
             Some(Status::Done) => Some(Call::Done),
             Some(
                 Status::Working(_)
+                | Status::Asking
                 | Status::Background
                 | Status::Watching
                 | Status::Queued(_)
