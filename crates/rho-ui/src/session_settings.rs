@@ -41,9 +41,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    rems, Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
-    IntoElement, KeyDownEvent, ParentElement as _, SharedString, Styled as _, Subscription,
-    WeakEntity, Window,
+    div, rems, Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
+    Focusable as _, IntoElement, KeyDownEvent, ParentElement as _, SharedString, StyleRefinement,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
@@ -803,12 +803,16 @@ impl SessionSettings {
     pub(crate) fn render_panel_button(this: &Entity<Self>, cx: &App) -> Option<impl IntoElement> {
         let settings = this.read(cx);
         let options = settings.shown.clone()?;
-        let label = summary(
+        let (name, reasoning) = panel_label(
             settings.runtime(),
             settings.model_label(&options),
             &options,
             &settings.engine,
         );
+        let label: SharedString = match &reasoning {
+            Some(reasoning) => format!("{name}{reasoning}").into(),
+            None => name.clone(),
+        };
         let panel = Panel {
             started: settings
                 .started_controls()
@@ -839,14 +843,30 @@ impl SessionSettings {
                     });
                 })
                 .track_focus(&focus)
+                // The footer's one control that gives way in a narrow pane,
+                // as far as the composer lets it: the model's name first.
+                .trigger_style(StyleRefinement::default().min_w_0())
                 .trigger(
                     Button::new("config-panel")
                         .custom(ghost_on_secondary(cx))
                         .with_size(CHROME)
+                        .flex_shrink_1()
+                        .min_w_0()
                         .when(options.fast_mode() == Some(true), |this| {
                             this.icon(Lucide::Zap).tooltip("Fast mode")
                         })
-                        .label(label)
+                        .accessibility_label(label)
+                        // One child, so the button's gap doesn't split the
+                        // name from its reasoning level.
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .child(div().min_w_0().text_ellipsis().child(name))
+                                .children(
+                                    reasoning
+                                        .map(|reasoning| div().flex_shrink_0().child(reasoning)),
+                                ),
+                        )
                         .dropdown_caret(true)
                         .disabled(panel.availability == Availability::Disabled),
                 )
@@ -857,43 +877,48 @@ impl SessionSettings {
     }
 }
 
-/// The panel button's label: [`summary_of`] `model`, after the runtime's
-/// name when it isn't rho's, or "Settings" when there is none.
-fn summary(
+/// The panel button's label in two: `model`, after the runtime's name when
+/// it isn't rho's, which a narrow footer cuts short, then " · " and the
+/// reasoning level, kept whole. With neither name, the reasoning level
+/// alone, or "Settings".
+fn panel_label(
     runtime: Runtime,
     model: Option<&str>,
     options: &SessionOptions,
     engine: &Engine,
-) -> SharedString {
-    let model = summary_of(model, options, engine);
-    match (runtime, model) {
-        (Runtime::Rho, model) => model.unwrap_or_else(|| "Settings".into()),
-        (runtime, Some(model)) => format!("{} · {model}", runtime.label()).into(),
-        (runtime, None) => runtime.label().into(),
+) -> (SharedString, Option<SharedString>) {
+    let runtime = (runtime != Runtime::Rho).then(|| runtime.label());
+    let name: Vec<&str> = runtime.into_iter().chain(model).collect();
+    match (name.is_empty(), reasoning_label(options, engine)) {
+        (true, None) => ("Settings".into(), None),
+        (true, Some(reasoning)) => (reasoning.into(), None),
+        (false, reasoning) => (
+            name.join(" · ").into(),
+            reasoning.map(|reasoning| format!(" · {reasoning}").into()),
+        ),
     }
 }
 
-/// "Claude Opus 5.5 · High": [`summary_of`] the model as the options
-/// label it.
+/// "Claude Opus 5.5 · High": the model as the options label it, then the
+/// reasoning level, when the options name either. A runtime that sets its
+/// own reasoning leaves it out ([`reasoning_label`]). Fast mode is the panel
+/// button's icon instead.
 pub(crate) fn model_summary(options: &SessionOptions, engine: &Engine) -> Option<SharedString> {
     let model = options.model().current_choice().map(ModelChoice::label);
-    summary_of(model, options, engine)
+    let parts: Vec<&str> = model
+        .into_iter()
+        .chain(reasoning_label(options, engine))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · ").into())
 }
 
-/// `model`, then the reasoning level, when the options name either. A
-/// runtime that sets its own reasoning, as Claude Code and Antigravity do,
-/// leaves it out. Fast mode is the panel button's icon instead.
-fn summary_of(
-    model: Option<&str>,
-    options: &SessionOptions,
-    engine: &Engine,
-) -> Option<SharedString> {
-    let reasoning = options
+/// The reasoning level the options name, unless the runtime sets its own,
+/// as Claude Code and Antigravity do.
+fn reasoning_label(options: &SessionOptions, engine: &Engine) -> Option<&'static str> {
+    options
         .reasoning()
         .filter(|_| engine.unavailable(Capability::ModelSettings).is_none())
-        .map(|reasoning| reasoning.current().label());
-    let parts: Vec<&str> = model.into_iter().chain(reasoning).collect();
-    (!parts.is_empty()).then(|| parts.join(" · ").into())
+        .map(|reasoning| reasoning.current().label())
 }
 
 /// A change the controls send: to the session's own settings, or to what

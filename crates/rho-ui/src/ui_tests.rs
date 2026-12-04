@@ -72,6 +72,7 @@ mod agents_tab;
 mod bridge;
 mod browser;
 mod cards;
+mod composer_footer;
 mod configured;
 mod endings;
 mod filter;
