@@ -380,6 +380,7 @@ mod config;
 mod config_files;
 mod configured;
 mod deferral;
+mod forge;
 mod handoff;
 mod history;
 mod hold;
@@ -419,6 +420,7 @@ pub use configured::{
     MCP_NOTES_SECRET,
 };
 pub use deferral::ToolOutputs;
+pub use forge::Acted;
 pub use history::HistoryPages;
 use history::SavedStart;
 pub use hold::Answers;
@@ -437,7 +439,7 @@ use plugins::FakePlugins;
 pub use plugins::TRUSTED_PLUGINS_WORKSPACE;
 use processes::FakeProcesses;
 use pull_requests::FakePullRequests;
-pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY};
+pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY, WIDGETS_HEAD};
 pub use recorded::{RecordedChange, RecordedSession, RecordedTurn, Recorder, Recording};
 use reports::FakeReports;
 pub use reports::{ProjectHooks, ReportMethod};
@@ -901,6 +903,25 @@ impl FakeDaemon {
     /// `~` names there.
     pub fn set_home(&self, home: &Path) {
         self.service.lock().host.home = home.to_path_buf();
+    }
+
+    /// Has checking `gh` at `program`, as Settings name it, find `status`;
+    /// a program no test named is missing.
+    pub fn set_gh(&self, program: &str, status: rho_protocol::GhStatus) {
+        let mut service = self.service.lock();
+        let gh = &mut service.host.forge.gh;
+        gh.retain(|(known, _)| known != program);
+        gh.push((program.to_owned(), status));
+    }
+
+    /// How many times `gh` was checked.
+    pub fn gh_checks(&self) -> usize {
+        self.service.lock().host.forge.checks
+    }
+
+    /// What was done to pull requests through `gh`, oldest first.
+    pub fn pull_request_actions(&self) -> Vec<Acted> {
+        self.service.lock().host.forge.acted.clone()
     }
 
     /// Whether auth profile `auth` has credentials.

@@ -183,11 +183,8 @@ impl SettingsView {
                 Self::pick_source_control_machine,
             )));
         }
-        // This machine's CLIs run whether or not its daemon answers.
-        let unreachable = (!machine.is_local())
-            .then(|| unreachable_note(machines, &machine))
-            .flatten();
-        if let Some(why) = unreachable {
+        // Each machine's daemon checks its CLIs, this machine's too.
+        if let Some(why) = unreachable_note(machines, &machine) {
             return page.group(
                 SettingGroup::new().item(SettingItem::new("Status", value(why, Tone::Muted))),
             );

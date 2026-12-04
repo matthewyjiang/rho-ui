@@ -6,7 +6,7 @@
 //!
 //! A session's messages show pictures from files ([`Pictures::files`]): a
 //! path is read on the session's machine, from the session's folder when
-//! relative, so a remote session's pictures come over its ssh link. The
+//! relative, through its daemon. The
 //! Pull request surface shows them from the web ([`Pictures::web`]),
 //! fetched on the machine that reads the PR (see
 //! [`forge::picture`](crate::forge::picture)). A picture that can't be
@@ -35,13 +35,13 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
-use rho_ui_core::{Host, HostFile};
+use rho_ui_core::{ForgeFetchError, Host, HostFile};
 
 use crate::design::{space, HOVER_OPACITY};
 use crate::{
     attachments::ImagePreview,
-    folders::{self, NoHost, Reader},
-    forge::picture::{self as web, FetchError, Forge},
+    folders::{self, NoHost, ReadError},
+    forge::picture::Forge,
     lightbox,
     machines::{MachineId, Place},
     workspaces::Workspaces,
@@ -87,9 +87,9 @@ pub(crate) struct Pictures {
     workspaces: Entity<Workspaces>,
     loads: HashMap<Key, Load>,
     /// Reads waiting their turn, with the path or address each reads. One
-    /// runs at a time: on a remote machine each is an ssh session on the
-    /// shared connection, which runs only a few scripts at once, and the
-    /// Files surface and git need some too.
+    /// runs at a time, so a PR's images load in order and a view's reads
+    /// keep to one daemon call at once, beside the Files surface's and
+    /// git's.
     queue: VecDeque<(Key, String)>,
     /// How many entries older history put before the first, so far: a
     /// read finds its picture where its entry moved.
@@ -154,8 +154,9 @@ pub(crate) enum Signing {
 enum Load {
     Reading,
     Read(ImagePreview),
-    /// It can't be shown, and why: it isn't an image rho-ui shows, or
-    /// its address is of another kind.
+    /// It can't be shown, and why: it isn't an image rho-ui shows, its
+    /// address is of another kind, rho refuses it, or the machine's rho is
+    /// too old to read it.
     Failed(SharedString),
     /// It couldn't be read, and why: it isn't there yet, or the machine
     /// or the web didn't answer. Read again when a turn ends, or when
@@ -323,8 +324,7 @@ impl Pictures {
                 None => return,
             },
         };
-        let workspaces = self.workspaces.read(cx);
-        let (host, reader) = (workspaces.host(machine), workspaces.reader(machine));
+        let host = self.workspaces.read(cx).host(machine);
         let Some((key, at)) = self.queue.pop_front() else {
             return;
         };
@@ -334,8 +334,8 @@ impl Pictures {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let load = match job {
-                Job::File(folder) => (read_file(host, &folder, &at, &executor).await, 0),
-                Job::Web(forge, most) => fetch(reader, &at, &forge, most, &executor).await,
+                Job::File(folder) => (read_file(host, &folder, &at, &executor).await, Some(0)),
+                Job::Web(forge, most) => fetch(host, &at, &forge, most, &executor).await,
             };
             let _ = this.update(cx, |this, cx| {
                 if this.epoch != epoch {
@@ -347,7 +347,11 @@ impl Pictures {
                 if let Some(slot) = this.loads.get_mut(&key) {
                     let (load, decoded) = load;
                     if let Source::Web(web) = &mut this.source {
-                        web.decoded += decoded;
+                        match decoded {
+                            Some(decoded) => web.decoded += decoded,
+                            // Refused: it leaves its place in [`WEB_LIMIT`].
+                            None => _ = web.admitted.remove(&key),
+                        }
                     }
                     *slot = load;
                     cx.emit(PictureRead { entry: key.0 });
@@ -373,25 +377,35 @@ async fn read_file(
             Load::Failed(format!("It's over {} MiB.", FILE_LIMIT >> 20).into())
         }
         Ok(HostFile::Gone) => Load::Unread("There's no file there.".into()),
+        Err(why @ ReadError::NoHost(NoHost::Older { .. })) => Load::Failed(why.to_string().into()),
         Err(why) => Load::Unread(why.to_string().into()),
     }
 }
 
-/// The picture at web address `url`, fetched through `reader` for
-/// `forge`, with the bytes it takes decoded: none when that is over
-/// `most`.
+/// The picture at web address `url`, fetched through `host` for `forge`,
+/// with the bytes it takes decoded: none when that is over `most`, and
+/// `None` when the machine's rho refused to fetch it.
 async fn fetch(
-    reader: Reader,
+    host: Result<Host, NoHost>,
     url: &str,
     forge: &Forge,
     most: u64,
     executor: &BackgroundExecutor,
-) -> (Load, u64) {
-    let bytes = match web::fetch(reader, url, forge, executor).await {
+) -> (Load, Option<u64>) {
+    let host = match host {
+        Ok(host) => host,
+        Err(why @ NoHost::Older { .. }) => return (Load::Failed(why.to_string().into()), Some(0)),
+        Err(why @ NoHost::Unconnected) => return (Load::Unread(why.to_string().into()), Some(0)),
+    };
+    let fetched = host.fetch(url, &forge.host, forge.gh.as_deref()).await;
+    let bytes = match fetched {
         Ok(bytes) => bytes,
-        Err(FetchError::Refused(why)) => return (Load::Failed(why.into()), 0),
-        Err(FetchError::Failed(why)) => {
-            return (Load::Unread(format!("Couldn't load it: {why}").into()), 0)
+        Err(ForgeFetchError::Refused(why)) => return (Load::Failed(why.into()), None),
+        Err(ForgeFetchError::Failed(why)) => {
+            return (
+                Load::Unread(format!("Couldn't load it: {why}").into()),
+                Some(0),
+            )
         }
     };
     let decoded = executor
@@ -404,7 +418,7 @@ async fn fetch(
         })
         .await;
     match decoded {
-        Ok((preview, decoded)) if decoded <= most => (Load::Read(preview), decoded),
+        Ok((preview, decoded)) if decoded <= most => (Load::Read(preview), Some(decoded)),
         Ok(_) => (
             Load::Failed(
                 format!(
@@ -413,9 +427,9 @@ async fn fetch(
                 )
                 .into(),
             ),
-            0,
+            Some(0),
         ),
-        Err(why) => (Load::Failed(why.into()), 0),
+        Err(why) => (Load::Failed(why.into()), Some(0)),
     }
 }
 
@@ -467,11 +481,10 @@ impl Web {
     }
 
     /// The address to fetch picture `key`, at `src`, from, letting it
-    /// through if it is on a host fetched from and under [`WEB_LIMIT`].
+    /// through if it is under [`WEB_LIMIT`]. The machine's daemon refuses
+    /// one on a host it doesn't fetch from.
     fn admit(&mut self, key: &Key, src: &str) -> Result<String, String> {
         let url = web_address(src)?;
-        let host = self.site.as_ref().map_or("", |site| site.host.as_str());
-        web::allowed(&url, host).map_err(|why| why.to_string())?;
         if self.admitted.contains(key)
             || self.admitted.len() < WEB_LIMIT && self.admitted.insert(key.clone())
         {

@@ -1,4 +1,5 @@
-//! The fake daemon's host calls (`rho/host/info`, `rho/fs/*`), done on the
+//! The fake daemon's host calls (`rho/host/info`, `rho/fs/*`; `rho/forge/*`
+//! are in [`super::forge`]), done on the
 //! test's own files as rho does them on its machine, simply: a test makes
 //! a folder or a repository in a temporary directory, and the app reads it
 //! through the daemon. A test gives the machine's home and rho home
@@ -21,7 +22,7 @@ use rho_protocol::{
     HostInfoParams, HostPath, HostService, HostStreamWriter, RpcError,
 };
 
-use super::service::Fake;
+use super::{forge::FakeForge, service::Fake};
 
 /// The version a fake daemon without host calls says it runs: one from
 /// before them.
@@ -48,6 +49,8 @@ pub(super) struct FakeHost {
     pub(super) home: PathBuf,
     /// Its rho home, where leads and scratch sessions keep their folders.
     pub(super) rho_home: PathBuf,
+    /// Its `gh`, and what was done with it.
+    pub(super) forge: FakeForge,
 }
 
 impl FakeHost {
@@ -56,11 +59,13 @@ impl FakeHost {
             methods,
             home: PathBuf::from("/nonexistent/home"),
             rho_home: PathBuf::from("/nonexistent/rho"),
+            forge: FakeForge::default(),
         }
     }
 }
 
-fn failed(message: impl Into<String>) -> RpcError {
+/// A host call that failed this time, saying why.
+pub(super) fn failed(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorCode::HostCallFailed, message)
 }
 
@@ -218,7 +223,7 @@ fn files(folder: &Path) -> Vec<String> {
 
 /// Writes `bytes` to a stream, then ends it with `end`: cut at its call's
 /// limit, or whole.
-fn stream_out(mut writer: HostStreamWriter, bytes: Vec<u8>, end: fn(HostStreamWriter)) {
+pub(super) fn stream_out(mut writer: HostStreamWriter, bytes: Vec<u8>, end: fn(HostStreamWriter)) {
     tokio::spawn(async move {
         if writer.write(bytes).await.is_ok() {
             end(writer);
@@ -241,6 +246,10 @@ impl HostService for Fake {
     }
 
     fn fs(&self) -> &impl FsService {
+        self
+    }
+
+    fn forge(&self) -> &impl rho_protocol::ForgeService {
         self
     }
 }

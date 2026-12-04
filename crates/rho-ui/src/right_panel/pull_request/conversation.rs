@@ -25,7 +25,9 @@ use rho_ui_core::{
 
 use super::{header::web_url, quiet, row, PullRequestSurface};
 use crate::design::{space, TOOL};
-use crate::{forge::PrAction, pull_requests, time};
+use rho_ui_core::ForgePullRequestAction;
+
+use crate::{pull_requests, time};
 
 /// Where the comment being written stands.
 #[derive(Default)]
@@ -82,7 +84,7 @@ impl PullRequestSurface {
         };
         let input = input.clone();
         let posted = self.prs.update(cx, |prs, cx| {
-            prs.act(id.clone(), PrAction::Comment(body), cx)
+            prs.act(id.clone(), ForgePullRequestAction::Comment { body }, cx)
         });
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = posted.await;

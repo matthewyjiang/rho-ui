@@ -18,9 +18,9 @@ use web_time::Instant;
 use gpui_kit::{App, Context, Entity, EntityId, Image, SharedString, Task};
 
 use rho_ui_core::{
-    BranchLookup, Daemon, PullRequestDetail, PullRequestError, PullRequestId, PullRequestRead,
-    PullRequestSummary, PullRequestTarget, SessionId, SessionPullRequestShowResponse,
-    SessionPullRequests,
+    BranchLookup, Daemon, ForgePullRequestAction, PullRequestDetail, PullRequestError,
+    PullRequestId, PullRequestRead, PullRequestSummary, PullRequestTarget, SessionId,
+    SessionPullRequestShowResponse, SessionPullRequests,
 };
 
 pub(crate) use self::avatars::every_post;
@@ -28,8 +28,8 @@ use self::avatars::Avatars;
 pub(crate) use self::reading::{Reading, Seen};
 
 use crate::{
-    folders::Reader,
-    forge::{self, AuthState, Check, CliProbe, ForgeCli, Forges, PrAction},
+    folders::NoHost,
+    forge::{self, AuthState, Check, CliProbe, ForgeCli, Forges},
     machines::{MachineId, SessionKey},
     pictures::{Signing, Site},
     workspaces::Workspaces,
@@ -510,7 +510,7 @@ impl MachinePrs {
 pub(crate) struct PullRequests {
     /// The `gh` that acts: [`Self::poster`].
     forges: Entity<Forges>,
-    /// How to run `gh` and `curl` on a machine.
+    /// How to run `gh` on a machine.
     workspaces: Entity<Workspaces>,
     machines: HashMap<MachineId, MachinePrs>,
     connections: u64,
@@ -989,17 +989,22 @@ impl PullRequests {
     pub(crate) fn act(
         &mut self,
         id: PullRequestId,
-        action: PrAction,
+        action: ForgePullRequestAction,
         cx: &mut Context<'_, Self>,
     ) -> Task<Result<(), SharedString>> {
         let poster = match self.poster(cx) {
             Ok(poster) => poster,
             Err(why) => return Task::ready(Err(why)),
         };
-        let reader = self.workspaces.read(cx).reader(&poster.machine);
-        let executor = cx.background_executor().clone();
+        let host = self.workspaces.read(cx).host(&poster.machine);
         cx.spawn(async move |this, cx| {
-            let result = forge::act(reader, poster.program, &id, &action, &executor).await;
+            let acted = async {
+                let host = host.map_err(|why| why.to_string())?;
+                host.act_on_pull_request(&poster.program, id, action)
+                    .await
+                    .map_err(|why| why.to_string())
+            };
+            let result = acted.await;
             if result.is_ok() {
                 let _ = this.update(cx, PullRequests::refresh);
             }
@@ -1283,20 +1288,22 @@ impl PullRequests {
 
     /// Fetches the next picture waiting, unless a fetch runs; its end
     /// starts the one after. One that doesn't load leaves its author's
-    /// initials, and says why on stderr.
+    /// initials, and says why on stderr, unless its machine's rho is too
+    /// old to fetch any.
     fn fetch_next_avatar(&mut self, cx: &mut Context<'_, Self>) {
-        let (runner, url) = loop {
+        let (host, url) = loop {
             let Some((machine, url)) = self.avatars.start_next() else {
                 return;
             };
-            match self.workspaces.read(cx).reader(&machine) {
-                Reader::Unread => self.avatars.abandon(&url, &machine),
-                runner @ (Reader::Here | Reader::There(_)) => break (runner, url),
+            match self.workspaces.read(cx).host(&machine) {
+                Ok(host) => break (host, url),
+                Err(NoHost::Unconnected) => self.avatars.abandon(&url, &machine),
+                Err(NoHost::Older { .. }) => self.avatars.finish(&url, None),
             }
         };
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let picture = forge::picture::avatar(runner, &url, &executor).await;
+            let picture = forge::picture::avatar(&host, &url, &executor).await;
             let picture = picture.inspect_err(|why| report_avatar(&url, why)).ok();
             let _ = this.update(cx, |this, cx| {
                 this.avatars.finish(&url, picture);

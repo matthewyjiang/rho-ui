@@ -5,113 +5,29 @@
 //! ([`Forges::ensure_checked`]), again on Refresh, and afresh after its
 //! daemon reconnects; never on a timer.
 //!
-//! To add a CLI: add a [`ForgeCli`] variant, with its check script and
-//! parser in a module of its own, as [`gh`] has.
+//! Each machine's daemon checks its CLIs, acts on a pull request with
+//! one, and fetches the pictures a forge's pages show (see [`picture`]),
+//! through its host calls (`rho/forge/*`), which know `gh` alone: another
+//! CLI needs rho to serve it first, then a [`ForgeCli`] variant with what
+//! its daemon says of it read in a module of its own, as [`gh`] has.
 //!
 //! Each machine's rho daemon reads pull requests, with a `gh` it finds on
-//! its own; rho-ui only acts on one, through the CLI here ([`act`]), and
-//! signs in with it to fetch the images in one's text, so the program
-//! Settings name steers those alone.
-//!
-//! The pictures its pages show come from where the forge serves them,
-//! with `curl`; see [`picture`].
+//! its own; rho-ui only acts on one, through the CLI here, and signs in
+//! with it to fetch the images in one's text, so the program Settings name
+//! steers those alone.
 
 mod gh;
-mod gh_actions;
 pub(crate) mod picture;
 
 use std::{
     collections::{BTreeMap, HashMap},
-    ffi::OsString,
     path::PathBuf,
-    pin::pin,
-    time::Duration,
 };
 
-use futures::future::{self, Either};
-use gpui_kit::{BackgroundExecutor, Context, Entity, SharedString, Task};
-use rho_ui_core::PullRequestId;
+use gpui_kit::{Context, Entity, SharedString, Task};
+use rho_ui_core::Host;
 
-use crate::{
-    folders::{Deadline, Reader},
-    machines::MachineId,
-    settings::Settings,
-    workspaces::Workspaces,
-};
-
-pub(crate) use gh_actions::PrAction;
-
-/// How long a CLI may take to answer before rho-ui calls it stuck: a
-/// tripwire, as long as a script over ssh gets. Checking gh took 0.35 s
-/// here (53 ms for `--version`, 283 ms for `auth status`, which asks
-/// GitHub), and a batched PR query, back when rho-ui read them, 0.6 to
-/// 0.9 s. A run on this machine that goes past it, as when packets to
-/// GitHub are dropped, keeps its `gh` running until that gives up.
-const DEADLINE: Duration = Duration::from_secs(60);
-
-/// Something a CLI does on a machine, with the same arguments either way:
-/// on a remote machine, which is Unix, the POSIX `sh` script `script`;
-/// here, `here`, which does it in Rust (so on Windows too) and prints what
-/// the script prints, so one parser reads both.
-pub(super) struct Job {
-    pub(super) script: &'static str,
-    pub(super) here: fn(&[OsString]) -> Result<Vec<u8>, String>,
-}
-
-/// Does `cli`'s `job` with `args` through `reader`, giving up after
-/// [`DEADLINE`].
-async fn run(
-    cli: ForgeCli,
-    reader: Reader,
-    job: &Job,
-    args: Vec<OsString>,
-    executor: &BackgroundExecutor,
-) -> Result<Vec<u8>, String> {
-    let deadline = executor.timer(DEADLINE);
-    let here = job.here;
-    let here_args = args.clone();
-    let run = reader.query(
-        executor,
-        move || here(&here_args),
-        job.script,
-        args,
-        Deadline::Script,
-        Ok,
-    );
-    match future::select(pin!(run), deadline).await {
-        Either::Left((output, _)) => output,
-        Either::Right(_) => Err(format!(
-            "{} didn't answer within {} s.",
-            cli.program(),
-            DEADLINE.as_secs()
-        )),
-    }
-}
-
-/// Does `action` to PR `pr` through `gh` at `program`, run by `reader`.
-/// Pull requests are GitHub's alone so far, so this takes no [`ForgeCli`].
-///
-/// # Errors
-///
-/// When it didn't: what `gh` said, or that this rho-ui doesn't know the
-/// merge method asked for.
-pub(crate) async fn act(
-    reader: Reader,
-    program: PathBuf,
-    pr: &PullRequestId,
-    action: &PrAction,
-    executor: &BackgroundExecutor,
-) -> Result<(), String> {
-    let mut args = vec![
-        program.into_os_string(),
-        pr.host.clone().into(),
-        format!("{}/{}", pr.owner, pr.name).into(),
-        pr.number.to_string().into(),
-    ];
-    args.extend(gh_actions::action_args(action)?);
-    let output = run(ForgeCli::Gh, reader, &gh_actions::ACTION, args, executor).await?;
-    gh_actions::parse_action(&output)
-}
+use crate::{folders::NoHost, machines::MachineId, settings::Settings, workspaces::Workspaces};
 
 /// A forge's command-line tool that rho-ui knows how to drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -166,22 +82,27 @@ impl ForgeCli {
         }
     }
 
-    fn check(self) -> &'static Job {
+    /// Checks it on the machine `host` works on, at `program`, as
+    /// Settings name it: empty finds it there.
+    ///
+    /// # Errors
+    ///
+    /// Says why if the machine can't be asked.
+    async fn check(self, host: Host, program: String) -> Result<CliProbe, String> {
+        let program = (!program.is_empty()).then_some(program);
         match self {
-            ForgeCli::Gh => &gh::CHECK,
-        }
-    }
-
-    fn parse(self, output: &[u8]) -> Result<CliProbe, String> {
-        match self {
-            ForgeCli::Gh => gh::parse(output),
+            ForgeCli::Gh => {
+                let status = host.gh_status(program).await;
+                status.and_then(gh::probe).map_err(|why| why.to_string())
+            }
         }
     }
 }
 
 /// The program of each CLI on one machine, as Settings → Source control
 /// sets it: an absolute or `~/` path, or a name to find on the `PATH`. A
-/// CLI with none is found on the machine; see [`FoundBy`].
+/// CLI with none is found on the machine: on its `PATH`, through the
+/// login shell, or among mise's shims.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CliPaths(BTreeMap<ForgeCli, String>);
 
@@ -206,21 +127,6 @@ impl CliPaths {
     }
 }
 
-/// How the program was found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FoundBy {
-    /// Settings name it.
-    Setting,
-    /// On the `PATH` that scripts on the machine run with.
-    Path,
-    /// Only through the user's login shell, whose `PATH` a non-interactive
-    /// ssh session may lack.
-    LoginShell,
-    /// Only among mise's shims, which mise puts on the `PATH` of the
-    /// interactive shells that activate it alone.
-    Mise,
-}
-
 /// What checking a CLI on a machine found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CliProbe {
@@ -230,7 +136,6 @@ pub(crate) enum CliProbe {
     /// Found, but it doesn't run or doesn't answer as rho-ui needs, and why.
     Broken {
         path: PathBuf,
-        found_by: FoundBy,
         why: SharedString,
     },
     Found(CliStatus),
@@ -240,7 +145,6 @@ pub(crate) enum CliProbe {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CliStatus {
     pub(crate) path: PathBuf,
-    pub(crate) found_by: FoundBy,
     /// Its version, such as `2.99.0`.
     pub(crate) version: SharedString,
     /// Every account it knows, on every host.
@@ -293,8 +197,7 @@ pub(crate) enum AuthState {
 pub(crate) enum Check {
     Checking,
     Done(CliProbe),
-    /// The check couldn't run on the machine, in the script's or ssh's
-    /// words.
+    /// The check couldn't run on the machine, in its daemon's words.
     Failed(SharedString),
 }
 
@@ -307,7 +210,7 @@ struct Entry {
 
 /// Every CLI checked on every machine so far.
 pub(crate) struct Forges {
-    /// How to run a script on each machine.
+    /// How to reach each machine's daemon.
     workspaces: Entity<Workspaces>,
     entries: HashMap<(MachineId, ForgeCli), Entry>,
 }
@@ -327,7 +230,7 @@ impl Forges {
     }
 
     /// Checks each CLI on `machine` that hasn't been since it last
-    /// connected. A remote machine that isn't connected waits.
+    /// connected. A machine that isn't connected waits.
     pub(crate) fn ensure_checked(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         for cli in ForgeCli::ALL {
             if !self.entries.contains_key(&(machine.clone(), cli)) {
@@ -355,19 +258,21 @@ impl Forges {
     }
 
     fn start(&mut self, machine: &MachineId, cli: ForgeCli, cx: &mut Context<'_, Self>) {
-        let reader = self.workspaces.read(cx).reader(machine);
-        if matches!(reader, Reader::Unread) {
-            return;
-        }
+        let host = match self.workspaces.read(cx).host(machine) {
+            Ok(host) => Ok(host),
+            Err(NoHost::Unconnected) => return,
+            Err(older @ NoHost::Older { .. }) => Err(older.to_string()),
+        };
         let program = cx.global::<Settings>().cli_path(machine, cli).to_owned();
-        let executor = cx.background_executor().clone();
         let key = (machine.clone(), cli);
         let task = cx.spawn({
             let key = key.clone();
             async move |this, cx| {
-                let args = vec![program.into()];
-                let output = run(cli, reader, cli.check(), args, &executor).await;
-                let check = match output.and_then(|output| cli.parse(&output)) {
+                let probe = match host {
+                    Ok(host) => cli.check(host, program).await,
+                    Err(why) => Err(why),
+                };
+                let check = match probe {
                     Ok(probe) => Check::Done(probe),
                     Err(why) => Check::Failed(why.into()),
                 };

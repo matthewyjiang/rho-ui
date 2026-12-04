@@ -21,7 +21,7 @@ use rho_ui_core::{
 
 use super::PullRequestSurface;
 use crate::design::{space, TOOL};
-use crate::forge::PrAction;
+use rho_ui_core::ForgePullRequestAction;
 
 /// Where an action on the PR stands.
 #[derive(Default)]
@@ -42,7 +42,7 @@ pub(super) enum Acting {
 
 impl PullRequestSurface {
     /// Does `action` to the PR on screen.
-    fn act(&mut self, action: PrAction, cx: &mut Context<'_, Self>) {
+    fn act(&mut self, action: ForgePullRequestAction, cx: &mut Context<'_, Self>) {
         let Some(id) = self.shown_pr(cx) else {
             return;
         };
@@ -100,7 +100,9 @@ impl PullRequestSurface {
                     .primary()
                     .label("Ready for review")
                     .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.act(PrAction::Ready, cx))),
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.act(ForgePullRequestAction::Ready, cx)),
+                    ),
             ),
             (PullRequestState::Open, Acting::Confirming { method, head }) => {
                 confirm(*method, head, detail, cx)
@@ -114,7 +116,9 @@ impl PullRequestSurface {
                         .ghost()
                         .label("Convert to draft")
                         .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.act(PrAction::Draft, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.act(ForgePullRequestAction::Draft, cx);
+                        })),
                 ),
             // Merged, closed, or a state a newer rho sends: nothing to do.
             _ => return None,
@@ -242,8 +246,8 @@ fn confirm(
                 .on_click(cx.listener({
                     let head = head.to_owned();
                     move |this, _, _, cx| {
-                        let head = head.clone();
-                        this.act(PrAction::Merge { method, head }, cx);
+                        let head_oid = head.clone();
+                        this.act(ForgePullRequestAction::Merge { method, head_oid }, cx);
                     }
                 })),
         )
