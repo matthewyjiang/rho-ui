@@ -1,6 +1,8 @@
 //! Reaching a rho daemon on another machine over its WebSocket bridge, the
 //! `rho daemon serve --http` there, beside reaching it over ssh. One text
-//! frame carries one JSON-RPC message; each upgrade sends the bridge's
+//! frame carries each of rho-ui's messages, and each of the daemon's until
+//! it agrees to compress, then binary frames its zstd stream (rho 3.11, as
+//! [`crate::daemon::Reach::Remote`] asks). Each upgrade sends the bridge's
 //! token, which the OS keychain keeps ([`crate::keychain`]), as `Authorization:
 //! Bearer`. The bridge starts the daemon when none runs.
 //!
@@ -420,7 +422,7 @@ mod native {
             stream,
             hello,
             &format!("behind the bridge at {address}"),
-            Reach::Bridge,
+            Reach::Remote,
         )
         .await?;
         let machine = machine(&client, wire).await?;
@@ -618,8 +620,10 @@ mod native {
     }
 
     /// Carries the daemon's messages between `socket` and the stream rho's
-    /// client reads and writes, one text frame each, and sends a ping when
-    /// the heartbeat asks. Ends when either side does.
+    /// client reads and writes, and sends a ping when the heartbeat asks.
+    /// Ends when either side does. The client's go one text frame each;
+    /// the daemon's come so until it agrees to compress, then as its zstd
+    /// stream in binary frames (rho 3.11).
     fn relay<S>(socket: WebSocketStream<S>, pulse: Arc<Pulse>) -> (FrameStream, Wire)
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -635,15 +639,14 @@ mod native {
                             break;
                         }
                     }
+                    Ok(Message::Binary(payload)) => {
+                        if incoming.send_binary(payload).is_err() {
+                            break;
+                        }
+                    }
                     // Pings are answered by tungstenite, and pongs counted
-                    // by the heartbeat as they were read; the bridge sends
-                    // no binary frames.
-                    Ok(
-                        Message::Ping(_)
-                        | Message::Pong(_)
-                        | Message::Binary(_)
-                        | Message::Frame(_),
-                    ) => {}
+                    // by the heartbeat as they were read.
+                    Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
                     Ok(Message::Close(_)) | Err(_) => break,
                 }
             }

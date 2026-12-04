@@ -143,10 +143,11 @@ debug = false
 debug = false
 
 # rho-protocol 1.11.0 from rho main (matthewyjiang/rho#2232, #2246, #2251,
-# #2259, #2260 and #2283: entry cursors, replay windows, tool output on
-# demand, steer attachments, zstd from the daemon and the questions a starter
-# is told, `told_starter`; R8a-R8d, R10 and R12: the host calls, daemon
-# updates and revoked tokens' sockets closing; and #2288: `rho/git/repos`
-# from `.git` files), until rho 3.11.0 publishes it.
+# #2259, #2260, #2283, #2287, #2288 and #2289: entry cursors, replay
+# windows, tool output on demand, steer attachments, zstd from the daemon,
+# over the WebSocket bridge and decoded in a browser, the questions a starter
+# is told, `told_starter`, and `rho/git/repos` from `.git` files; R8a-R8d,
+# R10 and R12: the host calls, daemon updates and revoked tokens' sockets
+# closing), until rho 3.11.0 publishes it.
 [patch.crates-io]
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "e5cc595296ffa158b8f667682020437003e33baf" }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "ffa0bb5703825ef6a3d6be75a3e19fcaa4b0c5da" }

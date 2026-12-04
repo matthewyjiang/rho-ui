@@ -36,7 +36,7 @@ rho daemon token rotate rho-ui        # prints the token once
 rho daemon serve --http 100.101.102.103:8766
 ```
 
-Then add the machine by that address, `ws://100.101.102.103:8766`, and paste the token. The bridge starts the daemon when rho-ui connects, so keep `rho daemon serve` running as a service there.
+Then add the machine by that address, `ws://100.101.102.103:8766`, and paste the token. The bridge starts the daemon when rho-ui connects, so keep `rho daemon serve` running as a service there, from the same rho as the daemon: a bridge from an older rho can't relay a newer daemon to rho-ui.
 
 - **The token is you on that machine.** Anyone who holds it and can reach the bridge can do anything you can there, as with an ssh key without a passphrase. rho-ui keeps it only in the OS keychain, never in its settings, and deletes it when you remove the machine. On Linux that needs gnome-keyring or KWallet; without either, rho-ui refuses the machine. Revoke the token there with `rho daemon token revoke rho-ui` to cut rho-ui off.
 - **Which addresses take `ws://`.** `ws://` sends the token unencrypted. rho-ui uses it freely to loopback and to Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), whose WireGuard encrypts it. To another private address, such as `192.168.1.20`, it asks whether you trust the network you reach it on, and asks again on any other: it tells networks apart by their gateway's hardware address, so a café's `192.168.1.0/24` isn't your home's. To a public address it refuses `ws://`: put TLS in front of the bridge, such as a tunnel, and use `wss://`.
@@ -47,7 +47,7 @@ Then add the machine by that address, `ws://100.101.102.103:8766`, and paste the
 
 rho-ui keeps two ssh connections to each machine: one for its daemon and reads, one for terminals. Each stays open for 10 minutes after rho-ui last used it, so a reconnect doesn't ask your agent again. With 1Password's agent, you approve the key once for each.
 
-What a machine's daemon sends comes compressed, from rho 3.11 on there. In principle, compressed sizes can give away text a session's tools read to someone who can both watch the network and put text in front of those tools, such as a web page one fetches. Where that matters, start rho-ui with `RHO_PROTOCOL_COMPRESSION=off`: it then compresses nothing on the link.
+What a machine's daemon sends comes compressed, from rho 3.11 on there, over ssh or its bridge. [In a browser](./browser), so does what the daemon on `rho-ui serve`'s machine sends. In principle, compressed sizes can give away text a session's tools read to someone who can both watch the network and put text in front of those tools, such as a web page one fetches. Where that matters, start rho-ui with `RHO_PROTOCOL_COMPRESSION=off`: it then compresses nothing on the link. A browser can't be told that, so for one, run the machine's daemon with it instead.
 
 Open sessions stay open while their machine's connection comes and goes:
 

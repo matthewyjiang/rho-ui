@@ -3,7 +3,10 @@
 //! upgrade without it (401) or whose `Host` it wasn't told to allow (403),
 //! with the bodies rho's bridge sends, and relays each upgrade to a
 //! daemon's socket, such as a [`FakeDaemon`](crate::fake_daemon::FakeDaemon)'s,
-//! one text frame per JSON-RPC message.
+//! one text frame per JSON-RPC message. Once the daemon answers a hello
+//! naming a codec, it relays the daemon's zstd stream as it comes, in
+//! binary frames, as rho's does from 3.11 ([`FakeBridge::binary_frames`]
+//! counts them).
 //!
 //! [`FakeBridge::stall`] makes every WebSocket open now go quiet both
 //! ways, as a link that went dark does, pongs included, while new ones
@@ -12,12 +15,15 @@
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
 };
 
 use futures::{SinkExt as _, StreamExt as _};
 use tokio::{
-    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{TcpListener, TcpStream},
     runtime::Runtime,
     sync::watch,
@@ -37,6 +43,7 @@ pub struct FakeBridge {
     addr: SocketAddr,
     /// Whether each WebSocket opened is quiet ([`Self::stall`]).
     links: Links,
+    binary_frames: Arc<AtomicUsize>,
     _runtime: Runtime,
 }
 
@@ -59,9 +66,11 @@ impl FakeBridge {
         let addr = listener.local_addr().expect("a listener has an address");
         let links = Links::default();
         let opened = Arc::clone(&links);
+        let binary_frames = Arc::new(AtomicUsize::new(0));
         let rules = Arc::new(Rules {
             token: format!("Bearer {token}"),
             socket: socket.to_owned(),
+            binary_frames: Arc::clone(&binary_frames),
         });
         runtime.spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
@@ -73,8 +82,15 @@ impl FakeBridge {
         Self {
             addr,
             links,
+            binary_frames,
             _runtime: runtime,
         }
+    }
+
+    /// How many binary frames of a daemon's zstd stream it has sent, over
+    /// every WebSocket.
+    pub fn binary_frames(&self) -> usize {
+        self.binary_frames.load(Ordering::Relaxed)
     }
 
     /// Its address, by IP: `ws://127.0.0.1:{port}/ws`.
@@ -129,6 +145,8 @@ struct Rules {
     token: String,
     /// The daemon's socket.
     socket: PathBuf,
+    /// [`FakeBridge::binary_frames`].
+    binary_frames: Arc<AtomicUsize>,
 }
 
 /// Checks one upgrade as rho's bridge does, then relays it.
@@ -162,7 +180,10 @@ async fn serve(tcp: TcpStream, rules: Arc<Rules>, mut darkness: watch::Receiver<
         return;
     };
     let (daemon_read, mut daemon_write) = tokio::io::split(daemon);
-    let mut lines = BufReader::new(daemon_read).lines();
+    let mut daemon_read = BufReader::new(daemon_read);
+    // What the daemon sent of a line not yet whole; none once compressed.
+    let mut line = Some(Vec::new());
+    let mut chunk = vec![0; 64 * 1024];
     let (mut sink, mut source) = socket.split();
     loop {
         if *darkness.borrow() {
@@ -182,19 +203,49 @@ async fn serve(tcp: TcpStream, rules: Arc<Rules>, mut darkness: watch::Receiver<
                 Some(Ok(Message::Close(_)) | Err(_)) | None => return,
                 Some(Ok(_)) => {}
             },
-            line = lines.next_line() => match line {
-                Ok(Some(line)) => {
-                    if sink.send(Message::text(line)).await.is_err() {
-                        return;
-                    }
+            message = from_daemon(&mut daemon_read, &mut line, &mut chunk) => {
+                let Some(message) = message else { return };
+                if matches!(message, Message::Binary(_)) {
+                    rules.binary_frames.fetch_add(1, Ordering::Relaxed);
                 }
-                _ => return,
+                if sink.send(message).await.is_err() {
+                    return;
+                }
             },
             changed = darkness.changed() => if changed.is_err() {
                 return;
             },
         }
     }
+}
+
+/// The daemon's next message, as the bridge sends it on: one line as a
+/// text frame, until `line` is `None` because a hello answer named a codec,
+/// then what the daemon sends next, as it comes, as a binary frame. rho's
+/// switches on the answer to the hello it relayed, by id; the fake daemon
+/// says `compression` in no other result, so any will do here.
+/// Cancel-safe in `select!`: a partial line stays in `line`. `None` once
+/// the daemon's socket ends or fails.
+async fn from_daemon(
+    daemon: &mut (impl AsyncBufRead + Unpin),
+    line: &mut Option<Vec<u8>>,
+    chunk: &mut [u8],
+) -> Option<Message> {
+    let Some(text) = line else {
+        let read = daemon.read(chunk).await.ok().filter(|&read| read > 0)?;
+        return Some(Message::binary(chunk[..read].to_vec()));
+    };
+    if daemon.read_until(b'\n', text).await.ok()? == 0 {
+        return None;
+    }
+    let whole = String::from_utf8(std::mem::take(text)).ok()?;
+    let whole = whole.trim_end_matches('\n').to_owned();
+    let codec = serde_json::from_str::<serde_json::Value>(&whole)
+        .is_ok_and(|message| message.pointer("/result/compression").is_some());
+    if codec {
+        *line = None;
+    }
+    Some(Message::text(whole))
 }
 
 /// A refused upgrade, with `body` as rho's bridge words it.
