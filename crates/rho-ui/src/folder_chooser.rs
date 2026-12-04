@@ -10,7 +10,7 @@
 //! also tells its git checkouts and their branches. Add waits for the
 //! folder shown to be read; one that can't be offers Go up.
 //!
-//! While a remote machine isn't connected, the chooser says why in place
+//! While its machine isn't connected, the chooser says why in place
 //! of its folders, with Retry, and adds nothing; once it connects again,
 //! it reads the folder shown again, keeping what was typed and the
 //! selected folder if it is still there.
@@ -399,12 +399,11 @@ impl FolderChooser {
         self.read(None, window, cx);
     }
 
-    /// Why the chooser can't read its machine now: never for this one,
-    /// which it reads itself; for another, until it is connected.
+    /// Why the chooser can't read its machine now: until its daemon is
+    /// connected, as every machine's folders, this one's too, are read
+    /// through its daemon.
     fn away_note(&self, cx: &App) -> Option<String> {
-        (!workspaces::reads_here(&self.machine))
-            .then(|| machines::unreachable_note(self.machines.read(cx), &self.machine))
-            .flatten()
+        machines::unreachable_note(self.machines.read(cx), &self.machine)
     }
 
     /// Reads the folder shown, in place of any read under way, then selects
