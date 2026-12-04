@@ -1709,6 +1709,13 @@ impl Session {
         &self.inputs
     }
 
+    /// Whether any open request waits on a person
+    /// ([`InputRequest::for_person`]), rather than on the session that
+    /// started this one.
+    pub fn waits_on_person(&self) -> bool {
+        self.inputs.iter().any(InputRequest::for_person)
+    }
+
     /// Takes request `id` out, as the UI does once the daemon took its
     /// answer. The daemon's own word that it closed is then a no-op.
     pub fn close_input(&mut self, id: InputId) -> Option<InputRequest> {

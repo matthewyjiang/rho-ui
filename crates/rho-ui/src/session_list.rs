@@ -46,6 +46,9 @@ pub(crate) enum Activity {
     /// The session waits for a person; the first request arrived at this
     /// moment.
     Waiting(Instant),
+    /// It asks only questions the session that started it answers first
+    /// ([`rho_ui_core::InputRequest::for_person`]).
+    Asking,
     /// No turn runs, but background work a turn started does, such as a
     /// subagent or a process: the session waits on it.
     Background,
@@ -329,6 +332,7 @@ impl Row {
             Activity::Lost => Some(Status::CantRestore),
             Activity::Working(since) => Some(Status::Working(since)),
             Activity::Waiting(since) => Some(Status::NeedsYou(since)),
+            Activity::Asking => Some(Status::Asking),
             Activity::Background => Some(Status::Background),
             Activity::Queued(place) => Some(Status::Queued(place)),
             Activity::Ended(end) => Some(Status::Ended(end)),
@@ -343,7 +347,11 @@ impl Row {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Attention::Asks,
             Some(Status::Done) => Attention::Done,
             Some(
-                Status::Working(_) | Status::Background | Status::Watching | Status::Queued(_),
+                Status::Working(_)
+                | Status::Asking
+                | Status::Background
+                | Status::Watching
+                | Status::Queued(_),
             ) => Attention::Runs,
             // A subagent's result went to its parent's turn, not the user.
             Some(Status::Ended(_)) | None => Attention::Rests,
@@ -360,6 +368,9 @@ pub(crate) enum Status {
     Working(Instant),
     /// It waits for the user; the first request arrived at this moment.
     NeedsYou(Instant),
+    /// It asks the session that started it, which answers or asks the
+    /// user itself.
+    Asking,
     /// No turn runs, but background work a turn started does.
     Background,
     /// Its agent watches a pull request, which wakes it.
@@ -417,6 +428,7 @@ impl Status {
         match self {
             Status::Working(_) => "Working".into(),
             Status::NeedsYou(_) => "Needs you".into(),
+            Status::Asking => "Asking".into(),
             Status::Background => "Waiting".into(),
             Status::Watching => "Watching".into(),
             Status::Done | Status::Ended(RunEnd::Done) => "Done".into(),
@@ -743,6 +755,10 @@ impl SessionList {
             (Some(Activity::Queued(None)), Some(Activity::Queued(place))) => {
                 Activity::Queued(place)
             }
+            // rho clears a question's `told_starter` once its starter's turn
+            // ends without answering it, in the jobs alone: the view's
+            // stream doesn't say.
+            (Some(Activity::Asking), Some(waiting @ Activity::Waiting(_))) => waiting,
             (Some(activity), _) => activity,
             (None, job) => job.unwrap_or_default(),
         }
@@ -806,6 +822,7 @@ impl SessionList {
                         .unwrap_or(now),
                 ),
                 (JobActivity::Waiting, _) => Activity::Waiting(now),
+                (JobActivity::Asking, _) => Activity::Asking,
                 (JobActivity::Background, _) => Activity::Background,
                 (JobActivity::Queued(place), _) => Activity::Queued(place),
                 (JobActivity::Ended(end), _) => Activity::Ended(end),
@@ -907,7 +924,7 @@ impl SessionList {
         let row = &mut self.rows[ix];
         match activity {
             Activity::Idle | Activity::Background => {
-                if matches!(row.activity, Activity::Working(_)) {
+                if matches!(row.activity, Activity::Working(_) | Activity::Asking) {
                     self.unseen.insert(&row.id);
                 }
             }
@@ -915,6 +932,7 @@ impl SessionList {
             // user.
             Activity::Working(_)
             | Activity::Waiting(_)
+            | Activity::Asking
             | Activity::Lost
             | Activity::Queued(_)
             | Activity::Ended(_) => {
@@ -1535,8 +1553,11 @@ impl Busy {
     fn add(&mut self, activity: Activity) {
         match activity {
             Activity::Waiting(_) => self.waiting += 1,
-            // One that waits for a slot works as soon as it has one.
-            Activity::Working(_) | Activity::Queued(_) => self.working += 1,
+            // One that waits for a slot works as soon as it has one, and
+            // one that asks its starter works once it answers.
+            Activity::Working(_) | Activity::Asking | Activity::Queued(_) => {
+                self.working += 1;
+            }
             // Nobody needs to look at work that runs by itself, and a
             // session that can't restore runs nothing.
             Activity::Background | Activity::Idle | Activity::Lost | Activity::Ended(_) => {}

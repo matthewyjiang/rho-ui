@@ -85,10 +85,13 @@ impl Counts {
             match row.attention_under(starter) {
                 Attention::Asks => counts.waiting += 1,
                 Attention::Done => counts.done += 1,
-                // One that waits for a slot works as soon as it has one, as
-                // the rail counts it.
+                // One that waits for a slot, or asks its starter, works as
+                // soon as it can, as the rail counts it.
                 Attention::Runs
-                    if matches!(row.activity, Activity::Working(_) | Activity::Queued(_)) =>
+                    if matches!(
+                        row.activity,
+                        Activity::Working(_) | Activity::Asking | Activity::Queued(_)
+                    ) =>
                 {
                     counts.working += 1;
                 }

@@ -354,7 +354,8 @@ pub(crate) struct SessionView {
     /// When the turn under way started, for a session attached mid-turn:
     /// the daemon says how long it had run.
     turn_began: Option<Instant>,
-    /// When the oldest open request arrived.
+    /// Since when an open request waits on a person
+    /// ([`Session::waits_on_person`]).
     waiting_since: Option<Instant>,
     /// What the sidebar was last told in [`SessionEvent::LiveChanged`];
     /// `None` once the view follows the session again, so the app hears of
@@ -1065,6 +1066,7 @@ impl SessionView {
         }
         match (self.waiting_since, self.busy_since) {
             (Some(since), _) => Activity::Waiting(since),
+            (None, _) if !self.session.inputs().is_empty() => Activity::Asking,
             // The daemon's jobs say where it waits.
             (None, Some(_)) if self.session.delay() == Some(Delay::Queued) => {
                 Activity::Queued(None)
@@ -1489,9 +1491,9 @@ impl SessionView {
                 mcp.update(cx, McpStatus::turn_ended);
             }
         }
-        self.waiting_since = match (self.session.inputs().is_empty(), self.waiting_since) {
-            (true, _) => None,
-            (false, since) => Some(since.unwrap_or(now)),
+        self.waiting_since = match (self.session.waits_on_person(), self.waiting_since) {
+            (false, _) => None,
+            (true, since) => Some(since.unwrap_or(now)),
         };
         // A stop that took leaves the work no longer running.
         let work = self.session.background();

@@ -423,3 +423,79 @@ fn a_childs_card_outlives_its_run_in_the_job_list() {
     );
     shoot_unhovered(&mut ui, "unlisted");
 }
+
+/// A lead's title, as long as real ones run.
+const STARTER: &str = "rho-ui 0.5.0 and rho 3.8.0 takeaways for the next release";
+
+/// A question rho gave the session that started a child's turn is that
+/// session's to answer: the child's row says it asks that session, and
+/// neither its fold line nor the rail counts it as needing the user, though
+/// it stays answerable once opened. Once rho takes it back from the
+/// starter, which only the jobs say, it needs the user, open or not. An
+/// approval on the same child needs the user too.
+#[test]
+fn a_question_for_its_starter_does_not_need_the_user() {
+    let fake = FakeDaemon::start(Script::default());
+    fake.retitle("s1", STARTER);
+    fake.start_session("s1", "w1", "Write the parser", Started::Idle);
+    keep(&fake, &["s1", "old"]);
+    let target = fake.target();
+    let mut ui = Harness::open("asking-starter", target, Some(fake), Projects::default());
+    ui.wait_until("the starter over its fold", |window, _, _| {
+        is_visible(window, "session-local-s1-fold")
+    });
+    ui.fake().prompt_from_starter("w1", "questions");
+    ui.wait_for_label("session-local-s1-fold", "1 agent · 1 working");
+    ui.click("session-local-s1-fold");
+    let asking = format!("Asking {STARTER}");
+    ui.wait_for_label("session-local-w1-asking", &asking);
+    ui.act(|window, _| {
+        let width = |id| bounds(window, id).expect("drawn").size.width;
+        assert!(
+            width("session-local-w1-title") >= width("session-local-w1-asking"),
+            "the starter's long title gives way to the child's"
+        );
+    });
+    ui.shot("asking");
+    ui.click("toggle-sidebar");
+    ui.wait_until("the rail", |window, _, _| {
+        is_visible(window, "sidebar-rail")
+    });
+    assert_eq!(
+        ui.label("rail-working").as_deref(),
+        Some("1 session working")
+    );
+    ui.act(|window, _| assert!(!is_visible(window, "rail-waiting")));
+    ui.click("toggle-sidebar");
+
+    // Open, its question is answerable, and the row still asks the starter.
+    ui.click("session-local-w1");
+    ui.wait_until("its question", |window, _, _| {
+        is_visible(window, "question-lang-rust")
+    });
+    assert_eq!(
+        ui.label("session-local-w1-asking"),
+        Some(asking),
+        "still asking the starter"
+    );
+    // The starter's turn ended without answering it.
+    ui.fake().clear_told_starter("w1");
+    ui.wait_for_label("session-local-s1-fold", "1 agent · 1 needs you");
+    assert!(ui
+        .label("session-local-w1-busy")
+        .is_some_and(|label| label.starts_with("Needs you")));
+    ui.click("question-lang-rust");
+    ui.click("questions-next");
+    ui.click("questions-submit");
+    ui.wait_for_session("the answered turn", |session| {
+        session.state() == &RunState::Idle && session.inputs().is_empty()
+    });
+
+    // The starter's next turn asks an approval, which only the user gives.
+    ui.fake().prompt_from_starter("w1", "ls");
+    ui.wait_for_session("the approval", |session| !session.inputs().is_empty());
+    ui.wait_for_label("session-local-s1-fold", "1 agent · 1 needs you");
+    assert!(ui
+        .label("session-local-w1-busy")
+        .is_some_and(|label| label.starts_with("Needs you")));
+}

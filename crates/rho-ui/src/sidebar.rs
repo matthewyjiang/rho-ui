@@ -124,6 +124,10 @@ const SHELVED_ROW_REMS: f32 = TITLE_REMS + 2. * SHELVED_PAD_REMS + 2. * GUTTER_R
 /// 18 rem.
 const MACHINE_LABEL_REMS: f32 = 5.;
 
+/// The most "Asking" and the starter's title take in a row, so the row's
+/// projects keep the rest: half the open sidebar's default 18 rem.
+const ASKING_LABEL_REMS: f32 = 9.;
+
 /// A shelf header's height.
 const HEADER_REMS: f32 = 2.5;
 
@@ -672,6 +676,16 @@ impl SidebarView {
         self.list.row(id)
     }
 
+    /// While `row` asks the session that started it, that session's title,
+    /// if the list holds it. rho gives a question only to the session that
+    /// started the asking one, its parent here.
+    fn asked(&self, row: &Row) -> Option<SharedString> {
+        if row.status() != Some(Status::Asking) {
+            return None;
+        }
+        self.list.row(row.parent_id()?).map(Row::display_title)
+    }
+
     /// The rows of `parent`'s children ([`SessionList::children_of`]).
     pub(crate) fn children_of<'a>(
         &'a self,
@@ -1158,7 +1172,7 @@ impl SidebarView {
             .hovered
             .then(|| self.render_actions(row, cx))
             .flatten()
-            .unwrap_or_else(|| status(row, clock, theme));
+            .unwrap_or_else(|| status(row, self.asked(row), clock, theme));
         let inner = v_flex()
             .id(row.element_id.clone())
             .test_support()
@@ -1408,7 +1422,7 @@ impl SidebarView {
                     .child(time::relative_age(wakes - clock.now))
                     .into_any_element()
             } else {
-                status(row, clock, theme)
+                status(row, self.asked(row), clock, theme)
             };
         let card = Card {
             title: row.title(),
@@ -2332,14 +2346,15 @@ fn branch_line(
         })
 }
 
-/// "Working 24m", "Needs you 9m", "Waiting" on background work, "Watching"
+/// "Working 24m", "Needs you 9m", "Asking" and `asked`, the title of the
+/// session that started it, "Waiting" on background work, "Watching"
 /// while its agent watches a pull request, "Done", "Can't restore" once its
 /// runtime lost the conversation, or the age: "3h", after
 /// a pin on a pinned row. Icons are static: an animated one would redraw
 /// the whole sidebar every frame. So Working gets a symmetric dashed
 /// circle, not a spinner frozen mid-turn.
-fn status(row: &Row, clock: Clock, theme: &Theme) -> AnyElement {
-    let status = activity(row, clock, theme);
+fn status(row: &Row, asked: Option<SharedString>, clock: Clock, theme: &Theme) -> AnyElement {
+    let status = activity(row, asked, clock, theme);
     if row.pinned.is_none() {
         return status;
     }
@@ -2379,6 +2394,7 @@ pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
     let (icon, color) = match status {
         Status::Working(_) => (Lucide::CircleDashed, theme.blue),
         Status::NeedsYou(_) => (Lucide::CircleAlert, theme.warning),
+        Status::Asking => (Lucide::MessageCircleQuestionMark, theme.blue),
         Status::Background | Status::Queued(_) => (Lucide::Hourglass, theme.muted_foreground),
         Status::Watching => (Lucide::Eye, theme.muted_foreground),
         Status::Done => (Lucide::CircleCheck, theme.success),
@@ -2391,7 +2407,7 @@ pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
 }
 
 /// What [`status`] says of the session's activity.
-fn activity(row: &Row, clock: Clock, theme: &Theme) -> AnyElement {
+fn activity(row: &Row, asked: Option<SharedString>, clock: Clock, theme: &Theme) -> AnyElement {
     let label = |word: &str, since: Instant| match time::elapsed(
         clock.instant.duration_since(since).as_secs(),
     ) {
@@ -2436,6 +2452,25 @@ fn activity(row: &Row, clock: Clock, theme: &Theme) -> AnyElement {
     };
     match status {
         Status::Working(since) | Status::NeedsYou(since) => busy(color, icon, label(&word, since)),
+        // Quiet as Working, and with no clock: the starter's title takes
+        // its room.
+        Status::Asking => {
+            let text: SharedString = match asked {
+                Some(starter) => format!("{word} {starter}").into(),
+                None => word.clone(),
+            };
+            h_flex()
+                .id(SharedString::from(format!("{}-asking", row.element_id)))
+                .test_support()
+                .aria_label(text.clone())
+                .min_w_0()
+                .max_w(rems(ASKING_LABEL_REMS))
+                .gap_1()
+                .text_color(color)
+                .child(icon.xsmall().flex_shrink_0())
+                .child(div().min_w_0().truncate().child(text))
+                .into_any_element()
+        }
         Status::Background => still(icon, "background", "Waiting on background work".into()),
         // Its agent wakes when the PR changes: no turn runs, but it isn't
         // done. The row's mark below says which PR.

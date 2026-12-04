@@ -119,7 +119,7 @@ impl Tally {
                 tally.agents += 1;
                 // As the sidebar's fold line counts its rows: one that
                 // can't restore needs the user, and one that waits for a
-                // slot works as soon as it has one.
+                // slot, or asks its starter, works as soon as it can.
                 let Some(status) = status else {
                     return tally;
                 };
@@ -127,7 +127,9 @@ impl Tally {
                     Status::NeedsYou(_) | Status::CantRestore => tally.needs_you += 1,
                     Status::Ended(RunEnd::Failed) => tally.failed += 1,
                     Status::Done | Status::Ended(RunEnd::Done) => tally.done += 1,
-                    Status::Working(_) | Status::Queued(_) => tally.working += 1,
+                    Status::Working(_) | Status::Asking | Status::Queued(_) => {
+                        tally.working += 1;
+                    }
                     Status::Background | Status::Watching | Status::Ended(RunEnd::Stopped) => {}
                 }
                 tally

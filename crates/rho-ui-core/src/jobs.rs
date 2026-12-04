@@ -85,6 +85,10 @@ pub enum JobActivity {
     Working,
     /// The session waits for a person: an approval or a question.
     Waiting,
+    /// Its open requests are all questions rho gave the session that
+    /// started it, which answers them or asks the person itself
+    /// ([`crate::InputRequest::for_person`]).
+    Asking,
     /// No turn runs, but background work a turn started still does: a
     /// subagent or workflow run the job list shows, or work the session's
     /// background list says it waits on, such as a task process.
@@ -263,9 +267,9 @@ impl Job {
         let live = job.live.as_ref();
         let asks = live.is_some_and(|live| !live.inputs.is_empty());
         let activity = match job.state {
-            JobState::WaitingForInput => JobActivity::Waiting,
             // A subagent's question waits whether or not a turn runs.
-            _ if asks => JobActivity::Waiting,
+            _ if job.waits_on_person() => JobActivity::Waiting,
+            _ if asks => JobActivity::Asking,
             JobState::Running => JobActivity::Working,
             JobState::Queued => JobActivity::Queued(job.queue.map(QueuePlace::from_wire)),
             _ if started.contains(&job.id) => JobActivity::Background,
