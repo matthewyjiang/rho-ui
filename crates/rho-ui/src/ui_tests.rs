@@ -2329,6 +2329,74 @@ fn sessions_a_session_started_fold_under_it() {
     ui.shot("merged-on-screen");
 }
 
+/// A session another started settles on its own, from its row: it leaves
+/// its family's fold for the settled line at the fold's end, and the
+/// daemon marks it alone. There, with the one rho settled when its pull
+/// request merged, its Restore brings it back into the fold.
+#[test]
+fn a_started_session_settles_on_its_own_into_its_folds_settled_line() {
+    let fake = FakeDaemon::start(Script::default());
+    // First, so the daemon dates it no later than it stamps the mark.
+    fake.start_session("s1", "w0", "Merge the lexer", Started::Idle);
+    fake.set_mark("w0", &NewSessionMark::Done);
+    let mut merged = linked_pr(
+        "github.com",
+        15,
+        "Fix the lexer",
+        PullRequestLinkOrigin::Agent,
+    );
+    if let Some(summary) = &mut merged.summary {
+        summary.state = PullRequestState::Merged;
+    }
+    fake.edit_pull_requests(&SessionKey::local("w0").id, |set| set.linked.push(merged));
+    fake.start_session("s1", "w1", "Write the parser", Started::Idle);
+    fake.start_session("s1", "w2", "Review the parser", Started::Working);
+    keep(&fake, &["s1", "old"]);
+    let target = fake.target();
+    let mut ui = Harness::open("child-settle", target, Some(fake), Projects::default());
+    ui.wait_for_label("session-local-s1-fold", "2 agents · 1 working");
+    ui.click("session-local-s1-fold");
+    ui.wait_until("the fold over its settled line", |window, _, _| {
+        is_visible(window, "session-local-w1")
+            && is_visible(window, "session-local-s1-settled")
+            && !is_visible(window, "session-local-w0")
+    });
+    ui.wait_for_label("session-local-s1-settled", "1 settled");
+    ui.shot("hidden");
+
+    ui.act(|window, cx| window.hover("session-local-w1", cx));
+    ui.wait_until("Settle on the hovered row", |window, _, _| {
+        is_visible(window, "settle")
+    });
+    ui.shot("hovered");
+    ui.act(|window, cx| window.right_click("session-local-w1", cx));
+    ui.shot("menu");
+    click_menu_item(&mut ui, "Settle");
+    ui.wait_for_daemon("w1 settled, and nothing else", |fake| {
+        matches!(fake.mark("w1"), Some(SessionMark::Done { .. }))
+            && matches!(fake.mark("s1"), Some(SessionMark::Kept { .. }))
+            && fake.mark("w2").is_none()
+    });
+    ui.wait_for_label("session-local-s1-fold", "1 agent · 1 working");
+    ui.wait_for_label("session-local-s1-settled", "2 settled");
+
+    ui.click("session-local-s1-settled");
+    ui.wait_until("the settled sessions under their line", |window, _, _| {
+        is_visible(window, "session-local-w0") && is_visible(window, "session-local-w1")
+    });
+    ui.act(|window, cx| window.hover("session-local-w0", cx));
+    ui.wait_until("Restore on the hovered row", |window, _, _| {
+        is_visible(window, "restore")
+    });
+    ui.shot("opened");
+    ui.click("restore");
+    ui.wait_for_daemon("w0 kept", |fake| {
+        matches!(fake.mark("w0"), Some(SessionMark::Kept { .. }))
+    });
+    ui.wait_for_label("session-local-s1-fold", "2 agents · 1 working");
+    ui.wait_for_label("session-local-s1-settled", "1 settled");
+}
+
 /// Starts a lead, "new-2", from the sidebar with the first message "Fix
 /// the parser!", in a rho home of its own, which the lead's folder is
 /// made in: keep it for as long as the test reads that folder.

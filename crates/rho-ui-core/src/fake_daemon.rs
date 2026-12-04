@@ -1357,11 +1357,12 @@ impl FakeDaemon {
     /// If the daemon has no session `id`, or doesn't know the mark's kind.
     pub fn set_mark(&self, id: &str, mark: &rho_protocol::NewSessionMark) {
         let mut state = self.service.lock();
+        let at = state.mark_time();
         let session = state
             .sessions
             .get_mut(id)
             .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
-        let mark = SessionMark::stamp(mark, unix_now()).expect("a mark the fake daemon knows");
+        let mark = SessionMark::stamp(mark, at).expect("a mark the fake daemon knows");
         session.remark(Some(mark));
     }
 
@@ -3846,6 +3847,15 @@ impl State {
         let newest = self.sessions.values().map(|session| session.updated_at);
         let now = unix_now();
         newest.max().map_or(now, |newest| now.max(newest + 1))
+    }
+
+    /// The time a mark set now is stamped with: the time, as a daemon's
+    /// clock says, and no earlier than any session's date, which
+    /// [`Self::next_date`] can put past the time. A daemon stamps both on
+    /// one clock, so a mark is never older than a save made before it.
+    fn mark_time(&self) -> u64 {
+        let newest = self.sessions.values().map(|session| session.updated_at);
+        newest.fold(unix_now(), u64::max)
     }
 
     /// [`FakeDaemon::start_session`]: the session it started.

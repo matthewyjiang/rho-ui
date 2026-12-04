@@ -34,7 +34,7 @@ use crate::{
 mod family;
 
 use family::{Families, FamilyMarks, OnScreen};
-pub(crate) use family::{Family, Fold, FoldLine};
+pub(crate) use family::{Family, Fold, FoldLine, SettledLine};
 
 /// What a session is doing, for the status at the right of its row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -442,9 +442,13 @@ pub(crate) enum Item {
     /// shelf. A click opens or closes it, unless the search or the filter
     /// holds it open ([`Fold::Showing`]).
     Fold(FoldLine),
-    /// A session another started, under its fold on the active shelf, on
-    /// one line. An index into the rows.
+    /// A session another started, under its fold or its settled line on
+    /// the active shelf, on one line. An index into the rows.
     Child(usize),
+    /// The line over the sessions of an active family settled or snoozed
+    /// on their own ([`Row::away`]), under it as [`Item::Child`] while it
+    /// is open; see [`SettledLine`]. A click opens or closes it.
+    Settled(SettledLine),
     /// A shelf's header, with its count; it opens and folds the shelf.
     Header(Shelf),
     /// The header over the active leads, which come first on the active
@@ -501,6 +505,9 @@ pub(crate) struct SessionList {
     filter: Filter,
     /// The starters whose fold the user opened, for this run.
     open_folds: HashSet<SessionKey>,
+    /// The starters whose settled line ([`Item::Settled`]) the user
+    /// opened, for this run.
+    open_settled: HashSet<SessionKey>,
     /// The session on screen, which its starter's fold shows and opens for.
     on_screen: Option<OnScreen>,
 }
@@ -590,6 +597,7 @@ impl SessionList {
             query: String::new(),
             filter: Filter::default(),
             open_folds: HashSet::new(),
+            open_settled: HashSet::new(),
             on_screen: None,
         }
     }
@@ -1112,7 +1120,7 @@ impl SessionList {
         // or when any session under it shows. Worked out up front, as the
         // loop below folds emptied shelves.
         let visible: Vec<bool> = (0..self.rows.len())
-            .map(|ix| passes[ix].both() || self.drawn(&families, ix, &passes).next().is_some())
+            .map(|ix| passes[ix].both() || !self.under(&families, ix, &passes).0.is_empty())
             .collect();
         let mut counts = [0; 3];
         for shelf in [Shelf::Active, Shelf::Snoozed, Shelf::Settled] {
@@ -1122,7 +1130,7 @@ impl SessionList {
                 .enumerate()
                 .filter_map(|(ix, row)| match row.family {
                     Family::Top(marks) if row.shelf == shelf && visible[ix] => Some((ix, marks)),
-                    Family::Top(_) | Family::Started | Family::Hidden => None,
+                    Family::Top(_) | Family::Started { .. } | Family::Hidden => None,
                 })
                 .collect();
             // The active by pin, then by what presses most; each shelf's
@@ -1241,7 +1249,7 @@ impl SessionList {
             let placed = row.shelf;
             for &ix in families.members(top) {
                 let member = &mut self.rows[ix];
-                member.family = Family::Started;
+                member.family = Family::Started { rest: marks.rest };
                 member.pinned = None;
                 member.shelf = placed;
                 member.apart = member.apart_from(marks.rest, now);
@@ -1624,7 +1632,7 @@ mod tests {
                     let row = list.row_at(ix);
                     match row.family {
                         Family::Top(_) | Family::Hidden => row.title().to_string(),
-                        Family::Started => format!("  {}", row.title()),
+                        Family::Started { .. } => format!("  {}", row.title()),
                     }
                 }
                 Item::Fold(line) => {
@@ -1645,6 +1653,10 @@ mod tests {
                         }
                     }
                     format!("{chevron} {} agents{counted}", counts.agents)
+                }
+                Item::Settled(line) => {
+                    let chevron = if line.open { "⌄" } else { "›" };
+                    format!("{chevron} {} settled", line.count)
                 }
                 Item::Header(shelf) => format!("[{} {}]", shelf.label(), list.count(shelf)),
                 Item::Leads => "[Leads]".to_owned(),

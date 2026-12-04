@@ -1550,16 +1550,15 @@ impl Service for Fake {
                 "this rho daemon does not serve rho/session/mark",
             ));
         }
+        let at = state.mark_time();
         let mark = match &params.mark {
             None => None,
-            Some(new) => Some(
-                crate::SessionMark::stamp(new, super::unix_now()).ok_or_else(|| {
-                    RpcError::new(
-                        ErrorCode::InvalidParams,
-                        "the fake daemon does not know that mark",
-                    )
-                })?,
-            ),
+            Some(new) => Some(crate::SessionMark::stamp(new, at).ok_or_else(|| {
+                RpcError::new(
+                    ErrorCode::InvalidParams,
+                    "the fake daemon does not know that mark",
+                )
+            })?),
         };
         let session = state.session(&params.session)?;
         if !session.saved {
