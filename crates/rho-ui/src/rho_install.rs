@@ -5,9 +5,17 @@
 //! installs in the onboarding ([`crate::onboarding`]), the sidebar's footer
 //! and Settings › About ([`render_install`]), updates in the Updates dialog
 //! ([`crate::updates`]).
+//!
+//! A machine reached over its daemon's WebSocket bridge has no `rho` of
+//! rho-ui's to run: its daemon updates rho itself
+//! ([`rho_ui_core::update_through_bridge`]), which Settings › Machines
+//! offers, and what that update finds stands for a check there.
 
 use std::{collections::BTreeMap, time::Duration};
 
+#[cfg(not(target_family = "wasm"))]
+use futures::channel::mpsc;
+use futures::{future::LocalBoxFuture, stream::LocalBoxStream, FutureExt as _, StreamExt as _};
 use web_time::Instant;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -20,6 +28,8 @@ use gpui_kit::{
     ParentElement as _, SharedString, Styled as _, Task,
 };
 use rho_ui_core::{platform, DaemonError, PendingUpgrade, RhoCheck, RhoInstall, Update};
+#[cfg(not(target_family = "wasm"))]
+use rho_ui_core::{BridgeTarget, DaemonTarget};
 
 use crate::{
     design::space,
@@ -107,12 +117,61 @@ pub(crate) enum InstallsEvent {
     Updated(MachineId),
 }
 
+/// How a daemon's update of rho is coming along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    target_family = "wasm",
+    expect(dead_code, reason = "a browser updates no machine through its bridge")
+)]
+pub(crate) enum Progress {
+    /// The updater's newest line.
+    Said(SharedString),
+    /// Rho `version` is installed, and the daemon, which refused rho-ui
+    /// for being older, restarts onto it once `waiting_for` things end.
+    Restarts {
+        version: SharedString,
+        waiting_for: u64,
+    },
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl From<rho_ui_core::UpdateProgress> for Progress {
+    fn from(progress: rho_ui_core::UpdateProgress) -> Self {
+        match progress {
+            rho_ui_core::UpdateProgress::Said(line) => Self::Said(line.into()),
+            rho_ui_core::UpdateProgress::Restarts { to, waiting_for } => Self::Restarts {
+                version: to.into(),
+                waiting_for,
+            },
+        }
+    }
+}
+
+/// What a change did.
+struct Changed {
+    /// Whether rho there changed, which its daemon moves onto.
+    moved: bool,
+    /// What is now known of rho there, when the change said; else a check
+    /// finds out.
+    check: Option<RhoCheck>,
+}
+
+impl Changed {
+    /// A change that installed rho, saying nothing more.
+    const MOVED: Self = Self {
+        moved: true,
+        check: None,
+    };
+}
+
 /// Every machine's rho, apart from its daemon.
 pub(crate) struct Installs {
     machines: Entity<Machines>,
     states: BTreeMap<MachineId, State>,
     /// The upgrade each connected daemon waits to run.
     upgrades: BTreeMap<MachineId, PendingUpgrade>,
+    /// The newest line the updater printed, while a daemon updates rho.
+    progress: BTreeMap<MachineId, Progress>,
     /// Each machine's check or change under way; replacing one drops it.
     tasks: BTreeMap<MachineId, Task<()>>,
 }
@@ -125,8 +184,32 @@ impl Installs {
             machines,
             states: BTreeMap::new(),
             upgrades: BTreeMap::new(),
+            progress: BTreeMap::new(),
             tasks: BTreeMap::new(),
         }
+    }
+
+    /// Whether rho-ui updates `machine`'s rho through its daemon, over its
+    /// bridge: once one there said it does, or refused rho-ui for being
+    /// older, which a daemon from rho 3.11 on still serves an update for.
+    pub(crate) fn updates_through_daemon(&self, machine: &MachineId, cx: &App) -> bool {
+        self.bridge(machine, cx).is_some()
+            && matches!(
+                self.machines.read(cx).status(machine),
+                Some(
+                    MachineStatus::Ready {
+                        updates_rho: true,
+                        ..
+                    } | MachineStatus::OlderDaemon { .. }
+                        | MachineStatus::OlderRho
+                )
+            )
+    }
+
+    /// The newest line the updater printed, while `machine`'s daemon
+    /// updates rho.
+    pub(crate) fn progress(&self, machine: &MachineId) -> Option<&Progress> {
+        self.progress.get(machine)
     }
 
     /// What to offer for `machine`'s rho, if anything. A change under way
@@ -147,6 +230,7 @@ impl Installs {
     pub(crate) fn forget(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let known = self.states.remove(machine).is_some();
         self.upgrades.remove(machine);
+        self.progress.remove(machine);
         self.tasks.remove(machine);
         if known {
             cx.notify();
@@ -278,8 +362,30 @@ impl Installs {
         machines.get(machine).and_then(|known| known.rho.clone())
     }
 
+    /// `machine`'s bridge, if it is reached over one.
+    #[cfg(not(target_family = "wasm"))]
+    fn bridge(&self, machine: &MachineId, cx: &App) -> Option<BridgeTarget> {
+        match &self.machines.read(cx).get(machine)?.target {
+            DaemonTarget::Bridge(target) => Some(target.clone()),
+            _ => None,
+        }
+    }
+
+    /// A browser reaches no machine over its bridge.
+    #[cfg(target_family = "wasm")]
+    #[expect(clippy::unused_self, reason = "as the desktop app's")]
+    fn bridge(&self, _: &MachineId, _: &App) -> Option<()> {
+        None
+    }
+
+    /// Checks `machine`'s rho. A machine whose rho rho-ui can't run, as
+    /// one reached over its bridge, is checked by nothing: what its last
+    /// update found, or why it failed, goes once it is stale.
     fn run_check(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let Some(rho) = self.rho(machine, cx) else {
+            if self.states.remove(machine).is_some() {
+                cx.notify();
+            }
             return;
         };
         self.states.insert(machine.clone(), State::Checking);
@@ -303,36 +409,73 @@ impl Installs {
         self.tasks.insert(machine.clone(), task);
     }
 
+    /// Makes `change` on `machine` with its `rho`, or, for an update over
+    /// its bridge, through its daemon, whose output shows as it comes.
     fn change(&mut self, machine: &MachineId, change: Change, cx: &mut Context<'_, Self>) {
-        let Some(rho) = self.rho(machine, cx) else {
-            return;
-        };
-        let run = async move {
-            match change {
-                Change::Install => rho.install().await,
-                Change::Update => rho.update().await,
-            }
-        };
-        self.change_with(machine, change, run, cx);
+        let (run, said): (LocalBoxFuture<'static, Result<Changed, DaemonError>>, _) =
+            match (change, self.rho(machine, cx), self.bridge(machine, cx)) {
+                (Change::Install, Some(rho), _) => (
+                    async move { rho.install().await.map(|()| Changed::MOVED) }.boxed_local(),
+                    None,
+                ),
+                (Change::Update, Some(rho), _) => (
+                    async move { rho.update().await.map(|()| Changed::MOVED) }.boxed_local(),
+                    None,
+                ),
+                #[cfg(not(target_family = "wasm"))]
+                (Change::Update, None, Some(bridge)) => {
+                    let (sender, said) = mpsc::unbounded();
+                    let run = async move {
+                        let update = rho_ui_core::update_through_bridge(bridge, sender).await?;
+                        Ok(Changed {
+                            moved: matches!(update, rho_ui_core::DaemonUpdate::Installed { .. }),
+                            check: Some(update.check()),
+                        })
+                    };
+                    (
+                        run.boxed_local(),
+                        Some(said.map(Progress::from).boxed_local()),
+                    )
+                }
+                _ => return,
+            };
+        self.change_with(machine, change, run, said, cx);
     }
 
     /// Makes `change` on `machine` by `run`, unless one is under way there:
-    /// the onboarding and the sidebar both offer an install.
+    /// the onboarding and the sidebar both offer an install. Each line
+    /// `said` brings is the change's progress.
     fn change_with(
         &mut self,
         machine: &MachineId,
         change: Change,
-        run: impl std::future::Future<Output = Result<(), DaemonError>> + 'static,
+        run: impl std::future::Future<Output = Result<Changed, DaemonError>> + 'static,
+        said: Option<LocalBoxStream<'static, Progress>>,
         cx: &mut Context<'_, Self>,
     ) {
         if matches!(self.states.get(machine), Some(State::Changing(_))) {
             return;
         }
         self.states.insert(machine.clone(), State::Changing(change));
+        self.progress.remove(machine);
         cx.notify();
         let id = machine.clone();
         let task = cx.spawn(async move |this, cx| {
-            let changed = run.await;
+            let follow = {
+                let (this, mut cx, id) = (this.clone(), cx.clone(), id.clone());
+                async move {
+                    let Some(mut said) = said else {
+                        return;
+                    };
+                    while let Some(progress) = said.next().await {
+                        let _ = this.update(&mut cx, |this, cx| {
+                            this.progress.insert(id.clone(), progress);
+                            cx.notify();
+                        });
+                    }
+                }
+            };
+            let (changed, ()) = futures::join!(run, follow);
             let _ = this.update(cx, |this, cx| this.changed(&id, change, changed, cx));
         });
         self.tasks.insert(machine.clone(), task);
@@ -347,26 +490,39 @@ impl Installs {
         run: impl std::future::Future<Output = Result<(), DaemonError>> + 'static,
         cx: &mut Context<'_, Self>,
     ) {
-        self.change_with(machine, Change::Install, run, cx);
+        let run = async move { run.await.map(|()| Changed::MOVED) };
+        self.change_with(machine, Change::Install, run, None, cx);
     }
 
-    /// `change` on `machine` ended. What is installed changed, so a check
-    /// follows a success.
+    /// `change` on `machine` ended. What is installed may have changed, so
+    /// a check follows a success, unless the change said what it found.
     fn changed(
         &mut self,
         machine: &MachineId,
         change: Change,
-        changed: Result<(), DaemonError>,
+        changed: Result<Changed, DaemonError>,
         cx: &mut Context<'_, Self>,
     ) {
         self.tasks.remove(machine);
+        self.progress.remove(machine);
         match changed {
-            Ok(()) => {
-                cx.emit(match change {
-                    Change::Install => InstallsEvent::Installed(machine.clone()),
-                    Change::Update => InstallsEvent::Updated(machine.clone()),
-                });
-                self.run_check(machine, cx);
+            Ok(Changed { moved, check }) => {
+                let found = check.is_some();
+                if let Some(check) = check {
+                    let at = Instant::now();
+                    self.states
+                        .insert(machine.clone(), State::Checked { check, at });
+                    cx.notify();
+                }
+                if moved {
+                    cx.emit(match change {
+                        Change::Install => InstallsEvent::Installed(machine.clone()),
+                        Change::Update => InstallsEvent::Updated(machine.clone()),
+                    });
+                }
+                if !found {
+                    self.run_check(machine, cx);
+                }
             }
             Err(error) => {
                 let why = error.to_string().into();
@@ -666,6 +822,7 @@ mod tests {
             pid: 7,
             another_build: false,
             serves: crate::machines::Serves::Host,
+            updates_rho: true,
         };
         for (state, upgrade, want) in cases {
             assert_eq!(

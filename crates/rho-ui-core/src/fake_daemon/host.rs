@@ -28,7 +28,8 @@ use super::{forge::FakeForge, service::Fake};
 /// before them.
 pub const OLDER_RHO: &str = "3.10.0";
 
-/// Whether the fake daemon serves host calls, as rho does from 3.11.
+/// Whether the fake daemon serves host calls, and updates its rho
+/// ([`super::FakeUpdate`]), as rho does from 3.11.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HostMethods {
     /// It names `host`, `host_fs`, `host_git` and `host_forge`, as rho
@@ -51,6 +52,10 @@ pub(super) struct FakeHost {
     pub(super) rho_home: PathBuf,
     /// Its `gh`, and what was done with it.
     pub(super) forge: FakeForge,
+    /// What its updater does.
+    pub(super) update: super::FakeUpdate,
+    /// How many updates clients started.
+    pub(super) updates: usize,
 }
 
 impl FakeHost {
@@ -60,6 +65,8 @@ impl FakeHost {
             home: PathBuf::from("/nonexistent/home"),
             rho_home: PathBuf::from("/nonexistent/rho"),
             forge: FakeForge::default(),
+            update: super::FakeUpdate::default(),
+            updates: 0,
         }
     }
 }
@@ -255,6 +262,22 @@ impl HostService for Fake {
 
     fn forge(&self) -> &impl rho_protocol::ForgeService {
         self
+    }
+
+    async fn update(
+        &self,
+        caller: Caller,
+        params: rho_protocol::DaemonUpdateParams,
+    ) -> Result<rho_protocol::DaemonUpdateResponse, RpcError> {
+        self.start_update(&caller, &params)
+    }
+
+    async fn update_result(
+        &self,
+        _: Caller,
+        params: rho_protocol::DaemonUpdateResultParams,
+    ) -> Result<rho_protocol::DaemonUpdateResult, RpcError> {
+        self.finish_update(&params)
     }
 }
 

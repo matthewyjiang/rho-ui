@@ -899,6 +899,7 @@ impl RhoApp {
             pid: info.pid(),
             another_build: info.skew().is_some(),
             serves: Serves::of(info),
+            updates_rho: info.updates_rho(),
         };
         self.set_status(machine, status, cx);
         self.rho_settings.update(cx, |settings, cx| {
@@ -1423,11 +1424,7 @@ impl RhoApp {
         };
         match after_close(closing) {
             AfterClose::Await { wait, start, then } => {
-                let until = cx.background_executor().now() + wait;
-                if let Some(connection) = self.connection_mut(machine) {
-                    connection.awaited = Some(Awaited { until, start, then });
-                }
-                self.reconnect(machine, window, cx);
+                self.await_back(machine, wait, start, then, window, cx);
             }
             AfterClose::Redial => self.link_dropped(machine, window, cx),
             AfterClose::Exited => {
@@ -1466,7 +1463,8 @@ impl RhoApp {
     /// which has its restart expected if one does: one that already
     /// restarted while rho updated waits for nothing. One that went away
     /// meanwhile, or refused rho-ui for its protocol, is connected to
-    /// again; one that stopped stays stopped. One the update replaced, as
+    /// again, quietly while it may still be restarting into the new rho;
+    /// one that stopped stays stopped. One the update replaced, as
     /// `rho update` does once it installed rho to another path (mise),
     /// leaves the next client to start the new program: rho-ui is that
     /// client, so it starts it now rather than wait for another.
@@ -1491,8 +1489,28 @@ impl RhoApp {
             Some(MachineStatus::Connecting)
         );
         if !stopped && !connecting {
-            self.connect(machine, window, cx);
+            let (start, then) = (Start::IfNone, Unanswered::NotBack);
+            self.await_back(machine, RESTART_DEADLINE, start, then, window, cx);
         }
+    }
+
+    /// Connects to `machine` again, expecting its daemon back within
+    /// `wait`: until then a try that fails is tried again quietly, starting
+    /// it as `start` says, and then `then` follows.
+    fn await_back(
+        &mut self,
+        machine: &MachineId,
+        wait: Duration,
+        start: Start,
+        then: Unanswered,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let until = cx.background_executor().now() + wait;
+        if let Some(connection) = self.connection_mut(machine) {
+            connection.awaited = Some(Awaited { until, start, then });
+        }
+        self.reconnect(machine, window, cx);
     }
 
     /// Tells each of `machine`'s open sessions how its connection is doing.

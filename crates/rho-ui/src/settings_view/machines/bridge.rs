@@ -1,5 +1,5 @@
-//! A bridge machine's rows on the Machines page: its address, its token
-//! and, for an older rho there, its Rho row.
+//! A bridge machine's rows on the Machines page: its address and its token.
+//! Its Rho row is in [`super::rho`].
 //!
 //! The token goes to the keychain as the machine is added, and never shows
 //! again: a refused one, or none, reopens the box for a new one. A refusal
@@ -23,7 +23,7 @@ use gpui_kit::{
 use rho_ui_core::{token_problem, BridgeAddress, BridgeRefusal, LocalNetwork};
 
 use super::{change_machine, Field, Reached, SettingsView, CONTROL_REMS};
-use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines, Reach, Serves};
+use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines, Reach};
 
 /// A bridge machine's fields.
 pub(super) struct BridgeFields {
@@ -348,36 +348,6 @@ fn token_refused(machine: &MachineId, machines: &Machines) -> Option<SharedStrin
         MachineStatus::Refused(BridgeRefusal::Keychain(why)) => Some(why.to_string().into()),
         _ => None,
     }
-}
-
-/// The Rho row of a bridge machine whose daemon, connected, serves none of
-/// the host calls its files, diffs, folders and pull requests need.
-pub(super) fn older_rho(machine: &MachineId, machines: &Machines) -> Option<SettingItem> {
-    let Some(MachineStatus::Ready {
-        version,
-        serves: Serves::SessionsOnly,
-        ..
-    }) = machines.status(machine)
-    else {
-        return None;
-    };
-    let shown = format!("{version}, sessions only");
-    let id = SharedString::from(format!("machine-rho-{machine}-sessions-only"));
-    Some(SettingItem::new(
-        "Rho",
-        SettingField::render(move |_, _, cx| {
-            let muted = cx.theme().muted_foreground;
-            h_flex()
-                .id(id.clone())
-                .test_support()
-                .aria_label(shown.clone())
-                .gap_1()
-                .text_sm()
-                .text_color(muted)
-                .child(Icon::new(Lucide::TriangleAlert).small().text_color(muted))
-                .child(shown.clone())
-        }),
-    ))
 }
 
 /// Reaches bridge machine `id` at the address `typed` from now on.

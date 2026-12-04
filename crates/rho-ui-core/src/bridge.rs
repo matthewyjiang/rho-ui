@@ -246,7 +246,7 @@ pub enum BridgeRefusal {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use self::native::{connect, Wire};
+pub(crate) use self::native::{connect, open, Wire};
 #[cfg(not(target_family = "wasm"))]
 pub use self::native::{local_network, BridgeTarget};
 
@@ -351,6 +351,8 @@ mod native {
         pulse: Arc<Pulse>,
         /// Asks the writer for a WebSocket ping; closed once it ends.
         pings: mpsc::UnboundedSender<()>,
+        /// Whether the bridge's side has ended, as when its daemon restarts.
+        ended: watch::Receiver<bool>,
     }
 
     impl Wire {
@@ -358,6 +360,12 @@ mod native {
         /// changes; `None` while it flows.
         pub(crate) fn stalls(&self) -> watch::Receiver<Option<Duration>> {
             self.pulse.watch()
+        }
+
+        /// Resolves once the bridge's side has ended: it closed the
+        /// WebSocket, or the connection failed.
+        pub(crate) async fn ended(&self) {
+            let _ = self.ended.clone().wait_for(|ended| *ended).await;
         }
 
         /// Cuts it at once, as one a fresh connection replaced: requests
@@ -399,6 +407,27 @@ mod native {
         target: &BridgeTarget,
         hello: ClientHello,
     ) -> Result<(Client, Notifications, HelloResponse, Machine), DaemonError> {
+        let (stream, wire) = open(target).await?;
+        let (client, notifications, hello) = handshake(
+            stream,
+            hello,
+            &format!("behind the bridge at {}", target.address),
+            Reach::Remote,
+        )
+        .await?;
+        let machine = machine(&client, wire).await?;
+        Ok((client, notifications, hello, machine))
+    }
+
+    /// Opens a WebSocket to `target`'s bridge, for rho's client to read
+    /// and write, with the heartbeat watching it. Runs on the I/O runtime.
+    ///
+    /// # Errors
+    ///
+    /// As [`connect`].
+    pub(crate) async fn open(
+        target: &BridgeTarget,
+    ) -> Result<(FrameStream, Arc<Wire>), DaemonError> {
         let address = &target.address;
         let token = read_token(target).await?;
         let addrs = resolve(address).await?;
@@ -418,15 +447,7 @@ mod native {
         let (stream, wire) = relay(socket, pulse);
         let wire = Arc::new(wire);
         heartbeat::beat(&wire, target.heartbeat);
-        let (client, notifications, hello) = handshake(
-            stream,
-            hello,
-            &format!("behind the bridge at {address}"),
-            Reach::Remote,
-        )
-        .await?;
-        let machine = machine(&client, wire).await?;
-        Ok((client, notifications, hello, machine))
+        Ok((stream, wire))
     }
 
     /// The token, from the keychain, off the I/O runtime's worker.
@@ -631,6 +652,7 @@ mod native {
         let (stream, incoming, mut outgoing) = frame_channel();
         let (pings, mut ping_asks) = mpsc::unbounded_channel::<()>();
         let (mut sink, mut source) = socket.split();
+        let (end, ended) = watch::channel(false);
         exec::spawn_io(async move {
             while let Some(message) = source.next().await {
                 match message {
@@ -651,6 +673,7 @@ mod native {
                 }
             }
             // Dropping `incoming` ends the client's reads.
+            end.send_replace(true);
         });
         exec::spawn_io(async move {
             let mut asking = true;
@@ -674,7 +697,14 @@ mod native {
             }
             let _ = sink.close().await;
         });
-        (stream, Wire { pulse, pings })
+        (
+            stream,
+            Wire {
+                pulse,
+                pings,
+                ended,
+            },
+        )
     }
 
     /// The machine behind the bridge, as its daemon says, with `wire`: its

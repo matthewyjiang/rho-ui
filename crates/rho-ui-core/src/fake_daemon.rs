@@ -357,10 +357,11 @@ use rho_protocol::{
     CompactionId, CompactionStatus, CompactionTrigger, ConfigTable, ContentBlock, Cursor,
     DaemonEnding, DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, EntryId,
     ErrorCode, InputRequest, McpSecretKind, McpSecretSlot, ModelList, PermissionMode, PlanEntry,
-    PlanStatus, ProcessStream, ProtocolVersion, Published, Question, Resolution, RestartCost,
-    RetryReason, RpcError, Selection, SessionActivity, SessionAttachAnswer, SessionAttachResponse,
-    SessionEvent, StreamEvent, Subscription, ToolContent, ToolKind, ToolStatus, TurnOutcome,
-    VersionMismatch, WorktreeReport, WorktreeVerdict, PROTOCOL_VERSION,
+    PlanStatus, ProcessStream, ProtocolVersion, Published, Question, RefusedConnection, Resolution,
+    RestartCost, RetryReason, RpcError, Selection, SessionActivity, SessionAttachAnswer,
+    SessionAttachResponse, SessionEvent, StreamEvent, Subscription, ToolContent, ToolKind,
+    ToolStatus, TurnOutcome, VersionFix, VersionMismatch, VersionRefusal, WorktreeReport,
+    WorktreeVerdict, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -405,6 +406,7 @@ mod started;
 mod steers;
 pub mod surface;
 mod tree;
+mod update;
 
 use auth::FakeAuth;
 pub use auth::{
@@ -451,6 +453,7 @@ pub use sessions::{WORKER, WORKER_TITLE};
 pub use started::StartedRuntimes;
 use started::{HeldChange, StartedChoice};
 pub use tree::{tree_start, tree_turn, TreeChange};
+pub use update::FakeUpdate;
 
 /// The session [`Script::tui_job`] runs.
 pub const TUI_SESSION: &str = "tui-1";
@@ -3869,22 +3872,38 @@ enum Greeting {
 /// rho-protocol's own server does a client of another protocol; its server
 /// speaks only [`PROTOCOL_VERSION`], so this writes the refusal itself.
 /// Counts it in `service`'s refusals.
+///
+/// A person's frontend declaring `answer`, refused as older than the
+/// daemon, keeps a connection that serves updating it
+/// ([`update::serve_refused`]), as rho 3.11 keeps one.
 async fn refuse(stream: impl AsyncRead + AsyncWrite, mismatch: VersionMismatch, service: &Fake) {
     let (reader, mut writer) = tokio::io::split(stream);
-    let mut hello = String::new();
-    if BufReader::new(reader).read_line(&mut hello).await.is_err() {
+    let mut lines = BufReader::new(reader).lines();
+    let Ok(Some(hello)) = lines.next_line().await else {
         return;
-    }
+    };
     service.lock().refusals += 1;
-    let id = serde_json::from_str::<Value>(&hello)
-        .ok()
-        .and_then(|hello| hello.get("id").cloned())
-        .unwrap_or(Value::Null);
-    let data = serde_json::to_value(mismatch).expect("a mismatch is JSON");
+    let hello = serde_json::from_str::<Value>(&hello).unwrap_or(Value::Null);
+    let id = hello.get("id").cloned().unwrap_or(Value::Null);
+    let params = hello.get("params");
+    let answers = params
+        .and_then(|params| params.get("capabilities"))
+        .and_then(Value::as_array)
+        .is_some_and(|capabilities| capabilities.contains(&Value::from("answer")));
+    let frontend = params.and_then(|params| params.get("role")) == Some(&Value::from("frontend"));
+    let serves = mismatch.fix == VersionFix::RestartDaemon && frontend && answers;
+    let refusal = VersionRefusal::new(
+        mismatch,
+        serves.then(|| RefusedConnection::new(true, false)),
+    );
+    let data = serde_json::to_value(refusal).expect("a refusal is JSON");
     let error = RpcError::new(ErrorCode::VersionMismatch, mismatch.to_string()).with_data(data);
     let mut answer = json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string();
     answer.push('\n');
-    let _ = writer.write_all(answer.as_bytes()).await;
+    if writer.write_all(answer.as_bytes()).await.is_ok() && serves {
+        update::serve_refused(lines, writer, service).await;
+        return;
+    }
     let _ = writer.shutdown().await;
 }
 

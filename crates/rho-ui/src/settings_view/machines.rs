@@ -31,10 +31,12 @@ use crate::{
     design::space,
     machine_icon::{MachineIcon, GROUPS},
     machines::{self, host_problem, MachineId, Machines, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
+    rho_install::Installs,
     settings::Settings,
 };
 
 mod bridge;
+mod rho;
 
 /// The page's own state: this machine's name and clone folder, the machine
 /// being added, and each remote machine's fields. This machine's name and
@@ -308,7 +310,7 @@ impl SettingsView {
             .machines
             .remote
             .iter()
-            .map(|fields| machine_group(fields, machines, &view, cx))
+            .map(|fields| machine_group(fields, machines, &self.installs, &view, cx))
             .collect();
         let this_machine = SettingGroup::new()
             .title("This machine")
@@ -520,11 +522,12 @@ fn reached_fields(
 }
 
 /// One remote machine, titled by its ID: its name, what it is reached
-/// over and how, its clone folder, and Remove, each named after it as
-/// `machines` call it.
+/// over and how, a bridge machine's Rho, its clone folder, and Remove,
+/// each named after it as `machines` call it.
 fn machine_group(
     fields: &RemoteFields,
     machines: &Machines,
+    installs: &Entity<Installs>,
     view: &gpui_kit::WeakEntity<SettingsView>,
     cx: &App,
 ) -> SettingGroup {
@@ -544,16 +547,11 @@ fn machine_group(
                     field_input(Field::Rho, id, machines, rho),
                 ))
         }
-        Reached::Bridge(bridge) => {
-            let group = group
-                .item(reached_over(id, Lucide::Globe, "WebSocket bridge"))
-                .item(bridge::address_item(id, bridge, machines, view, cx))
-                .item(bridge::token_item(id, bridge, machines, view, cx));
-            match bridge::older_rho(id, machines) {
-                Some(rho) => group.item(rho),
-                None => group,
-            }
-        }
+        Reached::Bridge(bridge) => group
+            .item(reached_over(id, Lucide::Globe, "WebSocket bridge"))
+            .item(bridge::address_item(id, bridge, machines, view, cx))
+            .item(bridge::token_item(id, bridge, machines, view, cx))
+            .items(rho::rho_items(id, machines, installs, cx)),
     };
     let remove_id = id.clone();
     let remove_name = SharedString::from(format!("Remove {}", machines.spoken_label(id)));

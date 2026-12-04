@@ -432,6 +432,12 @@ impl DaemonInfo {
         .all(|feature| self.features.contains(feature))
     }
 
+    /// Whether it updates the rho it runs from, for a person's frontend
+    /// (`daemon_update`, rho 3.11 on).
+    pub fn updates_rho(&self) -> bool {
+        self.features.contains(&DaemonFeature::DaemonUpdate)
+    }
+
     /// Whether the sessions a session starts can run on another runtime
     /// than rho's own loop (`started_session_runtimes`): it takes
     /// [`StartedSessionChange::Model`] on another runtime. An earlier daemon
@@ -937,11 +943,16 @@ pub(crate) async fn handshake(
     }
 }
 
-async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvents), DaemonError> {
-    let hello = ClientHello::frontend(ClientInfo {
+/// rho-ui's hello: a person's frontend, which answers questions.
+pub(crate) fn hello() -> ClientHello {
+    ClientHello::frontend(ClientInfo {
         name: "rho-ui".to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
-    });
+    })
+}
+
+async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvents), DaemonError> {
+    let hello = hello();
     let (client, notifications, hello, machine) = match target {
         #[cfg(not(target_family = "wasm"))]
         DaemonTarget::Home { home, rho } => {
