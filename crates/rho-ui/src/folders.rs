@@ -382,8 +382,9 @@ impl Reader {
 pub(crate) enum NoHost {
     /// Its daemon isn't connected.
     Unconnected,
-    /// Its rho is from before the daemon read files for rho-ui (rho 3.11):
-    /// the machine, by its label, and the version it runs.
+    /// Its rho is from before the daemon read files, ran `gh` and fetched
+    /// pictures for rho-ui (rho 3.11): the machine, by its label, and the
+    /// version it runs.
     Older {
         machine: SharedString,
         version: SharedString,

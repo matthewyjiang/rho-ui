@@ -43,10 +43,8 @@ pub(super) fn name(url: &str) -> &str {
 pub(super) struct Avatars {
     pictures: HashMap<String, Picture>,
     /// Fetches waiting their turn: where each picture is, and the machine
-    /// that fetches it. One runs
-    /// at a time: on a remote machine each is an ssh session on the shared
-    /// connection, which runs only a few scripts at once, and the Files
-    /// surface and git need some too.
+    /// that fetches it. One runs at a time, so a PR's people fetch in
+    /// order, one daemon call at once.
     queue: VecDeque<(MachineId, SharedString)>,
     fetching: bool,
 }

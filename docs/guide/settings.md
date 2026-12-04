@@ -40,12 +40,7 @@ Your own themes are files in the `themes` folder beside the settings file: `~/.c
 
 ## Source control
 
-The Pull request panel's comments and merges run `gh`. rho-ui looks for it on `PATH`, then through your login shell, then among [mise](https://mise.jdx.dev)'s shims (`MISE_SHIMS_DIR`, else `shims` in mise's data folder, `~/.local/share/mise` by default); set **Program** if it lives elsewhere. A shim runs only when mise has a `gh` version to run, as from its global config. Reading the PR is rho's job: each machine's rho daemon finds `gh` on its own, whatever **Program** says. A rho newer than 3.5.0 looks where rho-ui does (`PATH`, your login shell, mise's shims); rho 3.4 and 3.5 check only their `PATH` and your login shell. Signing in to `gh` asks questions in a terminal, so run `gh auth login` in one on that machine.
-
-rho-ui runs `gh` without a login shell. Variables such as `GH_TOKEN`, or a proxy set only in a login profile, don't reach it:
-
-- **On this machine**, `gh` gets the environment rho-ui started with, from your desktop session.
-- **On a remote machine**, set them in a file a plain ssh command's shell reads, such as `~/.zshenv`.
+The Pull request panel's comments and merges run `gh`, through each machine's rho daemon (rho 3.11 or later). The daemon looks for it on `PATH`, then through your login shell, then among [mise](https://mise.jdx.dev)'s shims (`MISE_SHIMS_DIR`, else `shims` in mise's data folder, `~/.local/share/mise` by default); set **Program** if it lives elsewhere. A shim runs only when mise has a `gh` version to run, as from its global config. Reading the PR is rho's job: each machine's rho daemon finds `gh` on its own, whatever **Program** says. A rho newer than 3.5.0 looks in the same places; rho 3.4 and 3.5 check only their `PATH` and your login shell. Signing in to `gh` asks questions in a terminal, so run `gh auth login` in one on that machine.
 
 `gh` prefers a token from a variable such as `GH_TOKEN` over its own sign-in, so when that token is refused, signing in again doesn't help: change the variable where it's set.
 

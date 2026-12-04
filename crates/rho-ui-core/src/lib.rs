@@ -69,7 +69,7 @@ pub use daemon::{
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
 };
-pub use host::{Files, Host, HostError, HostFile};
+pub use host::{Files, ForgeFetchError, Host, HostError, HostFile};
 pub use input::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, QuestionChoice,
     Questions, Suggestion, SuggestionStyle, TextBox, Timeout,
@@ -163,6 +163,12 @@ pub use rho_protocol::{
     ConfiguredMcpServer, HookContract, HookEvent, HookStatus, HookTools, HookWarning, HooksFile,
     HooksFileScope, HooksFileStatus, HooksListResponse, HooksProjectTrust, McpListResponse,
     McpSeenOutcome, McpServerSeen, McpServerSource, McpTransport,
+};
+/// What a machine's `gh` is, and what to do to a pull request with it, as
+/// [`Host::gh_status`] answers and [`Host::act_on_pull_request`] takes,
+/// as rho-protocol has them.
+pub use rho_protocol::{
+    ForgePullRequestAction, GhAccount, GhAuth, GhFoundBy, GhState, GhStatus, GhTokenSource,
 };
 /// What a machine's folders are, as [`Host::look`] answers, as
 /// rho-protocol has it.

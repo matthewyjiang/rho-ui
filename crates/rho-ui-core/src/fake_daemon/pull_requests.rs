@@ -441,7 +441,7 @@ impl FakeDaemon {
 /// `acme/widgets#12`'s description, at `pictures`: a 1200 x 600
 /// screenshot in Markdown, a 320 px icon in the `<img>` tag GitHub's site
 /// writes for an upload, at half its width, a picture that isn't there,
-/// and one on a host rho-ui doesn't fetch from.
+/// and one on a host rho doesn't fetch from.
 fn images(pictures: &str) -> String {
     format!(
         "\n![The widget]({pictures}/widget-1200x600.png)\n\n\
@@ -450,6 +450,9 @@ fn images(pictures: &str) -> String {
          ![A tracker](https://tracker.example/pixel.png)\n"
     )
 }
+
+/// The head commit of `acme/widgets#12`.
+pub const WIDGETS_HEAD: &str = "5f0c3e1a9d7b2c4e6f8a0b1c3d5e7f9a2b4c6d8e";
 
 /// The detail of `acme/widgets#12`, with its people's pictures at
 /// `pictures`.
@@ -462,7 +465,7 @@ fn widgets(pictures: &str) -> PullRequestDetail {
         url.clone(),
         PullRequestState::Open,
         PullRequestRollup::Failing,
-        "abc",
+        WIDGETS_HEAD,
         "2026-11-15T00:00:00Z",
     );
     let post = |login: &str, at: i64, body: &str, anchor: &str| {

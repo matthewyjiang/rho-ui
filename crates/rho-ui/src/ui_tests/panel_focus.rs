@@ -46,7 +46,7 @@ fn into_comment_box(ui: &mut Harness) {
 /// on its own tab or closing another, leaves the keyboard where it is.
 #[test]
 fn the_keyboard_leaves_a_panel_surface_for_the_composer() {
-    let (mut ui, _) = open_pr_surface("panel-focus", Settings::default());
+    let (mut ui, _) = open_pr_surface("panel-focus", None);
     let mut typed = String::new();
     // Text typed now lands in the composer.
     let mut types_in_composer = |ui: &mut Harness, what: &str| {
@@ -143,7 +143,7 @@ fn the_keyboard_leaves_a_panel_surface_for_the_composer() {
 /// where Enter would send it, and the app's shortcuts still work.
 #[test]
 fn the_keyboard_left_by_a_vanished_field_reaches_no_composer() {
-    let (mut ui, key) = open_pr_surface("panel-focus-vanished", Settings::default());
+    let (mut ui, key) = open_pr_surface("panel-focus-vanished", None);
     into_comment_box(&mut ui);
     ui.act(|window, cx| window.input("Half a comm", cx));
 

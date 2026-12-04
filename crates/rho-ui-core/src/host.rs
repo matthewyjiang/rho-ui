@@ -1,5 +1,6 @@
-//! A machine's files and folders, read and made through its daemon's host
-//! calls (`rho/host/*`, `rho/fs/*`, rho 3.11 on), whichever way rho-ui
+//! A machine's files and folders, read and made, and its forge CLI, through
+//! its daemon's host calls (`rho/host/*`, `rho/fs/*`, `rho/forge/*`, rho
+//! 3.11 on), whichever way rho-ui
 //! reaches that daemon: its local socket, ssh, or `rho-ui serve`. Each call
 //! is one request on the connection already open; what is too big for one
 //! answer comes on a host stream, which [`Host`] reads to its end and
@@ -19,7 +20,7 @@ use base64::Engine as _;
 use futures::channel::oneshot;
 use rho_protocol::{
     methods::{self, Method},
-    Client, FsIsFileParams, FsLookParams, FsLookResponse, FsMakeFolderParams, FsRead,
+    Client, ClientError, FsIsFileParams, FsLookParams, FsLookResponse, FsMakeFolderParams, FsRead,
     FsReadContent, FsReadParams, FsRemoveEmptyFolderParams, HostInfo, HostInfoParams, HostPath,
     HostStreamCloseParams, HostStreamEnd, HostStreamId, HostStreamReadParams,
     FS_READ_INLINE_MAX_BYTES,
@@ -27,14 +28,18 @@ use rho_protocol::{
 
 use crate::{exec, DaemonError};
 
+mod forge;
+
+pub use forge::ForgeFetchError;
+
 /// The most bytes one stream read asks for. The daemon holds at most
 /// 1 MiB of a stream that no read took yet (rho-protocol's
 /// `host_streams.rs`), so a read never gets more than that; asking for it
 /// takes all the daemon has in one round trip.
 const READ_BYTES: NonZeroU32 = NonZeroU32::new(1 << 20).expect("1 MiB isn't zero");
 
-/// A machine's files and folders, through its daemon. Cheap to clone: it
-/// shares the daemon's connection, and goes with it.
+/// A machine's files, folders and forge CLI, through its daemon. Cheap to
+/// clone: it shares the daemon's connection, and goes with it.
 #[derive(Clone)]
 pub struct Host {
     client: Arc<Client>,
@@ -64,8 +69,8 @@ pub enum HostError {
     Unknown,
 }
 
-impl From<rho_protocol::ClientError> for HostError {
-    fn from(error: rho_protocol::ClientError) -> Self {
+impl From<ClientError> for HostError {
+    fn from(error: ClientError) -> Self {
         Self::Daemon(error.into())
     }
 }
@@ -282,12 +287,13 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// Fails if the daemon refuses the call or the connection is gone.
+    /// The client's error if the daemon refuses the call or the connection
+    /// is gone, for a caller that tells refusals apart by their code.
     async fn opening<M>(
         &self,
         params: M::Params,
         stream_of: fn(&M::Result) -> Option<HostStreamId>,
-    ) -> Result<M::Result, HostError>
+    ) -> Result<M::Result, ClientError>
     where
         M: Method,
         M::Params: Send + Sync + 'static,
@@ -303,7 +309,7 @@ impl Host {
                 }
             }
         });
-        Ok(answered.await.map_err(|_| DaemonError::Closed)??)
+        answered.await.unwrap_or(Err(ClientError::Closed))
     }
 
     /// Reads `stream` to its end. Dropping the future closes the stream,

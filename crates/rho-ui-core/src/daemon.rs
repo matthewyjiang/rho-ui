@@ -1143,8 +1143,8 @@ impl Daemon {
         self.link.as_ref()
     }
 
-    /// Its machine's files and folders, through host calls: `None` from a
-    /// daemon before rho 3.11, which has none of them.
+    /// Its machine's files, folders and forge CLI, through host calls:
+    /// `None` from a daemon before rho 3.11, which has none of them.
     pub fn host(&self) -> Option<&Host> {
         self.host.as_ref()
     }

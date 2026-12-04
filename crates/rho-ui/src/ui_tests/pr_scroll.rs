@@ -11,11 +11,9 @@ use super::*;
 #[test]
 fn a_long_pull_request_shows_a_scrollbar_and_jumps_to_its_top() {
     let pictures = serve_pictures();
-    let (mut ui, _) = open_pr_surface_with(
-        "pull-request-scroll",
-        Settings::default(),
-        |fake, session| fake.open_long_pull_request(session, &pictures),
-    );
+    let (mut ui, _) = open_pr_surface_with("pull-request-scroll", None, |fake, session| {
+        fake.open_long_pull_request(session, &pictures);
+    });
     // The title's place, as the page sits at its top.
     let title = |ui: &mut Harness| {
         ui.frame();
