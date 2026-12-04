@@ -20,12 +20,14 @@
 
 mod auth;
 mod files;
+mod qr;
 mod script;
 mod shell;
 mod socket;
 mod state;
 
 use std::{
+    io::IsTerminal as _,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     process::ExitCode,
@@ -155,10 +157,15 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ExitCode {
         };
         // The port the OS picked, for `--port 0`.
         let address = listener.local_addr().unwrap_or(options.address);
-        eprintln!(
-            "rho-ui serve: open http://{address}/#token={}",
-            token.as_str()
-        );
+        let url = format!("http://{address}/#token={}", token.as_str());
+        eprintln!("rho-ui serve: open {url}");
+        // For a phone to open it. Only for an address another device can
+        // reach: not loopback, and not 0.0.0.0 or ::, which only name
+        // every address the server listens on.
+        let ip = address.ip();
+        if std::io::stderr().is_terminal() && !ip.is_loopback() && !ip.is_unspecified() {
+            eprint!("{}", qr::render(&url));
+        }
         let shared = state::Shared::open();
         if let Err(why) = &shared {
             eprintln!("rho-ui serve: {why}; the page won't share the desktop app's state");

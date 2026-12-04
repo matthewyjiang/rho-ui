@@ -97,6 +97,9 @@ getrandom = "0.3"
 # `fs` reads the page's files, `net` listens and reaches the daemon's
 # socket, `process` runs scripts.
 tokio = { version = "1.36", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal"] }
+# The QR code of the URL it prints, for a phone to open. No dependencies of
+# its own with only `std`.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 # The web build `cargo xtask dist` builds in, with the `web` feature.
 rust-embed = { version = "8", features = ["interpolate-folder-path"], optional = true }
 
@@ -115,6 +118,8 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 rho-ui-core = { path = "../rho-ui-core", features = ["test-support"] }
 # Files to attach in tests.
 tempfile = "3"
+# Reads back the QR code `rho-ui serve` prints (src/serve/qr.rs).
+rqrr = { version = "0.11", default-features = false }
 
 # build.rs: rho-ui.exe's icon, drawn from assets/icon.svg. The versions
 # GPUI already builds.
