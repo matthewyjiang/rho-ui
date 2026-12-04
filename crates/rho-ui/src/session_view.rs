@@ -34,10 +34,12 @@
 //! session go while it was off screen, the app follows it again on the
 //! same view ([`SessionView::reattach`]), so the composer, the scroll
 //! position and what is unfolded stay. A daemon that replays the whole
-//! conversation instead of what came since keeps the rows on screen until
-//! the replay is all there, then builds them again from the first entry
-//! that changed or holds a `ui` surface, whose panel the replay made again
-//! ([`Loading::Replaying`]): only a change above it moves the scroll. A prompt whose try reached a
+//! conversation, or what came after the last saved entry the view saw,
+//! instead of what came since keeps the rows on screen until the replay is
+//! all there, then builds them again from the first entry that changed, or
+//! after a whole replay, from the first that holds a `ui` surface, whose
+//! panel the replay made again ([`Loading::Replaying`]): only a change
+//! above it moves the scroll. A prompt whose try reached a
 //! daemon that was stopping, or a connection that ended, goes again under
 //! its key once the session is followed again, so it runs once.
 //!
@@ -249,11 +251,13 @@ pub(crate) enum Loading {
     /// attach's answer both reach.
     Attaching,
     /// The daemon replays the whole conversation to a session already
-    /// shown, as when it unloaded the session while the app let it go.
-    /// Until the replay catches up, the rows stay as they were, drawn from
-    /// the entries they were built from, which this holds; then
-    /// `after_change` builds them again from the first entry that changed.
-    Replaying(Vec<Entry>),
+    /// shown, or all of it after a saved entry, as when it unloaded the
+    /// session while the app let it go. Until the replay catches up, the
+    /// rows stay as they were, drawn from the entries they were built
+    /// from, `shown`; then `after_change` builds them again from the first
+    /// entry that changed. The first `kept` stood
+    /// ([`Continuity::Replaced`]), with their surfaces.
+    Replaying { shown: Vec<Entry>, kept: usize },
     /// The attach failed.
     Failed(String),
 }
@@ -265,7 +269,7 @@ impl Loading {
     fn drawn<'a>(&'a self, session: &'a Session) -> Option<&'a [Entry]> {
         match self {
             Self::Ready => Some(session.entries()),
-            Self::Replaying(shown) => Some(shown),
+            Self::Replaying { shown, .. } => Some(shown),
             Self::Attaching | Self::Failed(_) => None,
         }
     }
@@ -1005,7 +1009,7 @@ impl SessionView {
             Loading::Failed(_) => ComposerMode::Closed("Couldn't open this session"),
             // Until the replay is in, the session has no state yet, or a
             // past turn's, so a busy state is no turn to stop.
-            Loading::Attaching | Loading::Replaying(_) => ComposerMode::Loading,
+            Loading::Attaching | Loading::Replaying { .. } => ComposerMode::Loading,
             Loading::Ready if self.is_busy() => ComposerMode::Stop,
             Loading::Ready => ComposerMode::Send,
         }
@@ -1083,8 +1087,8 @@ impl SessionView {
                     .filter(|_| self.busy_since.is_none())
                     .and_then(|elapsed| Instant::now().checked_sub(elapsed));
                 // Ready once the replay has caught up; see `after_change`.
-                if let Continuity::Replaced(shown) = self.session.attached(attached) {
-                    self.replaced(shown);
+                if let Continuity::Replaced { shown, kept } = self.session.attached(attached) {
+                    self.replaced(shown, kept);
                 }
                 // As after a move of the conversation, which detaches.
                 self.history_attached(cx);
@@ -1252,29 +1256,42 @@ impl SessionView {
         }
         match std::mem::replace(&mut self.loading, Loading::Ready) {
             Loading::Ready | Loading::Attaching => {}
-            Loading::Replaying(shown) => {
-                let from = first_change(&shown, self.session.keep_arrivals(&shown));
+            Loading::Replaying { shown, kept } => {
+                let differs = self.session.keep_arrivals(&shown);
+                // A replay of the whole conversation placed its surfaces
+                // again, for a store of their own; one after a saved entry
+                // places those after it in the store the rows kept.
+                let from = if kept == 0 {
+                    self.surfaces = Surfaces::default();
+                    first_change(&shown, differs)
+                } else {
+                    differs
+                };
                 // `from`, not the start that the replay itself reports.
                 self.session.take_removed();
                 self.transcript.truncate(from, self.session.entries(), cx);
-                // The replay placed its surfaces again, for a store of
-                // their own.
-                self.surfaces = Surfaces::default();
             }
             failed @ Loading::Failed(_) => self.loading = failed,
         }
     }
 
     /// The daemon replays the whole conversation over what the view
-    /// showed, `shown`: its rows stay until it is all there (see
-    /// [`Loading::Replaying`]). The composer, and what only this client
-    /// knows, stay.
-    fn replaced(&mut self, shown: Vec<Entry>) {
+    /// showed, `shown`, or all of it after its first `kept` entries: its
+    /// rows stay until it is all there (see [`Loading::Replaying`]). The
+    /// composer, and what only this client knows, stay.
+    fn replaced(&mut self, shown: Vec<Entry>, kept: usize) {
         self.loading = match std::mem::replace(&mut self.loading, Loading::Attaching) {
-            Loading::Ready => Loading::Replaying(shown),
+            Loading::Ready => Loading::Replaying { shown, kept },
             // Its rows still draw the entries they were built from, not the
-            // part of a replay `shown` holds.
-            replaying @ Loading::Replaying(_) => replaying,
+            // part of a replay `shown` holds; and the store holds only the
+            // surfaces both replays kept.
+            Loading::Replaying {
+                shown: drawn,
+                kept: before,
+            } => Loading::Replaying {
+                shown: drawn,
+                kept: before.min(kept),
+            },
             // Nothing was drawn.
             Loading::Attaching | Loading::Failed(_) => {
                 self.surfaces = Surfaces::default();
@@ -1333,7 +1350,7 @@ impl SessionView {
     /// `session`.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let replaying = self.session.is_replaying();
-        let replaced = matches!(self.loading, Loading::Replaying(_));
+        let replaced = matches!(self.loading, Loading::Replaying { .. });
         if !replaying {
             self.caught_up(cx);
         }
@@ -2215,7 +2232,7 @@ impl SessionView {
         {
             let placeholder = Empty::new();
             return match &self.loading {
-                Loading::Attaching | Loading::Replaying(_) => placeholder.header(
+                Loading::Attaching | Loading::Replaying { .. } => placeholder.header(
                     EmptyHeader::new()
                         .media(EmptyMedia::new().child(Spinner::new()))
                         .description(EmptyDescription::new().child("Loading session…")),

@@ -1449,6 +1449,52 @@ fn a_session_that_fell_behind_carries_on_from_its_cursor() {
     });
 }
 
+/// A session whose daemon restarted, which took its stream and so its
+/// cursor, resumes after the last saved entry it saw: the daemon sends
+/// only what followed that entry, which takes the place of what the
+/// session showed after it, so the saved turn stays as it was and the turn
+/// under way shows once.
+#[test]
+fn a_session_resumes_after_its_last_saved_entry_across_a_restart() {
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, mut events) = connect(&fake).await;
+        let mut session = new_session(&daemon).await;
+        daemon
+            .prompt(session.id(), &"background".into(), &PromptKey::generate())
+            .await
+            .unwrap();
+        until(&mut events, &mut session, |s| s.state() == &RunState::Idle).await;
+        let saved = session.entries().len();
+        // A turn under way, which rho saves only once it ends.
+        daemon
+            .prompt(session.id(), &"list files".into(), &PromptKey::generate())
+            .await
+            .unwrap();
+        until(&mut events, &mut session, |s| s.inputs().len() == 1).await;
+        let shown = session.entries().to_vec();
+        assert!(shown.len() > saved, "the turn under way shows");
+
+        fake.restart();
+        let (daemon, mut events) = connect(&fake).await;
+        let cursor = session.reattach();
+        let attached = daemon.attach(session.id(), cursor.as_ref()).await.unwrap();
+        assert!(matches!(
+            session.attached(attached),
+            Continuity::Replaced { .. }
+        ));
+        until(&mut events, &mut session, |s| !s.is_replaying()).await;
+        assert_eq!(fake.resumes(session.id().as_str()), 1, "resumed, not reset");
+        assert_eq!(
+            &session.entries()[..saved],
+            &shown[..saved],
+            "the saved turn kept"
+        );
+        assert_eq!(session.entries().len(), shown.len(), "each entry once");
+        assert_eq!(session.inputs().len(), 1, "its approval still asked");
+    });
+}
+
 /// A prompt sent again with its key, as after a connection that closed
 /// before the daemon answered, answers with the turn it started and starts
 /// no other.

@@ -37,12 +37,12 @@ use rho_protocol::{
     ConfigWriter, DaemonFeature, DaemonNotification, DeleteWork, DetachReason, ErrorCode,
     FrameError, HelloResponse, IdempotencyKey, IdleWake, JobChangedParams, LoginId, LoginOutcome,
     LoginPrompt, ModelListParams, Notifications, RestartParams, SessionAnswerParams,
-    SessionAttachParams, SessionBackgroundStopParams, SessionCancelParams, SessionChange,
-    SessionConfigureParams, SessionDeleteParams, SessionDetachParams, SessionForkParams,
-    SessionHoldParams, SessionListParams, SessionNewParams, SessionNewQuery, SessionObserveParams,
-    SessionPromptParams, SessionRenameParams, SessionSteerParams, SessionSurfaceActionParams,
-    SessionUnsteerParams, SettingChange, SignIn, StatusParams, StopParams, TurnOutcome,
-    UnsteerOutcome,
+    SessionAttachParams, SessionAttachQuery, SessionBackgroundStopParams, SessionCancelParams,
+    SessionChange, SessionConfigureParams, SessionDeleteParams, SessionDetachParams,
+    SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams, SessionNewQuery,
+    SessionObserveParams, SessionObserveQuery, SessionPromptParams, SessionRenameParams,
+    SessionSteerParams, SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SignIn,
+    StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -1305,8 +1305,10 @@ impl Daemon {
 
     /// Follows session `id`, reopening it in the daemon if it was unloaded.
     /// The daemon replays the conversation as [`DaemonEvent::Update`]s,
-    /// or with `after`, from [`crate::Session::reattach`], only the events
-    /// after it if it still has them, then sends what happens next. The
+    /// then sends what happens next. With `after`, from
+    /// [`crate::Session::reattach`], it replays only the events after it,
+    /// if it still has them, or else those after the last saved entry
+    /// `after` names, which only a daemon that resumes from one marks. The
     /// replay may arrive before this returns, so create the session's
     /// [`crate::Session`] first; it keeps the events until
     /// [`crate::Session::attached`] gets this answer.
@@ -1320,17 +1322,22 @@ impl Daemon {
         id: &SessionId,
         after: Option<&Cursor>,
     ) -> Result<Attached, DaemonError> {
+        let (after, entry) = Cursor::parts(after);
         let params = SessionAttachParams {
             session: id.to_wire(),
-            after: after.map(|cursor| cursor.0.clone()),
+            after,
             environment: ClientEnvironment::clone(&self.environment),
             setup: session_setup(),
         };
-        let response = self
+        let mut query = SessionAttachQuery::new(params);
+        if let Some(entry) = entry {
+            query = query.with_after_entry(entry);
+        }
+        let answer = self
             .client
-            .request::<methods::SessionAttach>(&params)
+            .request::<methods::SessionAttachQueried>(&query)
             .await?;
-        Ok(Attached(Box::new(response)))
+        Ok(Attached(Box::new(answer)))
     }
 
     /// Follows session `id` without taking part in it, as for a subagent's
@@ -1340,7 +1347,8 @@ impl Daemon {
     /// unloaded one replays as saved, then [`Detached::Unloaded`] ends it,
     /// as it ends a subagent's run. Events arrive as for an attach, so
     /// create the session's [`crate::Session`] first. `after` is as for
-    /// [`Self::attach`]; a session observed unloaded always replays whole.
+    /// [`Self::attach`]; a session observed unloaded has no stream, so it
+    /// resumes after its saved entry or replays whole.
     ///
     /// # Errors
     ///
@@ -1351,15 +1359,20 @@ impl Daemon {
         id: &SessionId,
         after: Option<&Cursor>,
     ) -> Result<Attached, DaemonError> {
+        let (after, entry) = Cursor::parts(after);
         let params = SessionObserveParams {
             session: id.to_wire(),
-            after: after.map(|cursor| cursor.0.clone()),
+            after,
         };
-        let response = self
+        let mut query = SessionObserveQuery::new(params);
+        if let Some(entry) = entry {
+            query = query.with_after_entry(entry);
+        }
+        let answer = self
             .client
-            .request::<methods::SessionObserve>(&params)
+            .request::<methods::SessionObserveQueried>(&query)
             .await?;
-        Ok(Attached(Box::new(response)))
+        Ok(Attached(Box::new(answer)))
     }
 
     /// Stops following session `id`. The session and any turn it runs stay

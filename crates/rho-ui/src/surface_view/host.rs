@@ -15,7 +15,8 @@ use crate::session_view::SessionView;
 /// The surfaces a session's `ui` calls showed. It goes with the session
 /// view, which keeps it while the session is followed again, unless the
 /// daemon replays the whole conversation: the view then starts a new one,
-/// and the replay builds them again.
+/// and the replay builds them again. A replay after a saved entry places
+/// again the surfaces after it, which this already draws.
 #[derive(Default)]
 pub(crate) struct Surfaces {
     store: SurfaceStore,
@@ -42,7 +43,8 @@ impl Surfaces {
         self.store.draws(shown).then_some(&drawn.panel)
     }
 
-    /// Shows the store the surfaces `session` placed, then redraws.
+    /// Shows the store the surfaces `session` placed, but those a call it
+    /// already draws placed, then redraws.
     pub(crate) fn sync(
         &mut self,
         session: &mut Session,
@@ -50,7 +52,9 @@ impl Surfaces {
         cx: &mut Context<'_, SessionView>,
     ) {
         for placed in session.take_placed_surfaces() {
-            self.store.show(placed);
+            if !self.store.draws(placed.shown()) {
+                self.store.show(placed);
+            }
         }
         self.redraw(window, cx);
     }
