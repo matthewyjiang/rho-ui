@@ -32,7 +32,6 @@ mod process_log;
 mod prompt;
 #[cfg(not(target_family = "wasm"))]
 pub mod release;
-mod remote_shell;
 mod rho_install;
 mod runtime;
 pub mod server;
@@ -69,7 +68,10 @@ pub use daemon::{
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
 };
-pub use host::{Files, ForgeFetchError, Host, HostError, HostFile, Patch};
+pub use host::{
+    Files, ForgeFetchError, Host, HostError, HostFile, HostShell, Patch, ShellControl, ShellEnded,
+    ShellError, ShellInput, ShellOutput, Shells, MAX_SHELLS,
+};
 pub use input::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, QuestionChoice,
     Questions, Suggestion, SuggestionStyle, TextBox, Timeout,
@@ -92,9 +94,6 @@ pub use process_log::{LogChange, OutputLine, ProcessLog};
 pub use prompt::{
     check_attachment_total, mebibytes, AttachedFile, Attachment, AttachmentsTooLarge, Image,
     ImageFormat, Prompt, MAX_ATTACHED_TEXT_CHARS, MAX_PROMPT_ATTACHMENT_BYTES,
-};
-pub use remote_shell::{
-    RemoteShell, ShellControl, ShellEnded, ShellError, ShellInput, ShellOutput,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use rho_install::{check_through_bridge, update_through_bridge, DaemonUpdate, UpdateProgress};
@@ -224,7 +223,7 @@ pub use session::{
 };
 pub use session_tree::{Outlined, SessionTree, TreeRow, Versions};
 #[cfg(not(target_family = "wasm"))]
-pub use ssh::{SshLink, SshTarget, MAX_SHELLS};
+pub use ssh::{SshLink, SshTarget};
 pub use timeline::{
     summary, thought_line, worst_ending, Lead, Row, Step, Summary, Synced, Timeline,
 };

@@ -1,6 +1,6 @@
 # In a browser
 
-rho-ui also runs in a browser tab. `rho-ui serve` runs on the machine you want to reach and does there what a browser can't: open the daemon's socket, run programs, and start shells. The page works as the desktop app on that machine would. It shows that machine's sessions and your remote machines', the same views, terminal included, and the same settings and state, shared with the desktop app.
+rho-ui also runs in a browser tab. `rho-ui serve` runs on the machine you want to reach and does there what a browser can't: open the daemon's socket and run programs. The page works as the desktop app on that machine would. It shows that machine's sessions and your remote machines', the same views, terminal included, and the same settings and state, shared with the desktop app.
 
 ## Start it
 

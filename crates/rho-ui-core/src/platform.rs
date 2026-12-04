@@ -1,6 +1,6 @@
 //! What differs between the operating systems rho-ui runs on, in one
 //! place: where the user's home, rho-ui's own folders and rho's install
-//! folder are, how a setting's `~` reads, which shell a terminal runs, how
+//! folder are, how a setting's `~` reads, how
 //! to run a program in the background, how `.` and `..` read in a path,
 //! how a path becomes the bytes a
 //! database row or a remote shell takes, and how to reach a daemon's local
@@ -208,20 +208,6 @@ pub fn lexical_path(path: &Path) -> PathBuf {
         }
     }
     tidy
-}
-
-/// The shell a terminal on this machine runs. On Unix, `$SHELL`, else
-/// `/bin/sh`. On Windows, `%ComSpec%`, else `cmd.exe`.
-#[must_use]
-pub fn default_shell() -> PathBuf {
-    let (variable, fallback) = if cfg!(windows) {
-        ("ComSpec", "cmd.exe")
-    } else {
-        ("SHELL", "/bin/sh")
-    };
-    std::env::var_os(variable)
-        .filter(|shell| !shell.is_empty())
-        .map_or_else(|| PathBuf::from(fallback), PathBuf::from)
 }
 
 /// `path` as bytes, for a database row or a remote shell. On Unix, the

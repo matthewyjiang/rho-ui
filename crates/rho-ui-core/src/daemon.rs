@@ -57,7 +57,7 @@ use crate::{
     agent_settings::{AgentSettings, AgentSettingsChanged, Changed, ListedModels},
     background::BackgroundId,
     exec,
-    host::Host,
+    host::{Host, Shells},
     input::{Answer, InputId},
     link::Link,
     options::{
@@ -801,6 +801,8 @@ pub struct Daemon {
     /// Its machine's files and folders, for a daemon that serves host
     /// calls.
     host: Option<Host>,
+    /// Its machine's terminals, for a daemon that runs them.
+    shells: Option<Shells>,
     /// Set once the daemon answers `rho/session/list_detailed` with
     /// `MethodNotFound`: this connection lists with `rho/session/list`
     /// alone from then on, and a new one asks again.
@@ -999,11 +1001,17 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
     let stalls = stalls.or_else(|| machine.wire.as_deref().map(Wire::stalls));
     let browser_frames = SharedRoutes::default();
     let client = Arc::new(client);
+    let host = info.serves_host().then(|| Host::new(&client));
+    let environment = Arc::new(machine.environment);
+    let shells = host
+        .clone()
+        .and_then(|host| Shells::new(host, Arc::clone(&environment), &info.features));
     let daemon = Daemon {
-        host: info.serves_host().then(|| Host::new(&client)),
+        host,
+        shells,
         client,
         info: Arc::new(info),
-        environment: Arc::new(machine.environment),
+        environment,
         link: machine.link,
         #[cfg(not(target_family = "wasm"))]
         wire: machine.wire,
@@ -1154,6 +1162,12 @@ impl Daemon {
     /// `None` from a daemon before rho 3.11, which has none of them.
     pub fn host(&self) -> Option<&Host> {
         self.host.as_ref()
+    }
+
+    /// Its machine's terminals: `None` from a daemon before rho 3.12, which
+    /// runs none.
+    pub fn shells(&self) -> Option<&Shells> {
+        self.shells.as_ref()
     }
 
     /// Closes the ssh link or the bridge's WebSocket under this

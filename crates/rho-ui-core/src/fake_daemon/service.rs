@@ -1025,7 +1025,7 @@ impl Service for Fake {
         features.insert(DaemonFeature::ReplayWindows);
         features.insert(DaemonFeature::DeferredToolOutput);
         features.insert(DaemonFeature::ToldStarter);
-        if state.host.methods == HostMethods::Served {
+        if state.host.methods != HostMethods::Missing {
             features.insert(DaemonFeature::Host);
             features.insert(DaemonFeature::HostFs);
             features.insert(DaemonFeature::HostGit);
@@ -1034,6 +1034,16 @@ impl Service for Fake {
             if state.host.check.is_some() {
                 features.insert(DaemonFeature::DaemonUpdateCheck);
             }
+        }
+        if matches!(
+            state.host.methods,
+            HostMethods::Served | HostMethods::ShellAlone
+        ) {
+            features.insert(DaemonFeature::HostShell);
+        }
+        if state.host.methods == HostMethods::Served {
+            features.insert(DaemonFeature::HostStreamQueuedReads);
+            features.insert(DaemonFeature::HostShellForeground);
         }
         features
     }

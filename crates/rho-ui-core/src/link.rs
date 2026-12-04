@@ -4,11 +4,11 @@
 //! read by the same parsers, and reaches the daemon's socket there, which
 //! [`crate::setup`] starts and finds.
 
-use std::{ffi::OsStr, path::Path, time::Duration};
+use std::{ffi::OsStr, time::Duration};
 
 #[cfg(not(target_family = "wasm"))]
 use crate::ssh::SshLink;
-use crate::{daemon::DaemonError, platform, remote_shell::RemoteShell, server::ServerLink};
+use crate::{daemon::DaemonError, platform, server::ServerLink};
 
 /// How long a script that has a deadline may run: a tripwire for a
 /// script stuck on a hung disk. It was sized for the longest rho-ui ran,
@@ -130,18 +130,6 @@ impl Link {
         })
     }
 
-    /// Starts the user's login shell in `dir` on the machine, under a
-    /// pseudo-terminal there of `columns` by `rows` that is a `term`: the
-    /// right panel's terminal. Returns at once; [`RemoteShell::ended`]
-    /// says if it couldn't start.
-    pub fn open_shell(&self, dir: &Path, term: &str, columns: u16, rows: u16) -> RemoteShell {
-        match self {
-            #[cfg(not(target_family = "wasm"))]
-            Self::Ssh(ssh) => ssh.open_shell(dir, term, columns, rows),
-            Self::Server(server) => server.open_shell(dir, term, columns, rows),
-        }
-    }
-
     /// Runs `input` with `sh -s` on the machine, within `deadline` if any,
     /// and returns what it printed. Dropping the future stops the script.
     ///
@@ -253,7 +241,7 @@ pub(crate) fn quote(text: &str) -> String {
 }
 
 /// [`quote`] for bytes, such as a path that needn't be UTF-8.
-pub(crate) fn quote_bytes(bytes: &[u8]) -> Vec<u8> {
+fn quote_bytes(bytes: &[u8]) -> Vec<u8> {
     let mut quoted = vec![b'\''];
     for &byte in bytes {
         if byte == b'\'' {

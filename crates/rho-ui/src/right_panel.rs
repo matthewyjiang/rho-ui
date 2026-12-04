@@ -59,8 +59,8 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Icon, IconName, InteractiveElementExt as _, Selectable as _,
-    Sizable as _, Size,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, InteractiveElementExt as _,
+    Selectable as _, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -90,12 +90,10 @@ use self::pull_request::PullRequestSurface;
 use self::tabs::{Tab, TabKey, TabSet};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::terminal::add_symbols_font;
-pub(crate) use self::terminal::{Direction, PaneCommand, TerminalShell};
+pub(crate) use self::terminal::{Direction, PaneCommand};
 use self::terminal::{Emptied, TerminalTab};
 #[cfg(test)]
-pub(crate) use self::terminal::{TerminalView, PROGRAM_POLL, SYMBOLS_FONT};
-#[cfg(unix)]
-pub(crate) use self::terminal::{TERM_PROGRAM, TERM_PROGRAM_VERSION};
+pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
 use crate::{
     design::{space, CHROME, PANE_INSET, TOOL},
     leads::Kind,
@@ -530,8 +528,6 @@ fn browser_tab(view: &WeakEntity<SessionView>, cx: &mut Context<'_, RightPanel>)
 pub(crate) struct RightPanel {
     /// Where surfaces read the session's machine.
     workspaces: Entity<Workspaces>,
-    /// What a terminal on this machine runs.
-    shell: TerminalShell,
     /// Each session's tabs, from the first time it is on screen. They live
     /// on while others show, a terminal's shells too.
     sets: HashMap<SessionKey, TabSet>,
@@ -558,7 +554,6 @@ pub(crate) struct RightPanel {
 impl RightPanel {
     pub(crate) fn new(
         workspaces: Entity<Workspaces>,
-        shell: TerminalShell,
         prs: Entity<PullRequests>,
         sidebar: Entity<SidebarView>,
         cx: &mut Context<'_, Self>,
@@ -570,7 +565,6 @@ impl RightPanel {
         });
         Self {
             workspaces,
-            shell,
             sets: HashMap::new(),
             session: None,
             hovered: None,
@@ -933,7 +927,7 @@ impl RightPanel {
     ) -> Option<TabKey> {
         let session = self.on_screen()?.clone();
         let set = self.sets.get_mut(&session)?;
-        if set.refused(surface, cx).is_some() {
+        if set.refused(surface, self.workspaces.read(cx), cx).is_some() {
             return None;
         }
         let open = set
@@ -1070,8 +1064,7 @@ impl RightPanel {
                 }
             }
             Surface::Terminal => {
-                let shell = self.shell.clone();
-                let tab = cx.new(|cx| TerminalTab::new(workspaces, shell, place, window, cx));
+                let tab = cx.new(|cx| TerminalTab::new(workspaces, place, window, cx));
                 let session = session.clone();
                 let subscriptions = [
                     cx.observe(&tab, |_, _, cx| cx.notify()),
@@ -1417,13 +1410,6 @@ impl RightPanel {
         }
     }
 
-    /// Whether + has anything to offer: a surface shows, so the list
-    /// doesn't, and there is a surface to open.
-    fn offers_more(&self, cx: &App) -> bool {
-        self.set()
-            .is_some_and(|set| set.active.is_some() && !set.openable(cx).is_empty())
-    }
-
     /// Moves the on-screen session's tab `key` to `index`, where a drag
     /// dropped it.
     fn move_tab(&mut self, key: TabKey, index: usize, cx: &mut Context<'_, Self>) {
@@ -1582,7 +1568,22 @@ impl RightPanel {
             let tabs = set.tabs.iter().enumerate();
             tabs.map(move |(index, tab)| self.render_tab(set, index, tab, cx))
         });
-        let openable = set.map(|set| set.openable(cx)).unwrap_or_default();
+        let openable = set
+            .map(|set| set.openable(self.workspaces.read(cx), cx))
+            .unwrap_or_default();
+        let offers_more = set.is_some_and(|set| set.active.is_some()) && !openable.is_empty();
+        // Greyed when it offers nothing it can open, as at the terminals'
+        // limit with every other surface open, saying why.
+        let refused = openable
+            .iter()
+            .all(|(_, refused)| refused.is_some())
+            .then(|| {
+                openable
+                    .iter()
+                    .find(|(surface, _)| *surface == Surface::Terminal)
+                    .and_then(|(_, refused)| refused.clone())
+            })
+            .flatten();
         let scroll = set.map_or_else(ScrollHandle::new, |set| set.scroll.clone());
         h_flex()
             .flex_shrink_0()
@@ -1606,13 +1607,16 @@ impl RightPanel {
                             .gap_1()
                             .children(tabs),
                     )
-                    .children(self.offers_more(cx).then(|| {
+                    // A surface shows, so the list doesn't, and there is
+                    // a surface to open.
+                    .children(offers_more.then(|| {
                         Button::new("panel-surfaces")
                             .ghost()
                             .with_size(TAB)
                             .icon(IconName::Plus)
                             .accessibility_label("Open a surface")
-                            .tooltip("Open a surface")
+                            .disabled(refused.is_some())
+                            .tooltip(refused.unwrap_or_else(|| "Open a surface".into()))
                             .dropdown_menu(move |menu, _, _| {
                                 Self::surface_menu(menu, &menu_view, &openable)
                             })
@@ -1633,7 +1637,7 @@ impl RightPanel {
     }
 
     /// The surfaces `set` can open, centered.
-    fn render_list(set: &TabSet, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn render_list(&self, set: &TabSet, cx: &Context<'_, Self>) -> impl IntoElement {
         let theme = cx.theme();
         let row = |id: SharedString, icon: Lucide, label: &'static str| {
             ListItem::new(id)
@@ -1649,23 +1653,26 @@ impl RightPanel {
                         .child(div().flex_1().min_w_0().truncate().child(label)),
                 )
         };
-        let open = set.openable(cx).into_iter().map(|(surface, refused)| {
-            let row = row(
-                format!("open-surface-{}", surface.id()).into(),
-                surface.icon(),
-                surface.label(),
-            );
-            match refused {
-                Some(why) => row
-                    .disabled(true)
-                    .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)),
-                None => row.on_click(cx.listener(move |this, _, window, cx| {
-                    this.change_tabs(window, cx, |this, window, cx| {
-                        this.open(surface, window, cx)
-                    });
-                })),
-            }
-        });
+        let open =
+            set.openable(self.workspaces.read(cx), cx)
+                .into_iter()
+                .map(|(surface, refused)| {
+                    let row = row(
+                        format!("open-surface-{}", surface.id()).into(),
+                        surface.icon(),
+                        surface.label(),
+                    );
+                    match refused {
+                        Some(why) => row
+                            .disabled(true)
+                            .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)),
+                        None => row.on_click(cx.listener(move |this, _, window, cx| {
+                            this.change_tabs(window, cx, |this, window, cx| {
+                                this.open(surface, window, cx)
+                            });
+                        })),
+                    }
+                });
         v_flex()
             .id("panel-surface-list")
             .test_support()
@@ -1781,7 +1788,7 @@ impl Render for RightPanel {
             None => message("No session open.", None),
             Some(set) => match set.active.and_then(|key| set.tab(key)) {
                 Some(tab) => Self::render_surface(set, tab, cx),
-                None => Self::render_list(set, cx).into_any_element(),
+                None => self.render_list(set, cx).into_any_element(),
             },
         };
         v_flex()

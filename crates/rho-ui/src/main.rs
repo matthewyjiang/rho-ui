@@ -129,7 +129,6 @@ use crate::{
 use crate::{
     attention::Notifier,
     machines::{RemoteMachine, Targets},
-    right_panel::TerminalShell,
 };
 
 gpui_kit::actions!(
@@ -384,7 +383,6 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
         },
         remote: Rc::new(|remote: &RemoteMachine| Some(remote.targets(&Keychain::Os))),
         keychain: Keychain::Os,
-        shell: TerminalShell::from_env(),
         notifier: Notifier::System,
     })
 }

@@ -2,11 +2,11 @@
 //! this machine what a browser can't, for the page to reach this machine
 //! as the desktop app reaches a remote one over ssh
 //! (`rho_ui_core::server::wire` lists what it offers): run a script, relay
-//! a Unix socket, the rho daemon's, run a login shell for the terminal,
-//! and share the desktop app's settings and state database. Asked for a
-//! remote machine (`wire::MACHINE`), it runs the script, relays the
-//! socket and runs the shell there instead, over ssh, as the desktop app
-//! here would reach it.
+//! a Unix socket, the rho daemon's, and share the desktop app's settings
+//! and state database. Asked for a remote machine (`wire::MACHINE`), it
+//! runs the script and relays the socket there instead, over ssh, as the
+//! desktop app here would reach it. A terminal's shell runs through the
+//! daemon, as the desktop app's does.
 //!
 //! Whoever reaches it can run anything as this user, so it listens on
 //! 127.0.0.1 unless told otherwise, and answers only a page that holds the
@@ -22,7 +22,6 @@ mod auth;
 mod files;
 mod qr;
 mod script;
-mod shell;
 mod socket;
 mod state;
 
@@ -104,8 +103,8 @@ pub(crate) struct At {
 }
 
 /// The ssh link to the remote machine at `host`, as the desktop app here
-/// reaches it: a connection to each host, shared by every script, socket
-/// and shell there.
+/// reaches it: a connection to each host, shared by every script and
+/// socket there.
 async fn ssh(host: &str) -> Result<SshLink, DaemonError> {
     SshTarget::new(host).link().await
 }
@@ -117,7 +116,6 @@ fn router(token: Arc<Token>, web: Web, shared: Result<state::Shared, String>) ->
     Router::new()
         .route(wire::SCRIPT, get(script::open))
         .route(wire::SOCKET, get(socket::open))
-        .route(wire::SHELL, get(shell::open))
         .route(
             wire::STATE,
             get(move |upgrade| {

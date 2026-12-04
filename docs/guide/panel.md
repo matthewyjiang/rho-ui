@@ -8,14 +8,14 @@ In a window too narrow for the sidebar, the panel and the transcript, the sideba
 
 ## Terminal
 
-- **Where it runs**: your `$SHELL` in the session's folder on this machine. On a remote machine, your login shell there, over rho-ui's own ssh connection, so this machine needs no `ssh` program.
+- **Where it runs**: your login shell in the session's folder on the session's machine, started by that machine's rho daemon (rho 3.12 or later there), over the same connection as its sessions, whether that is this machine's socket, ssh or the machine's bridge. A shell ends when its connection does: restarting or updating that machine's daemon, this machine's included, ends its terminals, and so does a link that stalls long enough for rho-ui to reconnect. **Restart** opens a new one.
 - **Keys**: it uses Ghostty's ([Keyboard shortcuts](./keys#terminal)). It takes <kbd>Tab</kbd> for the shell, and off macOS also <kbd>Ctrl</kbd>+<kbd>B</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd> and <kbd>Ctrl</kbd>+<kbd>C</kbd>.
 - **Icons**: Nerd Font icons draw in any code font, as in Ghostty. rho-ui bundles JetBrains Mono Nerd Font Mono for the icons your font lacks, and draws powerline separators to fill their cell. In a browser the icons come from the code font alone, which by default is a Nerd Font.
 - **Emoji**: on Linux they draw in color from any color emoji font, Fedora's COLRv1 Noto Color Emoji included, and an emoji sequence or a flag takes one cell pair, as in Ghostty.
-- **Who it is**: a shell on this machine, and one `rho-ui serve` starts for a browser on its machine, gets `TERM_PROGRAM=rho-ui` and `TERM_PROGRAM_VERSION`. The terminal answers XTVERSION (`CSI > q`) with `rho-ui` and its version, which a program on a remote machine can ask too, as sshd passes no `TERM_PROGRAM`.
+- **Its environment**: the one the machine's sessions get from rho-ui, which on this machine is rho-ui's own and elsewhere the login one there, with `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=rho-ui`, `TERM_PROGRAM_VERSION`, and this machine's `LANG` and `LC_*`. The terminal answers XTVERSION (`CSI > q`) with `rho-ui` and its version, which a program over ssh from the shell can ask too.
+- **Tab names**: a tab is named for the program in its shell's foreground, as the machine names it (rho 3.12 or later there; on Linux cut to 15 characters), or, where it names none, as on Windows, for the title the program sets. It can lag a program that starts other than from <kbd>Enter</kbd> by a couple of seconds.
 - **Mouse**: a program that takes the mouse, such as vim or htop, gets your clicks. Hold <kbd>Shift</kbd> to select or paste anyway.
-- **Remote limits**: a remote machine runs at most 10 terminal shells at once, the sessions sshd allows on one connection by default (`MaxSessions`).
-- **Remote shells**: they get `TERM=xterm-256color`, plus this machine's `LANG` and `LC_*` where the host's `AcceptEnv` allows. The command that starts the shell is POSIX, so a login shell of fish goes wrong with a folder whose name holds a backslash.
+- **Limits**: rho-ui runs at most 10 terminals at once on a machine, counting every session's there, so they leave room on its connection for reading files and diffs. Close one to open another.
 
 ## Browser
 

@@ -1,9 +1,7 @@
-//! The ssh connections to a host: one for the daemon's socket and every
-//! script, and one more for the terminals' shells, made when the first
-//! terminal opens ([`Purpose`]). A connection costs a key signature, which an agent
-//! such as 1Password's asks the user to approve, so rho-ui makes one of
-//! each per host, keeps it while anything uses it, and for [`LINGER`]
-//! after, for the next user to take.
+//! The ssh connection to a host, for the daemon's socket and every script.
+//! A connection costs a key signature, which an agent such as 1Password's
+//! asks the user to approve, so rho-ui makes one per host, keeps it while
+//! anything uses it, and for [`LINGER`] after, for the next user to take.
 //!
 //! The daemon's connection has a heartbeat ([`crate::heartbeat`]): a connection
 //! nothing has moved over for a while is stalled, as on a plane's wifi,
@@ -59,7 +57,7 @@ const KEEPALIVE_MAX: usize = 3;
 /// OpenSSH's sshd sends a transcript's JSON in two thirds of them. A
 /// daemon that compresses its own stream (zstd, `daemon.rs`'s
 /// `Reach::Remote`) sends it in a third, which zlib then barely shrinks;
-/// zlib stays for the rest, scripts, terminals, and a daemon that sends
+/// zlib stays for the rest, scripts and a daemon that sends
 /// plain lines. `zlib@openssh.com`, OpenSSH's default, starts only once
 /// signed in, so nothing a host sends before then is decompressed; `none`
 /// last, for a host that has neither.
@@ -93,14 +91,8 @@ const LINGER: Duration = Duration::from_secs(600);
 /// The session channels sshd allows open at once on one connection: the
 /// default of its `MaxSessions` (`sshd_config(5)`: "open shell, login or
 /// subsystem (e.g. sftp) sessions"; the daemon's `direct-streamlocal`
-/// channel isn't one). Each script and each terminal takes one.
+/// channel isn't one). Each script takes one.
 const SSHD_SESSIONS: usize = 10;
-
-/// The most terminals' shells open at once on one remote machine: all of
-/// sshd's default `MaxSessions` on the terminals' own connection, so they
-/// never take a session a script needs. A host whose `MaxSessions` is
-/// lower refuses past it, and that error names it.
-pub const MAX_SHELLS: usize = SSHD_SESSIONS;
 
 /// The most scripts running at once on one connection; one past it waits
 /// for another to end. Half of sshd's sessions, because sshd goes on
@@ -115,28 +107,11 @@ pub const MAX_SHELLS: usize = SSHD_SESSIONS;
 /// so sshd may still refuse one, with an error that names `MaxSessions`.
 pub(super) const SCRIPTS_AT_ONCE: usize = SSHD_SESSIONS / 2;
 
-/// What a connection to a host carries. Scripts burst to a handful of
-/// sessions at once as a session's turn ends, and a terminal pane keeps a
-/// shell for each session it has shown, so the two sharing sshd's 10
-/// sessions would leave each too few.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Purpose {
-    /// The daemon's socket and every script.
-    Daemon,
-    /// The terminals' shells.
-    Terminals,
-}
-
 /// A signed-in ssh connection to a host.
 pub(super) struct Connection {
     /// The destination the user named, for messages and `ssh` commands.
     host: String,
-    /// How it was reached, to reach the host again so for another
-    /// [`Purpose`].
-    resolved: Resolved,
     handle: Handle<Verifier>,
-    /// A permit for each terminal's shell open on it, of [`MAX_SHELLS`].
-    shells: Arc<Semaphore>,
     /// A permit for each script's session open on it, of
     /// [`SCRIPTS_AT_ONCE`].
     scripts: Arc<Semaphore>,
@@ -189,9 +164,9 @@ impl Drop for Lease {
     }
 }
 
-/// A lease on the open connection to `host` for `purpose`, opening one if
-/// none is: with `route`, else as `ssh -G` resolves the host. Callers for
-/// one host and purpose wait on one another, so they share one
+/// A lease on the open connection to `host`, opening one if none is: with
+/// `route`, else as `ssh -G` resolves the host. Callers for one host wait
+/// on one another, so they share one
 /// connection, and the user approves one signature; others don't wait.
 /// A stalled connection isn't shared: the next lease opens a fresh one
 /// beside it. A connection with a `heartbeat`, as the daemon's, can
@@ -204,10 +179,9 @@ impl Drop for Lease {
 pub(super) async fn shared(
     host: &str,
     route: Option<&Resolved>,
-    purpose: Purpose,
     heartbeat: Option<Heartbeat>,
 ) -> Result<Lease, DaemonError> {
-    let slot = slot(host, purpose);
+    let slot = slot(host);
     let mut held = slot.lock().await;
     if let Some(open) = held
         .upgrade()
@@ -254,18 +228,17 @@ impl Beating for Connection {
     }
 }
 
-/// Where one host's connection for one purpose is found while anything
-/// holds it.
+/// Where one host's connection is found while anything holds it.
 type Slot = Arc<tokio::sync::Mutex<Weak<Connection>>>;
 
-/// `host`'s slot for `purpose`, one for the life of the process.
-fn slot(host: &str, purpose: Purpose) -> Slot {
-    static SLOTS: OnceLock<Mutex<HashMap<(String, Purpose), Slot>>> = OnceLock::new();
+/// `host`'s slot, one for the life of the process.
+fn slot(host: &str) -> Slot {
+    static SLOTS: OnceLock<Mutex<HashMap<String, Slot>>> = OnceLock::new();
     let mut slots = SLOTS
         .get_or_init(Mutex::default)
         .lock()
         .expect("the connection slots' mutex is never held across a panic");
-    Arc::clone(slots.entry((host.to_owned(), purpose)).or_default())
+    Arc::clone(slots.entry(host.to_owned()).or_default())
 }
 
 /// What connecting reads from disk, read before it starts so the I/O
@@ -354,9 +327,7 @@ impl Connection {
             })?;
         Ok(Self {
             host: host.to_owned(),
-            resolved: resolved.clone(),
             handle,
-            shells: Arc::new(Semaphore::new(MAX_SHELLS)),
             scripts: Arc::new(Semaphore::new(SCRIPTS_AT_ONCE)),
             pulse,
             leases: AtomicUsize::new(0),
@@ -380,11 +351,6 @@ impl Connection {
         &self.host
     }
 
-    /// How it was reached.
-    pub(super) fn resolved(&self) -> &Resolved {
-        &self.resolved
-    }
-
     /// Whether the connection is gone, as after a link died.
     pub(super) fn is_closed(&self) -> bool {
         self.handle.is_closed()
@@ -392,8 +358,8 @@ impl Connection {
 
     /// Opens a session channel, for one command: its reading half, and its
     /// writing half, which closes the channel when dropped. The channel
-    /// holds `slot`, from [`Self::script_slot`] or [`Self::shell_slot`],
-    /// until it has been told to close.
+    /// holds `slot`, from [`Self::script_slot`], until it has been told to
+    /// close.
     ///
     /// The open runs in a task of its own, to its end whether or not the
     /// caller still waits. russh can't take back a channel it has asked
@@ -445,24 +411,6 @@ impl Connection {
             .acquire_owned()
             .await
             .expect("nothing closes the scripts' semaphore")
-    }
-
-    /// A slot for one more terminal's shell, of [`MAX_SHELLS`]; the
-    /// shell's channel holds it ([`Self::session`]) until it is told to
-    /// close. sshd frees the shell's session a moment later, once the
-    /// shell has gone, so a terminal opened at once in its place may meet
-    /// sshd's own refusal, whose error names `MaxSessions` too.
-    ///
-    /// # Errors
-    ///
-    /// Says why, for the user, when every slot is held.
-    pub(super) fn shell_slot(&self) -> Result<OwnedSemaphorePermit, String> {
-        Arc::clone(&self.shells).try_acquire_owned().map_err(|_| {
-            format!(
-                "At most {MAX_SHELLS} terminals can run on {}. Close a terminal to open another.",
-                self.host,
-            )
-        })
     }
 
     /// A stream to the Unix socket `socket` on the host, such as the Rho

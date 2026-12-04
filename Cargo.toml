@@ -49,8 +49,9 @@ rust-version = "1.98"
 # view (`rho/browser/viewport`, `rho/browser/control`'s `viewport`), and
 # says which viewport each frame shows. 1.12 asks a daemon whether a
 # newer rho is out (`rho/daemon/update/check`, the `daemon_update_check`
-# hello feature), runs a terminal's shell on its machine, and reads the
-# bridge's pairing string.
+# hello feature), runs a terminal's shell on its machine, reads its output
+# with reads queued behind one another and names its foreground program,
+# and reads the bridge's pairing string.
 rho-protocol = "1.12.0"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.11.0", features = ["syntect"] }
@@ -147,7 +148,9 @@ debug = false
 
 # rho-protocol 1.12.0 from rho main (matthewyjiang/rho#2297 and #2298:
 # `rho/daemon/update/check`; #2301: a terminal's shell on the daemon's
-# machine; #2295: the bridge pairing string), until a rho release
-# publishes it.
+# machine; #2295: the bridge pairing string; #2309: a host stream's reads
+# queued behind one another; #2310: the program in a shell's foreground;
+# #2305: a page's cursor; #2311: the daemon's machine in its hello), until
+# a rho release publishes it.
 [patch.crates-io]
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "186c031b91be9df7839602ef6438a96682720a6e" }
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "1ed1ddc5e9deb513098508507af74867cc988bb6" }

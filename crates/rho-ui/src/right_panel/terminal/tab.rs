@@ -18,7 +18,7 @@ use gpui_kit::{
     Subscription, WeakEntity, Window,
 };
 
-use super::{ShellExited, TerminalPane, TerminalShell, TerminalView};
+use super::{ShellExited, TerminalPane, TerminalView};
 use crate::{machines::Place, right_panel::TerminalShortcut, workspaces::Workspaces};
 
 /// What a pane of a terminal tab does, from its menu or a shortcut.
@@ -126,7 +126,6 @@ struct Pane {
 /// The view of one Terminal tab of [`crate::right_panel::RightPanel`].
 pub(crate) struct TerminalTab {
     workspaces: Entity<Workspaces>,
-    shell: TerminalShell,
     /// The session's folder, where each pane's shell starts.
     place: Place,
     layout: Layout,
@@ -147,7 +146,6 @@ impl TerminalTab {
     /// A tab of one pane, with a terminal in `place`, its session's folder.
     pub(crate) fn new(
         workspaces: Entity<Workspaces>,
-        shell: TerminalShell,
         place: Place,
         window: &Window,
         cx: &mut Context<'_, Self>,
@@ -155,7 +153,6 @@ impl TerminalTab {
         let first = PaneId(0);
         let mut this = Self {
             workspaces,
-            shell,
             place,
             layout: Layout::Pane(first),
             panes: Vec::new(),
@@ -169,9 +166,8 @@ impl TerminalTab {
     }
 
     fn new_pane(&self, id: PaneId, window: &Window, cx: &mut Context<'_, Self>) -> Pane {
-        let (workspaces, shell) = (self.workspaces.clone(), self.shell.clone());
-        let place = self.place.clone();
-        let view = cx.new(|cx| TerminalPane::new(workspaces, shell, place, cx));
+        let (workspaces, place) = (self.workspaces.clone(), self.place.clone());
+        let view = cx.new(|_| TerminalPane::new(workspaces, place));
         let subscriptions = [
             cx.observe(&view, |_, _, cx| cx.notify()),
             cx.subscribe_in(&view, window, move |tab, _, _: &ShellExited, window, cx| {
@@ -256,7 +252,7 @@ impl TerminalTab {
         match command {
             PaneCommand::Split(axis) => {
                 let new = PaneId(self.next_id);
-                if self.layout.split(id, new, axis) {
+                if !self.full(cx) && self.layout.split(id, new, axis) {
                     self.next_id += 1;
                     let pane = self.new_pane(new, window, cx);
                     self.panes.push(pane);
@@ -320,6 +316,13 @@ impl TerminalTab {
         self.terminal(self.active, cx)
     }
 
+    /// Whether its machine runs as many terminals as rho-ui allows
+    /// ([`rho_ui_core::MAX_SHELLS`]), so it splits no more.
+    fn full(&self, cx: &App) -> bool {
+        let workspaces = self.workspaces.read(cx);
+        workspaces.terminal_refusal(&self.place.machine).is_some()
+    }
+
     /// How many panes the tab has, for UI tests.
     #[cfg(test)]
     pub(crate) fn pane_count(&self) -> usize {
@@ -333,10 +336,12 @@ impl TerminalTab {
         let selected = terminal
             .as_ref()
             .is_some_and(|view| view.read(cx).selected_text().is_some());
+        let full = tab.upgrade().is_some_and(|tab| tab.read(cx).full(cx));
         let command = |label: &'static str, icon: Icon, command: PaneCommand| {
             let tab = tab.clone();
             PopupMenuItem::new(label)
                 .icon(icon)
+                .disabled(full && matches!(command, PaneCommand::Split(_)))
                 .action(Box::new(TerminalShortcut::Pane(command)))
                 .on_click(move |_, window, cx| {
                     let _ = tab.update(cx, |tab, cx| tab.run(command, id, window, cx));

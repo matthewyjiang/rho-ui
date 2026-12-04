@@ -316,17 +316,25 @@ pub(crate) struct Lookup {
 /// Why a machine that isn't connected can't be read.
 const UNREAD: &str = "The machine isn't connected.";
 
-/// Why a machine's files and folders can't be read through its daemon.
+/// The rho that first reads files, runs `gh` and fetches pictures for
+/// rho-ui through its daemon.
+pub(crate) const HOST_RHO: &str = "3.11";
+
+/// The rho that first runs a terminal's shell through its daemon.
+pub(crate) const SHELL_RHO: &str = "3.12";
+
+/// Why a machine's files and folders, or its terminals, can't be reached
+/// through its daemon.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NoHost {
     /// Its daemon isn't connected.
     Unconnected,
-    /// Its rho is from before the daemon read files, ran `gh` and fetched
-    /// pictures for rho-ui (rho 3.11): the machine, by its label, and the
-    /// version it runs.
+    /// Its rho is from before the rho the feature `needs`, [`HOST_RHO`] or
+    /// [`SHELL_RHO`]: the machine, by its label, and the version it runs.
     Older {
         machine: SharedString,
         version: SharedString,
+        needs: &'static str,
     },
 }
 
@@ -334,9 +342,11 @@ impl std::fmt::Display for NoHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unconnected => f.write_str(UNREAD),
-            Self::Older { machine, version } => {
-                write!(f, "Needs rho 3.11 · {machine} runs {version}")
-            }
+            Self::Older {
+                machine,
+                version,
+                needs,
+            } => write!(f, "Needs rho {needs} · {machine} runs {version}"),
         }
     }
 }
