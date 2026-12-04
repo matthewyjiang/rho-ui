@@ -753,6 +753,14 @@ impl ComposerMode {
     }
 }
 
+/// The narrowest the footer's trailing controls (the MCP mark, the context
+/// ring and the model) get, in rems: 176px at the default scale, a few
+/// letters of the model before "· Medium ⌄" beside the ring. In a pane at
+/// its narrowest ([`crate::right_panel::MIN_PANE_REMS`]) the footer has
+/// 422px; attach, "Supervised", Stop and the gaps take 227px of it, so this
+/// floor is only reached in a pane squeezed below that.
+const TRAILING_LEAST_REMS: f32 = 11.;
+
 #[derive(IntoElement)]
 pub(crate) struct Composer {
     state: Entity<ComposerState>,
@@ -1162,16 +1170,20 @@ impl RenderOnce for Composer {
                     // A browser's file chooser gives the page's files, not
                     // the machine's paths a prompt names; paste still works.
                     .children(cfg!(not(target_family = "wasm")).then_some(attach))
+                    // Never narrower than the leading controls: in a narrow
+                    // pane the trailing ones give way instead.
+                    .child(h_flex().flex_1().children(self.leading))
                     .child(
+                        // Right-aligned, so the room the floor adds to short
+                        // settings sits against the spacer, unseen.
                         h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .children(self.leading),
+                            .justify_end()
+                            .gap(space::SIBLING)
+                            .min_w(rems(TRAILING_LEAST_REMS))
+                            .children(self.status)
+                            .children(self.usage)
+                            .children(self.trailing),
                     )
-                    .children(self.status)
-                    .children(self.usage)
-                    .children(self.trailing)
                     .child(action),
             );
         v_flex().w_full().gap_2().children(refusal).child(input_box)
