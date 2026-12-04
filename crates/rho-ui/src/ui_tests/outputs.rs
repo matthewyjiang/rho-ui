@@ -1,0 +1,171 @@
+//! Big tool output that a remote machine's daemon leaves out of a
+//! session's events until a step that shows it opens. Unix only: the fake
+//! sshd runs the machine's `rho`, a shell script.
+
+#![cfg(unix)]
+
+use rho_ui_core::{
+    fake_daemon::{OldOutputs, ToolOutputs},
+    Session, ToolContent,
+};
+
+use super::reconnect::open_old_on_box;
+use super::*;
+
+/// On a remote machine, a step's big image and diff come only once the
+/// step opens, each in its own frame with its size while it comes. A
+/// failed fetch says so with a Retry, and one Retry fetches every failed
+/// item again.
+#[test]
+fn a_remote_steps_big_output_comes_as_the_step_opens() {
+    let (_dir, remote, _sshd, mut ui) = open_old_on_box("outputs", big_outputs());
+    assert_eq!(
+        deferred(&ui.session()),
+        3,
+        "the image, the diff and the edit's receipt came deferred",
+    );
+    assert_eq!(remote.output_reads(), 0, "nothing is fetched while closed");
+
+    remote.hold(Answers::ToolOutputs);
+    let [read, edit] = open_steps(&mut ui);
+    ui.wait_until("the read's placeholder", |window, _, _| {
+        is_visible(window, id(format!("deferred-{read}-0")))
+    });
+    ui.wait_until("both fetches", |_, _, _| {
+        remote.waiting(Answers::ToolOutputs) == 2
+    });
+    ui.shot("loading");
+
+    remote.tool_outputs(ToolOutputs::Failing);
+    remote.release(Answers::ToolOutputs);
+    for ix in [read, edit] {
+        ui.wait_until("each item failed", |window, _, _| {
+            is_visible(window, id(format!("deferred-{ix}-0-retry")))
+        });
+    }
+    ui.shot("failed");
+
+    remote.tool_outputs(ToolOutputs::Served);
+    ui.act(|window, cx| window.click(id(format!("deferred-{read}-0-retry")), cx));
+    ui.wait_for_session("both items fetched", |session| deferred(session) == 1);
+    ui.wait_until("the image in its step", |window, _, _| {
+        is_visible(window, id(format!("step-{read}-image-0")))
+            && !is_visible(window, id(format!("deferred-{edit}-0")))
+    });
+    ui.shot("loaded");
+}
+
+/// Items on their way when the link stalls are asked for again over the
+/// fresh link that takes over, which resumes the session rather than
+/// replaying it: no Retry needed.
+#[test]
+fn a_fetch_cut_off_by_a_stall_goes_again_over_the_fresh_link() {
+    let (_dir, remote, sshd, mut ui) = open_old_on_box("outputs-stall", big_outputs());
+    remote.hold(Answers::ToolOutputs);
+    let [read, edit] = open_steps(&mut ui);
+    ui.wait_until("both fetches", |_, _, _| {
+        remote.waiting(Answers::ToolOutputs) == 2
+    });
+
+    sshd.stall();
+    ui.wait_until("following again over a fresh link", |_, _, _| {
+        remote.attaches("old") == 2
+    });
+    // One at a time: the first waits on the hold.
+    ui.wait_until("asked again", |_, _, _| remote.output_reads() == 3);
+    assert_eq!(remote.tails("old"), 1, "it resumed rather than replayed");
+    remote.release(Answers::ToolOutputs);
+    ui.wait_for_session("both items fetched", |session| deferred(session) == 1);
+    ui.wait_until("the image in its step", |window, _, _| {
+        is_visible(window, id(format!("step-{read}-image-0")))
+            && !is_visible(window, id(format!("deferred-{edit}-0")))
+    });
+}
+
+/// An item the daemon no longer holds says so, with no Retry: asking
+/// again can't bring it back. Text a card shows in its place isn't asked
+/// for at all.
+#[test]
+fn output_the_daemon_dropped_says_it_is_gone() {
+    let (_dir, remote, _sshd, mut ui) = open_old_on_box("outputs-gone", big_outputs());
+    remote.tool_outputs(ToolOutputs::Gone);
+    let steps = open_steps(&mut ui);
+    for ix in steps {
+        ui.wait_until("the item gone", |window, _, _| {
+            window
+                .try_find(id(format!("deferred-{ix}-0")))
+                .and_then(|item| item.label().map(|label| label == "No longer available"))
+                .unwrap_or(false)
+        });
+    }
+    ui.act(|window, _| {
+        let retry = window.try_find(id(format!("deferred-{}-0-retry", steps[0])));
+        assert!(retry.is_none(), "no Retry");
+    });
+    assert_eq!(
+        remote.output_reads(),
+        2,
+        "the edit's receipt, which its card shows instead, isn't fetched",
+    );
+    ui.shot("gone");
+}
+
+/// The element id `text`.
+fn id(text: String) -> ElementId {
+    ElementId::Name(text.into())
+}
+
+/// "old" ending with a turn whose read and edit carry a big image and a
+/// big diff.
+fn big_outputs() -> Script {
+    Script {
+        old_outputs: OldOutputs::Big,
+        ..Script::default()
+    }
+}
+
+/// How many items of the session's steps came deferred.
+fn deferred(session: &Session) -> usize {
+    session
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Tool(tool) => Some(tool.content()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|content| matches!(content, ToolContent::Deferred(_)))
+        .count()
+}
+
+/// Opens the last turn, its work row and the details of its read and edit steps, and
+/// returns their entry indexes.
+fn open_steps(ui: &mut Harness) -> [usize; 2] {
+    let session = ui.session();
+    let ix = |id: &str| {
+        session
+            .entries()
+            .iter()
+            .position(|entry| matches!(entry, Entry::Tool(tool) if tool.id() == id))
+            .expect("the step")
+    };
+    let steps = [ix("t-big-read"), ix("t-big-edit")];
+    ui.toggle_turn("worked-0");
+    // Both steps sit in one work row, under its summary.
+    let row = id(format!("work-{}", steps[0]));
+    ui.wait_until("the work row", |window, _, _| {
+        is_visible(window, row.clone())
+    });
+    ui.act(|window, cx| window.within(row).click("work-summary", cx));
+    for step in steps {
+        ui.wait_until("the step", |window, _, _| {
+            is_visible(window, id(format!("step-{step}")))
+        });
+        ui.act(|window, cx| {
+            window
+                .within(id(format!("step-{step}")))
+                .click("step-line", cx);
+        });
+    }
+    steps
+}

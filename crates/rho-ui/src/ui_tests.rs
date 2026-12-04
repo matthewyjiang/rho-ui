@@ -86,6 +86,7 @@ mod message_times;
 mod models;
 mod older;
 mod onboarding;
+mod outputs;
 mod panel_focus;
 mod path_links;
 mod plugins;

@@ -2110,3 +2110,112 @@ fn a_call_is_a_browsers_by_its_card() {
         .collect();
     assert_eq!(lines, [(false, "find"), (true, "drag")]);
 }
+
+/// A fetched item fills the place its ref names, and fills it again when
+/// a reattach replays the call deferred, and when a page of older history
+/// brings it back, so the view needn't fetch it twice.
+#[test]
+fn a_fetched_item_fills_its_call_again_after_a_replay_and_in_a_page() {
+    let call = || {
+        json!({"type": "tool_call", "id": "c1", "title": "read_file(log)",
+            "kind": "read", "status": "completed",
+            "content": [{"type": "deferred", "kind": "text", "bytes": 20_000, "item": "t1.ab"}]})
+    };
+    let shown = |session: &Session| {
+        let tool = session
+            .entries()
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::Tool(tool) => Some(tool),
+                _ => None,
+            })
+            .expect("the call");
+        match tool.content() {
+            [ToolContent::Text(text)] => Some(text.clone()),
+            [ToolContent::Deferred(_)] => None,
+            other => panic!("one item: {other:?}"),
+        }
+    };
+    let mut session = session();
+    session.attached(attach_response(JobState::Idle, 1));
+    session.apply(update(call()));
+    assert_eq!(shown(&session), None, "deferred until fetched");
+
+    let item = OutputRef(rho_protocol::ToolOutputRef::new("t1.ab"));
+    let fetched = FetchedOutput(rho_protocol::ToolContent::Text {
+        text: "the log".to_owned(),
+    });
+    assert_eq!(session.fill_output(&item, fetched), [0]);
+    assert_eq!(shown(&session).as_deref(), Some("the log"));
+
+    session.reattach();
+    session.attached(attach_response(JobState::Idle, 1));
+    session.apply(update(call()));
+    assert_eq!(shown(&session).as_deref(), Some("the log"), "replayed");
+
+    // A windowed reset leaves the call out, for a page to bring back.
+    session.reattach();
+    let mut windowed = attach_response(JobState::Idle, 1);
+    windowed.0.earlier = Some(EntryId::new("e0"));
+    session.attached(windowed);
+    session.apply(SessionUpdate {
+        after_entry: Some(EntryId::new("e0")),
+        ..update(json!({"type": "user_message", "message": "u1",
+            "content": [{"type": "text", "text": "u1"}]}))
+    });
+    let through = session
+        .earlier()
+        .cloned()
+        .expect("the window left the call out");
+    let page = SessionHistoryResponse::new(
+        vec![HistoryEvent::new(serde_json::from_value(call()).unwrap())],
+        None,
+    );
+    assert_eq!(
+        session.prepend_history(HistoryPage::from_wire(through, page)),
+        Some(1)
+    );
+    assert_eq!(shown(&session).as_deref(), Some("the log"), "paged in");
+}
+
+/// A moved file's two diffs, both deferred, show as one rename once both
+/// are fetched, as they would have sent whole.
+#[test]
+fn a_moved_files_fetched_diffs_pair_up_as_one_move() {
+    let mut session = session();
+    session.attached(attach_response(JobState::Idle, 1));
+    session.apply(update(
+        json!({"type": "tool_call", "id": "c1", "title": "apply_patch",
+        "kind": "edit", "status": "completed",
+        "content": [
+            {"type": "deferred", "kind": "diff", "bytes": 20_000, "item": "t1.old"},
+            {"type": "deferred", "kind": "diff", "bytes": 20_000, "item": "t1.new"},
+            {"type": "moved", "from": "/w/old.rs", "path": "/w/new.rs"}]}),
+    ));
+    let old = rho_protocol::ToolContent::Diff {
+        path: PathBuf::from("/w/old.rs"),
+        old_text: Some("fn walk() {}\n".to_owned()),
+        new_text: String::new(),
+        deleted: true,
+    };
+    let new = rho_protocol::ToolContent::Diff {
+        path: PathBuf::from("/w/new.rs"),
+        old_text: None,
+        new_text: "fn walk() {}\n".to_owned(),
+        deleted: false,
+    };
+    for (item, diff) in [("t1.old", old), ("t1.new", new)] {
+        let item = OutputRef(rho_protocol::ToolOutputRef::new(item));
+        session.fill_output(&item, FetchedOutput(diff));
+    }
+    let [Entry::Tool(tool)] = session.entries() else {
+        panic!("one call");
+    };
+    match tool.content() {
+        [ToolContent::Diff { path, patch }] => {
+            assert_eq!(path, &PathBuf::from("/w/new.rs"));
+            assert!(patch.contains("rename from"), "{patch}");
+        }
+        other => panic!("one move: {other:?}"),
+    }
+}

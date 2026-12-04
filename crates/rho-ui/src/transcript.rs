@@ -24,6 +24,7 @@ mod child_card;
 pub(crate) mod find;
 pub(crate) mod moves;
 mod older;
+mod outputs;
 mod viewport;
 
 pub(crate) use viewport::Viewport;
@@ -75,7 +76,11 @@ use crate::{
     surface_view::Surfaces,
     turn_times::TurnTimes,
     usage,
-    work::{self, BodyView, Browsing, DiffView, Disclosure, Fold, FoldHandler, Header, WorkRow},
+    work::{
+        self,
+        deferred::{Fetches, OutputRetry, Outputs},
+        BodyView, Browsing, DiffView, Disclosure, Fold, FoldHandler, Header, WorkRow,
+    },
     workspaces::Workspaces,
 };
 pub(crate) use child_card::{Linked, LinkedPr};
@@ -259,6 +264,8 @@ pub(crate) struct Handlers {
     pub(crate) moves: MoveHandler,
     /// The older-history row's Retry.
     pub(crate) retry_older: RetryHandler,
+    /// A deferred item's Retry, for every failed one.
+    pub(crate) retry_outputs: OutputRetry,
 }
 
 /// Builds the content of the scroller's item at a [`Place`]:
@@ -361,6 +368,8 @@ pub(crate) struct Transcript {
     diffs: Vec<DiffView>,
     /// Text views of steps' Markdown details, made when they first open.
     bodies: Vec<BodyView>,
+    /// Where the deferred items of the open steps stand.
+    outputs: Outputs,
     /// What the find bar found.
     find: Find,
     /// Per entry: a user message's attachments, or a tool's images, ready
@@ -415,6 +424,7 @@ impl Transcript {
             browsing: Browsing::default(),
             diffs: Vec::new(),
             bodies: Vec::new(),
+            outputs: Outputs::new(),
             find: Find::default(),
             attachments: Vec::new(),
             markdown: Vec::new(),
@@ -1491,6 +1501,10 @@ impl Transcript {
                         open: &handlers.open,
                         phase,
                         browsing: &self.browsing,
+                        fetches: Fetches {
+                            outputs: &self.outputs,
+                            retry: &handlers.retry_outputs,
+                        },
                         on_fold,
                     },
                     cx,
@@ -1634,7 +1648,7 @@ fn previews(entry: &Entry) -> Vec<Preview> {
             .iter()
             .filter_map(|content| match content {
                 ToolContent::Image(image) => Preview::of_image(image),
-                ToolContent::Text(_) | ToolContent::Diff { .. } => None,
+                ToolContent::Text(_) | ToolContent::Diff { .. } | ToolContent::Deferred(_) => None,
             })
             .collect(),
         _ => Vec::new(),
@@ -1651,7 +1665,7 @@ fn shows_images_of(previews: &[Preview], entry: &Entry) -> bool {
     let images = || {
         tool.content().iter().filter_map(|content| match content {
             ToolContent::Image(image) => Some(image),
-            ToolContent::Text(_) | ToolContent::Diff { .. } => None,
+            ToolContent::Text(_) | ToolContent::Diff { .. } | ToolContent::Deferred(_) => None,
         })
     };
     previews.len() == images().count()

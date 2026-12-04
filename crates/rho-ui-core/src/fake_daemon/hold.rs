@@ -36,6 +36,9 @@ pub enum Answers {
     /// `rho/mcp/probe`, answered once released, as a slow server's start
     /// is.
     McpProbes,
+    /// `rho/session/tool_output`, answered once released, as a big item
+    /// comes late over a slow link.
+    ToolOutputs,
     /// `rho/session/mcp/catalog`, listed once released, as a slow
     /// server's listing is.
     McpCatalog,
@@ -61,7 +64,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 12]);
+pub(super) struct Holds([Hold; 13]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -78,6 +81,7 @@ impl Holds {
             Answers::BrowserStarts => 9,
             Answers::BrowserViewports => 10,
             Answers::HistoryPages => 11,
+            Answers::ToolOutputs => 12,
         };
         &self.0[index]
     }

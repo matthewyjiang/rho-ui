@@ -54,6 +54,7 @@ mod find_bar;
 mod handoff;
 mod history;
 mod older;
+mod outputs;
 pub(crate) use history::{HistoryShown, Moves};
 mod rewind_dialog;
 mod runtime;
@@ -131,7 +132,7 @@ use crate::{
         RetryHandler, Transcript,
     },
     usage::UsageRing,
-    work::{BrowserCalls, Browsing, Disclosure},
+    work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure},
     workspaces::{Workspace, WorkspaceRef},
     FindInTranscript, StopTurn,
 };
@@ -333,7 +334,8 @@ pub(crate) struct SessionView {
     /// How the session's events reach the view.
     link: Link,
     /// How many attaches have answered: a prompt's try that failed as the
-    /// connection ended goes again at once if one answered since it went.
+    /// connection ended goes again at once if one answered since it went,
+    /// and a tool output fetch's failure from before one is old news.
     attachments: u64,
     /// Background work the user asked to stop that still runs.
     stopping: Vec<BackgroundId>,
@@ -1126,6 +1128,7 @@ impl SessionView {
                 }
                 // As after a move of the conversation, which detaches.
                 self.history_attached(cx);
+                self.transcript.reattached();
                 self.attachments += 1;
             }
             // The connection ends next; the next one follows the session
@@ -1387,6 +1390,25 @@ impl SessionView {
         }
     }
 
+    /// Tells the transcript what the session's browser calls do now: wait
+    /// while a person drives it, and which of its tabs show.
+    fn sync_browsing(&mut self) {
+        let browser = self.session.browser();
+        // rho keeps a person driving through an unload or a crash.
+        let driving = browser.is_some_and(|browser| browser.driver == BrowserDriver::User);
+        let tabs = browser
+            .filter(|browser| browser.state == BrowserState::Running)
+            .map(|browser| browser.tabs.iter().map(|tab| tab.tab.clone()).collect());
+        self.transcript.set_browsing(Browsing {
+            calls: if driving {
+                BrowserCalls::Wait
+            } else {
+                BrowserCalls::Run
+            },
+            tabs: (!self.is_side()).then(|| tabs.unwrap_or_default()),
+        });
+    }
+
     /// Brings the scroller, settings, timers and sidebar up to date with
     /// `session`.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1411,22 +1433,10 @@ impl SessionView {
             self.sync_sessions(cx);
             self.find_pending(window, cx);
             self.page_on(window, cx);
+            self.fetch_outputs(window, cx);
             self.surfaces.sync(&mut self.session, window, cx);
             self.transcript.set_delay(self.session.delay());
-            let browser = self.session.browser();
-            // rho keeps a person driving through an unload or a crash.
-            let driving = browser.is_some_and(|browser| browser.driver == BrowserDriver::User);
-            let tabs = browser
-                .filter(|browser| browser.state == BrowserState::Running)
-                .map(|browser| browser.tabs.iter().map(|tab| tab.tab.clone()).collect());
-            self.transcript.set_browsing(Browsing {
-                calls: if driving {
-                    BrowserCalls::Wait
-                } else {
-                    BrowserCalls::Run
-                },
-                tabs: (!self.is_side()).then(|| tabs.unwrap_or_default()),
-            });
+            self.sync_browsing();
         }
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);
@@ -2662,13 +2672,14 @@ impl SessionView {
     fn transcript_handlers(view: &WeakEntity<Self>) -> Handlers {
         let act: ActionHandler = {
             let view = view.clone();
-            Rc::new(move |action, _, cx| {
+            Rc::new(move |action, window, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.transcript.act(
                         action,
                         this.loading.drawn(&this.session).unwrap_or_default(),
                         cx,
                     );
+                    this.fetch_outputs(window, cx);
                     cx.notify();
                 });
             })
@@ -2685,15 +2696,22 @@ impl SessionView {
                 let _ = view.update(cx, |this, cx| this.take_move(&action, window, cx));
             })
         };
+        let retry_older: RetryHandler = {
+            let view = view.clone();
+            Rc::new(move |window, cx| {
+                let _ = view.update(cx, |this, cx| this.retry_older(window, cx));
+            })
+        };
         let view = view.clone();
-        let retry_older: RetryHandler = Rc::new(move |window, cx| {
-            let _ = view.update(cx, |this, cx| this.retry_older(window, cx));
+        let retry_outputs: OutputRetry = Rc::new(move |window, cx| {
+            let _ = view.update(cx, |this, cx| this.retry_outputs(window, cx));
         });
         Handlers {
             act,
             open,
             moves,
             retry_older,
+            retry_outputs,
         }
     }
 

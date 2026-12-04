@@ -22,6 +22,7 @@
 
 mod children;
 mod history;
+mod output;
 
 use std::{
     path::{Path, PathBuf},
@@ -54,11 +55,11 @@ use crate::{
     streamed_reply::{MissingReply, StreamedReply},
     surface::{PlacedSurface, SurfaceRef},
     tool_card::ToolCard,
-    tool_diff,
 };
 
 pub use children::{CallLink, ChildCall, ChildResult, Wake};
 pub use history::{Earlier, HistoryPage};
+pub use output::{Deferred, FetchedOutput, OutputKind, OutputRef};
 
 /// An opaque event for one session. Only [`Session::apply`] reads it.
 #[derive(Clone, Debug)]
@@ -377,6 +378,9 @@ pub enum ToolContent {
         /// The change, from the texts the daemon sent.
         patch: String,
     },
+    /// A big text, image or diff the daemon left out, to fetch when it
+    /// shows.
+    Deferred(Deferred),
 }
 
 /// A tool rho ran, shown as a card.
@@ -393,6 +397,10 @@ pub struct ToolCall {
     /// What a call of one of rho's browser tools did, boxed: most calls
     /// aren't.
     browser: Option<Box<BrowserStep>>,
+    /// The content as the daemon sent it, while some of it is deferred and
+    /// not yet fetched: a fetched item goes back in here, so a move's two
+    /// diffs pair up again ([`Session::fill_output`]).
+    unfetched: Option<Vec<rho_protocol::ToolContent>>,
 }
 
 impl ToolCall {
@@ -1095,6 +1103,8 @@ pub struct Session {
     /// The newest saved entry before the ones shown, from a reset that
     /// opened with only the newest: see [`Self::prepend_history`].
     earlier: Option<Earlier>,
+    /// The deferred items fetched so far ([`Self::fill_output`]).
+    fetched: output::Fetched,
 }
 
 /// What [`Session`] follows of the turn under way, all of which goes when
@@ -1178,6 +1188,7 @@ impl Session {
             seq: Seq(0),
             saved: None,
             placed_surfaces: Vec::new(),
+            fetched: output::Fetched::new(),
             earlier: None,
         }
     }
@@ -2480,6 +2491,7 @@ impl Session {
                 link: None,
                 file: None,
                 browser: None,
+                unfetched: None,
             })));
             self.entries.len() - 1
         });
@@ -2492,7 +2504,6 @@ impl Session {
     fn update_tool(&mut self, update: ToolCallUpdate) -> usize {
         use rho_protocol::{ToolKind as Kind, ToolStatus as Status};
 
-        let workspace = self.workspace.clone();
         let (at, tool) = self.tool_mut(update.id.as_str());
         tool.read_browser_update(&update);
         if let Some(title) = update.title {
@@ -2529,6 +2540,7 @@ impl Session {
         // What a subagent's call showed as, which titles its card while
         // the sidebar has no title for it.
         let mut shown_as = None;
+        let mut content_sent = None;
         if let Some(content) = update.content {
             let mut kept = Vec::new();
             let mut link = None;
@@ -2562,7 +2574,7 @@ impl Session {
                     content => kept.push(content),
                 }
             }
-            tool.content = tool_diff::tool_contents(kept, workspace.as_deref());
+            content_sent = Some(kept);
             // Content replaces the call's whole content, its link included.
             tool.link = link;
             if let Some(step) = &mut tool.browser {
@@ -2571,6 +2583,9 @@ impl Session {
         }
         if let Some(display) = update.display {
             tool.card = Some(ToolCard::from_wire(display));
+        }
+        if let Some(content) = content_sent {
+            self.set_content(at, content);
         }
         if let Some((surface, messages)) = surface {
             self.show_surface(update.id.as_str(), surface, messages);

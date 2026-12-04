@@ -51,6 +51,8 @@ use crate::{
     },
 };
 
+pub(crate) mod deferred;
+
 /// Output past this many lines shows only its tail: a card's text and code
 /// bodies (a file a `read_file` shows is code), a call's text content when
 /// it has no card, and patches shown as text. Markdown and search bodies
@@ -453,6 +455,7 @@ pub(crate) struct WorkRow<'a> {
     pub(crate) open: &'a OpenHandler,
     pub(crate) phase: Phase,
     pub(crate) browsing: &'a Browsing,
+    pub(crate) fetches: deferred::Fetches<'a>,
     pub(crate) on_fold: FoldHandler,
 }
 
@@ -471,6 +474,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         open,
         phase,
         browsing,
+        fetches,
         on_fold,
     } = row;
     let live = phase == Phase::Live;
@@ -493,6 +497,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
                     sessions,
                     open,
                     browsing,
+                    fetches,
                 };
                 Some(step(entry.as_step()?, state, &on_fold, cx))
             })
@@ -564,6 +569,7 @@ struct StepState<'a> {
     sessions: &'a HashMap<SessionId, Linked>,
     open: &'a OpenHandler,
     browsing: &'a Browsing,
+    fetches: deferred::Fetches<'a>,
 }
 
 impl StepState<'_> {
@@ -741,6 +747,7 @@ fn details_body(step: Step<'_>, state: StepState<'_>, cx: &App) -> AnyElement {
                 this.child(tool_images(tool, ix, images))
             })
             .when_some(diff, |this, diff| this.child(diff.render(cx)))
+            .children(deferred::placeholders(tool, ix, state.fetches, cx))
             .into_any_element(),
     }
 }
@@ -1195,6 +1202,7 @@ fn has_details(tool: &ToolCall) -> bool {
     };
     shown
         || full_title(tool).is_some()
+        || deferred::shown(tool).next().is_some()
         || tool
             .content()
             .iter()
@@ -1262,7 +1270,7 @@ fn notes(tool: &ToolCall, ix: usize, find: &Find, cx: &App) -> Option<AnyElement
 fn content_texts(tool: &ToolCall) -> impl Iterator<Item = &str> {
     tool.content().iter().filter_map(|content| match content {
         ToolContent::Text(text) => Some(text.as_str()),
-        ToolContent::Diff { .. } | ToolContent::Image(_) => None,
+        ToolContent::Diff { .. } | ToolContent::Image(_) | ToolContent::Deferred(_) => None,
     })
 }
 
@@ -1316,6 +1324,8 @@ pub(crate) fn searched(step: Step<'_>) -> Vec<(Field, Cow<'_, str>)> {
                 (Field::Output(n), Cow::Borrowed(text.as_str()))
             }));
         }
+        // A deferred item's text isn't searched: find doesn't fetch it,
+        // so a match there is missed until its step opens.
         None => {
             let outputs = content_texts(tool).map(shown_tail).enumerate();
             texts.extend(outputs.map(|(n, text)| (Field::Output(n), Cow::Borrowed(text))));
@@ -1376,7 +1386,7 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
                         ))
                         .into_any_element(),
                 ),
-                ToolContent::Text(_) | ToolContent::Image(_) => None,
+                ToolContent::Text(_) | ToolContent::Image(_) | ToolContent::Deferred(_) => None,
             }),
     );
     (!parts.is_empty()).then(|| v_flex().gap_2().children(parts).into_any_element())

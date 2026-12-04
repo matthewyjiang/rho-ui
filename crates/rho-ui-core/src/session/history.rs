@@ -75,9 +75,12 @@ impl Session {
         let mut older = Session::new(self.id.clone());
         older.workspace.clone_from(&self.workspace);
         older.sync = Sync::Older;
+        // What was fetched fills the page's calls too.
+        older.fetched = std::mem::take(&mut self.fetched);
         for update in page.events {
             older.apply_event(update);
         }
+        self.fetched = std::mem::take(&mut older.fetched);
         let added = older.entries.len();
         let shown = &self.entries;
         older.placed_surfaces.retain(|placed| {
