@@ -206,6 +206,57 @@ fn a_plugin_change_reaches_mcp_and_hooks() {
     ui.shot("mcp-empty");
 }
 
+/// A row's details stay a few lines tall however much its plugin brings:
+/// `pstack`'s 31 skills are cut to the height of `scratch`'s row, which
+/// shows its four lines whole, and only a row that cuts a line offers
+/// Show all, whose dialog lists every skill.
+#[test]
+fn a_long_plugin_row_is_capped_and_shows_all_in_a_dialog() {
+    let mut ui = Harness::start("plugins-long", Script::default());
+    open_plugins(&mut ui, None);
+    let all = "plugin-details-user-pstack-all";
+    ui.wait_until("pstack's Show all", |window, _, _| {
+        window.try_find(all).is_some()
+    });
+    reveal(&mut ui, all);
+    ui.shot("capped");
+    ui.act(|window, _| {
+        let height = |id: &'static str| window.find(id).bounds().size.height;
+        let (pstack, scratch) = (
+            height("plugin-details-user-pstack"),
+            height("plugin-details-user-scratch"),
+        );
+        assert!(
+            pstack <= scratch,
+            "pstack's row is {pstack:?} tall, scratch's {scratch:?}"
+        );
+        for short in ["review", "scratch"] {
+            assert!(
+                window
+                    .try_find(SharedString::from(format!(
+                        "plugin-details-user-{short}-all"
+                    )))
+                    .is_none(),
+                "{short}'s lines fit, so it has no Show all"
+            );
+        }
+    });
+
+    ui.click(all);
+    let skills = "plugin-full-user-pstack-Skills";
+    ui.wait_until("the details dialog", |window, _, _| {
+        is_visible(window, skills)
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("all");
+    let pstack = listed(&ui, None, PluginScope::User, "pstack").expect("pstack is installed");
+    assert_eq!(
+        ui.label(skills),
+        Some(format!("Skills: {}", pstack.skills.join(", "))),
+        "the dialog has every skill"
+    );
+}
+
 /// Add plugin… installs a folder, and one whose name is taken only once
 /// the user chooses to replace it.
 #[test]
