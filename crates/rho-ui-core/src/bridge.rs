@@ -509,28 +509,88 @@ mod native {
             return Ok(());
         }
         // Reads this machine's interfaces and routes, and may send.
-        let readings = tokio::task::spawn_blocking(move || {
+        let trusted = target.trusted.clone();
+        let readings = tokio::task::spawn_blocking(move || read_networks(&private, &trusted))
+            .await
+            .map_err(|error| {
+                DaemonError::Unreachable(format!("couldn't read this machine's networks: {error}"))
+            })?;
+        judge(&target.trusted, host, readings)
+    }
+
+    /// How long the gateway of a trusted network is waited for while its
+    /// hardware address isn't resolved, as after an outage, once asked:
+    /// past Linux's second ARP request, a second after the first
+    /// (`retrans_time_ms`; other OSes unmeasured). The try would fail
+    /// otherwise, and rho-ui's redial try again a second after it began
+    /// (its `REDIAL_WAIT`), so waiting costs a redial little, and its
+    /// dial goes as soon as the gateway answers.
+    const ARP_WAIT: Duration = Duration::from_millis(1500);
+
+    /// How often the networks are read again meanwhile.
+    const ARP_POLL: Duration = Duration::from_millis(50);
+
+    /// The networks this machine reaches `private` on, once the gateway of
+    /// any `trusted` one that wasn't resolved answers, or [`ARP_WAIT`]
+    /// passes ([`settle`]).
+    fn read_networks(private: &[IpAddr], trusted: &[LocalNetwork]) -> Vec<Reading> {
+        let read = || {
             let interfaces = netdev::get_interfaces();
-            let readings: Vec<Reading> = private
+            private
                 .iter()
                 .map(|ip| read_network(&interfaces, *ip))
-                .collect();
-            for reading in &readings {
-                if let Reading::Unresolved {
-                    gateway: Some(gateway),
-                    ..
-                } = reading
-                {
-                    ask_for(*gateway);
-                }
-            }
+                .collect()
+        };
+        let polls = ARP_WAIT.as_millis() / ARP_POLL.as_millis();
+        let polls = u32::try_from(polls).unwrap_or(u32::MAX);
+        settle(read, trusted, ask_for, polls)
+    }
+
+    /// What `read` says once it has no gateway left to ask, or after
+    /// `polls` more reads, [`ARP_POLL`] apart. The gateway of a network
+    /// `trusted` with one, whose hardware address isn't resolved, as after
+    /// an outage, is asked for (`ask`) once: [`judge`] can't tell that
+    /// network until it answers. Another is judged as it reads.
+    fn settle(
+        mut read: impl FnMut() -> Vec<Reading>,
+        trusted: &[LocalNetwork],
+        mut ask: impl FnMut(SocketAddr),
+        polls: u32,
+    ) -> Vec<Reading> {
+        let to_ask = |readings: &[Reading]| -> Vec<SocketAddr> {
             readings
-        })
-        .await
-        .map_err(|error| {
-            DaemonError::Unreachable(format!("couldn't read this machine's networks: {error}"))
-        })?;
-        judge(&target.trusted, host, readings)
+                .iter()
+                .filter_map(|reading| match reading {
+                    Reading::Unresolved {
+                        subnet,
+                        gateway: Some(gateway),
+                    } if is_trusted_with_gateway(trusted, subnet) => Some(*gateway),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut readings = read();
+        let unresolved = to_ask(&readings);
+        if unresolved.is_empty() {
+            return readings;
+        }
+        unresolved.into_iter().for_each(&mut ask);
+        for _ in 0..polls {
+            std::thread::sleep(ARP_POLL);
+            readings = read();
+            if to_ask(&readings).is_empty() {
+                break;
+            }
+        }
+        readings
+    }
+
+    /// Whether the user trusts `subnet` behind some gateway: one it reads
+    /// with none can't be told from it.
+    fn is_trusted_with_gateway(trusted: &[LocalNetwork], subnet: &str) -> bool {
+        trusted
+            .iter()
+            .any(|known| known.subnet == subnet && known.gateway.is_some())
     }
 
     /// What this machine can tell of the local network it reaches an
@@ -573,11 +633,7 @@ mod native {
             let network = match reading {
                 Reading::On(network) => network,
                 Reading::Off => return unknown(),
-                Reading::Unresolved { subnet, .. }
-                    if trusted
-                        .iter()
-                        .any(|known| known.subnet == subnet && known.gateway.is_some()) =>
-                {
+                Reading::Unresolved { subnet, .. } if is_trusted_with_gateway(trusted, &subnet) => {
                     return unknown()
                 }
                 Reading::Unresolved { subnet, .. } => LocalNetwork {
@@ -932,6 +988,41 @@ mod native {
                 ),
                 Err(DaemonError::Offline(_))
             ));
+        }
+
+        /// The gateway of a trusted network left unresolved by an outage is
+        /// asked for once, and the dial waits for its answer rather than
+        /// fail the try; one that doesn't answer in time leaves the network
+        /// unresolved. Another network's is judged as it reads, at once.
+        #[test]
+        fn an_unresolved_gateway_is_waited_for() {
+            let bridge: IpAddr = "10.77.0.1".parse().expect("an address");
+            let dark = || read_network(&[interface(Some(OWN), Some([0; 6]))], bridge);
+            let lit = || read_network(&[interface(Some(OWN), Some(HOME_GATEWAY))], bridge);
+            let home =
+                LocalNetwork::parse("10.77.0.0/24 via 02:77:00:00:00:01").expect("a network");
+            let ask = [SocketAddr::new(bridge, 9)];
+            // The read that sees the gateway answer, of the polls allowed,
+            // on a network trusted as `home`, or not at all.
+            for (answered_on, polls, trusted, settled, asked_for) in [
+                (3, 5, Some(&home), lit(), &ask[..]),
+                (3, 1, Some(&home), dark(), &ask[..]),
+                (3, 5, None, dark(), &[][..]),
+            ] {
+                let mut reads = 0;
+                let mut asked = Vec::new();
+                let readings = settle(
+                    || {
+                        reads += 1;
+                        vec![if reads >= answered_on { lit() } else { dark() }]
+                    },
+                    trusted.map(std::slice::from_ref).unwrap_or_default(),
+                    |gateway| asked.push(gateway),
+                    polls,
+                );
+                assert_eq!(readings, vec![settled]);
+                assert_eq!(asked, asked_for);
+            }
         }
 
         /// A LAN whose gateway never answers, or that has none, as a lab's

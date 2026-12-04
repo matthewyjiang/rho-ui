@@ -17,13 +17,14 @@ use rho_ui_core::{Daemon, DaemonError, DaemonEvents};
 use super::{pump, RhoApp};
 use crate::machines::{Down, Hold, MachineId, MachineStatus};
 
-/// How long rho-ui waits to dial a machine again after the network failed
-/// a try ([`DaemonError::Offline`]). A try into a link that is down fails
-/// at once (no route, no name), or after the ssh connect's own deadline,
-/// which puts a fresh SYN on the link every few seconds meanwhile; a
-/// second bounds how often a dead link is tried, and adds at most that to
-/// a recovery that took 9 to 17 s after a 20 or 75 s blackout on emulated
-/// plane wifi (GEO, 380 ms each way), most of it signing in again.
+/// How often rho-ui tries a machine again while the network fails its
+/// tries ([`DaemonError::Offline`]), counted from when each began. A try
+/// into a link that is down fails at once (no route, no name), and waits
+/// out the rest of this; or it dials until its connect's deadline, which
+/// puts a SYN on the link every second or few meanwhile (each second on
+/// Linux 6.8), and the next try follows at once, so a link that returns
+/// between them isn't left waiting a second more. A second bounds how
+/// often a dead link is tried.
 pub(crate) const REDIAL_WAIT: Duration = Duration::from_secs(1);
 
 /// What a redial does with a failure the network didn't cause, such as a
@@ -57,15 +58,17 @@ impl RhoApp {
         };
         let (id, epoch) = (machine.clone(), connection.epoch);
         let task: Task<()> = cx.spawn_in(window, async move |this, cx| loop {
+            // Counts from now, while the try runs.
+            let pause = cx.background_executor().timer(REDIAL_WAIT);
             let error = match Daemon::connect_running(target.clone()).await {
                 Ok((daemon, events)) => {
                     let _ = this.update_in(cx, |this, window, cx| {
-                        this.take_over(&id, epoch, daemon, events, window, cx);
+                        this.take_over(&id, epoch, &daemon, events, window, cx);
                     });
                     return;
                 }
                 Err(DaemonError::Offline(_)) => {
-                    cx.background_executor().timer(REDIAL_WAIT).await;
+                    pause.await;
                     continue;
                 }
                 Err(error) => error,
@@ -229,7 +232,7 @@ impl RhoApp {
         &mut self,
         machine: &MachineId,
         epoch: u64,
-        daemon: Daemon,
+        daemon: &Daemon,
         events: DaemonEvents,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
