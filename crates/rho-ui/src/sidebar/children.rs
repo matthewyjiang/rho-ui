@@ -7,8 +7,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity,
+    div, relative, rems, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
 };
 use rho_ui_core::{Child, ChildRole, Runtime};
 
@@ -18,7 +18,10 @@ use super::{
 };
 use crate::design::{self, space};
 use crate::pr_mark::{mark_label, state_icon};
-use crate::session_list::{Fold, FoldLine, Parent, Row, SettledLine};
+use crate::session_list::{Fold, FoldLine, Parent, Row, SettledLine, Status};
+
+/// The most of a child's row "Asking" and its starter's title take.
+const ASKING_SHARE: f32 = 0.4;
 
 /// A child's row: one line, as tall as a shelved row.
 pub(super) const CHILD_ROW_REMS: f32 = SHELVED_ROW_REMS;
@@ -86,12 +89,22 @@ impl SidebarView {
                     .flex_shrink_0()
                     .child(state_icon(&mark, theme))
             });
+            // "Asking" and a starter's title, often long, gives way to the
+            // child's own title: at most two fifths of the row, so the title
+            // keeps more than it after the glyph and gaps.
+            let asking = !state.hovered && row.status() == Some(Status::Asking);
             inner
                 .child(design::title_and_marks(title, marks))
                 .children(pr)
                 .child(
                     div()
-                        .flex_shrink_0()
+                        .map(|this| {
+                            if asking {
+                                this.flex().min_w_0().max_w(relative(ASKING_SHARE))
+                            } else {
+                                this.flex_shrink_0()
+                            }
+                        })
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(right),

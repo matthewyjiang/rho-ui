@@ -424,6 +424,9 @@ fn a_childs_card_outlives_its_run_in_the_job_list() {
     shoot_unhovered(&mut ui, "unlisted");
 }
 
+/// A lead's title, as long as real ones run.
+const STARTER: &str = "rho-ui 0.5.0 and rho 3.8.0 takeaways for the next release";
+
 /// A question rho gave the session that started a child's turn is that
 /// session's to answer: the child's row says it asks that session, and
 /// neither its fold line nor the rail counts it as needing the user, though
@@ -433,7 +436,7 @@ fn a_childs_card_outlives_its_run_in_the_job_list() {
 #[test]
 fn a_question_for_its_starter_does_not_need_the_user() {
     let fake = FakeDaemon::start(Script::default());
-    fake.retitle("s1", "Ship the parser");
+    fake.retitle("s1", STARTER);
     fake.start_session("s1", "w1", "Write the parser", Started::Idle);
     keep(&fake, &["s1", "old"]);
     let target = fake.target();
@@ -444,7 +447,15 @@ fn a_question_for_its_starter_does_not_need_the_user() {
     ui.fake().prompt_from_starter("w1", "questions");
     ui.wait_for_label("session-local-s1-fold", "1 agent · 1 working");
     ui.click("session-local-s1-fold");
-    ui.wait_for_label("session-local-w1-asking", "Asking Ship the parser");
+    let asking = format!("Asking {STARTER}");
+    ui.wait_for_label("session-local-w1-asking", &asking);
+    ui.act(|window, _| {
+        let width = |id| bounds(window, id).expect("drawn").size.width;
+        assert!(
+            width("session-local-w1-title") >= width("session-local-w1-asking"),
+            "the starter's long title gives way to the child's"
+        );
+    });
     ui.shot("asking");
     ui.click("toggle-sidebar");
     ui.wait_until("the rail", |window, _, _| {
@@ -463,8 +474,9 @@ fn a_question_for_its_starter_does_not_need_the_user() {
         is_visible(window, "question-lang-rust")
     });
     assert_eq!(
-        ui.label("session-local-w1-asking").as_deref(),
-        Some("Asking Ship the parser")
+        ui.label("session-local-w1-asking"),
+        Some(asking),
+        "still asking the starter"
     );
     // The starter's turn ended without answering it.
     ui.fake().clear_told_starter("w1");
