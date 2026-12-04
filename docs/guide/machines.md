@@ -29,6 +29,8 @@ If `rho` isn't on the `PATH` of an ssh command there, set the machine's rho path
 
 rho-ui keeps two ssh connections to each machine: one for its daemon and reads, one for terminals. Each stays open for 10 minutes after rho-ui last used it, so a reconnect doesn't ask your agent again. With 1Password's agent, you approve the key once for each.
 
+What a machine's daemon sends comes compressed, from rho 3.11 on there. In principle, compressed sizes can give away text a session's tools read to someone who can both watch the network and put text in front of those tools, such as a web page one fetches. Where that matters, start rho-ui with `RHO_PROTOCOL_COMPRESSION=off`: it then compresses nothing on the link.
+
 Open sessions stay open while their machine's connection comes and goes:
 
 - **When the link stalls or drops**, as on a plane's wifi or when a laptop sleeps, rho-ui notices within about 5 seconds of nothing arriving, and connects again by itself for as long as the network is down, with no **Retry**. A link that only stalled stays meanwhile: whichever comes back first carries on. Open sessions say they are reconnecting; a message you send then waits, and goes once the machine is back. It runs once. A session picks up where it left off only if the daemon still holds it, which rho does for a minute or two after the last client lets it go; one away longer replays whole. So past a minute, a laptop's sleep included, a session says it reloads rather than picks up. Over emulated plane wifi, a link dark for a few seconds carried on 1 to 4 seconds after it came back; one dark for longer took 9 to 17 seconds, most of it ssh signing in again.

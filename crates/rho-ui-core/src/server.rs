@@ -21,7 +21,7 @@ pub use self::state::{SharedState, StateDone, StateWriter};
 pub(crate) use self::stream::WsStream;
 use self::ws::Frame;
 use crate::{
-    daemon::{handshake, DaemonError, Machine, Start},
+    daemon::{handshake, DaemonError, Machine, Reach, Start},
     exec::{on_io, within},
     link::{Ending, Link, Output, ScriptError},
     setup,
@@ -247,7 +247,7 @@ pub(crate) async fn connect(
     let setup = setup::run(&link, target.rho(), start).await?;
     let stream = server.socket(&setup.socket).await?;
     let where_ = format!("at {} through {}", setup.socket, server.name());
-    let (client, notifications, hello) = handshake(stream, hello, &where_).await?;
+    let (client, notifications, hello) = handshake(stream, hello, &where_, Reach::Remote).await?;
     let machine = Machine {
         environment: setup.environment,
         home: Some(setup.home),

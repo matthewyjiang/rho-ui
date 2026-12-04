@@ -59,7 +59,7 @@ use connection::{Lease, Purpose};
 pub(crate) use heartbeat::Heartbeat;
 
 use crate::{
-    daemon::{handshake, DaemonError, Machine, Start},
+    daemon::{handshake, DaemonError, Machine, Reach, Start},
     exec::on_io,
     link::{Link, ScriptError},
     server::wire,
@@ -189,6 +189,7 @@ pub(crate) async fn connect(
             stream,
             hello,
             &format!("on {} at {}", connection.host(), setup.socket),
+            Reach::Remote,
         )
         .await?;
         Ok((client, notifications, hello, setup))

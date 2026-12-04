@@ -109,6 +109,50 @@ fn install_rho(home: &std::path::Path, fake: &rho_ui_core::fake_daemon::FakeDaem
     );
 }
 
+/// A daemon over ssh sends what follows its hello answer as zstd: a
+/// replay comes in a third of the bytes over a slow link. Unless
+/// `RHO_PROTOCOL_COMPRESSION` is `off`, which turns it off for both the
+/// client and the fake daemon in this process. The fake compresses at most
+/// 32 connections at once, process-wide, as rho's daemon does: this test
+/// binary holds far fewer.
+#[cfg(unix)]
+#[test]
+fn a_daemon_over_ssh_sends_its_stream_compressed() {
+    use rho_ui_core::fake_daemon::{FakeDaemon, Script};
+
+    /// What every zstd frame starts with (RFC 8878).
+    const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let fake = FakeDaemon::start(Script::default());
+    install_rho(&home, &fake);
+    let sshd = FakeSshd::start(&home);
+    block_on(async {
+        let (daemon, _events) = Daemon::connect(DaemonTarget::Ssh(sshd.target()))
+            .await
+            .expect("the daemon over ssh");
+        // An answer, to follow the hello's.
+        daemon.list_sessions().await.expect("the sessions");
+    });
+    let starts = sshd.daemon_starts();
+    let [start] = starts.as_slice() else {
+        panic!("one daemon channel: {}", starts.len());
+    };
+    let answer = start
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .expect("the hello answer's line");
+    let off = std::env::var_os(rho_protocol::COMPRESSION_ENV)
+        .is_some_and(|value| value.eq_ignore_ascii_case("off"));
+    assert_eq!(
+        start[answer + 1..].starts_with(&ZSTD_MAGIC),
+        !off,
+        "zstd after the hello answer unless turned off: {:?}",
+        String::from_utf8_lossy(start)
+    );
+}
+
 /// An ssh link nothing comes over says it stalled, and that it flows again
 /// once something does. Connecting again while it is stalled opens a fresh
 /// link beside it, one more sign-in, and reaches the daemon at the socket

@@ -36,14 +36,15 @@ use rho_protocol::{
     methods, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo, ConfigGetParams,
     ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams, ConfigSetParams,
     ConfigWriter, DaemonFeature, DaemonNotification, DeleteWork, DetachReason, ErrorCode,
-    FrameError, HelloResponse, IdempotencyKey, IdleWake, JobChangedParams, LoginId, LoginOutcome,
-    LoginPrompt, ModelListParams, Notifications, ReplayWindow, RestartParams, SessionAnswerParams,
-    SessionAttachParams, SessionAttachQuery, SessionBackgroundStopParams, SessionCancelParams,
-    SessionChange, SessionConfigureParams, SessionDeleteParams, SessionDetachParams,
-    SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams, SessionNewQuery,
-    SessionObserveParams, SessionObserveQuery, SessionPromptParams, SessionRenameParams,
-    SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams, SessionUnsteerParams,
-    SettingChange, SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    FrameError, HandshakeOptions, HelloResponse, IdempotencyKey, IdleWake, JobChangedParams,
+    LoginId, LoginOutcome, LoginPrompt, ModelListParams, Notifications, ReplayWindow,
+    RestartParams, SessionAnswerParams, SessionAttachParams, SessionAttachQuery,
+    SessionBackgroundStopParams, SessionCancelParams, SessionChange, SessionConfigureParams,
+    SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionHoldParams,
+    SessionListParams, SessionNewParams, SessionNewQuery, SessionObserveParams,
+    SessionObserveQuery, SessionPromptParams, SessionRenameParams, SessionSteerParams,
+    SessionSteerQuery, SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SignIn,
+    StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -831,10 +832,34 @@ pub(crate) trait DaemonStream: AsyncRead + AsyncWrite + 'static {}
 #[cfg(target_family = "wasm")]
 impl<S: AsyncRead + AsyncWrite + 'static> DaemonStream for S {}
 
+/// Where a daemon is from this app, which says how its messages should
+/// travel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// A socket on this machine: the messages come as JSON lines, as
+    /// compressing them costs CPU and saves nothing.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(
+            dead_code,
+            reason = "a browser reaches a daemon only through rho-ui serve"
+        )
+    )]
+    Local,
+    /// Another machine, over ssh or through `rho-ui serve`: the daemon is
+    /// asked for zstd. On emulated plane wifi, a 64 KiB replay window then
+    /// takes 2.1 to 2.8 times fewer bytes than with ssh's zlib alone (55-60
+    /// KB down to 20-29 KB), and paints in 3.9-4.0 s rather than 4.7-4.8 s
+    /// (medians of 5, sessions at the p50 and p90 of size). A browser build
+    /// reads none, so rho-protocol offers none there.
+    Remote,
+}
+
 /// Completes rho's handshake as `hello` over `stream`, to the daemon
 /// `where_` (in words for an error, such as `at /run/rho.sock`), within
-/// [`HANDSHAKE_DEADLINE`], and runs the connection's I/O with
-/// [`exec::spawn_io`]. Natively, call it on the I/O runtime.
+/// [`HANDSHAKE_DEADLINE`], asking for the daemon's messages as `reach`
+/// calls for, and runs the connection's I/O with [`exec::spawn_io`]. Natively,
+/// call it on the I/O runtime.
 ///
 /// # Errors
 ///
@@ -845,8 +870,13 @@ pub(crate) async fn handshake(
     stream: impl DaemonStream,
     hello: ClientHello,
     where_: &str,
+    reach: Reach,
 ) -> Result<(Client, Notifications, HelloResponse), DaemonError> {
-    let (handshake, io) = Client::handshake_with_io(stream, hello);
+    let options = match reach {
+        Reach::Local => HandshakeOptions::default(),
+        Reach::Remote => HandshakeOptions::compressed(),
+    };
+    let (handshake, io) = Client::handshake_with_io_options(stream, hello, options);
     exec::spawn_io(io);
     match exec::within(HANDSHAKE_DEADLINE, handshake).await {
         Err(_) => Err(DaemonError::Unreachable(format!(
@@ -892,7 +922,8 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
                     ))
                 })?;
             let where_ = format!("at {}", socket.display());
-            let (client, notifications, hello) = handshake(stream, hello, &where_).await?;
+            let (client, notifications, hello) =
+                handshake(stream, hello, &where_, Reach::Local).await?;
             (client, notifications, hello, Machine::this_process())
         }
         #[cfg(not(target_family = "wasm"))]
