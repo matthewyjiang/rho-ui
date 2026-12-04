@@ -12,30 +12,34 @@
 
 mod add;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariant, ButtonVariants as _},
+    description_list::DescriptionList,
     dialog::DialogEntrance,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
-    setting::{SettingField, SettingGroup, SettingItem, SettingPage},
+    setting::{RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage},
     spinner::Spinner,
     switch::Switch,
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
-    rems, Anchor, App, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, rems, Anchor, AnyElement, App, Context, Div, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 use rho_ui_core::{Plugin, PluginScope, PluginSource, PluginStatus, PluginTarget};
 
 use super::{
     configured::{project_picker, redacted_url, refresh_button, too_old, unlisted, Shown},
-    described, machine_picker, page_header, status_mark, value, Mark, SettingsView, Tone,
-    CONTROL_REMS,
+    described,
+    detailed::DetailedRow,
+    machine_picker, page_header, status_mark, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{short, Answer, Change, ChangeState, Configured, Outcome, UpdateAllState},
@@ -290,32 +294,52 @@ impl Rows<'_> {
                 )
             })
             .flatten();
-        let lines = self.lines(plugin, state.as_ref());
-        let field = row_field(
-            plugin,
-            row,
-            unreachable,
-            state.as_ref(),
-            self.shown,
-            self.entity.clone(),
-        );
-        let keywords = [SharedString::from(plugin.path.display().to_string())];
-        described(
-            SettingItem::new(plugin.name.clone(), field).keywords(keywords),
-            Some(lines.join("\n")),
-        )
-    }
-
-    /// What the row says under its name: what the plugin is, why it doesn't
-    /// load, where it came from, what it brings, its problems, and how its
-    /// last change went.
-    fn lines(&self, plugin: &Plugin, state: Option<&ChangeState<Change>>) -> Vec<String> {
-        let home = self.shown.home;
+        let (warnings, note) = self.warnings(plugin, state.as_ref());
+        let source = source(plugin, self.shown.home);
         let about = match (&plugin.version, &plugin.description) {
             (Some(version), Some(description)) => Some(format!("{version} · {description}")),
             (Some(about), None) | (None, Some(about)) => Some(about.clone()),
             (None, None) => None,
         };
+        let lines: Vec<String> = note
+            .iter()
+            .cloned()
+            .chain(about)
+            .chain(std::iter::once(source.clone()))
+            .chain(brings(plugin))
+            .collect();
+        let ids = RowIds::of(plugin, unreachable);
+        let facts = {
+            let plugin = plugin.clone();
+            let ids = ids.id("full-");
+            Rc::new(move |_: &mut Window, _: &mut App| {
+                facts(&plugin, &ids, note.as_deref(), &source)
+            })
+        };
+        let controls = row_controls(
+            plugin,
+            row,
+            &ids,
+            unreachable,
+            state.as_ref(),
+            self.shown,
+            self.entity.clone(),
+        );
+        let title = plugin.name.clone();
+        DetailedRow::new(ids.id("details-"), title, warnings, lines, controls)
+            .facts(facts)
+            .keyword(plugin.path.display().to_string())
+            .item()
+    }
+
+    /// What's wrong with `plugin`: why it doesn't load, its problems, and
+    /// how its last change failed; then what its last change said once
+    /// done, which the row notes first among its other lines.
+    fn warnings(
+        &self,
+        plugin: &Plugin,
+        state: Option<&ChangeState<Change>>,
+    ) -> (Vec<String>, Option<String>) {
         let why = match plugin.status {
             PluginStatus::Untrusted => Some("Sessions skip it.".to_owned()),
             PluginStatus::Shadowed => Some(self.shadowed_by(plugin)),
@@ -327,41 +351,21 @@ impl Rows<'_> {
             ),
             _ => None,
         };
-        let source = match &plugin.source {
-            PluginSource::Git {
-                url,
-                git_ref,
-                path,
-                commit,
-            } => {
-                let at = path
-                    .as_ref()
-                    .map_or_else(String::new, |path| format!(" {path}"));
-                let on = git_ref
-                    .as_ref()
-                    .map_or_else(String::new, |git_ref| format!(" ({git_ref})"));
-                format!("From {}{at}{on} at {}", redacted_url(url), short(commit))
-            }
-            PluginSource::Link { target } => format!("Linked to {}", tilde(target, home)),
-            PluginSource::Install => format!("Copied into {}", tilde(&plugin.path, home)),
-            _ => format!("In {}", tilde(&plugin.path, home)),
-        };
-        let outcome = match state {
-            Some(ChangeState::Settled(_, Outcome::Failed(why) | Outcome::Done(Some(why)))) => {
-                Some(why.to_string())
+        let (failed, note) = match state {
+            Some(ChangeState::Settled(_, Outcome::Failed(why))) => (Some(why.to_string()), None),
+            Some(ChangeState::Settled(_, Outcome::Done(Some(said)))) => {
+                (None, Some(said.to_string()))
             }
             Some(ChangeState::Busy(_) | ChangeState::Settled(_, Outcome::Done(None))) | None => {
-                None
+                (None, None)
             }
         };
-        about
+        let warnings = why
             .into_iter()
-            .chain(why)
-            .chain(std::iter::once(source))
-            .chain(brings(plugin))
             .chain(plugin.problems.iter().cloned())
-            .chain(outcome)
-            .collect()
+            .chain(failed)
+            .collect();
+        (warnings, note)
     }
 
     /// Which plugin of the same name loads, or stays disabled, in place of
@@ -381,26 +385,95 @@ impl Rows<'_> {
     }
 }
 
-/// What `plugin` brings to a session, as one line, if anything: none is
-/// read for a shadowed or rejected one.
+/// Where `plugin` came from, as one line.
+fn source(plugin: &Plugin, home: Option<&Path>) -> String {
+    match &plugin.source {
+        PluginSource::Git {
+            url,
+            git_ref,
+            path,
+            commit,
+        } => {
+            let at = path
+                .as_ref()
+                .map_or_else(String::new, |path| format!(" {path}"));
+            let on = git_ref
+                .as_ref()
+                .map_or_else(String::new, |git_ref| format!(" ({git_ref})"));
+            format!("From {}{at}{on} at {}", redacted_url(url), short(commit))
+        }
+        PluginSource::Link { target } => format!("Linked to {}", tilde(target, home)),
+        PluginSource::Install => format!("Copied into {}", tilde(&plugin.path, home)),
+        _ => format!("In {}", tilde(&plugin.path, home)),
+    }
+}
+
+/// What Show all opens for `plugin` under its warnings: the `note` its
+/// last change left, then each fact under its label, a list whole, where
+/// the row's line cuts it. Each fact reads as "label: value" to assistive
+/// technology, its id `{ids}-{label}`.
+fn facts(plugin: &Plugin, ids: &str, note: Option<&str>, source: &str) -> AnyElement {
+    let lists = brought(plugin).map(|(kind, names)| (kind, names.join(", ")));
+    let facts = [
+        plugin.version.clone().map(|version| ("Version", version)),
+        plugin
+            .description
+            .clone()
+            .map(|description| ("Description", description)),
+        Some(("Source", source.to_owned())),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(lists);
+    let list = facts.fold(
+        DescriptionList::horizontal()
+            .bordered(false)
+            .columns(1)
+            .label_width(rems(LABEL_REMS)),
+        |list, (label, value)| {
+            let value = div()
+                .id(SharedString::from(format!("{ids}-{label}")))
+                .test_support()
+                .aria_label(format!("{label}: {value}"))
+                .child(value)
+                .into_any_element();
+            list.item(label, value, 1)
+        },
+    );
+    v_flex()
+        .gap(space::SIBLING)
+        .children(note.map(|note| div().child(note.to_owned())))
+        .child(list)
+        .into_any_element()
+}
+
+/// The labels' column in [`facts`]: "Description", its longest label, is
+/// 4.3 rems of small text (measured), and the rest leaves a gap.
+const LABEL_REMS: f32 = 6.;
+
+/// What `plugin` brings to a session, as one line, if anything.
 fn brings(plugin: &Plugin) -> Option<String> {
-    let names = |kind: &str, names: &[String]| {
-        (!names.is_empty()).then(|| format!("{kind}: {}", names.join(", ")))
-    };
-    let servers: Vec<String> = plugin
+    let parts: Vec<String> = brought(plugin)
+        .map(|(kind, names)| format!("{kind}: {}", names.join(", ")))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// What `plugin` brings to a session, each kind with its names, if any:
+/// none is read for a shadowed or rejected one.
+fn brought(plugin: &Plugin) -> impl Iterator<Item = (&'static str, Vec<String>)> {
+    let servers = plugin
         .mcp_servers
         .iter()
         .map(|server| format!("{}/{server}", plugin.name))
         .collect();
-    let parts: Vec<String> = [
-        names("Skills", &plugin.skills),
-        names("MCP", &servers),
-        names("Agents", &plugin.agent_files),
+    [
+        ("Skills", plugin.skills.clone()),
+        ("MCP", servers),
+        ("Agents", plugin.agent_files.clone()),
     ]
     .into_iter()
-    .flatten()
-    .collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    .filter(|(_, names)| !names.is_empty())
 }
 
 /// How `status` reads in a row's status column.
@@ -421,25 +494,48 @@ fn status_of(status: PluginStatus) -> (Mark, &'static str) {
 #[derive(Clone, Copy)]
 struct Unreachable(usize);
 
+/// How a plugin's row names its elements: `plugin-{part}{scope}-{name}`,
+/// with the row's place after a `#` when it is unreachable.
+struct RowIds {
+    scope: &'static str,
+    name: String,
+    far: String,
+}
+
+impl RowIds {
+    fn of(plugin: &Plugin, unreachable: Option<Unreachable>) -> Self {
+        let scope = match plugin.scope {
+            PluginScope::Project => "project",
+            _ => "user",
+        };
+        let far = unreachable.map_or_else(String::new, |Unreachable(ix)| format!("#{ix}"));
+        Self {
+            scope,
+            name: plugin.name.clone(),
+            far,
+        }
+    }
+
+    fn id(&self, part: &str) -> SharedString {
+        let Self { scope, name, far } = self;
+        SharedString::from(format!("plugin-{part}{scope}-{name}{far}"))
+    }
+}
+
 /// A row's controls: its status, its switch, and its menu, which offers
 /// Update for a git install, and Remove…; a rejected plugin has only
 /// Remove…. While a change is on its way they wait, and the status says
 /// so.
-fn row_field(
+fn row_controls(
     plugin: &Plugin,
     row: Row,
+    ids: &RowIds,
     unreachable: Option<Unreachable>,
     state: Option<&ChangeState<Change>>,
     shown: &Shown<'_>,
     configured: Entity<Configured>,
-) -> SettingField<SharedString> {
-    let scope = match plugin.scope {
-        PluginScope::Project => "project",
-        _ => "user",
-    };
-    let far = unreachable.map_or_else(String::new, |Unreachable(ix)| format!("#{ix}"));
-    let id = |part: &str| SharedString::from(format!("plugin-{part}{scope}-{}{far}", plugin.name));
-    let (status_id, switch_id, menu_id) = (id(""), id("enabled-"), id("menu-"));
+) -> impl Fn(&RenderOptions, &mut Window, &mut App) -> Div + 'static {
+    let (status_id, switch_id, menu_id) = (ids.id(""), ids.id("enabled-"), ids.id("menu-"));
     let name = plugin.name.clone();
     let (busy, enabled, (mark, status)) = match state {
         Some(&ChangeState::Busy(change)) => {
@@ -461,7 +557,7 @@ fn row_field(
     let rejected = plugin.status == PluginStatus::Rejected;
     let git = !rejected && matches!(plugin.source, PluginSource::Git { .. });
     let removal = Removal::of(plugin, shown);
-    SettingField::render(move |options, _, cx| {
+    move |options: &RenderOptions, _: &mut Window, cx: &mut App| {
         let label = format!("{name}: {status}");
         let status = if busy {
             h_flex()
@@ -521,7 +617,7 @@ fn row_field(
             .justify_between()
             .child(status)
             .child(h_flex().gap(space::SIBLING).children(toggle).child(menu))
-    })
+    }
 }
 
 /// What the confirmation of a removal says.

@@ -18,6 +18,7 @@ mod about;
 mod appearance;
 mod configured;
 mod custom_themes;
+mod detailed;
 mod machines;
 mod plugins;
 mod providers;

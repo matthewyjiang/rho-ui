@@ -9,14 +9,14 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
-    setting::{SettingField, SettingItem},
+    setting::{RenderOptions, SettingItem},
     spinner::Spinner,
     switch::Switch,
     ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::{
     rems, Anchor, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
     Enablement, HookContract, HookDraft, HookStatus, HookTools, HooksFile, HooksFileScope, TimeUnit,
@@ -29,7 +29,7 @@ use crate::{
     configured::{warning_line, ChangeState, Configured, HookChange, HookKey, Outcome},
     design::space,
     machines::MachineId,
-    settings_view::{described, status_mark, Mark, CONTROL_REMS},
+    settings_view::{detailed::DetailedRow, status_mark, Mark, CONTROL_REMS},
     workspaces::tilde,
 };
 
@@ -88,12 +88,17 @@ pub(super) fn hook_item(
             .hook_change_state(page.shown.machine, key)
     });
     let standing = standing(hook, change.as_ref());
-    let mut lines = vec![whose(file, target.as_ref().map(|(_, draft)| draft), hook)];
-    lines.extend(hook.warnings.iter().filter_map(warning_line));
-    lines.extend(standing.why.clone());
+    let warnings: Vec<String> = hook.warnings.iter().filter_map(warning_line).collect();
+    let lines: Vec<String> = standing
+        .why
+        .clone()
+        .into_iter()
+        .chain([whose(file, target.as_ref().map(|(_, draft)| draft), hook)])
+        .collect();
     let label = format!("{}: {}", hook.id, standing.text);
     let id = |part: &str| SharedString::from(format!("hook-{part}{}", hook.id));
     let (status_id, switch_id, menu_id) = (id(""), id("enabled-"), id("menu-"));
+    let details = id("details-");
     let held = page.held;
     let controls = target.map(|(key, draft)| {
         let target = Target {
@@ -111,7 +116,7 @@ pub(super) fn hook_item(
         (target, on, opened)
     });
     let removal = removal(&tilde(&file.path, page.shown.home), &page.shown.place());
-    let field = SettingField::render(move |options, _, cx| {
+    let controls = move |options: &RenderOptions, _: &mut Window, cx: &mut App| {
         let status = if standing.busy {
             h_flex()
                 .id(status_id.clone())
@@ -157,9 +162,8 @@ pub(super) fn hook_item(
             .justify_between()
             .child(status)
             .children(controls)
-    });
-    let title = SharedString::from(bare.to_owned());
-    described(SettingItem::new(title, field), Some(lines.join("\n")))
+    };
+    DetailedRow::new(details, bare.to_owned(), warnings, lines, controls).item()
 }
 
 /// Whose it is, by its `file`, then what it runs on, its command and its

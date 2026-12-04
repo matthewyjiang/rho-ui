@@ -16,10 +16,10 @@ use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    setting::{SettingField, SettingGroup, SettingItem},
+    setting::{RenderOptions, SettingGroup, SettingItem},
     Disableable as _, Sizable as _,
 };
-use gpui_kit::{rems, App, Entity, ParentElement as _, Styled as _};
+use gpui_kit::{rems, App, Entity, ParentElement as _, Styled as _, Window};
 use rho_ui_core::{
     HookContract, HookEvent, HooksConfigGetResponse, HooksConfigScope, HooksFile, HooksFileScope,
     HooksFileStatus, HooksListResponse,
@@ -29,7 +29,7 @@ use super::{status_item, unlisted, Shown};
 use crate::{
     configured::{Answer, Configured, HookEntries},
     settings_view::configured::form::alerted,
-    settings_view::{described, status_mark, Mark, CONTROL_REMS},
+    settings_view::{detailed::DetailedRow, status_mark, Mark, CONTROL_REMS},
     workspaces::tilde,
 };
 
@@ -192,7 +192,7 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
     let held = page.held;
     let (mark, text) = status;
     let label = format!("{title}: {text}");
-    let field = SettingField::render(move |options, _, cx| {
+    let controls = move |options: &RenderOptions, _: &mut Window, cx: &mut App| {
         let opens = opens.clone();
         h_flex()
             .w(rems(CONTROL_REMS))
@@ -212,11 +212,8 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
                     .disabled(held)
                     .on_click(move |_, window, cx| opens.open(window, cx)),
             )
-    });
-    described(
-        SettingItem::new(title, field),
-        (!lines.is_empty()).then(|| lines.join("\n")),
-    )
+    };
+    DetailedRow::new("hooks-file-user-details", title, lines, [], controls).item()
 }
 
 fn file_status(status: &HooksFileStatus) -> (Mark, &'static str) {

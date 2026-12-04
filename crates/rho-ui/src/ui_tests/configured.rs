@@ -330,6 +330,57 @@ fn a_server_row_turns_it_off_and_removes_it() {
     );
 }
 
+/// A server whose command is too long for its row cuts it to one line and
+/// offers Show all, whose dialog has the whole command.
+#[test]
+fn a_long_server_command_shows_all_in_a_dialog() {
+    let daemon = FakeDaemon::start(Script {
+        mcp_config: McpConfigSeed::Listed,
+        ..Script::default()
+    });
+    let args = [
+        "-y",
+        "@acme/docs-mcp@2.4.1",
+        "--index",
+        "/srv/docs/index/acme-platform-reference",
+        "--cache-dir",
+        "/var/cache/docs-mcp",
+        "--max-results",
+        "50",
+        "--log-level",
+        "warn",
+    ];
+    let stdio = serde_json::json!({"transport": "stdio", "command": "npx", "args": args});
+    daemon.edit_mcp_server("docs", Some((stdio, &[])));
+    let target = daemon.target();
+    let mut ui = Harness::open(
+        "configured-mcp-long",
+        target,
+        Some(daemon),
+        Projects::default(),
+    );
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "MCP & hooks");
+    let all = "mcp-details-docs-all";
+    ui.wait_until("docs' Show all", |window, _, _| {
+        window.try_find(all).is_some()
+    });
+    ui.shot("capped");
+
+    ui.click(all);
+    let line = "mcp-details-docs-line-0";
+    ui.wait_until("the details dialog", |window, _, _| {
+        is_visible(window, line)
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("all");
+    assert_eq!(
+        ui.label(line),
+        Some(format!("stdio · npx {}", args.join(" "))),
+        "the dialog has the whole command"
+    );
+}
+
 /// With a second machine, the page has a Machine row: MCP servers are
 /// per machine, and the row picks whose the page lists. Rows count once
 /// rendered, scrolled to or not: where they fall depends on the fonts.

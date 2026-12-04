@@ -26,17 +26,17 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    setting::{SettingField, SettingGroup, SettingItem, SettingPage},
+    setting::{RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage},
     ActiveTheme as _, Disableable as _, IconName, Sizable as _,
 };
 use gpui_kit::{
     rems, App, Context, Entity, InteractiveElement as _, ParentElement as _, SharedString,
-    Styled as _, Subscription, WeakEntity,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 
 use super::{
-    described, machine_picker, page_header, status_field, value, Mark, PickedMachine, SettingsView,
-    Tone, CONTROL_REMS,
+    detailed::DetailedRow, machine_picker, page_header, status_mark, value, Mark, PickedMachine,
+    SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
@@ -402,11 +402,13 @@ fn status_item(
     (mark, status): (Mark, &'static str),
     lines: impl IntoIterator<Item = String>,
 ) -> SettingItem {
-    let lines: Vec<String> = lines.into_iter().collect();
     let title: SharedString = title.into();
-    let field = status_field(id, format!("{title}: {status}"), mark, status);
-    let description = (!lines.is_empty()).then(|| lines.join("\n"));
-    described(SettingItem::new(title, field), description)
+    let details = format!("{id}-details");
+    let (id, label) = (SharedString::from(id), format!("{title}: {status}"));
+    let controls = move |_: &RenderOptions, _: &mut Window, cx: &mut App| {
+        status_mark(id.clone(), label.clone(), mark, status, cx)
+    };
+    DetailedRow::new(details, title, lines, [], controls).item()
 }
 
 /// A section that couldn't be read: `failed`'s reason, or that the rho is

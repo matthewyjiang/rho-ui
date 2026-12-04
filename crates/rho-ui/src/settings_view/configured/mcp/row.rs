@@ -8,7 +8,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
-    setting::{SettingField, SettingItem},
+    setting::{RenderOptions, SettingItem},
     spinner::Spinner,
     switch::Switch,
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -28,7 +28,7 @@ use crate::{
     configured::{ChangeState, Configured, McpChange},
     design::space,
     machines::MachineId,
-    settings_view::{described, status_mark, CONTROL_REMS},
+    settings_view::{detailed::DetailedRow, status_mark, CONTROL_REMS},
 };
 
 /// One server of one machine, which its row's controls change.
@@ -113,10 +113,7 @@ pub(super) fn server_item(
     page: &McpPage<'_>,
     edit: Option<Edit>,
 ) -> SettingItem {
-    let lines: Vec<String> = reach(server)
-        .into_iter()
-        .chain(standing.why.clone())
-        .collect();
+    let why = standing.why.clone();
     let identity = server.identity.clone();
     // Only `config.toml`'s servers are the page's to change; a plugin's
     // goes with its plugin, and one whose entry doesn't load can only go.
@@ -134,7 +131,8 @@ pub(super) fn server_item(
         Some(ChangeState::Busy(McpChange::Set(enablement))) => *enablement == Enablement::Enabled,
         _ => server.enabled,
     };
-    let field = SettingField::render(move |options, _, cx| {
+    let details = SharedString::from(format!("mcp-details-{identity}"));
+    let controls = move |options: &RenderOptions, _: &mut Window, cx: &mut App| {
         let id = |part: &str| SharedString::from(format!("mcp-{part}-{identity}"));
         let label = format!("{identity}: {}", standing.text);
         let status = if standing.busy {
@@ -206,11 +204,15 @@ pub(super) fn server_item(
                     .children(toggle)
                     .children(menu),
             )
-    });
-    described(
-        SettingItem::new(server.identity.clone(), field),
-        (!lines.is_empty()).then(|| lines.join("\n")),
+    };
+    DetailedRow::new(
+        details,
+        server.identity.clone(),
+        why,
+        reach(server),
+        controls,
     )
+    .item()
 }
 
 /// `button` as a row's … menu: Test connection, which waits while the

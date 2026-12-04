@@ -1,11 +1,13 @@
 //! The fake daemon's agent plugins, `rho/plugins/*`: a list it keeps in
 //! memory and changes as each request asks, shaped as rho's are.
 //!
-//! The user has six plugins, in the order rho lists them, by name:
+//! The user has seven plugins, in the order rho lists them, by name:
 //! `broken`, whose `plugin.json` doesn't parse, so it is rejected, and
 //! can be removed but not enabled or disabled;
 //! `deploy`, installed from git on [`UNREACHABLE_HOST`], whose updates fail
-//! to fetch; `fmt`; `notes`, copied in by an install and disabled; `review`,
+//! to fetch; `fmt`; `notes`, copied in by an install and disabled; `pstack`,
+//! installed from git, which brings 31 skills and 4 agents, as a workflow
+//! plugin can, far more than a line of its row holds; `review`,
 //! installed from git, which brings the MCP server `review/lint`, which
 //! `rho/mcp/list` lists while `review` loads; and `scratch`, linked to a folder, with a skill
 //! that has a problem. Every git repository has one newer commit, so the
@@ -147,6 +149,32 @@ fn user_packages() -> Vec<Package> {
             ),
         )
     };
+    let pstack = Package {
+        skills: PSTACK_SKILLS
+            .iter()
+            .map(|&skill| skill.to_owned())
+            .collect(),
+        agent_files: [
+            "comment-sicko.md",
+            "explorer.md",
+            "thermo-nuclear-code-quality-review-subagent.md",
+            "thermo-nuclear-review-subagent.md",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        ..Package::new(
+            "pstack",
+            "0.9.2",
+            "An engineering workflow: design before code, proof before done, and one \
+             combined review for every pull request.",
+            PluginSource::Git {
+                url: "https://github.com/acme/rho-pstack".to_owned(),
+                git_ref: Some("main".to_owned()),
+                path: Some("plugins/pstack".to_owned()),
+                commit: "7c2e9b4f1a8d3e6c5b0a9f8e7d6c5b4a3f2e1d0c".to_owned(),
+            },
+        )
+    };
     let scratch = Package {
         skills: vec!["draft".to_owned()],
         problems: vec!["skills/half: SKILL.md has no description, so it is skipped".to_owned()],
@@ -159,8 +187,43 @@ fn user_packages() -> Vec<Package> {
             },
         )
     };
-    vec![broken, deploy, fmt, notes, review, scratch]
+    vec![broken, deploy, fmt, notes, pstack, review, scratch]
 }
+
+/// The skills `pstack` brings: as many as a workflow plugin the user has.
+const PSTACK_SKILLS: [&str; 31] = [
+    "architect",
+    "blast-radius",
+    "correct",
+    "how",
+    "interrogate",
+    "principle-boundary-discipline",
+    "principle-build-the-lever",
+    "principle-experience-first",
+    "principle-explain-the-number",
+    "principle-fix-root-causes",
+    "principle-guard-the-context-window",
+    "principle-make-operations-idempotent",
+    "principle-migrate-callers-then-delete-legacy-apis",
+    "principle-minimize-reader-load",
+    "principle-model-the-domain",
+    "principle-separate-before-serializing-shared-state",
+    "principle-sequence-verifiable-units",
+    "principle-subtract-before-you-add",
+    "principle-test-behavior-not-implementation",
+    "principle-type-system-discipline",
+    "prove-it-works",
+    "pstack",
+    "show-me-your-work",
+    "thermo-nuclear-code-quality-review",
+    "thermo-nuclear-review",
+    "thermos",
+    "why",
+    "rust-review",
+    "unslop",
+    "impeccable",
+    "find-skills",
+];
 
 /// A project's plugins, before any request changes them.
 fn project_packages() -> Vec<Package> {
