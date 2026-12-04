@@ -1327,6 +1327,8 @@ impl Service for Fake {
         &self,
         params: SessionConfigureParams,
     ) -> Result<SessionConfigureResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::Configures).arrive();
+        hold::released(wait).await?;
         // Answered once the turn under way, if any, ends; the lock goes
         // first, so the turn can.
         let answered = {

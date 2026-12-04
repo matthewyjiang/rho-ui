@@ -73,6 +73,7 @@ mod bridge;
 mod browser;
 mod cards;
 mod configured;
+mod draft_settings;
 mod endings;
 mod filter;
 mod folder_chooser;

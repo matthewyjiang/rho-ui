@@ -144,8 +144,10 @@ pub(crate) struct DraftView {
     /// Counts the sessions the draft asked the app to open; only the
     /// latest is wanted.
     request: u64,
-    /// The user sent while the session was opening; it goes out once open,
-    /// and, in the session's own checkout, followed.
+    /// The user sent while the session was opening, or its settings
+    /// waited for the daemon's answer to a change; it goes out once open,
+    /// in the session's own checkout followed, and the change answered. A
+    /// refused change drops it.
     queued: bool,
     /// The first message went to the app to start in a session of its own
     /// ([`DraftEvent::StartIn`]).
@@ -700,8 +702,16 @@ impl DraftView {
                 if let SessionState::Open { session, .. } = &mut self.state {
                     session.set_options(options.clone());
                 }
+                if std::mem::take(&mut self.queued) {
+                    self.send(cx);
+                }
             }
-            SettingsEvent::Failed(message) => self.error = Some(message.clone()),
+            // A message sent meanwhile waits for another Send: the session
+            // would run on settings the user didn't pick.
+            SettingsEvent::Failed(message) => {
+                self.error = Some(message.clone());
+                self.queued = false;
+            }
             SettingsEvent::Runtime { runtime, model } => {
                 self.move_to_runtime(*runtime, model.clone(), window, cx);
             }
@@ -756,15 +766,21 @@ impl DraftView {
         // In the project's checkout, the draft's own session takes it; in a
         // new worktree, or in no project, a session of its own.
         let own = !self.in_no_project(cx) && self.picker.read(cx).checkout(cx) == Checkout::Local;
-        let attaching =
-            matches!(&self.state, SessionState::Open { session, .. } if session.is_attaching());
+        // Its turn must reach the session live, not in the replay of an
+        // attach the daemon answers after it; and the session that takes
+        // it must have the settings the user picked, not those from before
+        // a change still on its way. It waits for the answer.
+        let waits = match &self.state {
+            SessionState::Open {
+                session, settings, ..
+            } => (own && session.is_attaching()) || settings.read(cx).changing(),
+            SessionState::Opening | SessionState::Failed | SessionState::Started => false,
+        };
         match (
             std::mem::replace(&mut self.state, SessionState::Started),
             own,
         ) {
-            // Its turn must reach the session live, not in the replay of an
-            // attach the daemon answers after it: it waits for the answer.
-            (state @ SessionState::Open { .. }, true) if attaching => {
+            (state @ SessionState::Open { .. }, _) if waits => {
                 self.state = state;
                 self.queued = true;
             }
@@ -774,7 +790,10 @@ impl DraftView {
             // The draft's session stays, with its settings, until the
             // new session takes over.
             (state @ SessionState::Open { .. }, false) => {
-                if let SessionState::Open { session, .. } = &state {
+                if let SessionState::Open {
+                    session, settings, ..
+                } = &state
+                {
                     let workspaces = self.workspaces.read(cx);
                     let added_dirs = self
                         .added_indices(cx)
@@ -783,7 +802,7 @@ impl DraftView {
                         .collect();
                     let settings = Box::new(DraftSettings {
                         options: session.options().cloned(),
-                        started: session.started_session_defaults().cloned(),
+                        started: settings.read(cx).started_picked().cloned(),
                         added_dirs,
                     });
                     self.launching = true;

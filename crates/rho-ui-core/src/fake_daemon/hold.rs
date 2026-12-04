@@ -30,6 +30,9 @@ pub enum Answers {
     /// `rho/browser/viewport`, applied as it is asked but answered once
     /// released, as over a slow link.
     BrowserViewports,
+    /// `rho/session/configure`, applied and answered once released, as by
+    /// a daemon slow to get to it.
+    Configures,
     /// `rho/session/history`, read as it is asked but answered once
     /// released, as a page comes late over a slow link.
     HistoryPages,
@@ -64,7 +67,7 @@ pub enum Answers {
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 13]);
+pub(super) struct Holds([Hold; 14]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -82,6 +85,7 @@ impl Holds {
             Answers::BrowserViewports => 10,
             Answers::HistoryPages => 11,
             Answers::ToolOutputs => 12,
+            Answers::Configures => 13,
         };
         &self.0[index]
     }
