@@ -2,7 +2,7 @@
 //! `rho daemon serve --http` there, beside reaching it over ssh. One text
 //! frame carries each of rho-ui's messages, and each of the daemon's until
 //! it agrees to compress, then binary frames its zstd stream (rho 3.11, as
-//! [`crate::daemon::Reach::Remote`] asks). Each upgrade sends the bridge's
+//! [`crate::daemon::Reach::Bridge`] asks). Each upgrade sends the bridge's
 //! token, which the OS keychain keeps ([`crate::keychain`]), as `Authorization:
 //! Bearer`. The bridge starts the daemon when none runs.
 //!
@@ -262,8 +262,8 @@ mod native {
 
     use futures::{SinkExt as _, StreamExt as _};
     use rho_protocol::{
-        frame_channel, methods, Client, ClientEnvironment, ClientHello, DaemonFeature, FrameStream,
-        HelloResponse, HostInfoParams, Notifications,
+        frame_channel, Client, ClientEnvironment, ClientHello, DaemonFeature, FrameStream,
+        HelloResponse, Notifications,
     };
     use tokio::{
         io::{AsyncRead, AsyncWrite},
@@ -413,7 +413,7 @@ mod native {
             stream,
             hello,
             &format!("behind the bridge at {}", target.address),
-            Reach::Remote,
+            Reach::Bridge,
         )
         .await?;
         let machine = machine(&client, wire).await?;
@@ -892,14 +892,12 @@ mod native {
     }
 
     /// The machine behind the bridge, as its daemon says, with `wire`: its
-    /// home and login environment from `rho/host/info` (rho 3.11). An
-    /// earlier daemon says neither, and its sessions get the environment
-    /// the bridge's own process has.
+    /// home and login environment, from the hello's answer (rho 3.12) or
+    /// else `rho/host/info` (rho 3.11). An earlier daemon says neither, and
+    /// its sessions get the environment the bridge's own process has.
     async fn machine(client: &Client, wire: Arc<Wire>) -> Result<Machine, DaemonError> {
         let (environment, home) = if client.daemon_features().contains(&DaemonFeature::Host) {
-            let info = client
-                .request::<methods::HostInfoMethod>(&HostInfoParams::default())
-                .await?;
+            let info = crate::host::machine_info(client).await?;
             (
                 info.login_environment,
                 Some(PathBuf::from(info.home.as_str())),
