@@ -254,11 +254,13 @@ struct Harness {
 }
 
 /// How a test's app reaches a remote machine: a bridge machine the fake
-/// bridge its address names, with the test's keychain; an ssh machine the
+/// bridge its address names, with the test's keychain, stalled after
+/// `bridge_stall_after`; an ssh machine the
 /// fake ssh server `remote_ssh` lists for it, or else the fake daemon
 /// `remote_sockets` lists, or a socket that isn't there. Never ssh.
 fn fake_remote(
     keychain: Keychain,
+    bridge_stall_after: Option<Duration>,
     remote_ssh: Vec<(String, rho_ui_core::SshTarget)>,
     remote_sockets: Vec<(String, PathBuf)>,
     rho: Option<RhoInstall>,
@@ -266,7 +268,13 @@ fn fake_remote(
     Rc::new(move |remote: &RemoteMachine| {
         let id = remote.id.as_str();
         if matches!(remote.reach, crate::machines::Reach::Bridge { .. }) {
-            return Some(remote.targets(&keychain));
+            let mut targets = remote.targets(&keychain);
+            if let DaemonTarget::Bridge(target) = &mut targets.daemon {
+                if let Some(stall_after) = bridge_stall_after {
+                    *target = target.clone().with_stall_after(stall_after);
+                }
+            }
+            return Some(targets);
         }
         if let Some((_, target)) = remote_ssh.iter().find(|(host, _)| host == id) {
             return Some(Targets {
@@ -362,6 +370,7 @@ impl Harness {
             remote_sockets,
             remote_ssh,
             keychain: TestKeychain(keychain),
+            bridge_stall_after,
             workspace,
             rho,
             rho_home,
@@ -403,7 +412,13 @@ impl Harness {
                 daemon: target.clone(),
                 rho: rho.clone(),
             },
-            remote: fake_remote(keychain.clone(), remote_ssh, remote_sockets, rho),
+            remote: fake_remote(
+                keychain.clone(),
+                bridge_stall_after,
+                remote_ssh,
+                remote_sockets,
+                rho,
+            ),
             keychain,
             // Not the user's shell, whose files may print or ask things.
             shell: TerminalShell(TEST_SHELL.clone()),
@@ -977,6 +992,10 @@ struct Machines {
     remote_ssh: Vec<(String, rho_ui_core::SshTarget)>,
     /// Where bridge machines' tokens are kept: never the user's keychain.
     keychain: TestKeychain,
+    /// How long a bridge machine's connection goes with nothing before it
+    /// counts as stalled, as an ssh one's `quick_target` sets; the app's
+    /// when `None`.
+    bridge_stall_after: Option<Duration>,
     /// Where new sessions start on this machine; the temporary directory
     /// when `None`.
     workspace: Option<PathBuf>,

@@ -30,7 +30,10 @@ pub(crate) const REDIAL_WAIT: Duration = Duration::from_secs(1);
 /// daemon no longer running or a key refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Refused {
-    /// Leave it to the stalled connection, which is still there.
+    /// Leave it to the stalled connection, which is still there, unless a
+    /// bridge refused it, as on a network the user hasn't trusted: that is
+    /// theirs to fix, so the stalled connection is cut, rather than carry
+    /// on over that network, and the machine says why.
     Leave,
     /// Say why, with Retry: the link is gone.
     Fail,
@@ -76,6 +79,11 @@ impl RhoApp {
                 }
                 match refused {
                     Refused::Fail => this.failed(&id, &error, window, cx),
+                    Refused::Leave if matches!(error, DaemonError::Bridge(_)) => {
+                        if this.cut_stalled(&id, cx).is_some() {
+                            this.failed(&id, &error, window, cx);
+                        }
+                    }
                     // Nothing dials it any more: the views stop saying so.
                     Refused::Leave => this.end_outage(&id, cx),
                 }
@@ -85,6 +93,20 @@ impl RhoApp {
         if let Some(connection) = self.connection_mut(machine) {
             connection.redial = Some(task);
         }
+    }
+
+    /// Cuts `machine`'s stalled connection, if it is still there, and
+    /// numbers the next one: its epoch, or `None` for a machine gone from
+    /// the settings. Renewed first, so the stalled one's end is ignored.
+    fn cut_stalled(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) -> Option<u64> {
+        let stalled = self
+            .connection_mut(machine)
+            .and_then(|connection| connection.daemon.take());
+        let epoch = self.renew(machine, cx)?;
+        if let Some(stalled) = stalled {
+            stalled.close();
+        }
+        Some(epoch)
     }
 
     /// `machine`'s ssh link dropped: its sessions wait, and it is dialed
@@ -215,15 +237,9 @@ impl RhoApp {
         if !self.is_current(machine, epoch) {
             return;
         }
-        let stalled = self
-            .connection_mut(machine)
-            .and_then(|connection| connection.daemon.take());
-        let Some(epoch) = self.renew(machine, cx) else {
+        let Some(epoch) = self.cut_stalled(machine, cx) else {
             return;
         };
-        if let Some(stalled) = stalled {
-            stalled.close();
-        }
         let id = machine.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             pump(&this, &id, epoch, events, cx).await;
