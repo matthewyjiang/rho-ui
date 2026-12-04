@@ -612,6 +612,17 @@ impl SessionSettings {
         }
     }
 
+    /// Whether a change waits for the daemon's answer.
+    pub(crate) fn changing(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    /// What the sessions this one starts open with, as the user picked it:
+    /// a change the daemon took counts before the session's event says so.
+    pub(crate) fn started_picked(&self) -> Option<&StartedSessionDefaults> {
+        self.started_shown.as_ref()
+    }
+
     fn availability(&self) -> Availability {
         if self.in_flight.is_none() {
             self.allowed
