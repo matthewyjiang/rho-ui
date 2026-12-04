@@ -486,9 +486,9 @@ impl BrowserSurface {
                 // Raw GPUI: a div hears only the pointer over it, and a
                 // drag goes on past the frame until its button comes up.
                 let moves = entity.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble {
-                        moves.update(cx, |this, cx| this.mouse_move(event, cx));
+                        moves.update(cx, |this, cx| this.mouse_move(event, window, cx));
                     }
                 });
                 let ups = entity.clone();

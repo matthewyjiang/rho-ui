@@ -11,7 +11,9 @@
 //! the app's Ctrl shortcuts off macOS are the page's (`main.rs` binds them
 //! to nothing in the frame's key context).
 
-use std::{future::Future, ops::Range};
+use std::{future::Future, ops::Range, time::Duration};
+
+use web_time::Instant;
 
 use gpui_kit::{
     App, Bounds, Context, EntityInputHandler, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke,
@@ -30,6 +32,13 @@ use crate::right_panel::followed;
 /// The frame's key context, in which `main.rs` leaves the page the keys
 /// the app binds elsewhere.
 pub(crate) const KEY_CONTEXT: &str = "BrowserFrame";
+
+/// How often the pointer's moves go to the page at most: the browser takes
+/// a move about once a frame while the pointer keeps moving, its answers
+/// 16.5 ms apart (chrome-headless-shell 158, rho 3.11), while a mouse
+/// reports 125 moves a second and up, and a display may refresh at 120 Hz
+/// or more. Moves sent faster than the page takes them only queue.
+const MOVE_INTERVAL: Duration = Duration::from_micros(16_500);
 
 /// How far one line of a wheel that turns by lines scrolls, in CSS pixels:
 /// Chromium's own step for a wheel line (`kPixelsPerLineStep`).
@@ -50,6 +59,12 @@ pub(super) struct Driving {
     /// The keys whose key-down went to the page and not yet their key-up:
     /// one whose key-down a shortcut took sends no key-up either.
     keys_down: Vec<String>,
+    /// Where the pointer last moved on the tab on screen, not yet sent:
+    /// moves go at most once a [`MOVE_INTERVAL`], and before any other
+    /// input.
+    moved: Option<(String, BrowserInput)>,
+    /// When the last move went, by the app's clock.
+    move_sent: Option<Instant>,
     /// Why the daemon refused the person's last action, until the next.
     pub(super) refused: Option<SharedString>,
     /// Why the daemon refused the URL typed into the address.
@@ -107,6 +122,8 @@ impl Driving {
             marked: None,
             held: Vec::new(),
             keys_down: Vec::new(),
+            moved: None,
+            move_sent: None,
             refused: None,
             url_refused: None,
             opening: None,
@@ -343,8 +360,62 @@ impl BrowserSurface {
         cx.notify();
     }
 
-    /// Sends `input` to the tab on screen, after the inputs before it.
+    /// Sends `input` to the tab on screen, after the inputs before it and
+    /// the pointer's last move.
     fn send(&mut self, input: BrowserInput, cx: &mut Context<'_, Self>) {
+        self.send_moved(cx);
+        self.send_now(input, cx);
+    }
+
+    /// Sends the pointer's move to `at` on the tab on screen with the next
+    /// display frame at least a [`MOVE_INTERVAL`] after the last move,
+    /// unless a newer move or other input comes first.
+    fn send_move(&mut self, at: BrowserInput, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(tab) = self
+            .browser(cx)
+            .and_then(|browser| self.shown_tab(&browser))
+        else {
+            return;
+        };
+        if self.driving.moved.replace((tab, at)).is_none() {
+            Self::send_move_in_time(window, cx);
+        }
+    }
+
+    /// Sends the waiting move on a display frame once a [`MOVE_INTERVAL`]
+    /// has passed since the last.
+    fn send_move_in_time(window: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.on_next_frame(window, |this, window, cx| {
+            let now = cx.background_executor().now();
+            let due = this
+                .driving
+                .move_sent
+                .is_none_or(|sent| now.saturating_duration_since(sent) >= MOVE_INTERVAL);
+            if due {
+                this.send_moved(cx);
+            } else if this.driving.moved.is_some() {
+                Self::send_move_in_time(window, cx);
+            }
+        });
+    }
+
+    /// Sends the pointer's waiting move, if its tab is still on screen.
+    fn send_moved(&mut self, cx: &mut Context<'_, Self>) {
+        let Some((tab, moved)) = self.driving.moved.take() else {
+            return;
+        };
+        let shown = self
+            .browser(cx)
+            .and_then(|browser| self.shown_tab(&browser));
+        if shown.as_deref() == Some(tab.as_str()) {
+            self.driving.move_sent = Some(cx.background_executor().now());
+            self.send_now(moved, cx);
+        }
+    }
+
+    /// Sends `input` to the tab on screen at once: only once the pointer's
+    /// waiting move has gone, which [`Self::send`] sees to.
+    fn send_now(&mut self, input: BrowserInput, cx: &mut Context<'_, Self>) {
         let Some(tab) = self
             .browser(cx)
             .and_then(|browser| self.shown_tab(&browser))
@@ -386,6 +457,8 @@ impl BrowserSurface {
         self.driving.inputs = None;
         self.driving.held.clear();
         self.driving.keys_down.clear();
+        self.driving.moved = None;
+        self.driving.move_sent = None;
         self.driving.marked = None;
         // A take-over this view waits on outlasts the agent driving.
         if !matches!(self.driving.sizing, Sizing::TakingOver { .. }) {
@@ -479,7 +552,12 @@ impl BrowserSurface {
         }
     }
 
-    pub(super) fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<'_, Self>) {
+    pub(super) fn mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if !self.driving(cx) {
             return;
         }
@@ -490,10 +568,8 @@ impl BrowserSurface {
                 .flatten()
         });
         if let Some(at) = point {
-            self.send(
-                mouse(BrowserMouseAction::Moved, at, None, 0, event.modifiers),
-                cx,
-            );
+            let moved = mouse(BrowserMouseAction::Moved, at, None, 0, event.modifiers);
+            self.send_move(moved, window, cx);
         }
     }
 

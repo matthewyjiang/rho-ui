@@ -68,18 +68,68 @@ fn wait_for_watch(ui: &mut Harness, tab: &str) -> SeenWatch {
     open_watches(ui.fake()).remove(0)
 }
 
+/// Moves the pointer across the middle of the frame, drawn at `frame`,
+/// as a mouse reports moves: faster than the page takes them. Answers the
+/// moves that should reach the page, in window pixels right of the
+/// frame's middle: per display frame the last, and no sooner than the
+/// interval after the one before.
+fn wiggle(ui: &mut Harness, frame: Bounds<Pixels>) -> Vec<f64> {
+    let over =
+        |dx: f32| point(frame.size.width / 2. + px(dx), frame.size.height / 2.) + frame.origin;
+    let moves = |ui: &mut Harness, offsets: &[f32]| {
+        ui.act(|window, cx| {
+            for &dx in offsets {
+                move_pointer(window, over(dx), cx);
+            }
+            window.simulate_next_frame(cx);
+        });
+    };
+    moves(ui, &[-30., -20., -10.]);
+    // The next frame comes too soon after: its move waits, and the next
+    // one replaces it.
+    moves(ui, &[0.]);
+    ui.cx.advance_clock(Duration::from_millis(17));
+    moves(ui, &[10.]);
+    vec![-10., 10.]
+}
+
+/// Checks the moves the fake got before the first press, as window pixels
+/// right of the page's middle `x`, drawn at `scale` window pixels per CSS
+/// pixel: `moved`, then the click's own move `right` of the middle.
+fn check_moves(fake: &FakeDaemon, (x, scale): (f64, f64), moved: &[f64], right: Pixels) {
+    let sent: Vec<f64> = fake
+        .browser_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            BrowserCall::Input(_, BrowserInput::Mouse { action, x: at, .. }) => Some((action, at)),
+            _ => None,
+        })
+        .take_while(|(action, _)| *action == BrowserMouseAction::Moved)
+        .map(|(_, at)| ((at - x) * scale).round())
+        .collect();
+    let expected: Vec<f64> = moved
+        .iter()
+        .copied()
+        .chain([f64::from(right.as_f32())])
+        .collect();
+    assert_eq!(sent, expected);
+}
+
+/// Moves the pointer to `position` in the window.
+fn move_pointer(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
+    window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }),
+        cx,
+    );
+}
+
 /// Moves the pointer off the window, so no hover shows in a screenshot.
 fn park_pointer(ui: &mut Harness) {
-    ui.act(|window, cx| {
-        window.dispatch_event(
-            PlatformInput::MouseMove(MouseMoveEvent {
-                position: point(px(-50.), px(-50.)),
-                pressed_button: None,
-                modifiers: Modifiers::default(),
-            }),
-            cx,
-        );
-    });
+    ui.act(|window, cx| move_pointer(window, point(px(-50.), px(-50.)), cx));
 }
 
 /// Starts a session whose agent opens a page, with the panel shown, and
@@ -511,8 +561,9 @@ fn take_over(ui: &mut Harness) -> BrowserViewport {
 }
 
 /// While the agent drives, a click on the page sends nothing. Take over
-/// hands the page to the person: their clicks land on the point of the
-/// page under the pointer, a touchpad scrolls it as far as the person saw
+/// hands the page to the person: the pointer's moves go no faster than the
+/// page takes them, the latest only, and before any other input; their
+/// clicks land on the point of the page under the pointer, a touchpad scrolls it as far as the person saw
 /// it move, keys (Tab and Enter too), an input method's text and the
 /// user's clipboard type into it, and Esc gives the keyboard back. The agent's browser call meanwhile says it waits for
 /// them, through an unload too. Hand back returns the browser to the
@@ -537,6 +588,7 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
     let scale = f64::from(frame.size.width.as_f32()) / f64::from(page.width);
     let (x, y) = middle(page);
     let right = px(40.);
+    let moved = wiggle(&mut ui, frame);
     ui.act(|window, cx| {
         window.click_at(
             "browser-frame",
@@ -578,6 +630,7 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
         "30 px down, in the page's pixels: {wheels:?}"
     );
     check_click(&sent, (x + f64::from(right.as_f32()) / scale, y));
+    check_moves(ui.fake(), (x, scale), &moved, right);
     assert_eq!(
         keys(&sent),
         [
