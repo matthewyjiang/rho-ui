@@ -84,7 +84,7 @@ fn key(item: &Item) -> String {
 }
 
 /// "1 task" or "{n} tasks".
-fn tasks(n: u64) -> String {
+pub(crate) fn tasks(n: u64) -> String {
     if n == 1 {
         "1 task".to_owned()
     } else {

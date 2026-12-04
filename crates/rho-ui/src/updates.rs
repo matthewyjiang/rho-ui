@@ -35,7 +35,7 @@ use crate::{
     rho_install::{Change, Installs, Offer},
 };
 
-pub(crate) use dialog::open;
+pub(crate) use dialog::{open, tasks};
 
 /// How long rho-ui counts down before it restarts into its own update, so
 /// the restart never comes as a surprise: the length the user chose on the
@@ -433,7 +433,9 @@ impl Updates {
             });
             let offer = installs.offer(id, cx);
             let status = machines.status(id);
-            let update_out = matches!(offer, Some(Offer::Update { .. }));
+            // An older daemon over a bridge updates rho itself.
+            let update_out = matches!(offer, Some(Offer::Update { .. }))
+                || installs.updates_through_daemon(id, cx);
             let older = |restarts: bool| {
                 let fix = if update_out {
                     OlderFix::Update

@@ -38,7 +38,7 @@ pub use git::Patch;
 /// 1 MiB of a stream that no read took yet (rho-protocol's
 /// `host_streams.rs`), so a read never gets more than that; asking for it
 /// takes all the daemon has in one round trip.
-const READ_BYTES: NonZeroU32 = NonZeroU32::new(1 << 20).expect("1 MiB isn't zero");
+pub(crate) const READ_BYTES: NonZeroU32 = NonZeroU32::new(1 << 20).expect("1 MiB isn't zero");
 
 /// A machine's files, folders, git repositories and forge CLI, through its
 /// daemon. Cheap to
@@ -400,7 +400,7 @@ fn host_path(path: &Path) -> Result<HostPath, HostError> {
 /// # Errors
 ///
 /// [`HostError::Unknown`] if it isn't base64.
-fn decode(data: &str) -> Result<Vec<u8>, HostError> {
+pub(crate) fn decode(data: &str) -> Result<Vec<u8>, HostError> {
     base64::engine::general_purpose::STANDARD
         .decode(data)
         .map_err(|_| HostError::Unknown)

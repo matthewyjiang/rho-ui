@@ -63,11 +63,14 @@ pub enum Answers {
     /// daemon's list comes late: it says what was saved when it was asked.
     /// A daemon from before `list_detailed` refuses that at once.
     SessionLists,
+    /// The end of `rho/daemon/update`'s output, which comes once released,
+    /// as a long build's does: the update is under way meanwhile.
+    Updates,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 14]);
+pub(super) struct Holds([Hold; 15]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -86,6 +89,7 @@ impl Holds {
             Answers::HistoryPages => 11,
             Answers::ToolOutputs => 12,
             Answers::Configures => 13,
+            Answers::Updates => 14,
         };
         &self.0[index]
     }

@@ -7,7 +7,14 @@
 //! ([`INSTALL_SCRIPT`]) and its `install.ps1` with `powershell` on Windows.
 //! On a remote machine, which is Unix, each job is one POSIX `sh` script
 //! over ssh: [`CHECK_SCRIPT`], [`INSTALL_SCRIPT`], [`UPDATE_SCRIPT`] and
-//! [`RESTART_SCRIPT`].
+//! [`RESTART_SCRIPT`]. A machine reached over its daemon's WebSocket bridge
+//! has no ssh: its daemon updates rho itself ([`through_daemon`]).
+
+#[cfg(not(target_family = "wasm"))]
+mod through_daemon;
+
+#[cfg(not(target_family = "wasm"))]
+pub use self::through_daemon::{update_through_bridge, DaemonUpdate, UpdateProgress};
 
 #[cfg(not(target_family = "wasm"))]
 use std::{

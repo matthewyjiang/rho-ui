@@ -1030,6 +1030,7 @@ impl Service for Fake {
             features.insert(DaemonFeature::HostFs);
             features.insert(DaemonFeature::HostGit);
             features.insert(DaemonFeature::HostForge);
+            features.insert(DaemonFeature::DaemonUpdate);
         }
         features
     }

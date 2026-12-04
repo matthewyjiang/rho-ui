@@ -391,6 +391,9 @@ pub(crate) enum MachineStatus {
         /// may fail until it restarts.
         another_build: bool,
         serves: Serves,
+        /// Whether it updates the rho it runs from, for rho-ui (rho 3.11
+        /// on).
+        updates_rho: bool,
     },
     /// Its daemon refused rho-ui for speaking an older protocol; restarting
     /// it into the rho installed there lets it connect, if that rho is new
@@ -1002,6 +1005,7 @@ mod tests {
             pid: 7,
             another_build: false,
             serves: Serves::Host,
+            updates_rho: true,
         };
         assert!(machines.set_status(&id, ready()));
         let refused = |machines: &Machines| -> Vec<(Listing, String)> {
