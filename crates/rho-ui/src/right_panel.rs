@@ -279,6 +279,23 @@ pub(crate) enum TerminalShortcut {
     Pane(PaneCommand),
 }
 
+/// What a session asks the panel to show ([`RightPanel::show_request`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PanelRequest {
+    /// A pull request, from the title bar or a link.
+    PullRequest(PullRequestId),
+    /// A tab of the session's browser, as a browser call's Show asks.
+    BrowserTab(String),
+    /// A page, in a new tab of the session's browser, from a link.
+    Page(String),
+    /// The output of the background process a row opened.
+    Background,
+    /// The session's context, from the context ring in its composer.
+    Context,
+    /// A file of the session's folder or added directories, from a link.
+    File(Located),
+}
+
 /// Whether a surface is on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Visibility {
@@ -993,23 +1010,44 @@ impl RightPanel {
         self.show(key, cx);
     }
 
-    /// Shows tab `tab` of the session's browser, as a browser call's Show
-    /// asks: its Browser tab opens if it wasn't, showing `tab` until the
-    /// agent moves to another.
-    pub(crate) fn show_browser_tab(
+    /// Shows what the session on screen asks for, opening its tab if it
+    /// wasn't.
+    pub(crate) fn show_request(
         &mut self,
-        tab: &str,
+        request: &PanelRequest,
         window: &Window,
         cx: &mut Context<'_, Self>,
+    ) {
+        match request {
+            PanelRequest::PullRequest(id) => self.show_pull_request(id, window, cx),
+            PanelRequest::BrowserTab(tab) => {
+                let tab = tab.clone();
+                // Until the agent moves to another tab.
+                self.in_browser(window, cx, |browser, cx| browser.view_tab(tab, cx));
+            }
+            PanelRequest::Page(url) => {
+                let url = url.clone();
+                self.in_browser(window, cx, |browser, cx| browser.open_page(url, cx));
+            }
+            PanelRequest::Background => self.show_background(window, cx),
+            PanelRequest::Context => self.show_context(window, cx),
+            PanelRequest::File(located) => self.show_file(located, window, cx),
+        }
+    }
+
+    /// Has the session's browser `act`, and shows it: its Browser tab opens
+    /// if it wasn't.
+    fn in_browser(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+        act: impl FnOnce(&mut BrowserSurface, &mut Context<'_, BrowserSurface>),
     ) {
         let Some(key) = self.tab_for(Surface::Browser, window, cx) else {
             return;
         };
         if let Some(Tab::Browser(browser)) = self.tab(key) {
-            let tab = tab.to_owned();
-            browser
-                .clone()
-                .update(cx, |browser, cx| browser.view_tab(tab, cx));
+            browser.clone().update(cx, act);
         }
         self.show(key, cx);
     }
@@ -1017,7 +1055,7 @@ impl RightPanel {
     /// Shows the Background surface of the session on screen, opening its
     /// tab if it wasn't, as a background process's row asks to show the
     /// process's output there.
-    pub(crate) fn show_background(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+    fn show_background(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         if let Some(key) = self.tab_for(Surface::Background, window, cx) {
             self.show(key, cx);
         }
@@ -1026,7 +1064,7 @@ impl RightPanel {
     /// Shows the Context surface of the session on screen, as its
     /// composer's context ring asks: its tab opens if it wasn't, and reads
     /// the context again if it was, as the ring is the way to ask.
-    pub(crate) fn show_context(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+    fn show_context(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         // A new tab reads as it opens.
         let opened = self
             .set()
@@ -1045,12 +1083,7 @@ impl RightPanel {
     /// Shows `located`, a file of the session on screen, in its Files
     /// surface, opening its tab if it wasn't: the file, at its line, and
     /// its row in the tree behind it.
-    pub(crate) fn show_file(
-        &mut self,
-        located: &Located,
-        window: &Window,
-        cx: &mut Context<'_, Self>,
-    ) {
+    fn show_file(&mut self, located: &Located, window: &Window, cx: &mut Context<'_, Self>) {
         let Some(key) = self.tab_for(Surface::Files, window, cx) else {
             return;
         };

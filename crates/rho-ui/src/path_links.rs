@@ -35,14 +35,20 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, App, AppContext as _, Context, ElementId, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 pub(crate) use mention::{Mention, Target, Written};
 use rho_ui_core::{Host, ToolCall};
 
-use crate::{attachments::file_icon, folders::NoHost, machines::Place, workspaces::Workspaces};
+use crate::{
+    attachments::file_icon,
+    folders::NoHost,
+    link_menu::FileLink,
+    machines::{MachineId, Place},
+    workspaces::Workspaces,
+};
 
 /// What is known of a file a path may name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +68,13 @@ pub(crate) enum LinksEvent {
     Found(Vec<usize>),
     /// A link was clicked: show its file.
     Open(Located),
+    /// A link Kit draws in a message or a tool's output was clicked
+    /// ([`crate::link_menu::on_url_click`]).
+    Url(String),
+    /// Such a link was right-clicked at `at`, the pointer: show its menu.
+    UrlMenu { url: String, at: Point<Pixels> },
+    /// A file link was right-clicked at `at`: show its menu.
+    FileMenu { file: FileLink, at: Point<Pixels> },
 }
 
 /// A file a link opens, as [`PathLinks::resolve`] finds it, and where in
@@ -73,6 +86,16 @@ pub(crate) struct Located(Target);
 impl Located {
     pub(crate) fn target(&self) -> &Target {
         &self.0
+    }
+
+    /// The whole of `path`, from the folder or absolute, as a test names it.
+    #[cfg(test)]
+    pub(crate) fn test(path: &str) -> Self {
+        Self(Target {
+            path: path.to_owned(),
+            line: None,
+            column: None,
+        })
     }
 }
 
@@ -138,6 +161,37 @@ impl PathLinks {
         self.roots = roots;
         let wanted: Vec<String> = self.wanted.iter().cloned().collect();
         self.want(wanted.iter().map(String::as_str), cx);
+    }
+
+    /// The machine the session's files are on, through its daemon.
+    pub(crate) fn host(&self, cx: &App) -> Result<Host, NoHost> {
+        self.workspaces.read(cx).host(&self.place.machine)
+    }
+
+    /// The session's machine.
+    pub(crate) fn machine(&self) -> &MachineId {
+        &self.place.machine
+    }
+
+    /// `located`, a file a link opens, as its menu offers it: its whole
+    /// path, and its path from the root that holds it, if one does.
+    pub(crate) fn file_link(&self, located: &Located) -> FileLink {
+        let path = &located.target().path;
+        let absolute = if is_absolute(path) {
+            path.clone()
+        } else {
+            format!("{}/{path}", self.roots[0])
+        };
+        let relative = self
+            .roots
+            .iter()
+            .find_map(|root| within(root, &absolute))
+            .map(str::to_owned);
+        FileLink {
+            located: located.clone(),
+            absolute,
+            relative,
+        }
     }
 
     /// The files `path`, as written, may name, in the order they are tried.
@@ -361,12 +415,18 @@ fn within<'a>(root: &str, file: &'a str) -> Option<&'a str> {
     file[root.len()..].strip_prefix('/').filter(|_| same)
 }
 
+/// Whether `path`, as [`Target::path`] writes it, is absolute: from `/` or
+/// from a Windows drive, as `C:/`.
+fn is_absolute(path: &str) -> bool {
+    path.starts_with('/') || path.as_bytes().get(1..3) == Some(b":/")
+}
+
 /// The files a relative `path`, as [`Target::path`] writes it, may name,
 /// by absolute path, in the order they are tried: from each of `roots`, as
 /// [`slashed_root`] writes them, in turn. An absolute one is itself, if
 /// one of `roots` holds it, and none else.
 fn candidates<'a>(roots: &'a [String], path: &'a str) -> impl Iterator<Item = String> + 'a {
-    let absolute = path.starts_with('/') || path.as_bytes().get(1..3) == Some(b":/");
+    let absolute = is_absolute(path);
     let tried = roots
         .iter()
         .filter(move |root| !absolute || within(root, path).is_some())
@@ -587,9 +647,20 @@ pub(crate) fn link(
     let dim = |text: String| div().opacity(DIM).child(text);
     let whole: SharedString = target.display().into();
     let (open, links) = (located.clone(), links.clone());
+    let (menu, menu_links) = (located.clone(), links.clone());
     div()
         .id(id)
         .test_support()
+        .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+            cx.stop_propagation();
+            menu_links.update(cx, |links, cx| {
+                let file = links.file_link(&menu);
+                cx.emit(LinksEvent::FileMenu {
+                    file,
+                    at: event.position,
+                });
+            });
+        })
         .aria_label(whole.clone())
         .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
         .child(

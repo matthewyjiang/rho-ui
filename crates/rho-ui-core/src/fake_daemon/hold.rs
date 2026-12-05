@@ -74,11 +74,15 @@ pub enum Answers {
     /// The end of `rho/daemon/update`'s output, which comes once released,
     /// as a long build's does: the update is under way meanwhile.
     Updates,
+    /// A streamed `rho/fs/read`'s bytes past its first mebibyte, which come
+    /// once released, as a big file's do over a slow link: the read is
+    /// partway meanwhile.
+    FileStreams,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 17]);
+pub(super) struct Holds([Hold; 18]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -100,6 +104,7 @@ impl Holds {
             Answers::Updates => 14,
             Answers::BrowserActions => 15,
             Answers::BrowserTabAnswers => 16,
+            Answers::FileStreams => 17,
         };
         &self.0[index]
     }

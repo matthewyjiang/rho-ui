@@ -1,0 +1,519 @@
+//! The right-click menu on a link in a session's messages and tool calls: a
+//! web page, a pull request the session links, or a file a path names. Its
+//! first item does what a click does, and says where to; the others open it
+//! elsewhere, or copy it.
+//!
+//! What a menu offers is [`entries`], from the link and what the session
+//! can do with it ([`Here`]); a click's own choice is [`left_click`]. A
+//! [`Pick`] shows the link in the session's right panel, or does something
+//! on this machine ([`act`]). [`LinkMenu`] shows the menu at the
+//! pointer: a file link draws itself, but Kit's `TextView` draws a web link
+//! and only tells of its right click, so no element can carry Kit's
+//! `ContextMenuExt`.
+
+pub(crate) mod copy;
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{
+    menu::{PopupMenu, PopupMenuItem},
+    Icon,
+};
+use gpui_kit::{
+    anchored, deferred, div, px, AnchoredPositionMode, App, ClickEvent, ClipboardItem, Context,
+    DismissEvent, Entity, FocusHandle, Focusable as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Point, Render, SharedString, Subscription, Window,
+};
+use rho_ui_core::PullRequestId;
+
+use crate::{
+    desktop::{self, FileAct, Handed},
+    path_links::{LinksEvent, Located, PathLinks},
+    right_panel::PanelRequest,
+    web_link,
+};
+
+/// What a menu is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MenuLink {
+    /// A link in a message, of any scheme, and the pull request it is if
+    /// the session links it.
+    Url {
+        url: String,
+        pull_request: Option<PullRequestId>,
+    },
+    /// A file a path link names.
+    File(FileLink),
+}
+
+/// A file link, as its menu offers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileLink {
+    /// Where the Files panel shows it.
+    pub(crate) located: Located,
+    /// Its whole path, as the session's machine spells it, `/` between
+    /// names.
+    pub(crate) absolute: String,
+    /// Its path from the session's folder or the added directory that
+    /// holds it.
+    pub(crate) relative: Option<String>,
+}
+
+/// What the session can do with a link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Here {
+    /// The session runs on another machine than rho-ui: its files and its
+    /// `localhost` are that machine's.
+    pub(crate) remote: bool,
+    /// Its Browser panel can open a page.
+    pub(crate) browser: bool,
+    /// The agent drives its browser, which a page opened there would take
+    /// from it.
+    pub(crate) agent_browses: bool,
+}
+
+/// What a menu item, or a click, does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Pick {
+    /// Shows the link in the session's right panel.
+    Panel(PanelRequest),
+    /// Does something with it on this machine ([`act`]).
+    Desktop(Act),
+}
+
+/// What a [`Pick`] does on this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Act {
+    /// Opens a web page in the system's browser.
+    Browse(String),
+    /// Opens a file on this machine in the app the system opens it with.
+    OpenFile(String),
+    /// Copies a file of the session's machine here, then opens the copy
+    /// ([`copy`]).
+    OpenCopy(String),
+    /// Shows a file on this machine in the system's file manager.
+    ShowFile(String),
+    /// Copies text.
+    Copy(String),
+}
+
+/// A line of a menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Item {
+        label: &'static str,
+        icon: Lucide,
+        pick: Pick,
+    },
+    Separator,
+}
+
+fn item(label: &'static str, icon: Lucide, pick: impl Into<Pick>) -> Entry {
+    Entry::Item {
+        label,
+        icon,
+        pick: pick.into(),
+    }
+}
+
+impl From<PanelRequest> for Pick {
+    fn from(request: PanelRequest) -> Self {
+        Self::Panel(request)
+    }
+}
+
+impl From<Act> for Pick {
+    fn from(act: Act) -> Self {
+        Self::Desktop(act)
+    }
+}
+
+/// What showing a file in the file manager is called where rho-ui runs.
+pub(crate) const SHOW_FILE: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else if cfg!(target_os = "windows") {
+    "Show in Explorer"
+} else {
+    "Show in folder"
+};
+
+/// What a click on `url` does: a web page opens in the system's browser,
+/// but in a remote session one on `localhost` opens in the Browser panel,
+/// on the machine whose `localhost` it is, unless the agent drives that
+/// browser. Any other scheme opens nothing ([`web_link`]).
+pub(crate) fn left_click(url: &str, here: Here) -> Option<Pick> {
+    let url = web_link::web_url(url)?.to_owned();
+    Some(
+        if here.remote && here.browser && !here.agent_browses && is_loopback(&url) {
+            Pick::Panel(PanelRequest::Page(url))
+        } else {
+            Pick::Desktop(Act::Browse(url))
+        },
+    )
+}
+
+/// What `link`'s menu offers, in order.
+pub(crate) fn entries(link: &MenuLink, here: Here) -> Vec<Entry> {
+    match link {
+        MenuLink::Url { url, pull_request } => url_entries(url, pull_request.as_ref(), here),
+        MenuLink::File(file) => file_entries(file, here),
+    }
+}
+
+fn url_entries(url: &str, pull_request: Option<&PullRequestId>, here: Here) -> Vec<Entry> {
+    let copy = item("Copy link", Lucide::Copy, Act::Copy(url.to_owned()));
+    let Some(first) = left_click(url, here) else {
+        return vec![copy];
+    };
+    let browse = item(
+        "Open in default browser",
+        Lucide::Globe,
+        Act::Browse(url.to_owned()),
+    );
+    let pull_request = pull_request.map(|id| {
+        item(
+            "Open in Pull request panel",
+            Lucide::GitPullRequest,
+            PanelRequest::PullRequest(id.clone()),
+        )
+    });
+    let panel = here.browser.then(|| {
+        item(
+            "Open in Browser panel",
+            Lucide::PanelRight,
+            PanelRequest::Page(url.to_owned()),
+        )
+    });
+    let mut entries: Vec<Entry> = [Some(browse), pull_request, panel]
+        .into_iter()
+        .flatten()
+        .collect();
+    // What a click does goes first.
+    if matches!(first, Pick::Panel(_)) {
+        entries.rotate_right(1);
+    }
+    entries.extend([Entry::Separator, copy]);
+    entries
+}
+
+fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
+    let path = || file.absolute.clone();
+    let mut entries = vec![item(
+        "Open in Files panel",
+        Lucide::FolderTree,
+        PanelRequest::File(file.located.clone()),
+    )];
+    if desktop::OPENS_FILES {
+        if here.remote {
+            entries.push(item(
+                "Open a copy in default app",
+                Lucide::ExternalLink,
+                Act::OpenCopy(path()),
+            ));
+        } else {
+            entries.push(item(
+                "Open in default app",
+                Lucide::ExternalLink,
+                Act::OpenFile(path()),
+            ));
+            entries.push(item(SHOW_FILE, Lucide::FolderOpen, Act::ShowFile(path())));
+        }
+    }
+    entries.extend([
+        Entry::Separator,
+        item("Copy path", Lucide::Copy, Act::Copy(path())),
+    ]);
+    if let Some(relative) = &file.relative {
+        entries.push(item(
+            "Copy relative path",
+            Lucide::Copy,
+            Act::Copy(relative.clone()),
+        ));
+    }
+    entries
+}
+
+/// Whether web page `url` is on the machine that opens it: `localhost` or
+/// a name under it, a loopback address, or the unspecified one (`0.0.0.0`,
+/// `::`), which servers print for every address of their own machine. A
+/// `\\` ends the host, as browsers read it.
+fn is_loopback(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if let Some(bracketed) = host_port.strip_prefix('[') {
+        let host = bracketed.split(']').next().unwrap_or_default();
+        return host.parse::<std::net::Ipv6Addr>().is_ok_and(|ip| {
+            let ip = ip.to_canonical();
+            ip.is_loopback() || ip.is_unspecified()
+        });
+    }
+    let host = host_port.split(':').next().unwrap_or_default();
+    let host = host.to_ascii_lowercase();
+    let host = host.trim_end_matches('.');
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
+/// What a session does with a pick.
+pub(crate) type PickHandler = Rc<dyn Fn(Pick, &mut Window, &mut App)>;
+
+/// Does `act` on this machine, for a session whose files `links` finds.
+pub(crate) fn act(act: Act, links: &Entity<PathLinks>, window: &mut Window, cx: &mut App) {
+    match act {
+        Act::Browse(url) => desktop::hand(Handed::Page(url), cx),
+        Act::OpenFile(path) => desktop::hand_file(&path, FileAct::Open, window, cx),
+        Act::ShowFile(path) => desktop::hand_file(&path, FileAct::Show, window, cx),
+        Act::OpenCopy(path) => copy::open_copy(links, path, window, cx),
+        Act::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+    }
+}
+
+/// A `TextView`'s link handler for a session's messages and tool output:
+/// a click on a link, or a right click for its menu, goes to the session
+/// through `links` ([`LinksEvent::Url`], [`LinksEvent::UrlMenu`]).
+pub(crate) fn on_url_click(
+    links: &Entity<PathLinks>,
+) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
+    let links = links.clone();
+    move |url, event, _, cx| {
+        let url = url.to_string();
+        let event = match event {
+            ClickEvent::Mouse(click) if click.up.button == MouseButton::Right => {
+                LinksEvent::UrlMenu {
+                    url,
+                    at: click.up.position,
+                }
+            }
+            event if web_link::opens(event) => LinksEvent::Url(url),
+            _ => return,
+        };
+        links.update(cx, |_, cx| cx.emit(event));
+    }
+}
+
+/// The menu open at the pointer.
+struct Open {
+    menu: Entity<PopupMenu>,
+    at: Point<Pixels>,
+    _dismissed: Subscription,
+}
+
+/// A link's menu, drawn over the session at the pointer.
+#[derive(Default)]
+pub(crate) struct LinkMenu {
+    open: Option<Open>,
+}
+
+impl LinkMenu {
+    /// Shows `entries` at `at`, the pointer, handing what is picked to
+    /// `on_pick`. The keyboard goes to the menu, and back where it was once
+    /// the menu closes.
+    pub(crate) fn show(
+        &mut self,
+        entries: Vec<Entry>,
+        at: Point<Pixels>,
+        on_pick: PickHandler,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            entries.into_iter().fold(menu, |menu, entry| match entry {
+                Entry::Separator => menu.separator(),
+                Entry::Item { label, icon, pick } => {
+                    let on_pick = Rc::clone(&on_pick);
+                    menu.item(
+                        PopupMenuItem::new(label)
+                            .icon(Icon::new(icon))
+                            .on_click(move |_, window, cx| on_pick(pick.clone(), window, cx)),
+                    )
+                }
+            })
+        });
+        let before: Option<FocusHandle> = window.focused(cx);
+        let dismissed = cx.subscribe_in(
+            &menu,
+            window,
+            move |this, menu, _: &DismissEvent, window, cx| {
+                this.open = None;
+                // Not from where a click that shut the menu put it, as
+                // Kit's own menus leave it.
+                let kept = menu.focus_handle(cx).contains_focused(window, cx)
+                    || window.focused(cx).is_none();
+                if let Some(before) = before.as_ref().filter(|_| kept) {
+                    window.focus(before, cx);
+                }
+                cx.notify();
+            },
+        );
+        window.focus(&menu.focus_handle(cx), cx);
+        self.open = Some(Open {
+            menu,
+            at,
+            _dismissed: dismissed,
+        });
+        cx.notify();
+    }
+}
+
+impl Render for LinkMenu {
+    fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+        let Some(open) = &self.open else {
+            return div().into_any_element();
+        };
+        // Kit offers a menu at the pointer only as `ContextMenuExt` on the
+        // element pressed; this draws one the way it does (gpui-component
+        // 0.11.0 `menu/context_menu.rs`), over everything else.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "kept off the window's edge as Kit's context menu is, in pixels"
+        )]
+        let margin = px(8.);
+        deferred(
+            anchored()
+                .position_mode(AnchoredPositionMode::Window)
+                .position(open.at)
+                .snap_to_window_with_margin(margin)
+                .child(open.menu.clone()),
+        )
+        .with_priority(gpui_kit::base::POPUP_PRIORITY)
+        .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(link: &MenuLink, here: Here) -> Vec<&'static str> {
+        entries(link, here)
+            .into_iter()
+            .map(|entry| match entry {
+                Entry::Item { label, .. } => label,
+                Entry::Separator => "-",
+            })
+            .collect()
+    }
+
+    fn url(url: &str, pull_request: Option<PullRequestId>) -> MenuLink {
+        MenuLink::Url {
+            url: url.to_owned(),
+            pull_request,
+        }
+    }
+
+    /// A link's menu starts with what a click does, then where else it
+    /// opens, then what it copies: a web page in the system's browser, or
+    /// a remote session's `localhost` in its Browser panel unless the agent
+    /// drives it, a pull request
+    /// the session links in its panel too, and any other scheme only
+    /// copies. A file opens in the Files panel, then in this machine's app
+    /// when it is this machine's, or a copy of it when it isn't.
+    #[test]
+    fn a_menu_starts_with_what_a_click_does() {
+        let page = url("https://gpui-kit.com/docs", None);
+        let dev = url("http://localhost:5173/", None);
+        let pull_request = PullRequestId::new("github.com", "o", "rho", 12);
+        let linked = url("https://github.com/o/rho/pull/12", Some(pull_request));
+        let local = Here {
+            browser: true,
+            ..Here::default()
+        };
+        let remote = Here {
+            remote: true,
+            browser: true,
+            agent_browses: false,
+        };
+        let agent_browses = Here {
+            agent_browses: true,
+            ..remote
+        };
+        let file = MenuLink::File(FileLink {
+            located: Located::test("docs/report.pdf"),
+            absolute: "/w/docs/report.pdf".to_owned(),
+            relative: Some("docs/report.pdf".to_owned()),
+        });
+        let open = "Open in default browser";
+        let panel = "Open in Browser panel";
+        let copy = "Copy link";
+        let (show, path, relative) = (SHOW_FILE, "Copy path", "Copy relative path");
+        let cases: [(&MenuLink, Here, Vec<&str>); 9] = [
+            (&page, local, vec![open, panel, "-", copy]),
+            (&page, Here::default(), vec![open, "-", copy]),
+            (&page, remote, vec![open, panel, "-", copy]),
+            (&dev, local, vec![open, panel, "-", copy]),
+            (&dev, remote, vec![panel, open, "-", copy]),
+            (&dev, agent_browses, vec![open, panel, "-", copy]),
+            (
+                &linked,
+                local,
+                vec![open, "Open in Pull request panel", panel, "-", copy],
+            ),
+            (
+                &file,
+                local,
+                vec![
+                    "Open in Files panel",
+                    "Open in default app",
+                    show,
+                    "-",
+                    path,
+                    relative,
+                ],
+            ),
+            (
+                &file,
+                remote,
+                vec![
+                    "Open in Files panel",
+                    "Open a copy in default app",
+                    "-",
+                    path,
+                    relative,
+                ],
+            ),
+        ];
+        for (link, here, want) in cases {
+            assert_eq!(labels(link, here), want, "{link:?} {here:?}");
+        }
+        let mail = url("mailto:me@example.com", None);
+        assert_eq!(labels(&mail, local), [copy]);
+    }
+
+    /// `localhost`, its names, loopback and unspecified addresses are the
+    /// machine itself, however written; other hosts aren't, nor is a path,
+    /// query or user that names one.
+    #[test]
+    fn loopback_hosts_are_the_machine_itself() {
+        let cases = [
+            ("http://localhost:5173/", true),
+            ("http://LOCALHOST/", true),
+            ("http://app.localhost:3000", true),
+            ("http://127.0.0.1:8080/x", true),
+            ("http://127.1.2.3", true),
+            ("http://[::1]:8000/", true),
+            ("http://0.0.0.0:8000", true),
+            ("http://me:pw@localhost/", true),
+            ("https://example.com/localhost", false),
+            ("https://example.com/?h=127.0.0.1", false),
+            ("https://localhost.example.com", false),
+            ("http://128.0.0.1", false),
+            ("http://[::2]/", false),
+            ("http://[0:0:0:0:0:0:0:1]/", true),
+            ("http://[::]:8000/", true),
+            ("http://[::ffff:127.0.0.1]/", true),
+            ("http://evil.com\\@localhost/", false),
+        ];
+        for (url, loopback) in cases {
+            assert_eq!(is_loopback(url), loopback, "{url}");
+        }
+    }
+}

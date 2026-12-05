@@ -400,9 +400,9 @@ impl BodyView {
         }
     }
 
-    fn render(&self, cx: &App) -> AnyElement {
+    fn render(&self, links: &Entity<PathLinks>, cx: &App) -> AnyElement {
         let view = TextView::new(&self.state)
-            .on_link_click(crate::web_link::open)
+            .on_link_click(crate::link_menu::on_url_click(links))
             .selectable(true);
         match self.kind {
             BodyKind::Thought | BodyKind::Markdown => {
@@ -726,7 +726,10 @@ fn details_body(step: Step<'_>, state: StepState<'_>, cx: &App) -> AnyElement {
         state.height(|field| matches!(field, Field::Output(_) | Field::Body | Field::Code));
     match step {
         Step::Thought(_) => {
-            let text = body.map_or_else(|| div().into_any_element(), |body| body.render(cx));
+            let text = body.map_or_else(
+                || div().into_any_element(),
+                |body| body.render(state.links, cx),
+            );
             part("output", ix, output_height, text).into_any_element()
         }
         Step::Tool(tool) => v_flex()
@@ -1345,6 +1348,7 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
         diff,
         body,
         find,
+        links,
         ..
     } = state;
     let mut parts: Vec<AnyElement> = match tool.card().map(rho_ui_core::ToolCard::body) {
@@ -1353,9 +1357,10 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
             let marks = find.marks(ix, Field::Output(0), cx);
             vec![monospace(text, marks, cx).into_any_element()]
         }
-        Some(ToolBody::Markdown(_) | ToolBody::Code { .. }) => {
-            body.map(|body| body.render(cx)).into_iter().collect()
-        }
+        Some(ToolBody::Markdown(_) | ToolBody::Code { .. }) => body
+            .map(|body| body.render(links, cx))
+            .into_iter()
+            .collect(),
         Some(ToolBody::Search(lines)) => vec![search_results(lines, ix, find, cx)],
         None => content_texts(tool)
             .enumerate()

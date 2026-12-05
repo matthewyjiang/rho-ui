@@ -77,15 +77,20 @@ pub enum AppDir {
     Config,
     /// What rho-ui remembers between runs.
     State,
+    /// What rho-ui can make again, and the system may clear: copies of a
+    /// remote machine's files, opened in this machine's apps.
+    Cache,
 }
 
 /// rho-ui's folder for `which`. On Unix, `rho-ui` in the XDG base
-/// directory: `$XDG_CONFIG_HOME` (else `~/.config`) or `$XDG_STATE_HOME`
-/// (else `~/.local/state`), where a relative variable counts as unset, as
-/// the spec says. macOS follows XDG too, as rho and most command-line
-/// tools there do, so the files are where a Linux user looks. On Windows,
-/// `rho-ui\config` or `rho-ui\state` in `%APPDATA%`, the roaming profile.
-/// `None` when the variables that place it are all unset.
+/// directory: `$XDG_CONFIG_HOME` (else `~/.config`), `$XDG_STATE_HOME`
+/// (else `~/.local/state`) or `$XDG_CACHE_HOME` (else `~/.cache`), where a
+/// relative variable counts as unset, as the spec says. macOS follows XDG
+/// too, as rho and most command-line tools there do, so the files are where
+/// a Linux user looks. On Windows, `rho-ui\config` or `rho-ui\state` in
+/// `%APPDATA%`, the roaming profile, and `rho-ui\cache` in
+/// `%LOCALAPPDATA%`, which doesn't roam. `None` when the variables that
+/// place it are all unset.
 #[must_use]
 pub fn app_dir(which: AppDir) -> Option<PathBuf> {
     app_dir_from(which, |name| std::env::var_os(name))
@@ -93,11 +98,12 @@ pub fn app_dir(which: AppDir) -> Option<PathBuf> {
 
 fn app_dir_from(which: AppDir, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     if cfg!(windows) {
-        let leaf = match which {
-            AppDir::Config => "config",
-            AppDir::State => "state",
+        let (base, leaf) = match which {
+            AppDir::Config => ("APPDATA", "config"),
+            AppDir::State => ("APPDATA", "state"),
+            AppDir::Cache => ("LOCALAPPDATA", "cache"),
         };
-        let app_data = var("APPDATA")
+        let app_data = var(base)
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())?;
         return Some(app_data.join("rho-ui").join(leaf));
@@ -105,6 +111,7 @@ fn app_dir_from(which: AppDir, var: impl Fn(&str) -> Option<OsString>) -> Option
     let (variable, fallback) = match which {
         AppDir::Config => ("XDG_CONFIG_HOME", ".config"),
         AppDir::State => ("XDG_STATE_HOME", ".local/state"),
+        AppDir::Cache => ("XDG_CACHE_HOME", ".cache"),
     };
     let base = var(variable)
         .map(PathBuf::from)
@@ -416,6 +423,10 @@ mod tests {
             app_dir_from(AppDir::Config, env(&relative)),
             Some(PathBuf::from("/home/me/.config/rho-ui"))
         );
+        assert_eq!(
+            app_dir_from(AppDir::Cache, env(&relative)),
+            Some(PathBuf::from("/home/me/.cache/rho-ui"))
+        );
         assert_eq!(app_dir_from(AppDir::Config, env(&[])), None);
     }
 
@@ -435,6 +446,10 @@ mod tests {
             Some(PathBuf::from(r"C:\Users\me\AppData\Roaming\rho-ui\state"))
         );
         let local = [("LOCALAPPDATA", r"C:\Users\me\AppData\Local")];
+        assert_eq!(
+            app_dir_from(AppDir::Cache, env(&local)),
+            Some(PathBuf::from(r"C:\Users\me\AppData\Local\rho-ui\cache"))
+        );
         assert_eq!(
             rho_install_dir_from(env(&local)),
             Some(PathBuf::from(r"C:\Users\me\AppData\Local\Programs\rho\bin"))

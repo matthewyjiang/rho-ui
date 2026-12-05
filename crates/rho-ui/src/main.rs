@@ -28,6 +28,7 @@ mod cloning;
 mod composer;
 mod configured;
 mod design;
+mod desktop;
 mod draft;
 mod figures;
 mod fold;
@@ -38,6 +39,7 @@ mod input_card;
 mod kinetic;
 mod leads;
 mod lightbox;
+mod link_menu;
 #[cfg(test)]
 mod local;
 mod logos;

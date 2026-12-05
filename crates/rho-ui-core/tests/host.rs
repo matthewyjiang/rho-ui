@@ -99,6 +99,41 @@ fn a_streamed_read_comes_whole_or_too_large() {
     });
 }
 
+/// A file read whole, however big, comes in order, piece by piece, with
+/// the size it had when it opened, through several stream reads; a small
+/// one in the answer itself; nothing there reads as none.
+#[test]
+fn a_whole_read_comes_in_pieces_with_its_size() {
+    let folder = tempfile::tempdir().unwrap();
+    let bytes = write_big(folder.path(), BIG);
+    std::fs::write(folder.path().join("small"), "hi").unwrap();
+    let fake = FakeDaemon::start(Script::default());
+    let path = |name: &str| {
+        folder
+            .path()
+            .join(name)
+            .to_str()
+            .unwrap()
+            .replace('\\', "/")
+    };
+    block_on(async {
+        let (_daemon, _events, host) = connect(&fake).await;
+        for (name, want) in [("big", bytes.as_slice()), ("small", b"hi".as_slice())] {
+            let mut file = host.read_whole(&path(name)).await.unwrap().unwrap();
+            assert_eq!(file.size(), u64::try_from(want.len()).unwrap(), "{name}");
+            let mut read = Vec::new();
+            let mut pieces = 0;
+            while let Some(piece) = file.next().await.unwrap() {
+                read.extend(piece);
+                pieces += 1;
+            }
+            assert!(read == want, "{name} came whole, in order");
+            assert_eq!(pieces > 1, name == "big", "{name} in {pieces} pieces");
+        }
+        assert!(host.read_whole(&path("missing")).await.unwrap().is_none());
+    });
+}
+
 /// A read dropped at any point, before the daemon answers with its stream
 /// or partway through it, closes the stream: the connection never runs
 /// out of the streams it may hold open (64), so a read after a hundred

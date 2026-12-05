@@ -15,7 +15,7 @@ pub(crate) fn web_url(url: &str) -> Option<&str> {
 
 /// Whether `event` opens a link: a primary or middle click, a key, or a
 /// tap; not a right click or a long press.
-fn opens(event: &ClickEvent) -> bool {
+pub(crate) fn opens(event: &ClickEvent) -> bool {
     match event {
         ClickEvent::Mouse(click) => {
             matches!(click.up.button, MouseButton::Left | MouseButton::Middle)
@@ -29,8 +29,19 @@ fn opens(event: &ClickEvent) -> bool {
 /// is a web page and `event` opens links.
 pub(crate) fn open(url: &SharedString, event: &ClickEvent, _: &mut Window, cx: &mut App) {
     if let Some(url) = web_url(url).filter(|_| opens(event)) {
-        cx.open_url(url);
+        crate::desktop::hand(crate::desktop::Handed::Page(url.to_owned()), cx);
     }
+}
+
+/// Whether web addresses `a` and `b` name the same page, as a pull
+/// request's link and its address in a message may: in any case, and with
+/// or without a `/`, query or fragment after it.
+pub(crate) fn same_page(a: &str, b: &str) -> bool {
+    let page = |url: &str| {
+        let url = url.split(['?', '#']).next().unwrap_or(url);
+        url.trim_end_matches('/').to_ascii_lowercase()
+    };
+    page(a) == page(b)
 }
 
 #[cfg(test)]

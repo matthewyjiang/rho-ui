@@ -85,6 +85,7 @@ mod folder_chooser;
 mod handoff;
 mod history;
 mod lead_draft;
+mod link_menu;
 mod live;
 mod long_questions;
 mod machines;
@@ -253,6 +254,11 @@ struct Harness {
     state: StateDb,
     /// The desktop notifications the app posted, in order.
     notifications: Rc<RefCell<Vec<SystemNotification>>>,
+    /// What the app handed the desktop, in order: never handed, as a test
+    /// starts no other app.
+    handed: Rc<RefCell<Vec<crate::desktop::Handed>>>,
+    /// The cache the app's copies go in, removed with the harness.
+    cache: tempfile::TempDir,
 }
 
 /// How a test's app reaches a remote machine: a bridge machine the fake
@@ -406,6 +412,14 @@ impl Harness {
         // tasks, which the deterministic scheduler only accepts this way.
         cx.allow_parking();
         cx.update(|cx| crate::init(cx, &state));
+        let handed: Rc<RefCell<Vec<crate::desktop::Handed>>> = Rc::default();
+        let cache = tempfile::tempdir().expect("a cache folder for the test");
+        cx.update(|cx| {
+            cx.set_global(crate::desktop::Desktop::Kept {
+                handed: Rc::clone(&handed),
+                cache: cache.path().to_path_buf(),
+            });
+        });
         // Every platform lays the app out alike: the tests of the app's own
         // title bar set theirs.
         cx.update(|cx| cx.set_global(Chrome::System));
@@ -459,6 +473,8 @@ impl Harness {
             daemon,
             state,
             notifications,
+            handed,
+            cache,
         };
         harness.frame();
         harness
