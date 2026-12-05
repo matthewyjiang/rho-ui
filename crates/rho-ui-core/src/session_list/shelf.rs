@@ -15,26 +15,30 @@
 //! lists. It also marks a session done itself when the last of the pull
 //! requests linked to it merges.
 
-use rho_ui_core::SessionMark;
+use crate::SessionMark;
 
 /// How long a session stays active after its last activity, in seconds: a
 /// week. One daemon's model requests over 98 days (528 sessions) hold 98
 /// returns to a session idle for an hour or more: 97 within 32 hours and one
 /// after 9 days. Three days would catch the same 97; a week also outlasts a
 /// long weekend.
-pub(crate) const QUIET_AFTER: i64 = 7 * 24 * 60 * 60;
+pub const QUIET_AFTER: i64 = 7 * 24 * 60 * 60;
 
 /// Which list a session shows in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Shelf {
+pub enum Shelf {
+    /// The active list, which shows each session in full.
     #[default]
     Active,
+    /// Snoozed until a time.
     Snoozed,
+    /// Settled, by the user's mark or a long quiet.
     Settled,
 }
 
 impl Shelf {
-    pub(crate) fn label(self) -> &'static str {
+    /// Its name, as its header says it.
+    pub fn label(self) -> &'static str {
         match self {
             Shelf::Active => "Active",
             Shelf::Snoozed => "Snoozed",
@@ -45,7 +49,7 @@ impl Shelf {
 
 /// Where a session with `mark` shows, given its last activity and the
 /// current time, all in Unix seconds.
-pub(crate) fn shelf(mark: Option<SessionMark>, updated: i64, now: i64) -> Shelf {
+pub fn shelf(mark: Option<SessionMark>, updated: i64, now: i64) -> Shelf {
     // When the session last mattered: its last activity, or the later
     // time the user's mark put it back.
     let touched = match mark {
@@ -65,7 +69,7 @@ pub(crate) fn shelf(mark: Option<SessionMark>, updated: i64, now: i64) -> Shelf 
 }
 
 /// When a session with `mark` was pinned, if it is.
-pub(crate) fn pinned(mark: Option<SessionMark>) -> Option<i64> {
+pub fn pinned(mark: Option<SessionMark>) -> Option<i64> {
     match mark {
         Some(SessionMark::Pinned { at }) => Some(secs(at)),
         _ => None,
@@ -73,7 +77,7 @@ pub(crate) fn pinned(mark: Option<SessionMark>) -> Option<i64> {
 }
 
 /// When a snoozed session wakes, or woke, in Unix seconds.
-pub(crate) fn wakes(mark: Option<SessionMark>) -> Option<i64> {
+pub fn wakes(mark: Option<SessionMark>) -> Option<i64> {
     match mark {
         Some(SessionMark::Snoozed { until }) => Some(secs(until)),
         _ => None,
