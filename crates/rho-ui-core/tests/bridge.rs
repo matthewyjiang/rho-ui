@@ -233,8 +233,8 @@ struct TlsFront {
 impl TlsFront {
     fn start(bridge: &FakeBridge) -> Self {
         use rcgen::{
-            BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-            KeyUsagePurpose,
+            BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
+            KeyPair, KeyUsagePurpose,
         };
         // Apple's verifier takes a server certificate valid for 825 days at
         // most, so these say a short while around now.
@@ -245,6 +245,11 @@ impl TlsFront {
         };
         let ca_key = KeyPair::generate().expect("a CA key");
         let mut ca = CertificateParams::new(Vec::new()).expect("CA parameters");
+        // A name of its own: rcgen names every certificate alike, and a
+        // server certificate whose issuer is its own subject is self-signed
+        // to Windows, which then checks its signature with its own key.
+        ca.distinguished_name
+            .push(DnType::CommonName, "rho-ui test CA");
         ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         valid(&mut ca);
