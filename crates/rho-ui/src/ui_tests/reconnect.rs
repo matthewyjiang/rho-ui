@@ -4,11 +4,8 @@
 #![cfg(unix)]
 
 use super::*;
-use crate::{
-    app::REDIAL_WAIT,
-    machines::{MachineId, MachineStatus, RemoteMachine},
-};
-use rho_ui_core::fake_sshd::FakeSshd;
+use crate::machines::{MachineId, MachineStatus, RemoteMachine};
+use rho_ui_core::{fake_sshd::FakeSshd, REDIAL_WAIT};
 
 /// An open session on a remote machine carries on across its ssh link
 /// stalling and then dropping, with no Retry. A stalled link gets a fresh

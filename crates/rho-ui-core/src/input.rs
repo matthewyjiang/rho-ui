@@ -26,9 +26,35 @@ use rho_protocol::{
 
 use crate::options::mode_label;
 
-/// Names one open request within its session.
+/// Names one open request within its session: the daemon's own request id
+/// (rho-protocol's `InputRequestId`), which it never reuses in a session
+/// while it has the session loaded. A request is named the same to every
+/// client, so a session's id with this one is enough to answer it from
+/// elsewhere, as from a notification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InputId(pub(crate) u64);
+
+impl InputId {
+    /// The daemon's number for the request, as it sends it on the wire.
+    pub fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+/// For an id the daemon sent that comes back from storage or a
+/// notification ([`InputId::as_u64`]).
+impl From<u64> for InputId {
+    fn from(id: u64) -> Self {
+        Self(id)
+    }
+}
+
+/// The daemon's number for the request.
+impl std::fmt::Display for InputId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// How an answer reads, so a host can style it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

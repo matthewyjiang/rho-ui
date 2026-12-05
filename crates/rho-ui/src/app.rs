@@ -50,9 +50,9 @@ use gpui_kit::{
     SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Attached, Child, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonTarget,
-    Detached, Job, Jobs, NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId,
-    Start, VersionFix, VersionMismatch, LEAD_AGENT,
+    Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
+    DaemonEvent, DaemonEvents, DaemonTarget, Detached, Job, Jobs, NewSessionMark, PendingUpgrade,
+    Prompt, Runtime, Session, SessionId, Start, LEAD_AGENT,
 };
 
 mod attention;
@@ -61,9 +61,6 @@ mod jobs;
 mod link;
 mod opening;
 mod side_chat;
-
-#[cfg(all(test, unix))]
-pub(crate) use link::REDIAL_WAIT;
 
 use attention::Attention;
 
@@ -982,7 +979,7 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let (mut stopped, mut restarted_older, mut not_back) = (false, false, false);
+        let mut circumstances = Circumstances::default();
         self.unprime_attention(machine);
         if let Some(connection) = self.connection_mut(machine) {
             connection.daemon = None;
@@ -991,9 +988,11 @@ impl RhoApp {
             if then == Some(Unanswered::Stopped) {
                 connection.ending = Ending::Stop;
             }
-            stopped = connection.ending == Ending::Stop;
-            restarted_older = std::mem::take(&mut connection.restarted_older);
-            not_back = then == Some(Unanswered::NotBack);
+            circumstances = Circumstances {
+                stopped: connection.ending == Ending::Stop,
+                restarted_older: std::mem::take(&mut connection.restarted_older),
+                restart_overdue: then == Some(Unanswered::NotBack),
+            };
         }
         // Nothing says what runs there until it connects again.
         self.sidebar.update(cx, |sidebar, cx| {
@@ -1012,25 +1011,7 @@ impl RhoApp {
             .update(cx, |workspaces, _| workspaces.disconnected(machine));
         self.installs
             .update(cx, |installs, cx| installs.set_upgrade(machine, None, cx));
-        let status = match error {
-            _ if stopped => MachineStatus::Stopped,
-            DaemonError::Incompatible(VersionMismatch {
-                fix: VersionFix::RestartDaemon,
-                ..
-            }) if restarted_older => MachineStatus::OlderRho,
-            DaemonError::Incompatible(VersionMismatch {
-                fix: VersionFix::RestartDaemon,
-                restart,
-                ..
-            }) => MachineStatus::OlderDaemon { cost: *restart },
-            DaemonError::Incompatible(VersionMismatch {
-                fix: VersionFix::UpdateClient,
-                ..
-            }) => MachineStatus::NewerDaemon,
-            DaemonError::Bridge(refusal) => MachineStatus::Refused(refusal.clone()),
-            other if not_back => MachineStatus::NotBack(other.to_string().into()),
-            other => MachineStatus::Failed(other.to_string().into()),
-        };
+        let status = ConnectionFailure::of(error, circumstances).into();
         self.set_status(machine, status, cx);
         // A machine without rho can't connect: say so, and offer it. After
         // `set_status`: `Installs` checks a bridge machine through its

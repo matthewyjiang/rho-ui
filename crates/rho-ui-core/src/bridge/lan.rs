@@ -44,8 +44,8 @@ pub(super) async fn check(
 /// past Linux's second ARP request, a second after the first
 /// (`retrans_time_ms`; other OSes unmeasured). The try would fail
 /// otherwise, and rho-ui's redial try again a second after it began
-/// (its `REDIAL_WAIT`), so waiting costs a redial little, and its
-/// dial goes as soon as the gateway answers.
+/// ([`crate::connection::REDIAL_WAIT`]), so waiting costs a redial
+/// little, and its dial goes as soon as the gateway answers.
 const ARP_WAIT: Duration = Duration::from_millis(1500);
 
 /// How often the networks are read again meanwhile.
