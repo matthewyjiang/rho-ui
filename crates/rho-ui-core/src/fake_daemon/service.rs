@@ -776,6 +776,7 @@ impl FakeSession {
             asker: InputAsker::Turn,
             subagent: None,
             told_starter,
+            held_by: None,
         };
         self.turn = Some(Turn {
             input: Some(request.clone()),
