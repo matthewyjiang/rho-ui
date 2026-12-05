@@ -34,17 +34,20 @@ use crate::options::mode_label;
 /// after unloading it while idle (`--unload-idle-after`), so a later
 /// request may carry the same number. An answer sent from elsewhere, as
 /// from a notification, must first check that the session's open request
-/// with this id is the one it was shown, such as by its title and form
-/// ([`InputRequest::title`], [`InputRequest::form`]). That check is needed
-/// until rho numbers requests uniquely across loads.
+/// with this id asks what it was shown: its title, its description (a
+/// plan approval's plan, an approval's reason) and its form, without the
+/// form's timeout, which changes while the request is open
+/// ([`InputRequest::title`], [`InputRequest::description`],
+/// [`InputRequest::form`]). That proves the same ask, not the same request:
+/// two identical asks can't be told apart. The check is needed until rho
+/// numbers requests uniquely across loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InputId(pub(crate) u64);
 
 impl InputId {
-    /// The request the daemon numbered `id`, as [`InputId::as_u64`] gave
-    /// it, kept outside this crate, as in a notification. It names a
-    /// request only while the daemon has its session loaded; see
-    /// [`InputId`].
+    /// Rebuilds an id from [`InputId::as_u64`]'s number, as one kept in a
+    /// notification. It names the same request only while the daemon keeps
+    /// the session loaded; after that it may name another; see [`InputId`].
     pub fn from_daemon(id: u64) -> Self {
         Self(id)
     }
