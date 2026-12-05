@@ -136,7 +136,10 @@ pub(crate) fn column(pane: AnyView, rest: Rems, open: Rems, shown: Shown) -> Div
 /// `id`, from the frame it is first drawn: it fades in as it rises the
 /// theme's short distance into place, over the theme's normal duration on
 /// its enter curve. Under it, `element` is laid out where it rests, so it
-/// moves nothing around it.
+/// moves nothing around it. A shadow it casts shows once it is in place:
+/// GPUI fades each layer apart, so a fading surface would show its own
+/// shadow through it as a dark slab (Kit's `dropdown_popup` says the same,
+/// and ramps its shadow late with a helper of its own).
 ///
 /// GPUI's own animation: Kit's `Presence` and transitions need the window,
 /// which a transcript row's builder doesn't get.
@@ -151,7 +154,14 @@ pub(crate) fn enter<E: IntoElement + Styled + 'static>(
     element.with_animation(
         id,
         Animation::new(tokens.duration_normal).with_easing(move |t| easing.sample(t).clamp(0., 1.)),
-        move |element, shown| element.relative().top(rise * (1. - shown)).opacity(shown),
+        move |element, shown| {
+            let element = element.relative().top(rise * (1. - shown)).opacity(shown);
+            if shown < 1. {
+                element.shadow_none()
+            } else {
+                element
+            }
+        },
     )
 }
 

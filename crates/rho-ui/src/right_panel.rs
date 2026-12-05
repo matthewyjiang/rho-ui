@@ -44,6 +44,7 @@ mod history;
 mod hooks;
 mod pull_request;
 mod report_read;
+mod tab_mark;
 mod tabs;
 mod terminal;
 
@@ -59,8 +60,8 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, InteractiveElementExt as _,
-    Selectable as _, Sizable as _, Size,
+    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName,
+    InteractiveElementExt as _, Selectable as _, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -711,6 +712,9 @@ impl RightPanel {
                 == session.as_ref().map(Entity::entity_id);
         if unchanged {
             return;
+        }
+        if let Some(set) = self.set() {
+            set.spots.forget();
         }
         self.session = None;
         self.hovered = None;
@@ -1485,12 +1489,14 @@ impl RightPanel {
     }
 
     /// `tab`'s tab, at `index` in the header: its icon, or × while hovered,
-    /// and its label. Dragged onto another tab, it moves there.
+    /// and its label. Dragged onto another tab, it moves there. Selected, it
+    /// shows its look once the mark on its way to it is there: `mark`, which
+    /// the first tab lays out, carries the selection to `carried`.
     fn render_tab(
         &self,
-        set: &TabSet,
-        index: usize,
-        tab: &Tab,
+        (set, index, tab): (&TabSet, usize, &Tab),
+        mark: Option<AnyElement>,
+        carried: Option<TabKey>,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let key = tab.key();
@@ -1520,10 +1526,14 @@ impl RightPanel {
             Icon::new(surface.icon()).small().into_any_element()
         };
         let view = cx.entity().downgrade();
+        let selected = set.active == Some(key);
         let button = Button::new(SharedString::from(format!("panel-tab-{id}")))
             .ghost()
             .with_size(TAB)
-            .selected(set.active == Some(key))
+            .selected(selected)
+            .when(carried == Some(key), |button| {
+                button.bg(gpui_kit::transparent_black())
+            })
             .accessibility_label(label.clone())
             .child(
                 // As big as the close button it holds: Kit's xsmall icon
@@ -1552,12 +1562,20 @@ impl RightPanel {
                 });
             }));
         // Kit's Button takes no drag, so a div around it carries one.
+        let spots = set.spots.clone();
+        let panel = selected.then(|| cx.entity_id());
         div()
             .id(SharedString::from(format!("panel-tab-slot-{id}")))
+            .relative()
             .flex_shrink_0()
             .border_x_2()
             .border_color(gpui_kit::transparent_black())
+            // Under the button, and the tabs after it.
+            .children(mark)
             .child(button)
+            .on_prepaint(move |bounds, window, _| {
+                spots.tab_drawn((key, index), bounds, panel, window);
+            })
             .on_drag(DragTab { key, label, index }, |drag, _, _, cx| {
                 cx.stop_propagation();
                 cx.new(|_| drag.clone())
@@ -1580,13 +1598,20 @@ impl RightPanel {
     /// the title bar beside it. Tabs that don't fit scroll, + staying put.
     /// The room between + and the toggle moves the window, where the app
     /// draws the title bar.
-    fn render_header(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn render_header(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let menu_view = cx.entity().downgrade();
         let set = self.set();
-        let tabs = set.into_iter().flat_map(|set| {
-            let tabs = set.tabs.iter().enumerate();
-            tabs.map(move |(index, tab)| self.render_tab(set, index, tab, cx))
-        });
+        let mut tabs = Vec::new();
+        if let Some(set) = set {
+            let selected = set.active;
+            let mut mark = selected.and_then(|key| tab_mark::mark(&set.spots, key, window, cx));
+            let carried = selected.filter(|_| mark.is_some());
+            for (index, tab) in set.tabs.iter().enumerate() {
+                let tab = self.render_tab((set, index, tab), mark.take(), carried, cx);
+                tabs.push(tab);
+            }
+        }
+        let cx = &*cx;
         let openable = set
             .map(|set| set.openable(self.workspaces.read(cx), cx))
             .unwrap_or_default();
@@ -1620,6 +1645,7 @@ impl RightPanel {
                     .child(
                         h_flex()
                             .id("panel-tabs")
+                            .relative()
                             .min_w_0()
                             .overflow_x_scroll()
                             .track_scroll(&scroll)

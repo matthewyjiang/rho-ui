@@ -6,8 +6,8 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    collapsible::Collapsible, h_flex, scroll::ScrollableElement as _, v_flex, ActiveTheme as _,
-    Icon, Sizable as _, StyledExt as _,
+    h_flex, scroll::ScrollableElement as _, v_flex, ActiveTheme as _, Icon, Sizable as _,
+    StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{PlanItem, PlanStatus};
 
+use crate::fold::Folding;
 use crate::work::Disclosure;
 
 /// The most of the list that shows before it scrolls, in rems: about
@@ -95,12 +96,10 @@ impl RenderOnce for PlanList {
                         .opacity(0.7),
                     ),
             )
-            .child(
-                Collapsible::new()
-                    .open(open)
-                    // Folded steps aren't built at all.
-                    .when(open, |this| this.content(steps(self.steps, foreground))),
-            )
+            // Folded steps aren't built at all.
+            .child(Folding::new("plan-fold", self.disclosure, move |_, _| {
+                steps(self.steps, foreground).into_any_element()
+            }))
     }
 }
 

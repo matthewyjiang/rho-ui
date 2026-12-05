@@ -93,6 +93,7 @@ mod message_enter;
 mod message_times;
 mod model_groups;
 mod models;
+mod motion;
 mod older;
 mod onboarding;
 mod outputs;
@@ -1402,6 +1403,7 @@ fn a_retried_response_replaces_the_discarded_one_and_the_plan_shows() {
     });
     ui.shot("todo-folded");
     ui.click("plan-toggle");
+    ui.settle();
     ui.wait_until("the todo's steps", |window, _, _| {
         is_visible(window, "plan-0")
     });
@@ -2759,6 +2761,7 @@ fn a_leads_panel_shows_its_agents_and_brief() {
     for (header, row) in [("agents-finished", finished), ("agents-merged", merged)] {
         for shows in [true, false, true] {
             ui.click(header);
+            ui.settle();
             ui.wait_until("the part to open or fold", |window, _, _| {
                 is_visible(window, row) == shows
             });
