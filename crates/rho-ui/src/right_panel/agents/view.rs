@@ -13,13 +13,12 @@ use gpui_kit::{
     MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
     Subscription, WeakEntity, Window,
 };
-use rho_ui_core::{LinkedPullRequest, PullRequestId};
+use rho_ui_core::{Kind, LinkedPullRequest, PullRequestId};
 
 use super::parts::{header_type, note, part, part_header, row, watched_mark};
 use super::{pull_requests, sections, Agent, Opens, PrRow, Section, Stage};
 use crate::right_panel::{message, RightPanel, Surface};
 use crate::{
-    leads::Kind,
     machines::SessionKey,
     pr_mark::pr_mark,
     pull_requests::{Mark, PullRequests},

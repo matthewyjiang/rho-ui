@@ -25,7 +25,9 @@ mod host;
 mod input;
 mod jobs;
 mod keychain;
+mod leads;
 mod link;
+mod machine;
 mod mcp_draft;
 mod options;
 pub mod platform;
@@ -37,6 +39,7 @@ mod rho_install;
 mod runtime;
 pub mod server;
 mod session;
+pub mod session_list;
 mod session_tree;
 mod setup;
 #[cfg(ssh)]
@@ -85,7 +88,9 @@ pub use jobs::{Job, JobActivity, Jobs, QueueBudget, QueuePlace, Run, RunEnd, Run
 #[cfg(keychain)]
 pub use keychain::Keychain;
 pub use keychain::KeychainError;
+pub use leads::Kind;
 pub use link::Link;
+pub use machine::{MachineId, Place, SessionKey, LOCAL};
 pub use mcp_draft::{
     paste as paste_mcp_config, DraftProblem, DraftSource, DraftValue, McpRuns, McpServerDraft,
     PasteError,

@@ -34,12 +34,11 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
 };
-use rho_ui_core::{Daemon, Session, SessionId};
+use rho_ui_core::{Daemon, Kind, Session, SessionId};
 
 use crate::{
     design::{space, CHROME, FIELD},
     folders::{PathStyle, Typed},
-    leads::Kind,
     machines::{MachineId, Place},
     project_picker::{project_row, ROW_REMS},
     project_stack::session_projects,

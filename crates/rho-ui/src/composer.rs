@@ -51,7 +51,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
-    check_attachment_total, ArgumentValue, Attachment, CommandInfo, CommandKind, Completion,
+    check_attachment_total, ArgumentValue, Attachment, CommandInfo, CommandKind, Completion, Kind,
     Mention, Prompt, SessionMcpResource,
 };
 
@@ -59,7 +59,6 @@ use crate::design::ghost_on_secondary;
 use crate::{
     attachments::{self, Preview},
     design::{space, CHROME},
-    leads::Kind,
     usage::UsageRing,
 };
 

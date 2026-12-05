@@ -50,8 +50,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
-    DaemonEvent, DaemonEvents, DaemonTarget, Detached, Job, Jobs, NewSessionMark, PendingUpgrade,
-    Prompt, Runtime, Session, SessionId, Start, LEAD_AGENT,
+    DaemonEvent, DaemonEvents, DaemonTarget, Detached, Job, Jobs, Kind, NewSessionMark,
+    PendingUpgrade, Prompt, Runtime, Session, SessionId, Start, LEAD_AGENT,
 };
 
 mod attention;
@@ -74,7 +74,6 @@ use crate::{
     folders::PathStyle,
     forge::Forges,
     kinetic::Kinetic,
-    leads::Kind,
     machines::{
         DaemonAction, Listing, Machine, MachineId, MachineStatus, Machines, Place, Serves,
         SessionKey, Targets,
@@ -1828,10 +1827,10 @@ impl RhoApp {
             .map(|open| {
                 let draft = open.view.read(cx);
                 DraftRow::new(
-                    open.view.entity_id(),
+                    open.view.entity_id().as_u64(),
                     draft.kind(),
                     draft.cwd().clone(),
-                    draft.title(cx),
+                    draft.title(cx).map(|title| title.as_str().into()),
                     draft.workspace_index(),
                     draft.added_indices(cx),
                     draft.runtime().external(),
@@ -2709,8 +2708,12 @@ impl RhoApp {
                 .read(cx)
                 .row(parent)
                 .map(|row| match row.subagent_of() {
-                    Some(grandparent) => Opens::Subagent(grandparent.clone(), row.title()),
-                    None => Opens::Session(row.cwd.clone(), row.title.clone(), row.kind),
+                    Some(grandparent) => Opens::Subagent(grandparent.clone(), row.title().into()),
+                    None => Opens::Session(
+                        row.cwd.clone(),
+                        row.title.as_ref().map(SharedString::from),
+                        row.kind,
+                    ),
                 });
             match opens {
                 Some(Opens::Subagent(grandparent, title)) => {

@@ -65,7 +65,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 
-use rho_ui_core::Checkout;
+use rho_ui_core::{Checkout, Kind};
 
 use crate::{
     badge::Badge,
@@ -73,7 +73,6 @@ use crate::{
     design::{pill, Pill as _},
     folder_chooser,
     folders::{self, PathStyle, Typed},
-    leads::Kind,
     machine_icon::MachineIcon,
     machines::{MachineId, MachineStatus, Machines, Place},
     projects::Projects,

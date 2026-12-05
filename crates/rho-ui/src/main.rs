@@ -37,7 +37,6 @@ mod folders;
 mod forge;
 mod input_card;
 mod kinetic;
-mod leads;
 mod lightbox;
 mod link_menu;
 #[cfg(test)]
@@ -68,14 +67,12 @@ mod rho_settings;
 mod right_panel;
 #[cfg(unix)]
 mod serve;
-mod session_list;
 mod session_search;
 mod session_settings;
 mod session_view;
 mod settings;
 mod settings_sync;
 mod settings_view;
-mod shelf;
 mod sidebar;
 mod sign_in;
 mod store;
@@ -117,6 +114,9 @@ use gpui_kit::{
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{DaemonTarget, Keychain, RhoInstall};
+// The sidebar's model lives in rho-ui-core, which the phone app shares;
+// these keep its paths (`crate::session_list`, `crate::shelf`) as they were.
+use rho_ui_core::session_list::{self, shelf};
 
 use crate::{
     app::{LaunchConfig, RhoApp},

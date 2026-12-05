@@ -1040,7 +1040,7 @@ fn session_label(
 /// shows it with; the word is in its tooltip.
 fn session_status(status: Status, cx: &App) -> AnyElement {
     let (icon, color) = sidebar::status_icon(status, cx.theme());
-    let word = status.word();
+    let word = SharedString::from(status.word());
     div()
         .id("session-status")
         .test_support()
