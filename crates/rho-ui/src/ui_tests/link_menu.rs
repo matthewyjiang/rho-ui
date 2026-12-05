@@ -6,9 +6,14 @@ use std::{fmt::Write as _, path::Path, rc::Rc, time::Duration};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{point, px, App, MouseButton, Pixels, Point, Window};
+#[cfg(unix)]
 use rho_ui_core::{
-    fake_daemon::{Answers, BrowserCall, FakeDaemon, Script},
-    platform, BrowserDestination, Entry, RunState,
+    fake_daemon::{Answers, BrowserCall},
+    BrowserDestination,
+};
+use rho_ui_core::{
+    fake_daemon::{FakeDaemon, Script},
+    platform, Entry, RunState,
 };
 
 use super::{click_menu_item, keep, Harness, Machines};
@@ -123,6 +128,7 @@ fn step(ui: &mut Harness) {
 }
 
 /// The files in the copies' folders under `opened`.
+#[cfg(unix)]
 fn copies(opened: &Path) -> Vec<std::path::PathBuf> {
     let Ok(folders) = std::fs::read_dir(opened) else {
         return Vec::new();

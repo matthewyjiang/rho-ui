@@ -258,6 +258,10 @@ struct Harness {
     /// starts no other app.
     handed: Rc<RefCell<Vec<crate::desktop::Handed>>>,
     /// The cache the app's copies go in, removed with the harness.
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "kept for its folder; only a Unix test reads it")
+    )]
     cache: tempfile::TempDir,
 }
 
