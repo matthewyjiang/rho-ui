@@ -480,7 +480,7 @@ impl Run {
         self.id.session()
     }
 
-    /// A subagent session's title, once it has one ([`title_of`]).
+    /// A subagent session's title, once it has one (`title_of`).
     pub fn title(&self) -> Option<&str> {
         self.title.as_deref()
     }

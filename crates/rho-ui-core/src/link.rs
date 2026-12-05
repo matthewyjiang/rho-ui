@@ -1,5 +1,5 @@
 //! A machine rho-ui reaches through something, not directly: over ssh from
-//! the desktop app ([`SshLink`]), or through `rho-ui serve` from a browser
+//! the desktop app (`SshLink`), or through `rho-ui serve` from a browser
 //! ([`ServerLink`]). Either way it runs the same POSIX `sh` scripts there,
 //! read by the same parsers, and reaches the daemon's socket there, which
 //! [`crate::setup`] starts and finds.

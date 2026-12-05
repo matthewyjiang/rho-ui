@@ -446,8 +446,8 @@ mod native {
             self
         }
 
-        /// As [`Self::new`], with a heartbeat that calls a connection
-        /// stalled after `stall_after` with nothing: for tests.
+        /// This bridge, with a heartbeat that calls a connection stalled
+        /// after `stall_after` with nothing: for tests.
         #[cfg(feature = "test-support")]
         #[must_use]
         pub fn with_stall_after(mut self, stall_after: Duration) -> Self {
@@ -934,8 +934,9 @@ mod native {
         /// Without LAN trust, as on iOS, `ws://` carries the token to
         /// loopback and Tailscale's ranges alone, and no private network
         /// can be trusted, so a LAN address needs `wss://`; `wss://` goes
-        /// anywhere. Decided from the addresses alone, before any network
-        /// is read or dialed.
+        /// anywhere. One address of each kind, handed to `check_network`
+        /// as resolved; which kind an address is,
+        /// `only_loopback_and_tailscale_are_free_networks` tests.
         #[cfg(not(lan_trust))]
         #[test]
         fn without_lan_trust_ws_goes_to_loopback_and_tailscale_alone() {
@@ -950,21 +951,12 @@ mod native {
             };
             for (address, addr, checked) in [
                 ("ws://127.0.0.1:9", "127.0.0.1:9", Ok(())),
-                ("ws://[::1]:9", "[::1]:9", Ok(())),
                 ("ws://100.64.0.1:9", "100.64.0.1:9", Ok(())),
-                ("ws://100.127.255.254:9", "100.127.255.254:9", Ok(())),
-                (
-                    "ws://[fd7a:115c:a1e0::1]:9",
-                    "[fd7a:115c:a1e0::1]:9",
-                    Ok(()),
-                ),
                 (
                     "ws://192.168.1.20:9",
                     "192.168.1.20:9",
                     untrusted("192.168.1.20"),
                 ),
-                ("ws://10.0.0.2:9", "10.0.0.2:9", untrusted("10.0.0.2")),
-                ("ws://[fd00::1]:9", "[fd00::1]:9", untrusted("fd00::1")),
                 ("wss://192.168.1.20:9", "192.168.1.20:9", Ok(())),
             ] {
                 let addrs = vec![addr.parse().expect("an address")];

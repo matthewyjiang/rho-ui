@@ -191,8 +191,10 @@ jobs:
   # rho-ui-core without its default features, `ssh`, `local`, `keychain`
   # and `lan-trust`, as the iOS app builds it: a client that reaches
   # daemons only over their WebSocket bridge, with a token it hands in.
-  # Linux stands in for iOS here; what it compiles differs by OS only in
-  # the TLS roots.
+  # This is that feature set on Linux, which builds code no other job
+  # compiles, and runs it: its first clippy step builds the library alone,
+  # as the app does. A dependency or cfg that breaks only for Apple's
+  # targets passes here; `core-ios` below checks the build for iOS itself.
   # It needs none of GPUI's packages, Zig or Ghostty, as rho-ui-core builds
   # none of them. Its own cache: what it builds shares little with the
   # workspace's.
@@ -229,6 +231,40 @@ jobs:
       # no keychain built, and `ws://` without LAN trust. The other jobs
       # test the defaults.
       - run: cargo test --locked -p rho-ui-core --no-default-features --features test-support --lib --test bridge
+
+  # rho-ui-core as the iOS app builds it, for iOS: `cargo check`, which needs
+  # Apple's SDK for the C that ring builds, so a macOS runner. Keyring and
+  # netdev built for Linux and not for iOS while every other job passed
+  # (U1, de50246), so this one runs on pull requests too, unlike `macos`:
+  # it is one cheap job, not the whole build. It checks only, as nothing
+  # can run an iOS binary here; `core-bridge-only` runs the tests.
+  core-ios:
+    name: rho-ui-core (iOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # Rust at the version mise.toml pins, with the iOS target, which only
+      # this job builds, so mise.toml doesn't install it everywhere.
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          install_args: rust
+      - name: Add the iOS target, remove the runner's other Rust toolchains
+        shell: bash
+        run: |
+          : "${RUSTUP_TOOLCHAIN:?mise-action sets it to the Rust mise.toml pins}"
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios
+          for toolchain in $(rustup toolchain list --quiet | awk '{print $1}'); do
+            case "$toolchain" in
+              "$RUSTUP_TOOLCHAIN"-*) ;;
+              *) rustup toolchain uninstall "$toolchain" ;;
+            esac
+          done
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: v1-core-ios
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo check --locked -p rho-ui-core --no-default-features --target aarch64-apple-ios
 
   windows:
     name: ${{ matrix.os }} (${{ matrix.shard }}/2)

@@ -363,7 +363,7 @@ fn install_here(rho: &Path) -> Result<(), DaemonError> {
 
 /// The `sh` that finds the program `$rho` names on a remote machine: a
 /// leading `~/` is the home directory, and plain `rho` not on `PATH` falls
-/// back to `~/.local/bin`, where rho's install script puts it. [`find_rho`]
+/// back to `~/.local/bin`, where rho's install script puts it. `find_rho`
 /// is the same rule here. A macro, so `concat!` and `format!` can take it.
 macro_rules! find_rho_sh {
     () => {
@@ -376,7 +376,7 @@ fi
 }
 pub(crate) use find_rho_sh;
 
-/// Checks rho on a remote machine, as [`check_here`] does here. Prints
+/// Checks rho on a remote machine, as `check_here` does here. Prints
 /// [`MISSING`] if there is no rho, else [`CHECKED`], `rho update --check
 /// --json`'s exit status on a line, `rho --version`, and what the check
 /// printed: its JSON on stdout when it succeeded, else its stderr. Read

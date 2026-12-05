@@ -110,7 +110,7 @@
 //!   rho from before typed notifications does: untimed, with nothing
 //!   beside them.
 //! - Every other event goes out with the time it happened,
-//!   [`event_time`], which a reset replays to the second, as rho does.
+//!   `event_time`, which a reset replays to the second, as rho does.
 //! - The prompt "report" answers with [`report`], a long reply that
 //!   streams in over several events.
 //! - The session's activity turns active before the state that starts a

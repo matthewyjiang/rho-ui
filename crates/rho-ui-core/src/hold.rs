@@ -1,6 +1,6 @@
 //! A hold on a fake's answers, so a test controls when they go out: the
 //! fake daemon's ([`crate::fake_daemon::Answers`]) and the fake sshd's
-//! session channels ([`crate::fake_sshd::FakeSshd::hold_sessions`]).
+//! session channels (`FakeSshd::hold_sessions`).
 //!
 //! An answer ready while held waits for the next wake: a release, or the
 //! end of the server the fake plays. It waits for that wake itself, not
