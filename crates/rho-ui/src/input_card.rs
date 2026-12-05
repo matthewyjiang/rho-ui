@@ -633,7 +633,12 @@ impl InputCard {
             .id("question-reason-text")
             .test_support()
             .text_sm()
-            .child(TextView::new(reason).style(style).selectable(true));
+            .child(
+                TextView::new(reason)
+                    .style(style)
+                    .on_link_click(crate::web_link::open)
+                    .selectable(true),
+            );
         Some(
             div()
                 .id("question-reason")

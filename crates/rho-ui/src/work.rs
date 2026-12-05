@@ -401,7 +401,9 @@ impl BodyView {
     }
 
     fn render(&self, cx: &App) -> AnyElement {
-        let view = TextView::new(&self.state).selectable(true);
+        let view = TextView::new(&self.state)
+            .on_link_click(crate::web_link::open)
+            .selectable(true);
         match self.kind {
             BodyKind::Thought | BodyKind::Markdown => {
                 view.style(message_style(small_text(cx))).into_any_element()

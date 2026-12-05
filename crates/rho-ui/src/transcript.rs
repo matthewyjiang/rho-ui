@@ -75,7 +75,7 @@ use crate::{
     rail::{self, Card},
     surface_view::Surfaces,
     turn_times::TurnTimes,
-    usage,
+    usage, web_link,
     work::{
         self,
         deferred::{Fetches, OutputRetry, Outputs},
@@ -1646,6 +1646,7 @@ impl Transcript {
                             let detail = TextView::new(text)
                                 .style(message_style(xsmall_text(cx)))
                                 .code_block_actions(code_actions)
+                                .on_link_click(web_link::open)
                                 .selectable(true)
                                 .into_any_element();
                             rail::Body::Open(on_toggle, detail)
@@ -1879,6 +1880,7 @@ fn reply_part(
             .style(style)
             .code_block_actions(code_actions)
             .markdown_extensions(message_extensions(pictures, links, ix))
+            .on_link_click(web_link::open)
             .selectable(true)
             .motion(match phase {
                 Phase::Live => motion::stream_fade(cx),
@@ -2006,6 +2008,7 @@ fn render_message(
                                 .style(message_style(small_text(cx)))
                                 .code_block_actions(code_actions)
                                 .markdown_extensions(message_extensions(pictures, links, ix))
+                                .on_link_click(web_link::open)
                                 .selectable(true),
                         ),
                 )
