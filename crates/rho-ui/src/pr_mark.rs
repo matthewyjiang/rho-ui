@@ -7,7 +7,7 @@ use gpui_kit::component::{
     button::Button, h_flex, separator::Separator, ColorName, Icon, Sizable as _, Theme,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, Div, ElementId, ParentElement as _, Styled as _};
+use gpui_kit::{div, Div, ElementId, Hsla, ParentElement as _, Styled as _};
 use rho_ui_core::{PullRequestRollup, PullRequestState, PullRequestSummary};
 
 use crate::design::{pill, Pill as _};
@@ -87,9 +87,18 @@ pub(crate) fn mark_label(mark: &Mark<'_>) -> String {
 /// `mark`'s PR's state as an icon, colored as the surface's tag colors
 /// its text: where a line has no room for more, as a child's row.
 pub(crate) fn state_icon(mark: &Mark<'_>, theme: &Theme) -> Icon {
-    let (_, icon, color) = state_look(mark.pr.state);
-    let color = color.scale(if theme.is_dark() { 300 } else { 600 });
+    let (_, icon, color) = state_shown(mark.pr.state, theme);
     Icon::new(icon).with_size(pill::ICON).text_color(color)
+}
+
+/// [`state_look`], its color as text on `theme` shows it.
+pub(crate) fn state_shown(state: PullRequestState, theme: &Theme) -> (&'static str, Lucide, Hsla) {
+    let (word, icon, color) = state_look(state);
+    (
+        word,
+        icon,
+        color.scale(if theme.is_dark() { 300 } else { 600 }),
+    )
 }
 
 /// `mark` in a line: its PR's state as an icon, its number, a dot for its

@@ -38,7 +38,7 @@
 //! The data lives in [`SessionList`] and [`Workspaces`], built when it
 //! changes, never per frame.
 
-use std::{collections::HashMap, ops::Range, path::PathBuf, rc::Rc, time::Duration};
+use std::{collections::HashMap, iter, ops::Range, path::PathBuf, rc::Rc, time::Duration};
 
 use web_time::Instant;
 
@@ -149,6 +149,7 @@ fn top_row() -> Rems {
 mod children;
 pub(crate) use children::{child_marks, ends_mark, tally_words};
 mod filter;
+mod lead_card;
 mod rail;
 
 pub(crate) use filter::SavedFilter;
@@ -162,8 +163,11 @@ fn item_rems(item: Item) -> f32 {
         Item::Draft(_) | Item::Session(_) => ROW_REMS,
         Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
         Item::Header(_) | Item::Leads | Item::Sessions => HEADER_REMS,
-        Item::Fold(_) | Item::Settled(_) => FOLD_REMS,
+        Item::Fold(_) | Item::Settled(_) | Item::LeadDone(_) => FOLD_REMS,
         Item::Child(_) => children::CHILD_ROW_REMS,
+        Item::Lead(_) => lead_card::LEAD_REMS,
+        Item::Ask(_) | Item::Stream(_) => lead_card::TWO_LINE_REMS,
+        Item::LeadEnd => lead_card::CARD_END_REMS,
         Item::Gap => 0.,
     }
 }
@@ -401,6 +405,9 @@ pub(crate) struct SidebarView {
     /// The listed draft on screen.
     active_draft: Option<EntityId>,
     hover: Option<Hover>,
+    /// The lead whose done line the user last opened or closed, and when:
+    /// the workstreams it shows rise into place.
+    done_toggled: Option<(SessionKey, Instant)>,
     /// The draft row under the mouse, which offers Discard.
     draft_hover: Option<EntityId>,
     renaming: Option<Renaming>,
@@ -506,6 +513,7 @@ impl SidebarView {
             focus: Focus::Focused,
             active_draft: None,
             hover: None,
+            done_toggled: None,
             draft_hover: None,
             renaming: None,
             search,
@@ -614,6 +622,7 @@ impl SidebarView {
                         .map(|parent| SessionKey::new(machine.clone(), parent.clone())),
                     runtime: job.runtime(),
                     updated: job.updated(),
+                    asks: job.person_requests().to_vec(),
                 })
                 .collect()
         });
@@ -810,11 +819,19 @@ impl SidebarView {
         // Every session on the active shelf the filter shows has its PRs
         // listed by its daemon, under a closed fold too, as what it watches
         // ranks its family; so has every top row drawn there, a starter
-        // shown for its sessions included, and the session on screen, for
-        // its title bar.
-        let drawn = self.list.items().iter().filter_map(|item| match *item {
-            Item::Session(ix) => Some(self.list.row_at(ix).id.clone()),
-            _ => None,
+        // shown for its sessions included, every workstream drawn with its
+        // workers, which its rollup reads whatever the filter shows, and
+        // the session on screen, for its title bar.
+        let drawn = self.list.items().iter().flat_map(|item| match *item {
+            Item::Session(ix) | Item::Lead(ix) => vec![self.list.row_at(ix).id.clone()],
+            Item::Stream(ix) => {
+                let stream = self.list.stream_at(ix);
+                iter::once(stream.row)
+                    .chain(stream.workers.iter().copied())
+                    .map(|row| self.list.row_at(row).id.clone())
+                    .collect()
+            }
+            _ => Vec::new(),
         });
         let active = self.list.on_active_shelf(named);
         let mut listed: Vec<SessionKey> = Vec::new();
@@ -848,6 +865,7 @@ impl SidebarView {
 
     fn toggle_settled(&mut self, starter: &SessionKey, cx: &mut Context<'_, Self>) {
         self.list.toggle_settled(starter);
+        self.done_toggled = Some((starter.clone(), Instant::now()));
         self.rebuild(cx);
     }
 
@@ -1175,6 +1193,14 @@ impl SidebarView {
                     self.render_child(row, clock, &view, cx)
                 }
                 Item::More(which) => self.render_show_more(which, cx),
+                Item::Lead(row) => {
+                    let row = self.list.row_at(row);
+                    self.render_lead(row, tag(row), clock, &view, cx)
+                }
+                Item::Ask(line) => self.render_ask(line, cx),
+                Item::Stream(ix) => self.render_stream(ix, &view, cx),
+                Item::LeadDone(line) => self.render_lead_done(line, cx),
+                Item::LeadEnd => Self::render_card_end(cx),
                 Item::Gap => div().into_any_element(),
             })
             .collect()

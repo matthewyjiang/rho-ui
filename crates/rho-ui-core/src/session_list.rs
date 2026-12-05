@@ -6,7 +6,8 @@
 //! ([`Attention`]), a gap, then each shelf's header and, when it's open,
 //! its newest [`SHELF_PAGE`] sessions, then a Show more that adds as many
 //! again. A session another session started folds under that one
-//! ([`family`]). A [`Filter`] hides machines and keeps to chosen projects:
+//! ([`family`]); an active lead is a card over its tree instead
+//! ([`lead_tree`]). A [`Filter`] hides machines and keeps to chosen projects:
 //! a session shows for any project it works in (see rho-ui's
 //! `project_stack`), and a lead given none shows always. Plain data with
 //! no GUI code; rho-ui's sidebar draws it.
@@ -27,16 +28,18 @@ use std::{
 use web_time::Instant;
 
 use crate::{
-    Child, JobActivity, Kind, MachineId, Place, QueuePlace, RunEnd, Runtime, SessionKey,
-    SessionMark,
+    Child, InputRequest, JobActivity, Kind, MachineId, Place, QueuePlace, RunEnd, Runtime,
+    SessionKey, SessionMark,
 };
 
 mod family;
+mod lead_tree;
 pub mod shelf;
 mod unseen;
 
 pub use family::{Counts, Family, FamilyMarks, Fold, FoldLine, SettledLine};
 use family::{Families, OnScreen};
+pub use lead_tree::{AskLine, DoneLine, Phase, PrState, Progress, Rollup, Stream, StreamKind};
 use shelf::Shelf;
 use unseen::Unseen;
 pub use unseen::UnseenChange;
@@ -173,6 +176,8 @@ pub struct JobSession {
     /// When its state last changed, in Unix seconds, which dates a row the
     /// saved list lacks.
     pub updated: i64,
+    /// Its open requests that wait on the person, oldest first.
+    pub asks: Vec<InputRequest>,
 }
 
 /// A new session's draft the user left with a message in its composer,
@@ -242,6 +247,7 @@ struct JobClock {
     activity: Activity,
     parent: Option<SessionKey>,
     runtime: Option<Runtime>,
+    asks: Vec<InputRequest>,
 }
 
 /// The title of a saved session the agent hasn't named.
@@ -314,6 +320,9 @@ pub struct Row {
     /// What runs its turns, as its open view, the saved list or its job
     /// says; `None` when none does.
     pub runtime: Option<Runtime>,
+    /// Its open requests that wait on the person, oldest first, as its job
+    /// says.
+    pub asks: Vec<InputRequest>,
 }
 
 /// The session a row's session folds under, and what it is to that one:
@@ -508,6 +517,20 @@ pub enum Item {
     Gap,
     /// The header over the active sessions that follow the active leads.
     Sessions,
+    /// An active lead's own row, atop its card. An index into the rows.
+    Lead(usize),
+    /// In a lead's card, a request under it that waits on the person.
+    Ask(AskLine),
+    /// In a lead's card, a workstream. An index into
+    /// [`SessionList::stream_at`].
+    Stream(usize),
+    /// In a lead's card, the line over its workstreams rho or the user
+    /// marked Done ([`Row::finished`]), with them as [`Item::Stream`]
+    /// under it while it is open. A click opens or closes it, unless it is
+    /// held open.
+    LeadDone(DoneLine),
+    /// The end of a lead's card, under its tree.
+    LeadEnd,
 }
 
 impl Item {
@@ -552,11 +575,14 @@ pub struct SessionList {
     filter: Filter,
     /// The starters whose fold the user opened, for this run.
     open_folds: HashSet<SessionKey>,
-    /// The starters whose settled line ([`Item::Settled`]) the user
-    /// opened, for this run.
+    /// The starters whose settled line ([`Item::Settled`]), or a lead's
+    /// done line ([`Item::LeadDone`]), the user opened, for this run.
     open_settled: HashSet<SessionKey>,
     /// The session on screen, which its starter's fold shows and opens for.
     on_screen: Option<OnScreen>,
+    /// The active leads' workstreams that [`Item::Stream`] points at, as of
+    /// the last rebuild.
+    streams: Vec<Stream>,
 }
 
 /// What an open session's view last said of it, and its added directories'
@@ -650,6 +676,7 @@ impl SessionList {
             open_folds: HashSet::new(),
             open_settled: HashSet::new(),
             on_screen: None,
+            streams: Vec::new(),
         }
     }
 
@@ -686,7 +713,9 @@ impl SessionList {
             let open = self.live.iter().find(|open| open.live.id == session.id);
             let live = open.map(|open| &open.live);
             let parent = self.parent(&session.id, session.parent, session.agent.as_deref());
+            let asks = self.job_asks(&session.id);
             self.rows.push(Row {
+                asks,
                 kind: live.and_then(|live| live.kind).unwrap_or(session.kind),
                 runtime: live.and_then(|live| live.runtime).or(session.runtime),
                 element_id: format!("session-{}", session.id).into(),
@@ -760,6 +789,7 @@ impl SessionList {
                 Row {
                     element_id: format!("session-{}", live.id).into(),
                     parent: self.parent(&live.id, None, None),
+                    asks: self.job_asks(&live.id),
                     family: Family::Top(FamilyMarks::default()),
                     apart: None,
                     id: live.id,
@@ -802,6 +832,15 @@ impl SessionList {
             (Some(activity), _) => activity,
             (None, job) => job.unwrap_or_default(),
         }
+    }
+
+    /// The requests of session `id` that wait on the person, as its job
+    /// says.
+    fn job_asks(&self, id: &SessionKey) -> Vec<InputRequest> {
+        self.jobs
+            .get(id)
+            .map(|job| job.asks.clone())
+            .unwrap_or_default()
     }
 
     /// The session that started session `id`, `listed` by the saved list
@@ -869,6 +908,7 @@ impl SessionList {
                 activity: began(job),
                 parent: job.parent.clone(),
                 runtime: job.runtime,
+                asks: job.asks.clone(),
             };
             (job.id.clone(), clock)
         }));
@@ -894,6 +934,7 @@ impl SessionList {
                 0,
                 Row {
                     element_id: format!("session-{}", job.id).into(),
+                    asks: job.asks,
                     id: job.id,
                     title: job.title,
                     placeholder: UNTITLED,
@@ -930,7 +971,9 @@ impl SessionList {
                 }),
             };
             let runtime = job.and_then(|job| job.runtime);
+            let asks = job.map(|job| job.asks.clone()).unwrap_or_default();
             let row = &mut self.rows[ix];
+            row.asks = asks;
             row.parent = parent;
             row.runtime = row.runtime.or(runtime);
             let activity = self.activity(&self.rows[ix].id);
@@ -1140,6 +1183,7 @@ impl SessionList {
     /// session another started folds under the top-most starter listed, on
     /// its shelf, and shows by the filter, and by the search or its
     /// starter's match; a starter shows for those of its sessions that do.
+    /// An active lead's card lists its tree instead of a fold.
     pub fn rebuild<'a>(
         &mut self,
         now: i64,
@@ -1164,6 +1208,7 @@ impl SessionList {
             })
             .collect();
         let mut items = Vec::with_capacity(self.drafts.len() + self.rows.len() + 2);
+        let mut streams = Vec::new();
         items.extend(
             self.drafts
                 .iter()
@@ -1209,7 +1254,7 @@ impl SessionList {
                 }
             }
             if shelf == Shelf::Active {
-                shown = self.push_leads(&mut items, &families, shown, &passes);
+                shown = self.push_leads(&mut items, &mut streams, &families, shown, &passes);
             }
             let count = shown.len();
             counts[slot(shelf)] = count;
@@ -1241,15 +1286,17 @@ impl SessionList {
         }
         self.counts = counts;
         self.items = items;
+        self.streams = streams;
     }
 
     /// Pushes the leads among `shown`, the active families in order, each
-    /// with its family, under their header, then the header of the other
-    /// active families when any follow. Returns those others: the active
-    /// shelf counts only them.
+    /// as a card over its tree ([`Self::push_lead_tree`]), under their
+    /// header, then the header of the other active families when any
+    /// follow. Returns those others: the active shelf counts only them.
     fn push_leads(
         &self,
         items: &mut Vec<Item>,
+        streams: &mut Vec<Stream>,
         families: &Families,
         shown: Vec<(usize, FamilyMarks)>,
         passes: &[Passes],
@@ -1262,8 +1309,9 @@ impl SessionList {
         }
         items.push(Item::Leads);
         for &(ix, _) in &leads {
-            items.push(Item::Session(ix));
-            self.push_family(items, families, ix, passes);
+            items.push(Item::Lead(ix));
+            self.push_lead_tree(items, streams, families, ix, passes);
+            items.push(Item::LeadEnd);
         }
         if !rest.is_empty() {
             items.push(Item::Sessions);
@@ -1700,7 +1748,13 @@ mod tests {
             .iter()
             .map(|&item| match item {
                 Item::Draft(ix) => format!("draft {}", list.draft_at(ix).title()),
-                Item::Session(ix) | Item::Shelved(ix) | Item::Child(ix) => {
+                Item::Ask(line) => {
+                    let row = list.row_at(line.row);
+                    format!("! {} ({})", row.asks[line.ask].title(), row.title())
+                }
+                Item::Stream(ix) => format!("= {}", list.row_at(list.stream_at(ix).row).title()),
+                Item::LeadEnd => "--".to_owned(),
+                Item::Session(ix) | Item::Shelved(ix) | Item::Child(ix) | Item::Lead(ix) => {
                     let row = list.row_at(ix);
                     match row.family {
                         Family::Top(_) | Family::Hidden => row.title().to_string(),
@@ -1729,6 +1783,14 @@ mod tests {
                 Item::Settled(line) => {
                     let chevron = if line.open { "⌄" } else { "›" };
                     format!("{chevron} {} settled", line.count)
+                }
+                Item::LeadDone(line) => {
+                    let chevron = match line.fold {
+                        Fold::Open => "⌄",
+                        Fold::Closed => "›",
+                        Fold::Showing => "•",
+                    };
+                    format!("{chevron} {} done", line.count)
                 }
                 Item::Header(shelf) => format!("[{} {}]", shelf.label(), list.count(shelf)),
                 Item::Leads => "[Leads]".to_owned(),
@@ -1764,6 +1826,7 @@ mod tests {
             parent: None,
             runtime: None,
             updated: 0,
+            asks: Vec::new(),
         }
     }
 
@@ -2272,7 +2335,7 @@ mod tests {
         let shows = |list: &SessionList| {
             let mut titles: Vec<String> = shown(list)
                 .into_iter()
-                .filter(|item| !item.starts_with('['))
+                .filter(|item| !item.starts_with('[') && item != "--")
                 .collect();
             titles.sort();
             titles

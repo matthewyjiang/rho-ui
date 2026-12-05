@@ -208,30 +208,11 @@ fn a_leads_agents_rows_share_one_height() {
     marks_give_way_only_when_narrow(&mut ui, &agents);
 }
 
-/// The sidebar's rows of the panel's rows `agents`, one line each too, at
-/// the default widths and at their narrowest, with the second agent on
-/// Claude Code with a PR: see [`rows_keep_their_titles`]. At their
-/// narrowest, the sidebar's has no room left for its marks, and keeps its
-/// PR mark. The shots are taken in both appearances.
+/// The panel's rows `agents`, at the default widths and at their
+/// narrowest, with the second agent on Claude Code: see
+/// [`rows_keep_their_titles`]. The shots are taken in both appearances.
 fn marks_give_way_only_when_narrow(ui: &mut Harness, agents: &[String]) {
-    ui.click("session-local-new-2-fold");
-    let sidebar = ["w1", "w2"].map(|id| format!("session-local-{id}"));
-    wait_for_rows(ui, "the sidebar's rows", &sidebar);
-    let w2 = SessionKey::local("w2");
-    let link = linked_pr(
-        "github.com",
-        19,
-        "Run the corpus",
-        PullRequestLinkOrigin::Agent,
-    );
-    ui.fake()
-        .edit_pull_requests(&w2.id, |set| set.linked.push(link));
-    wait_for_rows(ui, "w2's PR mark", &["session-local-w2-pr".to_owned()]);
-    let rows = agents.iter().map(|id| (id.clone(), "status"));
-    let rows: Vec<_> = rows
-        .chain(sidebar.iter().map(|id| (id.clone(), "busy")))
-        .collect();
-    assert_eq!(rows.len(), 7);
+    let rows: Vec<_> = agents.iter().map(|id| (id.clone(), "status")).collect();
     ui.act(|window, _| rows_keep_their_titles(window, &rows));
     ui.act(|window, _| {
         let w2 = format!("{}-runtime", agents[1]);
@@ -250,17 +231,9 @@ fn marks_give_way_only_when_narrow(ui: &mut Harness, agents: &[String]) {
         let panel = window.find("right-panel").bounds();
         let from = gpui_kit::point(panel.left() + px(2.), panel.center().y);
         window.drag(from, gpui_kit::point(panel.right(), from.y), cx);
-        let sidebar = window.find("sidebar").bounds();
-        let from = gpui_kit::point(sidebar.right() - px(2.), sidebar.center().y);
-        window.drag(from, gpui_kit::point(px(0.), from.y), cx);
     });
     ui.frame();
-    ui.act(|window, _| {
-        rows_keep_their_titles(window, &rows);
-        let shows = |part: &str| is_visible(window, format!("{}-{part}", sidebar[1]));
-        assert!(!shows("runtime"), "no room left");
-        assert!(shows("pr"), "the PR mark stays");
-    });
+    ui.act(|window, _| rows_keep_their_titles(window, &rows));
     ui.shot("narrow");
 }
 

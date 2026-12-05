@@ -1,0 +1,102 @@
+//! Puts the fake's sessions in the states a lead's tree shows, lead →
+//! orchestrator → workers, without driving a turn for each:
+//! [`FakeDaemon::pose`] and [`FakeDaemon::set_agent`].
+
+use std::path::PathBuf;
+
+use rho_protocol::{
+    ApprovalAsk, ApprovalSource, Ask, InputAsker, InputRequest, InputRequestId, JobState,
+    Operation, QuestionAsk, SessionEvent, SessionId,
+};
+
+use super::FakeDaemon;
+
+/// What [`FakeDaemon::pose`] puts a session in.
+#[derive(Clone, Copy, Debug)]
+pub enum Pose<'a> {
+    /// A turn runs.
+    Working,
+    /// Its turn asks the person this question.
+    Question(&'a str),
+    /// Its turn asks this question, which the session that started it
+    /// holds, as rho 3.12 names it.
+    AsksStarter(&'a str),
+    /// Its turn asks the person to approve running this command.
+    Approval(&'a str),
+}
+
+impl FakeDaemon {
+    /// Makes session `id` run as agent `agent`, as the job list names it.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn set_agent(&self, id: &str, agent: &str) {
+        let mut state = self.service.lock();
+        let session = state.sessions.get_mut(id).expect("a session of the test's");
+        agent.clone_into(&mut session.agent);
+    }
+
+    /// Puts session `id` in `pose`, in a turn of its own.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn pose(&self, id: &str, pose: Pose<'_>) {
+        let mut state = self.service.lock();
+        let turn = state.next_turn();
+        let session = state.sessions.get_mut(id).expect("a session of the test's");
+        let question = |title: &str| {
+            Ask::Question(QuestionAsk {
+                title: title.to_owned(),
+                reason: None,
+                questions: super::questions(),
+            })
+        };
+        let starter = session.parent.as_deref().map(SessionId::new);
+        let (ask, held_by) = match pose {
+            Pose::Working => {
+                session.turn = Some(turn);
+                session.state(JobState::Running);
+                return;
+            }
+            Pose::Question(title) => (question(title), None),
+            Pose::AsksStarter(title) => (question(title), starter),
+            Pose::Approval(command) => (
+                Ask::Approval(ApprovalAsk {
+                    source: ApprovalSource::BuiltInTool {
+                        name: "bash".to_owned(),
+                    },
+                    operation: Operation::RunProcess {
+                        program: PathBuf::from(command.split(' ').next().unwrap_or(command)),
+                        args: Vec::new(),
+                        shell_command: Some(command.to_owned()),
+                        cwd: session.cwd.clone(),
+                    },
+                    reason: "a test's".to_owned(),
+                }),
+                None,
+            ),
+        };
+        let mut request = InputRequest {
+            id: InputRequestId(turn.number),
+            ask,
+            tool_call: None,
+            timeout: None,
+            asker: InputAsker::Turn,
+            subagent: None,
+            told_starter: false,
+            held_by: None,
+        };
+        request.set_held_by(held_by);
+        session.turn = Some(super::Turn {
+            input: Some(request.clone()),
+            ..turn
+        });
+        session.state(JobState::Running);
+        session.publish(SessionEvent::InputRequested {
+            request: Box::new(request),
+        });
+        session.state(JobState::WaitingForInput);
+    }
+}
