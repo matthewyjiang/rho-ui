@@ -19,7 +19,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, rems, App, Decorations, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Pixels, Rems, SharedString, Styled as _, WeakEntity, Window,
+    MouseButton, MouseUpEvent, ParentElement as _, Pixels, Rems, SharedString, Styled as _,
+    WeakEntity, Window,
 };
 use rho_ui_core::{Choices, OptionChange, ReasoningLevel, SessionOptions};
 
@@ -128,6 +129,10 @@ pub(super) fn render_panel(
         .when_some(panel.room.most_height(window), |this, most| {
             this.max_h(most)
         })
+        // A drag of a model group that drops anywhere but on another
+        // group's label ends there: the groups fold as they were.
+        .on_mouse_up(MouseButton::Left, end_drag(models))
+        .on_mouse_up_out(MouseButton::Left, end_drag(models))
         // Typing searches, whichever control of the panel was used last.
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             let took = typed
@@ -162,6 +167,21 @@ pub(super) fn render_panel(
                     .flatten(),
             ),
         })
+}
+
+/// Ends the drag of a model group, if one is on, wherever the mouse
+/// goes up.
+fn end_drag(
+    models: &Entity<ListState<ModelList>>,
+) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
+    let models = models.downgrade();
+    move |_, window, cx| {
+        let _ = models.update(cx, |list, cx| {
+            if list.delegate_mut().end_drag(window, cx) {
+                cx.notify();
+            }
+        });
+    }
 }
 
 /// The switch over the list, in two equal halves: the session's own

@@ -149,7 +149,7 @@ fn a_claude_code_model_starts_a_claude_code_session() {
         assert!(!is_usable(window, "composer-attach"));
     });
 
-    // The runtime is fixed: rho folds to its heading, for new sessions
+    // The runtime is fixed: rho lists only its heading, for new sessions
     // only; Claude Code's models switch.
     ui.click("config-panel");
     ui.wait_until("the open session's picker", |window, _, _| {
@@ -166,9 +166,6 @@ fn a_claude_code_model_starts_a_claude_code_session() {
         assert!(!is_visible(window, "config-scope-started"));
     });
     shoot_settled(&mut ui, "open");
-    // A heading is a label: a click on it picks nothing.
-    ui.click("model-runtime-claude-code");
-    ui.act(|window, _| assert!(is_visible(window, "model-claude-code/sonnet")));
     ui.click("model-claude-code/sonnet");
     let sonnet = claude("sonnet");
     ui.wait_for_session("Sonnet", |session| {

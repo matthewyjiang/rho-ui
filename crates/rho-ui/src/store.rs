@@ -122,6 +122,13 @@ pub(crate) enum Key {
     Checkout,
     /// Theme names, newest first; see [`crate::themes::RecentThemes`].
     RecentThemes,
+    /// rho's provider IDs in the model list's order, one a line; see
+    /// [`crate::session_settings::ModelGroups`].
+    ModelProviderOrder,
+    /// The provider IDs whose model groups are folded, one a line.
+    FoldedModelProviders,
+    /// The runtimes whose model list sections are folded, one a line.
+    FoldedModelRuntimes,
 }
 
 impl Key {
@@ -133,6 +140,9 @@ impl Key {
             Key::RightPanelWidth => "right-panel-width",
             Key::Checkout => "checkout",
             Key::RecentThemes => "recent-themes",
+            Key::ModelProviderOrder => "model-provider-order",
+            Key::FoldedModelProviders => "folded-model-providers",
+            Key::FoldedModelRuntimes => "folded-model-runtimes",
         }
     }
 }

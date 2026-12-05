@@ -3,7 +3,7 @@
 //! models under their providers, then each other runtime's. In a new
 //! session's draft, a model of another runtime opens the draft's session
 //! again on that runtime ([`Pick::Runtime`]); once a session runs, its
-//! runtime is fixed, and the others fold to their heading, for new
+//! runtime is fixed, and the others list only their heading, for new
 //! sessions only. A runtime this machine can't run is greyed out with the
 //! daemon's reason. From an older daemon, the session's own models alone.
 //!
@@ -20,8 +20,16 @@
 //! One search covers every runtime: it matches a model's label, its
 //! `provider/model` id, its provider's name, and its runtime's name. A search that matches
 //! nothing offers to refresh the model lists.
+//!
+//! A click or Enter on a runtime's heading or a provider's label folds its
+//! group to that header, and again opens it; a folded group still shows the
+//! model in effect. A drag of a provider's label moves its group among
+//! rho's providers, every group folded while the drag lasts. A search shows
+//! every match, whatever the folds. The user's arrangement is
+//! [`ModelGroups`], the same in every picker.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -35,15 +43,17 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, font, px, AnyElement, App, Context, Div, Entity, Font, IndentAdjustment,
-    InteractiveElement as _, IntoElement, LineFragment, LineWrapper, MouseButton,
-    ParentElement as _, Pixels, Rems, SharedString, Styled as _, Task, WeakEntity, Window,
+    div, font, px, AnyElement, App, AppContext as _, Context, Div, Entity, Font, IndentAdjustment,
+    InteractiveElement, IntoElement, LineFragment, LineWrapper, MouseButton, ParentElement as _,
+    Pixels, Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    WeakEntity, Window,
 };
 use rho_ui_core::{
     Capability, Engine, ModelChoice, ModelListKind, ModelRef, ModelRefreshOutcome,
     ModelRefreshResponse, Runtime, RuntimeInfo, RuntimeModels,
 };
 
+use super::groups::{Group, ModelGroups, Side};
 use super::panel::{PANEL_INSET, PANEL_WIDTH};
 use super::providers::{ProviderLabel, ProviderNames};
 use super::{Availability, SessionSettings};
@@ -168,17 +178,31 @@ enum HeadingState {
     Refused,
     /// The other runtimes are still being listed.
     Loading,
-    /// Folded to its heading: an open session's runtime is fixed.
+    /// For new sessions only: an open session's runtime is fixed, so its
+    /// models aren't listed.
     NewSessionsOnly,
+}
+
+/// How a header that folds its group shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fold {
+    /// Its rows show, `models` of them models.
+    Open { models: usize },
+    /// Folded to its header, and the model in effect if it has it.
+    Folded { models: usize },
+    /// A search is on, which shows its matches whatever the fold.
+    Searching,
 }
 
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
-    /// A runtime's name, first in its section.
-    Heading(Heading),
-    /// A provider's label over its models.
-    Provider(ProviderLabel),
+    /// A runtime's name, first in its section, and how it folds its
+    /// section, if it can.
+    Heading(Heading, Option<Fold>),
+    /// A provider's label over its models, which it folds: shown only, as
+    /// [`arrange`] lays out a [`ProviderGroup`].
+    Provider(ProviderLabel, Fold),
     /// Why its runtime's models can't be picked, after its heading: whole
     /// in [`ModelList::sections`], and once shown, up to [`REASON_LINES`]
     /// of its lines a row, each ending in a newline but the last.
@@ -199,7 +223,18 @@ enum Row {
 #[derive(Clone, Debug, PartialEq)]
 struct Section {
     heading: Option<Heading>,
+    /// Its rows before any provider's: why its models can't be picked,
+    /// `Default`, and the models of a runtime that lists them ungrouped.
     rows: Vec<Row>,
+    /// rho's models, under their providers.
+    groups: Vec<ProviderGroup>,
+}
+
+/// One of rho's providers, and its models' rows.
+#[derive(Clone, Debug, PartialEq)]
+struct ProviderGroup {
+    label: ProviderLabel,
+    models: Vec<Row>,
 }
 
 impl Catalog {
@@ -233,13 +268,15 @@ impl Catalog {
                 rows: vec![Row::Default {
                     resolves_to: default,
                 }],
+                groups: Vec::new(),
             },
             Section {
                 heading: Some(Heading {
                     runtime: Runtime::Rho,
                     state: HeadingState::Open,
                 }),
-                rows: by_provider(&self.own, &self.providers, rho),
+                rows: Vec::new(),
+                groups: by_provider(&self.own, &self.providers, rho),
             },
         ];
         if let (StartedRuntimes::Any, Listing::Listed(listed)) = (runtimes, &self.runtimes) {
@@ -274,6 +311,7 @@ impl Catalog {
                 return vec![Section {
                     heading: None,
                     rows: own_rows(),
+                    groups: Vec::new(),
                 }]
             }
             Listing::Loading => {
@@ -283,6 +321,7 @@ impl Catalog {
                         state: HeadingState::Loading,
                     }),
                     rows: own_rows(),
+                    groups: Vec::new(),
                 }]
             }
             Listing::Listed(runtimes) => runtimes,
@@ -301,9 +340,9 @@ impl Catalog {
     fn section(&self, info: &RuntimeInfo, runtimes: &Runtimes) -> Section {
         let runtime = info.runtime();
         if runtime != self.own_runtime {
-            // An open session's runtime is fixed: the others fold to their
-            // heading, for new sessions only, or with why none can run
-            // there.
+            // An open session's runtime is fixed: the others list only
+            // their heading, for new sessions only, or with why none can
+            // run there.
             if runtimes.scope != Scope::Draft {
                 let (state, rows) = match info.unavailable() {
                     Some(why) => (
@@ -315,6 +354,7 @@ impl Catalog {
                 return Section {
                     heading: Some(Heading { runtime, state }),
                     rows,
+                    groups: Vec::new(),
                 };
             }
             return other_section(info, &runtimes.rho_models, &self.providers, |model| {
@@ -334,8 +374,9 @@ impl Catalog {
             .map(|why| Row::Reason(why.to_owned().into()))
             .into_iter()
             .collect();
+        let mut groups = Vec::new();
         if matches!(info.models(), RuntimeModels::Session) {
-            rows.extend(by_provider(&models, &self.providers, pick));
+            groups = by_provider(&models, &self.providers, pick);
         } else {
             rows.extend(
                 models
@@ -351,6 +392,7 @@ impl Catalog {
         Section {
             heading: Some(Heading { runtime, state }),
             rows,
+            groups,
         }
     }
 
@@ -396,10 +438,11 @@ fn other_section(
         .map(|why| Row::Reason(why.to_owned().into()))
         .into_iter()
         .collect();
+    let mut groups = Vec::new();
     match info.models() {
-        RuntimeModels::Session => rows.extend(by_provider(rho_models, providers, |model| {
-            pick(Some(model))
-        })),
+        RuntimeModels::Session => {
+            groups = by_provider(rho_models, providers, |model| pick(Some(model)));
+        }
         RuntimeModels::Listed { models, .. } => rows.extend(
             models
                 .iter()
@@ -422,6 +465,7 @@ fn other_section(
     Section {
         heading: Some(Heading { runtime, state }),
         rows,
+        groups,
     }
 }
 
@@ -446,12 +490,12 @@ fn model_row(choice: &ModelChoice, pick: Option<Pick>) -> Row {
 
 /// rho's models under their providers, as `names` labels them, each
 /// provider where its first model is, so the favorites' providers come
-/// first.
+/// first, until the user orders them ([`arrange`]).
 fn by_provider(
     models: &[ModelChoice],
     names: &ProviderNames,
     pick: impl Fn(&ModelRef) -> Option<Pick>,
-) -> Vec<Row> {
+) -> Vec<ProviderGroup> {
     let mut providers: Vec<&str> = Vec::new();
     for choice in models {
         if !providers.contains(&choice.model().provider()) {
@@ -460,13 +504,13 @@ fn by_provider(
     }
     providers
         .into_iter()
-        .flat_map(|provider| {
-            let note = Row::Provider(names.label(provider));
-            let rows = models
+        .map(|provider| ProviderGroup {
+            label: names.label(provider),
+            models: models
                 .iter()
-                .filter(move |choice| choice.model().provider() == provider)
-                .map(|choice| model_row(choice, pick(choice.model())));
-            std::iter::once(note).chain(rows.collect::<Vec<_>>())
+                .filter(|choice| choice.model().provider() == provider)
+                .map(|choice| model_row(choice, pick(choice.model())))
+                .collect(),
         })
         .collect()
 }
@@ -474,15 +518,21 @@ fn by_provider(
 /// `sections` as far as `query` matches them: a runtime whose name matches
 /// whole, else a provider whose name matches with its models, and the
 /// models that match, under their provider and after the reason they can't
-/// be picked. A section with no match goes, and so does
-/// a folded runtime, unless its name matches.
+/// be picked. A section with no match goes, and so does a runtime for new
+/// sessions only, unless its name matches.
 fn search(sections: &[Section], query: &str) -> Vec<Section> {
     if query.is_empty() {
         return sections.to_vec();
     }
-    let hit = |label: &str, model: Option<&ModelRef>| {
-        contains_ignore_case(label, query)
-            || model.is_some_and(|model| contains_ignore_case(&model.to_string(), query))
+    let hit = |row: &Row| match row {
+        Row::Model { label, model, .. } => {
+            contains_ignore_case(label, query)
+                || model
+                    .as_ref()
+                    .is_some_and(|model| contains_ignore_case(&model.to_string(), query))
+        }
+        Row::Default { .. } => contains_ignore_case("Default", query),
+        Row::Heading(..) | Row::Provider(..) | Row::Reason(_) => false,
     };
     sections
         .iter()
@@ -493,32 +543,43 @@ fn search(sections: &[Section], query: &str) -> Vec<Section> {
             {
                 return Some(section.clone());
             }
-            let mut rows = Vec::new();
-            let mut reason = None;
-            let mut provider = None;
-            let mut whole = false;
-            for row in &section.rows {
-                match row {
-                    Row::Reason(_) => reason = Some(row),
-                    Row::Provider(label) => {
-                        provider = Some(row);
-                        whole = contains_ignore_case(&label.name, query);
+            let matches: Vec<Row> = section
+                .rows
+                .iter()
+                .filter(|row| hit(row))
+                .cloned()
+                .collect();
+            let groups: Vec<ProviderGroup> = section
+                .groups
+                .iter()
+                .filter_map(|group| {
+                    if contains_ignore_case(&group.label.name, query) {
+                        return Some(group.clone());
                     }
-                    Row::Model { label, model, .. } if whole || hit(label, model.as_ref()) => {
-                        rows.extend(provider.take().cloned());
-                        rows.push(row.clone());
-                    }
-                    Row::Default { .. } if hit("Default", None) => rows.push(row.clone()),
-                    Row::Model { .. } | Row::Default { .. } | Row::Heading(_) => {}
-                }
-            }
-            if rows.is_empty() {
+                    let models: Vec<Row> = group
+                        .models
+                        .iter()
+                        .filter(|row| hit(row))
+                        .cloned()
+                        .collect();
+                    (!models.is_empty()).then(|| ProviderGroup {
+                        label: group.label.clone(),
+                        models,
+                    })
+                })
+                .collect();
+            if matches.is_empty() && groups.is_empty() {
                 return None;
             }
-            rows.splice(0..0, reason.cloned());
+            let reason = section
+                .rows
+                .iter()
+                .filter(|row| matches!(row, Row::Reason(_)))
+                .cloned();
             Some(Section {
                 heading: section.heading,
-                rows,
+                rows: reason.chain(matches).collect(),
+                groups,
             })
         })
         .collect()
@@ -652,6 +713,7 @@ impl ReasonWrap {
             .into_iter()
             .map(|section| Section {
                 heading: section.heading,
+                groups: section.groups,
                 rows: section
                     .rows
                     .into_iter()
@@ -686,27 +748,132 @@ fn wrap(text: &str, wrapper: &mut LineWrapper, width: Pixels) -> Vec<SharedStrin
         .collect()
 }
 
-/// `sections` as rows, each heading first in its section.
-fn with_headings(sections: Vec<Section>) -> Vec<Vec<Row>> {
+/// What the list is doing, which says how [`arrange`] folds its groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Browse {
+    /// The groups fold as the user left them.
+    AsLeft,
+    /// A search is on: every match shows.
+    Searching,
+    /// A provider group is dragged: every provider group folds to its
+    /// label, so every place it can land shows.
+    Dragging,
+}
+
+/// `sections` as rows, each heading first in its section, rho's provider
+/// groups in the order `groups` keeps, and each group folded as `browse`
+/// says. A folded group keeps the model in effect.
+fn arrange(
+    sections: Vec<Section>,
+    browse: Browse,
+    groups: Option<&ModelGroups>,
+    catalog: &Catalog,
+) -> Vec<Vec<Row>> {
+    let folded = |group: &Group| groups.is_some_and(|groups| groups.is_folded(group));
+    let models = |rows: &[Row]| {
+        rows.iter()
+            .filter(|row| matches!(row, Row::Model { .. }))
+            .count()
+    };
+    let fold = |models: usize, folded: bool| match (browse, folded) {
+        (Browse::Searching, _) => Fold::Searching,
+        (_, true) => Fold::Folded { models },
+        (_, false) => Fold::Open { models },
+    };
+    // `rows` under a header folded as `fold` says: a folded group keeps
+    // the model in effect, but for a drag, which shows only the labels.
+    let under = |fold: Fold, rows: Vec<Row>| -> Vec<Row> {
+        match fold {
+            Fold::Folded { .. } if browse == Browse::Dragging => Vec::new(),
+            Fold::Folded { .. } => rows
+                .into_iter()
+                .filter(|row| catalog.is_checked(row))
+                .collect(),
+            Fold::Open { .. } | Fold::Searching => rows,
+        }
+    };
     sections
         .into_iter()
         .map(|section| {
-            section
-                .heading
-                .map(Row::Heading)
-                .into_iter()
-                .chain(section.rows)
+            let mut providers = section.groups;
+            providers.sort_by_key(|group| {
+                groups.map_or(usize::MAX, |groups| groups.place(&group.label.id))
+            });
+            let in_section = models(&section.rows)
+                + providers
+                    .iter()
+                    .map(|group| models(&group.models))
+                    .sum::<usize>();
+            let mut rows = section.rows;
+            for ProviderGroup {
+                label,
+                models: group,
+            } in providers
+            {
+                let fold = fold(
+                    models(&group),
+                    browse == Browse::Dragging || folded(&Group::Provider(label.id.clone())),
+                );
+                rows.push(Row::Provider(label, fold));
+                rows.extend(under(fold, group));
+            }
+            let Some(heading) = section.heading else {
+                return rows;
+            };
+            let foldable = matches!(heading.state, HeadingState::Open | HeadingState::Refused)
+                && !rows.is_empty();
+            let (fold, rows) = if foldable {
+                let fold = fold(in_section, folded(&Group::Runtime(heading.runtime)));
+                (Some(fold), under(fold, rows))
+            } else {
+                (None, rows)
+            };
+            std::iter::once(Row::Heading(heading, fold))
+                .chain(rows)
                 .collect()
         })
         .collect()
 }
 
+/// What a header that folds its group shows on its far side: how many
+/// models the group has, and which way it is folded. Nothing while a
+/// search is on, which shows its matches whatever the fold.
+fn fold_marks(fold: Fold, cx: &App) -> Option<impl IntoElement> {
+    let muted = cx.theme().muted_foreground;
+    let (models, chevron) = match fold {
+        Fold::Open { models } => (models, IconName::ChevronDown),
+        Fold::Folded { models } => (models, IconName::ChevronRight),
+        Fold::Searching => return None,
+    };
+    Some(
+        h_flex()
+            .flex_shrink_0()
+            .gap(space::PART)
+            .when(models > 0, |marks| {
+                marks.child(Label::new(models.to_string()).text_xs().text_color(muted))
+            })
+            .child(Icon::new(chevron).xsmall().text_color(muted)),
+    )
+}
+
+/// A header that folds its group: a click on it, or Enter, which the list
+/// confirms, folds or opens the group ([`ModelList::toggle_at`]).
+fn fold_header(id: String, label: SharedString, fold: Fold, cx: &App) -> ListItem {
+    ListItem::new(SharedString::from(id))
+        .rounded(cx.theme().radius)
+        .accessibility_label(label)
+        .aria_expanded(!matches!(fold, Fold::Folded { .. }))
+}
+
 /// A runtime's heading: its glyph and name, dimmed while its models can't
-/// be picked, and on the far side what is under way or why it is folded.
-fn heading_item(heading: Heading, cx: &App) -> ListItem {
+/// be picked, and on the far side what is under way or why it is folded,
+/// or with `fold`, how it folds its section.
+fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
     let theme = cx.theme();
     let trailing = match heading.state {
-        HeadingState::Open | HeadingState::Refused => None,
+        HeadingState::Open | HeadingState::Refused => fold
+            .and_then(|fold| fold_marks(fold, cx))
+            .map(IntoElement::into_any_element),
         HeadingState::Loading => Some(
             h_flex()
                 .w_5()
@@ -737,58 +904,161 @@ fn heading_item(heading: Heading, cx: &App) -> ListItem {
                 .truncate(),
         )
         .children(trailing);
-    label_row(format!("model-runtime-{}", runtime_id(heading.runtime)))
-        .accessibility_label(heading.runtime.label())
-        .child(lane(
-            Some(
-                div()
-                    .text_color(theme.foreground)
-                    .when(dim, |slot| slot.opacity(0.6))
-                    .child(glyph(heading.runtime, GLYPH))
-                    .into_any_element(),
-            ),
-            name,
-        ))
+    let id = format!("model-runtime-{}", runtime_id(heading.runtime));
+    let row = match fold {
+        Some(fold @ (Fold::Open { .. } | Fold::Folded { .. })) => {
+            fold_header(id, heading.runtime.label().into(), fold, cx)
+        }
+        Some(Fold::Searching) | None => label_row(id).accessibility_label(heading.runtime.label()),
+    };
+    row.child(lane(
+        Some(
+            div()
+                .text_color(theme.foreground)
+                .when(dim, |slot| slot.opacity(0.6))
+                .child(glyph(heading.runtime, GLYPH))
+                .into_any_element(),
+        ),
+        name,
+    ))
 }
 
 /// A row that labels the rows under it, and takes no pick. Kit's row
 /// confirms on a click even on a separator, so it stops the click.
 fn label_row(id: String) -> ListItem {
-    ListItem::new(SharedString::from(id))
-        .separator()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    // GPUI's listener, not Kit's `ListItem::on_mouse_down`, which a
+    // separator never attaches.
+    let row = ListItem::new(SharedString::from(id)).separator();
+    InteractiveElement::on_mouse_down(row, MouseButton::Left, |_, _, cx| {
+        cx.stop_propagation();
+    })
 }
 
 /// A provider's label, a step below its runtime's heading: its mark and
-/// name on the text lane, muted, and low in the row, so a little space
-/// parts it from the group above.
-fn provider_item(provider: &ProviderLabel, cx: &App) -> ListItem {
+/// name on the text lane, muted, then how it folds its group. A drag moves
+/// the group among the others; `dragged` is the one a drag moves, if any,
+/// and `at` this one's place among them.
+fn provider_item(
+    provider: &ProviderLabel,
+    fold: Fold,
+    at: Option<usize>,
+    dragged: Option<&SharedString>,
+    cx: &mut Context<'_, ListState<ModelList>>,
+) -> ListItem {
     let theme = cx.theme();
-    let mark = match provider.mark {
-        Some(mark) => Icon::empty().path(mark),
-        None => Icon::new(Lucide::Server),
+    let muted = theme.muted_foreground;
+    let border = theme.drag_border;
+    let id = format!("model-provider-{}", provider.id);
+    let item = match fold {
+        Fold::Open { .. } | Fold::Folded { .. } => fold_header(id, provider.name.clone(), fold, cx),
+        Fold::Searching => label_row(id).accessibility_label(provider.name.clone()),
+    }
+    .when(dragged == Some(&provider.id), |item| item.opacity(0.4))
+    .child(lane(
+        None,
+        h_flex()
+            .gap(space::PART)
+            .justify_between()
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap(space::PART)
+                    .child(provider_mark(provider).xsmall().text_color(muted))
+                    .child(
+                        Label::new(provider.name.clone())
+                            .text_xs()
+                            .font_medium()
+                            .text_color(muted)
+                            .truncate(),
+                    ),
+            )
+            .children(fold_marks(fold, cx)),
+    ));
+    // No drag while a search is on.
+    let Some(at) = at else {
+        return item;
     };
-    label_row(format!("model-provider-{}", provider.id))
-        .accessibility_label(provider.name.clone())
-        .child(lane(
-            None,
-            h_flex()
-                .pt(PROVIDER_DROP)
-                .gap(space::PART)
-                .child(mark.xsmall().text_color(theme.muted_foreground))
-                .child(
-                    Label::new(provider.name.clone())
-                        .text_xs()
-                        .font_medium()
-                        .text_color(theme.muted_foreground)
-                        .truncate(),
-                ),
-        ))
+    let list = cx.entity().downgrade();
+    let target = provider.id.clone();
+    item.on_drag(
+        DragGroup {
+            provider: provider.clone(),
+            from: at,
+        },
+        move |drag, _, window, cx| {
+            let _ = list.update(cx, |list, cx| {
+                list.delegate_mut()
+                    .start_drag(drag.provider.id.clone(), window, cx);
+                cx.notify();
+            });
+            cx.new(|_| drag.clone())
+        },
+    )
+    // A line marks where the group lands.
+    .drag_over::<DragGroup>(move |style, drag, _, _| match landing(drag.from, at) {
+        Some(Side::Before) => style.border_t_2().border_color(border),
+        Some(Side::After) => style.border_b_2().border_color(border),
+        None => style,
+    })
+    .on_drop(cx.listener(move |list, drag: &DragGroup, window, cx| {
+        if let Some(side) = landing(drag.from, at) {
+            let moved =
+                list.delegate_mut()
+                    .drop_group(&drag.provider.id, side, &target, window, cx);
+            list.set_selected_index(moved, window, cx);
+        } else {
+            list.delegate_mut().end_drag(window, cx);
+        }
+        cx.notify();
+    }))
 }
 
-/// How far a provider's label sits below its row's centre line, doubled:
-/// the row centres it with this padding above.
-const PROVIDER_DROP: Rems = Rems(0.5);
+/// Where a group dragged from place `from` lands when dropped on the group
+/// at `at`: above it when it comes from below, else under it, and nowhere
+/// on itself.
+fn landing(from: usize, at: usize) -> Option<Side> {
+    match from.cmp(&at) {
+        Ordering::Greater => Some(Side::Before),
+        Ordering::Less => Some(Side::After),
+        Ordering::Equal => None,
+    }
+}
+
+/// A provider's mark: its logo, or a server for one rho-ui has none for.
+fn provider_mark(provider: &ProviderLabel) -> Icon {
+    match provider.mark {
+        Some(mark) => Icon::empty().path(mark),
+        None => Icon::new(Lucide::Server),
+    }
+}
+
+/// What a drag of a provider's label carries: the provider, and its
+/// group's place among the others when the drag began. It draws the label
+/// under the pointer.
+#[derive(Clone)]
+struct DragGroup {
+    provider: ProviderLabel,
+    from: usize,
+}
+
+impl Render for DragGroup {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .gap(space::PART)
+            .px_2()
+            .py_1()
+            .text_xs()
+            .font_medium()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary)
+            .opacity(0.9)
+            .child(provider_mark(&self.provider).xsmall())
+            .child(self.provider.name.clone())
+    }
+}
 
 /// The model list's delegate for a searchable [`gpui_kit::component::list::List`].
 /// Headings are rows, as tall as the others, so every row of the list
@@ -808,6 +1078,11 @@ pub(super) struct ModelList {
     pub(super) refresh: Option<SearchRefresh>,
     /// The settings that run that refresh.
     settings: WeakEntity<SessionSettings>,
+    /// The provider whose group a drag moves, while one does.
+    dragged: Option<SharedString>,
+    /// rho's providers in the order their groups show, while no search is
+    /// on: where a drag can put a group.
+    providers: Vec<SharedString>,
 }
 
 impl ModelList {
@@ -817,17 +1092,19 @@ impl ModelList {
         window: &Window,
         cx: &App,
     ) -> Self {
-        let sections = catalog.sections();
-        let wrap = ReasonWrap::of(window, cx);
-        Self {
-            shown: with_headings(wrap.lines(sections.clone(), cx)),
-            sections,
-            wrap,
+        let mut list = Self {
+            shown: Vec::new(),
+            sections: catalog.sections(),
+            wrap: ReasonWrap::of(window, cx),
             catalog,
             query: String::new(),
             refresh: None,
             settings,
-        }
+            dragged: None,
+            providers: Vec::new(),
+        };
+        list.show(window, cx);
+        list
     }
 
     /// Lists `catalog`, searched again for what was typed; `false` if it
@@ -843,10 +1120,81 @@ impl ModelList {
     }
 
     /// Shows the sections the search matches, each reason wrapped as the
-    /// window draws it now.
-    fn show(&mut self, window: &Window, cx: &App) {
+    /// window draws it now, the groups arranged as the user left them.
+    pub(super) fn show(&mut self, window: &Window, cx: &App) {
         self.wrap = ReasonWrap::of(window, cx);
-        self.shown = with_headings(self.wrap.lines(search(&self.sections, &self.query), cx));
+        let browse = match (&self.dragged, self.query.is_empty()) {
+            (_, false) => Browse::Searching,
+            (Some(_), true) => Browse::Dragging,
+            (None, true) => Browse::AsLeft,
+        };
+        let sections = self.wrap.lines(search(&self.sections, &self.query), cx);
+        self.shown = arrange(sections, browse, cx.try_global(), &self.catalog);
+        if browse != Browse::Searching {
+            self.providers = self
+                .shown
+                .iter()
+                .flatten()
+                .filter_map(|row| match row {
+                    Row::Provider(label, _) => Some(label.id.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+    }
+
+    /// Folds or opens the group whose header is at `ix`; `false` if no
+    /// header that folds is there, as while a search is on.
+    pub(super) fn toggle_at(&self, ix: IndexPath, cx: &mut App) -> bool {
+        let group = match self.row(ix) {
+            Some(Row::Provider(label, fold)) if *fold != Fold::Searching => {
+                Group::Provider(label.id.clone())
+            }
+            Some(Row::Heading(heading, Some(fold))) if *fold != Fold::Searching => {
+                Group::Runtime(heading.runtime)
+            }
+            _ => return false,
+        };
+        // Every picker, this one too, shows the folds again as they change.
+        ModelGroups::toggle(&group, cx);
+        true
+    }
+
+    /// Folds every provider group while `provider`'s is dragged.
+    fn start_drag(&mut self, provider: SharedString, window: &Window, cx: &App) {
+        self.dragged = Some(provider);
+        self.show(window, cx);
+    }
+
+    /// Ends a drag that dropped nowhere: the groups fold as they were.
+    /// `false` if no drag was on.
+    pub(super) fn end_drag(&mut self, window: &Window, cx: &App) -> bool {
+        let ended = self.dragged.take().is_some();
+        if ended {
+            self.show(window, cx);
+        }
+        ended
+    }
+
+    /// Moves `provider`'s group to `side` of `target`'s, where a drag
+    /// dropped it, and ends the drag. Returns where its label is now.
+    fn drop_group(
+        &mut self,
+        provider: &SharedString,
+        side: Side,
+        target: &SharedString,
+        window: &Window,
+        cx: &mut App,
+    ) -> Option<IndexPath> {
+        ModelGroups::reorder(provider, side, target, &self.providers, cx);
+        self.dragged = None;
+        self.show(window, cx);
+        self.shown.iter().enumerate().find_map(|(section, rows)| {
+            let row = rows
+                .iter()
+                .position(|row| matches!(row, Row::Provider(label, _) if label.id == *provider))?;
+            Some(IndexPath::default().section(section).row(row))
+        })
     }
 
     fn row(&self, ix: IndexPath) -> Option<&Row> {
@@ -867,16 +1215,16 @@ impl ModelList {
                 runtime: Runtime::Rho,
                 model: None,
             }),
-            Row::Heading(_) | Row::Provider(_) | Row::Reason(_) => None,
+            Row::Heading(..) | Row::Provider(..) | Row::Reason(_) => None,
         };
         let row = self.row(ix)?;
         let searched_first = ix == IndexPath::default() && !self.query.is_empty();
         match row {
             Row::Model { .. } | Row::Default { .. } => pick(row),
-            Row::Heading(_) | Row::Provider(_) | Row::Reason(_) if searched_first => {
+            Row::Heading(..) | Row::Provider(..) | Row::Reason(_) if searched_first => {
                 self.shown.first()?.iter().find_map(pick)
             }
-            Row::Heading(_) | Row::Provider(_) | Row::Reason(_) => None,
+            Row::Heading(..) | Row::Provider(..) | Row::Reason(_) => None,
         }
     }
 
@@ -890,7 +1238,8 @@ impl ModelList {
     }
 }
 
-/// A runtime's part of its rows' element IDs.
+/// A runtime's part of its rows' element IDs, and how [`ModelGroups`]
+/// saves a runtime whose section is folded.
 pub(crate) fn runtime_id(runtime: Runtime) -> &'static str {
     match runtime {
         Runtime::Rho => "rho",
@@ -934,15 +1283,24 @@ impl ListDelegate for ModelList {
             .shown
             .get(ix.section)
             .and_then(|rows| match rows.first() {
-                Some(Row::Heading(heading)) => Some(heading.runtime),
+                Some(Row::Heading(heading, _)) => Some(heading.runtime),
                 _ => None,
             });
         let row = self.row(ix)?;
         let checked = self.catalog.is_checked(row);
         let locked = self.catalog.availability == Availability::Disabled;
         let item = match row {
-            Row::Heading(heading) => heading_item(*heading, cx),
-            Row::Provider(provider) => provider_item(provider, cx),
+            Row::Heading(heading, fold) => heading_item(*heading, *fold, cx),
+            Row::Provider(provider, fold) => {
+                let (provider, fold) = (provider.clone(), *fold);
+                // Its place among the groups a drag can reorder: none while
+                // a search is on.
+                let at = (fold != Fold::Searching)
+                    .then(|| self.providers.iter().position(|id| *id == provider.id))
+                    .flatten();
+                let dragged = self.dragged.clone();
+                provider_item(&provider, fold, at, dragged.as_ref(), cx)
+            }
             // Lines of the reason, which follows its runtime's heading.
             Row::Reason(lines) => {
                 let n = ix.row.saturating_sub(1);
@@ -1141,38 +1499,41 @@ mod tests {
     /// share, keeps its whole group, and no other provider's models.
     #[test]
     fn a_search_for_a_provider_keeps_its_models() {
-        let provider = |id: &str, name: &str| {
-            Row::Provider(ProviderLabel {
+        let group = |id: &str, name: &str, models: &[&str]| ProviderGroup {
+            label: ProviderLabel {
                 id: id.to_owned().into(),
                 name: name.to_owned().into(),
                 mark: None,
-            })
+            },
+            models: models
+                .iter()
+                .map(|model| Row::Model {
+                    label: (*model).to_owned().into(),
+                    model: Some(ModelRef::new(id, *model)),
+                    pick: None,
+                })
+                .collect(),
         };
-        let model = |provider: &str, id: &str| Row::Model {
-            label: id.to_owned().into(),
-            model: Some(ModelRef::new(provider, id)),
-            pick: None,
-        };
+        let kimi = group(
+            "kimi-code",
+            "Moonshot AI · Kimi account",
+            &["k2", "k2-turbo"],
+        );
         let sections = [Section {
             heading: Some(Heading {
                 runtime: Runtime::Rho,
                 state: HeadingState::Open,
             }),
-            rows: vec![
-                provider("kimi-code", "Moonshot AI · Kimi account"),
-                model("kimi-code", "k2"),
-                model("kimi-code", "k2-turbo"),
-                provider("xai", "xAI"),
-                model("xai", "grok"),
-            ],
+            rows: Vec::new(),
+            groups: vec![kimi.clone(), group("xai", "xAI", &["grok"])],
         }];
         let shown = search(&sections, "moonshot");
         assert_eq!(
             shown
                 .iter()
-                .map(|section| &section.rows)
+                .map(|section| &section.groups)
                 .collect::<Vec<_>>(),
-            [&sections[0].rows[..3].to_vec()]
+            [&vec![kimi]]
         );
     }
 }
