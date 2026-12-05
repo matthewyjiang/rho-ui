@@ -9,7 +9,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     background::BackgroundId,
-    input::{Form, InputChoice},
+    input::{Form, Holder, InputChoice},
     options::{ModelChoice, ModelRef, PermissionMode},
     prompt::ImageFormat,
     tool_card::{SearchLine, ToolBody, ToolFact},
@@ -1051,6 +1051,33 @@ fn requests_open_once_and_close_when_any_client_answers() {
         json!({"type": "input_resolved", "id": 7, "resolution": "answered"}),
     ));
     assert_eq!(session.inputs(), []);
+}
+
+/// A question a session holds waits on that session, not the person, and
+/// becomes the person's when rho moves it to them: the stream says so, as
+/// each move up the chain of holders.
+#[test]
+fn a_question_is_the_persons_once_no_session_holds_it() {
+    let mut session = session();
+    session.apply(update(
+        json!({"type": "input_requested", "request": {"id": 3,
+        "ask": {"kind": "question", "title": "Which base?", "questions": []},
+        "told_starter": true, "held_by": "orchestrator"}}),
+    ));
+    let holder = |session: &Session| session.inputs()[0].holder().clone();
+    let held = |id: &str| Holder::Session(Some(SessionId::from(id)));
+    assert_eq!(holder(&session), held("orchestrator"));
+    assert!(!session.waits_on_person());
+
+    session.apply(update(
+        json!({"type": "input_holder_changed", "id": 3, "held_by": "lead"}),
+    ));
+    assert_eq!(holder(&session), held("lead"));
+    assert!(!session.waits_on_person());
+
+    session.apply(update(json!({"type": "input_holder_changed", "id": 3})));
+    assert_eq!(holder(&session), Holder::Person);
+    assert!(session.waits_on_person());
 }
 
 /// A question with a timeout keeps it until a client holds it; one the

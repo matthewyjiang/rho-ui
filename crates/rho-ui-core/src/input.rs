@@ -24,7 +24,7 @@ use rho_protocol::{
     QuestionAsk, SecretAsk, SecretDestination, SecretValue, Selection,
 };
 
-use crate::options::mode_label;
+use crate::{daemon::SessionId, options::mode_label};
 
 /// Names one open request within its session: the daemon's own request id
 /// (rho-protocol's `InputRequestId`), the same for every client.
@@ -358,7 +358,20 @@ pub struct InputRequest {
     description: Option<String>,
     form: Form,
     asker: InputAsker,
-    for_person: bool,
+    holder: Holder,
+}
+
+/// Who may answer a request now. Anyone still may, here too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holder {
+    /// The person: it asks for their attention.
+    Person,
+    /// A session, which answers it or passes it on: the one named, first
+    /// the session that started the asking one, then, as each holder that
+    /// reports to its own starter leaves it unanswered, that starter. A
+    /// daemon before rho 3.12 names none, and gives a question only to the
+    /// session that started the asking one.
+    Session(Option<SessionId>),
 }
 
 /// Where to answer what this app can't.
@@ -400,11 +413,20 @@ impl InputRequest {
     }
 
     /// Whether it waits on a person, so the app asks for their attention:
-    /// every request but a question rho gave the session that started the
-    /// asking one, which answers it or asks the person itself. It stays
-    /// answerable here either way.
+    /// every request but a question a session holds ([`Self::holder`]).
     pub fn for_person(&self) -> bool {
-        self.for_person
+        self.holder == Holder::Person
+    }
+
+    /// Who may answer it now.
+    pub fn holder(&self) -> &Holder {
+        &self.holder
+    }
+
+    /// Moves the question to `held_by`, a session, or with `None` to the
+    /// person, as the daemon's `InputHolderChanged` says.
+    pub(crate) fn move_to(&mut self, held_by: Option<SessionId>) {
+        self.holder = held_by.map_or(Holder::Person, |id| Holder::Session(Some(id)));
     }
 
     /// Drops the timeout, as the daemon does once a client holds it.
@@ -427,7 +449,11 @@ impl InputRequest {
     }
 
     pub(crate) fn from_wire(request: rho_protocol::InputRequest) -> Self {
-        let for_person = request.for_person();
+        let holder = match (request.held_by, request.told_starter) {
+            (Some(id), _) => Holder::Session(Some(id.into())),
+            (None, true) => Holder::Session(None),
+            (None, false) => Holder::Person,
+        };
         let (title, description, form) = match request.ask {
             Ask::Approval(ask) => {
                 let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
@@ -516,7 +542,7 @@ impl InputRequest {
             description,
             form,
             asker: request.asker,
-            for_person,
+            holder,
         }
     }
 }

@@ -81,7 +81,7 @@ pub use host::{
     ShellError, ShellInput, ShellOutput, Shells, WholeFile, MAX_SHELLS,
 };
 pub use input::{
-    Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, QuestionChoice,
+    Answer, ChoiceKind, Form, Holder, InputChoice, InputId, InputRequest, Question, QuestionChoice,
     Questions, Suggestion, SuggestionStyle, TextBox, Timeout,
 };
 pub use jobs::{Job, JobActivity, Jobs, QueueBudget, QueuePlace, Run, RunEnd, RunStatus, Runs};

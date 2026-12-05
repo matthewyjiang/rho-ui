@@ -1151,6 +1151,14 @@ impl FakeDaemon {
         self.service.lock().says_how_it_ends = false;
     }
 
+    /// Has the daemon name no session that holds a question, nor say when
+    /// one moves, as a rho from before 3.12 does: it gives a question only
+    /// to the session that started the asking one, and
+    /// [`Self::move_question`] to the person says so in the job list alone.
+    pub fn name_no_holders(&self) {
+        self.service.lock().holders = Holders::Unnamed;
+    }
+
     /// Stops the daemon, as `rho daemon stop` in a terminal does: every
     /// connection closes, told so. The fake keeps listening, as the next
     /// client to start the daemon would find it.
@@ -1404,7 +1412,7 @@ impl FakeDaemon {
 
     /// Prompts session `id` with `prompt` as the session that started it
     /// does through session control: rho gives that session a question its
-    /// turn asks ([`rho_protocol::InputRequest::told_starter`]).
+    /// turn asks ([`rho_protocol::InputRequest::held_by`]).
     ///
     /// # Panics
     ///
@@ -1426,18 +1434,33 @@ impl FakeDaemon {
             .expect("the fake daemon runs the prompt");
     }
 
-    /// Takes the question open in session `id`'s turn back from the session
-    /// that started it, as rho does once that session's turn ends without
-    /// answering it: in the job list alone, with no session event.
+    /// Moves the question open in session `id`'s turn to session `held_by`,
+    /// or with `None` to the person, as rho does once its holder's turn
+    /// ends without answering it: up to the session the holder reports to,
+    /// else to the person. The job list says, and from rho 3.12 on the
+    /// session's stream too (`InputHolderChanged`); see
+    /// [`Self::name_no_holders`].
     ///
     /// # Panics
     ///
-    /// If session `id` has no open request: the test has a bug.
-    pub fn clear_told_starter(&self, id: &str) {
+    /// If session `id` has no open request, or a daemon before 3.12 is to
+    /// move it to another session: the test has a bug.
+    pub fn move_question(&self, id: &str, held_by: Option<&str>) {
         let mut state = self.service.lock();
+        let names_holders = state.holders == Holders::Named;
+        assert!(
+            names_holders || held_by.is_none(),
+            "rho before 3.12 moves a question only to the person"
+        );
         let session = state.sessions.get_mut(id).expect("a session of the test's");
         let request = session.turn.as_mut().and_then(|turn| turn.input.as_mut());
-        request.expect("an open request").told_starter = false;
+        let request = request.expect("an open request");
+        let held_by = held_by.map(SessionId::new);
+        request.set_held_by(held_by.clone());
+        let id = request.id;
+        if names_holders {
+            session.publish(SessionEvent::InputHolderChanged { id, held_by });
+        }
     }
 
     /// Gives session `id` a saved choice for the sessions it starts that
@@ -3747,6 +3770,17 @@ impl Default for OnDemand {
     }
 }
 
+/// Whether the fake daemon names the session that holds a question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holders {
+    /// It names it, and says when a question moves, as rho does from 3.12
+    /// on.
+    Named,
+    /// It says only that the starter holds a question, and a move back to
+    /// the person only in the job list, as rho before 3.12 does.
+    Unnamed,
+}
+
 #[derive(Debug)]
 struct State {
     sessions: BTreeMap<String, FakeSession>,
@@ -3812,6 +3846,9 @@ struct State {
     /// ([`rho_protocol::DaemonFeature::StoppingNotice`]), as rho does from
     /// 3.8 on.
     says_how_it_ends: bool,
+    /// Whether it names the session that holds a question and says when
+    /// it moves ([`rho_protocol::DaemonFeature::HeldQuestions`]).
+    holders: Holders,
     /// How it ended last, which each connection it closed was told.
     ending: Option<DaemonEnding>,
     /// How many hellos it refused for their protocol.
@@ -4025,6 +4062,7 @@ impl State {
             newer: false,
             turn_away: 0,
             says_how_it_ends: true,
+            holders: Holders::Named,
             ending: None,
             refusals: 0,
             hellos: 0,
