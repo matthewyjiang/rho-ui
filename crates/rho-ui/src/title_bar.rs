@@ -260,6 +260,7 @@ impl RenderOnce for TitleBar {
             }
             None => (None, None, None),
         };
+        let stand_in = StandIn::new(&tools, mark.as_ref(), window, cx);
         // The parts that never shrink: they keep their width past the
         // bar's edge, so the probe reads what they need.
         let right = h_flex()
@@ -267,11 +268,8 @@ impl RenderOnce for TitleBar {
             .flex_shrink_0()
             .gap(space::SIBLING)
             .children(mark)
-            .children(tool_cluster(tools, cx))
-            .map(|right| match window_chrome::caption_room(window, cx) {
-                Some(room) if !PanelLayout::get(cx) => right.child(room),
-                _ => right.pr(PANE_INSET),
-            })
+            .children(tool_cluster(tools, stand_in, cx))
+            .map(|right| caption_room(right, stand_in, window, cx))
             .children(right_probe);
         h_flex()
             .id("title-bar")
@@ -478,24 +476,97 @@ impl Probes {
     }
 }
 
+/// The width of the panel's toggle: Kit's medium icon button, 2 rem
+/// (`button.rs`, `Size::Medium => size_8`), at `design::CHROME`.
+const TOGGLE_REMS: f32 = 2.;
+
+/// How the bar's stand-ins for the hidden panel, its toggle and the window
+/// buttons' room, show as the panel shows or hides.
+#[derive(Clone, Copy, Debug)]
+struct StandIn {
+    /// Their opacity ([`crate::motion::Shown::stand_in`]).
+    opacity: f32,
+    /// How much of their room they take ([`crate::motion::Shown::room_kept`]), so the
+    /// parts left of them slide with the panel's edge and never past it.
+    kept: f32,
+    /// The gap before the toggle: from the tools, or from the PR pill.
+    lead: Rems,
+}
+
+impl StandIn {
+    fn new(tools: &[AnyElement], mark: Option<&AnyElement>, window: &Window, cx: &App) -> Self {
+        let lead = match (tools.is_empty(), mark) {
+            (false, _) => space::PART,
+            (true, Some(_)) => space::SIBLING,
+            (true, None) => Rems(0.),
+        };
+        // What the bar takes with the panel hidden, past its inset with
+        // the panel shown.
+        let caption = window_chrome::caption_room(window, cx).map_or(Rems(0.), |_| {
+            space::SIBLING + rems(window_chrome::caption_room_rems(cx)) - PANE_INSET
+        });
+        let shown = PanelLayout::shown(cx);
+        Self {
+            opacity: shown.stand_in(),
+            kept: shown.room_kept(lead + rems(TOGGLE_REMS) + caption),
+            lead,
+        }
+    }
+}
+
 /// The ghost buttons at the bar's right end, `tools` and, while the panel is
 /// hidden, its toggle: one cluster, [`space::PART`] apart. `None` when it
-/// would be empty, so it takes no gap.
-fn tool_cluster(tools: Vec<AnyElement>, cx: &App) -> Option<impl IntoElement> {
-    let panel_shown = PanelLayout::get(cx);
-    if tools.is_empty() && panel_shown {
+/// would be empty, so it takes no gap. As the panel shows or hides, the
+/// toggle fades and takes its room by degrees ([`StandIn`]).
+fn tool_cluster(tools: Vec<AnyElement>, stand_in: StandIn, cx: &App) -> Option<impl IntoElement> {
+    let StandIn {
+        opacity,
+        kept,
+        lead,
+    } = stand_in;
+    if tools.is_empty() && kept == 0. {
         return None;
     }
+    let only_toggle = tools.is_empty();
+    let toggle = (kept > 0.).then(|| {
+        let toggle = right_panel::toggle_button(cx);
+        if kept >= 1. && opacity >= 1. {
+            return toggle.into_any_element();
+        }
+        div()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .w(rems(TOGGLE_REMS * kept))
+            .when(!only_toggle, |room| room.ml(-lead * (1. - kept)))
+            .opacity(opacity)
+            .child(toggle)
+            .into_any_element()
+    });
     let cluster = h_flex()
         .flex_shrink_0()
         .gap(space::PART)
+        .when(only_toggle, |cluster| cluster.ml(-lead * (1. - kept)))
         .children(tools)
         // At the window's right edge while the panel is hidden, where the
         // window buttons' room takes the place of the inset.
-        .when(!panel_shown, |tools| {
-            tools.child(right_panel::toggle_button(cx))
-        });
+        .children(toggle);
     Some(cluster)
+}
+
+/// The end of the bar's `right` parts: the window buttons' room while the
+/// panel is hidden, where the app draws the title bar on Windows, else the
+/// inset. As the panel shows or hides, the room gives way to the inset by
+/// degrees, as the toggle does ([`StandIn`]).
+fn caption_room(right: Div, stand_in: StandIn, window: &Window, cx: &App) -> Div {
+    let kept = stand_in.kept;
+    match window_chrome::caption_room(window, cx) {
+        Some(room) if kept >= 1. => right.child(room),
+        Some(room) if kept > 0. => right.pr(PANE_INSET * (1. - kept)).child(
+            room.w(rems(window_chrome::caption_room_rems(cx) * kept))
+                .ml(-space::SIBLING * (1. - kept)),
+        ),
+        _ => right.pr(PANE_INSET),
+    }
 }
 
 /// The projects at the head of the bar: the same text with or without a
