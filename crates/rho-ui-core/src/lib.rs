@@ -74,7 +74,7 @@ pub use hook_draft::{
 };
 pub use host::{
     Files, ForgeFetchError, Host, HostError, HostFile, HostShell, Patch, ShellControl, ShellEnded,
-    ShellError, ShellInput, ShellOutput, Shells, MAX_SHELLS,
+    ShellError, ShellInput, ShellOutput, Shells, WholeFile, MAX_SHELLS,
 };
 pub use input::{
     Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, QuestionChoice,

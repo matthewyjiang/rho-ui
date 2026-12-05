@@ -254,6 +254,11 @@ fn files(folder: &Path) -> Vec<String> {
     found
 }
 
+/// How much of a streamed file read goes before
+/// [`super::Answers::FileStreams`] holds the rest: what the daemon holds
+/// unread on one stream (rho-protocol's `host_streams.rs`).
+const FIRST_PIECE: usize = 1 << 20;
+
 /// Writes `bytes` to a stream, then ends it with `end`: cut at its call's
 /// limit, or whole.
 pub(super) fn stream_out(mut writer: HostStreamWriter, bytes: Vec<u8>, end: fn(HostStreamWriter)) {
@@ -414,14 +419,35 @@ impl FsService for Fake {
                 truncated,
             }
         } else {
-            let writer = caller.open_stream()?;
+            let mut writer = caller.open_stream()?;
             let stream = writer.id().clone();
             let end = if truncated {
                 HostStreamWriter::truncate
             } else {
                 HostStreamWriter::finish
             };
-            stream_out(writer, bytes, end);
+            let wait = self
+                .lock()
+                .answer_holds
+                .of(super::Answers::FileStreams)
+                .arrive();
+            tokio::spawn(async move {
+                // The first mebibyte at once, the rest once released.
+                let mut first = bytes;
+                let rest = (first.len() > FIRST_PIECE).then(|| first.split_off(FIRST_PIECE));
+                if writer.write(first).await.is_err() {
+                    return;
+                }
+                if super::hold::released(wait).await.is_err() {
+                    return;
+                }
+                if let Some(rest) = rest {
+                    if writer.write(rest).await.is_err() {
+                        return;
+                    }
+                }
+                end(writer);
+            });
             FsReadContent::Stream { stream }
         };
         Ok(FsRead::File {

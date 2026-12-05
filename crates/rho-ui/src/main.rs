@@ -28,6 +28,7 @@ mod cloning;
 mod composer;
 mod configured;
 mod design;
+mod desktop;
 mod draft;
 mod figures;
 mod fold;
@@ -38,6 +39,7 @@ mod input_card;
 mod kinetic;
 mod leads;
 mod lightbox;
+mod link_menu;
 #[cfg(test)]
 mod local;
 mod logos;
@@ -462,6 +464,9 @@ fn open_app(
     cx: &mut App,
 ) {
     init(cx, db);
+    if desktop::OPENS_FILES {
+        link_menu::copy::prune_old_copies(cx);
+    }
     custom.load(cx);
     // pele takes about 100 ms to load: started now, it's ready for the
     // first diagram. Tests load it when they draw one, so the load doesn't

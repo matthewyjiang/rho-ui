@@ -68,14 +68,14 @@ use crate::{
     attachments::Preview,
     figures,
     fold::Folding,
-    lightbox, motion,
+    lightbox, link_menu, motion,
     parts::{self, Edit, Items, Place},
     path_links::{self, PathLinks},
     pictures::{self, PictureRead, Pictures},
     rail::{self, Card},
     surface_view::Surfaces,
     turn_times::TurnTimes,
-    usage, web_link,
+    usage,
     work::{
         self,
         deferred::{Fetches, OutputRetry, Outputs},
@@ -1646,7 +1646,7 @@ impl Transcript {
                             let detail = TextView::new(text)
                                 .style(message_style(xsmall_text(cx)))
                                 .code_block_actions(code_actions)
-                                .on_link_click(web_link::open)
+                                .on_link_click(link_menu::on_url_click(&self.links))
                                 .selectable(true)
                                 .into_any_element();
                             rail::Body::Open(on_toggle, detail)
@@ -1880,7 +1880,7 @@ fn reply_part(
             .style(style)
             .code_block_actions(code_actions)
             .markdown_extensions(message_extensions(pictures, links, ix))
-            .on_link_click(web_link::open)
+            .on_link_click(link_menu::on_url_click(links))
             .selectable(true)
             .motion(match phase {
                 Phase::Live => motion::stream_fade(cx),
@@ -2008,7 +2008,7 @@ fn render_message(
                                 .style(message_style(small_text(cx)))
                                 .code_block_actions(code_actions)
                                 .markdown_extensions(message_extensions(pictures, links, ix))
-                                .on_link_click(web_link::open)
+                                .on_link_click(link_menu::on_url_click(links))
                                 .selectable(true),
                         ),
                 )

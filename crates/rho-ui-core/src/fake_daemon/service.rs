@@ -392,7 +392,8 @@ type Call = fn(&mut FakeSession, &str);
 /// "pictures" reads an image, "browse" opens a page in the session's
 /// browser ([`super::browser`]), "move" moves a file, "sessions" works with
 /// another session ([`super::sessions`]), and a prompt starting "paths"
-/// reads and edits files its reply names in many ways ([`PATHS`]).
+/// reads and edits files its reply names in many ways ([`PATHS`]), or
+/// names links ([`LINKS`]).
 fn one_call(prompt: &str) -> Option<(Call, &'static str)> {
     match prompt {
         "pictures" => Some((FakeSession::read_image, PICTURES)),
@@ -400,6 +401,7 @@ fn one_call(prompt: &str) -> Option<(Call, &'static str)> {
         "move" => Some((FakeSession::move_file, "Moved.")),
         "sessions" => Some((FakeSession::sessions_calls, "Fix fold jump is done.")),
         paths if paths.starts_with("paths") => Some((FakeSession::read_and_edit, PATHS)),
+        links if links.starts_with("links") => Some((FakeSession::read_and_edit, LINKS)),
         _ => None,
     }
 }
@@ -542,6 +544,13 @@ const PATHS: &str = "Found it. `Fold::height` in src/fold.rs:42 reads the row be
     in docs/guide.md; no change to `Cargo.toml`. A test would go in `src/fold_tests.rs`, which \
     doesn't exist yet.\n\n\
     ```sh\ncargo test fold  # src/fold.rs\n```\n";
+
+/// The reply to the prompt "links": a file, a PDF, and web links, one to
+/// `localhost` and one to a pull request.
+const LINKS: &str = "Fixed in src/fold.rs:42; the numbers are in docs/report.pdf.\n\n\
+    - [Kit's menu docs](https://gpui-kit.com/docs/components/menu)\n\
+    - [The dev server](http://localhost:5173/)\n\
+    - [rho#12](https://github.com/o/rho/pull/12)\n";
 
 /// The reply to the prompt "pictures": an image in the session's folder,
 /// and one that isn't there.

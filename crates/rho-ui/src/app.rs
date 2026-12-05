@@ -2854,31 +2854,10 @@ impl RhoApp {
                     this.reattach(&id, window, cx);
                 }
                 // And so the panel shows this session's tabs.
-                SessionEvent::ShowPullRequest(id) => {
-                    PanelLayout::show(cx);
-                    this.panel.update(cx, |panel, cx| {
-                        panel.show_pull_request(id, window, cx);
-                    });
-                }
-                SessionEvent::ShowBrowserTab(tab) => {
+                SessionEvent::Panel(request) => {
                     PanelLayout::show(cx);
                     this.panel
-                        .update(cx, |panel, cx| panel.show_browser_tab(tab, window, cx));
-                }
-                SessionEvent::ShowBackground => {
-                    PanelLayout::show(cx);
-                    this.panel
-                        .update(cx, |panel, cx| panel.show_background(window, cx));
-                }
-                SessionEvent::ShowContext => {
-                    PanelLayout::show(cx);
-                    this.panel
-                        .update(cx, |panel, cx| panel.show_context(window, cx));
-                }
-                SessionEvent::ShowFile(target) => {
-                    PanelLayout::show(cx);
-                    this.panel
-                        .update(cx, |panel, cx| panel.show_file(target, window, cx));
+                        .update(cx, |panel, cx| panel.show_request(request, window, cx));
                 }
                 SessionEvent::SideChat(prompt) => {
                     this.start_side_chat(view, prompt.clone(), window, cx);

@@ -344,21 +344,30 @@ impl BrowserSurface {
     /// browser, it takes the browser over first, which starts one that
     /// isn't running: rho answers once it runs, the person driving.
     pub(super) fn enter_url(&mut self, url: String, cx: &mut Context<'_, Self>) {
+        let browser = self.browser(cx);
         // The new tab on its way loads it once it shows.
+        let on_screen = self.driving.new_tab.is_none()
+            && self.driving(cx)
+            && browser
+                .as_ref()
+                .is_some_and(|browser| self.shown_tab(browser).is_some());
+        if on_screen {
+            self.navigate(BrowserDestination::Url { url }, cx);
+        } else {
+            self.open_page(url, cx);
+        }
+    }
+
+    /// Opens `url` in a new tab, as a link's menu asks, or in the new tab on
+    /// its way, once it shows. Unless the person drives a running browser,
+    /// it takes the browser over first, as [`Self::enter_url`] does.
+    pub(crate) fn open_page(&mut self, url: String, cx: &mut Context<'_, Self>) {
         if let Some(new_tab) = &mut self.driving.new_tab {
             new_tab.typed = Some(url);
             return;
         }
         let browser = self.browser(cx);
         let driving = self.driving(cx);
-        if driving
-            && browser
-                .as_ref()
-                .is_some_and(|browser| self.shown_tab(browser).is_some())
-        {
-            self.navigate(BrowserDestination::Url { url }, cx);
-            return;
-        }
         let runs = browser.is_some_and(|browser| browser.state == BrowserState::Running);
         let take_over = !(driving && runs);
         let viewport = self.view_size();

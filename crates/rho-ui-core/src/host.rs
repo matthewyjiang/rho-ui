@@ -103,6 +103,59 @@ pub enum HostFile {
     Gone,
 }
 
+/// A file [`Host::read_whole`] reads, piece by piece as it comes, so a
+/// caller can write it out and tell how far along it is. Dropping it
+/// closes its stream, which stops the read on the machine.
+pub struct WholeFile {
+    size: u64,
+    rest: Rest,
+}
+
+/// What of a [`WholeFile`] is still to come.
+enum Rest {
+    /// What came in the answer itself.
+    Inline(Vec<u8>),
+    Stream(Pieces),
+    Done,
+}
+
+impl std::fmt::Debug for WholeFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WholeFile")
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WholeFile {
+    /// How big the file was when it opened; one that grows or shrinks as
+    /// it is read comes as it reads.
+    #[must_use]
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// The next piece, at most 1 MiB, or `None` once all of it came.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the daemon's words if reading the file failed partway,
+    /// and if the connection is gone.
+    pub async fn next(&mut self) -> Result<Option<Vec<u8>>, HostError> {
+        match std::mem::replace(&mut self.rest, Rest::Done) {
+            Rest::Inline(bytes) => Ok(Some(bytes)),
+            Rest::Stream(mut pieces) => {
+                let piece = pieces.next().await?;
+                if piece.is_some() {
+                    self.rest = Rest::Stream(pieces);
+                }
+                Ok(piece)
+            }
+            Rest::Done => Ok(None),
+        }
+    }
+}
+
 /// What a host stream carried.
 struct Streamed {
     /// What it carried, whole.
@@ -215,23 +268,7 @@ impl Host {
     /// Fails if a path isn't UTF-8, `folder` isn't a folder, the file
     /// can't be read, or the connection is gone.
     pub async fn read(&self, folder: &Path, path: &str, limit: u64) -> Result<HostFile, HostError> {
-        // As much inline as the daemon carries, which spares a small file
-        // a stream read's round trip.
-        let params = FsReadParams::new(
-            host_path(folder)?,
-            HostPath::new(path),
-            limit,
-            FS_READ_INLINE_MAX_BYTES,
-        );
-        let read = self
-            .opening::<methods::FsReadMethod>(params, |read| match read {
-                FsRead::File {
-                    content: FsReadContent::Stream { stream },
-                    ..
-                } => Some(stream.clone()),
-                _ => None,
-            })
-            .await?;
+        let read = self.fs_read(host_path(folder)?, path, limit).await?;
         let (bytes, truncated) = match read {
             FsRead::Gone => return Ok(HostFile::Gone),
             FsRead::File { content, .. } => match content {
@@ -249,6 +286,53 @@ impl Host {
         } else {
             HostFile::Bytes(bytes)
         })
+    }
+
+    /// Opens the file at `path`, absolute, to read whole however big it
+    /// is ([`WholeFile`]); `None` if nothing is there, or something other
+    /// than a file.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `path` has no folder, the file can't be read, or the
+    /// connection is gone.
+    pub async fn read_whole(&self, path: &str) -> Result<Option<WholeFile>, HostError> {
+        // The daemon takes the folder a path is in; an absolute path holds
+        // its own: `/` or a drive's root, as `C:/`, for a file at the top.
+        let folder = match path.rfind('/') {
+            Some(end) if path[..end].is_empty() || path[..end].ends_with(':') => &path[..=end],
+            Some(end) => &path[..end],
+            None => return Err(HostError::Unnamable(PathBuf::from(path))),
+        };
+        let read = self.fs_read(HostPath::new(folder), path, u64::MAX).await?;
+        let (size, content) = match read {
+            FsRead::Gone => return Ok(None),
+            FsRead::File { size, content, .. } => (size, content),
+            _ => return Err(HostError::Unknown),
+        };
+        let rest = match content {
+            FsReadContent::Inline { data, .. } => Rest::Inline(decode(&data)?),
+            FsReadContent::Stream { stream } => Rest::Stream(self.pieces(stream)),
+            _ => return Err(HostError::Unknown),
+        };
+        Ok(Some(WholeFile { size, rest }))
+    }
+
+    /// Asks for the file at `path`, from `folder` when relative, up to
+    /// `limit` bytes: as much inline as the daemon carries, which spares a
+    /// small file a stream read's round trip, and the rest as a stream.
+    async fn fs_read(&self, folder: HostPath, path: &str, limit: u64) -> Result<FsRead, HostError> {
+        let params =
+            FsReadParams::new(folder, HostPath::new(path), limit, FS_READ_INLINE_MAX_BYTES);
+        self.opening::<methods::FsReadMethod>(params, |read| match read {
+            FsRead::File {
+                content: FsReadContent::Stream { stream },
+                ..
+            } => Some(stream.clone()),
+            _ => None,
+        })
+        .await
+        .map_err(HostError::from)
     }
 
     /// Which of `paths`, absolute, are files, through any symlink, in
@@ -342,41 +426,71 @@ impl Host {
     /// Fails with the daemon's words if the work feeding the stream
     /// failed, and if the connection is gone.
     async fn read_stream(&self, stream: HostStreamId) -> Result<Streamed, HostError> {
-        let mut open = OpenStream {
-            client: Arc::clone(&self.client),
-            stream: Some(stream.clone()),
-        };
+        let mut pieces = self.pieces(stream);
         let mut bytes = Vec::new();
-        loop {
-            let params = HostStreamReadParams::new(
-                stream.clone(),
-                u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-                READ_BYTES,
-            );
-            let read = self
-                .client
-                .request::<methods::HostStreamRead>(&params)
-                .await?;
-            bytes.extend(decode(&read.data)?);
-            let Some(end) = read.end else {
-                continue;
-            };
-            // The daemon closed it with its last read.
-            open.stream = None;
-            return match end {
-                HostStreamEnd::Done => Ok(Streamed {
-                    bytes,
-                    truncated: false,
-                }),
-                HostStreamEnd::Truncated => Ok(Streamed {
-                    bytes,
-                    truncated: true,
-                }),
-                HostStreamEnd::Failed { message, .. } => Err(DaemonError::Refused(message).into()),
-                HostStreamEnd::Closed => Err(DaemonError::Closed.into()),
-                _ => Err(HostError::Unknown),
-            };
+        while let Some(piece) = pieces.next().await? {
+            bytes.extend(piece);
         }
+        Ok(Streamed {
+            bytes,
+            truncated: pieces.truncated,
+        })
+    }
+
+    fn pieces(&self, stream: HostStreamId) -> Pieces {
+        Pieces {
+            open: OpenStream {
+                client: Arc::clone(&self.client),
+                stream: Some(stream),
+            },
+            offset: 0,
+            truncated: false,
+        }
+    }
+}
+
+/// A host stream, read a piece at a time.
+struct Pieces {
+    open: OpenStream,
+    /// How much of it came.
+    offset: u64,
+    /// It stopped at the limit its call asked for, with more left.
+    truncated: bool,
+}
+
+impl Pieces {
+    /// The next piece, or `None` once the stream ended.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the daemon's words if the work feeding the stream
+    /// failed, and if the connection is gone.
+    async fn next(&mut self) -> Result<Option<Vec<u8>>, HostError> {
+        let Some(stream) = self.open.stream.clone() else {
+            return Ok(None);
+        };
+        let params = HostStreamReadParams::new(stream, self.offset, READ_BYTES);
+        let read = self
+            .open
+            .client
+            .request::<methods::HostStreamRead>(&params)
+            .await?;
+        let piece = decode(&read.data)?;
+        self.offset += u64::try_from(piece.len()).unwrap_or(u64::MAX);
+        if let Some(end) = read.end {
+            // The daemon closed it with its last read.
+            self.open.stream = None;
+            match end {
+                HostStreamEnd::Done => {}
+                HostStreamEnd::Truncated => self.truncated = true,
+                HostStreamEnd::Failed { message, .. } => {
+                    return Err(DaemonError::Refused(message).into());
+                }
+                HostStreamEnd::Closed => return Err(DaemonError::Closed.into()),
+                _ => return Err(HostError::Unknown),
+            }
+        }
+        Ok(Some(piece))
     }
 }
 

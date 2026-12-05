@@ -109,10 +109,11 @@ use crate::{
     design::{self, space, CONTENT_WIDTH, TOOL},
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
     leads::Kind,
+    link_menu::{self, LinkMenu, MenuLink, Pick},
     machines::{Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
-    path_links::{LinksEvent, Located, PathLinks},
+    path_links::{LinksEvent, PathLinks},
     pictures::PictureRead,
     plan::PlanList,
     pr_mark::{pr_pill, Watched},
@@ -120,7 +121,7 @@ use crate::{
     pull_requests::PullRequests,
     rail,
     rho_settings::RhoSettings,
-    right_panel::Visibility,
+    right_panel::{PanelRequest, Visibility},
     session_list::{Activity, LiveSession, NEW_SESSION, UNTITLED},
     session_settings::{Availability, Scope, SessionSettings, SettingsEvent, Turn},
     sidebar::SidebarView,
@@ -160,24 +161,11 @@ pub(crate) enum SessionEvent {
     Show(WeakEntity<SessionView>),
     /// Start a new session in this one's project, from the title bar.
     NewSession,
-    /// Show this session's pull request in the right panel, from the
-    /// title bar.
-    ShowPullRequest(PullRequestId),
-    /// Show this tab of the session's browser in the panel, as a browser
-    /// call's Show asks.
-    ShowBrowserTab(String),
-    /// Show this session's Background surface in the right panel, which
-    /// shows the output of the process a row opened.
-    ShowBackground,
-    /// Show this session's context in the right panel, from the context
-    /// ring in its composer.
-    ShowContext,
+    /// Show something of this session's in the right panel.
+    Panel(PanelRequest),
     /// The session's model changed between turns, and with it what of the
     /// conversation its requests leave out.
     ModelChanged,
-    /// Show a file of this session's folder or added directories in the
-    /// right panel's Files surface, from a link in its transcript.
-    ShowFile(Located),
     /// Start a side chat of this session, sending the prompt first if
     /// there is one; see [`SessionView::start_side_chat`].
     SideChat(Option<Prompt>),
@@ -316,6 +304,8 @@ pub(crate) struct SessionView {
     /// Where the title bar reads the session's pull request, redrawn as
     /// it changes; see [`Self::with_pull_requests`].
     prs: Option<(Entity<PullRequests>, Subscription)>,
+    /// The menu of a link in the transcript, while one is open.
+    link_menu: Entity<LinkMenu>,
     /// Where the title bar reads the session's machine.
     machines: Entity<Machines>,
     /// Where the transcript reads what the sessions its steps acted on are
@@ -484,7 +474,7 @@ impl SessionView {
                 // Attachments added or removed.
                 cx.observe(&composer, |_, _, cx| cx.notify()),
             ];
-        subscriptions.extend(Self::follow_transcript(&transcript, cx));
+        subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
         let mut view = Self {
             daemon,
             session,
@@ -499,6 +489,7 @@ impl SessionView {
             transcript,
             composer,
             settings,
+            link_menu: cx.new(|_| LinkMenu::default()),
             sign_in: None,
             added_dirs,
             prs: None,
@@ -761,14 +752,18 @@ impl SessionView {
     /// What the view follows in `transcript`: its scroll position, for the
     /// jump-to-latest button, a picture a message shows being read, and its
     /// links.
-    fn follow_transcript(transcript: &Transcript, cx: &mut Context<'_, Self>) -> [Subscription; 3] {
+    fn follow_transcript(
+        transcript: &Transcript,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> [Subscription; 3] {
         [
             cx.observe(transcript.scroller(), Self::scroller_changed),
             cx.subscribe(transcript.pictures(), |this, _, read: &PictureRead, cx| {
                 this.transcript.picture_read(read, cx);
                 cx.notify();
             }),
-            cx.subscribe(transcript.links(), Self::on_links_event),
+            cx.subscribe_in(transcript.links(), window, Self::on_links_event),
         ]
     }
 
@@ -2178,12 +2173,13 @@ impl SessionView {
         }
     }
 
-    /// Paths the transcript names turned out to be files, or a link to one
-    /// was clicked.
+    /// Paths the transcript names turned out to be files, or a link was
+    /// clicked, or right-clicked for its menu.
     fn on_links_event(
         &mut self,
-        _: Entity<PathLinks>,
+        _: &Entity<PathLinks>,
         event: &LinksEvent,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         match event {
@@ -2194,7 +2190,74 @@ impl SessionView {
                 self.transcript.links_found(found, drawn, cx);
                 cx.notify();
             }
-            LinksEvent::Open(target) => cx.emit(SessionEvent::ShowFile(target.clone())),
+            LinksEvent::Open(target) => {
+                cx.emit(SessionEvent::Panel(PanelRequest::File(target.clone())));
+            }
+            LinksEvent::Url(url) => {
+                if let Some(pick) = link_menu::left_click(url, self.link_here(cx)) {
+                    self.pick(pick, window, cx);
+                }
+            }
+            LinksEvent::UrlMenu { url, at } => {
+                let link = MenuLink::Url {
+                    url: url.clone(),
+                    pull_request: self.linked_pull_request(url, cx),
+                };
+                self.show_link_menu(&link, *at, window, cx);
+            }
+            LinksEvent::FileMenu { file, at } => {
+                self.show_link_menu(&MenuLink::File(file.clone()), *at, window, cx);
+            }
+        }
+    }
+
+    /// What the session can do with a link: whether its files and
+    /// `localhost` are another machine's, and whether its Browser panel
+    /// opens pages, and is the person's to open them in.
+    fn link_here(&self, cx: &App) -> link_menu::Here {
+        let agent_browses = self.browser().is_some_and(|browser| {
+            browser.driver == BrowserDriver::Agent && browser.state == BrowserState::Running
+        });
+        link_menu::Here {
+            remote: !self.transcript.links().read(cx).machine().is_local(),
+            browser: self.daemon.info().has_browser(),
+            agent_browses,
+        }
+    }
+
+    /// The pull request at `url`, if the session links it.
+    fn linked_pull_request(&self, url: &str, cx: &App) -> Option<PullRequestId> {
+        let set = self.prs.as_ref()?.0.read(cx).of(&self.key())?;
+        let same = |other: &str| crate::web_link::same_page(other, url);
+        let linked = set.linked.iter().find(|link| same(&link.url));
+        let branch = set.branch_pull_request().filter(|pr| same(&pr.url));
+        linked
+            .map(|link| link.id.clone())
+            .or_else(|| branch.map(|pr| pr.id.clone()))
+    }
+
+    /// Shows `link`'s menu at `at`, the pointer.
+    fn show_link_menu(
+        &self,
+        link: &MenuLink,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let entries = link_menu::entries(link, self.link_here(cx));
+        let view = cx.entity().downgrade();
+        let on_pick: link_menu::PickHandler = Rc::new(move |pick, window, cx| {
+            let _ = view.update(cx, |this, cx| this.pick(pick, window, cx));
+        });
+        self.link_menu
+            .update(cx, |menu, cx| menu.show(entries, at, on_pick, window, cx));
+    }
+
+    /// Does what a link's click, or its menu, picked.
+    fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<'_, Self>) {
+        match pick {
+            Pick::Panel(request) => cx.emit(SessionEvent::Panel(request)),
+            Pick::Desktop(act) => link_menu::act(act, self.transcript.links(), window, cx),
         }
     }
 
@@ -2346,6 +2409,7 @@ impl SessionView {
                 .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_quote(cx)))
             })
             .children(self.render_add_to_prompt(cx))
+            .child(self.link_menu.clone())
             .child(
                 MessageScroller::new(
                     SharedString::from(format!("transcript-{}", self.session.id())),
@@ -2567,7 +2631,9 @@ impl SessionView {
         }
         let view = cx.entity().downgrade();
         Some(ring.on_click(move |_, cx| {
-            let _ = view.update(cx, |_, cx| cx.emit(SessionEvent::ShowContext));
+            let _ = view.update(cx, |_, cx| {
+                cx.emit(SessionEvent::Panel(PanelRequest::Context));
+            });
         }))
     }
 
@@ -2737,10 +2803,10 @@ impl SessionView {
                     cx.open_url(&url);
                     return;
                 }
-                SessionEvent::ShowPullRequest(id)
+                SessionEvent::Panel(PanelRequest::PullRequest(id))
             }
             rail::Link::Session(id) => SessionEvent::GoToSession(id),
-            rail::Link::BrowserTab(tab) => SessionEvent::ShowBrowserTab(tab),
+            rail::Link::BrowserTab(tab) => SessionEvent::Panel(PanelRequest::BrowserTab(tab)),
             rail::Link::Subagent { session, title } => {
                 SessionEvent::OpenSubagent { session, title }
             }
@@ -2761,7 +2827,7 @@ impl SessionView {
                 Opens::Output(id) => {
                     this.processes
                         .update(cx, |processes, cx| processes.follow(id, cx));
-                    cx.emit(SessionEvent::ShowBackground);
+                    cx.emit(SessionEvent::Panel(PanelRequest::Background));
                 }
             });
         })
@@ -2800,7 +2866,7 @@ impl SessionView {
         Some(
             pr_pill("title-pr", &mark, watched, cx.theme()).on_click(cx.listener(
                 move |_, _, _, cx| {
-                    cx.emit(SessionEvent::ShowPullRequest(id.clone()));
+                    cx.emit(SessionEvent::Panel(PanelRequest::PullRequest(id.clone())));
                 },
             )),
         )
