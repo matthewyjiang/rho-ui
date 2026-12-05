@@ -45,7 +45,7 @@ fn a_sessions_agents_open_with_its_first_agent() {
         is_visible(window, "session-local-s1")
     });
     ui.open_draft();
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.send("agents");
     ui.wait_for_session("the turn to end with both children working", |session| {
         session.state() == &RunState::Idle
@@ -129,7 +129,7 @@ fn a_leads_agents_rows_share_one_height() {
     ui.wait_for_session("the lead's turn to end", |session| {
         session.state() == &RunState::Idle
     });
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     // The session at rest is finished, and folds away until opened.
     ui.wait_for_label("agents-finished", "Finished · 1");
     ui.click("agents-finished");
@@ -312,7 +312,7 @@ fn a_queued_session_says_where_it_waits() {
         is_visible(window, "session-local-s1")
     });
     ui.open_draft();
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.send("agents");
     ui.wait_for_session("the turn to end with both children", |session| {
         session.state() == &RunState::Idle

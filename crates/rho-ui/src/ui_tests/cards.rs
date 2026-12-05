@@ -171,6 +171,7 @@ fn replayed_cards_keep_their_times_and_fold_by_urgency() {
         assert!(!is_visible(window, "panel-tab-pull-request"), "no PR");
         window.click("card-n-pr-99-chip-0", cx);
     });
+    ui.wait_for_panel();
     ui.wait_until("the PR in the panel", |window, cx, _| {
         PanelLayout::get(cx) && is_visible(window, "panel-tab-pull-request")
     });

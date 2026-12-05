@@ -11,6 +11,7 @@
 //! open until the window narrows again, or until the window would keep it
 //! open anyway, as when they close the other side.
 
+use crate::motion::Pace;
 use crate::right_panel::MIN_PANE_REMS;
 
 /// What the user chose of a side, as the window sees it.
@@ -121,11 +122,19 @@ pub(crate) struct Squeeze {
     push: Push,
     /// Whether the user opened the side since the window last narrowed.
     held: bool,
+    /// How the side's last opening or shutting plays.
+    pace: Pace,
 }
 
 impl Squeeze {
     pub(crate) fn push(self) -> Push {
         self.push
+    }
+
+    /// How the side's last opening or shutting plays: a move the user made,
+    /// or a jump the window made.
+    pub(crate) fn pace(self) -> Pace {
+        self.pace
     }
 
     /// The choice of a side the user left open.
@@ -137,10 +146,14 @@ impl Squeeze {
         }
     }
 
-    /// Sets what the window does; returns whether that changed it.
-    pub(crate) fn set(&mut self, push: Push) -> bool {
+    /// Sets what the window does, which plays at `pace` if it changes the
+    /// side; returns whether it did.
+    pub(crate) fn set(&mut self, push: Push, pace: Pace) -> bool {
         let changed = self.push != push;
         self.push = push;
+        if changed {
+            self.pace = pace;
+        }
         changed
     }
 
@@ -155,10 +168,11 @@ impl Squeeze {
         *self = Self {
             push: Push::Kept,
             held: true,
+            pace: Pace::Moves,
         };
     }
 
-    /// The user closed the side.
+    /// The user closed the side, which moves shut.
     pub(crate) fn closed(&mut self) {
         *self = Self::default();
     }

@@ -68,7 +68,7 @@ fn the_composer_footer_fits_a_narrow_pane() {
     ui.wait_until("the turn, which Stop ends", |window, _, _| {
         is_visible(window, "approval-allow-once") && is_visible(window, "composer-stop")
     });
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.wait_until("the right panel", |window, _, _| {
         is_visible(window, "right-panel")
     });
@@ -94,7 +94,8 @@ fn the_composer_footer_fits_a_narrow_pane() {
 /// pane at its narrowest, the sidebar and the panel give way, the pane keeps
 /// [`MIN_PANE_REMS`] and the composer's footer fits. The sidebar the user
 /// opens again stays open, until the window narrows. Widened again, the
-/// window brings both back.
+/// window brings both back. A side that gives way for one the user opens
+/// or hides moves with it.
 #[test]
 fn a_narrow_window_keeps_the_pane_its_room() {
     let mut ui = Harness::start("narrow-window", Script::default());
@@ -106,7 +107,7 @@ fn a_narrow_window_keeps_the_pane_its_room() {
     ui.wait_until("the turn, which Stop ends", |window, _, _| {
         is_visible(window, "approval-allow-once") && is_visible(window, "composer-stop")
     });
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.wait_until("the right panel", |window, _, _| {
         is_visible(window, "right-panel")
     });
@@ -118,8 +119,12 @@ fn a_narrow_window_keeps_the_pane_its_room() {
         assert!(is_visible(window, "sidebar-rail"), "the sidebar goes first");
         assert!(is_visible(window, "right-panel"), "the panel stays");
     });
-    // Opened again, the sidebar stays; the panel goes instead.
+    // Opened again, the sidebar stays; the panel goes instead, as it opens:
+    // they move together and leave the pane its room all the way.
     ui.act(|window, cx| window.press("secondary-b", cx));
+    ui.halfway();
+    ui.act(|window, _| assert_pane_fits(window));
+    ui.settle();
     ui.act(|window, _| {
         assert_pane_fits(window);
         assert!(
@@ -145,6 +150,20 @@ fn a_narrow_window_keeps_the_pane_its_room() {
         assert!(!is_visible(window, "sidebar-rail"), "the sidebar is open");
     });
     ui.shot("widened");
+
+    // The panel the user hides lets the sidebar open again: they move
+    // together, leaving the pane its room all the way.
+    resize_window(&mut ui, 900.);
+    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.halfway();
+    ui.act(|window, _| assert_pane_fits(window));
+    let halfway = ui.bounds_of("session-view").left();
+    ui.settle();
+    let open = ui.bounds_of("session-view").left();
+    assert!(halfway < open, "the sidebar opens as the panel goes");
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "sidebar-rail"), "the sidebar is open");
+    });
 }
 
 /// Makes the window `width` px wide.

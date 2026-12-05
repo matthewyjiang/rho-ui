@@ -108,7 +108,7 @@ fn a_model_that_cant_read_the_reasoning_offers_to_compact_on_its_writer_first() 
     ui.wait_until("the offer", |window, _, _| {
         is_visible(window, "handoff-offer")
     });
-    ui.click("composer-usage");
+    ui.click_into_panel("composer-usage");
     ui.wait_until("the context's offer", |window, _, _| {
         is_visible(window, "context-left-out") && is_usable(window, "context-compact-first")
     });

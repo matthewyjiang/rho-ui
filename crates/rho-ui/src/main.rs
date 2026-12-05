@@ -45,6 +45,7 @@ mod machine_icon;
 mod machines;
 mod mcp_status;
 mod model_refresh;
+mod motion;
 mod no_project;
 mod onboarding;
 mod parts;

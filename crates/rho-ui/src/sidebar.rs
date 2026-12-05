@@ -78,6 +78,7 @@ use crate::{
     machines::{
         self, DaemonAction, MachineId, MachineStatus, MachineTag, Machines, Place, SessionKey,
     },
+    motion::{Heading, Openness, Pace, Shown, Toward},
     pr_mark::{mark_label, pr_mark},
     project_stack::{self, session_projects, session_workspaces, Naming, ProjectStack},
     projects::Projects,
@@ -724,12 +725,25 @@ impl SidebarView {
     /// How wide the app lays the sidebar out: on macOS, never too narrow
     /// for the traffic lights over it.
     pub(crate) fn width(&self, cx: &App) -> Rems {
-        rems(
-            self.layout
-                .width()
-                .0
-                .max(window_chrome::sidebar_least_rems(cx)),
-        )
+        let (open, rail) = self.widths(cx);
+        match self.layout.current() {
+            Layout::Open => open,
+            Layout::Rail => rail,
+        }
+    }
+
+    /// How wide the app lays the sidebar out open, and as its rail, as
+    /// [`Self::width`] does: what its open and shut move between.
+    pub(crate) fn widths(&self, cx: &App) -> (Rems, Rems) {
+        let least = window_chrome::sidebar_least_rems(cx);
+        let width = |layout| rems(self.layout.width_as(layout).max(least));
+        (width(Layout::Open), width(Layout::Rail))
+    }
+
+    /// How far open the sidebar is drawn, as it opens or shuts, and where
+    /// it is headed.
+    pub(crate) fn openness(&self) -> (Openness, Heading) {
+        self.layout.openness()
     }
 
     /// Makes the open sidebar `width` rems wide, held to the `room` the
@@ -748,9 +762,10 @@ impl SidebarView {
         self.layout.side(window_chrome::sidebar_least_rems(cx))
     }
 
-    /// Collapses it for a window too narrow for it, or lets it open again.
-    pub(crate) fn push(&mut self, push: Push, cx: &mut Context<'_, Self>) {
-        if self.layout.push(push) {
+    /// Collapses it for a window too narrow for it, or lets it open again,
+    /// at `pace`.
+    pub(crate) fn push(&mut self, push: Push, pace: Pace, cx: &mut Context<'_, Self>) {
+        if self.layout.push(push, pace) {
             self.hover = None;
             self.draft_hover = None;
             cx.notify();
@@ -2024,7 +2039,11 @@ impl Render for SidebarView {
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border);
-        if self.layout.current() == Layout::Rail {
+        // Shutting, the open sidebar stays drawn while the app's column
+        // narrows over it; the rail shows once it is shut.
+        let (openness, heading) = self.layout.openness();
+        let drawn = (openness.last()).map_or(heading.toward == Toward::Open, Shown::is_drawn);
+        if !drawn {
             return frame.child(self.render_rail(window, cx));
         }
         frame

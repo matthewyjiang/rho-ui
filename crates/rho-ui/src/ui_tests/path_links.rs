@@ -139,6 +139,7 @@ fn paths_link_to_the_files_they_name() {
     });
 
     click_label(&mut ui, reply, "src/fold.rs:42");
+    ui.wait_for_panel();
     ui.wait_until("fold.rs at line 42", |_, cx, app| {
         let opened = app.open_file(cx).map(|(path, _)| path);
         opened.as_deref() == Some("src/fold.rs")

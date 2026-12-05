@@ -98,6 +98,7 @@ use crate::{
     design::{space, CHROME, PANE_INSET, TOOL},
     leads::Kind,
     machines::{Place, SessionKey},
+    motion::{Heading, Openness, Pace, Toward},
     path_links::Located,
     pull_requests::PullRequests,
     session_view::{SessionEvent, SessionView},
@@ -307,6 +308,8 @@ pub(crate) struct PanelLayout {
     /// window.
     width: f32,
     squeeze: Squeeze,
+    /// How far open it is drawn, as it shows or hides.
+    openness: Openness,
     db: StateDb,
 }
 
@@ -325,6 +328,7 @@ impl PanelLayout {
             shown: db.get(Key::RightPanel).as_deref() == Some("shown"),
             width,
             squeeze: Squeeze::default(),
+            openness: Openness::default(),
             db: db.clone(),
         }
     }
@@ -333,6 +337,21 @@ impl PanelLayout {
     pub(crate) fn get(cx: &App) -> bool {
         cx.try_global::<Self>()
             .is_some_and(|this| this.shown && this.squeeze.push() == Push::Kept)
+    }
+
+    /// How far open the panel is drawn, as it shows or hides, and where it
+    /// is headed.
+    pub(crate) fn openness(cx: &App) -> (Openness, Heading) {
+        let (openness, pace) = cx
+            .try_global::<Self>()
+            .map(|this| (this.openness.clone(), this.squeeze.pace()))
+            .unwrap_or_default();
+        let toward = if Self::get(cx) {
+            Toward::Open
+        } else {
+            Toward::Shut
+        };
+        (openness, Heading { toward, pace })
     }
 
     /// The panel as [`crate::window_fit`] sees it: at its narrowest, as the
@@ -350,9 +369,9 @@ impl PanelLayout {
         }
     }
 
-    /// Hides the panel for the window, or lets it show again.
-    pub(crate) fn push(push: Push, cx: &mut App) {
-        Self::squeeze(cx, |squeeze| squeeze.set(push));
+    /// Hides the panel for the window, or lets it show again, at `pace`.
+    pub(crate) fn push(push: Push, pace: Pace, cx: &mut App) {
+        Self::squeeze(cx, |squeeze| squeeze.set(push, pace));
     }
 
     /// The window narrowed: it may hide the panel the user showed.

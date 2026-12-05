@@ -679,7 +679,7 @@ fn two_subagents(ui: &mut Harness) -> rho_ui_core::SessionId {
         .into_iter()
         .find(|(ix, _)| says_queued(ui.label(format!("child-{ix}-status")).as_deref()))
         .expect("the waiting card");
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     let row = format!("agents-item-local-{}", waiting.1);
     let task = tools_call(&sleep(RUN));
     ui.wait_within(run, "the waiting run's row", |window, _, _| {

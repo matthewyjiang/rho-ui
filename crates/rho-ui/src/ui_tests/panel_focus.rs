@@ -121,11 +121,11 @@ fn the_keyboard_leaves_a_panel_surface_for_the_composer() {
         "the comment box keeps the keyboard"
     );
 
-    ui.click("toggle-right-panel");
+    ui.toggle_pane("toggle-right-panel");
     ui.act(|window, _| assert!(!is_visible(window, "pull-request-body")));
     types_in_composer(&mut ui, ", after hiding");
     // The app's shortcut reaches it: the panel shows again.
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.wait_until("the panel again", |window, _, _| {
         is_visible(window, "pull-request-body")
     });
@@ -158,6 +158,6 @@ fn the_keyboard_left_by_a_vanished_field_reaches_no_composer() {
     assert!(!composer_focused(&mut ui), "the composer waits for a click");
     assert_eq!(ui.composer_text(), "", "nothing typed reached the composer");
     // The app's shortcut still reaches the app: the panel hides.
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.act(|window, _| assert!(!is_visible(window, "right-panel")));
 }

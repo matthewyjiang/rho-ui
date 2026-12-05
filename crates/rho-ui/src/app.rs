@@ -43,11 +43,10 @@ use gpui_kit::component::{
     notification::Notification,
     ActiveTheme as _, IconName, Sizable as _, WindowExt as _,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, AsyncWindowContext, Context, DragMoveEvent, Entity,
-    EntityId, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window,
+    div, rems, AnyElement, App, AppContext as _, AsyncWindowContext, Context, DragMoveEvent,
+    Entity, EntityId, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
@@ -80,6 +79,7 @@ use crate::{
         DaemonAction, Listing, Machine, MachineId, MachineStatus, Machines, Place, Serves,
         SessionKey, Targets,
     },
+    motion::{self, Pace},
     no_project::Root,
     onboarding::{self, Onboarding, OnboardingEvent},
     projects::Projects,
@@ -1907,6 +1907,14 @@ impl RhoApp {
     /// sidebar and the panel, which notifies, only when they change.
     fn fit_sides(&mut self, row: f32, window: &mut Window, cx: &mut Context<'_, Self>) {
         let narrowed = self.row.is_some_and(|last| row < last);
+        // A side the window's resize pushes out or lets back is there at
+        // once, as the resize moves everything; one that makes room for the
+        // other the user opened or shut moves with it.
+        let pace = if self.row == Some(row) {
+            Pace::Moves
+        } else {
+            Pace::Jumps
+        };
         self.row = Some(row);
         let loose = window_fit::loose(row, self.sidebar.read(cx).side(cx), PanelLayout::side(cx));
         if narrowed || loose.sidebar {
@@ -1927,8 +1935,8 @@ impl RhoApp {
             self.focus_pane(window, cx);
         }
         self.sidebar
-            .update(cx, |sidebar, cx| sidebar.push(pushes.sidebar, cx));
-        PanelLayout::push(pushes.panel, cx);
+            .update(cx, |sidebar, cx| sidebar.push(pushes.sidebar, pace, cx));
+        PanelLayout::push(pushes.panel, pace, cx);
     }
 
     /// The most the open sidebar may take of a row `row` rems wide, leaving
@@ -3263,8 +3271,24 @@ impl Render for RhoApp {
         let rem = f32::from(window.rem_size());
         let row = f32::from(window.viewport_size().width) / rem;
         self.fit_sides(row, window, cx);
-        let sidebar_width = self.sidebar.read(cx).width(cx);
         let main = self.render_main(pane_style(), window, cx);
+        // The sidebar opens and shuts between its rail and its open width;
+        // the right panel stays drawn until it is shut.
+        let ((open, rail), (openness, heading)) = {
+            let sidebar = self.sidebar.read(cx);
+            (sidebar.widths(cx), sidebar.openness())
+        };
+        let shown = openness.sample(heading, window, cx);
+        // The panel fits beside the sidebar as it is drawn, so the two move
+        // together and leave the pane its room.
+        let sidebar_drawn = shown.width(rail, open);
+        let sidebar = motion::column(self.sidebar.clone().into(), rail, open, shown);
+        let (openness, heading) = PanelLayout::openness(cx);
+        let shown = openness.sample(heading, window, cx);
+        let panel = shown.is_drawn().then(|| {
+            let width = PanelLayout::width(row, sidebar_drawn.0, cx);
+            motion::column(self.panel.clone().into(), rems(0.), width, shown)
+        });
         root.child(
             h_flex()
                 .size_full()
@@ -3300,25 +3324,9 @@ impl Render for RhoApp {
                 .on_drop(cx.listener(|this, _: &ResizeSidebar, _, cx| {
                     this.sidebar.read(cx).save_width();
                 }))
-                .child(
-                    self.sidebar.clone().cached(
-                        StyleRefinement::default()
-                            .w(sidebar_width)
-                            .h_full()
-                            .flex_shrink_0(),
-                    ),
-                )
+                .child(sidebar)
                 .child(main)
-                .when(PanelLayout::get(cx), |this| {
-                    this.child(
-                        self.panel.clone().cached(
-                            StyleRefinement::default()
-                                .w(PanelLayout::width(row, sidebar_width.0, cx))
-                                .h_full()
-                                .flex_shrink_0(),
-                        ),
-                    )
-                }),
+                .children(panel),
         )
         .children(window_chrome::drag_areas(cx))
         .children(window_chrome::caption_buttons(window, cx))
