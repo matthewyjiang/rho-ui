@@ -25,7 +25,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use super::{
-    native::{check_network, refuses_host, resolve, tls},
+    native::{check_network, refused_certificate, refuses_host, resolve, tls},
     BridgeAddress, BridgeRefusal, BridgeRoute, BridgeToken, PairingCode,
 };
 use crate::{connection::CONNECT_TIMEOUT, exec, DaemonError};
@@ -49,7 +49,8 @@ pub enum PairError {
     #[error("the bridge needs rho 3.12 to pair by code")]
     TooOld,
     /// What would refuse a connection there too: the address's host name,
-    /// or a network `ws://` may not cross. The code wasn't spent.
+    /// a network `ws://` may not cross, or a certificate the OS refuses.
+    /// The code wasn't spent.
     #[error(transparent)]
     Refused(BridgeRefusal),
     /// The bridge couldn't be reached, or failed: why, for people.
@@ -163,7 +164,13 @@ async fn exchange(
     let tls = TlsConnector::from(tls(route)?)
         .connect(name, tcp)
         .await
-        .map_err(|error| DaemonError::Unreachable(format!("TLS to {address}: {error}")))?;
+        .map_err(|error| match refused_certificate(&error) {
+            Some(problem) => DaemonError::Bridge(BridgeRefusal::Certificate {
+                host: address.host(),
+                problem,
+            }),
+            None => DaemonError::Unreachable(format!("TLS to {address}: {error}")),
+        })?;
     send(TokioIo::new(tls), request, address, sent).await
 }
 

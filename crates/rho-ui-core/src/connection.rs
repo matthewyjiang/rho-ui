@@ -6,8 +6,10 @@
 //!   with what only the app knows ([`Circumstances`]), as what the user is
 //!   told and offered: restart an older daemon, update the app, fix the
 //!   bridge's settings, or Retry.
-//! - [`DaemonError::is_network_failure`] tells a failure the network caused,
-//!   which a redial keeps trying, every [`REDIAL_WAIT`].
+//! - [`DaemonError::redial`] says what a redial does after a try fails:
+//!   try again, every [`REDIAL_WAIT`], while the network is what fails;
+//!   stop otherwise; and when a bridge refused, cut a stalled connection
+//!   too ([`Redial`]).
 //! - [`CONNECT_TIMEOUT`] bounds how long reaching a remote machine may take.
 
 use std::time::Duration;
@@ -18,7 +20,7 @@ use crate::{
 };
 
 /// How often an app tries a machine again while the network fails its
-/// tries ([`DaemonError::is_network_failure`]), counted from when each
+/// tries ([`Redial::Again`]), counted from when each
 /// began. A try into a link that is down fails at once (no route, no
 /// name), and waits out the rest of this; or it dials until its connect's
 /// deadline ([`CONNECT_TIMEOUT`]), which puts a SYN on the link every
@@ -38,13 +40,39 @@ pub const REDIAL_WAIT: Duration = Duration::from_secs(1);
 /// is far past any host that answers.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// What a redial does after a try fails ([`DaemonError::redial`]): an app
+/// dials a machine again while its connection stalls or drops by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Redial {
+    /// The network failed the try, so another may get through, as once a
+    /// plane's wifi is back: try again, [`REDIAL_WAIT`] after this one
+    /// began.
+    Again,
+    /// The daemon, the machine or the user must fix what failed, and
+    /// trying again won't help: stop, and say why. A stalled connection,
+    /// still there, is left to recover by itself.
+    Stop,
+    /// The bridge refused the try, as it does on a network the user hasn't
+    /// trusted or for a certificate the OS doesn't: stop, and cut a
+    /// stalled connection too, rather than carry on over what the user
+    /// hasn't trusted, and say why.
+    Cut,
+}
+
 impl DaemonError {
-    /// Whether the network failed the try, so trying again may get
-    /// through, as once a plane's wifi is back: a redial keeps trying
-    /// after it, every [`REDIAL_WAIT`]. Any other failure is the daemon's,
-    /// the machine's or the user's to fix, and trying again won't help.
-    pub fn is_network_failure(&self) -> bool {
-        matches!(self, Self::Offline(_))
+    /// What a redial does after a try fails with this.
+    pub fn redial(&self) -> Redial {
+        match self {
+            Self::Offline(_) => Redial::Again,
+            Self::Bridge(_) => Redial::Cut,
+            Self::Unreachable(_)
+            | Self::Refused(_)
+            | Self::Busy(_)
+            | Self::Stopping(_)
+            | Self::Conflict(_)
+            | Self::Closed
+            | Self::Incompatible(_) => Redial::Stop,
+        }
     }
 }
 
@@ -82,8 +110,9 @@ pub enum ConnectionFailure {
     /// The daemon refused the app for speaking a newer protocol: the app
     /// must be updated, or restarted if it was updated while it ran.
     NewerDaemon,
-    /// The machine's bridge refused the app, or the app didn't send it the
-    /// token: what the user fixes in the machine's settings.
+    /// The machine's bridge refused the app, the app didn't send it the
+    /// token, or the OS refused the bridge's certificate: what the user
+    /// fixes ([`BridgeRefusal`]).
     Refused(BridgeRefusal),
     /// The daemon restarted, as the app expected, but didn't answer again
     /// in time; why the last try failed, in rho's or ssh's words.
@@ -131,6 +160,7 @@ mod tests {
     use rho_protocol::{ProtocolVersion, PROTOCOL_VERSION};
 
     use super::*;
+    use crate::bridge::CertificateProblem;
 
     /// The daemon's refusal of this crate's protocol, which `fix` names,
     /// with what a restart would cost.
@@ -147,16 +177,19 @@ mod tests {
         })
     }
 
-    /// Each failure reads as what the user is told: a refusal for either
-    /// side's protocol says which side to update, the bridge's refusal
-    /// what to fix there, and anything else why, in rho's words. What the
-    /// app knew comes first where it changes that: a stopped daemon is
-    /// stopped whatever failed, an older one that still refuses after its
-    /// restart means the rho there is older too, and one that didn't come
-    /// back from a restart says so.
+    /// Each failure reads as what the user is told, and as what a redial
+    /// does next: a refusal for either side's protocol says which side to
+    /// update, the bridge's refusal what to fix there, and anything else
+    /// why, in rho's words. What the app knew comes first where it changes
+    /// that: a stopped daemon is stopped whatever failed, an older one that
+    /// still refuses after its restart means the rho there is older too,
+    /// and one that didn't come back from a restart says so. Only a failure
+    /// the network caused is redialed; a bridge's refusal, a certificate
+    /// the OS doesn't trust among them, cuts a stalled connection too.
     #[test]
     fn a_failed_connect_reads_as_what_the_user_is_told() {
         use ConnectionFailure::*;
+        use Redial::{Again, Cut, Stop};
 
         let cost = RestartCost {
             in_progress: 2,
@@ -165,6 +198,12 @@ mod tests {
         let older = mismatch(VersionFix::RestartDaemon, Some(cost));
         let newer = mismatch(VersionFix::UpdateClient, None);
         let refused = DaemonError::Bridge(BridgeRefusal::Token);
+        let certificate = BridgeRefusal::Certificate {
+            host: "devbox".to_owned(),
+            problem: CertificateProblem::Expired,
+        };
+        let distrusted = DaemonError::Bridge(certificate.clone());
+        let offline = DaemonError::Offline("no route".to_owned());
         let gone = DaemonError::Unreachable("no daemon".to_owned());
         let closed = DaemonError::Closed;
         let plain = Circumstances::default();
@@ -182,42 +221,29 @@ mod tests {
         };
         let why = |error: &DaemonError| error.to_string();
         let cases = [
-            (&older, plain, OlderDaemon { cost: Some(cost) }),
-            (&older, overdue, OlderDaemon { cost: Some(cost) }),
-            (&older, restarted, OlderRho),
-            (&older, stopped, Stopped),
-            (&newer, plain, NewerDaemon),
-            (&newer, restarted, NewerDaemon),
-            (&refused, plain, Refused(BridgeRefusal::Token)),
-            (&refused, overdue, Refused(BridgeRefusal::Token)),
-            (&gone, plain, Failed(why(&gone))),
-            (&gone, restarted, Failed(why(&gone))),
-            (&gone, overdue, NotBack(why(&gone))),
-            (&gone, stopped, Stopped),
-            (&closed, plain, Failed(why(&closed))),
+            (&older, plain, OlderDaemon { cost: Some(cost) }, Stop),
+            (&older, overdue, OlderDaemon { cost: Some(cost) }, Stop),
+            (&older, restarted, OlderRho, Stop),
+            (&older, stopped, Stopped, Stop),
+            (&newer, plain, NewerDaemon, Stop),
+            (&newer, restarted, NewerDaemon, Stop),
+            (&refused, plain, Refused(BridgeRefusal::Token), Cut),
+            (&refused, overdue, Refused(BridgeRefusal::Token), Cut),
+            (&distrusted, plain, Refused(certificate), Cut),
+            (&offline, plain, Failed(why(&offline)), Again),
+            (&gone, plain, Failed(why(&gone)), Stop),
+            (&gone, restarted, Failed(why(&gone)), Stop),
+            (&gone, overdue, NotBack(why(&gone)), Stop),
+            (&gone, stopped, Stopped, Stop),
+            (&closed, plain, Failed(why(&closed)), Stop),
         ];
-        for (error, circumstances, expected) in cases {
+        for (error, circumstances, failure, redial) in cases {
             assert_eq!(
                 ConnectionFailure::of(error, circumstances),
-                expected,
+                failure,
                 "{error:?} in {circumstances:?}"
             );
-        }
-    }
-
-    /// Only a failure the network caused is redialed: one the daemon, the
-    /// bridge or the user must fix ends the redial with why.
-    #[test]
-    fn only_the_networks_failures_are_redialed() {
-        let cases = [
-            (DaemonError::Offline("no route".to_owned()), true),
-            (DaemonError::Unreachable("no daemon".to_owned()), false),
-            (DaemonError::Closed, false),
-            (DaemonError::Bridge(BridgeRefusal::Token), false),
-            (mismatch(VersionFix::UpdateClient, None), false),
-        ];
-        for (error, redialed) in cases {
-            assert_eq!(error.is_network_failure(), redialed, "{error:?}");
+            assert_eq!(error.redial(), redial, "{error:?}");
         }
     }
 }

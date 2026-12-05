@@ -1,43 +1,32 @@
 //! An ssh link or a bridge's WebSocket that stalls or drops by itself, as
 //! on a plane's wifi or when a laptop sleeps: rho-ui dials the machine
 //! again, never starting a daemon, for as long as the network is what
-//! fails, by rho-ui-core's rules ([`REDIAL_WAIT`],
-//! [`DaemonError::is_network_failure`]), and the connection that gets
-//! through takes over ([`RhoApp::take_over`]). A bridge starts its daemon
-//! for any connection, a redial's too, so a bridge machine whose daemon
-//! crashed comes back with a fresh one rather than waiting for Retry.
-//! A stalled link stays meanwhile, and lets the fresh one go if it speaks
-//! first; a message sent while it is down waits, and goes once a
-//! connection follows its session again.
+//! fails, by rho-ui-core's rules ([`REDIAL_WAIT`], [`Redial`]), and the
+//! connection that gets through takes over ([`RhoApp::take_over`]). A
+//! bridge starts its daemon for any connection, a redial's too, so a
+//! bridge machine whose daemon crashed comes back with a fresh one rather
+//! than waiting for Retry. A stalled link stays meanwhile, and lets the
+//! fresh one go if it speaks first; a message sent while it is down waits,
+//! and goes once a connection follows its session again.
 
 use std::time::Duration;
 
 use gpui_kit::{Context, Task, Window};
-use rho_ui_core::{Daemon, DaemonError, DaemonEvents, REDIAL_WAIT};
+use rho_ui_core::{Daemon, DaemonEvents, Redial, REDIAL_WAIT};
 
 use super::{pump, RhoApp};
 use crate::machines::{Down, Hold, MachineId, MachineStatus};
 
-/// What a redial does with a failure the network didn't cause, such as a
-/// daemon no longer running or a key refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Refused {
-    /// Leave it to the stalled connection, which is still there, unless a
-    /// bridge refused it, as on a network the user hasn't trusted: that is
-    /// theirs to fix, so the stalled connection is cut, rather than carry
-    /// on over that network, and the machine says why.
-    Leave,
-    /// Say why, with Retry: the link is gone.
-    Fail,
-}
-
 impl RhoApp {
-    /// Dials `machine` again until a connection gets through, as
-    /// [`REDIAL_WAIT`] says, unless the connection numbered now ends first.
-    pub(super) fn redial(
+    /// Dials `machine`, whose link is `down`, again until a connection
+    /// gets through, as [`Redial`] says, unless the connection numbered now
+    /// ends first. A try that stops the redial leaves a stalled link to
+    /// recover by itself, unless it says to cut it ([`Redial::Cut`]); a
+    /// dropped link is gone, so the machine says why, with Retry.
+    fn redial(
         &mut self,
         machine: &MachineId,
-        refused: Refused,
+        down: Down,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -58,11 +47,15 @@ impl RhoApp {
                     });
                     return;
                 }
-                Err(error) if error.is_network_failure() => {
+                Err(error) => error,
+            };
+            let cut = match error.redial() {
+                Redial::Again => {
                     pause.await;
                     continue;
                 }
-                Err(error) => error,
+                Redial::Stop => false,
+                Redial::Cut => true,
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 if !this.is_current(&id, epoch) {
@@ -71,15 +64,15 @@ impl RhoApp {
                 if let Some(connection) = this.connection_mut(&id) {
                     connection.redial = None;
                 }
-                match refused {
-                    Refused::Fail => this.failed(&id, &error, window, cx),
-                    Refused::Leave if matches!(error, DaemonError::Bridge(_)) => {
+                match down {
+                    Down::Dropped => this.failed(&id, &error, window, cx),
+                    Down::Stalled if cut => {
                         if this.cut_stalled(&id, cx).is_some() {
                             this.failed(&id, &error, window, cx);
                         }
                     }
                     // Nothing dials it any more: the views stop saying so.
-                    Refused::Leave => this.end_outage(&id, cx),
+                    Down::Stalled => this.end_outage(&id, cx),
                 }
             });
             return;
@@ -118,7 +111,7 @@ impl RhoApp {
         self.set_status(machine, MachineStatus::Connecting, cx);
         self.link_down(machine, Down::Dropped, Duration::ZERO, cx);
         self.restart_drafts(machine, window, cx);
-        self.redial(machine, Refused::Fail, window, cx);
+        self.redial(machine, Down::Dropped, window, cx);
         cx.notify();
     }
 
@@ -141,7 +134,7 @@ impl RhoApp {
         }
         self.wait_on_link(machine, window, cx);
         self.link_down(machine, Down::Stalled, quiet, cx);
-        self.redial(machine, Refused::Leave, window, cx);
+        self.redial(machine, Down::Stalled, window, cx);
     }
 
     /// `machine`'s open sessions wait on its link, each knowing whether a

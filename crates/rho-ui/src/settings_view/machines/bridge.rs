@@ -403,6 +403,9 @@ fn refusal_note(refusal: &BridgeRefusal) -> Option<SharedString> {
             Some("ws:// is unencrypted here. Use wss://.".into())
         }
         BridgeRefusal::Cleartext { .. } => Some("A public address needs wss://.".into()),
+        BridgeRefusal::Certificate { problem, .. } => {
+            Some(format!("The bridge's certificate {problem}.").into())
+        }
         BridgeRefusal::Token | BridgeRefusal::NoToken | BridgeRefusal::Keychain(_) => None,
     }
 }
