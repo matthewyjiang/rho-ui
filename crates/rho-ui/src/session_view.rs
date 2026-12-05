@@ -1971,8 +1971,8 @@ impl SessionView {
 
     /// Sends `answer` to open request `request`, whose card takes no other
     /// answer meanwhile. Once the daemon takes it, or has it open no more,
-    /// the request closes; if the send fails, the card takes an answer
-    /// again, filled in as it was, but for a secret
+    /// the request closes; if the daemon refuses it or the send fails, the
+    /// card takes an answer again, filled in as it was, but for a secret
     /// ([`InputCard::answer_failed`]).
     fn answer(
         &mut self,
