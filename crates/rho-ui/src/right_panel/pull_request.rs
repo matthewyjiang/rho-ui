@@ -36,9 +36,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, relative, rems, AnyElement, App, AppContext as _, Context, Div, Entity,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{PullRequestDetail, PullRequestId, PullRequestSummary};
 
@@ -47,7 +47,7 @@ use self::{
     checks::{check_counts, checks},
     conversation::{open_threads, Posting},
     diagrams::DiagramState,
-    header::{identity, toolbar, web_url},
+    header::{identity, toolbar},
     link::{link_button, LinkForm, Unlinking},
     scroll::PageScroll,
 };
@@ -58,7 +58,7 @@ use crate::{
     machines::SessionKey,
     pictures::{self, PictureRead, Pictures},
     pull_requests::{every_post, PullRequests, Seen, Shown, Which},
-    time,
+    time, web_link,
     workspaces::Workspaces,
 };
 
@@ -329,20 +329,8 @@ impl PullRequestSurface {
         };
         let view = TextView::new(state)
             .markdown_extensions(self.diagrams.extensions().plugin(pictures))
-            // Its links are anyone's: only web ones open, as Kit opens
-            // links without a handler.
-            .on_link_click(|url, event, _, cx| {
-                let opens = match event {
-                    ClickEvent::Mouse(click) => {
-                        matches!(click.up.button, MouseButton::Left | MouseButton::Middle)
-                    }
-                    ClickEvent::Keyboard(_) => true,
-                    ClickEvent::Touch(click) => !click.long_press,
-                };
-                if let Some(url) = web_url(url).filter(|_| opens) {
-                    cx.open_url(&url);
-                }
-            });
+            // Its links are anyone's: only web ones open.
+            .on_link_click(web_link::open);
         Some(div().text_sm().child(view).into_any_element())
     }
 

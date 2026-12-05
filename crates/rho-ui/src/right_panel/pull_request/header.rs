@@ -343,7 +343,7 @@ pub(super) fn refresh_button(cx: &Context<'_, PullRequestSurface>) -> Button {
 }
 
 /// `url` if it is a web page: check apps set their own links, and only
-/// those open.
+/// those open ([`crate::web_link`]).
 pub(super) fn web_url(url: &str) -> Option<String> {
-    (url.starts_with("https://") || url.starts_with("http://")).then(|| url.to_owned())
+    crate::web_link::web_url(url).map(str::to_owned)
 }

@@ -169,7 +169,13 @@ fn render_text(view: &Entity<TextViewState>, failed: Option<&SharedString>) -> A
                     .test_support()
                     .px_4()
                     .py_3()
-                    .child(div().text_sm().child(TextView::new(view).selectable(true))),
+                    .child(
+                        div().text_sm().child(
+                            TextView::new(view)
+                                .on_link_click(crate::web_link::open)
+                                .selectable(true),
+                        ),
+                    ),
             ),
         )
         .into_any_element()
