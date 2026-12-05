@@ -237,7 +237,7 @@ fn a_recorded_session_replays_with_its_work() {
     scroll_to_top(&mut ui, entries.len());
     ui.act(|window, cx| window.within(step).click("step-line", cx));
     ui.cx.advance_clock(Duration::from_secs(1));
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-diff");
     ui.wait_until("the turn's change", |window, cx, app| {
         app.diff_paths(cx) == Some(vec!["src/count.rs".to_owned()])

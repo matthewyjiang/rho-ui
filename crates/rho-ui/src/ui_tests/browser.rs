@@ -143,7 +143,7 @@ fn browse(name: &'static str) -> (Harness, SessionKey) {
     ui.wait_until("the approval card", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.wait_until("the surface list", |window, _, _| {
         is_visible(window, "open-surface-files")
     });
@@ -221,7 +221,7 @@ fn the_agents_page_streams_into_the_panel_paced_by_acks() {
     }
 
     // Dragging the panel wider asks for larger frames once it stops.
-    ui.click("toggle-sidebar");
+    ui.toggle_pane("toggle-sidebar");
     let edge = ui.bounds_of("right-panel");
     let from = point(edge.left() + px(2.), edge.center().y);
     ui.act(|window, cx| window.drag(from, point(px(0.), from.y), cx));
@@ -231,9 +231,9 @@ fn the_agents_page_streams_into_the_panel_paced_by_acks() {
     });
 
     // Hidden, the panel watches nothing; shown again, it watches anew.
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.wait_for_daemon("no watch", |fake| open_watches(fake).is_empty());
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     wait_for_watch(&mut ui, "tab-1");
 
     // Closed, it doesn't open again for the same browser.
@@ -452,7 +452,7 @@ fn check_fills(ui: &mut Harness) {
 /// Hides the sidebar and drags the panel's edge to the window's middle,
 /// as wide as the mockups draw it.
 fn drag_panel_wide(ui: &mut Harness) {
-    ui.click("toggle-sidebar");
+    ui.toggle_pane("toggle-sidebar");
     let panel = ui.bounds_of("right-panel");
     let window = ui.bounds_of("browser").right();
     drag_panel_to(ui, panel.right() - window * 0.45);
@@ -1018,7 +1018,7 @@ fn a_person_opens_a_page_to_start_the_browser() {
     ui.wait_for_session("the turn to end", |session| {
         session.state() == &RunState::Idle
     });
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-browser");
     ui.wait_until("an address to type", |window, _, _| {
         is_visible(window, "browser-not-started") && is_visible(window, "browser-url-field")
@@ -1085,7 +1085,7 @@ fn a_rho_without_a_browser_greys_browser_out() {
     ui.wait_until("the approval card", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.wait_until("the surface list", |window, _, _| {
         is_visible(window, "open-surface-browser")
     });

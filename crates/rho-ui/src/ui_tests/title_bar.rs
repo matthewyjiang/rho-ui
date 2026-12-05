@@ -114,12 +114,13 @@ fn resize(ui: &mut Harness, width: f32) {
 }
 
 /// Waits for the title bar to settle at `step` and be drawn so. It draws as
-/// a live frame does, redrawing only what was notified, so a step that
-/// redraws nothing never settles.
+/// live frames do, 16 ms apart, redrawing only what was notified, so a step
+/// that redraws nothing never settles, and a pane that opens or shuts moves.
 fn settle_at(ui: &mut Harness, step: Step) {
     let app = ui.app.clone();
     let mut drawn_at = None;
     for _ in 0..20 {
+        ui.cx.advance_clock(Duration::from_millis(16));
         ui.cx.run_until_parked();
         ui.cx
             .update_window(ui.window, |_, window, cx| {
@@ -194,6 +195,7 @@ fn open_the_lead() -> (Harness, FakeDaemon) {
     });
     ui.act(|window, cx| window.click(row, cx));
     ui.cx.update(PanelLayout::show);
+    ui.settle();
     ui.wait_until("the lead's title bar, whole", |window, _, _| {
         PARTS.iter().all(|&part| is_visible(window, part))
     });

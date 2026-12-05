@@ -212,7 +212,7 @@ fn open_edit_history() -> Harness {
         matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.id() == "r7")
     });
     ui.load_whole_history();
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-history");
     ui.click("history-row-u2");
     ui
@@ -466,7 +466,7 @@ fn the_history_tab_lists_the_tree_and_moves_along_it() {
         ),
     ];
     let (mut ui, _) = open_with_tree("session-tree-history", rows, "u1");
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-history");
     ui.wait_until("the outline", |window, _, _| {
         is_visible(window, "history-row-u1")

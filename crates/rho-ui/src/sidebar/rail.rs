@@ -12,13 +12,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, Context, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
-    Styled as _, Window,
+    div, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window,
 };
 
 use super::{new_session_button, settings_button, SidebarEvent, SidebarView};
 use crate::{
     design::{CHROME, PANE_INSET},
+    motion::{Heading, Openness, Pace, Toward},
     session_list::Busy,
     store::{Key, StateDb},
     window_chrome,
@@ -67,6 +67,8 @@ pub(crate) struct SidebarLayout {
     /// The open sidebar's width in rems, as the user last left it.
     open_width: f32,
     squeeze: Squeeze,
+    /// How far open it is drawn, as it opens or shuts.
+    openness: Openness,
     db: StateDb,
 }
 
@@ -89,6 +91,7 @@ impl SidebarLayout {
             },
             open_width,
             squeeze: Squeeze::default(),
+            openness: Openness::default(),
             db: db.clone(),
         }
     }
@@ -101,13 +104,19 @@ impl SidebarLayout {
         }
     }
 
-    /// How wide the sidebar is laid out, open or as the rail.
-    pub(super) fn width(&self) -> Rems {
-        rems(self.width_as(self.current()))
+    /// How far open it is drawn, as it opens or shuts, and where it is
+    /// headed.
+    pub(super) fn openness(&self) -> (Openness, Heading) {
+        let toward = match self.current() {
+            Layout::Open => Toward::Open,
+            Layout::Rail => Toward::Shut,
+        };
+        let pace = self.squeeze.pace();
+        (self.openness.clone(), Heading { toward, pace })
     }
 
     /// How wide the sidebar is as `layout`, in rems.
-    fn width_as(&self, layout: Layout) -> f32 {
+    pub(super) fn width_as(&self, layout: Layout) -> f32 {
         match layout {
             Layout::Open => self.open_width,
             Layout::Rail => RAIL_REMS,
@@ -145,10 +154,10 @@ impl SidebarLayout {
         }
     }
 
-    /// Collapses it for the window, or lets it open again. Returns whether
-    /// that changed it.
-    pub(super) fn push(&mut self, push: Push) -> bool {
-        self.squeeze.set(push)
+    /// Collapses it for the window, or lets it open again, at `pace`.
+    /// Returns whether that changed it.
+    pub(super) fn push(&mut self, push: Push, pace: Pace) -> bool {
+        self.squeeze.set(push, pace)
     }
 
     /// The window narrowed: it may collapse the sidebar again.

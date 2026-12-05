@@ -59,6 +59,7 @@ fn only_the_sessions_a_session_started_fold_under_it() {
         assert!(!is_visible(window, "session-local-sub-1"), "the subagent");
         window.press("secondary-alt-b", cx);
     });
+    ui.settle();
     let rows = ["agents-item-local-sub-1", "agents-item-local-w1"];
     ui.wait_until("both in the Agents tab", |window, _, _| {
         rows.iter().all(|row| is_visible(window, *row))
@@ -409,7 +410,7 @@ fn a_childs_card_outlives_its_run_in_the_job_list() {
     let card = card_of(&mut ui, "sub-1", "").expect("its card");
     ui.wait_for_label(Box::leak(card.to_string().into_boxed_str()), RETITLED);
 
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.wait_for_label("panel-tab-agents", "Agents · 2");
     ui.fake().unlist_subagent("sub-1");
     // The session list no longer has it, nor the Agents tab that reads it.
@@ -457,7 +458,7 @@ fn a_question_for_its_starter_does_not_need_the_user() {
         );
     });
     ui.shot("asking");
-    ui.click("toggle-sidebar");
+    ui.toggle_pane("toggle-sidebar");
     ui.wait_until("the rail", |window, _, _| {
         is_visible(window, "sidebar-rail")
     });
@@ -466,7 +467,7 @@ fn a_question_for_its_starter_does_not_need_the_user() {
         Some("1 session working")
     );
     ui.act(|window, _| assert!(!is_visible(window, "rail-waiting")));
-    ui.click("toggle-sidebar");
+    ui.toggle_pane("toggle-sidebar");
 
     // Open, its question is answerable, and the row still asks the starter.
     ui.click("session-local-w1");

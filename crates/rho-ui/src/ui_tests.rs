@@ -587,7 +587,7 @@ impl Harness {
         ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
         ui.send("background");
         ui.wait_for_session("the session", |session| session.state() == &RunState::Idle);
-        ui.act(|window, cx| window.press("secondary-alt-b", cx));
+        ui.toggle_panel_key();
         ui.click("open-surface-terminal");
         ui.wait_for_shell();
         ui.click("terminal");
@@ -814,12 +814,57 @@ impl Harness {
         self.act(|window, cx| window.click(id, cx));
     }
 
-    /// Clicks turn header `id`, and lets its working spring open or shut:
-    /// a frame starts the spring, then the clock jumps past its settling.
-    fn toggle_turn(&mut self, id: &'static str) {
+    /// Clicks `id`, which opens or shuts the sidebar or the right panel,
+    /// and lets the pane move there ([`Self::settle`]).
+    fn toggle_pane(&mut self, id: &'static str) {
         self.click(id);
+        self.settle();
+    }
+
+    /// Lets the motion the last input started play out: a frame starts
+    /// it, the clock jumps past it, and a frame draws where it ends.
+    fn settle(&mut self) {
         self.frame();
         self.cx.advance_clock(Duration::from_secs(1));
+        self.frame();
+    }
+
+    /// Clicks `id`, which opens something in the right panel, and lets the
+    /// panel slide open ([`Self::wait_for_panel`]).
+    fn click_into_panel(&mut self, id: &'static str) {
+        self.click(id);
+        self.wait_for_panel();
+    }
+
+    /// Waits for the right panel to show, as a click that opens a surface
+    /// there shows it, and lets it slide open ([`Self::settle`]).
+    fn wait_for_panel(&mut self) {
+        self.wait_until("the right panel", |_, cx, _| PanelLayout::get(cx));
+        self.settle();
+    }
+
+    /// Moves the clock halfway through a pane's open or shut motion, and
+    /// draws it there.
+    fn halfway(&mut self) {
+        let motion = self
+            .cx
+            .update(|cx| cx.theme().motion_tokens().duration_normal);
+        self.cx.advance_clock(motion / 2);
+        self.frame();
+    }
+
+    /// Shows or hides the right panel with Ctrl+Alt+B (Cmd+Alt+B on macOS),
+    /// and lets it move there ([`Self::settle`]).
+    fn toggle_panel_key(&mut self) {
+        self.act(|window, cx| window.press("secondary-alt-b", cx));
+        self.settle();
+    }
+
+    /// Clicks turn header `id`, and lets its working spring open or shut
+    /// ([`Self::settle`]).
+    fn toggle_turn(&mut self, id: &'static str) {
+        self.click(id);
+        self.settle();
     }
 
     /// Sends `text` to session `id` as another client would, such as rho's
@@ -2680,7 +2725,7 @@ fn a_leads_panel_shows_its_agents_and_brief() {
         session.state() == &RunState::Idle
     });
 
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.wait_until("Agents showing, beside Brief", |window, cx, app| {
         is_visible(window, "agents") && app.panel_tabs(cx) == [Surface::Agents, Surface::Brief]
     });
@@ -5562,7 +5607,7 @@ fn a_session_adds_a_directory_from_its_title_bar() {
     });
 }
 
-/// The sidebar collapses to a rail and opens again, with Ctrl+B or its
+/// The sidebar slides shut to a rail and opens again, with Ctrl+B or its
 /// toggle, and the state database remembers which. The toggle and Settings
 /// stay where they were at any UI scale, the pane takes the width, the
 /// keyboard leaves the search it hides, and the rail still starts a session
@@ -5603,6 +5648,11 @@ fn the_sidebar_collapses_to_a_rail_and_back() {
         window.focus(&search, cx);
         window.press("secondary-b", cx);
     });
+    // It slides shut: halfway, the open sidebar still shows, narrowing,
+    // and the pane follows it; the rail shows once it is shut.
+    ui.halfway();
+    let ([_, _, sliding_title], open_shows) = (places(&mut ui), ui.label("session-local-s1"));
+    ui.settle();
     ui.wait_until("the rail", |window, _, _| {
         is_visible(window, "sidebar-rail") && !is_visible(window, "session-local-s1")
     });
@@ -5618,6 +5668,10 @@ fn the_sidebar_collapses_to_a_rail_and_back() {
         Some("collapsed")
     );
     let [rail_toggle, rail_settings, rail_title] = places(&mut ui);
+    assert!(
+        open_shows.is_some() && (rail_title.left()..title.left()).contains(&sliding_title.left()),
+        "halfway, the title is between {title:?} and {rail_title:?}: {sliding_title:?}"
+    );
     assert_eq!(rail_toggle, toggle, "the toggle stays put");
     assert_eq!(rail_settings, settings, "Settings stays put");
     assert!(
@@ -5651,7 +5705,7 @@ fn the_sidebar_collapses_to_a_rail_and_back() {
     ui.frame();
     let [scaled_rail_toggle, scaled_rail_settings, _] = places(&mut ui);
     ui.shot("collapsed-light");
-    ui.click("toggle-sidebar");
+    ui.toggle_pane("toggle-sidebar");
     ui.wait_until("the open sidebar", |window, _, _| {
         is_visible(window, "session-local-s1") && !is_visible(window, "sidebar-rail")
     });
@@ -6044,7 +6098,7 @@ fn a_background_process_output_is_followed_until_it_ends() {
     );
     ui.shot("rows");
 
-    ui.click("background-0");
+    ui.click_into_panel("background-0");
     ui.wait_until("the output in the panel", |window, _, _| {
         is_visible(window, "process-output") && is_visible(window, process_line(1))
     });
@@ -6119,8 +6173,8 @@ fn a_background_process_output_is_followed_until_it_ends() {
     );
 }
 
-/// The right panel shows and hides with Ctrl+Alt+B or its toggle, and the
-/// state database remembers which. It lists its surfaces; the Background
+/// The right panel slides open and shut with Ctrl+Alt+B or its toggle, and
+/// the state database remembers which. It lists its surfaces; the Background
 /// surface opens as a tab and stops its work. Each session has its own
 /// tabs: another shows none, and coming back shows its own again. Closing
 /// the last tab goes back to the list.
@@ -6145,6 +6199,19 @@ fn the_right_panel_opens_a_surface_that_follows_the_session() {
     });
 
     ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    // It slides open from the window's right edge.
+    ui.halfway();
+    let sliding = ui.bounds_of("right-panel").left();
+    ui.settle();
+    let open = ui.bounds_of("right-panel").left();
+    let edge = (ui
+        .cx
+        .update_window(ui.window, |_, window, _| window.viewport_size().width))
+    .expect("window is open");
+    assert!(
+        open < sliding && sliding < edge,
+        "halfway, the panel's edge is between {open:?} and the window's: {sliding:?}"
+    );
     ui.act(|window, _| {
         assert!(
             is_visible(window, "panel-surface-list"),
@@ -6210,7 +6277,7 @@ fn the_right_panel_opens_a_surface_that_follows_the_session() {
         assert!(!is_visible(window, "panel-tab-background"));
         assert!(is_visible(window, "panel-surface-list"));
     });
-    ui.click("toggle-right-panel");
+    ui.toggle_pane("toggle-right-panel");
     ui.act(|window, _| assert!(!is_visible(window, "right-panel")));
     assert_eq!(ui.state.get(Key::RightPanel).as_deref(), Some("hidden"));
 }
@@ -6232,6 +6299,7 @@ fn a_side_chat_forks_the_session_into_the_right_panel() {
     });
 
     ui.send("/side why ls");
+    ui.wait_for_panel();
     ui.wait_until("the side chat's approval", |window, cx, app| {
         let asked = app
             .side_chat(cx)
@@ -6333,10 +6401,10 @@ fn windows_buttons_leave_the_top_rows_controls_clickable() {
     });
     ui.shot("session");
 
-    ui.click("toggle-right-panel");
+    ui.toggle_pane("toggle-right-panel");
     ui.act(|window, _| assert!(is_visible(window, "right-panel"), "shown"));
     ui.shot("panel");
-    ui.click("toggle-right-panel");
+    ui.toggle_pane("toggle-right-panel");
     ui.act(|window, _| assert!(!is_visible(window, "right-panel"), "hidden"));
     assert_eq!(ui.state.get(Key::RightPanel).as_deref(), Some("hidden"));
 }
@@ -6351,7 +6419,7 @@ fn macs_traffic_lights_leave_the_rails_toggle_clickable() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
-    ui.click("toggle-sidebar");
+    ui.toggle_pane("toggle-sidebar");
     ui.wait_until("the rail", |window, _, _| {
         is_visible(window, "sidebar-rail")
     });
@@ -6365,7 +6433,7 @@ fn macs_traffic_lights_leave_the_rails_toggle_clickable() {
     });
     ui.shot("rail");
 
-    ui.click("toggle-sidebar");
+    ui.toggle_pane("toggle-sidebar");
     ui.act(|window, _| assert!(!is_visible(window, "sidebar-rail"), "open again"));
     assert_eq!(ui.state.get(Key::SidebarLayout).as_deref(), Some("open"));
     ui.shot("open");
@@ -6384,7 +6452,7 @@ fn the_right_panels_tabs_open_from_a_menu_move_and_close() {
     ui.wait_for_session("the saved session", |session| {
         session.title() == Some("first")
     });
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-background");
 
     // + opens a menu over the open surface, not the list in its place.
@@ -6610,7 +6678,7 @@ fn open_pr_surface_with(
     open: impl FnOnce(&FakeDaemon, &SessionId),
 ) -> (Harness, SessionKey) {
     let (mut ui, key) = open_pr_session(name, gh, open);
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-pull-request");
     ui.wait_until("the PR and its checks", |window, _, _| {
         is_visible(window, "pull-request-check-1")
@@ -6682,12 +6750,12 @@ fn the_pull_request_surface_shows_the_branchs_pr() {
     });
     assert_eq!(shows(&ui, &key).last(), Some(&PullRequestRead::Cached));
 
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     let asked = shows(&ui, &key).len();
     ui.cx.advance_clock(Duration::from_secs(120));
     ui.frame();
     assert_eq!(shows(&ui, &key).len(), asked, "a hidden panel asks nothing");
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.wait_for_daemon("a show as the panel shows", |fake| {
         fake.pull_request_shows(&key.id).len() > asked
     });
@@ -6926,7 +6994,7 @@ fn a_sidebar_row_marks_its_pr() {
     });
     assert_eq!(marked(&mut ui, &settled), Some(true));
     ui.shot("title");
-    ui.click("title-pr");
+    ui.click_into_panel("title-pr");
     ui.wait_until("the PR in the panel", |window, cx, _| {
         PanelLayout::get(cx) && is_visible(window, "pull-request-title")
     });
@@ -7079,7 +7147,7 @@ fn a_branch_without_a_pr_shows_the_pr_linked_last() {
             .push(linked_pr("github.com", 14, "New widgets", agent));
     });
 
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-pull-request");
     ui.wait_until("the PR linked last", |window, _, _| {
         shows_pr(window, "New widgets")
@@ -7096,7 +7164,7 @@ fn a_branch_without_a_pr_shows_the_pr_linked_last() {
 
     // With the panel hidden, the title bar marks the PR linked last. A
     // minute on, the daemon's read of the tab's PR is due again.
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     // The picked PR showed from the set at once; its show, or one before
     // it, may still be on its way to the daemon, which counts it on arrival.
     ui.wait_until("the shows answered", |_, cx, app| {
@@ -7105,7 +7173,7 @@ fn a_branch_without_a_pr_shows_the_pr_linked_last() {
     ui.cx.advance_clock(Duration::from_secs(60));
     ui.frame();
     let asked = ui.fake().pull_requests_shown(&key.id).len();
-    ui.click("title-pr");
+    ui.click_into_panel("title-pr");
     ui.wait_until("the marked PR in the panel", |window, cx, _| {
         PanelLayout::get(cx) && shows_pr(window, "New widgets")
     });
@@ -7333,7 +7401,7 @@ fn an_older_daemon_serves_no_pull_requests() {
     });
     ui.click("session-local-old");
     ui.wait_for_session("old", |_| true);
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-pull-request");
     ui.wait_until("the advice to update rho", |window, _, _| {
         is_visible(window, "pull-request-unserved")
@@ -7400,7 +7468,7 @@ fn the_diff_surface_follows_the_sessions_changes() {
     // The turn ends with its process running, which saves the session.
     ui.send("background");
     ui.wait_for_session("the session", |_| true);
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-diff");
     ui.wait_until("the session's change", |window, cx, app| {
         app.diff_paths(cx) == Some(vec!["a.txt".to_owned()]) && is_visible(window, "diff-summary")
@@ -7457,7 +7525,7 @@ fn the_files_surface_opens_the_sessions_files() {
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the session", |_| true);
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-files");
     ui.wait_until("the folder's files", |window, _, _| {
         is_visible(window, "files-entry-src") && is_visible(window, "files-entry-README.md")
@@ -7521,7 +7589,7 @@ fn files_need_rho_3_11() {
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the session", |_| true);
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-files");
     ui.wait_until("rho 3.11 asked for", |window, cx, app| {
         let label = app.machine_list().read(cx).label(&MachineId::local());
@@ -7550,7 +7618,7 @@ fn the_terminal_needs_rho_3_12() {
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the session", |session| session.state() == &RunState::Idle);
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-terminal");
     ui.wait_until("rho 3.12 asked for", |window, cx, app| {
         matches!(
@@ -7733,8 +7801,13 @@ fn a_terminal_selection_scrolls_past_its_edges() {
         "the selection ends at {last}, not below {bottom}"
     );
 
-    // Hidden mid-drag, the terminal stops scrolling soon after, where a
-    // second of ticks would scroll 66 rows.
+    // Hidden mid-drag, the terminal stops scrolling soon after it is shut,
+    // where a second of ticks would scroll 66 rows. It scrolls on while
+    // the panel shuts over it: a row each 15 ms tick of the shutting.
+    let shutting = ui
+        .cx
+        .update(|cx| cx.theme().motion_tokens().duration_normal);
+    let while_shutting = shutting.as_millis() / 15;
     let top = numbers(&mut ui)[0];
     let (_, cell) = ui.terminal_cell(&(top + 5).to_string(), 0);
     let above = gpui_kit::point(cell.center().x, px(1.));
@@ -7750,7 +7823,7 @@ fn a_terminal_selection_scrolls_past_its_edges() {
     });
     let scrolled = top - numbers(&mut ui)[0];
     assert!(
-        scrolled <= 10,
+        u128::from(scrolled) <= 10 + while_shutting,
         "the hidden terminal scrolled {scrolled} rows"
     );
 }
@@ -8131,7 +8204,7 @@ fn the_context_ring_opens_what_fills_the_context() {
     let key = active_key(&mut ui);
     ui.fake().leave_out_native_context(&key.id);
 
-    ui.click("composer-usage");
+    ui.click_into_panel("composer-usage");
     ui.wait_until("the context", |window, cx, app| {
         matches!(app.context_read(cx), Some((None, Some(_), _)))
             && is_visible(window, "context-figure")
@@ -8216,7 +8289,7 @@ fn the_hooks_surface_shows_and_reloads_the_sessions_hooks() {
     new_session_with(&mut ui, "list files");
     approve_turn(&mut ui);
     let key = active_key(&mut ui);
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-hooks");
     let original = [
         ("user:notify", Active),
@@ -8362,7 +8435,7 @@ fn the_hooks_tab_reads_again_once_the_session_is_loaded() {
     new_session_with(&mut ui, "list files");
     approve_turn(&mut ui);
     let key = active_key(&mut ui);
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-hooks");
     ui.wait_until("the hooks", |_, cx, app| {
         ReportTab::Hooks
@@ -8451,7 +8524,7 @@ fn let_go_and_come_back(ui: &mut Harness, key: &SessionKey, tab: ReportTab, answ
 #[test]
 fn the_right_panel_resizes_from_its_edge() {
     let mut ui = Harness::start("right-panel-resize", Script::default());
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     let panel = |ui: &mut Harness| {
         ui.cx
             .update_window(ui.window, |_, window, _| {
@@ -8676,7 +8749,7 @@ fn a_workflows_agent_runs_nest_under_it_with_why_one_failed() {
     });
     // The next listing of the jobs, on the app's clock.
     ui.cx.advance_clock(Duration::from_secs(1));
-    ui.act(|window, cx| window.press("secondary-alt-b", cx));
+    ui.toggle_panel_key();
     ui.click("open-surface-background");
     ui.wait_until("the workflow's agent runs", |window, _, _| {
         is_visible(window, "panel-background-0-run-0")
