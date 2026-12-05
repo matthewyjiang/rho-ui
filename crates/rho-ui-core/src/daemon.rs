@@ -563,6 +563,17 @@ pub enum Unsteered {
     Kept,
 }
 
+/// What became of an answer [`Daemon::answer`] sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answered {
+    /// The daemon took it: the request closes with this answer.
+    Taken,
+    /// The session has no open request of that id, so the answer went
+    /// nowhere: another client answered first, or the request timed out,
+    /// was withdrawn, or went with its session's unload ([`InputId`]).
+    NotOpen,
+}
+
 /// What `rho/daemon/status` says of the running daemon.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DaemonStatus {
@@ -1714,9 +1725,8 @@ impl Daemon {
         Ok(())
     }
 
-    /// Answers open request `request` of session `id` with `answer`. A
-    /// request that already closed, as when another client answered first,
-    /// counts as answered.
+    /// Answers open request `request` of session `id` with `answer`, and
+    /// says whether the daemon took it ([`Answered`]).
     ///
     /// # Errors
     ///
@@ -1727,15 +1737,17 @@ impl Daemon {
         id: &SessionId,
         request: InputId,
         answer: &Answer,
-    ) -> Result<(), DaemonError> {
+    ) -> Result<Answered, DaemonError> {
         let params = SessionAnswerParams {
             session: id.to_wire(),
             request: rho_protocol::InputRequestId(request.0),
             answer: answer.0.clone(),
         };
         match self.client.request::<methods::SessionAnswer>(&params).await {
-            Ok(_) => Ok(()),
-            Err(error) if error.error_code() == Some(ErrorCode::InputNotOpen) => Ok(()),
+            Ok(_) => Ok(Answered::Taken),
+            Err(error) if error.error_code() == Some(ErrorCode::InputNotOpen) => {
+                Ok(Answered::NotOpen)
+            }
             Err(error) => Err(error.into()),
         }
     }
