@@ -9,7 +9,8 @@ use rho_ui_core::Keychain;
 use rho_ui_core::{
     fake_bridge::FakeBridge,
     fake_daemon::{FakeDaemon, HostMethods, Script},
-    BridgeAddress, BridgeRefusal, BridgeTarget, Daemon, DaemonError, DaemonEvent, DaemonTarget,
+    redeem, BridgeAddress, BridgePaste, BridgeRefusal, BridgeRoute, BridgeTarget, Daemon,
+    DaemonError, DaemonEvent, DaemonTarget, PairError, PairingCode,
 };
 use smol::block_on;
 
@@ -119,6 +120,75 @@ fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
     });
 }
 
+/// The one-time code of `pairing`, a version-2 pairing string.
+fn code_of(pairing: &str) -> PairingCode {
+    match BridgePaste::read(pairing) {
+        Ok(BridgePaste::Code { code, .. }) => code,
+        other => panic!("a code's pairing string, not {other:?}"),
+    }
+}
+
+/// A one-time code redeems once (rho 3.12), for a token of the device's
+/// own that reaches the daemon, sent with the name and platform the device
+/// gives. Each refusal says why: a code used already or never issued (403,
+/// alike), one expired (410), and a bridge before 3.12, which has no
+/// `/pair` (404). A host name the bridge refuses is said as a connection's
+/// is, and leaves the code good.
+#[test]
+fn a_code_redeems_once_for_a_token_of_the_devices_own() {
+    let fake = FakeDaemon::start(Script::default());
+    let bridge = FakeBridge::start(fake.socket(), TOKEN);
+    let at = bridge.address().to_string();
+    let redeemed = |route: BridgeAddress, pairing: &str| {
+        block_on(within(
+            "the redeem",
+            redeem(route.into(), code_of(pairing), "laptop".to_owned()),
+        ))
+    };
+    let pairing = bridge.pairing_code(&at, "devbox");
+    assert_eq!(
+        redeemed(bridge.address_by_name(), &pairing),
+        Err(PairError::Refused(BridgeRefusal::Host {
+            name: "localhost".to_owned()
+        }))
+    );
+    let token = redeemed(bridge.address(), &pairing).expect("the code redeems");
+    assert_ne!(token.secret(), TOKEN, "a token of the device's own");
+    assert_eq!(
+        bridge.paired(),
+        vec![("laptop".to_owned(), Some(std::env::consts::OS.to_owned()))]
+    );
+    block_on(async {
+        let target = DaemonTarget::Bridge(BridgeTarget::with_token(bridge.address(), token));
+        let (daemon, _events) = within("the hello", Box::pin(Daemon::connect(target)))
+            .await
+            .expect("the device's token reaches the daemon");
+        within("a session list", daemon.list_sessions())
+            .await
+            .expect("a session list");
+    });
+
+    let never_issued = format!("rho_code_{}", "f".repeat(32));
+    let foreign = rho_protocol::CodePairing::new(
+        at.parse().expect("a bridge's address"),
+        never_issued.parse().expect("a pairing code"),
+        "devbox",
+    )
+    .to_string();
+    let expired = bridge.pairing_code(&at, "devbox");
+    bridge.expire_codes();
+    for (what, pairing, refused) in [
+        ("used", &pairing, PairError::Unknown),
+        ("never issued", &foreign, PairError::Unknown),
+        ("expired", &expired, PairError::Expired),
+    ] {
+        assert_eq!(redeemed(bridge.address(), pairing), Err(refused), "{what}");
+    }
+    bridge.as_before_3_12();
+    let fresh = bridge.pairing_code(&at, "devbox");
+    assert_eq!(redeemed(bridge.address(), &fresh), Err(PairError::TooOld));
+}
+
 /// A daemon that serves host calls says its machine in the hello's answer
 /// (rho 3.12): the connection knows its home, and its host calls know the
 /// machine, with no `rho/host/info` round trip after the hello. One before
@@ -216,11 +286,15 @@ fn wss_reaches_a_bridge_whose_certificate_it_trusts() {
     let bridge = FakeBridge::start(fake.socket(), TOKEN);
     let front = TlsFront::start(&bridge);
     let secure = |roots: Option<Vec<u8>>| {
-        let target = given(front.address(), TOKEN);
-        DaemonTarget::Bridge(match roots {
-            Some(ca) => target.trusting_root(ca),
-            None => target,
-        })
+        let route = BridgeRoute::new(front.address());
+        let route = match roots {
+            Some(ca) => route.trusting_root(ca),
+            None => route,
+        };
+        DaemonTarget::Bridge(BridgeTarget::with_token(
+            route,
+            TOKEN.parse().expect("a bridge's token"),
+        ))
     };
     block_on(async {
         let (daemon, _events) = within(

@@ -54,16 +54,17 @@ mod tool_diff;
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
 #[cfg(not(target_family = "wasm"))]
-pub use bridge::BridgeTarget;
+pub use bridge::{redeem, BridgeRoute, BridgeTarget, PairError};
 pub use bridge::{
-    BridgeAddress, BridgePaste, BridgeRefusal, BridgeToken, LocalNetwork, Network, PasteProblem,
+    BridgeAddress, BridgePaste, BridgeRefusal, BridgeToken, LocalNetwork, Network, PairingCode,
+    PasteProblem,
 };
 pub use browser_step::{BrowserMark, BrowserStep, MarkAt};
 pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
 pub use connection::{Circumstances, ConnectionFailure, CONNECT_TIMEOUT, REDIAL_WAIT};
 pub use daemon::{
-    BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Daemon,
+    Answered, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Daemon,
     DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget,
     Detached, Enablement, Excerpt, ExcerptRole, HistoryError, HookEditError, HooksFileRead,
     IfExists, JobFeed, LeftSecret, Location, McpEditError, McpProbeError, McpSave, OutputError,

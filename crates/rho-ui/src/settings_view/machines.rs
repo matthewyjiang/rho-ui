@@ -23,9 +23,11 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Task, Window,
 };
-use rho_ui_core::{BridgeAddress, BridgePaste};
+use rho_ui_core::{BridgeAddress, BridgePaste, LocalNetwork};
 
-use self::bridge::{forget_token, keep_token, keychain_note, read_paste, BridgeFields};
+use self::bridge::{
+    forget_token, note_trust, pair_and_keep, read_paste, BridgeFields, Note, Paired, Unkept,
+};
 use super::{update, SettingsView, CONTROL_REMS};
 use crate::{
     design::space,
@@ -55,10 +57,16 @@ pub(super) struct MachineFields {
     /// so the keyboard moves to [`Self::new_address`] once as one arrives.
     token_alone: bool,
     new_address: Entity<InputState>,
-    /// Why the machine typed can't be added, once Add was pressed.
-    problem: Option<SharedString>,
-    /// Keeps a new bridge machine's token in the keychain, before the
-    /// machine joins the settings.
+    /// Why the machine typed can't be added, once Add was pressed, with
+    /// the network to trust where a pasted code's `ws://` would cross it.
+    problem: Option<Note>,
+    /// The networks the user trusted for the pasted code, which the machine
+    /// keeps once added.
+    trusted: Vec<LocalNetwork>,
+    /// A pasted code's token the keychain didn't keep.
+    unkept: Unkept,
+    /// Redeems a new bridge machine's code, then keeps its token in the
+    /// keychain, before the machine joins the settings.
     keeping: Option<Task<()>>,
     remote: Vec<RemoteFields>,
     _subscriptions: [Subscription; 6],
@@ -145,6 +153,7 @@ impl MachineFields {
                         InputEvent::Change => {
                             this.machines.problem = None;
                             if *input == this.machines.new_paste {
+                                this.machines.trusted.clear();
                                 this.pasted(window, cx);
                             }
                             cx.notify();
@@ -168,6 +177,8 @@ impl MachineFields {
             token_alone: false,
             new_address,
             problem: None,
+            trusted: Vec::new(),
+            unkept: Unkept::default(),
             keeping: None,
             remote: Vec::new(),
             _subscriptions: [
@@ -204,9 +215,7 @@ impl SettingsView {
         );
         let problem = host_problem(&host).or(known.then_some("That machine is on the list."));
         if let Some(problem) = problem {
-            self.machines.problem = Some(problem.into());
-            cx.notify();
-            return;
+            return self.say(problem, cx);
         }
         let id = settings.new_machine_id(&host);
         let machine = RemoteMachine {
@@ -238,23 +247,24 @@ impl SettingsView {
 
     /// Keeps the pasted token in the keychain, then adds the machine
     /// reached over its bridge: at the pairing string's address and by its
-    /// name, or at the address typed beside a token alone.
+    /// name, or at the address typed beside a token alone. A one-time code
+    /// is redeemed for the token first.
     fn add_bridge_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.machines.keeping.is_some() {
             return;
         }
-        let (address, token, name) = match read_paste(&self.machines.new_paste, cx) {
+        let paste = match read_paste(&self.machines.new_paste, cx) {
             None => return self.say("Paste the pairing string.", cx),
             // Already said under the field.
             Some(Err(_)) => return,
-            Some(Ok(BridgePaste::Pairing {
-                address,
-                token,
-                name,
-            })) => (address, token, name),
-            Some(Ok(BridgePaste::Token(token))) => {
+            Some(Ok(paste)) => paste,
+        };
+        let (address, name) = match &paste {
+            BridgePaste::Pairing { address, name, .. }
+            | BridgePaste::Code { address, name, .. } => (address.clone(), name.clone()),
+            BridgePaste::Token(_) => {
                 match BridgeAddress::parse(&self.machines.new_address.read(cx).value()) {
-                    Ok(address) => (address, token, String::new()),
+                    Ok(address) => (address, String::new()),
                     Err(problem) => return self.say(problem, cx),
                 }
             }
@@ -268,25 +278,26 @@ impl SettingsView {
             name.clone()
         };
         let id = cx.global::<Settings>().new_machine_id(&base);
-        let kept = keep_token(&id, token.secret().to_owned(), cx);
+        let trusted = self.machines.trusted.clone();
+        let paired = pair_and_keep(&id, &paste, trusted.clone(), &self.machines.unkept, cx);
+        self.machines.problem = None;
         self.machines.keeping = Some(cx.spawn_in(window, async move |this, cx| {
-            let kept = kept.await;
+            let Paired { note, unkept } = paired.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.machines.keeping = None;
-                match kept {
-                    Ok(()) => {
-                        let machine = RemoteMachine {
-                            label: name,
-                            ..RemoteMachine::bridge(id, address)
-                        };
-                        update(cx, |settings| settings.machines.push(machine));
-                        this.machines.problem = None;
-                        this.machines.token_alone = false;
-                        for input in [&this.machines.new_paste, &this.machines.new_address] {
-                            input.update(cx, |input, cx| input.set_value("", window, cx));
-                        }
+                this.machines.unkept = unkept;
+                this.machines.problem = note;
+                if this.machines.problem.is_none() {
+                    let machine = RemoteMachine {
+                        label: name,
+                        ..RemoteMachine::bridge(id, address, trusted)
+                    };
+                    update(cx, |settings| settings.machines.push(machine));
+                    this.machines.token_alone = false;
+                    this.machines.trusted.clear();
+                    for input in [&this.machines.new_paste, &this.machines.new_address] {
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
                     }
-                    Err(why) => this.machines.problem = Some(keychain_note(&why)),
                 }
                 cx.notify();
             });
@@ -294,9 +305,21 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// The user trusts `network`, which the pasted code's `ws://` would
+    /// cross: Add again, crossing it, and the machine keeps the trust.
+    fn trust_for_add(
+        &mut self,
+        network: &LocalNetwork,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.machines.trusted.push(network.clone());
+        self.add_bridge_machine(window, cx);
+    }
+
     /// Says `problem` under the Add machine form.
     fn say(&mut self, problem: impl Into<SharedString>, cx: &mut Context<'_, Self>) {
-        self.machines.problem = Some(problem.into());
+        self.machines.problem = Some(Note::says(problem));
         cx.notify();
     }
 
@@ -401,7 +424,7 @@ impl SettingsView {
             Adding::Bridge => read_paste(&fields.new_paste, cx),
         };
         let problem = match &pasted {
-            Some(Err(problem)) => Some(SharedString::from(problem.to_string())),
+            Some(Err(problem)) => Some(Note::says(problem.to_string())),
             _ => fields.problem.clone(),
         };
         let keeping = fields.keeping.is_some();
@@ -435,9 +458,10 @@ impl SettingsView {
                         .into_any_element(),
                     Adding::Bridge => {
                         let paired = match &pasted {
-                            Some(Ok(BridgePaste::Pairing { address, name, .. })) => {
-                                Some(paired_line(name, address, foreground, muted))
-                            }
+                            Some(Ok(
+                                BridgePaste::Pairing { address, name, .. }
+                                | BridgePaste::Code { address, name, .. },
+                            )) => Some(paired_line(name, address, foreground, muted)),
                             _ => None,
                         };
                         let token_alone = matches!(pasted, Some(Ok(BridgePaste::Token(_))));
@@ -463,7 +487,7 @@ impl SettingsView {
                     .gap_2()
                     .children(reach_choice(adding, &view))
                     .child(form)
-                    .children(problem.clone().map(|note| {
+                    .children(problem.clone().map(|Note { text: note, .. }| {
                         div()
                             .id("new-machine-note")
                             .test_support()
@@ -472,6 +496,13 @@ impl SettingsView {
                             .text_color(danger)
                             .child(note)
                     }))
+                    .children(note_trust(
+                        "new-machine-trust".into(),
+                        problem.as_ref(),
+                        size,
+                        &view,
+                        SettingsView::trust_for_add,
+                    ))
             }))
     }
 }

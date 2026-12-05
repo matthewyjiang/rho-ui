@@ -98,7 +98,7 @@ pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
 use crate::{
     design::{space, CHROME, PANE_INSET, TOOL},
     machines::{Place, SessionKey},
-    motion::{Heading, Openness, Pace, Toward},
+    motion::{Heading, Openness, Pace, Shown, Toward},
     path_links::Located,
     pull_requests::PullRequests,
     session_view::{SessionEvent, SessionView},
@@ -369,6 +369,12 @@ impl PanelLayout {
             Toward::Shut
         };
         (openness, Heading { toward, pace })
+    }
+
+    /// How far open the panel is drawn this frame.
+    pub(crate) fn shown(cx: &App) -> Shown {
+        let (openness, heading) = Self::openness(cx);
+        openness.shown(heading.toward)
     }
 
     /// The panel as [`crate::window_fit`] sees it: at its narrowest, as the
@@ -1876,6 +1882,12 @@ impl Render for RightPanel {
             .size_full()
             .border_l_1()
             .border_color(cx.theme().border)
+            // Its contents fade as it hides, and come in as it shows. The
+            // whole panel fades, as it has no color of its own: what shows
+            // through is the window's.
+            .when_some(PanelLayout::shown(cx).fade(), |panel, fade| {
+                panel.opacity(fade)
+            })
             .child(self.render_header(window, cx))
             .child(div().flex_1().min_h_0().child(body))
             // [`crate::app::RhoApp`] follows the drag, as it lays out the

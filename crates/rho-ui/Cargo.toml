@@ -1,6 +1,6 @@
 [package]
 name = "rho-ui"
-version = "0.8.0"
+version = "0.9.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -79,6 +79,10 @@ sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
 notify = "8"
 # Runs pele, vendored in vendor/pele, for Mermaid diagrams; see src/pele.rs.
 rquickjs = "0.11"
+# This machine's hostname, which a bridge names the token it pairs this
+# device with for (`settings_view/machines/bridge.rs`). Already in the
+# lock, under GPUI.
+gethostname = "1"
 
 # The Dock icon's badge, which GPUI doesn't offer (src/attention.rs). The
 # versions GPUI's Mac platform builds, so no new crates.

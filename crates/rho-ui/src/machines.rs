@@ -20,7 +20,7 @@ use rho_ui_core::{
     RhoInstall,
 };
 #[cfg(not(target_family = "wasm"))]
-use rho_ui_core::{BridgeTarget, Keychain, SshTarget};
+use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget};
 use web_time::{Instant, SystemTime};
 
 use crate::{forge::CliPaths, machine_icon::MachineIcon, time};
@@ -113,15 +113,14 @@ impl RemoteMachine {
         )
     }
 
-    /// The machine `id` reached over its bridge at `address`.
-    pub(crate) fn bridge(id: MachineId, address: BridgeAddress) -> Self {
-        Self::with_reach(
-            id,
-            Reach::Bridge {
-                address,
-                trusted: Vec::new(),
-            },
-        )
+    /// The machine `id` reached over its bridge at `address`, with `ws://`
+    /// crossing the `trusted` private networks.
+    pub(crate) fn bridge(
+        id: MachineId,
+        address: BridgeAddress,
+        trusted: Vec<LocalNetwork>,
+    ) -> Self {
+        Self::with_reach(id, Reach::Bridge { address, trusted })
     }
 
     fn with_reach(id: MachineId, reach: Reach) -> Self {
@@ -209,9 +208,8 @@ impl RemoteMachine {
                 }
             }
             Reach::Bridge { address, trusted } => {
-                let target =
-                    BridgeTarget::new(address.clone(), self.id.token_account(), keychain.clone())
-                        .trusting(trusted.clone());
+                let route = BridgeRoute::new(address.clone()).trusting(trusted.clone());
+                let target = BridgeTarget::new(route, self.id.token_account(), keychain.clone());
                 Targets {
                     daemon: DaemonTarget::Bridge(target),
                     rho: None,

@@ -78,7 +78,7 @@ use crate::{
         DaemonAction, Listing, Machine, MachineId, MachineStatus, Machines, Place, Serves,
         SessionKey, Targets,
     },
-    motion::{self, Pace},
+    motion::{self, Anchor, Pace},
     no_project::Root,
     onboarding::{self, Onboarding, OnboardingEvent},
     projects::Projects,
@@ -3260,16 +3260,20 @@ impl Render for RhoApp {
             let sidebar = self.sidebar.read(cx);
             (sidebar.widths(cx), sidebar.openness())
         };
-        let shown = openness.sample(heading, window, cx);
+        let shown = openness.sample(heading, (rail, open), window, cx);
         // The panel fits beside the sidebar as it is drawn, so the two move
         // together and leave the pane its room.
-        let sidebar_drawn = shown.width(rail, open);
-        let sidebar = motion::column(self.sidebar.clone().into(), rail, open, shown);
+        let sidebar_drawn = shown.drawn();
+        let edge = cx.theme().sidebar_border;
+        let sidebar = self.sidebar.clone().into();
+        let sidebar = motion::column(sidebar, (rail, open), shown, Anchor::Start, edge);
         let (openness, heading) = PanelLayout::openness(cx);
-        let shown = openness.sample(heading, window, cx);
+        let width = PanelLayout::width(row, sidebar_drawn.0, cx);
+        let shown = openness.sample(heading, (rems(0.), width), window, cx);
         let panel = shown.is_drawn().then(|| {
-            let width = PanelLayout::width(row, sidebar_drawn.0, cx);
-            motion::column(self.panel.clone().into(), rems(0.), width, shown)
+            let edge = cx.theme().border;
+            let panel = self.panel.clone().into();
+            motion::column(panel, (rems(0.), width), shown, Anchor::End, edge)
         });
         root.child(
             h_flex()

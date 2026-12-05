@@ -6222,11 +6222,13 @@ fn the_right_panel_opens_a_surface_that_follows_the_session() {
     });
 
     ui.act(|window, cx| window.press("secondary-alt-b", cx));
-    // It slides open from the window's right edge.
+    // It slides open from the window's right edge, the pane giving way,
+    // its toggle staying put there.
     ui.halfway();
-    let sliding = ui.bounds_of("right-panel").left();
+    let sliding = ui.bounds_of("session-view").right();
+    let toggle = ui.bounds_of("toggle-right-panel");
     ui.settle();
-    let open = ui.bounds_of("right-panel").left();
+    let open = ui.bounds_of("session-view").right();
     let edge = (ui
         .cx
         .update_window(ui.window, |_, window, _| window.viewport_size().width))
@@ -6234,6 +6236,11 @@ fn the_right_panel_opens_a_surface_that_follows_the_session() {
     assert!(
         open < sliding && sliding < edge,
         "halfway, the panel's edge is between {open:?} and the window's: {sliding:?}"
+    );
+    assert_eq!(
+        ui.bounds_of("toggle-right-panel"),
+        toggle,
+        "the toggle stays"
     );
     ui.act(|window, _| {
         assert!(

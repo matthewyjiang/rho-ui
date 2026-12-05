@@ -96,7 +96,7 @@ fn keychain_with(token: &str) -> Keychain {
 fn devbox(address: BridgeAddress) -> Vec<RemoteMachine> {
     vec![RemoteMachine {
         label: DEVBOX.to_owned(),
-        ..RemoteMachine::bridge(MachineId::remote(DEVBOX), address)
+        ..RemoteMachine::bridge(MachineId::remote(DEVBOX), address, Vec::new())
     }]
 }
 
@@ -220,6 +220,75 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
     ui.wait_until("the token gone from the keychain", |_, _, _| {
         keychain.get(&account(DEVBOX)) == Ok(None)
     });
+}
+
+/// A pairing string of a one-time code (rho 3.12) is redeemed on the
+/// bridge for a token of this device's own, by its hostname, and the
+/// machine added with that token. A code the bridge refuses says why under
+/// the form and adds nothing. A token the keychain didn't keep is kept on
+/// the next Add, without redeeming the spent code again.
+#[test]
+fn a_one_time_code_pairs_this_device_with_a_token_of_its_own() {
+    let Rig {
+        mut ui,
+        bridge,
+        keychain,
+        remote: _remote,
+    } = open(
+        "bridge-code",
+        |_| Vec::new(),
+        Keychain::memory(),
+        "new-machine-host",
+        remote(HostMethods::Served),
+    );
+    let at = bridge.address().to_string();
+    let note_says = |ui: &mut Harness, what: &'static str, says: &'static str| {
+        ui.wait_until(what, move |window, _, _| {
+            window
+                .try_find("new-machine-note")
+                .is_some_and(|note| note.label() == Some(says))
+        });
+    };
+    choose_reach(&mut ui, "WebSocket bridge");
+    let expired = bridge.pairing_code(&at, DEVBOX);
+    bridge.expire_codes();
+    paste_into(&mut ui, "new-machine-paste", &expired);
+    ui.act(|window, _| {
+        let paired = window.find("new-machine-paired");
+        assert_eq!(paired.label(), Some(format!("devbox, {at}").as_str()));
+    });
+    ui.shot("form");
+    ui.click("add-machine");
+    note_says(&mut ui, "the expired code", "This pairing string expired.");
+    ui.cx.update(|cx| {
+        assert!(cx.global::<Settings>().machine(DEVBOX).is_none());
+    });
+    ui.shot("expired");
+
+    keychain.fail_with(Some(KeychainError::Locked));
+    paste_into(
+        &mut ui,
+        "new-machine-paste",
+        &bridge.pairing_code(&at, DEVBOX),
+    );
+    ui.click("add-machine");
+    note_says(&mut ui, "the locked keychain", "The keychain is locked.");
+    keychain.fail_with(None);
+    ui.click("add-machine");
+    wait_connected(&mut ui, DEVBOX);
+    let hostname = gethostname::gethostname().to_string_lossy().into_owned();
+    let hostname = hostname.split('.').next().unwrap_or_default().to_owned();
+    assert_eq!(
+        bridge.paired(),
+        vec![(hostname, Some(std::env::consts::OS.to_owned()))],
+        "one redeem, by this machine's hostname"
+    );
+    let kept = keychain.get(&account(DEVBOX)).expect("a memory keychain");
+    assert!(
+        kept.is_some_and(|token| token != TOKEN),
+        "the device's own token, which the bridge took"
+    );
+    ui.shot("paired");
 }
 
 /// A paste that isn't a pairing string says why, under the bridge's form
