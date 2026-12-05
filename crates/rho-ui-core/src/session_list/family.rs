@@ -14,35 +14,38 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{
-    leads::Kind,
-    machines::SessionKey,
-    shelf::{self, Shelf},
-};
+use crate::{Kind, SessionKey};
 
-use super::{Activity, Attention, Item, Passes, Row, SessionList};
+use super::{
+    shelf::{self, Shelf},
+    Activity, Attention, Item, Passes, Row, SessionList,
+};
 
 /// The line that holds the sessions of an active family away from its
 /// fold ([`Row::away`]), and whether they show under it: at the end of the
 /// open fold, or alone under the starter when the fold draws none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SettledLine {
+pub struct SettledLine {
     /// The starter's index into the rows.
-    pub(crate) starter: usize,
+    pub starter: usize,
     /// How many it holds.
-    pub(crate) count: usize,
-    pub(crate) open: bool,
+    pub count: usize,
+    /// Whether they show under it.
+    pub open: bool,
 }
 
 /// Where a row sits in the list, as of the last rebuild.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Family {
+pub enum Family {
     /// On its own, over the sessions it started if any, with what the
     /// family comes to.
     Top(FamilyMarks),
     /// Folded under the top-most session up its parents that the list
     /// holds, whose family rests on shelf `rest` ([`FamilyMarks::rest`]).
-    Started { rest: Shelf },
+    Started {
+        /// Where the family is when none of it is busy.
+        rest: Shelf,
+    },
     /// A subagent whose parent the list doesn't hold, with all under it:
     /// it counts nowhere.
     Hidden,
@@ -52,13 +55,13 @@ pub(crate) enum Family {
 /// worked out once a rebuild, it places, dates and ranks the family, and
 /// says what moves its row offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct FamilyMarks {
+pub struct FamilyMarks {
     /// The newest last activity in it, in Unix seconds.
     pub(super) updated: i64,
     /// The most pressing in it, which ranks it on the active shelf.
     pub(super) attention: Attention,
     /// Any session of it is busy, which keeps it active.
-    pub(crate) busy: bool,
+    pub busy: bool,
     /// Where it is when none of it is busy: by its starter's mark and its
     /// newest activity.
     pub(super) rest: Shelf,
@@ -68,11 +71,15 @@ pub(crate) struct FamilyMarks {
 /// every one, then how many wait for the user, are Done and work. A lead's
 /// are never Done here: see [`Row::attention_under`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Counts {
-    pub(crate) agents: usize,
-    pub(crate) waiting: usize,
-    pub(crate) done: usize,
-    pub(crate) working: usize,
+pub struct Counts {
+    /// Every child that shows.
+    pub agents: usize,
+    /// Those that wait for the user.
+    pub waiting: usize,
+    /// Those that are Done.
+    pub done: usize,
+    /// Those that work.
+    pub working: usize,
 }
 
 impl Counts {
@@ -104,8 +111,10 @@ impl Counts {
 
 /// Whether a starter's fold shows the sessions it started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Fold {
+pub enum Fold {
+    /// The user opened it.
     Open,
+    /// The user hasn't opened it, or closed it again.
     Closed,
     /// Open because the search or the filter shows some of them and not
     /// the starter, which shows only for them: the user can't close it.
@@ -114,6 +123,7 @@ pub(crate) enum Fold {
 
 /// The session on screen, as the sidebar last said: its row shows under
 /// its starter even when it is away from the fold ([`Row::away`]).
+#[derive(Debug)]
 pub(super) struct OnScreen {
     pub(super) id: SessionKey,
     /// Whether a rebuild has opened the fold it is under: once, so the user
@@ -124,17 +134,19 @@ pub(super) struct OnScreen {
 /// The line under a starter's row: what its children that show come to,
 /// and whether they show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FoldLine {
+pub struct FoldLine {
     /// The starter's index into the rows.
-    pub(crate) starter: usize,
-    pub(crate) counts: Counts,
-    pub(crate) fold: Fold,
+    pub starter: usize,
+    /// What they come to.
+    pub counts: Counts,
+    /// Whether they show.
+    pub fold: Fold,
 }
 
 impl Row {
     /// Whether it is busy, or for a starter, whether any of its family is,
     /// as of the last rebuild. Its row offers no move then, nor Delete.
-    pub(crate) fn busy(&self) -> bool {
+    pub fn busy(&self) -> bool {
         match self.family {
             Family::Top(marks) => marks.busy,
             Family::Started { .. } | Family::Hidden => !self.activity.is_idle(),
@@ -158,13 +170,13 @@ impl Row {
     /// while the family shows on the active list: its starter's fold leaves
     /// it out, but for a search or while it is on screen, and nothing counts
     /// it as wanting the user.
-    pub(crate) fn away(&self) -> bool {
+    pub fn away(&self) -> bool {
         self.shelf == Shelf::Active && self.apart.is_some()
     }
 
     /// Whether it counts, and but for a subagent shows in the list: all
     /// but a subagent whose parent the list doesn't hold.
-    pub(crate) fn listed(&self) -> bool {
+    pub fn listed(&self) -> bool {
         self.family != Family::Hidden
     }
 
@@ -243,7 +255,7 @@ impl Families {
 impl SessionList {
     /// Opens the fold of `starter`, a session that started others, or
     /// closes it. Open folds last this run.
-    pub(crate) fn toggle_fold(&mut self, starter: &SessionKey) {
+    pub fn toggle_fold(&mut self, starter: &SessionKey) {
         if !self.open_folds.remove(starter) {
             self.open_folds.insert(starter.clone());
         }
@@ -251,7 +263,7 @@ impl SessionList {
 
     /// Opens or closes the settled line ([`SettledLine`]) of `starter`'s
     /// fold. It stays as left this run, as the fold does.
-    pub(crate) fn toggle_settled(&mut self, starter: &SessionKey) {
+    pub fn toggle_settled(&mut self, starter: &SessionKey) {
         if !self.open_settled.remove(starter) {
             self.open_settled.insert(starter.clone());
         }
@@ -262,7 +274,7 @@ impl SessionList {
     /// poll later, and the user can close it again. While it is on screen
     /// the fold shows and counts it even when it is away ([`Row::away`]),
     /// as when it was opened from its lead's Work.
-    pub(crate) fn set_on_screen(&mut self, id: Option<&SessionKey>) {
+    pub fn set_on_screen(&mut self, id: Option<&SessionKey>) {
         self.on_screen = id.map(|id| OnScreen {
             id: id.clone(),
             revealed: false,
@@ -277,7 +289,7 @@ impl SessionList {
     /// anyway. One settled or snoozed apart from the family
     /// ([`Row::away`]) keeps its own mark. A session under a starter heads
     /// none, so a move of it, as its row's Settle, marks it alone.
-    pub(crate) fn family(&self, id: &SessionKey) -> Vec<SessionKey> {
+    pub fn family(&self, id: &SessionKey) -> Vec<SessionKey> {
         std::iter::once(id.clone())
             .chain(self.moved_with(id))
             .collect()
@@ -289,7 +301,7 @@ impl SessionList {
     /// family's are where they are, and in a settled family one settled
     /// with it can't be told apart from one rho settled on its own when its
     /// pull request merged.
-    pub(crate) fn pinned_with(&self, starter: &SessionKey) -> Vec<SessionKey> {
+    pub fn pinned_with(&self, starter: &SessionKey) -> Vec<SessionKey> {
         let snoozed = self.row(starter).is_some_and(
             |row| matches!(row.family, Family::Top(marks) if marks.rest == Shelf::Snoozed),
         );
@@ -315,7 +327,7 @@ impl SessionList {
     }
 
     /// The session on screen, as [`Self::set_on_screen`] last said.
-    pub(crate) fn on_screen(&self) -> Option<&SessionKey> {
+    pub fn on_screen(&self) -> Option<&SessionKey> {
         self.on_screen.as_ref().map(|shown| &shown.id)
     }
 
@@ -464,15 +476,13 @@ mod tests {
 
     use web_time::Instant;
 
-    use rho_ui_core::{Child, JobActivity, RunEnd, SessionMark};
-
     use super::*;
     use crate::{
-        machines::{MachineId, Place},
         session_list::{
             tests::{here, id, job, mark, rebuild, saved, shown},
             Filter, JobSession, SavedSession,
         },
+        Child, JobActivity, MachineId, Place, RunEnd, SessionMark,
     };
 
     /// A saved session that session `parent` started.

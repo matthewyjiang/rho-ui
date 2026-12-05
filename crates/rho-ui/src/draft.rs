@@ -48,7 +48,7 @@ use gpui_kit::{
     Subscription, Window,
 };
 use rho_ui_core::{
-    Attached, Capability, Checkout, Daemon, DaemonError, ModelRef, Prompt, Runtime, Session,
+    Attached, Capability, Checkout, Daemon, DaemonError, Kind, ModelRef, Prompt, Runtime, Session,
     SessionOptions, SessionUpdate, StartedSessionDefaults,
 };
 
@@ -56,7 +56,6 @@ use crate::design::{space, CONTENT_WIDTH};
 use crate::{
     auths::Auths,
     composer::{Composer, ComposerMode, ComposerState},
-    leads::Kind,
     machines::{MachineId, Machines, Place, SessionKey},
     no_project::Root,
     project_picker::{Pick, PickerEvent, ProjectPicker},
@@ -729,7 +728,7 @@ impl DraftView {
     ) {
         self.runtime = runtime;
         if self.kind == Kind::Session {
-            let hint = self.kind.placeholder_on(runtime.external());
+            let hint = SharedString::from(self.kind.placeholder_on(runtime.external()));
             let input = self.composer.read(cx).input().clone();
             input.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
         }

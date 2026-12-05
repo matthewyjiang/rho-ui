@@ -18,10 +18,11 @@ use gpui_kit::{
     Window,
 };
 
+use rho_ui_core::Kind;
+
 use crate::design::space;
 use crate::{
     badge::{Badge, Mark},
-    leads::Kind,
     no_project::in_no_project,
     projects::Projects,
     workspaces::Workspace,

@@ -9,7 +9,9 @@ use super::{
     diff::DiffSurface, files::FilesSurface, history::HistorySurface, hooks::HooksSurface,
     pull_request::PullRequestSurface, tab_mark::TabSpots, terminal::TerminalTab, Surface,
 };
-use crate::{leads::Kind, machines::Place, session_view::SessionView, workspaces::Workspaces};
+use rho_ui_core::Kind;
+
+use crate::{machines::Place, session_view::SessionView, workspaces::Workspaces};
 
 /// Why Browser is greyed in + for a daemon whose hello names no browser.
 const NO_BROWSER: &str =

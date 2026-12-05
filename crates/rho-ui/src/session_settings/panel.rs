@@ -22,13 +22,12 @@ use gpui_kit::{
     MouseButton, MouseUpEvent, ParentElement as _, Pixels, Rems, SharedString, Styled as _,
     WeakEntity, Window,
 };
-use rho_ui_core::{Choices, OptionChange, ReasoningLevel, SessionOptions};
+use rho_ui_core::{Choices, Kind, OptionChange, ReasoningLevel, SessionOptions};
 
 use super::model_list::ModelList;
 use super::started::{self, Applies, Shown};
 use super::{Availability, Change, Picking, SessionSettings};
 use crate::design::{space, CHROME};
-use crate::leads::Kind;
 
 /// The width of the settings panel, which the list fills: ten rows of
 /// model names (Claude Fable 5.2, Kimi K3) with room for a provider id.

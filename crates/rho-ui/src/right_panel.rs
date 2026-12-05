@@ -13,7 +13,7 @@
 //! and switches between the session's PRs in place; the others open one.
 //! Agents lists the session's children, the subagents it runs and the
 //! sessions it started, and a lead's pull requests below them. Brief is a
-//! lead's alone ([`crate::leads::Kind`]): its `brief.md`. Context shows how full the session's
+//! lead's alone ([`rho_ui_core::Kind`]): its `brief.md`. Context shows how full the session's
 //! context window is and what fills it, and opens from the context ring in
 //! its composer too ([`RightPanel::show_context`]). Browser shows the
 //! session's browser as its agent drives it, and opens by itself the first
@@ -70,7 +70,7 @@ use gpui_kit::{
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     WeakEntity, Window,
 };
-use rho_ui_core::{BrowserState, Capability, Daemon, PullRequestId, SessionId};
+use rho_ui_core::{BrowserState, Capability, Daemon, Kind, PullRequestId, SessionId};
 
 use self::agents::AgentsSurface;
 use self::brief::BriefSurface;
@@ -97,7 +97,6 @@ use self::terminal::{Emptied, TerminalTab};
 pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
 use crate::{
     design::{space, CHROME, PANE_INSET, TOOL},
-    leads::Kind,
     machines::{Place, SessionKey},
     motion::{Heading, Openness, Pace, Toward},
     path_links::Located,

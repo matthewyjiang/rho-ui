@@ -61,7 +61,7 @@ mod runtime;
 mod side_chat;
 mod subagent;
 
-use std::{collections::HashSet, rc::Rc, time::Duration};
+use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
 
 use web_time::Instant;
 
@@ -89,9 +89,9 @@ use gpui_kit::{
 use rho_ui_core::{
     surface::SurfaceAction, Answer, Attached, Attachment, BackgroundId, BackgroundKind,
     BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
-    DaemonError, Delay, Entry, InputId, JobActivity, Location, Prompt, PromptKey, PullRequestId,
-    Run, RunState, Runtime, Session, SessionId, SessionUpdate, SteerId, SurfaceActionError, TurnId,
-    Unsteered,
+    DaemonError, Delay, Entry, InputId, JobActivity, Kind, Location, Prompt, PromptKey,
+    PullRequestId, Run, RunState, Runtime, Session, SessionId, SessionUpdate, SteerId,
+    SurfaceActionError, TurnId, Unsteered,
 };
 
 use self::find_bar::FindBar;
@@ -108,7 +108,6 @@ use crate::{
     composer::{Composer, ComposerMode, ComposerState, McpLink},
     design::{self, space, CONTENT_WIDTH, TOOL},
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
-    leads::Kind,
     link_menu::{self, LinkMenu, MenuLink, Pick},
     machines::{Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
@@ -821,7 +820,7 @@ impl SessionView {
                     .as_ref()
                     .map(LinkedPr::of);
                 let linked = Linked {
-                    title: row.title.clone(),
+                    title: row.title.as_ref().map(SharedString::from),
                     status: row.status(),
                     listed: true,
                     runtime: row.runtime,
@@ -938,7 +937,7 @@ impl SessionView {
         LiveSession {
             id: self.key(),
             cwd: self.cwd.path.clone(),
-            title: self.name().map(SharedString::from),
+            title: self.name().map(Arc::from),
             placeholder: self.placeholder(),
             activity: self.activity(),
             kind: self.agent_kind(),
@@ -2165,7 +2164,7 @@ impl SessionView {
         }
         let hint = self
             .follow_up_hint()
-            .unwrap_or_else(|| kind.placeholder_on(self.session.engine().external()));
+            .unwrap_or_else(|| kind.placeholder_on(self.session.engine().external()).into());
         if hint != self.hint {
             self.hint = hint.clone();
             let input = self.composer.read(cx).input().clone();

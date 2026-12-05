@@ -60,7 +60,7 @@ impl SidebarView {
         };
         let glyph = ends_mark(&row.element_id, child.role(), theme).mr(space::PART);
         let inner = h_flex()
-            .id(row.element_id.clone())
+            .id(SharedString::from(&row.element_id))
             .test_support()
             // The lead stands apart from the title; the marks and state
             // sit close, so a narrow row keeps its title.
@@ -79,7 +79,7 @@ impl SidebarView {
                 .when(away && !state.active, |this| {
                     this.text_color(theme.muted_foreground)
                 })
-                .child(row.display_title());
+                .child(SharedString::from(row.display_title()));
             let marks = child_marks(&row.element_id, child, row.runtime, theme);
             let pr = self.prs.read(cx).mark(&row.id).map(|mark| {
                 div()
@@ -237,7 +237,7 @@ pub(crate) fn ends_mark(id: &str, role: ChildRole, theme: &Theme) -> impl Styled
 /// agent it names and its runtime's chip. `id`, the row's or card's element
 /// ID, prefixes theirs.
 pub(crate) fn child_marks(
-    id: &SharedString,
+    id: &str,
     child: &Child,
     runtime: Option<Runtime>,
     theme: &Theme,

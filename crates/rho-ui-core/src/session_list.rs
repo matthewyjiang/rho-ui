@@ -7,38 +7,44 @@
 //! its newest [`SHELF_PAGE`] sessions, then a Show more that adds as many
 //! again. A session another session started folds under that one
 //! ([`family`]). A [`Filter`] hides machines and keeps to chosen projects:
-//! a session shows for any project it works in (see
-//! [`crate::project_stack`]), and a lead given none shows always. Plain
-//! data with no GUI code; [`crate::sidebar`] draws it.
+//! a session shows for any project it works in (see rho-ui's
+//! `project_stack`), and a lead given none shows always. Plain data with
+//! no GUI code; rho-ui's sidebar draws it.
+//!
+//! Which sessions are Done is the app's to keep between runs: the list
+//! starts from the set the app gives [`SessionList::new`], and the app takes
+//! what changed with [`SessionList::take_unseen_changes`] to save it.
 
 use std::{
     cmp::Reverse,
     collections::{BTreeSet, HashMap, HashSet},
     iter,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use web_time::Instant;
 
-use gpui_kit::{EntityId, SharedString};
-use rho_ui_core::{Child, JobActivity, QueuePlace, RunEnd, Runtime, SessionMark};
-
 use crate::{
-    leads::Kind,
-    machines::{MachineId, Place, SessionKey},
-    shelf::{self, Shelf},
-    unseen::Unseen,
+    Child, JobActivity, Kind, MachineId, Place, QueuePlace, RunEnd, Runtime, SessionKey,
+    SessionMark,
 };
 
 mod family;
+pub mod shelf;
+mod unseen;
 
-use family::{Families, FamilyMarks, OnScreen};
-pub(crate) use family::{Family, Fold, FoldLine, SettledLine};
+pub use family::{Counts, Family, FamilyMarks, Fold, FoldLine, SettledLine};
+use family::{Families, OnScreen};
+use shelf::Shelf;
+use unseen::Unseen;
+pub use unseen::UnseenChange;
 
 /// What a session is doing, for the status at the right of its row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Activity {
+pub enum Activity {
+    /// No turn runs, and nothing waits.
     #[default]
     Idle,
     /// A turn is running; it started at this moment.
@@ -64,7 +70,7 @@ pub(crate) enum Activity {
 
 impl Activity {
     /// Whether nothing of it runs: at rest, or a subagent whose run ended.
-    pub(crate) fn is_idle(self) -> bool {
+    pub fn is_idle(self) -> bool {
         matches!(self, Activity::Idle | Activity::Ended(_))
     }
 }
@@ -86,107 +92,121 @@ enum Attention {
 }
 
 /// A session from the daemon's saved list.
-pub(crate) struct SavedSession {
-    pub(crate) id: SessionKey,
-    pub(crate) cwd: PathBuf,
-    pub(crate) title: Option<SharedString>,
+#[derive(Debug)]
+pub struct SavedSession {
+    /// Which session, on which machine.
+    pub id: SessionKey,
+    /// Its workspace.
+    pub cwd: PathBuf,
+    /// Its title, once the agent names it.
+    pub title: Option<Arc<str>>,
     /// Last activity in Unix seconds; 0 when unknown.
-    pub(crate) updated: i64,
+    pub updated: i64,
     /// How the user marked it, as its daemon keeps it.
-    pub(crate) mark: Option<SessionMark>,
-    /// Index into [`crate::workspaces::Workspaces`].
-    pub(crate) workspace: usize,
+    pub mark: Option<SessionMark>,
+    /// Index into the app's workspaces.
+    pub workspace: usize,
     /// Its added directories' indices into the workspaces.
-    pub(crate) added: Vec<usize>,
+    pub added: Vec<usize>,
     /// The session that started it, as the daemon's list says.
-    pub(crate) parent: Option<SessionKey>,
+    pub parent: Option<SessionKey>,
     /// By the agent the daemon's list says it runs as; a plain session's
     /// when it doesn't say.
-    pub(crate) kind: Kind,
+    pub kind: Kind,
     /// What runs its turns, as the daemon's list says; `None` when it
     /// doesn't.
-    pub(crate) runtime: Option<Runtime>,
+    pub runtime: Option<Runtime>,
     /// The agent it runs as, by id, as the daemon's list says.
-    pub(crate) agent: Option<String>,
+    pub agent: Option<String>,
 }
 
 /// What an open session knows that the saved list may not have yet.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct LiveSession {
-    pub(crate) id: SessionKey,
-    pub(crate) cwd: PathBuf,
+pub struct LiveSession {
+    /// Which session, on which machine.
+    pub id: SessionKey,
+    /// Its workspace.
+    pub cwd: PathBuf,
     /// What the session's own header shows: the agent's title, or until it
     /// sends one, the first prompt.
-    pub(crate) title: Option<SharedString>,
+    pub title: Option<Arc<str>>,
     /// What the header shows before either: [`NEW_SESSION`] or
     /// [`UNTITLED`]. The row shows the same.
-    pub(crate) placeholder: &'static str,
-    pub(crate) activity: Activity,
+    pub placeholder: &'static str,
+    /// What it is doing, as its view says.
+    pub activity: Activity,
     /// By the agent it runs as, which a new lead knows before the saved
     /// list has it; `None` until the view hears it, which leaves the
     /// saved list's word.
-    pub(crate) kind: Option<Kind>,
+    pub kind: Option<Kind>,
     /// The directories its tools reach besides its workspace, as the
     /// session last said, which name a lead's projects before the saved
     /// list has them; `None` until the session says, as while it attaches,
     /// which leaves the saved list's word.
-    pub(crate) added_dirs: Option<Vec<PathBuf>>,
+    pub added_dirs: Option<Vec<PathBuf>>,
     /// What runs its turns; `None` until the view hears it, which leaves
     /// the saved list's word.
-    pub(crate) runtime: Option<Runtime>,
+    pub runtime: Option<Runtime>,
 }
 
 /// A session with work under way in the daemon, whichever client started
 /// it. It gives a session that isn't open here its activity, and lists one
 /// the saved list doesn't have.
-pub(crate) struct JobSession {
-    pub(crate) id: SessionKey,
-    pub(crate) cwd: PathBuf,
-    pub(crate) title: Option<SharedString>,
-    pub(crate) activity: JobActivity,
+#[derive(Debug)]
+pub struct JobSession {
+    /// Which session, on which machine.
+    pub id: SessionKey,
+    /// Its workspace.
+    pub cwd: PathBuf,
+    /// Its title, once the agent names it.
+    pub title: Option<Arc<str>>,
+    /// What its work is doing, as the daemon says.
+    pub activity: JobActivity,
     /// How long its turn has run, when the daemon says.
-    pub(crate) turn_elapsed: Option<Duration>,
-    /// Index into [`crate::workspaces::Workspaces`].
-    pub(crate) workspace: usize,
+    pub turn_elapsed: Option<Duration>,
+    /// Index into the app's workspaces.
+    pub workspace: usize,
     /// The session that started it, as the daemon's jobs say.
-    pub(crate) parent: Option<SessionKey>,
+    pub parent: Option<SessionKey>,
     /// What runs its turns, from a daemon that says (rho 3.10).
-    pub(crate) runtime: Option<Runtime>,
+    pub runtime: Option<Runtime>,
     /// When its state last changed, in Unix seconds, which dates a row the
     /// saved list lacks.
-    pub(crate) updated: i64,
+    pub updated: i64,
 }
 
 /// A new session's draft the user left with a message in its composer,
 /// listed above every session until it is sent or discarded.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct DraftRow {
-    /// The draft's view, which the app keeps.
-    pub(crate) id: EntityId,
+pub struct DraftRow {
+    /// The app's own ID for the draft, such as its view's, opaque here.
+    pub id: u64,
     /// `draft-<id>`, made once: the row's element ID.
-    pub(crate) element_id: SharedString,
+    pub element_id: Arc<str>,
     /// A session's draft, or a lead's, which is named by the projects it
     /// picked.
-    pub(crate) kind: Kind,
-    pub(crate) cwd: Place,
+    pub kind: Kind,
+    /// The directory its session opens in, on its machine.
+    pub cwd: Place,
     /// The first line of its message; `None` while it has none, such as a
     /// message of attachments alone.
-    pub(crate) title: Option<SharedString>,
-    /// Index into [`crate::workspaces::Workspaces`]; `None` for a draft in
+    pub title: Option<Arc<str>>,
+    /// Index into the app's workspaces; `None` for a draft in
     /// no project until its session opens in its root.
-    pub(crate) workspace: Option<usize>,
+    pub workspace: Option<usize>,
     /// The projects a lead's draft picked, by index into the workspaces.
-    pub(crate) added: Vec<usize>,
+    pub added: Vec<usize>,
     /// The runtime it picked other than rho's own; `None` for rho's.
-    pub(crate) runtime: Option<Runtime>,
+    pub runtime: Option<Runtime>,
 }
 
 impl DraftRow {
-    pub(crate) fn new(
-        id: EntityId,
+    /// The row of draft `id`, the app's own ID for it.
+    pub fn new(
+        id: u64,
         kind: Kind,
         cwd: Place,
-        title: Option<SharedString>,
+        title: Option<Arc<str>>,
         workspace: Option<usize>,
         added: Vec<usize>,
         runtime: Option<Runtime>,
@@ -203,7 +223,9 @@ impl DraftRow {
         }
     }
 
-    pub(crate) fn title(&self) -> SharedString {
+    /// Its title: the first line of its message, else [`NEW_SESSION`] or
+    /// [`NEW_LEAD`].
+    pub fn title(&self) -> Arc<str> {
         self.title.clone().unwrap_or_else(|| {
             match self.kind {
                 Kind::Session => NEW_SESSION,
@@ -215,6 +237,7 @@ impl DraftRow {
 }
 
 /// A [`JobSession`] as last listed, with the moment its activity began.
+#[derive(Debug)]
 struct JobClock {
     activity: Activity,
     parent: Option<SessionKey>,
@@ -222,57 +245,62 @@ struct JobClock {
 }
 
 /// The title of a saved session the agent hasn't named.
-pub(crate) const UNTITLED: &str = "Untitled";
+pub const UNTITLED: &str = "Untitled";
 /// The title of a session the agent hasn't saved or named yet.
-pub(crate) const NEW_SESSION: &str = "New session";
+pub const NEW_SESSION: &str = "New session";
 /// The title of a lead's draft before its message has a line.
-pub(crate) const NEW_LEAD: &str = "New lead";
+pub const NEW_LEAD: &str = "New lead";
 
 /// One listed session.
-pub(crate) struct Row {
-    pub(crate) id: SessionKey,
+#[derive(Debug)]
+pub struct Row {
+    /// Which session, on which machine.
+    pub id: SessionKey,
     /// `session-<machine>-<id>`, made once: the row's element ID.
-    pub(crate) element_id: SharedString,
+    pub element_id: Arc<str>,
     /// The open session's title, else the one the agent lists.
-    pub(crate) title: Option<SharedString>,
+    pub title: Option<Arc<str>>,
     /// Shown while `title` is `None`.
     placeholder: &'static str,
-    pub(crate) cwd: PathBuf,
-    /// Index into [`crate::workspaces::Workspaces`].
-    pub(crate) workspace: usize,
+    /// Its workspace.
+    pub cwd: PathBuf,
+    /// Index into the app's workspaces.
+    pub workspace: usize,
     /// Its added directories' indices into the workspaces: as its open
     /// view last said, else as the daemon's list did. None for a session
     /// known only from the daemon's jobs, which don't say.
-    pub(crate) added: Vec<usize>,
+    pub added: Vec<usize>,
     /// Last activity in Unix seconds; 0 when unknown.
-    pub(crate) updated: i64,
-    pub(crate) activity: Activity,
+    pub updated: i64,
+    /// What it is doing.
+    pub activity: Activity,
     /// How the user marked it: as its daemon listed or last said, or as
     /// the user just did, until the daemon answers.
-    pub(crate) mark: Option<SessionMark>,
-    pub(crate) shelf: Shelf,
+    pub mark: Option<SessionMark>,
+    /// The shelf it is on, as of the last rebuild.
+    pub shelf: Shelf,
     /// The daemon lists it as saved. Unsaved rows are sessions made in this run,
     /// and sessions the daemon runs, or just ran a turn of, that its list
     /// doesn't have.
-    pub(crate) saved: bool,
+    pub saved: bool,
     /// When it was pinned, if it is: pinned rows come first among the
     /// active leads, and among the other active sessions.
-    pub(crate) pinned: Option<i64>,
+    pub pinned: Option<i64>,
     /// Its turn finished since it was last on screen (see [`Unseen`]): the
     /// row says Done once no work runs and the daemon lists it. As of the
     /// last rebuild.
-    pub(crate) done: bool,
+    pub done: bool,
     /// Its agent watches a pull request, which the row says instead of
     /// Done or its age while no work runs. An active row's only: nothing
     /// keeps what a shelved session watches current. As of the last
     /// rebuild.
-    pub(crate) watching: bool,
+    pub watching: bool,
     /// The session that started it and what it is to it, as the daemon's
     /// list or jobs say; the list may not hold that session.
-    pub(crate) parent: Option<Parent>,
+    pub parent: Option<Parent>,
     /// Whether it folds under the session that started it. As of the last
     /// rebuild.
-    pub(crate) family: Family,
+    pub family: Family,
     /// Under a starter, the shelf it would be on by itself when that is
     /// Settled or Snoozed and not where its family is at rest, as rho
     /// settles a session once its last linked pull request merges: a move
@@ -282,52 +310,55 @@ pub(crate) struct Row {
     /// A lead, as the saved list or its open view says; one known only
     /// from the daemon's jobs, which name no agent, is taken for a plain
     /// session until either does.
-    pub(crate) kind: Kind,
+    pub kind: Kind,
     /// What runs its turns, as its open view, the saved list or its job
     /// says; `None` when none does.
-    pub(crate) runtime: Option<Runtime>,
+    pub runtime: Option<Runtime>,
 }
 
 /// The session a row's session folds under, and what it is to that one:
 /// as its job says, else a session that one started, as the saved list,
 /// which lists no subagent, names its parent.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Parent {
-    pub(crate) id: SessionKey,
-    pub(crate) child: Child,
+pub struct Parent {
+    /// The session it folds under.
+    pub id: SessionKey,
+    /// What it is to that session.
+    pub child: Child,
 }
 
 impl Row {
     /// The session that started it.
-    pub(crate) fn parent_id(&self) -> Option<&SessionKey> {
+    pub fn parent_id(&self) -> Option<&SessionKey> {
         self.parent.as_ref().map(|parent| &parent.id)
     }
 
     /// The session it runs a subagent for, whose Agents tab alone lists it.
-    pub(crate) fn subagent_of(&self) -> Option<&SessionKey> {
+    pub fn subagent_of(&self) -> Option<&SessionKey> {
         let parent = self.parent.as_ref()?;
         parent.child.is_delegated().then_some(&parent.id)
     }
 
     /// Whether it is a subagent.
-    pub(crate) fn is_delegated(&self) -> bool {
+    pub fn is_delegated(&self) -> bool {
         self.subagent_of().is_some()
     }
 
-    pub(crate) fn title(&self) -> SharedString {
+    /// Its title, else what shows until it has one.
+    pub fn title(&self) -> Arc<str> {
         self.title
             .clone()
             .unwrap_or_else(|| self.placeholder.into())
     }
 
     /// Its title as an agent's row shows it: [`plain_title`].
-    pub(crate) fn display_title(&self) -> SharedString {
+    pub fn display_title(&self) -> Arc<str> {
         plain_title(self.title())
     }
 
     /// What the row says of its session at its right; `None` when it says
     /// only its age.
-    pub(crate) fn status(&self) -> Option<Status> {
+    pub fn status(&self) -> Option<Status> {
         match self.activity {
             Activity::Lost => Some(Status::CantRestore),
             Activity::Working(since) => Some(Status::Working(since)),
@@ -363,7 +394,7 @@ impl Row {
 /// and at rest, whether its agent watches a PR or its turn is Done; or
 /// that its runtime lost the conversation, whatever it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Status {
+pub enum Status {
     /// A turn runs; it started at this moment.
     Working(Instant),
     /// It waits for the user; the first request arrived at this moment.
@@ -392,10 +423,11 @@ pub(crate) enum Status {
 /// flattened and cut to 80 characters (`first_user_message`), which can
 /// start "# " and end mid-bold, as "zoomed in **The use…". A `**` inside
 /// a word, as in "2**10", isn't bold, and stays.
-pub(crate) fn plain_title(title: SharedString) -> SharedString {
-    let rest = title.trim_start_matches('#');
-    let headed = rest.len() < title.len() && rest.starts_with(char::is_whitespace);
-    let unheaded = if headed { rest.trim_start() } else { &title };
+pub fn plain_title<S: AsRef<str> + From<String>>(title: S) -> S {
+    let text = title.as_ref();
+    let rest = text.trim_start_matches('#');
+    let headed = rest.len() < text.len() && rest.starts_with(char::is_whitespace);
+    let unheaded = if headed { rest.trim_start() } else { text };
     let mut pieces = unheaded.split("**");
     let mut plain = pieces.next().unwrap_or_default().to_owned();
     for piece in pieces {
@@ -405,7 +437,7 @@ pub(crate) fn plain_title(title: SharedString) -> SharedString {
         }
         plain.push_str(piece);
     }
-    if plain == title.as_ref() || plain.trim().is_empty() {
+    if plain == text || plain.trim().is_empty() {
         title
     } else {
         plain.into()
@@ -414,7 +446,7 @@ pub(crate) fn plain_title(title: SharedString) -> SharedString {
 
 /// A queued job's place in line, in words: "Queued · next up", "Queued ·
 /// 2 ahead", or "Queued" before the daemon places it.
-pub(crate) fn queued(place: Option<QueuePlace>) -> String {
+pub fn queued(place: Option<QueuePlace>) -> String {
     match place.map(|place| place.position) {
         Some(1) => "Queued · next up".to_owned(),
         Some(position) => format!("Queued · {} ahead", position.saturating_sub(1)),
@@ -424,7 +456,7 @@ pub(crate) fn queued(place: Option<QueuePlace>) -> String {
 
 impl Status {
     /// The word the sidebar's row says it with, and the Agents surface's.
-    pub(crate) fn word(self) -> SharedString {
+    pub fn word(self) -> Arc<str> {
         match self {
             Status::Working(_) => "Working".into(),
             Status::NeedsYou(_) => "Needs you".into(),
@@ -442,7 +474,7 @@ impl Status {
 
 /// One entry in the sidebar's list. Each kind has its own height.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Item {
+pub enum Item {
     /// A draft, drawn as an active session is. An index into the drafts.
     Draft(usize),
     /// An active session, drawn in full. An index into the rows.
@@ -488,7 +520,10 @@ impl Item {
     }
 }
 
-pub(crate) struct SessionList {
+/// The sidebar's model: every listed session and the items it shows; see
+/// the module's docs.
+#[derive(Debug)]
+pub struct SessionList {
     /// Unsaved sessions first, then saved ones of every machine, newest
     /// first.
     rows: Vec<Row>,
@@ -525,7 +560,7 @@ pub(crate) struct SessionList {
 }
 
 /// What an open session's view last said of it, and its added directories'
-/// indices into [`crate::workspaces::Workspaces`] once it says them.
+/// indices into the app's workspaces once it says them.
 #[derive(Clone, Debug)]
 struct Open {
     live: LiveSession,
@@ -534,14 +569,16 @@ struct Open {
 
 /// The names and project folders of the workspaces a session of a kind
 /// works in, given its own workspace and its added directories by index;
-/// see [`crate::project_stack::session_workspaces`].
-pub(crate) type Named<'a> = Vec<(&'a str, &'a Path)>;
+/// see rho-ui's `project_stack::session_workspaces`.
+pub type Named<'a> = Vec<(&'a str, &'a Path)>;
 
 /// See [`SessionList::family_counts`].
 #[derive(Debug, Default)]
-pub(crate) struct FamilyCounts {
-    pub(crate) projects: HashMap<Place, usize>,
-    pub(crate) machines: HashMap<MachineId, usize>,
+pub struct FamilyCounts {
+    /// Families by each project they work in.
+    pub projects: HashMap<Place, usize>,
+    /// Families by the machine they run on.
+    pub machines: HashMap<MachineId, usize>,
 }
 
 /// What the filter and the search read of a row or a draft.
@@ -573,7 +610,7 @@ impl Passes {
 /// How many families, each a session and those it started, an opened shelf
 /// shows, and how many each Show more adds, so a long history doesn't build
 /// hundreds of rows at once.
-pub(crate) const SHELF_PAGE: usize = 25;
+pub const SHELF_PAGE: usize = 25;
 
 /// A shelf's index into per-shelf arrays.
 fn slot(shelf: Shelf) -> usize {
@@ -584,17 +621,19 @@ fn slot(shelf: Shelf) -> usize {
     }
 }
 
-/// For tests: nothing unseen, kept in memory.
+/// For tests: nothing unseen.
 #[cfg(test)]
 impl Default for SessionList {
     fn default() -> Self {
-        Self::new(Unseen::default())
+        Self::new(Vec::new())
     }
 }
 
 impl SessionList {
-    /// An empty list, with the sessions `unseen` holds Done once listed.
-    pub(crate) fn new(unseen: Unseen) -> Self {
+    /// An empty list, with the sessions in `unseen`, as the app kept them,
+    /// Done once listed.
+    pub fn new(unseen: Vec<SessionKey>) -> Self {
+        let unseen = Unseen::new(unseen);
         Self {
             rows: Vec::new(),
             drafts: Vec::new(),
@@ -620,7 +659,7 @@ impl SessionList {
     /// neither open nor running goes, Done or not: the app asks for the
     /// list when a turn ends, so one missing from it is a session the
     /// daemon never lists, as a fork.
-    pub(crate) fn set_saved(&mut self, machine: &MachineId, saved: Vec<SavedSession>) {
+    pub fn set_saved(&mut self, machine: &MachineId, saved: Vec<SavedSession>) {
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
         let has_job = |id: &SessionKey| self.jobs.contains_key(id);
         let mut unlisted = Vec::new();
@@ -680,7 +719,7 @@ impl SessionList {
     /// workspace index, and `added` its added directories', once the
     /// session says them. A session the saved list doesn't have yet goes
     /// on top. Returns whether anything changed.
-    pub(crate) fn set_live(
+    pub fn set_live(
         &mut self,
         live: LiveSession,
         workspace: usize,
@@ -786,11 +825,7 @@ impl SessionList {
     /// Replaces what `machine`'s child sessions are to the sessions that
     /// started them, as its daemon's jobs say, at work or at rest; before
     /// [`Self::set_jobs`] with the same listing.
-    pub(crate) fn set_children(
-        &mut self,
-        machine: &MachineId,
-        children: HashMap<SessionKey, Child>,
-    ) {
+    pub fn set_children(&mut self, machine: &MachineId, children: HashMap<SessionKey, Child>) {
         self.children.retain(|id, _| id.machine != *machine);
         self.children.extend(children);
     }
@@ -800,7 +835,7 @@ impl SessionList {
     /// have gets a row while its job lasts, and after while unseen, until
     /// the daemon's next list. A job that goes on keeps the moment its
     /// activity began, so its clock doesn't jump between listings.
-    pub(crate) fn set_jobs(
+    pub fn set_jobs(
         &mut self,
         machine: &MachineId,
         jobs: Vec<JobSession>,
@@ -942,8 +977,14 @@ impl SessionList {
         row.activity = activity;
     }
 
+    /// What changed in the sessions held Done since the last call, oldest
+    /// first, for the app to keep: call it after any change to the list.
+    pub fn take_unseen_changes(&mut self) -> Vec<UnseenChange> {
+        self.unseen.take_changes()
+    }
+
     /// Replaces the listed drafts. Returns whether anything changed.
-    pub(crate) fn set_drafts(&mut self, drafts: Vec<DraftRow>) -> bool {
+    pub fn set_drafts(&mut self, drafts: Vec<DraftRow>) -> bool {
         if self.drafts == drafts {
             return false;
         }
@@ -954,7 +995,7 @@ impl SessionList {
     /// Forgets what an open session's view said about it, once the app
     /// stops following the session: its row shows what the daemon's jobs
     /// say again, until the view follows it again and catches up.
-    pub(crate) fn forget_live(&mut self, id: &SessionKey) {
+    pub fn forget_live(&mut self, id: &SessionKey) {
         let settled = self
             .live
             .iter()
@@ -973,9 +1014,9 @@ impl SessionList {
 
     /// Shows `title` for session `id` until the daemon's list or the open
     /// session says otherwise, as it will once it has the rename.
-    pub(crate) fn rename(&mut self, id: &SessionKey, title: SharedString) {
+    pub fn rename(&mut self, id: &SessionKey, title: Arc<str>) {
         if let Some(open) = self.live.iter_mut().find(|open| open.live.id == *id) {
-            open.live.title = Some(title.clone());
+            open.live.title = Some(Arc::clone(&title));
         }
         if let Some(row) = self.rows.iter_mut().find(|row| row.id == *id) {
             row.title = Some(title);
@@ -985,7 +1026,7 @@ impl SessionList {
     /// Gives session `id` `mark`, as the user just did, until the daemon's
     /// list says what it saved. Returns whether its row changed; the list
     /// needs a rebuild after it.
-    pub(crate) fn set_mark(&mut self, id: &SessionKey, mark: SessionMark) -> bool {
+    pub fn set_mark(&mut self, id: &SessionKey, mark: SessionMark) -> bool {
         match self.rows.iter_mut().find(|row| row.id == *id) {
             Some(row) if row.mark != Some(mark) => {
                 row.mark = Some(mark);
@@ -997,14 +1038,14 @@ impl SessionList {
 
     /// Clears the Done of the session on screen ([`Self::set_on_screen`]),
     /// as the user sees it. The list needs a rebuild after it.
-    pub(crate) fn mark_on_screen_seen(&mut self) {
+    pub fn mark_on_screen_seen(&mut self) {
         if let Some(shown) = &self.on_screen {
             self.unseen.remove(&shown.id);
         }
     }
 
     /// Drops a deleted session.
-    pub(crate) fn remove(&mut self, id: &SessionKey) {
+    pub fn remove(&mut self, id: &SessionKey) {
         self.unseen.remove(id);
         if self.on_screen() == Some(id) {
             self.on_screen = None;
@@ -1017,7 +1058,7 @@ impl SessionList {
 
     /// Forgets every open session and job of `machine`, once the
     /// connection that followed them is gone, and its session on screen.
-    pub(crate) fn clear_live(&mut self, machine: &MachineId) {
+    pub fn clear_live(&mut self, machine: &MachineId) {
         if self.on_screen().is_some_and(|id| id.machine == *machine) {
             self.on_screen = None;
         }
@@ -1034,32 +1075,36 @@ impl SessionList {
     }
 
     /// Drops every session of `machine`, gone from the settings.
-    pub(crate) fn remove_machine(&mut self, machine: &MachineId) {
+    pub fn remove_machine(&mut self, machine: &MachineId) {
         self.clear_live(machine);
         self.rows.retain(|row| row.id.machine != *machine);
     }
 
-    pub(crate) fn filter(&self) -> &Filter {
+    /// Which machines and projects it keeps to.
+    pub fn filter(&self) -> &Filter {
         &self.filter
     }
 
-    pub(crate) fn set_filter(&mut self, filter: Filter) {
+    /// Keeps to `filter` from the next rebuild.
+    pub fn set_filter(&mut self, filter: Filter) {
         self.filter = filter;
     }
 
-    pub(crate) fn set_query(&mut self, query: &str) {
+    /// Searches for `query` from the next rebuild; empty searches for
+    /// nothing.
+    pub fn set_query(&mut self, query: &str) {
         query.clone_into(&mut self.query);
     }
 
     /// Opens a folded shelf or folds an open one. Either way it shows its
     /// first [`SHELF_PAGE`] sessions next time.
-    pub(crate) fn toggle(&mut self, which: Shelf) {
+    pub fn toggle(&mut self, which: Shelf) {
         self.open[slot(which)] ^= true;
         self.more[slot(which)] = 0;
     }
 
     /// Shows [`SHELF_PAGE`] more of `which`'s sessions.
-    pub(crate) fn show_more(&mut self, which: Shelf) {
+    pub fn show_more(&mut self, which: Shelf) {
         self.more[slot(which)] += 1;
     }
 
@@ -1073,12 +1118,12 @@ impl SessionList {
 
     /// How many of the families the search and the filter show on `which`
     /// it holds back.
-    pub(crate) fn held_back(&self, which: Shelf) -> usize {
+    pub fn held_back(&self, which: Shelf) -> usize {
         self.count(which).saturating_sub(self.limit(which))
     }
 
     /// Whether `shelf` shows its sessions. A search opens every shelf.
-    pub(crate) fn is_open(&self, which: Shelf) -> bool {
+    pub fn is_open(&self, which: Shelf) -> bool {
         which == Shelf::Active || self.open[slot(which)] || !self.query.is_empty()
     }
 
@@ -1094,7 +1139,7 @@ impl SessionList {
     /// session another started folds under the top-most starter listed, on
     /// its shelf, and shows by the filter, and by the search or its
     /// starter's match; a starter shows for those of its sessions that do.
-    pub(crate) fn rebuild<'a>(
+    pub fn rebuild<'a>(
         &mut self,
         now: i64,
         watching: &HashSet<SessionKey>,
@@ -1300,7 +1345,7 @@ impl SessionList {
     /// The sessions on the active shelf the filter shows, under a closed
     /// fold too: what they watch ranks their family. `named` is
     /// [`Self::rebuild`]'s.
-    pub(crate) fn on_active_shelf<'a>(
+    pub fn on_active_shelf<'a>(
         &self,
         named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
     ) -> Vec<SessionKey> {
@@ -1320,41 +1365,44 @@ impl SessionList {
     /// How many families the search and the filter show on `which`: a
     /// session and those it started count once. The active shelf leaves out
     /// its leads, which it lists apart and never holds back.
-    pub(crate) fn count(&self, which: Shelf) -> usize {
+    pub fn count(&self, which: Shelf) -> usize {
         self.counts[slot(which)]
     }
 
-    pub(crate) fn query(&self) -> &str {
+    /// What it searches for.
+    pub fn query(&self) -> &str {
         &self.query
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    /// Whether it shows nothing.
+    pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
     /// What the list shows, in order.
-    pub(crate) fn items(&self) -> &[Item] {
+    pub fn items(&self) -> &[Item] {
         &self.items
     }
 
     /// The draft an [`Item::Draft`] points at.
-    pub(crate) fn draft_at(&self, ix: usize) -> &DraftRow {
+    pub fn draft_at(&self, ix: usize) -> &DraftRow {
         &self.drafts[ix]
     }
 
     /// The row an [`Item`] points at.
-    pub(crate) fn row_at(&self, ix: usize) -> &Row {
+    pub fn row_at(&self, ix: usize) -> &Row {
         &self.rows[ix]
     }
 
-    pub(crate) fn row(&self, id: &SessionKey) -> Option<&Row> {
+    /// Session `id`'s row, if it is listed.
+    pub fn row(&self, id: &SessionKey) -> Option<&Row> {
         self.rows.iter().find(|row| row.id == *id)
     }
 
     /// Every listed session, whatever the search and the filter show: all
     /// but the subagents it hides ([`Family::Hidden`]), which nothing
     /// counts, notifies of or asks pull requests for.
-    pub(crate) fn rows(&self) -> impl Iterator<Item = &Row> {
+    pub fn rows(&self) -> impl Iterator<Item = &Row> {
         self.rows.iter().filter(|row| row.listed())
     }
 
@@ -1363,7 +1411,7 @@ impl SessionList {
     /// session and those it started count once, as the shelf headers count
     /// them. A session works in the projects `named`, [`Self::rebuild`]'s,
     /// gives it, so the counts match what the filter lets through.
-    pub(crate) fn family_counts<'a>(
+    pub fn family_counts<'a>(
         &self,
         named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
     ) -> FamilyCounts {
@@ -1394,17 +1442,14 @@ impl SessionList {
     /// The rows of `parent`'s children: the subagents it runs and the
     /// sessions it started itself, not those they started in turn, in the
     /// list's order, whatever the search and the filter show.
-    pub(crate) fn children_of<'a>(
-        &'a self,
-        parent: &'a SessionKey,
-    ) -> impl Iterator<Item = &'a Row> + 'a {
+    pub fn children_of<'a>(&'a self, parent: &'a SessionKey) -> impl Iterator<Item = &'a Row> + 'a {
         self.rows()
             .filter(move |row| row.parent_id() == Some(parent))
     }
 
     /// How many sessions wait for a person and how many are working,
     /// whatever the search shows.
-    pub(crate) fn busy(&self) -> Busy {
+    pub fn busy(&self) -> Busy {
         let mut busy = Busy::default();
         for row in self.rows() {
             busy.add(row.activity);
@@ -1416,7 +1461,7 @@ impl SessionList {
 /// Which sessions the sidebar lists: every machine's but the hidden ones,
 /// and when any projects are chosen, only sessions in those.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Filter {
+pub struct Filter {
     hidden: BTreeSet<MachineId>,
     projects: BTreeSet<Place>,
 }
@@ -1444,56 +1489,59 @@ impl Filter {
         })
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    /// Whether it hides nothing and keeps to no project.
+    pub fn is_empty(&self) -> bool {
         self.hidden.is_empty() && self.projects.is_empty()
     }
 
-    pub(crate) fn hides(&self, machine: &MachineId) -> bool {
+    /// Whether it hides `machine`'s sessions.
+    pub fn hides(&self, machine: &MachineId) -> bool {
         self.hidden.contains(machine)
     }
 
-    pub(crate) fn chose(&self, project: &Place) -> bool {
+    /// Whether it keeps to `project`, among others.
+    pub fn chose(&self, project: &Place) -> bool {
         self.projects.contains(project)
     }
 
     /// Hides `machine`'s sessions, or shows them again.
-    pub(crate) fn toggle_machine(&mut self, machine: &MachineId) {
+    pub fn toggle_machine(&mut self, machine: &MachineId) {
         if !self.hidden.remove(machine) {
             self.hidden.insert(machine.clone());
         }
     }
 
     /// Adds `project` to the chosen projects, or takes it off.
-    pub(crate) fn toggle_project(&mut self, project: &Place) {
+    pub fn toggle_project(&mut self, project: &Place) {
         if !self.projects.remove(project) {
             self.projects.insert(project.clone());
         }
     }
 
     /// Hides nothing and keeps to no project.
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         *self = Self::default();
     }
 
     /// Shows `machine`'s sessions, if they were hidden.
-    pub(crate) fn show_machine(&mut self, machine: &MachineId) {
+    pub fn show_machine(&mut self, machine: &MachineId) {
         self.hidden.remove(machine);
     }
 
     /// Takes `project` off the chosen projects, if it was on them.
-    pub(crate) fn drop_project(&mut self, project: &Place) {
+    pub fn drop_project(&mut self, project: &Place) {
         self.projects.remove(project);
     }
 
     /// Keeps to `project` alone, showing its machine if it was hidden.
-    pub(crate) fn only_project(&mut self, project: &Place) {
+    pub fn only_project(&mut self, project: &Place) {
         self.hidden.remove(&project.machine);
         self.projects = BTreeSet::from([project.clone()]);
     }
 
     /// Shows `machine` alone of `machines`: hides the others, and drops the
     /// chosen projects on them, which would leave it nothing to keep to.
-    pub(crate) fn only_machine<'a>(
+    pub fn only_machine<'a>(
         &mut self,
         machine: &MachineId,
         machines: impl IntoIterator<Item = &'a MachineId>,
@@ -1509,7 +1557,7 @@ impl Filter {
     /// Forgets `machine`, gone from the settings, which the menu no longer
     /// offers: it isn't hidden, and none of its projects is chosen. Returns
     /// whether the filter changed.
-    pub(crate) fn forget_machine(&mut self, machine: &MachineId) -> bool {
+    pub fn forget_machine(&mut self, machine: &MachineId) -> bool {
         let before = self.clone();
         self.hidden.remove(machine);
         self.projects.retain(|project| project.machine != *machine);
@@ -1518,7 +1566,7 @@ impl Filter {
 
     /// Keeps to the chosen projects that `listed` says the menu offers, or
     /// may yet. Returns whether the filter changed.
-    pub(crate) fn keep_projects(&mut self, listed: impl Fn(&Place) -> bool) -> bool {
+    pub fn keep_projects(&mut self, listed: impl Fn(&Place) -> bool) -> bool {
         let before = self.projects.len();
         self.projects.retain(listed);
         self.projects.len() != before
@@ -1526,26 +1574,28 @@ impl Filter {
 
     /// The filter that hides the machines `hidden` and keeps to the
     /// projects `projects`, as the state database gave them back.
-    pub(crate) fn new(hidden: BTreeSet<MachineId>, projects: BTreeSet<Place>) -> Self {
+    pub fn new(hidden: BTreeSet<MachineId>, projects: BTreeSet<Place>) -> Self {
         Self { hidden, projects }
     }
 
     /// The machines whose sessions it hides.
-    pub(crate) fn hidden(&self) -> &BTreeSet<MachineId> {
+    pub fn hidden(&self) -> &BTreeSet<MachineId> {
         &self.hidden
     }
 
     /// The projects it keeps to; every one when empty.
-    pub(crate) fn projects(&self) -> &BTreeSet<Place> {
+    pub fn projects(&self) -> &BTreeSet<Place> {
         &self.projects
     }
 }
 
 /// How many sessions are busy, by what they do; see [`SessionList::busy`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Busy {
-    pub(crate) waiting: usize,
-    pub(crate) working: usize,
+pub struct Busy {
+    /// Sessions that wait for a person.
+    pub waiting: usize,
+    /// Sessions whose turn runs, or will once it can.
+    pub working: usize,
 }
 
 impl Busy {
@@ -1569,7 +1619,7 @@ impl Busy {
 /// `É` finds `é`: how every list's search matches. Compares lowercase
 /// chars as it goes and allocates nothing, so filtering on every
 /// keystroke stays cheap.
-pub(crate) fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+pub fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
     fn lower(text: &str) -> impl Iterator<Item = char> + '_ {
         text.chars().flat_map(char::to_lowercase)
     }
@@ -1598,7 +1648,7 @@ mod tests {
                 .collect()
         }
     }
-    use crate::{shelf::QUIET_AFTER, store::StateDb};
+    use super::shelf::QUIET_AFTER;
 
     pub(super) fn id(text: &str) -> SessionKey {
         SessionKey::local(text)
@@ -1613,7 +1663,7 @@ mod tests {
             agent: None,
             id: id(text),
             cwd: PathBuf::from("/w"),
-            title: title.map(SharedString::from),
+            title: title.map(Arc::from),
             updated,
             mark: None,
             workspace: 0,
@@ -1628,7 +1678,7 @@ mod tests {
         LiveSession {
             id: id(text),
             cwd: PathBuf::from("/w"),
-            title: title.map(SharedString::from),
+            title: title.map(Arc::from),
             placeholder: NEW_SESSION,
             activity,
             kind: Some(Kind::Session),
@@ -1706,7 +1756,7 @@ mod tests {
         JobSession {
             id: id(text),
             cwd: PathBuf::from("/w"),
-            title: Some(SharedString::from(format!("job {text}"))),
+            title: Some(Arc::from(format!("job {text}"))),
             activity,
             turn_elapsed: elapsed.map(Duration::from_secs),
             workspace: 0,
@@ -1896,7 +1946,7 @@ mod tests {
         assert_eq!(shown(&list), ["old", "a", "b"]);
 
         let draft = DraftRow::new(
-            EntityId::from(1_u64),
+            1,
             Kind::Session,
             Place::new(here(), "/w"),
             Some("half a thought".into()),
@@ -2017,7 +2067,7 @@ mod tests {
         list.set_saved(&here(), sessions.collect());
         for (ix, (title, shown)) in (0..).zip(table) {
             let row = list.row(&id(&ix.to_string())).expect("listed");
-            assert_eq!(row.display_title(), shown, "{title:?}");
+            assert_eq!(&*row.display_title(), shown, "{title:?}");
         }
     }
 
@@ -2031,8 +2081,18 @@ mod tests {
             rebuild(list, 0);
             list.row(&id("a")).is_some_and(|row| row.done)
         };
-        let db = StateDb::in_memory();
-        let mut list = SessionList::new(Unseen::load(&db));
+        // What the app keeps of Done between runs, as it saves the
+        // changes the list reports.
+        let mut kept = BTreeSet::new();
+        let save = |list: &mut SessionList, kept: &mut BTreeSet<SessionKey>| {
+            for change in list.take_unseen_changes() {
+                match change {
+                    UnseenChange::Added(id) => kept.insert(id),
+                    UnseenChange::Removed(id) => kept.remove(&id),
+                };
+            }
+        };
+        let mut list = SessionList::new(Vec::new());
         list.set_saved(&here(), vec![saved("a", Some("a"), 1)]);
         let now = Instant::now();
         list.set_live(live("a", None, Activity::Waiting(now)), 0, None, 2);
@@ -2081,17 +2141,19 @@ mod tests {
             Some(Activity::Idle)
         );
 
-        // The next run, on the same database, shows it Done until seen.
-        let restart = |db: &StateDb| {
-            let mut list = SessionList::new(Unseen::load(db));
+        // The next run, from what the app kept, shows it Done until seen.
+        save(&mut list, &mut kept);
+        let restart = |kept: &BTreeSet<SessionKey>| {
+            let mut list = SessionList::new(kept.iter().cloned().collect());
             list.set_saved(&here(), vec![saved("a", Some("a"), 13)]);
             list
         };
-        let mut list = restart(&db);
+        let mut list = restart(&kept);
         assert!(done(&mut list), "Done outlives a restart");
         list.set_on_screen(Some(&id("a")));
         list.mark_on_screen_seen();
-        assert!(!done(&mut restart(&db)), "seen stays seen");
+        save(&mut list, &mut kept);
+        assert!(!done(&mut restart(&kept)), "seen stays seen");
     }
 
     #[test]
@@ -2236,9 +2298,9 @@ mod tests {
     fn machines_list_together_by_recency_and_filter_apart() {
         let there = MachineId::remote("workstation");
         let theirs = |text: &str, updated| SavedSession {
-            id: SessionKey::new(there.clone(), rho_ui_core::SessionId::from(text)),
+            id: SessionKey::new(there.clone(), crate::SessionId::from(text)),
             cwd: PathBuf::from("/srv"),
-            title: Some(SharedString::from(format!("there {text}"))),
+            title: Some(Arc::from(format!("there {text}"))),
             updated,
             mark: None,
             workspace: 1,
