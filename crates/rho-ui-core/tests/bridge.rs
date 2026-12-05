@@ -4,48 +4,57 @@
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
+#[cfg(feature = "keychain")]
+use rho_ui_core::Keychain;
 use rho_ui_core::{
     fake_bridge::FakeBridge,
     fake_daemon::{FakeDaemon, HostMethods, Script},
     BridgeAddress, BridgeRefusal, BridgeTarget, Daemon, DaemonError, DaemonEvent, DaemonTarget,
-    Keychain,
 };
 use smol::block_on;
 
-const TOKEN: &str = "rho_daemon_test";
+const TOKEN: &str = "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
+#[cfg(feature = "keychain")]
 const ACCOUNT: &str = "bridge-token/devbox";
 
+/// The bridge at `address`, handed `token`, as the iOS app hands in the one
+/// its own Keychain keeps.
+fn given(address: BridgeAddress, token: &str) -> BridgeTarget {
+    BridgeTarget::with_token(address, token.parse().expect("a bridge's token"))
+}
+
+fn target(address: BridgeAddress) -> DaemonTarget {
+    DaemonTarget::Bridge(given(address, TOKEN))
+}
+
 /// A keychain that keeps `token` for the machine.
+#[cfg(feature = "keychain")]
 fn keychain_with(token: &str) -> Keychain {
     let keychain = Keychain::memory();
     keychain.set(ACCOUNT, token).expect("a memory keychain");
     keychain
 }
 
-fn target(address: BridgeAddress, keychain: &Keychain) -> DaemonTarget {
-    DaemonTarget::Bridge(BridgeTarget::new(address, ACCOUNT, keychain.clone()))
-}
-
-/// The token goes from the keychain to the bridge, and the daemon behind it
-/// answers, in binary frames of zstd once asked for it (unless
-/// `RHO_PROTOCOL_COMPRESSION` is `off`, which takes the offer back). Each
-/// refusal names the field the user fixes: a token the bridge doesn't know
-/// (401) or none at all, and a host name it wasn't told to allow (403).
-/// `ws://` never carries the token to a public address: refused before
-/// any connection. (A private network's trust is `bridge.rs`'s unit
-/// tests', which don't depend on this machine's networks.)
+/// The token goes to the bridge, handed in or read from the keychain, and
+/// the daemon behind it answers, in binary frames of zstd once asked for
+/// it (unless `RHO_PROTOCOL_COMPRESSION` is `off`, which takes the offer
+/// back). Each refusal names the field the user fixes: a token the bridge
+/// doesn't know (401) or none in the keychain, and a host name it wasn't
+/// told to allow (403). `ws://` never carries the token to a public
+/// address: refused before any connection. (A private network's trust is
+/// `bridge.rs`'s unit tests', which don't depend on this machine's
+/// networks.)
 #[test]
-fn the_keychains_token_reaches_the_daemon_and_each_refusal_names_its_field() {
+fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
     let fake = FakeDaemon::start(Script {
         host: HostMethods::Missing,
         ..Script::default()
     });
     let bridge = FakeBridge::start(fake.socket(), TOKEN);
-    let keychain = keychain_with(TOKEN);
     block_on(async {
         let (daemon, _events) = within(
             "the hello",
-            Box::pin(Daemon::connect(target(bridge.address(), &keychain))),
+            Box::pin(Daemon::connect(target(bridge.address()))),
         )
         .await
         .expect("the fake daemon answers through the bridge");
@@ -62,33 +71,51 @@ fn the_keychains_token_reaches_the_daemon_and_each_refusal_names_its_field() {
             "a daemon without host calls has its sessions alone"
         );
 
-        let refused = |address: BridgeAddress, keychain: Keychain| async move {
-            match Daemon::connect(target(address, &keychain)).await {
+        let refused = |target: BridgeTarget| async move {
+            match Daemon::connect(DaemonTarget::Bridge(target)).await {
                 Err(DaemonError::Bridge(refusal)) => refusal,
                 other => panic!("a refusal, not {:?}", other.map(|(daemon, _)| daemon)),
             }
         };
+        let revoked = TOKEN.replace("0a", "0b");
         assert_eq!(
-            refused(bridge.address(), keychain_with("rho_daemon_revoked")).await,
+            refused(given(bridge.address(), &revoked)).await,
             BridgeRefusal::Token
         );
         assert_eq!(
-            refused(bridge.address(), Keychain::memory()).await,
-            BridgeRefusal::NoToken
-        );
-        assert_eq!(
-            refused(bridge.address_by_name(), keychain.clone()).await,
+            refused(given(bridge.address_by_name(), TOKEN)).await,
             BridgeRefusal::Host {
                 name: "localhost".to_owned()
             }
         );
         let public = BridgeAddress::parse("ws://8.8.8.8:9").expect("an address");
         assert_eq!(
-            refused(public, keychain.clone()).await,
+            refused(given(public, TOKEN)).await,
             BridgeRefusal::Cleartext {
                 host: "8.8.8.8".to_owned()
             }
         );
+
+        #[cfg(feature = "keychain")]
+        {
+            let kept = |keychain: Keychain| BridgeTarget::new(bridge.address(), ACCOUNT, keychain);
+            within(
+                "the hello with the keychain's token",
+                Box::pin(Daemon::connect(DaemonTarget::Bridge(kept(keychain_with(
+                    TOKEN,
+                ))))),
+            )
+            .await
+            .expect("the keychain's token reaches the daemon");
+            assert_eq!(
+                refused(kept(keychain_with(&revoked))).await,
+                BridgeRefusal::Token
+            );
+            assert_eq!(
+                refused(kept(Keychain::memory())).await,
+                BridgeRefusal::NoToken
+            );
+        }
     });
 }
 
@@ -109,10 +136,7 @@ fn the_machine_comes_with_the_hello() {
         block_on(async {
             let (daemon, _events) = within(
                 "the hello",
-                Box::pin(Daemon::connect(target(
-                    bridge.address(),
-                    &keychain_with(TOKEN),
-                ))),
+                Box::pin(Daemon::connect(target(bridge.address()))),
             )
             .await
             .expect("the fake daemon answers through the bridge");
@@ -139,10 +163,8 @@ fn the_machine_comes_with_the_hello() {
 fn a_stalled_websocket_is_replaced_by_a_fresh_one_beside_it() {
     let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::start(fake.socket(), TOKEN);
-    let keychain = keychain_with(TOKEN);
     let quick = DaemonTarget::Bridge(
-        BridgeTarget::new(bridge.address(), ACCOUNT, keychain)
-            .with_stall_after(Duration::from_millis(400)),
+        given(bridge.address(), TOKEN).with_stall_after(Duration::from_millis(400)),
     );
     block_on(async {
         let (daemon, mut events) = Daemon::connect(quick.clone())
@@ -193,9 +215,8 @@ fn wss_reaches_a_bridge_whose_certificate_it_trusts() {
     let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::start(fake.socket(), TOKEN);
     let front = TlsFront::start(&bridge);
-    let keychain = keychain_with(TOKEN);
     let secure = |roots: Option<Vec<u8>>| {
-        let target = BridgeTarget::new(front.address(), ACCOUNT, keychain.clone());
+        let target = given(front.address(), TOKEN);
         DaemonTarget::Bridge(match roots {
             Some(ca) => target.trusting_root(ca),
             None => target,
