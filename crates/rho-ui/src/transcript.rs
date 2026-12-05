@@ -49,7 +49,7 @@ use gpui_kit::component::{
     message::{Message, MessageAlignment, MessageContent},
     message_scroller::MessageScrollerState,
     separator::Separator,
-    text::{MarkdownExtensions, TextView, TextViewState, TextViewStyle},
+    text::{MarkdownExtensions, TextView, TextViewMotion, TextViewState, TextViewStyle},
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -68,7 +68,7 @@ use crate::{
     attachments::Preview,
     figures,
     fold::Folding,
-    lightbox,
+    lightbox, motion,
     parts::{self, Edit, Items, Place},
     path_links::{self, PathLinks},
     pictures::{self, PictureRead, Pictures},
@@ -395,6 +395,20 @@ pub(crate) struct Transcript {
     read: TreeRead,
     /// The session's older history, which the row above the first shows.
     older: Older,
+    /// The newest user message this client saw arrive, by its ID, and when
+    /// on the app's clock: it rises into place as it comes.
+    entered: Option<(String, Instant)>,
+    /// How the entries of the last [`Self::sync`] came, or `Replay` since a
+    /// rebuild ([`Self::truncate`]).
+    feed: Feed,
+}
+
+/// How a [`Transcript::sync`]'s entries come: in a replay of the session's
+/// past, or live once it caught up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Feed {
+    Replay,
+    Live,
 }
 
 impl Transcript {
@@ -432,6 +446,8 @@ impl Transcript {
             refused: None,
             read: TreeRead::Stale,
             older: Older::None,
+            entered: None,
+            feed: Feed::Replay,
         }
     }
 
@@ -755,8 +771,13 @@ impl Transcript {
         }
     }
 
-    /// Places entries added since the last call in rows.
-    pub(crate) fn sync(&mut self, entries: &[Entry], cx: &mut App) {
+    /// Places entries added since the last call in rows, which came as
+    /// `feed` says. A user message among them is one this client saw arrive
+    /// only if the last call's came live too: the entries of the call that
+    /// ends a replay, and of the first after a rebuild, are history.
+    pub(crate) fn sync(&mut self, entries: &[Entry], feed: Feed, cx: &mut App) {
+        let live = self.feed == Feed::Live;
+        self.feed = feed;
         let synced = self.timeline.sync(entries);
         if let Some(row) = synced.grew {
             self.remeasure(row..row + 1, cx);
@@ -771,6 +792,13 @@ impl Transcript {
             self.set_markdown(last, &entries[last], cx);
         }
         for (ix, entry) in entries.iter().enumerate().skip(seen_entries) {
+            match entry {
+                Entry::User(message) if live => {
+                    let now = cx.background_executor().now();
+                    self.entered = Some((message.id().to_owned(), now));
+                }
+                _ => {}
+            }
             self.scan(ix, entries, cx);
             let markdown = self.markdown(ix, entry, cx);
             self.markdown.push(markdown);
@@ -891,6 +919,8 @@ impl Transcript {
     /// there now.
     pub(crate) fn truncate(&mut self, from: usize, entries: &[Entry], cx: &mut App) {
         let rows = self.timeline.truncate(from);
+        // What comes in its place is the daemon's account again, not news.
+        self.feed = Feed::Replay;
         let turns = self.timeline.turns().len();
         self.steps.truncate(rows);
         self.details.truncate(from);
@@ -1409,6 +1439,29 @@ impl Transcript {
         .into_any_element()
     }
 
+    /// The row of `message`, which rises into place if it is the user's
+    /// message that just came. Drawn again after that, as when scrolled
+    /// back to, it is at rest. The entrance wraps the row while it may
+    /// play, so the row's element IDs change once as it ends; its text keeps
+    /// its state, which lives in an entity.
+    fn with_entrance(&self, message: &Entry, row: AnyElement, cx: &App) -> AnyElement {
+        let Entry::User(message) = message else {
+            return row;
+        };
+        let entering = self.entered.as_ref().is_some_and(|(id, at)| {
+            let ago = cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(*at);
+            id == message.id() && motion::still_entering(ago, cx)
+        });
+        if !entering {
+            return row;
+        }
+        let id = ElementId::Name(format!("enter-{}", message.id()).into());
+        motion::enter(id, div().w_full().child(row), cx).into_any_element()
+    }
+
     /// The content of the scroller's item at `place`: a message, a part of
     /// a long reply, or a run of work.
     pub(crate) fn render_content(
@@ -1478,7 +1531,8 @@ impl Transcript {
                         moves,
                         on_move: &handlers.moves,
                     });
-                    render_message(message, *entry, &shown, offer.as_ref(), cx)
+                    let row = render_message(message, *entry, &shown, offer.as_ref(), cx);
+                    self.with_entrance(message, row, cx)
                 }
             },
             Row::Work(run) => {
@@ -1826,7 +1880,10 @@ fn reply_part(
             .code_block_actions(code_actions)
             .markdown_extensions(message_extensions(pictures, links, ix))
             .selectable(true)
-            .stream_fade(phase == Phase::Live)
+            .motion(match phase {
+                Phase::Live => motion::stream_fade(cx),
+                Phase::Settled => TextViewMotion::default(),
+            })
     });
     let text_id = SharedString::from(format!("{id}-text"));
     // Only the time's lane takes a line's height, so a blank part stays

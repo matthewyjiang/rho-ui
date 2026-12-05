@@ -14,7 +14,7 @@ use rho_ui_core::{
     Entry, RunState, SessionId, TreeNodeId, TreeRowContent,
 };
 
-use super::{bounds, is_usable, is_visible, Harness, Send};
+use super::{bounds, is_usable, is_visible, message_enter, Harness, Send};
 
 /// Opens the saved session "old", which replays two turns, prompts `u0`
 /// and `u1`, with the tree `rows` and its conversation at `current`, and
@@ -322,6 +322,42 @@ fn cancelling_an_edit_restores_the_transcript_view() {
         "confirming an edit follows the new turn"
     );
     wait_for_changes(&mut ui, &changes);
+}
+
+/// The branch Undo puts back replays at rest: its newest prompt, on
+/// screen before, doesn't come in again.
+#[test]
+fn an_undone_edit_replays_at_rest() {
+    let mut ui = open_edit_history();
+    // At the live end, where Undo brings the newest prompt back on screen.
+    ui.cx.update(|cx| {
+        let view = ui.app.read(cx).active_session().expect("a session is open");
+        let scroller = view.read(cx).transcript().scroller().clone();
+        scroller.update(cx, MessageScrollerState::scroll_to_end);
+    });
+    ui.frame();
+    let mut changes = vec![select("u1")];
+    click(&mut ui, "history-edit-u2".into());
+    wait_for_changes(&mut ui, &changes);
+    ui.wait_for_session(
+        "the branch before the edited prompt",
+        |session| matches!(session.entries().last(), Some(Entry::Agent(last)) if last.id() == "r1"),
+    );
+    click(&mut ui, "history-undo".into());
+    changes.push(select("u7"));
+    wait_for_changes(&mut ui, &changes);
+    ui.wait_for_session("the original branch replayed", |session| {
+        !session.is_replaying()
+            && matches!(session.entries().last(), Some(Entry::Agent(last)) if last.id() == "r7")
+    });
+    let (ix, turn) = message_enter::newest(&mut ui);
+    let replayed = message_enter::gap(&mut ui, ix, turn);
+    ui.settle();
+    assert_eq!(
+        message_enter::gap(&mut ui, ix, turn),
+        replayed,
+        "the prompt is at rest"
+    );
 }
 
 fn escape_as_another_turn_arrives(ui: &mut Harness) {
