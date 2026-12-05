@@ -34,7 +34,8 @@ use crate::options::mode_label;
 /// after unloading it while idle (`--unload-idle-after`). An answer to a
 /// request that is no longer open comes back as [`crate::Answered::NotOpen`],
 /// unless a newer request of the session took its number after a reload:
-/// that one takes the answer. rho is making the ids unique across loads.
+/// the answer goes to that one, which takes it if it fits and refuses it
+/// as an error if not. rho is making the ids unique across loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InputId(pub(crate) u64);
 

@@ -566,11 +566,12 @@ pub enum Unsteered {
 /// What became of an answer [`Daemon::answer`] sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answered {
-    /// The daemon took it: the request closes with this answer.
+    /// The daemon took it: the request closes, answered.
     Taken,
     /// The session has no open request of that id, so the answer went
     /// nowhere: another client answered first, or the request timed out,
-    /// was withdrawn, or went with its session's unload ([`InputId`]).
+    /// was withdrawn, went with its session's unload ([`InputId`]), or
+    /// never was.
     NotOpen,
 }
 
@@ -1731,7 +1732,7 @@ impl Daemon {
     /// # Errors
     ///
     /// Fails if the daemon rejects the answer or the connection is gone;
-    /// the request is then still open.
+    /// a request of that id is then still open.
     pub async fn answer(
         &self,
         id: &SessionId,
