@@ -1,5 +1,6 @@
-//! rho-ui's motion: how the sidebar and the right panel open and shut,
-//! timed by GPUI Kit's `MotionTokens` (the theme's), so they move alike.
+//! rho-ui's motion: how the sidebar and the right panel open and shut, how
+//! a message enters and how streamed text fades in, all timed by GPUI Kit's
+//! `MotionTokens` (the theme's), so they move alike.
 //!
 //! Reduced motion follows the OS: Kit reads its setting at start and
 //! follows it, and the motion here settles on its first frame while it asks
@@ -12,10 +13,11 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::base::motion::{MotionStatus, Transition, TransitionState};
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::base::motion::{Easing, MotionStatus, Transition, TransitionState};
+use gpui_kit::component::{text::TextViewMotion, ActiveTheme as _};
 use gpui_kit::{
-    div, AnyView, App, Div, ParentElement as _, Rems, StyleRefinement, Styled as _, Window,
+    div, Animation, AnimationElement, AnimationExt as _, AnyView, App, Div, ElementId, IntoElement,
+    ParentElement as _, Rems, StyleRefinement, Styled, Window,
 };
 
 /// Where a pane that opens and shuts is headed.
@@ -128,4 +130,52 @@ pub(crate) fn column(pane: AnyView, rest: Rems, open: Rems, shown: Shown) -> Div
         .flex_shrink_0()
         .overflow_hidden()
         .child(pane.cached(StyleRefinement::default().w(laid_out).h_full()))
+}
+
+/// Plays the entrance of something that just came on `element`, keyed by
+/// `id`, from the frame it is first drawn: it fades in as it rises the
+/// theme's short distance into place, over the theme's normal duration on
+/// its enter curve. Under it, `element` is laid out where it rests, so it
+/// moves nothing around it.
+///
+/// GPUI's own animation: Kit's `Presence` and transitions need the window,
+/// which a transcript row's builder doesn't get.
+pub(crate) fn enter<E: IntoElement + Styled + 'static>(
+    id: impl Into<ElementId>,
+    element: E,
+    cx: &App,
+) -> AnimationElement<E> {
+    let tokens = cx.theme().motion_tokens();
+    let easing = tokens.easing_enter.clone();
+    let rise = tokens.distance_short;
+    element.with_animation(
+        id,
+        Animation::new(tokens.duration_normal).with_easing(move |t| easing.sample(t).clamp(0., 1.)),
+        move |element, shown| element.relative().top(rise * (1. - shown)).opacity(shown),
+    )
+}
+
+/// Whether something that came `ago` still plays its entrance: drawn again
+/// after that, as when scrolled back to, it is drawn at rest. Its entrance
+/// starts on the frame that first draws it, a frame or a few after it came,
+/// so it may play on for a second duration ([`ENTRANCE_SLACK`]).
+pub(crate) fn still_entering(ago: Duration, cx: &App) -> bool {
+    ago < cx.theme().motion_tokens().duration_normal * ENTRANCE_SLACK
+}
+
+/// How many entrances long something that came may still play its own: a
+/// first draw up to one whole entrance late (180 ms, 11 frames at 60 Hz)
+/// still ends in place, rather than jumping there.
+const ENTRANCE_SLACK: u32 = 2;
+
+/// How streamed text fades in: what an update adds reaches full color over
+/// the theme's normal duration, word after word, as Kit's own stream fade
+/// does over a slower 280 ms. The words are in place at once; only their
+/// color comes up.
+pub(crate) fn stream_fade(cx: &App) -> TextViewMotion {
+    TextViewMotion::default()
+        .with_stream_fade(cx.theme().motion_tokens().duration_normal)
+        // Kit's own stagger and curve (`gpui-component`'s `text/compat.rs`).
+        .with_stream_fade_stagger(Duration::from_millis(10))
+        .with_stream_fade_easing(Easing::EaseOut)
 }

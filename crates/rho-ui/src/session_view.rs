@@ -128,7 +128,7 @@ use crate::{
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
     transcript::{
-        find::Direction, ActionHandler, Handlers, ItemContent, Linked, LinkedPr, MoveHandler,
+        find::Direction, ActionHandler, Feed, Handlers, ItemContent, Linked, LinkedPr, MoveHandler,
         RetryHandler, Transcript,
     },
     usage::UsageRing,
@@ -537,7 +537,8 @@ impl SessionView {
             history: history::History::default(),
         };
         view.sync_link_dirs(cx);
-        view.transcript.sync(view.session.entries(), cx);
+        view.transcript
+            .sync(view.session.entries(), Feed::Replay, cx);
         view.sync_settings(window, cx);
         view.sync_kind(window, cx);
         let link = view.mcp_link();
@@ -1427,7 +1428,8 @@ impl SessionView {
             if let Some(from) = self.session.take_removed() {
                 self.transcript.truncate(from, self.session.entries(), cx);
             }
-            self.transcript.sync(self.session.entries(), cx);
+            let feed = if replaying { Feed::Replay } else { Feed::Live };
+            self.transcript.sync(self.session.entries(), feed, cx);
             self.sync_older(cx);
             if replaced {
                 self.older_replayed(window, cx);
