@@ -51,9 +51,10 @@ mod tool_diff;
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
 #[cfg(not(target_family = "wasm"))]
-pub use bridge::BridgeTarget;
+pub use bridge::{redeem, BridgeRoute, BridgeTarget, PairError};
 pub use bridge::{
-    BridgeAddress, BridgePaste, BridgeRefusal, BridgeToken, LocalNetwork, Network, PasteProblem,
+    BridgeAddress, BridgePaste, BridgeRefusal, BridgeToken, LocalNetwork, Network, PairingCode,
+    PasteProblem,
 };
 pub use browser_step::{BrowserMark, BrowserStep, MarkAt};
 pub use child::{Child, ChildRole};

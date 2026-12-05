@@ -770,7 +770,7 @@ mod tests {
                     .filter_map(LocalNetwork::parse)
                     .collect(),
             },
-            ..RemoteMachine::bridge(MachineId::remote("devbox"), address)
+            ..RemoteMachine::bridge(MachineId::remote("devbox"), address, Vec::new())
         };
         settings.machines = vec![
             workstation,
