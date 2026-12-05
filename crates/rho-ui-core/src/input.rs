@@ -27,25 +27,31 @@ use rho_protocol::{
 use crate::options::mode_label;
 
 /// Names one open request within its session: the daemon's own request id
-/// (rho-protocol's `InputRequestId`), which it never reuses in a session
-/// while it has the session loaded. A request is named the same to every
-/// client, so a session's id with this one is enough to answer it from
-/// elsewhere, as from a notification.
+/// (rho-protocol's `InputRequestId`), the same for every client.
+///
+/// It is unique only while the daemon has the session loaded. The daemon
+/// numbers a session's requests from 0 each time it loads the session, as
+/// after unloading it while idle (`--unload-idle-after`), so a later
+/// request may carry the same number. An answer sent from elsewhere, as
+/// from a notification, must first check that the session's open request
+/// with this id is the one it was shown, such as by its title and form
+/// ([`InputRequest::title`], [`InputRequest::form`]). That check is needed
+/// until rho numbers requests uniquely across loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InputId(pub(crate) u64);
 
 impl InputId {
+    /// The request the daemon numbered `id`, as [`InputId::as_u64`] gave
+    /// it, kept outside this crate, as in a notification. It names a
+    /// request only while the daemon has its session loaded; see
+    /// [`InputId`].
+    pub fn from_daemon(id: u64) -> Self {
+        Self(id)
+    }
+
     /// The daemon's number for the request, as it sends it on the wire.
     pub fn as_u64(self) -> u64 {
         self.0
-    }
-}
-
-/// For an id the daemon sent that comes back from storage or a
-/// notification ([`InputId::as_u64`]).
-impl From<u64> for InputId {
-    fn from(id: u64) -> Self {
-        Self(id)
     }
 }
 
