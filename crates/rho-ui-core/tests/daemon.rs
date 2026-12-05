@@ -14,7 +14,7 @@ use rho_ui_core::{
         TUI_SESSION,
     },
     surface::{Node, SurfaceStore},
-    AgentSettings, Answer, Attachment, AuthStatus, BackgroundKind, BackgroundStatus,
+    AgentSettings, Answer, Answered, Attachment, AuthStatus, BackgroundKind, BackgroundStatus,
     BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch, BrowserWatched, Checkout,
     ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
     DaemonTarget, Detached, Entry, Form, Image, ImageFormat, JobActivity, LoginOutcome, ModelRef,
@@ -302,15 +302,12 @@ fn a_prompt_runs_a_turn_through_an_approval() {
         assert_eq!(choices[0].id(), "allow-once");
         assert_eq!(choices[0].kind(), ChoiceKind::Accept);
         let allow = choices[0].answer("");
-        daemon
-            .answer(session.id(), request.id(), &allow)
-            .await
-            .unwrap();
-        // A second answer finds the request closed, which is not an error.
-        daemon
-            .answer(session.id(), request.id(), &allow)
-            .await
-            .unwrap();
+        let first = daemon.answer(session.id(), request.id(), &allow).await;
+        assert_eq!(first, Ok(Answered::Taken));
+        // A second answer finds the request closed: not an error, but it
+        // says the answer went nowhere.
+        let second = daemon.answer(session.id(), request.id(), &allow).await;
+        assert_eq!(second, Ok(Answered::NotOpen));
 
         until(&mut events, &mut session, |s| !s.state().is_busy()).await;
         assert!(session.inputs().is_empty(), "the daemon closed the request");

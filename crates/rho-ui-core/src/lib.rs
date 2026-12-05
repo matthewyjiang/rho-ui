@@ -60,7 +60,7 @@ pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
 pub use connection::{Circumstances, ConnectionFailure, CONNECT_TIMEOUT, REDIAL_WAIT};
 pub use daemon::{
-    BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Daemon,
+    Answered, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Daemon,
     DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget,
     Detached, Enablement, Excerpt, ExcerptRole, HistoryError, HookEditError, HooksFileRead,
     IfExists, JobFeed, LeftSecret, Location, McpEditError, McpProbeError, McpSave, OutputError,
