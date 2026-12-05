@@ -16,7 +16,8 @@ use gpui_kit::{AppContext as _, Task};
 #[cfg(target_family = "wasm")]
 use rho_ui_core::ServerTarget;
 use rho_ui_core::{
-    BridgeAddress, BridgeRefusal, DaemonTarget, LocalNetwork, RestartCost, RhoInstall, SessionId,
+    BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonTarget, LocalNetwork, RestartCost,
+    RhoInstall, SessionId,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{BridgeTarget, Keychain, SshTarget};
@@ -420,6 +421,21 @@ pub(crate) enum MachineStatus {
     /// heard. rho-ui starts it again only when asked
     /// ([`DaemonAction::Connect`]).
     Stopped,
+}
+
+/// What rho-ui-core makes of a failed connection, for the views.
+impl From<ConnectionFailure> for MachineStatus {
+    fn from(failure: ConnectionFailure) -> Self {
+        match failure {
+            ConnectionFailure::OlderDaemon { cost } => Self::OlderDaemon { cost },
+            ConnectionFailure::OlderRho => Self::OlderRho,
+            ConnectionFailure::NewerDaemon => Self::NewerDaemon,
+            ConnectionFailure::Refused(refusal) => Self::Refused(refusal),
+            ConnectionFailure::NotBack(why) => Self::NotBack(why.into()),
+            ConnectionFailure::Failed(why) => Self::Failed(why.into()),
+            ConnectionFailure::Stopped => Self::Stopped,
+        }
+    }
 }
 
 /// How a machine's connection is doing, as its status dot and the words

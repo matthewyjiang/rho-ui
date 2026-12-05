@@ -373,16 +373,11 @@ mod native {
     #[cfg(keychain)]
     use crate::keychain::Keychain;
     use crate::{
+        connection::CONNECT_TIMEOUT,
         daemon::{handshake, DaemonError, Machine, Reach},
         exec,
         heartbeat::{self, Beating, Heartbeat, Monitored, Pulse},
     };
-
-    /// How long reaching the bridge may take: the TCP connection, TLS, and
-    /// the WebSocket upgrade, which starts the daemon there if none runs.
-    /// ssh's for its connection and key exchange (`ssh/connection.rs`),
-    /// which covers more round trips than these.
-    const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
     /// A daemon reached over its machine's WebSocket bridge.
     #[derive(Clone, Debug, PartialEq, Eq)]

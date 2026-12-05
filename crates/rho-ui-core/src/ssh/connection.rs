@@ -31,18 +31,11 @@ use super::{
     read_files,
 };
 use crate::{
+    connection::CONNECT_TIMEOUT,
     daemon::DaemonError,
     exec::io,
     heartbeat::{self, Beating, Heartbeat, Pulse},
 };
-
-/// How long reaching a host may take: the TCP connection and ssh's key
-/// exchange, not signing in, which may wait on the user to approve a key
-/// agent's signature. A host that doesn't answer would otherwise wait out
-/// the kernel's SYN retries (`tcp_syn_retries` = 6 here, about 127 s).
-/// OpenSSH's whole first connection to localhost, signing in included,
-/// took 2.6 s, so this is far past any host that answers.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How often to check a quiet connection is alive, and how many checks
 /// may go unanswered: a link that died, as when the laptop sleeps or

@@ -7,6 +7,7 @@ mod bridge;
 mod browser_step;
 mod child;
 mod completion;
+mod connection;
 mod daemon;
 mod exec;
 #[cfg(all(feature = "test-support", local))]
@@ -57,6 +58,7 @@ pub use bridge::{
 pub use browser_step::{BrowserMark, BrowserStep, MarkAt};
 pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
+pub use connection::{Circumstances, ConnectionFailure, CONNECT_TIMEOUT, REDIAL_WAIT};
 pub use daemon::{
     BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Daemon,
     DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget,

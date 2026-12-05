@@ -1,10 +1,11 @@
 //! An ssh link or a bridge's WebSocket that stalls or drops by itself, as
 //! on a plane's wifi or when a laptop sleeps: rho-ui dials the machine
 //! again, never starting a daemon, for as long as the network is what
-//! fails ([`REDIAL_WAIT`]), and the connection that gets through takes
-//! over ([`RhoApp::take_over`]). A bridge starts its daemon for any
-//! connection, a redial's too, so a bridge machine whose daemon crashed
-//! comes back with a fresh one rather than waiting for Retry.
+//! fails, by rho-ui-core's rules ([`REDIAL_WAIT`],
+//! [`DaemonError::is_network_failure`]), and the connection that gets
+//! through takes over ([`RhoApp::take_over`]). A bridge starts its daemon
+//! for any connection, a redial's too, so a bridge machine whose daemon
+//! crashed comes back with a fresh one rather than waiting for Retry.
 //! A stalled link stays meanwhile, and lets the fresh one go if it speaks
 //! first; a message sent while it is down waits, and goes once a
 //! connection follows its session again.
@@ -12,20 +13,10 @@
 use std::time::Duration;
 
 use gpui_kit::{Context, Task, Window};
-use rho_ui_core::{Daemon, DaemonError, DaemonEvents};
+use rho_ui_core::{Daemon, DaemonError, DaemonEvents, REDIAL_WAIT};
 
 use super::{pump, RhoApp};
 use crate::machines::{Down, Hold, MachineId, MachineStatus};
-
-/// How often rho-ui tries a machine again while the network fails its
-/// tries ([`DaemonError::Offline`]), counted from when each began. A try
-/// into a link that is down fails at once (no route, no name), and waits
-/// out the rest of this; or it dials until its connect's deadline, which
-/// puts a SYN on the link every second or few meanwhile (each second on
-/// Linux 6.8), and the next try follows at once, so a link that returns
-/// between them isn't left waiting a second more. A second bounds how
-/// often a dead link is tried.
-pub(crate) const REDIAL_WAIT: Duration = Duration::from_secs(1);
 
 /// What a redial does with a failure the network didn't cause, such as a
 /// daemon no longer running or a key refused.
@@ -67,7 +58,7 @@ impl RhoApp {
                     });
                     return;
                 }
-                Err(DaemonError::Offline(_)) => {
+                Err(error) if error.is_network_failure() => {
                     pause.await;
                     continue;
                 }
