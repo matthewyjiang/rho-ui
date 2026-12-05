@@ -47,10 +47,13 @@ pub enum StreamKind {
 /// What waits under a lead: the requests for the person, oldest first,
 /// then its workstreams at work, most pressing first, then those finished.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct LeadTree {
-    pub(super) asks: Vec<AskLine>,
-    pub(super) active: Vec<Stream>,
-    pub(super) done: Vec<Stream>,
+pub struct LeadTree {
+    /// The requests for the person, oldest first.
+    pub asks: Vec<AskLine>,
+    /// Its workstreams at work, most pressing first.
+    pub active: Vec<Stream>,
+    /// Its workstreams rho or the user marked Done.
+    pub done: Vec<Stream>,
 }
 
 /// The line in a lead's card over its workstreams rho or the user marked
@@ -166,6 +169,15 @@ impl Row {
         }
     }
 
+    /// What it comes to as a worker, by its pull request `pr`: on its own
+    /// as a workstream, or under its orchestrator in an Agents tab.
+    pub fn rollup(&self, pr: Option<PrState>) -> Rollup {
+        Rollup {
+            progress: pr.map(|pr| Progress::Pr(pr.number)),
+            phase: phase(self, &[], pr.as_slice(), StreamKind::Worker),
+        }
+    }
+
     /// Whether rho or the user marked it Done, and it has done nothing
     /// since. Unlike [`Row::away`], a session snoozed, or quiet a while,
     /// isn't.
@@ -236,6 +248,18 @@ impl SessionList {
             active,
             done,
         }
+    }
+
+    /// Lead `id`'s whole tree, whatever the search and the filter show, as
+    /// its Agents tab lists it; `None` for a session the list doesn't hold
+    /// on its own.
+    pub fn lead_tree(&self, id: &SessionKey) -> Option<LeadTree> {
+        let families = Families::of(&self.rows);
+        let top = self.rows.iter().position(|row| row.id == *id)?;
+        if families.starter(top).is_some() {
+            return None;
+        }
+        Some(self.tree_of(&families, top, |_| true, |_| true))
     }
 
     /// Pushes lead `top`'s tree under its row, of the sessions under it
@@ -314,13 +338,7 @@ impl SessionList {
         let head = &self.rows[stream.row];
         let workers: Vec<&Row> = stream.workers.iter().map(|&ix| &self.rows[ix]).collect();
         match stream.kind {
-            StreamKind::Worker => {
-                let own = pr(&head.id);
-                Rollup {
-                    progress: own.map(|pr| Progress::Pr(pr.number)),
-                    phase: phase(head, &[], own.as_slice(), stream.kind),
-                }
-            }
+            StreamKind::Worker => head.rollup(pr(&head.id)),
             StreamKind::Orchestrator => {
                 let prs: Vec<PrState> = workers.iter().filter_map(|row| pr(&row.id)).collect();
                 let merged = prs.iter().filter(|pr| pr.state == PullRequestState::Merged);

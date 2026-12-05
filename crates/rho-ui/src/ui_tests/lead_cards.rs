@@ -486,3 +486,64 @@ fn a_lead_card_fits_a_narrow_sidebar() {
         }
     });
 }
+
+/// An orchestrator's Agents tab lists its workers, each with its PR and
+/// what it comes to. A lead's lists its whole tree: what waits on the
+/// person, then each workstream over its workers; a needs-you row opens
+/// the asking session.
+#[test]
+fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
+    let (leads, plain) = busy();
+    let mut tree = open("lead-panel", WIDE_REMS, &leads, &plain);
+    let ui = &mut tree.ui;
+    ui.click_id(&row("o-picker"));
+    ui.wait_for_session("the orchestrator", |session| {
+        session.id().as_str() == "o-picker"
+    });
+    ui.toggle_panel_key();
+    if !ui.shown("agents") {
+        ui.click("open-surface-agents");
+    }
+    let workers = [
+        ("w-keys", "#307 · Needs you"),
+        ("w-docs", "#309 · Working"),
+        ("w-icons", "#310 · CI passed"),
+    ];
+    let item = |id: &str| format!("agents-item-local-{id}");
+    ui.wait_until("the orchestrator's workers", |window, _, _| {
+        workers
+            .iter()
+            .all(|(id, _)| is_visible(window, SharedString::from(item(id))))
+    });
+    for (worker, want) in workers {
+        let got = ui.label(format!("{}-rollup", item(worker)));
+        assert_eq!(got.as_deref(), Some(want), "{worker}");
+    }
+    ui.shot("orchestrator");
+
+    ui.click_id(&row("lead-ui"));
+    ui.wait_for_session("the lead", |session| session.id().as_str() == "lead-ui");
+    ui.wait_until("the lead's tree", |window, _, _| {
+        ["agents-needs-you", "agents-workstreams"]
+            .into_iter()
+            .chain(["agents-ask-local-w-fold-0", "agents-item-local-o-sidebar"])
+            .chain(["agents-item-local-w-cards"])
+            .all(|id| is_visible(window, id))
+    });
+    let rollup = ui.label("agents-item-local-o-sidebar-rollup");
+    assert_eq!(rollup.as_deref(), Some("1 of 4 merged · Needs you"));
+    ui.act(|window, _| {
+        let top = |id: &str| window.find(id.to_owned()).bounds().top();
+        let left = |id: &str| window.find(format!("{id}-title")).bounds().left();
+        assert!(top("agents-ask-local-w-fold-0") < top("agents-item-local-o-sidebar"));
+        assert!(top("agents-item-local-o-sidebar") < top("agents-item-local-w-cards"));
+        assert!(left("agents-item-local-w-cards") > left("agents-item-local-o-sidebar"));
+    });
+    ui.shot("lead");
+
+    // A needs-you row opens the asking worker.
+    ui.click("agents-ask-local-w-fold-0");
+    ui.wait_for_session("the asking worker", |session| {
+        session.id().as_str() == "w-fold" && session.waits_on_person()
+    });
+}

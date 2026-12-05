@@ -39,7 +39,9 @@ mod unseen;
 
 pub use family::{Counts, Family, FamilyMarks, Fold, FoldLine, SettledLine};
 use family::{Families, OnScreen};
-pub use lead_tree::{AskLine, DoneLine, Phase, PrState, Progress, Rollup, Stream, StreamKind};
+pub use lead_tree::{
+    AskLine, DoneLine, LeadTree, Phase, PrState, Progress, Rollup, Stream, StreamKind,
+};
 use shelf::Shelf;
 use unseen::Unseen;
 pub use unseen::UnseenChange;

@@ -1,6 +1,19 @@
 //! The Agents surface's view: it reads the sidebar's rows and the PRs each
-//! time it draws, and keeps its folded parts' state.
+//! time it draws, and keeps its folded part's state.
 
+use super::parts::{header_type, part, part_header, row};
+use super::{sections, Agent, Part, Stage};
+use crate::right_panel::{message, Surface};
+use rho_ui_core::Kind;
+
+use crate::{
+    machines::SessionKey,
+    pr_mark::state_icon,
+    pull_requests::PullRequests,
+    session_list::{AskLine, Rollup, Row, SessionList, Stream},
+    sidebar::{self, SidebarView},
+    work::Disclosure,
+};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{AccordionTrigger, TestSupportExt as _};
 use gpui_kit::component::{
@@ -9,54 +22,20 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, WeakEntity, Window,
-};
-use rho_ui_core::{Kind, LinkedPullRequest, PullRequestId};
-
-use super::parts::{header_type, note, part, part_header, row, watched_mark};
-use super::{pull_requests, sections, Agent, Opens, PrRow, Section, Stage};
-use crate::right_panel::{message, RightPanel, Surface};
-use crate::{
-    machines::SessionKey,
-    pr_mark::pr_mark,
-    pull_requests::{Mark, PullRequests},
-    sidebar::{self, SidebarView},
-    work::Disclosure,
+    div, relative, rems, AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Window,
 };
 
-/// What the row of a linked PR the daemon couldn't read says. Its Pull
-/// request surface says why.
-const UNREADABLE: &str = "Can't read this pull request";
-
-/// The pull requests' part's header.
-const PULL_REQUESTS: &str = "Pull requests";
-
-/// A part that starts folded under a header that counts it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fold {
-    /// The agents that are done ([`Stage::Finished`]).
-    Finished,
-    /// A lead's merged and closed PRs, which pile up over a release.
-    Merged,
-}
-
-impl Fold {
-    /// Its header's element ID.
-    fn id(self) -> &'static str {
-        match self {
-            Fold::Finished => Stage::Finished.id(),
-            Fold::Merged => "agents-merged",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Fold::Finished => Stage::Finished.label(),
-            Fold::Merged => "Merged",
-        }
-    }
+/// Each part's rows, from the session's children as they are now.
+#[derive(Default)]
+struct Rows {
+    needs_you: Vec<AnyElement>,
+    workstreams: Vec<AnyElement>,
+    in_progress: Vec<AnyElement>,
+    finished: Vec<AnyElement>,
+    /// How many agents and workstreams are finished, workers aside.
+    finished_count: usize,
 }
 
 /// Whether a folded part shows its rows, and its header, a Tab stop. It
@@ -79,17 +58,12 @@ impl Folded {
 /// The Agents surface of [`RightPanel`], for one session.
 pub(in crate::right_panel) struct AgentsSurface {
     session: SessionKey,
-    /// The session's kind: a lead's PRs show below its agents.
+    /// The session's kind: a lead's surface lists its tree.
     kind: Kind,
     /// Lists the session's children, and opens them.
     sidebar: Entity<SidebarView>,
     prs: Entity<PullRequests>,
-    /// Shows a PR linked to the lead in its Pull request surface.
-    // Called, not sent an event: showing a PR needs a window, and the
-    // panel makes this tab where it has none to subscribe with.
-    panel: WeakEntity<RightPanel>,
     finished: Folded,
-    merged: Folded,
     _subscriptions: [Subscription; 2],
 }
 
@@ -99,7 +73,6 @@ impl AgentsSurface {
         kind: Kind,
         sidebar: Entity<SidebarView>,
         prs: Entity<PullRequests>,
-        panel: WeakEntity<RightPanel>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let subscriptions = [
@@ -111,9 +84,7 @@ impl AgentsSurface {
             kind,
             sidebar,
             prs,
-            panel,
             finished: Folded::new(cx),
-            merged: Folded::new(cx),
             _subscriptions: subscriptions,
         }
     }
@@ -122,7 +93,13 @@ impl AgentsSurface {
     /// any, as "Agents · 5".
     pub(in crate::right_panel) fn label(&self, cx: &App) -> SharedString {
         let base = Surface::Agents.label();
-        match self.sidebar.read(cx).children_of(&self.session).count() {
+        match self
+            .sidebar
+            .read(cx)
+            .list()
+            .children_of(&self.session)
+            .count()
+        {
             0 => base.into(),
             count => format!("{base} · {count}").into(),
         }
@@ -141,169 +118,184 @@ impl AgentsSurface {
         self.sidebar.update(cx, |sidebar, cx| sidebar.open(id, cx));
     }
 
-    /// Shows PR `id`, linked to the lead, in the lead's Pull request
-    /// surface.
-    fn show_pull_request(&self, id: &PullRequestId, window: &Window, cx: &mut Context<'_, Self>) {
-        let _ = self
-            .panel
-            .update(cx, |panel, cx| panel.show_pull_request(id, window, cx));
-    }
-
     /// `agent`'s row: how it ends, its title, what it runs in, and what it
     /// is doing, as a child's row in the sidebar says them. It opens the
     /// agent.
-    fn render_agent(agent: &Agent<'_>, cx: &Context<'_, Self>) -> AnyElement {
+    fn render_agent(agent: &Agent, cx: &Context<'_, Self>) -> AnyElement {
         let row_id = SharedString::from(format!("agents-item-{}", agent.id));
         let ends = sidebar::ends_mark(&row_id, agent.child.role(), cx.theme()).into_any_element();
         let marks = sidebar::runtime_chip(&row_id, agent.runtime, cx.theme())
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
-        let state = agent
-            .status
-            .map(|status| sidebar::status_mark(&row_id, status, cx.theme()));
+        let state = match agent.pr {
+            Some(pr) => Some(sidebar::rollup_line(&row_id, pr.rollup, cx.theme())),
+            None => agent
+                .status
+                .map(|status| sidebar::status_mark(&row_id, status, cx.theme())),
+        };
         let id = agent.id.clone();
         row(&row_id, ends, agent.title.clone(), marks, state, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
             .into_any_element()
     }
+}
 
-    /// `pr`'s row: its mark and title, and at its end an eye while the
-    /// agent watches it; one the daemon couldn't read says so. It shows the PR where
-    /// [`Opens`] says.
-    fn render_pr(pr: PrRow<'_>, cx: &Context<'_, Self>) -> AnyElement {
-        let row_id = SharedString::from(format!("agents-pr-{}", pr.id));
-        let muted = cx.theme().muted_foreground;
-        let (lead, state) = if let Some(mark) = pr.read {
-            // The eye says "watched" apart, so every mark is as wide as
-            // its number and checks make it.
-            let unwatched = Mark {
-                watched: false,
-                ..mark
+impl AgentsSurface {
+    /// Each part's rows. A lead's surface lists its tree: the requests
+    /// under it that wait on the person, its workstreams, and its own
+    /// subagents by stage. Another session's lists its children by stage.
+    fn rows(&self, cx: &Context<'_, Self>) -> Rows {
+        let prs = self.prs.read(cx);
+        let list = self.sidebar.read(cx).list();
+        let mut rows = Rows::default();
+        let tree = (self.kind == Kind::Lead)
+            .then(|| list.lead_tree(&self.session))
+            .flatten();
+        let mut agents: Vec<Agent> = list
+            .children_of(&self.session)
+            .filter_map(|row| Agent::of(row, prs))
+            .collect();
+        if let Some(tree) = &tree {
+            agents.retain(|agent| agent.child.is_delegated());
+            rows.needs_you.extend(
+                tree.asks
+                    .iter()
+                    .map(|&line| Self::render_ask(list, line, cx)),
+            );
+            let streams = |streams: &[Stream]| -> Vec<AnyElement> {
+                streams
+                    .iter()
+                    .flat_map(|stream| Self::stream_rows(list, stream, prs, cx))
+                    .collect()
             };
-            let lead = div().text_xs().child(pr_mark(&unwatched, cx.theme()));
-            let eye = mark.watched.then(|| watched_mark(&row_id, cx));
-            (lead, eye)
-        } else {
-            let lead = div()
-                .text_color(muted)
-                .child(Icon::new(Lucide::GitPullRequest).xsmall());
-            (lead, Some(note(UNREADABLE, cx)))
-        };
-        let item = row(
-            &row_id,
-            lead.into_any_element(),
-            pr.title(),
-            Vec::new(),
-            state,
-            cx,
-        );
-        match pr.opens {
-            Opens::Lead => {
-                let id = pr.id.clone();
-                item.on_click(cx.listener(move |this, _, window, cx| {
-                    this.show_pull_request(&id, window, cx);
-                }))
-            }
-            Opens::Session(session) => {
-                let session = session.clone();
-                item.on_click(cx.listener(move |this, _, _, cx| this.open_session(&session, cx)))
+            rows.workstreams = streams(&tree.active);
+            rows.finished = streams(&tree.done);
+            rows.finished_count = tree.done.len();
+        }
+        for section in sections(&agents) {
+            let shown = section
+                .agents
+                .iter()
+                .map(|agent| Self::render_agent(agent, cx));
+            match section.stage {
+                Stage::NeedsYou => rows.needs_you.extend(shown),
+                Stage::InProgress => rows.in_progress.extend(shown),
+                Stage::Finished => {
+                    rows.finished_count += section.agents.len();
+                    rows.finished.extend(shown);
+                }
             }
         }
+        rows
+    }
+
+    /// The finished part's header over its `count` rows, which fold away
+    /// and back with it.
+    fn render_folded(
+        &self,
+        count: usize,
+        rows: Vec<AnyElement>,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let header = self.render_fold(count, window, cx);
+        part(Part::Finished.id(), header, self.finished.shows, |_, _| {
+            rows
+        })
+    }
+
+    /// A request under the lead that waits on the person: the question, and
+    /// at its right who asks. It opens the asking session.
+    fn render_ask(list: &SessionList, line: AskLine, cx: &Context<'_, Self>) -> AnyElement {
+        let asker = list.row_at(line.row);
+        let row_id = SharedString::from(format!("agents-ask-{}-{}", asker.id, line.ask));
+        let question = sidebar::question(&asker.asks[line.ask]);
+        let lead = div()
+            .text_color(cx.theme().warning)
+            .child(Icon::new(Lucide::CircleAlert).xsmall())
+            .into_any_element();
+        let who = div()
+            .id(SharedString::from(format!("{row_id}-asker")))
+            .test_support()
+            .aria_label(asker.display_title())
+            .min_w_0()
+            .max_w(relative(ASKER_SHARE))
+            .truncate()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(SharedString::from(asker.display_title()))
+            .into_any_element();
+        let id = asker.id.clone();
+        row(&row_id, lead, question, Vec::new(), Some(who), cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
+            .into_any_element()
+    }
+
+    /// `stream`'s row, its rollup at its right, then its workers' rows, set
+    /// in under it, each with its PR's number and what it comes to.
+    fn stream_rows(
+        list: &SessionList,
+        stream: &Stream,
+        prs: &PullRequests,
+        cx: &Context<'_, Self>,
+    ) -> Vec<AnyElement> {
+        let theme = cx.theme();
+        let head = list.row_at(stream.row);
+        let rollup = list.rollup(stream, |id| sidebar::pr_state(prs, id));
+        let glyph = glyph_mark(sidebar::stream_glyph(stream.kind), cx);
+        let head_row = Self::tree_row(head, glyph, rollup, cx);
+        let workers = stream.workers.iter().map(|&ix| {
+            let worker = list.row_at(ix);
+            let (lead, pr) = match prs.mark(&worker.id) {
+                Some(mark) => (
+                    state_icon(&mark, theme).into_any_element(),
+                    sidebar::pr_state(prs, &worker.id),
+                ),
+                None => (glyph_mark(Lucide::Circle, cx), None),
+            };
+            let row = Self::tree_row(worker, lead, worker.rollup(pr), cx);
+            div().pl(rems(NEST_REMS)).child(row).into_any_element()
+        });
+        std::iter::once(head_row).chain(workers).collect()
+    }
+
+    /// `session`'s row in a lead's tree: `lead`, its title and the runtime
+    /// it runs on, and its `rollup` at its right. It opens the session.
+    fn tree_row(
+        session: &Row,
+        lead: AnyElement,
+        rollup: Rollup,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let row_id = SharedString::from(format!("agents-item-{}", session.id));
+        let state = sidebar::rollup_line(&row_id, rollup, cx.theme());
+        let marks = sidebar::runtime_chip(&row_id, session.runtime, cx.theme())
+            .map(IntoElement::into_any_element)
+            .into_iter()
+            .collect();
+        let id = session.id.clone();
+        row(
+            &row_id,
+            lead,
+            session.display_title().into(),
+            marks,
+            Some(state),
+            cx,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)))
         .into_any_element()
     }
 }
 
 impl AgentsSurface {
-    /// `section`'s header over its rows. Only the finished part's header
-    /// folds them away ([`Self::render_folded`]).
-    fn render_section(
-        &self,
-        Section { stage, agents }: Section<'_, '_>,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        match stage {
-            Stage::Finished => self.render_folded(Fold::Finished, agents.len(), window, cx),
-            Stage::NeedsYou | Stage::InProgress => {
-                let header = part_header(stage.id(), stage.label(), cx);
-                let rows: Vec<AnyElement> = agents
-                    .into_iter()
-                    .map(|agent| Self::render_agent(agent, cx))
-                    .collect();
-                part(stage.id(), header, Disclosure::Open, |_, _| rows)
-            }
-        }
-    }
-
-    fn folded(&self, fold: Fold) -> &Folded {
-        match fold {
-            Fold::Finished => &self.finished,
-            Fold::Merged => &self.merged,
-        }
-    }
-
-    /// `fold`'s header over its `count` rows, which fold away and back with
-    /// it, built only while some of them show ([`Self::folded_rows`]).
-    fn render_folded(
-        &self,
-        fold: Fold,
-        count: usize,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let header = self.render_fold(fold, count, window, cx);
-        let view = cx.weak_entity();
-        let rows = move |_: &mut Window, cx: &mut App| {
-            (view.update(cx, |this, cx| this.folded_rows(fold, cx))).unwrap_or_default()
-        };
-        part(fold.id(), header, self.folded(fold).shows, rows)
-    }
-
-    /// `fold`'s rows, from the session's agents and PRs as they are now.
-    fn folded_rows(&self, fold: Fold, cx: &Context<'_, Self>) -> Vec<AnyElement> {
-        let prs = self.prs.read(cx);
-        let agents = self.agents(prs, cx);
-        match fold {
-            Fold::Finished => sections(&agents)
-                .into_iter()
-                .filter(|section| section.stage == Stage::Finished)
-                .flat_map(|section| section.agents)
-                .map(|agent| Self::render_agent(agent, cx))
-                .collect(),
-            Fold::Merged => pull_requests(&agents, self.linked(prs))
-                .into_iter()
-                .filter(|pr| pr.ended())
-                .map(|pr| Self::render_pr(pr, cx))
-                .collect(),
-        }
-    }
-
-    /// The session's agents, with their PRs from `prs`.
-    fn agents<'a>(&self, prs: &'a PullRequests, cx: &'a App) -> Vec<Agent<'a>> {
-        (self.sidebar.read(cx).children_of(&self.session))
-            .filter_map(|row| Agent::of(row, prs))
-            .collect()
-    }
-
-    /// The PRs linked to the session, from `prs`.
-    fn linked<'a>(&self, prs: &'a PullRequests) -> &'a [LinkedPullRequest] {
-        prs.of(&self.session)
-            .map_or(&[][..], |set| set.linked.as_slice())
-    }
-
-    /// "› Finished · 12": `fold`'s header over its `count` rows, which a
-    /// click, or Enter or Space while it has the keyboard, opens or folds.
-    fn render_fold(
-        &self,
-        fold: Fold,
-        count: usize,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let Folded { shows, focus } = self.folded(fold);
+    /// "› Finished · 12": the finished part's header over its `count`
+    /// rows, which a click, or Enter or Space while it has the keyboard,
+    /// opens or folds.
+    fn render_fold(&self, count: usize, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        let Folded { shows, focus } = &self.finished;
         let open = shows.is_open();
-        let label = format!("{} · {count}", fold.label());
+        let label = format!("{} · {count}", Part::Finished.label());
         let chevron = if open {
             IconName::ChevronDown
         } else {
@@ -311,7 +303,7 @@ impl AgentsSurface {
         };
         let foreground = cx.theme().foreground;
         let view = cx.weak_entity();
-        let header = AccordionTrigger::new(fold.id())
+        let header = AccordionTrigger::new(Part::Finished.id())
             .open(open)
             .track_focus(focus)
             .tab_index(0)
@@ -339,11 +331,7 @@ impl AgentsSurface {
             .child(label)
             .on_change(move |open, _, _, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    let folded = match fold {
-                        Fold::Finished => &mut this.finished,
-                        Fold::Merged => &mut this.merged,
-                    };
-                    folded.shows = if open {
+                    this.finished.shows = if open {
                         Disclosure::Open
                     } else {
                         Disclosure::Folded
@@ -358,29 +346,25 @@ impl AgentsSurface {
 impl Render for AgentsSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let (window, cx) = (&*window, &*cx);
-        let prs = self.prs.read(cx);
-        let agents = self.agents(prs, cx);
-        let prs = if self.kind == Kind::Lead {
-            pull_requests(&agents, self.linked(prs))
-        } else {
-            Vec::new()
-        };
-        let sections = sections(&agents);
-        if sections.is_empty() && prs.is_empty() {
+        let rows = self.rows(cx);
+        let open = [
+            (Part::NeedsYou, rows.needs_you),
+            (Part::Workstreams, rows.workstreams),
+            (Part::InProgress, rows.in_progress),
+        ]
+        .into_iter()
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|(shown, rows)| {
+            let header = part_header(shown.id(), shown.label(), cx);
+            part(shown.id(), header, Disclosure::Open, |_, _| rows)
+        });
+        let mut parts: Vec<AnyElement> = open.collect();
+        if rows.finished_count > 0 {
+            parts.push(self.render_folded(rows.finished_count, rows.finished, window, cx));
+        }
+        if parts.is_empty() {
             return message("No agents yet.", None);
         }
-        let (merged, open): (Vec<PrRow<'_>>, Vec<PrRow<'_>>) =
-            prs.into_iter().partition(|pr| pr.ended());
-        let open_part = (!open.is_empty()).then(|| {
-            let header = part_header("agents-pull-requests", PULL_REQUESTS, cx);
-            let rows: Vec<AnyElement> =
-                open.into_iter().map(|pr| Self::render_pr(pr, cx)).collect();
-            part("agents-pull-requests", header, Disclosure::Open, |_, _| {
-                rows
-            })
-        });
-        let merged_part = (!merged.is_empty())
-            .then(|| self.render_folded(Fold::Merged, merged.len(), window, cx));
         // Kit's scrollbar takes the scrolled element's ID: the list's, which
         // UI tests find, goes inside it.
         let list = v_flex()
@@ -389,13 +373,7 @@ impl Render for AgentsSurface {
             .gap_4()
             .px_4()
             .py_3()
-            .children(
-                sections
-                    .into_iter()
-                    .map(|section| self.render_section(section, window, cx)),
-            )
-            .children(open_part)
-            .children(merged_part);
+            .children(parts);
         div()
             .size_full()
             .overflow_y_scrollbar()
@@ -403,3 +381,17 @@ impl Render for AgentsSurface {
             .into_any_element()
     }
 }
+
+/// `glyph`, small and muted, to lead a row.
+fn glyph_mark(glyph: Lucide, cx: &App) -> AnyElement {
+    div()
+        .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(glyph).xsmall())
+        .into_any_element()
+}
+
+/// The most of a needs-you row who asks takes, after the question.
+const ASKER_SHARE: f32 = 0.4;
+
+/// How far a worker's row sits in from its workstream's.
+const NEST_REMS: f32 = 1.25;

@@ -1,11 +1,7 @@
 //! The pieces the Agents surface's parts, headers and rows are built of.
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    h_flex, list::ListItem, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, Sizable as _,
-    StyledExt as _,
-};
+use gpui_kit::component::{h_flex, list::ListItem, v_flex, ActiveTheme as _, StyledExt as _};
 use gpui_kit::{
     div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled, Window,
@@ -15,9 +11,6 @@ use crate::design::{self, space};
 use crate::fold::Folding;
 use crate::work::Disclosure;
 
-/// What a row's eye says, while the agent watches its PR.
-const WATCHED: &str = "Watched by the agent";
-
 /// `header` in a part header's type: small, bold and muted, over a gap.
 pub(super) fn header_type<E: Styled>(header: E, cx: &App) -> E {
     header
@@ -25,29 +18,6 @@ pub(super) fn header_type<E: Styled>(header: E, cx: &App) -> E {
         .text_xs()
         .font_semibold()
         .text_color(cx.theme().muted_foreground)
-}
-
-/// The eye that says the agent watches row `row_id`'s PR.
-pub(super) fn watched_mark(row_id: &str, cx: &App) -> AnyElement {
-    div()
-        .id(SharedString::from(format!("{row_id}-watched")))
-        .test_support()
-        .aria_label(WATCHED)
-        .tooltip(|window, cx| Tooltip::new(WATCHED).build(window, cx))
-        .flex_shrink_0()
-        .text_color(cx.theme().muted_foreground)
-        .child(Icon::new(Lucide::Eye).xsmall())
-        .into_any_element()
-}
-
-/// `text`, small and muted, at a row's right end.
-pub(super) fn note(text: &'static str, cx: &App) -> AnyElement {
-    div()
-        .flex_shrink_0()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child(text)
-        .into_any_element()
 }
 
 /// Row `id`, one line [`design::LIST_ROW`] tall whatever it holds: `lead`,

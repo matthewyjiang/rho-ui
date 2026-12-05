@@ -2691,13 +2691,13 @@ fn a_session_in_no_project_starts_in_a_scratch_folder() {
     });
 }
 
-/// A lead's panel starts on Agents, beside Brief. Agents lists the
-/// sessions the lead started, its finished part folded until its header
-/// opens it, then its pull requests, the merged ones folded as well; a
-/// session's row opens that session,
-/// whose panel offers Agents but not Brief. Coming back, the finished part
-/// is as the user left it. Brief reads the lead's `brief.md` again as its
-/// turn ends.
+/// A lead's panel starts on Agents, beside Brief. Agents lists the lead's
+/// workstreams, each with what it comes to, and those rho marked Done
+/// folded under a header that counts them until it opens them; it lists
+/// no pull requests of its own. A session's row opens that session, whose
+/// panel offers Agents but not Brief. Coming back, the finished part is as
+/// the user left it. Brief reads the lead's `brief.md` again as its turn
+/// ends.
 #[test]
 fn a_leads_panel_shows_its_agents_and_brief() {
     let (mut ui, _rho_home) = start_lead("lead-view");
@@ -2713,10 +2713,8 @@ fn a_leads_panel_shows_its_agents_and_brief() {
         );
     });
 
-    // In its first turn the lead writes its brief, starts a session that
-    // works and one whose PR merged, and links a PR open and the merged
-    // one.
-    let lead = SessionKey::local("new-2");
+    // In its first turn the lead writes its brief, and starts a session
+    // that works and one whose PR merged, which rho marks Done.
     let folder = ui.fake().cwd("new-2").expect("the lead's folder");
     let brief = "# Fix the parser\n\nOne session writes it, one tests it.\n";
     std::fs::write(folder.join("brief.md"), brief).expect("write the brief");
@@ -2724,21 +2722,21 @@ fn a_leads_panel_shows_its_agents_and_brief() {
         .start_session("new-2", "w1", "Write the parser", Started::Working);
     ui.fake()
         .start_session("new-2", "w2", "Test the parser", Started::Idle);
-    let pr = |number, title, state| {
-        let mut link = linked_pr("github.com", number, title, PullRequestLinkOrigin::Agent);
-        link.summary
-            .iter_mut()
-            .for_each(|summary| summary.state = state);
-        link
-    };
-    let open = pr(14, "Ship the parser", PullRequestState::Open);
-    let merged = pr(15, "Fix the lexer", PullRequestState::Merged);
+    let mut merged = linked_pr(
+        "github.com",
+        15,
+        "Fix the lexer",
+        PullRequestLinkOrigin::Agent,
+    );
+    merged
+        .summary
+        .iter_mut()
+        .for_each(|summary| summary.state = PullRequestState::Merged);
     ui.fake()
         .edit_pull_requests(&SessionKey::local("w2").id, |set| {
-            set.linked.push(merged.clone());
+            set.linked.push(merged);
         });
-    ui.fake()
-        .edit_pull_requests(&lead.id, |set| set.linked.extend([open, merged]));
+    ui.fake().set_mark("w2", &NewSessionMark::Done);
     // Its turn ends after the brief is written, which the panel reads.
     ui.wait_until("the approval card", |window, _, _| {
         is_visible(window, "approval-allow-once")
@@ -2752,41 +2750,35 @@ fn a_leads_panel_shows_its_agents_and_brief() {
     ui.wait_until("Agents showing, beside Brief", |window, cx, app| {
         is_visible(window, "agents") && app.panel_tabs(cx) == [Surface::Agents, Surface::Brief]
     });
-    let items = [
-        "agents-item-local-w1",
-        "agents-finished",
-        "agents-pr-acme/widgets#14",
-        "agents-merged",
-    ];
     let finished = "agents-item-local-w2";
-    let merged = "agents-pr-acme/widgets#15";
     // The daemon's jobs, polled each second, list the sessions it started.
     advance_until(&mut ui, Duration::from_secs(1), "the lead's agents", |ui| {
         ui.cx
             .update_window(ui.window, |_, window, _| {
-                items.iter().all(|id| is_visible(window, *id))
+                let shown = [
+                    "agents-workstreams",
+                    "agents-item-local-w1",
+                    "agents-finished",
+                ];
+                // The finished part starts folded.
+                shown.iter().all(|id| is_visible(window, *id)) && !is_visible(window, finished)
             })
             .expect("window is open")
     });
-    // The jobs also say which of them works, which the shot shows.
-    ui.wait_for_label("session-local-w1-rollup", "Working");
-    // The session whose PR merged is finished, folded under a header that
-    // counts it.
+    ui.wait_for_label("agents-item-local-w1-rollup", "Working");
     ui.wait_for_label("agents-finished", "Finished · 1");
-    ui.wait_for_label("agents-merged", "Merged · 1");
+    ui.wait_for_label("session-local-new-2-done", "1 done");
     ui.shot("agents");
 
-    // Each part starts folded: its header opens it, folds it, and opens it
-    // again.
-    for (header, row) in [("agents-finished", finished), ("agents-merged", merged)] {
-        for shows in [true, false, true] {
-            ui.click(header);
-            ui.settle();
-            ui.wait_until("the part to open or fold", |window, _, _| {
-                is_visible(window, row) == shows
-            });
-        }
+    // The finished part's header opens it, folds it, and opens it again.
+    for shows in [true, false, true] {
+        ui.click("agents-finished");
+        ui.settle();
+        ui.wait_until("the part to open or fold", |window, _, _| {
+            is_visible(window, finished) == shows
+        });
     }
+    ui.wait_for_label("agents-item-local-w2-rollup", "#15 · Merged");
     ui.shot("agents-finished-open");
 
     ui.click("panel-tab-brief");

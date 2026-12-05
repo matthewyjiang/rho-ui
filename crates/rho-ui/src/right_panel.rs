@@ -820,7 +820,9 @@ impl RightPanel {
             .iter()
             .filter(|(_, set)| !set.agents_offered)
             .map(|(key, set)| (key, set.kind.unwrap_or(Kind::Session)))
-            .filter(|(key, kind)| *kind == Kind::Lead || sidebar.children_of(key).next().is_some())
+            .filter(|(key, kind)| {
+                *kind == Kind::Lead || sidebar.list().children_of(key).next().is_some()
+            })
             .map(|(key, kind)| (key.clone(), kind))
             .collect();
         if due.is_empty() {
@@ -1186,8 +1188,8 @@ impl RightPanel {
     /// where there is none.
     fn agents_tab(&self, session: &SessionKey, kind: Kind, cx: &mut Context<'_, Self>) -> Tab {
         let (sidebar, prs) = (self.sidebar.clone(), self.prs.clone());
-        let (session, panel) = (session.clone(), cx.entity().downgrade());
-        Tab::Agents(cx.new(|cx| AgentsSurface::new(session, kind, sidebar, prs, panel, cx)))
+        let session = session.clone();
+        Tab::Agents(cx.new(|cx| AgentsSurface::new(session, kind, sidebar, prs, cx)))
     }
 
     /// Opens a tab for `view`, a side chat of `session`, the app made, and
