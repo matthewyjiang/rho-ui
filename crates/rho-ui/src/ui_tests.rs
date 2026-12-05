@@ -90,6 +90,7 @@ mod long_questions;
 mod machines;
 mod mcp;
 mod message_times;
+mod model_groups;
 mod models;
 mod older;
 mod onboarding;

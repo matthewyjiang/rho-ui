@@ -25,6 +25,7 @@
 //! [`SessionSettings::sync_started`], not in the answer, and the band says
 //! when a change to it waits for the turn.
 
+mod groups;
 mod model_list;
 mod panel;
 mod providers;
@@ -60,6 +61,7 @@ use crate::leads::Kind;
 use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
 use crate::rho_settings::{Loaded, RhoSettings};
+pub(crate) use groups::ModelGroups;
 pub(crate) use model_list::Scope;
 use model_list::{
     set_refresh, Catalog, Listing, ModelList, Pick, Runtimes, SearchRefresh, StartedRuntimes,
@@ -219,6 +221,8 @@ struct Listed {
 struct ModelPicker {
     list: Entity<ListState<ModelList>>,
     _subscription: Subscription,
+    /// Shows the groups again as the user arranges them, in any picker.
+    _groups: Subscription,
 }
 
 impl EventEmitter<SettingsEvent> for SessionSettings {}
@@ -792,6 +796,18 @@ impl SessionSettings {
         if self.picking != Picking::Own {
             self.set_picking(Picking::Own, window, cx);
         }
+        if let Some(picker) = &self.models {
+            let list = picker.list.clone();
+            // A drag the panel closed during never dropped.
+            let searching = list.update(cx, |list, cx| {
+                list.delegate_mut().end_drag(window, cx);
+                !list.delegate().query.is_empty()
+            });
+            // Folds made in another picker may have moved its rows.
+            if !searching {
+                select_checked(&list, window, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -1073,6 +1089,9 @@ fn new_model_picker(
         window,
         |this: &mut SessionSettings, list, event: &ListEvent, window, cx| match event {
             ListEvent::Confirm(ix) => {
+                if list.update(cx, |list, cx| list.delegate().toggle_at(*ix, cx)) {
+                    return;
+                }
                 let Some(pick) = list.read(cx).delegate().pick_at(*ix) else {
                     return;
                 };
@@ -1098,9 +1117,17 @@ fn new_model_picker(
             ListEvent::Select(_) => {}
         },
     );
+    let shown = list.clone();
+    let groups = cx.observe_global_in::<ModelGroups>(window, move |_, window, cx| {
+        shown.update(cx, |list, cx| {
+            list.delegate_mut().show(window, cx);
+            cx.notify();
+        });
+    });
     ModelPicker {
         list,
         _subscription: subscription,
+        _groups: groups,
     }
 }
 
