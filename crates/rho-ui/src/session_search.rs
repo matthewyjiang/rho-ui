@@ -20,10 +20,9 @@ use gpui_kit::{
     FontWeight, HighlightStyle, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     StyledText, Task, Window,
 };
-use rho_ui_core::{Daemon, ExcerptRole, Location, SearchHit, SearchPage};
+use rho_ui_core::{Daemon, ExcerptRole, Kind, Location, SearchHit, SearchPage};
 
 use crate::{
-    leads::Kind,
     machines::{MachineId, MachineTag, Machines, SessionKey},
     session_list::UNTITLED,
     time,

@@ -17,11 +17,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rho_ui_core::Host;
+use rho_ui_core::{Host, Kind};
 
 use crate::{
     folders::{self, NoHost, PathStyle, ReadError},
-    leads::Kind,
     workspaces::Workspace,
 };
 

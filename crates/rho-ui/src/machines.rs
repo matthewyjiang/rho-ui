@@ -5,7 +5,7 @@
 //! the sidebar lists the sessions of all of them side by side, each
 //! labelled with its machine.
 
-use std::{fmt, path::PathBuf, time::Duration};
+use std::time::Duration;
 
 #[cfg(not(target_family = "wasm"))]
 use futures::future::{BoxFuture, FutureExt as _, Shared};
@@ -17,7 +17,7 @@ use gpui_kit::{AppContext as _, Task};
 use rho_ui_core::ServerTarget;
 use rho_ui_core::{
     BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonTarget, LocalNetwork, RestartCost,
-    RhoInstall, SessionId,
+    RhoInstall,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{BridgeTarget, Keychain, SshTarget};
@@ -25,66 +25,7 @@ use web_time::{Instant, SystemTime};
 
 use crate::{forge::CliPaths, machine_icon::MachineIcon, time};
 
-/// Names a machine in the settings and the state database: [`LOCAL`] for
-/// this one, else the ID the settings give a remote machine, which stays
-/// as its address changes. An ssh machine's is its host when added.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct MachineId(SharedString);
-
-/// The ID of this machine. No remote machine may use it.
-pub(crate) const LOCAL: &str = "local";
-
-impl MachineId {
-    pub(crate) fn local() -> Self {
-        Self(LOCAL.into())
-    }
-
-    /// The remote machine of ID `id`.
-    pub(crate) fn remote(id: &str) -> Self {
-        Self(id.to_owned().into())
-    }
-
-    /// A new remote machine's ID: `base` with what the settings file can't
-    /// keep in an ID made a `-`, and a number after it when another
-    /// machine, for which `taken` says so, has it.
-    pub(crate) fn new_remote(base: &str, taken: impl Fn(&str) -> bool) -> Self {
-        let clean: String = base
-            .chars()
-            .map(|c| {
-                if c.is_whitespace() || c == '=' {
-                    '-'
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let clean = clean.trim_start_matches('-');
-        let clean = if clean.is_empty() { "machine" } else { clean };
-        let free = |id: &str| id != LOCAL && !taken(id);
-        let id = std::iter::once(clean.to_owned())
-            .chain((2..=u32::MAX).map(|n| format!("{clean}-{n}")))
-            .find(|id| free(id))
-            .expect("some number is free");
-        Self(id.into())
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// Whether this is the machine rho-ui runs on, whose files it can read
-    /// itself: to find a folder's git repository, or to offer the desktop's
-    /// folder chooser.
-    pub(crate) fn is_local(&self) -> bool {
-        self.0 == LOCAL
-    }
-
-    /// What the keychain keeps the bridge token of the machine as.
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn token_account(&self) -> String {
-        format!("bridge-token/{}", self.0)
-    }
-}
+pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 
 /// Why `id` can't name a remote machine in the settings file.
 pub(crate) fn id_problem(id: &str) -> Option<&'static str> {
@@ -94,19 +35,6 @@ pub(crate) fn id_problem(id: &str) -> Option<&'static str> {
         Some("an ID has no spaces or =")
     } else {
         None
-    }
-}
-
-/// For IDs read back from the state database.
-impl From<&str> for MachineId {
-    fn from(id: &str) -> Self {
-        Self(id.to_owned().into())
-    }
-}
-
-impl fmt::Display for MachineId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
     }
 }
 
@@ -744,7 +672,7 @@ impl Machines {
     /// What `id` is called; its ID once it is gone from the settings.
     pub(crate) fn label(&self, id: &MachineId) -> SharedString {
         self.get(id)
-            .map_or_else(|| id.0.clone(), |machine| machine.label.clone())
+            .map_or_else(|| id.as_str().into(), |machine| machine.label.clone())
     }
 
     /// What shows beside `id`'s label; its default once it is gone from
@@ -942,56 +870,6 @@ impl Machines {
             let fine = ready && entry.outage.is_none() && refused.is_empty();
             (!fine).then_some((&entry.machine.id, &entry.status, refused))
         })
-    }
-}
-
-/// A session on a machine. Session IDs are only unique within one daemon,
-/// and one daemon can be reached as two machines (`local` and `ssh
-/// localhost`), so the machine is part of every session's key.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct SessionKey {
-    pub(crate) machine: MachineId,
-    pub(crate) id: SessionId,
-}
-
-impl SessionKey {
-    pub(crate) fn new(machine: MachineId, id: SessionId) -> Self {
-        Self { machine, id }
-    }
-
-    /// For tests: session `id` on this machine.
-    #[cfg(test)]
-    pub(crate) fn local(id: &str) -> Self {
-        Self::new(MachineId::local(), SessionId::from(id))
-    }
-}
-
-/// `machine-id`, as element IDs use it.
-impl fmt::Display for SessionKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}-{}", self.machine, self.id)
-    }
-}
-
-/// A folder on a machine.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct Place {
-    pub(crate) machine: MachineId,
-    pub(crate) path: PathBuf,
-}
-
-impl Place {
-    pub(crate) fn new(machine: MachineId, path: impl Into<PathBuf>) -> Self {
-        Self {
-            machine,
-            path: path.into(),
-        }
-    }
-
-    /// For tests: `path` on this machine.
-    #[cfg(test)]
-    pub(crate) fn local(path: impl Into<PathBuf>) -> Self {
-        Self::new(MachineId::local(), path)
     }
 }
 

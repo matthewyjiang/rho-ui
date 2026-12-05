@@ -81,7 +81,7 @@ impl<'a> Agent<'a> {
         let pr = prs.mark(&row.id).filter(|_| !child.is_delegated());
         Some(Self {
             id: row.id.clone(),
-            title: row.display_title(),
+            title: row.display_title().into(),
             status: row.status(),
             child,
             runtime: row.runtime,

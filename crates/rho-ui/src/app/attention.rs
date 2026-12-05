@@ -122,11 +122,11 @@ impl RhoApp {
             let Some(row) = sidebar.rows().find(|row| row.id == id) else {
                 continue;
             };
-            let listed = called.iter().any(|called| called.row == row.element_id);
+            let listed = called.iter().any(|called| *called.row == *row.element_id);
             if Call::of(row.status()) == Some(call) && sends.sends(call) && !listed {
                 called.push(Called {
-                    row: row.element_id.clone(),
-                    title: row.title(),
+                    row: row.element_id.as_ref().into(),
+                    title: row.title().into(),
                     call,
                 });
             }
@@ -150,7 +150,7 @@ impl RhoApp {
             .sidebar
             .read(cx)
             .rows()
-            .find(|row| row.element_id == tag)
+            .find(|row| &*row.element_id == tag)
             .map(|row| row.id.clone());
         if let Some(id) = id {
             self.sidebar.update(cx, |sidebar, cx| sidebar.open(&id, cx));

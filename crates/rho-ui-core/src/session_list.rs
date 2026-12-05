@@ -35,8 +35,8 @@ mod family;
 pub mod shelf;
 mod unseen;
 
-use family::{Families, OnScreen};
 pub use family::{Counts, Family, FamilyMarks, Fold, FoldLine, SettledLine};
+use family::{Families, OnScreen};
 use shelf::Shelf;
 use unseen::Unseen;
 pub use unseen::UnseenChange;
@@ -825,11 +825,7 @@ impl SessionList {
     /// Replaces what `machine`'s child sessions are to the sessions that
     /// started them, as its daemon's jobs say, at work or at rest; before
     /// [`Self::set_jobs`] with the same listing.
-    pub fn set_children(
-        &mut self,
-        machine: &MachineId,
-        children: HashMap<SessionKey, Child>,
-    ) {
+    pub fn set_children(&mut self, machine: &MachineId, children: HashMap<SessionKey, Child>) {
         self.children.retain(|id, _| id.machine != *machine);
         self.children.extend(children);
     }
@@ -1446,10 +1442,7 @@ impl SessionList {
     /// The rows of `parent`'s children: the subagents it runs and the
     /// sessions it started itself, not those they started in turn, in the
     /// list's order, whatever the search and the filter show.
-    pub fn children_of<'a>(
-        &'a self,
-        parent: &'a SessionKey,
-    ) -> impl Iterator<Item = &'a Row> + 'a {
+    pub fn children_of<'a>(&'a self, parent: &'a SessionKey) -> impl Iterator<Item = &'a Row> + 'a {
         self.rows()
             .filter(move |row| row.parent_id() == Some(parent))
     }

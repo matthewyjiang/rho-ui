@@ -50,14 +50,13 @@ use gpui_kit::{
 };
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
-    Capability, Choices, Daemon, Engine, ModelChoice, ModelRef, OptionChange, PermissionMode,
+    Capability, Choices, Daemon, Engine, Kind, ModelChoice, ModelRef, OptionChange, PermissionMode,
     Runtime, RuntimeInfo, RuntimeModels, SessionId, SessionOptions, StartedSessionChange,
     StartedSessionDefaults, CONVERSATION_MODEL,
 };
 
 use crate::auths::{Auths, Read};
 use crate::design::{ghost_on_secondary, CHROME};
-use crate::leads::Kind;
 use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
 use crate::motion;
