@@ -56,7 +56,7 @@ Both have limits: Files won't open a file over 2 MiB or a binary one, and lists 
 
 **File paths in the transcript open in Files.** A path in a message or a tool call links to its file only if it's a file inside the session's folder or one of its added directories (a lead's projects), checked on the session's machine; other paths, folders, and anything in a code block stay plain text. A relative path is looked up in the session's folder first, then in each added directory in the order they were added, and links to the first file it finds. A reply's paths are checked once it's finished, so they turn into links a moment after it ends. `path:42` opens at line 42. Files lists only the session's folder, so a file in an added directory, or one `.gitignore` excludes, still opens, but the tree has no row to select.
 
-**A file link's right-click menu** also opens the file in this machine's app for its kind. A remote session's file opens as a copy, read whole from its machine into rho-ui's cache (`~/.cache/rho-ui/opened` on Linux and macOS, `%LOCALAPPDATA%\rho-ui\cache\opened` on Windows). The copy is read-only, as an edit to it would never reach the machine, and it stays there until you delete it; opening the same file again replaces it.
+**A file link's right-click menu** also opens the file in this machine's app for its kind. A remote session's file opens as a copy, read whole from its machine into rho-ui's cache (`~/.cache/rho-ui/opened` on Linux and macOS, `%LOCALAPPDATA%\rho-ui\cache\opened` on Windows). The copy is read-only, as an edit to it would never reach the machine. Opening the same file again replaces it, and rho-ui deletes a copy a day after it was made.
 
 ## Pull request
 

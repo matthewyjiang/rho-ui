@@ -6,7 +6,8 @@
 //! copy taking more than [`QUIET`] says how far along it is, with Cancel.
 //!
 //! The same file opened again replaces its copy, unless its copy is still
-//! on its way; copies of other files stay in the cache. Only the user can
+//! on its way. A copy stays in the cache for [`KEPT_FOR`], so the cache
+//! holds about a day's copies ([`prune_old_copies`]). Only the user can
 //! read them.
 
 use std::{
@@ -14,7 +15,7 @@ use std::{
     fmt,
     io::Write as _,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use futures::{channel::mpsc, StreamExt as _};
@@ -37,6 +38,12 @@ use crate::path_links::PathLinks;
 /// How long a copy goes before it shows how far along it is: a shorter one
 /// opens before the notice could be read. The user's call (2026-12-04).
 const QUIET: Duration = Duration::from_secs(1);
+
+/// How long a copy stays in the cache after it was made. A copy is opened
+/// at once, and its app reads it within seconds; a day more lets the app
+/// open it again from its recent files through the day, and keeps the
+/// cache to about a day's copies.
+const KEPT_FOR: Duration = Duration::from_hours(24);
 
 /// The copies on their way, by [`Copying::key`].
 #[derive(Default)]
@@ -120,6 +127,7 @@ pub(crate) fn open_copy(
     if !cx.default_global::<Copies>().0.insert(key.clone()) {
         return;
     }
+    prune_old_copies(cx);
     let target = folder.join(name.as_ref());
     let (progress, mut told) = mpsc::unbounded::<(u64, u64)>();
     let copy = cx.background_spawn({
@@ -171,6 +179,71 @@ pub(crate) fn open_copy(
         copying.notice = Some(notice);
         copying.task = Some(task);
     });
+}
+
+/// Removes the copies made more than [`KEPT_FOR`] ago from rho-ui's cache,
+/// in the background, as rho-ui starts and as it makes a copy: the cache
+/// keeps no copy of a file a day after it was last opened. Copies on their
+/// way stay.
+pub(crate) fn prune_old_copies(cx: &mut App) {
+    let Some(cache) = desktop::cache(cx) else {
+        return;
+    };
+    let Some(cutoff) = cutoff() else {
+        return;
+    };
+    let busy: Vec<PathBuf> = cx
+        .try_global::<Copies>()
+        .map(|copies| {
+            copies
+                .0
+                .iter()
+                .map(|key| PathBuf::from(key.as_ref()))
+                .collect()
+        })
+        .unwrap_or_default();
+    cx.background_spawn(async move { prune(&cache.join("opened"), cutoff, &busy) })
+        .detach();
+}
+
+/// When a copy made before goes: [`KEPT_FOR`] ago, on the clock that
+/// file times keep. The clock is read as a browser tab can read it.
+fn cutoff() -> Option<SystemTime> {
+    let since_epoch = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .ok()?;
+    SystemTime::UNIX_EPOCH
+        .checked_add(since_epoch)?
+        .checked_sub(KEPT_FOR)
+}
+
+/// Removes the copies' folders in `opened` last changed before `cutoff`, as
+/// a copy, or a copy replacing it, last changed its folder; but not those
+/// in `busy`. A folder that won't go, as one whose copy an app holds open
+/// on Windows, goes another time.
+fn prune(opened: &Path, cutoff: SystemTime, busy: &[PathBuf]) {
+    let Ok(folders) = std::fs::read_dir(opened) else {
+        return;
+    };
+    for folder in folders.flatten() {
+        let path = folder.path();
+        let old = folder
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|modified| modified < cutoff);
+        if old && !busy.contains(&path) {
+            let _ = remove_copies(&path);
+        }
+    }
+}
+
+/// Removes `folder`, a copy's, and the read-only copy in it.
+fn remove_copies(folder: &Path) -> std::io::Result<()> {
+    for file in std::fs::read_dir(folder)?.flatten() {
+        make_writable(&file.path())?;
+        std::fs::remove_file(file.path())?;
+    }
+    std::fs::remove_dir(folder)
 }
 
 /// Says why `name` couldn't be copied.
@@ -368,4 +441,40 @@ fn copy_folder(cache: &Path, machine: &str, path: &str) -> PathBuf {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     });
     cache.join("opened").join(format!("{hash:016x}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Copies older than the cutoff go, folder and all, read-only as they
+    /// are; newer ones and those on their way stay.
+    #[test]
+    fn only_old_copies_leave_the_cache() {
+        let cache = tempfile::tempdir().unwrap();
+        let opened = cache.path().join("opened");
+        let folder = |name: &str| {
+            let folder = opened.join(name);
+            private_folder(&folder).unwrap();
+            let copy = folder.join("report.pdf");
+            std::fs::write(&copy, b"pdf").unwrap();
+            let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&copy, permissions).unwrap();
+            folder
+        };
+        let (old, busy) = (folder("old"), folder("busy"));
+        let made = SystemTime::now();
+
+        prune(&opened, made - KEPT_FOR, &[]);
+        assert!(old.exists() && busy.exists(), "made just now");
+
+        prune(
+            &opened,
+            made + Duration::from_secs(60),
+            std::slice::from_ref(&busy),
+        );
+        assert!(!old.exists());
+        assert!(busy.join("report.pdf").exists(), "on its way");
+    }
 }
