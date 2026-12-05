@@ -26,8 +26,8 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
 
-pub use rho_protocol::BridgeToken;
-use rho_protocol::{BridgeUrl, Pairing, PairingError};
+use rho_protocol::{AnyPairing, BridgeUrl, PairingError};
+pub use rho_protocol::{BridgeToken, PairingCode};
 use url::Url;
 
 /// A bridge's address as the user gave it: `ws://` or `wss://`, a host, a
@@ -180,13 +180,13 @@ impl Network {
     }
 }
 
-/// What the user pasted to reach a bridge: the pairing string `rho daemon
-/// bridge setup` prints, or a token alone, from `rho daemon token rotate`,
-/// for a bridge run by hand. Read by rho's own [`Pairing`] and
-/// [`BridgeToken`].
+/// What the user pasted to reach a bridge: a pairing string, or a token
+/// alone, from `rho daemon token rotate`, for a bridge run by hand. Read by
+/// rho's own [`AnyPairing`] and [`BridgeToken`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BridgePaste {
-    /// A pairing string: everything needed to add the machine.
+    /// A version-1 pairing string, as `rho daemon bridge setup` prints:
+    /// everything needed to add the machine.
     Pairing {
         /// The bridge's address.
         address: BridgeAddress,
@@ -194,6 +194,17 @@ pub enum BridgePaste {
         token: BridgeToken,
         /// The machine's name, as it calls itself, without control
         /// characters; empty when it gave none.
+        name: String,
+    },
+    /// A version-2 pairing string (rho 3.12), which a client already
+    /// paired minted: a one-time code this device redeems on the bridge
+    /// for a token of its own ([`redeem`]).
+    Code {
+        /// The bridge's address.
+        address: BridgeAddress,
+        /// The one-time code.
+        code: PairingCode,
+        /// The machine's name, as [`Self::Pairing`]'s.
         name: String,
     },
     /// A token alone, which needs the bridge's address beside it.
@@ -207,33 +218,44 @@ impl BridgePaste {
     ///
     /// Why `text` reaches no bridge, in words for the user.
     pub fn read(text: &str) -> Result<Self, PasteProblem> {
-        match text.parse::<Pairing>() {
-            Ok(pairing) => Ok(Self::Pairing {
+        match text.parse::<AnyPairing>() {
+            Ok(AnyPairing::Token(pairing)) => Ok(Self::Pairing {
                 address: pairing.url.into(),
                 token: pairing.token,
-                name: pairing
-                    .name
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .collect::<String>()
-                    .trim()
-                    .to_owned(),
+                name: shown_name(&pairing.name),
+            }),
+            Ok(AnyPairing::Code(pairing)) => Ok(Self::Code {
+                address: pairing.url.into(),
+                code: pairing.code,
+                name: shown_name(&pairing.name),
             }),
             Err(PairingError::NotPairing) => text
                 .parse::<BridgeToken>()
                 .map(Self::Token)
                 .map_err(|_| PasteProblem::NotPairing),
-            Err(PairingError::Newer { .. }) => Err(PasteProblem::Newer),
+            // The second: a version rho-protocol reads, and rho-ui doesn't yet.
+            Err(PairingError::Newer { .. }) | Ok(_) => Err(PasteProblem::Newer),
             Err(_) => Err(PasteProblem::Damaged),
         }
     }
 
-    /// The token it carries.
-    pub fn token(&self) -> &BridgeToken {
+    /// The bridge's address, where a pairing string carries one.
+    pub fn address(&self) -> Option<&BridgeAddress> {
         match self {
-            Self::Pairing { token, .. } | Self::Token(token) => token,
+            Self::Pairing { address, .. } | Self::Code { address, .. } => Some(address),
+            Self::Token(_) => None,
         }
     }
+}
+
+/// A machine's name from a pairing string, which is pasted, so untrusted:
+/// without control characters.
+fn shown_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 /// Why pasted text reaches no bridge.
@@ -330,12 +352,16 @@ pub enum BridgeRefusal {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub use self::native::BridgeTarget;
-#[cfg(not(target_family = "wasm"))]
 pub(crate) use self::native::{connect, open, Wire};
+#[cfg(not(target_family = "wasm"))]
+pub use self::native::{BridgeRoute, BridgeTarget};
 
 #[cfg(lan_trust)]
 mod lan;
+#[cfg(not(target_family = "wasm"))]
+mod redeem;
+#[cfg(not(target_family = "wasm"))]
+pub use self::redeem::{redeem, PairError};
 #[cfg(not(target_family = "wasm"))]
 mod native {
     use std::{
@@ -379,82 +405,41 @@ mod native {
         heartbeat::{self, Beating, Heartbeat, Monitored, Pulse},
     };
 
-    /// A daemon reached over its machine's WebSocket bridge.
+    /// Where a bridge is, and what may carry a secret there: which private
+    /// networks `ws://` may cross, and for tests, which certificate
+    /// authorities `wss://` trusts beside the system's. A connection's
+    /// token goes so ([`BridgeTarget`]), and a one-time pairing code
+    /// ([`super::redeem`]).
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct BridgeTarget {
+    pub struct BridgeRoute {
         address: BridgeAddress,
-        token: Token,
         /// The private networks the user trusts `ws://` to cross.
         #[cfg(lan_trust)]
         trusted: Vec<LocalNetwork>,
         /// Certificate authorities `wss://` trusts beside the system's.
         #[cfg(feature = "test-support")]
         roots: Vec<CertificateDer<'static>>,
-        heartbeat: Heartbeat,
     }
 
-    /// Where a bridge's token comes from.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    enum Token {
-        /// The keychain keeps it, as `account`, and is read as each
-        /// connection opens.
-        #[cfg(keychain)]
-        Kept { keychain: Keychain, account: String },
-        /// The app keeps it, and handed it in.
-        Given(BridgeToken),
-    }
-
-    impl BridgeTarget {
-        /// The bridge at `address`, whose token `keychain` keeps as
-        /// `account`.
-        #[cfg(keychain)]
-        pub fn new(address: BridgeAddress, account: impl Into<String>, keychain: Keychain) -> Self {
-            Self::taking(
-                address,
-                Token::Kept {
-                    keychain,
-                    account: account.into(),
-                },
-            )
-        }
-
-        /// The bridge at `address`, which takes `token`: for an app that
-        /// keeps the token itself, as the iOS app does in its Keychain.
-        pub fn with_token(address: BridgeAddress, token: BridgeToken) -> Self {
-            Self::taking(address, Token::Given(token))
-        }
-
-        fn taking(address: BridgeAddress, token: Token) -> Self {
+    impl BridgeRoute {
+        /// The bridge at `address`, trusting no private network.
+        pub fn new(address: BridgeAddress) -> Self {
             Self {
                 address,
-                token,
                 #[cfg(lan_trust)]
                 trusted: Vec::new(),
                 #[cfg(feature = "test-support")]
                 roots: Vec::new(),
-                heartbeat: Heartbeat::DEFAULT,
             }
         }
 
-        /// One whose `ws://` may carry the token over `trusted`, private
-        /// networks that aren't loopback or Tailscale, which the user
-        /// trusts ([`BridgeRefusal::Untrusted`]).
+        /// One whose `ws://` may cross `trusted`, private networks that
+        /// aren't loopback or Tailscale, which the user trusts
+        /// ([`BridgeRefusal::Untrusted`]).
         #[cfg(lan_trust)]
         #[must_use]
         pub fn trusting(mut self, trusted: Vec<LocalNetwork>) -> Self {
             self.trusted = trusted;
-            self
-        }
-
-        /// As [`Self::new`], with a heartbeat that calls a connection
-        /// stalled after `stall_after` with nothing: for tests.
-        #[cfg(feature = "test-support")]
-        #[must_use]
-        pub fn with_stall_after(mut self, stall_after: Duration) -> Self {
-            self.heartbeat = Heartbeat {
-                probe_after: stall_after / 2,
-                stall_after,
-            };
             self
         }
 
@@ -471,6 +456,82 @@ mod native {
         /// Where the bridge listens.
         pub fn address(&self) -> &BridgeAddress {
             &self.address
+        }
+    }
+
+    impl From<BridgeAddress> for BridgeRoute {
+        fn from(address: BridgeAddress) -> Self {
+            Self::new(address)
+        }
+    }
+
+    /// A daemon reached over its machine's WebSocket bridge.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct BridgeTarget {
+        route: BridgeRoute,
+        token: Token,
+        heartbeat: Heartbeat,
+    }
+
+    /// Where a bridge's token comes from.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Token {
+        /// The keychain keeps it, as `account`, and is read as each
+        /// connection opens.
+        #[cfg(keychain)]
+        Kept { keychain: Keychain, account: String },
+        /// The app keeps it, and handed it in.
+        Given(BridgeToken),
+    }
+
+    impl BridgeTarget {
+        /// The bridge `route` leads to, whose token `keychain` keeps as
+        /// `account`.
+        #[cfg(keychain)]
+        pub fn new(
+            route: impl Into<BridgeRoute>,
+            account: impl Into<String>,
+            keychain: Keychain,
+        ) -> Self {
+            Self::taking(
+                route.into(),
+                Token::Kept {
+                    keychain,
+                    account: account.into(),
+                },
+            )
+        }
+
+        /// The bridge `route` leads to, which takes `token`: for an app
+        /// that keeps the token itself, as the iOS app does in its
+        /// Keychain.
+        pub fn with_token(route: impl Into<BridgeRoute>, token: BridgeToken) -> Self {
+            Self::taking(route.into(), Token::Given(token))
+        }
+
+        fn taking(route: BridgeRoute, token: Token) -> Self {
+            Self {
+                route,
+                token,
+                heartbeat: Heartbeat::DEFAULT,
+            }
+        }
+
+        /// As [`Self::new`], with a heartbeat that calls a connection
+        /// stalled after `stall_after` with nothing: for tests.
+        #[cfg(feature = "test-support")]
+        #[must_use]
+        pub fn with_stall_after(mut self, stall_after: Duration) -> Self {
+            self.heartbeat = Heartbeat {
+                probe_after: stall_after / 2,
+                stall_after,
+            };
+            self
+        }
+
+        /// Where the bridge listens.
+        pub fn address(&self) -> &BridgeAddress {
+            &self.route.address
         }
     }
 
@@ -541,7 +602,7 @@ mod native {
         let (client, notifications, hello) = handshake(
             stream,
             hello,
-            &format!("behind the bridge at {}", target.address),
+            &format!("behind the bridge at {}", target.address()),
             Reach::Bridge,
         )
         .await?;
@@ -558,14 +619,14 @@ mod native {
     pub(crate) async fn open(
         target: &BridgeTarget,
     ) -> Result<(FrameStream, Arc<Wire>), DaemonError> {
-        let address = &target.address;
+        let address = target.address();
         let token = read_token(target).await?;
         let addrs = resolve(address).await?;
-        check_network(target, addrs.clone()).await?;
+        check_network(&target.route, addrs.clone()).await?;
         let pulse = Arc::new(Pulse::new());
         let socket = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            upgrade(target, &addrs, &token, Arc::clone(&pulse)),
+            upgrade(&target.route, &addrs, &token, Arc::clone(&pulse)),
         )
         .await
         .map_err(|_| {
@@ -607,7 +668,7 @@ mod native {
     }
 
     /// The addresses `address`'s host resolves to.
-    async fn resolve(address: &BridgeAddress) -> Result<Vec<SocketAddr>, DaemonError> {
+    pub(super) async fn resolve(address: &BridgeAddress) -> Result<Vec<SocketAddr>, DaemonError> {
         let host = address.host();
         let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), address.port()))
             .await
@@ -632,18 +693,14 @@ mod native {
     /// [`BridgeRefusal::Cleartext`] or [`BridgeRefusal::Untrusted`]; or
     /// [`DaemonError::Offline`] while this machine can't tell which network
     /// it is on, as during an outage, which a redial asks again.
-    #[cfg_attr(
-        not(lan_trust),
-        expect(clippy::unused_async, reason = "only reading the LAN waits")
-    )]
-    async fn check_network(
-        target: &BridgeTarget,
+    pub(super) async fn check_network(
+        route: &BridgeRoute,
         addrs: Vec<SocketAddr>,
     ) -> Result<(), DaemonError> {
-        if target.address.is_secure() {
+        if route.address.is_secure() {
             return Ok(());
         }
-        let host = target.address.host();
+        let host = route.address.host();
         let networks = addrs.iter().map(|addr| Network::of(addr.ip()));
         if networks.clone().any(|network| network == Network::Public) {
             return Err(DaemonError::Bridge(BridgeRefusal::Cleartext { host }));
@@ -658,7 +715,7 @@ mod native {
         }
         #[cfg(lan_trust)]
         {
-            lan::check(&target.trusted, host, private).await
+            lan::check(&route.trusted, host, private).await
         }
         #[cfg(not(lan_trust))]
         {
@@ -674,14 +731,14 @@ mod native {
     type Socket = WebSocketStream<tokio_tungstenite::MaybeTlsStream<Monitored<TcpStream>>>;
 
     /// Opens TCP to one of `addrs`, then TLS for `wss://`, and upgrades to
-    /// a WebSocket at `target`'s address, with `token`.
+    /// a WebSocket at `route`'s address, with `token`.
     async fn upgrade(
-        target: &BridgeTarget,
+        route: &BridgeRoute,
         addrs: &[SocketAddr],
         token: &str,
         pulse: Arc<Pulse>,
     ) -> Result<Socket, DaemonError> {
-        let address = &target.address;
+        let address = &route.address;
         let stream = heartbeat::dial(addrs, pulse).await.map_err(|error| {
             DaemonError::Offline(format!("couldn't reach the bridge at {address}: {error}"))
         })?;
@@ -692,7 +749,10 @@ mod native {
         let bearer = HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| DaemonError::Bridge(BridgeRefusal::Token))?;
         request.headers_mut().insert(AUTHORIZATION, bearer);
-        let connector = address.is_secure().then(|| tls(target)).transpose()?;
+        let connector = address
+            .is_secure()
+            .then(|| tls(route).map(Connector::Rustls))
+            .transpose()?;
         match tokio_tungstenite::client_async_tls_with_config(request, stream, None, connector)
             .await
         {
@@ -701,7 +761,7 @@ mod native {
         }
     }
 
-    /// TLS for `target`'s `wss://`, whose certificate the OS checks as it
+    /// TLS for `route`'s `wss://`, whose certificate the OS checks as it
     /// checks its own connections' (`rustls-platform-verifier`, as rho's
     /// web client does): Security.framework on macOS and iOS, the system's
     /// trust store elsewhere. One configuration serves the process: where
@@ -709,28 +769,29 @@ mod native {
     /// blocks.
     #[cfg_attr(
         not(feature = "test-support"),
-        expect(unused_variables, reason = "only a test's target adds roots")
+        expect(unused_variables, reason = "only a test's route adds roots")
     )]
-    fn tls(target: &BridgeTarget) -> Result<Connector, DaemonError> {
+    pub(super) fn tls(route: &BridgeRoute) -> Result<Arc<rustls::ClientConfig>, DaemonError> {
         static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
         #[cfg(feature = "test-support")]
-        if !target.roots.is_empty() {
-            return tls_trusting(&target.roots);
+        if !route.roots.is_empty() {
+            return tls_trusting(&route.roots);
         }
         if let Some(config) = CONFIG.get() {
-            return Ok(Connector::Rustls(Arc::clone(config)));
+            return Ok(Arc::clone(config));
         }
         let config = tls_builder()?
             .with_platform_verifier()
             .map_err(tls_failed)?
             .with_no_client_auth();
-        let config = CONFIG.get_or_init(|| Arc::new(config));
-        Ok(Connector::Rustls(Arc::clone(config)))
+        Ok(Arc::clone(CONFIG.get_or_init(|| Arc::new(config))))
     }
 
     /// As [`tls`], trusting `roots` too: a test's CA.
     #[cfg(feature = "test-support")]
-    fn tls_trusting(roots: &[CertificateDer<'static>]) -> Result<Connector, DaemonError> {
+    fn tls_trusting(
+        roots: &[CertificateDer<'static>],
+    ) -> Result<Arc<rustls::ClientConfig>, DaemonError> {
         let builder = tls_builder()?;
         let provider = Arc::clone(builder.crypto_provider());
         let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(
@@ -742,7 +803,7 @@ mod native {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth();
-        Ok(Connector::Rustls(Arc::new(config)))
+        Ok(Arc::new(config))
     }
 
     /// A TLS client configuration on ring, russh's crypto backend too,
@@ -775,7 +836,7 @@ mod native {
                     .unwrap_or_default();
                 match response.status() {
                     StatusCode::UNAUTHORIZED => DaemonError::Bridge(BridgeRefusal::Token),
-                    StatusCode::FORBIDDEN if body.contains("Host") => {
+                    StatusCode::FORBIDDEN if refuses_host(&body) => {
                         DaemonError::Bridge(BridgeRefusal::Host {
                             name: address.host(),
                         })
@@ -793,6 +854,13 @@ mod native {
                 "couldn't open a WebSocket to the bridge at {address}: {other}"
             )),
         }
+    }
+
+    /// Whether the body of a bridge's 403 says it refused the address's
+    /// host name, as rho's does ("Host header is not allowed"), rather than
+    /// what was presented. rho says so in words alone.
+    pub(super) fn refuses_host(body: &str) -> bool {
+        body.contains("Host")
     }
 
     /// Carries the daemon's messages between `socket` and the stream rho's
@@ -888,13 +956,9 @@ mod native {
     mod tests {
         use super::*;
 
-        /// A bridge at `address`, with a token given.
-        fn target(address: &str) -> BridgeTarget {
-            let token = format!("{}{}", BridgeToken::PREFIX, "0a".repeat(32));
-            BridgeTarget::with_token(
-                BridgeAddress::parse(address).expect("an address"),
-                token.parse().expect("a bridge's token"),
-            )
+        /// The route to a bridge at `address`.
+        fn route(address: &str) -> BridgeRoute {
+            BridgeRoute::new(BridgeAddress::parse(address).expect("an address"))
         }
 
         /// `ws://` to a LAN address is refused until the user trusts the
@@ -907,11 +971,11 @@ mod native {
                 .build()
                 .expect("a runtime");
             let addrs = vec!["192.168.0.1:9".parse().expect("an address")];
-            let target = target("ws://192.168.0.1:9");
-            let checked = |target: BridgeTarget| {
-                runtime.block_on(async { check_network(&target, addrs.clone()).await })
+            let route = route("ws://192.168.0.1:9");
+            let checked = |route: BridgeRoute| {
+                runtime.block_on(async { check_network(&route, addrs.clone()).await })
             };
-            let network = match checked(target.clone()) {
+            let network = match checked(route.clone()) {
                 Err(DaemonError::Bridge(BridgeRefusal::Untrusted {
                     host,
                     network: Some(network),
@@ -921,12 +985,12 @@ mod native {
                 Err(DaemonError::Offline(_)) => return,
                 other => panic!("an untrusted network, not {other:?}"),
             };
-            assert!(checked(target.clone().trusting(vec![network.clone()])).is_ok());
+            assert!(checked(route.clone().trusting(vec![network.clone()])).is_ok());
             let elsewhere =
                 LocalNetwork::parse("192.168.0.0/24 via 02:00:00:00:00:01").expect("a network");
             assert_ne!(network, elsewhere);
             assert!(
-                checked(target.trusting(vec![elsewhere])).is_err(),
+                checked(route.trusting(vec![elsewhere])).is_err(),
                 "trust in another network with the same numbers"
             );
         }
@@ -969,7 +1033,7 @@ mod native {
             ] {
                 let addrs = vec![addr.parse().expect("an address")];
                 assert_eq!(
-                    runtime.block_on(check_network(&target(address), addrs)),
+                    runtime.block_on(check_network(&route(address), addrs)),
                     checked,
                     "{address}"
                 );
@@ -1009,20 +1073,24 @@ mod tests {
         }
     }
 
-    /// What each paste reads as: rho's pairing string, a token alone, or
-    /// why it is neither, said so the user can fix it.
+    /// What each paste reads as: rho's pairing string of either version, a
+    /// token alone, or why it is none, said so the user can fix it.
     #[test]
     fn a_paste_reads_as_a_pairing_string_or_a_token_alone() {
+        use rho_protocol::{CodePairing, Pairing};
+
         let token = format!("rho_daemon_{}", "0a".repeat(32));
-        let pairing = |url: &str, name: &str| {
-            Pairing::new(
-                url.parse().expect("a bridge's address"),
-                token.parse().expect("a bridge's token"),
-                name,
-            )
-            .to_string()
+        let url = || {
+            "ws://100.101.102.103:8766"
+                .parse()
+                .expect("a bridge's address")
         };
-        let paired = pairing("ws://100.101.102.103:8766", "dev\u{1b}[31mbox\n");
+        let paired = Pairing::new(
+            url(),
+            token.parse().expect("a bridge's token"),
+            "dev\u{1b}[31mbox\n",
+        )
+        .to_string();
         let Ok(BridgePaste::Pairing {
             address,
             token: read,
@@ -1036,6 +1104,21 @@ mod tests {
         assert_eq!(name, "dev[31mbox", "without control characters");
         assert_eq!(address.authority(), "100.101.102.103:8766");
 
+        let code = format!("rho_code_{}", "0b".repeat(16));
+        let coded = CodePairing::new(url(), code.parse().expect("a pairing code"), "devbox");
+        let Ok(BridgePaste::Code {
+            address,
+            code: read,
+            name,
+        }) = BridgePaste::read(&coded.to_string())
+        else {
+            panic!("a code's pairing string");
+        };
+        assert_eq!(
+            (address.as_str(), read.secret(), name.as_str()),
+            ("ws://100.101.102.103:8766/ws", code.as_str(), "devbox")
+        );
+
         assert!(
             matches!(BridgePaste::read(&format!(" {token}\n")), Ok(BridgePaste::Token(t)) if t.secret() == token)
         );
@@ -1046,7 +1129,7 @@ mod tests {
             "cut short"
         );
         assert_eq!(
-            problem(&paired.replacen("rho_pair_1_", "rho_pair_2_", 1)),
+            problem(&paired.replacen("rho_pair_1_", "rho_pair_3_", 1)),
             Some(PasteProblem::Newer)
         );
         for other in ["ws://100.101.102.103:8766", "rho_daemon_short", "hello"] {
