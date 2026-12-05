@@ -3,16 +3,17 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    collapsible::Collapsible, h_flex, list::ListItem, tooltip::Tooltip, v_flex, ActiveTheme as _,
-    Icon, Sizable as _, StyledExt as _,
+    h_flex, list::ListItem, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, Sizable as _,
+    StyledExt as _,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled,
+    StatefulInteractiveElement as _, Styled, Window,
 };
 
 use crate::design::{self, space};
+use crate::fold::Folding;
+use crate::work::Disclosure;
 
 /// What a row's eye says, while the agent watches its PR.
 const WATCHED: &str = "Watched by the agent";
@@ -89,14 +90,25 @@ pub(super) fn part_header(id: &'static str, label: &'static str, cx: &App) -> An
     header_type(header, cx).into_any_element()
 }
 
-/// A part of the surface: `header` over `rows`, if any.
-pub(super) fn part(header: AnyElement, rows: impl IntoIterator<Item = AnyElement>) -> AnyElement {
-    let rows: Vec<AnyElement> = rows.into_iter().collect();
-    let open = !rows.is_empty();
-    Collapsible::new()
-        .open(open)
-        .gap_0p5()
-        .child(header)
-        .when(open, |this| this.content(v_flex().gap_0p5().children(rows)))
-        .into_any_element()
+/// A part of the surface, `id`: `header` over `rows`, which fold away and
+/// back as `shows` says, and are built only while some of them show.
+pub(super) fn part(
+    id: &'static str,
+    header: AnyElement,
+    shows: Disclosure,
+    rows: impl FnOnce(&mut Window, &mut App) -> Vec<AnyElement> + 'static,
+) -> AnyElement {
+    let rows = Folding::new(
+        SharedString::from(format!("{id}-rows")),
+        shows,
+        |window, cx| {
+            let rows = rows(window, cx);
+            v_flex()
+                .pt_0p5()
+                .gap_0p5()
+                .children(rows)
+                .into_any_element()
+        },
+    );
+    v_flex().child(header).child(rows).into_any_element()
 }

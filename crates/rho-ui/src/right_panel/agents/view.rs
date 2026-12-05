@@ -13,7 +13,7 @@ use gpui_kit::{
     MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
     Subscription, WeakEntity, Window,
 };
-use rho_ui_core::PullRequestId;
+use rho_ui_core::{LinkedPullRequest, PullRequestId};
 
 use super::parts::{header_type, note, part, part_header, row, watched_mark};
 use super::{pull_requests, sections, Agent, Opens, PrRow, Section, Stage};
@@ -224,13 +224,15 @@ impl AgentsSurface {
         window: &Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let rows = agents
-            .into_iter()
-            .map(|agent| Self::render_agent(agent, cx));
         match stage {
-            Stage::Finished => self.render_folded(Fold::Finished, rows, window, cx),
+            Stage::Finished => self.render_folded(Fold::Finished, agents.len(), window, cx),
             Stage::NeedsYou | Stage::InProgress => {
-                part(part_header(stage.id(), stage.label(), cx), rows)
+                let header = part_header(stage.id(), stage.label(), cx);
+                let rows: Vec<AnyElement> = agents
+                    .into_iter()
+                    .map(|agent| Self::render_agent(agent, cx))
+                    .collect();
+                part(stage.id(), header, Disclosure::Open, |_, _| rows)
             }
         }
     }
@@ -242,18 +244,53 @@ impl AgentsSurface {
         }
     }
 
-    /// `fold`'s header over `rows`, which it counts, and which aren't built
-    /// while folded.
+    /// `fold`'s header over its `count` rows, which fold away and back with
+    /// it, built only while some of them show ([`Self::folded_rows`]).
     fn render_folded(
         &self,
         fold: Fold,
-        rows: impl ExactSizeIterator<Item = AnyElement>,
+        count: usize,
         window: &Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let header = self.render_fold(fold, rows.len(), window, cx);
-        let open = self.folded(fold).shows.is_open();
-        part(header, open.then_some(rows).into_iter().flatten())
+        let header = self.render_fold(fold, count, window, cx);
+        let view = cx.weak_entity();
+        let rows = move |_: &mut Window, cx: &mut App| {
+            (view.update(cx, |this, cx| this.folded_rows(fold, cx))).unwrap_or_default()
+        };
+        part(fold.id(), header, self.folded(fold).shows, rows)
+    }
+
+    /// `fold`'s rows, from the session's agents and PRs as they are now.
+    fn folded_rows(&self, fold: Fold, cx: &Context<'_, Self>) -> Vec<AnyElement> {
+        let prs = self.prs.read(cx);
+        let agents = self.agents(prs, cx);
+        match fold {
+            Fold::Finished => sections(&agents)
+                .into_iter()
+                .filter(|section| section.stage == Stage::Finished)
+                .flat_map(|section| section.agents)
+                .map(|agent| Self::render_agent(agent, cx))
+                .collect(),
+            Fold::Merged => pull_requests(&agents, self.linked(prs))
+                .into_iter()
+                .filter(|pr| pr.ended())
+                .map(|pr| Self::render_pr(pr, cx))
+                .collect(),
+        }
+    }
+
+    /// The session's agents, with their PRs from `prs`.
+    fn agents<'a>(&self, prs: &'a PullRequests, cx: &'a App) -> Vec<Agent<'a>> {
+        (self.sidebar.read(cx).children_of(&self.session))
+            .filter_map(|row| Agent::of(row, prs))
+            .collect()
+    }
+
+    /// The PRs linked to the session, from `prs`.
+    fn linked<'a>(&self, prs: &'a PullRequests) -> &'a [LinkedPullRequest] {
+        prs.of(&self.session)
+            .map_or(&[][..], |set| set.linked.as_slice())
     }
 
     /// "› Finished · 12": `fold`'s header over its `count` rows, which a
@@ -323,17 +360,9 @@ impl Render for AgentsSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let (window, cx) = (&*window, &*cx);
         let prs = self.prs.read(cx);
-        let agents: Vec<Agent<'_>> = self
-            .sidebar
-            .read(cx)
-            .children_of(&self.session)
-            .filter_map(|row| Agent::of(row, prs))
-            .collect();
-        let linked = prs
-            .of(&self.session)
-            .map_or(&[][..], |set| set.linked.as_slice());
+        let agents = self.agents(prs, cx);
         let prs = if self.kind == Kind::Lead {
-            pull_requests(&agents, linked)
+            pull_requests(&agents, self.linked(prs))
         } else {
             Vec::new()
         };
@@ -345,12 +374,14 @@ impl Render for AgentsSurface {
             prs.into_iter().partition(|pr| pr.ended());
         let open_part = (!open.is_empty()).then(|| {
             let header = part_header("agents-pull-requests", PULL_REQUESTS, cx);
-            part(header, open.into_iter().map(|pr| Self::render_pr(pr, cx)))
+            let rows: Vec<AnyElement> =
+                open.into_iter().map(|pr| Self::render_pr(pr, cx)).collect();
+            part("agents-pull-requests", header, Disclosure::Open, |_, _| {
+                rows
+            })
         });
-        let merged_part = (!merged.is_empty()).then(|| {
-            let rows = merged.into_iter().map(|pr| Self::render_pr(pr, cx));
-            self.render_folded(Fold::Merged, rows, window, cx)
-        });
+        let merged_part = (!merged.is_empty())
+            .then(|| self.render_folded(Fold::Merged, merged.len(), window, cx));
         // Kit's scrollbar takes the scrolled element's ID: the list's, which
         // UI tests find, goes inside it.
         let list = v_flex()

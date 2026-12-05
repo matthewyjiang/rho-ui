@@ -40,7 +40,7 @@ use gpui_kit::component::{
     list::{ListEvent, ListState},
     menu::{DropdownMenu as _, PopupMenuItem},
     popover::Popover,
-    Disableable as _, ElementExt as _, Sizable as _,
+    Disableable as _, ElementExt as _, Sizable as _, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -60,6 +60,7 @@ use crate::design::{ghost_on_secondary, CHROME};
 use crate::leads::Kind;
 use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
+use crate::motion;
 use crate::rho_settings::{Loaded, RhoSettings};
 pub(crate) use groups::ModelGroups;
 pub(crate) use model_list::Scope;
@@ -870,9 +871,11 @@ impl SessionSettings {
         let focus = list.focus_handle(cx);
         let weak = this.downgrade();
         let open = weak.clone();
+        // Kit's popover has no motion of its own: the panel draws its own
+        // surface, to rise into place with it.
         let popover = Popover::new("settings-panel")
             .anchor(Anchor::BottomRight)
-            .p(PANEL_INSET)
+            .appearance(false)
             .open(settings.open)
             .on_open_change(move |is_open, window, cx| {
                 let _ = open.update(cx, |this, cx| {
@@ -910,7 +913,13 @@ impl SessionSettings {
                     .dropdown_caret(true)
                     .disabled(panel.availability == Availability::Disabled),
             )
-            .content(move |_, window, cx| render_panel(&list, &options, &panel, &weak, window, cx));
+            .content(move |_, window, cx| {
+                let surface = div()
+                    .popover_style(cx)
+                    .p(PANEL_INSET)
+                    .child(render_panel(&list, &options, &panel, &weak, window, cx));
+                motion::enter("settings-panel-enter", surface, cx)
+            });
         Some(
             h_flex()
                 .min_w_0()

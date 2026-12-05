@@ -7,7 +7,7 @@ use gpui_kit::{App, Entity, ScrollHandle, SharedString, Subscription, WeakEntity
 use super::{
     agents::AgentsSurface, brief::BriefSurface, browser::BrowserSurface, context::ContextSurface,
     diff::DiffSurface, files::FilesSurface, history::HistorySurface, hooks::HooksSurface,
-    pull_request::PullRequestSurface, terminal::TerminalTab, Surface,
+    pull_request::PullRequestSurface, tab_mark::TabSpots, terminal::TerminalTab, Surface,
 };
 use crate::{leads::Kind, machines::Place, session_view::SessionView, workspaces::Workspaces};
 
@@ -141,6 +141,9 @@ pub(super) struct TabSet {
     pub(super) active: Option<TabKey>,
     /// Scrolls the header's tabs when more are open than fit.
     pub(super) scroll: ScrollHandle,
+    /// Where the header drew its tabs, which the selected tab's mark slides
+    /// between.
+    pub(super) spots: TabSpots,
     /// The number the next terminal tab gets.
     next_terminal: u32,
     /// The number the next side chat's tab gets.
@@ -163,6 +166,7 @@ pub(super) struct TabSet {
 impl TabSet {
     pub(super) fn new(view: &Entity<SessionView>, turns: Subscription, cx: &App) -> Self {
         let live = view.read(cx).live();
+        let mark = format!("panel-tab-mark-{}-{}", live.id.machine, live.id.id);
         Self {
             place: Place::new(live.id.machine, live.cwd),
             view: view.downgrade(),
@@ -170,6 +174,7 @@ impl TabSet {
             tabs: Vec::new(),
             active: None,
             scroll: ScrollHandle::new(),
+            spots: TabSpots::new(SharedString::from(mark)),
             next_terminal: 1,
             next_side_chat: 1,
             kind: None,
@@ -292,6 +297,7 @@ impl TabSet {
     /// the last tab left shows, or the list of surfaces when none is.
     pub(super) fn remove(&mut self, remove: impl Fn(TabKey) -> bool) {
         self.tabs.retain(|tab| !remove(tab.key()));
+        self.spots.forget_tabs(&remove);
         if self.active.is_some_and(&remove) {
             self.active = self.tabs.last().map(Tab::key);
         }
