@@ -160,7 +160,7 @@ cfg_aliases = "0.2"
 # the package's own. `test-support` turns `local` back on, for the fake
 # daemon's socket, so no test builds the iOS feature set: CI's bridge-only
 # job checks that with its first clippy step, which builds the library
-# alone, and the macOS jobs check it for `aarch64-apple-ios`.
+# alone, and its iOS job checks it for `aarch64-apple-ios`.
 [dev-dependencies]
 rho-ui-core = { path = ".", default-features = false, features = ["test-support"] }
 # A test CA, and TLS in front of the fake bridge, for `wss://`

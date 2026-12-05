@@ -42,7 +42,8 @@ env:
 # day, each after about 20 min queued. A PR is checked on Linux and
 # Windows; what breaks on macOS alone turns main red, for a fix PR. On
 # main, macOS starts beside the others rather than after Linux, so a run
-# takes as long as its slowest job, not Linux's and macOS's together.
+# takes as long as its slowest job, not Linux's and macOS's together. The
+# one macOS job a PR runs is `core-ios`, a check of rho-ui-core alone.
 #
 # Each job stops at 90 min, not GitHub's 6 h: about twice the slowest job
 # measured, a cold Windows build of 44 min (runs 46395969979, 46399343753);
