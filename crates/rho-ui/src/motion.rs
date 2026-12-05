@@ -15,9 +15,10 @@ use std::time::Duration;
 
 use gpui_kit::base::motion::{Easing, MotionStatus, Transition, TransitionState};
 use gpui_kit::component::{text::TextViewMotion, ActiveTheme as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Animation, AnimationElement, AnimationExt as _, AnyView, App, Div, ElementId, IntoElement,
-    ParentElement as _, Rems, StyleRefinement, Styled, Window,
+    div, Animation, AnimationElement, AnimationExt as _, AnyView, App, Div, ElementId, Hsla,
+    IntoElement, ParentElement as _, Rems, StyleRefinement, Styled, Window,
 };
 
 /// Where a pane that opens and shuts is headed.
@@ -25,6 +26,16 @@ use gpui_kit::{
 pub(crate) enum Toward {
     Open,
     Shut,
+}
+
+impl Toward {
+    /// How far open a pane is once there.
+    fn end(self) -> f32 {
+        match self {
+            Self::Open => 1.,
+            Self::Shut => 0.,
+        }
+    }
 }
 
 /// How a pane's last change of [`Toward`] plays.
@@ -48,45 +59,73 @@ pub(crate) struct Heading {
 /// How far a pane that opens and shuts is open, which moves over the
 /// theme's normal duration on its move curve. Its owner keeps it with the
 /// pane's state; whoever lays the pane out samples it once a frame, and the
-/// pane reads that sample ([`Self::last`]), as clones share it. A drag of
+/// pane reads that sample ([`Self::shown`]), as clones share it. A drag of
 /// the pane's edge changes its width, not this, so it never lags the
 /// pointer.
 #[derive(Clone, Default)]
 pub(crate) struct Openness {
-    state: TransitionState<f32>,
+    /// How wide, on the move curve.
+    width: TransitionState<f32>,
+    /// How far through the move, evenly in time: what the pane's parts
+    /// fade by ([`Shown::contents`], [`Shown::stand_in`]). The move curve
+    /// covers three quarters of the width in its first 67 ms, so fades
+    /// that followed the width would be over before the pane got there.
+    /// It rests when the width does, as a reversal can give the two
+    /// different durations, and the pane redraws only while its width
+    /// moves.
+    time: TransitionState<f32>,
     last: Rc<Cell<Option<Shown>>>,
 }
 
 impl Openness {
-    /// How far open the pane is this frame, as `heading` says. Asks for the
-    /// next frame while it moves. Its first sample is at rest.
-    pub(crate) fn sample(&self, heading: Heading, window: &mut Window, cx: &mut App) -> Shown {
-        let tokens = cx.theme().motion_tokens();
+    /// How far open the pane is this frame, as `heading` says, from `rest`
+    /// wide shut to `open` wide open. Asks for the next frame while it
+    /// moves. Its first sample is at rest.
+    pub(crate) fn sample(
+        &self,
+        heading: Heading,
+        widths: (Rems, Rems),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Shown {
+        let tokens = cx.theme().motion_tokens().clone();
         let duration = match heading.pace {
             Pace::Moves => tokens.duration_normal,
             Pace::Jumps => Duration::ZERO,
         };
-        let policy = Transition::new(duration).easing(tokens.easing_move.clone());
-        let target = match heading.toward {
-            Toward::Open => 1.,
-            Toward::Shut => 0.,
+        let target = heading.toward.end();
+        let mut sample = |state: &TransitionState<f32>, policy| {
+            let sampled = state.sample(target, policy, window, cx);
+            let moving = matches!(
+                sampled.status,
+                MotionStatus::Delayed | MotionStatus::Running
+            );
+            moving.then_some(sampled.value)
         };
-        let sampled = self.state.sample(target, policy, window, cx);
-        let moving = matches!(
-            sampled.status,
-            MotionStatus::Delayed | MotionStatus::Running
+        let open = sample(
+            &self.width,
+            Transition::new(duration).easing(tokens.easing_move),
         );
-        let shown = Shown {
-            open: if moving { sampled.value } else { target },
-            toward: heading.toward,
+        let through = sample(&self.time, Transition::new(duration).ease(|t| t));
+        let (rest, wide) = widths;
+        let shown = match open {
+            Some(open) => Shown {
+                open,
+                through: through.unwrap_or(target),
+                drawn: rest + (wide - rest) * open,
+                toward: heading.toward,
+                moving: true,
+            },
+            None => Shown::at_rest(heading.toward, widths),
         };
         self.last.set(Some(shown));
         shown
     }
 
-    /// This frame's sample, once the pane was laid out.
-    pub(crate) fn last(&self) -> Option<Shown> {
-        self.last.get()
+    /// This frame's sample, once the pane was laid out; before its first,
+    /// at rest `toward`, its width unknown and, at rest, unread.
+    pub(crate) fn shown(&self, toward: Toward) -> Shown {
+        (self.last.get()).unwrap_or_else(|| Shown::at_rest(toward, (Rems(0.), Rems(0.))))
     }
 }
 
@@ -101,35 +140,145 @@ impl fmt::Debug for Openness {
 pub(crate) struct Shown {
     /// From `0.`, shut, to `1.`, open: exactly one of those at rest.
     open: f32,
+    /// The same, evenly in time ([`Openness::time`]).
+    through: f32,
+    /// How wide its column is.
+    drawn: Rems,
     toward: Toward,
+    /// Whether its width is on its way open or shut.
+    moving: bool,
 }
 
+/// Where in a move, evenly in time from shut (`0.`) to open (`1.`), what
+/// stands in for a shut pane is gone. Shutting, the sidebar's rail fades in
+/// over the last 72 ms of 180, from when the pane is down to 7% of its
+/// width; opening, it fades out over the first 72 ms, as the pane gets 80%
+/// open. Any sooner and it would sit over the wide pane; much later and it
+/// would be all but a pop. Below a half, so halfway only the pane shows.
+const STAND_IN_GONE: f32 = 0.4;
+
+/// Where in a move, as [`STAND_IN_GONE`], an open pane's contents are gone,
+/// and whole. Shutting, they hold until 54 ms, as the pane slides down to a
+/// third of its width, and fade out by 162 ms, when 0.4% of it is left:
+/// none of them are left to vanish at the end. Opening, they fade in from
+/// 18 ms, as the pane is 16% open, until 126 ms, at 96%, so it is never a
+/// blank slab. They cross the rail from 18 to 72 ms of either.
+const CONTENTS: (f32, f32) = (0.1, 0.7);
+
 impl Shown {
+    /// At rest `toward`, `rest` wide shut and `open` wide open.
+    fn at_rest(toward: Toward, (rest, open): (Rems, Rems)) -> Self {
+        Self {
+            open: toward.end(),
+            through: toward.end(),
+            drawn: match toward {
+                Toward::Open => open,
+                Toward::Shut => rest,
+            },
+            toward,
+            moving: false,
+        }
+    }
+
     /// Whether the pane is drawn: while it opens, is open, or still shuts.
     pub(crate) fn is_drawn(self) -> bool {
         self.toward == Toward::Open || self.open > 0.
     }
 
-    /// How wide its column is, from `rest` wide shut to `open` wide open.
-    pub(crate) fn width(self, rest: Rems, open: Rems) -> Rems {
-        rest + (open - rest) * self.open
+    /// Whether it is on its way open or shut.
+    pub(crate) fn is_moving(self) -> bool {
+        self.moving
     }
+
+    /// The opacity of the open pane's contents while it moves, `None` at
+    /// rest, when they are whole.
+    pub(crate) fn fade(self) -> Option<f32> {
+        self.moving.then(|| self.contents())
+    }
+
+    /// How strongly the open pane's contents show, from `0.` to `1.`: they
+    /// fade as it shuts, and come in as it opens ([`CONTENTS`]).
+    pub(crate) fn contents(self) -> f32 {
+        let (gone, whole) = CONTENTS;
+        ((self.through - gone) / (whole - gone)).clamp(0., 1.)
+    }
+
+    /// How strongly what stands in for the shut pane shows, from `0.` to
+    /// `1.`: the sidebar's rail, the title bar's toggle for the right panel
+    /// ([`STAND_IN_GONE`]).
+    pub(crate) fn stand_in(self) -> f32 {
+        1. - (self.through / STAND_IN_GONE).clamp(0., 1.)
+    }
+
+    /// How wide its column is.
+    pub(crate) fn drawn(self) -> Rems {
+        self.drawn
+    }
+
+    /// How much, from `0.` to `1.`, of `room`, which what stands in for the
+    /// shut pane takes beside it, to keep: at least all that the pane's
+    /// column has given up, so what is beside both slides with the column's
+    /// edge and never past where it rests; and as much as the stand-in
+    /// shows ([`Self::stand_in`]), so it fades rather than is cut away
+    /// when the column, opening, takes its room in a frame.
+    pub(crate) fn room_kept(self, room: Rems) -> f32 {
+        let given_up = if self.moving {
+            (1. - self.drawn.0 / room.0).clamp(0., 1.)
+        } else {
+            0.
+        };
+        given_up.max(self.stand_in())
+    }
+}
+
+/// Which edge of its column a pane keeps: the one at the window's edge, so
+/// what is there stays put, under the pointer that toggled it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Anchor {
+    /// The column's start: the sidebar, at the window's left.
+    Start,
+    /// The column's end: the right panel, at the window's right.
+    End,
 }
 
 /// The column of a pane that opens and shuts, `shown` open, from `rest`
 /// wide shut to `open` wide open. While the pane is drawn, it is laid out
-/// `open` wide at the column's start and clipped by it, so its content
-/// doesn't reflow as it moves; shut, it is laid out `rest` wide. Its cached
-/// view draws anew each frame it moves, as its bounds and clip change, and
-/// so on the frame it comes to rest, when it reads [`Openness::last`].
-pub(crate) fn column(pane: AnyView, rest: Rems, open: Rems, shown: Shown) -> Div {
+/// `open` wide against the column's `anchor` edge and clipped by it, so its
+/// content doesn't reflow as it moves; shut, it is laid out `rest` wide.
+/// While it moves, the column draws the pane's border, in `edge`, on its
+/// other side, where the pane's own is clipped away. Its view draws anew
+/// each frame it moves, and is cached at rest, from the frame it comes to
+/// rest, when it reads [`Openness::shown`].
+pub(crate) fn column(
+    pane: AnyView,
+    (rest, open): (Rems, Rems),
+    shown: Shown,
+    anchor: Anchor,
+    edge: Hsla,
+) -> Div {
     let laid_out = if shown.is_drawn() { open } else { rest };
+    let pane = if shown.is_moving() {
+        div().w(laid_out).h_full().child(pane).into_any_element()
+    } else {
+        (pane.cached(StyleRefinement::default().w(laid_out).h_full())).into_any_element()
+    };
+    let line = div().absolute().inset_0().border_color(edge);
     div()
-        .w(shown.width(rest, open))
+        .relative()
+        .w(shown.drawn())
         .h_full()
         .flex_shrink_0()
         .overflow_hidden()
-        .child(pane.cached(StyleRefinement::default().w(laid_out).h_full()))
+        .map(|column| match anchor {
+            Anchor::Start => column.child(pane),
+            Anchor::End => column.child(div().absolute().top_0().right_0().h_full().child(pane)),
+        })
+        .when(shown.is_moving(), |column| {
+            column.child(match anchor {
+                Anchor::Start => line.border_r_1(),
+                Anchor::End => line.border_l_1(),
+            })
+        })
 }
 
 /// Plays the entrance of something that just came on `element`, keyed by

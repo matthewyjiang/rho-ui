@@ -65,6 +65,7 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
                 window.press("secondary-b", cx);
                 window.press("secondary-alt-b", cx);
             });
+            ui.settle();
         }
         settle_at(&mut ui, step);
         ui.act(|window, _| assert_parts_apart(window, name, step));

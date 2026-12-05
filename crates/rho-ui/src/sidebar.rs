@@ -62,7 +62,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, rems, size, Anchor, AnyElement, App, AppContext as _, Axis, ClipboardItem,
-    Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable as _, Hsla,
+    Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Rems,
     Render, ScrollStrategy, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
     Subscription, Task, WeakEntity, Window,
@@ -78,7 +78,7 @@ use crate::{
     machines::{
         self, DaemonAction, MachineId, MachineStatus, MachineTag, Machines, Place, SessionKey,
     },
-    motion::{Heading, Openness, Pace, Shown, Toward},
+    motion::{Heading, Openness, Pace},
     pr_mark::{mark_label, pr_mark},
     project_stack::{self, session_projects, session_workspaces, Naming, ProjectStack},
     projects::Projects,
@@ -2029,7 +2029,6 @@ fn footer_alert(id: String, title: String, why: SharedString) -> AnyElement {
 impl Render for SidebarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let muted = theme.muted_foreground;
         let frame = v_flex()
             .id("sidebar")
             .test_support()
@@ -2040,13 +2039,58 @@ impl Render for SidebarView {
             .border_r_1()
             .border_color(theme.sidebar_border);
         // Shutting, the open sidebar stays drawn while the app's column
-        // narrows over it; the rail shows once it is shut.
+        // narrows over it, its contents fading as the rail fades in over
+        // them; opening, the other way. The frame's color stays whole, as
+        // GPUI fades each layer apart: the faded parts show it, not
+        // what is behind.
         let (openness, heading) = self.layout.openness();
-        let drawn = (openness.last()).map_or(heading.toward == Toward::Open, Shown::is_drawn);
-        if !drawn {
+        let shown = openness.shown(heading.toward);
+        if !shown.is_drawn() {
             return frame.child(self.render_rail(window, cx));
         }
+        let rail = self.widths(cx).1;
+        // Drawn even while faded out, so a search focused as it opens
+        // takes keys from its first frame.
+        let contents = self
+            .render_open(window, cx)
+            .when_some(shown.fade(), Styled::opacity);
+        let stand_in = (shown.stand_in() > 0.).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(rail)
+                .opacity(shown.stand_in())
+                .child(self.render_rail(window, cx))
+        });
         frame
+            .child(contents)
+            .children(stand_in)
+            // [`crate::app::RhoApp`] follows the drag, as it lays out the
+            // row the sidebar sits in.
+            .child(
+                resize_handle::<ResizeSidebar, ResizeSidebar>("sidebar-edge", Axis::Horizontal)
+                    .inside(HandleEdge::Trailing)
+                    .on_drag(ResizeSidebar, |drag, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.new(|_| *drag)
+                    })
+                    .on_double_click(cx.listener(|this, _, _, cx| {
+                        this.layout.reset_width();
+                        cx.emit(SidebarEvent::Resized);
+                    })),
+            )
+    }
+}
+
+impl SidebarView {
+    /// The open sidebar's contents: its header, search, filters, list and
+    /// footer.
+    fn render_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .size_full()
             .child(Self::render_header(window, cx))
             .child(
                 // The header's inset, so the filter lines up under New session.
@@ -2077,20 +2121,6 @@ impl Render for SidebarView {
             })
             .child(self.render_list(window, cx))
             .child(self.render_footer(window, cx))
-            // [`crate::app::RhoApp`] follows the drag, as it lays out the
-            // row the sidebar sits in.
-            .child(
-                resize_handle::<ResizeSidebar, ResizeSidebar>("sidebar-edge", Axis::Horizontal)
-                    .inside(HandleEdge::Trailing)
-                    .on_drag(ResizeSidebar, |drag, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.new(|_| *drag)
-                    })
-                    .on_double_click(cx.listener(|this, _, _, cx| {
-                        this.layout.reset_width();
-                        cx.emit(SidebarEvent::Resized);
-                    })),
-            )
     }
 }
 
