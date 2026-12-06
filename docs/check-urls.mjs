@@ -3,8 +3,8 @@
 // - Every URL in old-urls.txt must resolve in docs/dist the way GitHub Pages
 //   resolves it: `/x/` to `x/index.html`, `/x` to the file `x`, else `x.html`,
 //   else the folder `x/` (`x/index.html`). A redirect page counts.
-// - Every page in docs/dist must be in old-urls.txt, so a new page joins the
-//   list the day it ships.
+// - Every page in docs/dist must be in old-urls.txt in both forms (`/x` and
+//   `/x.html`), so a new page joins the list the day it ships.
 // - Every file in docs/public must reach docs/dist byte for byte, so the
 //   install scripts and screenshots serve unchanged.
 // - Every link and `#anchor` inside the site must point at something in
@@ -54,8 +54,9 @@ const pages = [...files(dist)]
   .filter((name) => name.endsWith('.html') && !name.startsWith('_astro/'));
 const listed = new Set(urls);
 for (const name of pages) {
-  if (!listed.has(base + name)) {
-    errors.push(`${base}${name} is not in old-urls.txt: add it, and its form without .html`);
+  const forms = [base + name, base + name.replace(/(?:(?<=^|\/)index)?\.html$/, '')];
+  for (const url of forms.filter((form) => !listed.has(form))) {
+    errors.push(`${url} is not in old-urls.txt: add it`);
   }
 }
 

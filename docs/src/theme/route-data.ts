@@ -9,6 +9,6 @@ export const onRequest = defineRouteMiddleware(({ locals }) => {
     const key =
       attrs?.rel === 'canonical' ? 'href' : attrs?.property === 'og:url' ? 'content' : null;
     const url = key && attrs?.[key];
-    if (typeof url === 'string') attrs[key] = url.replace(/(index)?\.html$/, '');
+    if (typeof url === 'string') attrs[key] = url.replace(/(?:(?<=\/)index)?\.html$/, '');
   }
 });

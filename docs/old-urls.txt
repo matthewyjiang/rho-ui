@@ -1,5 +1,6 @@
 # Every URL the VitePress site served (built from 51898f8), checked against
 # docs/dist by check-urls.mjs. Add to this list; never remove from it.
+/rho-ui/404
 /rho-ui/404.html
 /rho-ui/architecture
 /rho-ui/architecture.html
