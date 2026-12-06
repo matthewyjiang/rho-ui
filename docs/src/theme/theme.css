@@ -1,0 +1,29 @@
+/* Minimal styling on Starlight's defaults: the sites' fonts and accent.
+   Dark is Starlight's base (:root); light overrides it. */
+:root {
+  --sl-font: 'Public Sans', ui-sans-serif, system-ui, sans-serif;
+  --sl-font-mono: 'Source Code Pro', ui-monospace, monospace;
+
+  --sl-color-accent-low: #3d1310;
+  --sl-color-accent: #ff5a4f;
+  --sl-color-accent-high: #ffc9c4;
+  /* Links and the primary button keep the accent itself, not its pale tint. */
+  --sl-color-text-accent: var(--sl-color-accent);
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #fbd5d1;
+  --sl-color-accent: #e63228;
+  --sl-color-accent-high: #7a120d;
+  --sl-color-text-accent: var(--sl-color-accent);
+}
+
+/* Mermaid diagrams (astro-mermaid renders them in the browser). */
+pre.mermaid {
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+  background: transparent;
+  border: 1px solid var(--sl-color-hairline);
+  padding: 1rem;
+}

@@ -1,0 +1,33 @@
+# Every URL the VitePress site served (built from 51898f8), checked against
+# docs/dist by check-urls.mjs. Add to this list; never remove from it.
+/rho-ui/404.html
+/rho-ui/architecture
+/rho-ui/architecture.html
+/rho-ui/guide/browser
+/rho-ui/guide/browser.html
+/rho-ui/guide/getting-started
+/rho-ui/guide/getting-started.html
+/rho-ui/guide/install
+/rho-ui/guide/install.html
+/rho-ui/guide/keys
+/rho-ui/guide/keys.html
+/rho-ui/guide/machines
+/rho-ui/guide/machines.html
+/rho-ui/guide/panel
+/rho-ui/guide/panel.html
+/rho-ui/guide/sessions
+/rho-ui/guide/sessions.html
+/rho-ui/guide/settings
+/rho-ui/guide/settings.html
+/rho-ui/guide/turns
+/rho-ui/guide/turns.html
+/rho-ui/icon.svg
+/rho-ui/
+/rho-ui/index.html
+/rho-ui/install.ps1
+/rho-ui/install.sh
+/rho-ui/shots/machines-listed.webp
+/rho-ui/shots/pull-request-pr.webp
+/rho-ui/shots/work-steps.webp
+/rho-ui/testing
+/rho-ui/testing.html

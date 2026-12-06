@@ -1,4 +1,6 @@
-# Keyboard shortcuts
+---
+title: Keyboard shortcuts
+---
 
 On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the menu bar lists them, with <kbd>Cmd</kbd>+<kbd>H</kbd> to hide and <kbd>Cmd</kbd>+<kbd>M</kbd> to minimize. Tooltips show the shortcut for your platform.
 
