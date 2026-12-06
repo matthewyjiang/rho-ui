@@ -28,6 +28,7 @@ use rho_ui_core::{
 
 use super::Transcript;
 use crate::design::{self, space};
+use crate::plain;
 use crate::pr_mark::{mark_label, pr_mark};
 use crate::pull_requests::Mark;
 use crate::rail::{Link, OpenHandler};
@@ -418,28 +419,7 @@ impl Transcript {
 /// first paragraph of prose, as plain text, past headings, lists and code.
 /// The card is a glance; the child's session holds the rest.
 pub(crate) fn excerpt(call: &ChildCall) -> Option<SharedString> {
-    first_paragraph(call.result()?.text.as_deref()?)
-}
-
-/// The first top-level paragraph of Markdown `text`, as plain text, read
-/// as Kit reads it. Text that panics the parser has none (see
-/// [`crate::figures::diagram_sources`]).
-fn first_paragraph(text: &str) -> Option<SharedString> {
-    let parsed =
-        std::panic::catch_unwind(|| markdown::to_mdast(text, &crate::figures::parse_options()));
-    let Ok(Ok(root)) = parsed else {
-        return None;
-    };
-    let paragraph = root
-        .children()?
-        .iter()
-        .find(|node| matches!(node, markdown::mdast::Node::Paragraph(_)))?;
-    let plain = paragraph
-        .to_string()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!plain.is_empty()).then(|| plain.into())
+    plain::lead(call.result()?.text.as_deref()?, plain::Lead::Paragraph)
 }
 
 /// Opens the child, as a click anywhere on its card does: a button, so
@@ -457,37 +437,4 @@ fn open_button(id: &SharedString, target: Link, label: &'static str, open: &Open
             cx.stop_propagation();
             open(&target, window, cx);
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::first_paragraph;
-
-    /// A card shows a result's first prose, whatever comes first: a
-    /// heading, code, or inline marks would read as noise at a glance.
-    #[test]
-    fn an_excerpt_is_the_first_prose_of_a_result() {
-        let cases = [
-            (
-                "Found it.\nIn two files.\n\nMore.",
-                Some("Found it. In two files."),
-            ),
-            (
-                "## Summary\n\n**14** callers in `src/`.",
-                Some("14 callers in src/."),
-            ),
-            (
-                "```rust\nfn a() {}\n```\nIt compiles.",
-                Some("It compiles."),
-            ),
-            (
-                "#12 is ready, see `__init__.py`.",
-                Some("#12 is ready, see __init__.py."),
-            ),
-            ("## Only a heading\n", None),
-        ];
-        for (text, want) in cases {
-            assert_eq!(first_paragraph(text).as_deref(), want, "{text:?}");
-        }
-    }
 }

@@ -37,8 +37,8 @@ use rho_protocol::display::{
     NotificationUrgency, Presentation, ToolFamily,
 };
 use rho_protocol::{
-    AnswerStop, CardTone, CompactionStatus, CompactionTrigger, EntryId, JobState, ReplayStart,
-    Resolution, Seq, SessionActivity, SessionAttachAnswer, SessionCall, SessionEvent,
+    AnswerStop, CardTone, CompactionStatus, CompactionTrigger, EntryId, JobState, MessageOrigin,
+    ReplayStart, Resolution, Seq, SessionActivity, SessionAttachAnswer, SessionCall, SessionEvent,
     SessionEventEnvelope, SessionOptions as WireOptions, SessionPullRequests, StreamId,
     ToolCallUpdate, TurnErrorKind, TurnOutcome,
 };
@@ -75,6 +75,8 @@ pub struct SessionUpdate {
     /// The saved entry the events before it show the conversation
     /// through, from a daemon that says.
     pub(crate) after_entry: Option<EntryId>,
+    /// Who wrote the event, a user message, when the person did not.
+    pub(crate) origin: Option<Origin>,
 }
 
 impl SessionUpdate {
@@ -86,6 +88,7 @@ impl SessionUpdate {
             at,
             notification,
             after_entry,
+            origin,
             ..
         } = envelope;
         let update = Self {
@@ -94,6 +97,7 @@ impl SessionUpdate {
             at: at.and_then(unix_millis),
             notification,
             after_entry,
+            origin: origin.map(Origin::from_wire),
         };
         (params.session.into(), update)
     }
@@ -502,13 +506,68 @@ impl ToolCall {
     }
 }
 
-/// What the user sent: Markdown text and what was attached to it.
+/// A user message: Markdown text and what was attached to it, from the
+/// person, or from whoever [`Self::origin`] names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserMessage {
     id: String,
     prompt: Prompt,
     steer: bool,
     arrived: Option<DateTime<Utc>>,
+    origin: Option<Origin>,
+}
+
+/// Who wrote a user message the person did not, as the daemon says. A
+/// daemon from before it says so marks no message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Another session sent it, with session control's prompt or steer.
+    Session {
+        /// The session that sent it.
+        id: SessionId,
+        /// Its title when it sent the message, if it had one.
+        title: Option<String>,
+    },
+    /// Rho wrote it.
+    Rho(RhoNotice),
+    /// A sender a newer daemon names that this client doesn't know: not the
+    /// person, but no one it can name.
+    Other,
+}
+
+impl Origin {
+    /// Who the daemon says wrote a message.
+    pub(crate) fn from_wire(origin: MessageOrigin) -> Self {
+        match origin {
+            MessageOrigin::Session { id, title, .. } => Self::Session {
+                id: id.into(),
+                title,
+            },
+            MessageOrigin::Rho { notice, .. } => Self::Rho(RhoNotice::from_wire(notice)),
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Why rho wrote a user message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RhoNotice {
+    /// It continues a turn a daemon restart cut short.
+    Restart,
+    /// It tells the session of something that happened outside its turns.
+    Notification,
+    /// A reason a newer daemon gives; still rho's.
+    Other,
+}
+
+impl RhoNotice {
+    fn from_wire(notice: rho_protocol::RhoNotice) -> Self {
+        match notice {
+            rho_protocol::RhoNotice::Restart => Self::Restart,
+            rho_protocol::RhoNotice::Notification => Self::Notification,
+            _ => Self::Other,
+        }
+    }
 }
 
 impl UserMessage {
@@ -537,6 +596,11 @@ impl UserMessage {
     /// When it arrived; see [`Notice::arrived`].
     pub fn arrived(&self) -> Option<DateTime<Utc>> {
         self.arrived
+    }
+
+    /// Who wrote it, when the person did not; `None` for the person's own.
+    pub fn origin(&self) -> Option<&Origin> {
+        self.origin.as_ref()
     }
 }
 
@@ -1822,6 +1886,7 @@ impl Session {
             at,
             notification,
             after_entry,
+            origin,
         } = update;
         self.seq = self.seq.max(seq);
         // The entries so far show the saved conversation through it, but
@@ -1863,7 +1928,7 @@ impl Session {
             }
         }
         let shown = self.entries.len();
-        let changed = self.apply_change(event, arrival, notification);
+        let changed = self.apply_change(event, arrival, notification, origin);
         if let Some(entry) = after {
             self.saved = Some(SavedPoint {
                 entry,
@@ -1918,13 +1983,15 @@ impl Session {
     }
 
     /// [`Self::apply_event`] once the attachment's place in the replay is
-    /// counted, with how it arrived and, for a notification card, what it
-    /// is about.
+    /// counted, with how it arrived and what the daemon sent beside it:
+    /// what a notification card is about, and who wrote a user message the
+    /// person did not.
     fn apply_change(
         &mut self,
         event: SessionEvent,
         arrival: Arrival,
         notification: Option<Box<NotificationInfo>>,
+        origin: Option<Origin>,
     ) -> Option<usize> {
         let arrived = arrival.time();
         self.open_turn(&event);
@@ -1950,6 +2017,7 @@ impl Session {
                     prompt: Prompt::from_wire(&content),
                     steer: is_steer,
                     arrived,
+                    origin,
                 }))
             }
             SessionEvent::AgentMessageChunk { .. } if self.turn.compacts => None,

@@ -150,13 +150,7 @@ pub(super) fn page(
     let first = fitting(conversation, entries, max_bytes);
     let events = conversation[entries[first].0.start..entries[last].0.end]
         .iter()
-        .map(|sent| {
-            let mut event = HistoryEvent::new(sent.event.clone());
-            event.at = sent.at;
-            event.notification.clone_from(&sent.notification);
-            event.after_entry.clone_from(&sent.after_entry);
-            event
-        })
+        .map(|sent| HistoryEvent::from(sent.clone()))
         .collect();
     let earlier = first.checked_sub(1).map(|before| entries[before].1.clone());
     Ok(SessionHistoryResponse::new(events, earlier))

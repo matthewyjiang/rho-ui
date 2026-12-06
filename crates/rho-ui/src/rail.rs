@@ -18,6 +18,13 @@
 //! does when one of its events does, never folds, routine rows and all
 //! (see [`places`]).
 //!
+//! A user message the person didn't write sits on the rail too, one row
+//! ([`Railed::Message`]), which never folds: one another session sent
+//! names it on a chip that opens it, and reads its first words in the
+//! body's color, as words for the reader; one rho wrote, as when it
+//! continues a turn a restart cut short, is a quiet row. Its row opens the
+//! whole message under it.
+//!
 //! Each card is one of the transcript's rows, so only the rows near the
 //! window are drawn: each draws its own stretch of the line, which meets
 //! its neighbors' as the rows touch. The transcript places a run's cards
@@ -30,7 +37,7 @@
 //! The rail and its dots are layout, drawn with GPUI's divs: GPUI Kit has
 //! no timeline element.
 
-use std::rc::Rc;
+use std::{borrow::Cow, rc::Rc};
 
 use chrono::{DateTime, Utc};
 use gpui_kit::assets::IconName as Lucide;
@@ -48,8 +55,8 @@ use gpui_kit::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window,
 };
 use rho_ui_core::{
-    Notice, NoticeTone, NotificationItem, NotificationOutcome, NotificationSubject, PullRequestId,
-    SessionId, Urgency,
+    Entry, Notice, NoticeTone, NotificationItem, NotificationOutcome, NotificationSubject, Origin,
+    PullRequestId, RhoNotice, SessionId, Urgency, UserMessage,
 };
 
 use crate::{
@@ -97,25 +104,80 @@ const TALLY_KINDS: usize = 3;
 /// The group a card's hover shows its chevron and its links through.
 const CARD_GROUP: &str = "rail-card";
 
-/// Whether a card that asks `urgency`, that of its most urgent row, may
-/// fold: only one that needs the reader never does.
-fn may_fold(urgency: Urgency) -> bool {
-    urgency != Urgency::NeedsYou
+/// What sits on the rail: a card rho sent, or a user message the person
+/// didn't write.
+#[derive(Clone, Debug)]
+pub(crate) enum Railed<'a> {
+    Card(&'a Notice),
+    Message {
+        message: &'a UserMessage,
+        /// Who wrote it.
+        origin: &'a Origin,
+        /// Its first words, as plain text ([`crate::plain::lead`]).
+        lead: SharedString,
+    },
 }
 
-/// What placing a card of a run takes: what it asks of the reader, and
-/// how many rows it draws.
+impl<'a> Railed<'a> {
+    /// `entry` on the rail, if it sits there: a card, or a message with an
+    /// origin, whose first words `lead` reads. The person's own message is
+    /// a bubble.
+    pub(crate) fn of(
+        entry: &'a Entry,
+        lead: impl FnOnce(&UserMessage) -> SharedString,
+    ) -> Option<Self> {
+        match entry {
+            Entry::Notice(notice) => Some(Self::Card(notice)),
+            Entry::User(message) => message.origin().map(|origin| Self::Message {
+                message,
+                origin,
+                lead: lead(message),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether it tells why rho went on to a turn of its own: a card rho
+    /// sent does; a plain notice or a message doesn't.
+    pub(crate) fn explains_wake(&self) -> bool {
+        match self {
+            Self::Card(notice) => notice.is_card(),
+            Self::Message { .. } => false,
+        }
+    }
+
+    /// Whether it may fold behind a run's fold row: a card unless it needs
+    /// the reader. A message never does: it opens a turn, whose header
+    /// would be left under the fold row.
+    fn may_fold(&self) -> bool {
+        match self {
+            Self::Card(notice) => notice.urgency() != Urgency::NeedsYou,
+            Self::Message { .. } => false,
+        }
+    }
+
+    /// How many rows it draws: a card's [`rows`], or a message's one.
+    fn rows(&self) -> usize {
+        match self {
+            Self::Card(notice) => rows(notice),
+            Self::Message { .. } => 1,
+        }
+    }
+}
+
+/// What placing a card of a run takes: whether it may fold, and how many
+/// rows it draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RunCard {
-    urgency: Urgency,
+    folds: bool,
     rows: usize,
 }
 
 impl RunCard {
-    pub(crate) fn of(notice: &Notice) -> Self {
+    pub(crate) fn of(railed: &Railed<'_>) -> Self {
         Self {
-            urgency: notice.urgency(),
-            rows: rows(notice),
+            folds: railed.may_fold(),
+            rows: railed.rows(),
         }
     }
 }
@@ -133,7 +195,7 @@ fn folded(cards: &[RunCard]) -> Vec<usize> {
     let (mut above, mut hidden) = (0, 0);
     let mut folds = Vec::new();
     for (at, card) in cards.iter().enumerate() {
-        if above >= FOLD_AFTER && may_fold(card.urgency) {
+        if above >= FOLD_AFTER && card.folds {
             folds.push(at);
             hidden += card.rows;
         }
@@ -227,11 +289,11 @@ pub(crate) type OpenHandler = Rc<dyn Fn(&Link, &mut Window, &mut App)>;
 pub(crate) type ToggleHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// One row of a card: one event it tells of, or its title from a rho that
-/// doesn't say.
+/// doesn't say; or a message's one row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Line<'a> {
-    /// The event in words.
-    pub(crate) text: &'a str,
+    /// The event in words, or a message's first line.
+    pub(crate) text: Cow<'a, str>,
     /// What the event asks of the reader: how loud its dot is, and its
     /// text's color.
     pub(crate) urgency: Urgency,
@@ -242,6 +304,18 @@ pub(crate) struct Line<'a> {
     outcome: Option<NotificationOutcome>,
     /// What clicking its subject opens.
     link: Option<Link>,
+    /// Who wrote it, for a message someone wrote to the reader: its words
+    /// read in the body's color.
+    speaker: Option<Speaker<'a>>,
+}
+
+/// Who wrote a message to the reader, as its row names them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Speaker<'a> {
+    /// Another session, named on a chip that opens it.
+    Session { name: Cow<'a, str>, id: SessionId },
+    /// Someone this client can't name.
+    Unnamed,
 }
 
 impl<'a> Line<'a> {
@@ -265,17 +339,60 @@ impl<'a> Line<'a> {
             _ => None,
         };
         Self {
-            text: &item.text,
+            text: Cow::Borrowed(&item.text),
             urgency,
             tone,
             outcome: Some(item.outcome),
             link,
+            speaker: None,
         }
     }
 
-    /// The pull request it is about, as its chip names it: `rho-ui#12`.
-    /// The owner is rarely what tells two apart.
+    /// The row of a message `origin` wrote, whose first words are `lead`.
+    fn of_message(origin: &'a Origin, lead: &SharedString) -> Self {
+        let rho = |text: &'static str| Self {
+            text: Cow::Borrowed(text),
+            urgency: Urgency::Routine,
+            tone: NoticeTone::Neutral,
+            outcome: None,
+            link: None,
+            speaker: None,
+        };
+        let words = |speaker| Self {
+            text: Cow::Owned(lead.to_string()),
+            urgency: Urgency::Notable,
+            tone: NoticeTone::Accent,
+            outcome: None,
+            link: None,
+            speaker: Some(speaker),
+        };
+        match origin {
+            Origin::Session { id, title } => {
+                let name = match title {
+                    Some(title) => Cow::Borrowed(title.as_str()),
+                    None => Cow::Owned(format!("Session {}", short_id(id.as_str()))),
+                };
+                words(Speaker::Session {
+                    name,
+                    id: id.clone(),
+                })
+            }
+            Origin::Rho(RhoNotice::Restart) => {
+                rho("Rho restarted and continued the interrupted turn")
+            }
+            Origin::Rho(RhoNotice::Notification) => rho("Rho told the session what happened"),
+            Origin::Rho(RhoNotice::Other) => rho("A message from rho"),
+            Origin::Other => words(Speaker::Unnamed),
+        }
+    }
+
+    /// What its chip names: the session that sent a message, or the pull
+    /// request it is about, `rho-ui#12`, as the owner is rarely what tells
+    /// two apart.
     pub(crate) fn chip(&self) -> Option<String> {
+        if let Some(Speaker::Session { name, .. }) = &self.speaker {
+            return Some(name.to_string());
+        }
         match &self.link {
             Some(Link::PullRequest { id, .. }) => Some(format!("{}#{}", id.name, id.number)),
             _ => None,
@@ -295,8 +412,30 @@ pub(crate) struct Card<'a> {
 }
 
 impl<'a> Card<'a> {
+    /// What entry `ix` draws on the rail: a card's rows, or a message's.
+    pub(crate) fn of(ix: usize, railed: &Railed<'a>) -> Self {
+        let card = match railed {
+            Railed::Card(notice) => Self::of_notice(ix, notice),
+            Railed::Message {
+                message,
+                origin,
+                lead,
+            } => Self {
+                key: SharedString::from(format!("message-{}", message.id())),
+                arrived: message.arrived(),
+                lines: vec![Line::of_message(origin, lead)],
+            },
+        };
+        debug_assert_eq!(
+            card.lines.len(),
+            railed.rows(),
+            "the rows the run is placed by"
+        );
+        card
+    }
+
     /// Entry `ix`'s card, on [`rows`] rows.
-    pub(crate) fn of(ix: usize, notice: &'a Notice) -> Self {
+    fn of_notice(ix: usize, notice: &'a Notice) -> Self {
         let mut lines: Vec<Line<'a>> = notice
             .items()
             .iter()
@@ -304,20 +443,26 @@ impl<'a> Card<'a> {
             .collect();
         if lines.is_empty() {
             lines.push(Line {
-                text: notice.title(),
+                text: Cow::Borrowed(notice.title()),
                 urgency: notice.urgency(),
                 tone: notice.tone(),
                 outcome: None,
                 link: None,
+                speaker: None,
             });
         }
-        debug_assert_eq!(lines.len(), rows(notice), "the rows the run is placed by");
         Self {
             key: card_key(ix, notice),
             arrived: notice.arrived(),
             lines,
         }
     }
+}
+
+/// The first eight characters of a session's id, which tell sessions
+/// apart as rho's own lists do.
+fn short_id(id: &str) -> &str {
+    id.char_indices().nth(8).map_or(id, |(end, _)| &id[..end])
 }
 
 /// What entry `ix`'s card's elements' IDs start with; see [`Card::key`].
@@ -343,6 +488,11 @@ pub(crate) struct CardRows<'a> {
     pub(crate) ends: Ends,
     pub(crate) body: Body,
     pub(crate) on_open: OpenHandler,
+    /// A message's moves along the session's tree: shown on the first row
+    /// while the pointer is on the card, and under its rows, the switcher
+    /// between its versions.
+    pub(crate) moves: Option<AnyElement>,
+    pub(crate) versions: Option<AnyElement>,
 }
 
 /// A card's body, which a click on any of its rows opens or closes.
@@ -379,6 +529,8 @@ impl CardRows<'_> {
             ends,
             body,
             on_open,
+            mut moves,
+            versions,
         } = self;
         let (toggle, mut detail) = match body {
             Body::None => (Toggle::None, None),
@@ -390,7 +542,8 @@ impl CardRows<'_> {
         for (n, line) in card.lines.iter().enumerate() {
             let first = n == 0;
             let last = n + 1 == count;
-            let row = line_row(card, n, line, marks(n), &toggle, &on_open, cx);
+            let moves = if first { moves.take() } else { None };
+            let row = line_row(card, n, line, marks(n), &toggle, &on_open, moves, cx);
             let line_ends = Ends {
                 first: ends.first && first,
                 last: ends.last && last,
@@ -421,12 +574,17 @@ impl CardRows<'_> {
             .group(CARD_GROUP)
             .w_full()
             .children(rows)
+            .children(versions)
             .into_any_element()
     }
 }
 
-/// Line `n` of `card`: its chip, its words, and on the first, the card's
-/// time. Clicking it opens or closes the card's body.
+/// Line `n` of `card`: its chip, its words, `moves` on hover, and on the
+/// first, the card's time. Clicking it opens or closes the card's body.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one row's parts, each drawn once; a struct would only name them again"
+)]
 fn line_row(
     card: &Card<'_>,
     n: usize,
@@ -434,13 +592,14 @@ fn line_row(
     marks: LineMarks,
     toggle: &Toggle,
     on_open: &OpenHandler,
+    moves: Option<AnyElement>,
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
     let theme = cx.theme();
     let key = &card.key;
-    // A failure or a question reads in the body text's color; the rest is
-    // muted.
-    let text = if line.urgency == Urgency::NeedsYou {
+    // A failure, a question, or someone's words read in the body text's
+    // color; the rest is muted.
+    let text = if line.urgency == Urgency::NeedsYou || line.speaker.is_some() {
         theme.foreground
     } else {
         theme.muted_foreground
@@ -463,31 +622,14 @@ fn line_row(
     } = marks;
     let chip_label = line.chip();
     let chip = chip_label.as_ref().map(|label| {
-        let tag = Tag::secondary()
-            .pill(theme)
-            .flex_none()
-            .font_family(theme.mono_font_family.clone())
-            .child(chip_marks.text(label.clone(), cx));
-        // Kit's Tag takes no clicks.
-        let chip = div()
-            .id(SharedString::from(format!("{key}-chip-{n}")))
-            .test_support()
-            .flex_none()
-            .child(tag);
-        match line.link.clone() {
-            Some(target) => {
-                let on_open = Rc::clone(on_open);
-                let open = unless_selecting(move |window, cx| on_open(&target, window, cx));
-                chip.cursor_pointer()
-                    .hover(|style| style.opacity(HOVER_OPACITY))
-                    .on_click(move |event, window, cx| {
-                        // The row's own click would open the body.
-                        cx.stop_propagation();
-                        open(event, window, cx);
-                    })
-            }
-            None => chip,
-        }
+        chip(
+            line,
+            format!("{key}-chip-{n}"),
+            label,
+            chip_marks,
+            on_open,
+            cx,
+        )
     });
     // A session opens from a button: it has no chip to click.
     let open_session = match &line.link {
@@ -507,7 +649,7 @@ fn line_row(
     };
     let label = match &chip_label {
         Some(chip) => format!("{chip} · {}", line.text),
-        None => line.text.to_owned(),
+        None => line.text.to_string(),
     };
     row_frame(cx)
         .id(SharedString::from(format!("{key}-line-{n}")))
@@ -519,9 +661,18 @@ fn line_row(
             div()
                 .min_w_0()
                 .truncate()
-                .child(text_marks.text(line.text.to_owned(), cx)),
+                .child(text_marks.text(line.text.to_string(), cx)),
         )
         .children(open_session)
+        .children(moves.map(|moves| {
+            // Its clicks are its own, not the row's, which would open the
+            // body.
+            on_hover(div())
+                .id(SharedString::from(format!("{key}-moves")))
+                .flex_none()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(moves)
+        }))
         .children(chevron)
         .when(n == 0, |row| {
             row.child(clock(format!("{key}-time"), card.arrived, cx))
@@ -531,6 +682,57 @@ fn line_row(
                 .hover(|style| style.bg(hovered(cx)))
                 .on_click(unless_selecting(move |window, cx| on_toggle(window, cx)))
         })
+}
+
+/// A line's chip, `label`, with its element ID `id`: the session that sent
+/// a message, or the pull request it is about; clicking it opens that.
+fn chip(
+    line: &Line<'_>,
+    id: String,
+    label: &str,
+    marks: Marks,
+    on_open: &OpenHandler,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let theme = cx.theme();
+    let label = marks.text(label.to_owned(), cx);
+    let tag = Tag::secondary().pill(theme).flex_none();
+    // A sender is a name, marked as a message's; a pull request, a ref.
+    let (tag, target) = match &line.speaker {
+        Some(Speaker::Session { id, .. }) => (
+            tag.child(
+                h_flex()
+                    .gap_1()
+                    .child(Icon::new(Lucide::MessageSquare).xsmall())
+                    .child(label),
+            ),
+            Some(Link::Session(id.clone())),
+        ),
+        _ => (
+            tag.font_family(theme.mono_font_family.clone()).child(label),
+            line.link.clone(),
+        ),
+    };
+    // Kit's Tag takes no clicks.
+    let chip = div()
+        .id(SharedString::from(id))
+        .test_support()
+        .flex_none()
+        .child(tag);
+    match target {
+        Some(target) => {
+            let on_open = Rc::clone(on_open);
+            let open = unless_selecting(move |window, cx| on_open(&target, window, cx));
+            chip.cursor_pointer()
+                .hover(|style| style.opacity(HOVER_OPACITY))
+                .on_click(move |event, window, cx| {
+                    // The row's own click would open the body.
+                    cx.stop_propagation();
+                    open(event, window, cx);
+                })
+        }
+        None => chip,
+    }
 }
 
 /// A card's chevron, `icon`, faint.
@@ -795,7 +997,10 @@ mod tests {
 
     /// A card of `urgency` that draws `rows` rows.
     fn card(urgency: Urgency, rows: usize) -> RunCard {
-        RunCard { urgency, rows }
+        RunCard {
+            folds: urgency != Urgency::NeedsYou,
+            rows,
+        }
     }
 
     /// The rule a run folds by: its first [`FOLD_AFTER`] rows always show,

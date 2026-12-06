@@ -1044,6 +1044,7 @@ impl Service for Fake {
         if state.holders == Holders::Named {
             features.insert(DaemonFeature::HeldQuestions);
         }
+        features.insert(DaemonFeature::MessageOrigins);
         if state.host.methods != HostMethods::Missing {
             features.insert(DaemonFeature::Host);
             features.insert(DaemonFeature::HostFs);

@@ -227,9 +227,9 @@ pub use server::{ServerLink, ServerTarget};
 pub use session::{
     Attached, CallLink, Checkout, ChildCall, ChildResult, Compaction, ContextSize, Continuity,
     Cursor, Deferred, Delay, Earlier, Entry, FetchedOutput, HistoryPage, Message, Notice,
-    NoticeTone, OutputKind, OutputRef, PendingSteer, PlanItem, PlanStatus, RetryReason, RunState,
-    Session, SessionSetup, SessionUpdate, SteerId, ToolCall, ToolContent, ToolKind, ToolStatus,
-    TurnId, Urgency, Usage, UserMessage, Wake, Worktree,
+    NoticeTone, Origin, OutputKind, OutputRef, PendingSteer, PlanItem, PlanStatus, RetryReason,
+    RhoNotice, RunState, Session, SessionSetup, SessionUpdate, SteerId, ToolCall, ToolContent,
+    ToolKind, ToolStatus, TurnId, Urgency, Usage, UserMessage, Wake, Worktree,
 };
 pub use session_tree::{Outlined, SessionTree, TreeRow, Versions};
 #[cfg(ssh)]

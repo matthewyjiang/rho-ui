@@ -1,9 +1,9 @@
 //! The transcript: a session's entries as rows in a scroller. Messages are
-//! drawn here; runs of tool calls and thoughts by [`crate::work`], and the
-//! cards rho sends between replies on a rail by [`crate::rail`]. Under each
-//! prompt, a header says "Working for 38s" while the turn runs; when it
-//! finishes, the same line says "Worked for" and the turn's working folds
-//! behind it. This owns what the user opened and folded, the turns'
+//! drawn here; runs of tool calls and thoughts by [`crate::work`]; and on a
+//! rail by [`crate::rail`], the cards rho sends between replies, with the
+//! user messages the person didn't write. Under each prompt, a header says
+//! "Working for 38s" while the turn runs; when it finishes, the same line
+//! says "Worked for" and the turn's working folds behind it. This owns what the user opened and folded, the turns'
 //! lengths, and the user messages' attachments, ready to draw.
 //!
 //! A message shows when it arrived on hover, if this client saw it arrive,
@@ -59,8 +59,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Notice, Row, SessionId, Step,
-    Timeline, ToolContent, UserMessage,
+    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Row, SessionId, Step, Timeline,
+    ToolContent, UserMessage,
 };
 
 use crate::design::CONTENT_WIDTH;
@@ -72,7 +72,8 @@ use crate::{
     parts::{self, Edit, Items, Place},
     path_links::{self, PathLinks},
     pictures::{self, PictureRead, Pictures},
-    rail::{self, Card},
+    plain,
+    rail::{self, Card, Railed},
     surface_view::Surfaces,
     turn_times::TurnTimes,
     usage,
@@ -353,6 +354,9 @@ pub(crate) struct Transcript {
     /// Per child's card drawn since its result came: the result's gist,
     /// read once rather than each frame.
     excerpts: RefCell<HashMap<usize, Option<SharedString>>>,
+    /// Per message on the rail, by its ID: its first words, read once
+    /// rather than each frame and each search.
+    leads: RefCell<HashMap<String, SharedString>>,
     /// Per turn: whether its folded working is open.
     worked: Vec<Disclosure>,
     /// Per turn: how long it took, for turns rho-ui watched. The daemon
@@ -431,6 +435,7 @@ impl Transcript {
             unfolded: HashSet::new(),
             placed: RefCell::default(),
             excerpts: RefCell::default(),
+            leads: RefCell::default(),
             worked: Vec::new(),
             took: Vec::new(),
             running: None,
@@ -524,6 +529,26 @@ impl Transcript {
             }
             _ => None,
         }
+    }
+
+    /// What message `ix` offers along the session's tree, as drawn now.
+    fn offer<'a>(
+        &'a self,
+        ix: usize,
+        entries: &[Entry],
+        on_move: &'a MoveHandler,
+    ) -> Option<Offer<'a>> {
+        let moves = match &self.refused {
+            Some(why) => Moves::Refused(why),
+            None if self.read == TreeRead::Current && self.running.is_none() => Moves::Live,
+            None => Moves::Waiting,
+        };
+        self.offered(ix, entries).map(|(marks, prompt)| Offer {
+            marks,
+            prompt,
+            moves,
+            on_move,
+        })
     }
 
     /// How `turn` stands to the rows of the session's tree, by what opens
@@ -860,14 +885,25 @@ impl Transcript {
 
     /// The rail row `row` shows, if it shows one, with its entry: a card,
     /// or a plain notice, which sits on the rail too ([`Notice::is_card`]).
-    fn card_at<'a>(&self, row: usize, entries: &'a [Entry]) -> Option<(usize, &'a Notice)> {
+    fn card_at<'a>(&self, row: usize, entries: &'a [Entry]) -> Option<(usize, Railed<'a>)> {
         let Row::Message(entry) = self.timeline.rows().get(row)? else {
             return None;
         };
-        match entries.get(*entry)? {
-            Entry::Notice(notice) => Some((*entry, notice)),
-            _ => None,
-        }
+        self.railed(entries.get(*entry)?)
+            .map(|railed| (*entry, railed))
+    }
+
+    /// `entry` on the rail, if it sits there ([`Railed::of`]).
+    fn railed<'a>(&self, entry: &'a Entry) -> Option<Railed<'a>> {
+        Railed::of(entry, |message| {
+            self.leads
+                .borrow_mut()
+                .entry(message.id().to_owned())
+                .or_insert_with(|| {
+                    plain::lead(message.text(), plain::Lead::Words).unwrap_or_default()
+                })
+                .clone()
+        })
     }
 
     /// The rows of the run of cards around `row`: the cards between two
@@ -911,7 +947,7 @@ impl Transcript {
             && (0..row)
                 .rev()
                 .map_while(|above| self.card_at(above, entries))
-                .any(|(_, notice)| notice.is_card())
+                .any(|(_, railed)| railed.explains_wake())
     }
 
     /// Forgets what it built for entries from `from` on, which went or
@@ -1489,7 +1525,9 @@ impl Transcript {
         };
         match drawn {
             Row::Message(entry) => match &entries[*entry] {
-                Entry::Notice(_) => self.render_card(row, *entry, entries, handlers, cx),
+                railed if self.railed(railed).is_some() => {
+                    self.render_card(row, *entry, entries, handlers, cx)
+                }
                 Entry::Wake(wake) => {
                     let titles: Vec<_> = (wake.children(entries))
                         .map(|call| child_card::title(call, self.linked(call)))
@@ -1518,19 +1556,7 @@ impl Transcript {
                         links: &self.links,
                         phase,
                     };
-                    let moves = match &self.refused {
-                        Some(why) => Moves::Refused(why),
-                        None if self.read == TreeRead::Current && self.running.is_none() => {
-                            Moves::Live
-                        }
-                        None => Moves::Waiting,
-                    };
-                    let offer = self.offered(*entry, entries).map(|(marks, prompt)| Offer {
-                        marks,
-                        prompt,
-                        moves,
-                        on_move: &handlers.moves,
-                    });
+                    let offer = self.offer(*entry, entries, &handlers.moves);
                     let row = render_message(message, *entry, &shown, offer.as_ref(), cx);
                     self.with_entrance(message, row, cx)
                 }
@@ -1579,7 +1605,7 @@ impl Transcript {
         let sizes: Vec<_> = run
             .clone()
             .filter_map(|row| self.card_at(row, entries))
-            .map(|(_, card)| rail::RunCard::of(card))
+            .map(|(_, railed)| rail::RunCard::of(&railed))
             .collect();
         let first = self.card_at(run.start, entries).map(|(entry, _)| entry);
         let shown = if first.is_some_and(|first| self.unfolded.contains(&first)) {
@@ -1606,12 +1632,13 @@ impl Transcript {
         row: usize,
         ix: usize,
         entries: &[Entry],
-        Handlers { act, open, .. }: &Handlers,
+        handlers: &Handlers,
         cx: &App,
     ) -> AnyElement {
+        let Handlers { act, open, .. } = handlers;
         let PlacedRun { start, places } = self.placed(row, entries);
         // A run spans only card rows.
-        let card = |at: usize| self.card_at(start + at, entries).map(|(_, card)| card);
+        let railed = |at: usize| self.card_at(start + at, entries).map(|(_, railed)| railed);
         let first = self.card_at(start, entries).map_or(ix, |(entry, _)| entry);
         match &places[row - start] {
             // An empty row. When it ends the run, it carries the gap below
@@ -1621,7 +1648,7 @@ impl Transcript {
                 let folded: Vec<Card<'_>> = folded
                     .iter()
                     .filter_map(|&at| self.card_at(start + at, entries))
-                    .map(|(entry, card)| Card::of(entry, card))
+                    .map(|(entry, railed)| Card::of(entry, &railed))
                     .collect();
                 let act = Rc::clone(act);
                 let unfold = move |window: &mut Window, cx: &mut App| {
@@ -1630,10 +1657,10 @@ impl Transcript {
                 rail::fold_row(&folded, *ends, unfold, cx)
             }
             rail::Place::Card(ends) => {
-                let Some(notice) = card(row - start) else {
+                let Some(railed) = railed(row - start) else {
                     return div().into_any_element();
                 };
-                let card = Card::of(ix, notice);
+                let card = Card::of(ix, &railed);
                 let shows = self.details.get(ix).is_some_and(|shows| shows.is_open());
                 let body = match self.text(ix, 0) {
                     None => rail::Body::None,
@@ -1648,6 +1675,14 @@ impl Transcript {
                                 .code_block_actions(code_actions)
                                 .on_link_click(link_menu::on_url_click(&self.links))
                                 .selectable(true)
+                                // A message's paths link as its bubble's would.
+                                .when(matches!(railed, Railed::Message { .. }), |text| {
+                                    text.markdown_extensions(message_extensions(
+                                        &self.pictures,
+                                        &self.links,
+                                        ix,
+                                    ))
+                                })
                                 .into_any_element();
                             rail::Body::Open(on_toggle, detail)
                         } else {
@@ -1659,12 +1694,27 @@ impl Transcript {
                     chip: self.find.marks(ix, Field::Card(n, CardPart::Chip), cx),
                     text: self.find.marks(ix, Field::Card(n, CardPart::Text), cx),
                 };
+                let offer = match railed {
+                    Railed::Message { .. } => self.offer(ix, entries, &handlers.moves),
+                    Railed::Card(_) => None,
+                };
+                // A message the person didn't write can't be asked again:
+                // it offers a rewind to before it, and its versions.
+                let moves = offer.as_ref().and_then(|offer| moves::rewind(ix, offer));
+                let versions = offer.as_ref().and_then(|offer| {
+                    offer
+                        .marks
+                        .version
+                        .map(|version| moves::switcher(ix, version, offer, cx))
+                });
                 rail::CardRows {
                     card: &card,
                     marks: &marks,
                     ends: *ends,
                     body,
                     on_open: Rc::clone(open),
+                    moves,
+                    versions,
                 }
                 .render(cx)
             }

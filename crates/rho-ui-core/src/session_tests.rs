@@ -23,6 +23,7 @@ fn update(value: serde_json::Value) -> SessionUpdate {
         at: None,
         notification: None,
         after_entry: None,
+        origin: None,
     }
 }
 
@@ -1847,17 +1848,28 @@ fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
         json!({"type": "agent_message_chunk", "message": "m1", "text": "partial"}),
     ));
     let through = session.earlier().cloned().expect("the window left u0 out");
-    let page = SessionHistoryResponse::new(
-        vec![HistoryEvent::new(
-            serde_json::from_value(user("u0")).unwrap(),
-        )],
+    // u0 came from another session, which a page says as a replay does.
+    let mut u0 = HistoryEvent::new(serde_json::from_value(user("u0")).unwrap());
+    u0.origin = Some(MessageOrigin::session(
+        rho_protocol::SessionId::new("w1"),
         None,
-    );
+    ));
+    let page = SessionHistoryResponse::new(vec![u0], None);
     assert_eq!(
         session.prepend_history(HistoryPage::from_wire(through, page)),
         Some(1)
     );
     assert_eq!(session.earlier(), None);
+    let Some(Entry::User(paged)) = session.entries().first() else {
+        panic!("u0 paged in first");
+    };
+    assert_eq!(
+        paged.origin(),
+        Some(&Origin::Session {
+            id: SessionId::from("w1"),
+            title: None
+        })
+    );
 
     session.apply(update(json!({"type": "response_discarded"})));
     let shown = [("user", "u0".to_owned()), ("user", "u1".to_owned())];
@@ -2038,6 +2050,7 @@ fn browsing(session: &mut Session) {
         at: None,
         notification: None,
         after_entry: None,
+        origin: None,
     });
 }
 

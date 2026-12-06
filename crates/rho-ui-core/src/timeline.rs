@@ -420,6 +420,7 @@ mod tests {
                 at: None,
                 notification: None,
                 after_entry: None,
+                origin: None,
             });
         }
         session.entries().to_vec()

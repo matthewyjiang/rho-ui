@@ -51,8 +51,9 @@ rust-version = "1.98"
 # newer rho is out (`rho/daemon/update/check`, the `daemon_update_check`
 # hello feature), runs a terminal's shell on its machine, reads its output
 # with reads queued behind one another and names its foreground program,
-# and reads the bridge's pairing string.
-rho-protocol = "1.12.0"
+# and reads the bridge's pairing string. 1.13 says who wrote a user
+# message the person did not (`origin`, the `message_origins` feature).
+rho-protocol = "1.13.0"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.11.0", features = ["syntect"] }
 
@@ -145,3 +146,8 @@ debug = false
 
 [profile.ci.package."*"]
 debug = false
+
+# TEMP: rho-protocol 1.13 (rho#2344, on rho main: who wrote a user message) is not on
+# crates.io yet; take it from git until a rho release publishes it.
+[patch.crates-io]
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "25888219deb74507fa81488644f56d3fc78db0d8" }

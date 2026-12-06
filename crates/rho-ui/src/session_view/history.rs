@@ -441,7 +441,8 @@ impl SessionView {
     }
 
     /// What `action` selects or rewinds, by the tree as last read; `None`
-    /// for a prompt it no longer has on the conversation's current path.
+    /// for a prompt it no longer has on the conversation's current path,
+    /// or an Edit of one the person didn't write.
     fn resolve(&self, action: &Move, cx: &App) -> Option<Resolved> {
         let tree = self.history.tree.read()?;
         let current = tree.current()?.id().clone();
@@ -450,13 +451,14 @@ impl SessionView {
             .filter(TreeRow::on_current_path)?;
         // The tree keeps only the start of a long prompt.
         let entries = self.loading.drawn(&self.session)?;
-        let prompt = entries.iter().find_map(|entry| match entry {
-            Entry::User(message) if message.id() == action.prompt.as_ref() => {
-                Some(message.text().to_owned())
-            }
+        let message = entries.iter().find_map(|entry| match entry {
+            Entry::User(message) if message.id() == action.prompt.as_ref() => Some(message),
             _ => None,
         })?;
+        let prompt = message.text().to_owned();
         let (node, then) = match action.kind {
+            // Its text would go out as the person's own.
+            MoveKind::Edit if message.origin().is_some() => return None,
             MoveKind::Edit => {
                 let undo = current;
                 let viewport = self.transcript.viewport(entries, cx);
