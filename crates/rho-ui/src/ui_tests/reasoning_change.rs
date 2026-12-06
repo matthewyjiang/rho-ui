@@ -84,20 +84,16 @@ fn a_reasoning_change_on_its_way_changes_nothing_else() {
     ui.wait_for_daemon("the change asked", |fake| {
         fake.waiting(Answers::Configures) == 1
     });
-    let high_selected = ui
-        .cx
-        .update_window(ui.window, |_, window, _| {
-            window
-                .elements()
-                .iter()
-                .find(|tab| tab.label() == Some("Reasoning, High"))
-                .and_then(gpui_kit::test::ElementSnapshot::selected)
-        })
-        .expect("window is open");
-    assert_eq!(high_selected, Some(true), "the level shows at once");
+    ui.act(|window, _| {
+        assert_eq!(
+            checked(window, "config-reasoning-high"),
+            Some(true),
+            "the level shows at once"
+        );
+    });
     let button = ui.label("config-panel").expect("the model button");
     assert!(button.ends_with("High"), "the button says {button:?}");
-    // The selection's slide plays out, as it did before the first shot.
+    // The selection's fade plays out, as it did before the first shot.
     ui.settle();
     let (during, changed_at) = screen(&mut ui);
     let changed: Vec<_> = before

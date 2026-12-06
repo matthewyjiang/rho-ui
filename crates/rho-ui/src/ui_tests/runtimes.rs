@@ -94,14 +94,17 @@ fn a_claude_code_model_starts_a_claude_code_session() {
     ui.wait_until("Antigravity's reason", |window, _, _| {
         is_visible(window, "model-reason-antigravity")
     });
-    // The reason wraps, whole, over the rows it needs.
+    // The reason wraps, whole, over the rows it needs: more than one in
+    // the narrowest window at the largest UI scale, which narrows the panel.
+    scale_window(&mut ui, 175, (720., 480.));
     let mut rows = ui
         .label("model-reason-antigravity")
         .into_iter()
         .collect::<Vec<_>>();
     rows.extend((1..).map_while(|n| ui.label(format!("model-reason-antigravity-{n}"))));
-    assert!(rows.len() > 1);
+    assert!(rows.len() > 1, "{rows:?}");
     assert_eq!(rows.join(" "), ANTIGRAVITY_UNAVAILABLE);
+    scale_window(&mut ui, 100, (1200., 800.));
     ui.act(|window, _| assert!(!is_visible(window, "model-antigravity-default")));
     shoot_settled(&mut ui, "missing");
 
