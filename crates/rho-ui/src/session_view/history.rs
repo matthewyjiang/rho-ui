@@ -415,9 +415,7 @@ impl SessionView {
     /// older page brings some in.
     pub(super) fn show_marks(&mut self, cx: &mut Context<'_, Self>) {
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
-        let marks = (self.history.tree.read())
-            .map(|tree| marks_of(tree, entries))
-            .unwrap_or_default();
+        let marks = (self.history.tree.read()).map_or_default(|tree| marks_of(tree, entries));
         self.history.marks = Rc::new(marks.clone());
         let read = if !self.history.stale && matches!(self.history.phase, Phase::Idle) {
             TreeRead::Current

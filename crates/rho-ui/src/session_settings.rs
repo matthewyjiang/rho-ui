@@ -520,8 +520,7 @@ impl SessionSettings {
             providers: self
                 .providers
                 .as_ref()
-                .map(|providers| providers.names(cx))
-                .unwrap_or_default(),
+                .map_or_default(|providers| providers.names(cx)),
             availability: self.allowed,
         })
     }

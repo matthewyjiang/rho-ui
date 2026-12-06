@@ -258,8 +258,7 @@ impl Builder<'_> {
         let trigger = self
             .child_at(properties, "trigger", depth)
             .as_ref()
-            .map(Label::of)
-            .unwrap_or_default();
+            .map_or_default(Label::of);
         let content = self.child_at(properties, "content", depth).map(Box::new);
         Node::Modal(Modal {
             accessible_name: accessible_name(resolved, &trigger),
@@ -279,8 +278,7 @@ impl Builder<'_> {
         let label = self
             .child_at(properties, "child", depth)
             .as_ref()
-            .map(Label::of)
-            .unwrap_or_default();
+            .map_or_default(Label::of);
         let failures = failures(resolved);
         let action = match resolved.properties.get("action") {
             Some(Resolved::Action(action)) if !failures.iter().any(Failure::blocks) => {
@@ -366,15 +364,13 @@ impl Builder<'_> {
         let selected: Vec<&str> = properties
             .value("value")
             .and_then(Value::as_array)
-            .map(|values| values.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
+            .map_or_default(|values| values.iter().filter_map(Value::as_str).collect());
         // The options' list is one value: rho-a2ui reads no property of an
         // object in it.
         let options = properties
             .value("options")
             .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+            .map_or_default(Vec::as_slice)
             .iter()
             .filter_map(|option| {
                 let value = option.get("value")?.as_str()?;

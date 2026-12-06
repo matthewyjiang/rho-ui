@@ -715,7 +715,7 @@ fn logo_tile(id: &str, name: &str, cx: &App) -> impl IntoElement {
         None => tile
             .font_weight(FontWeight::SEMIBOLD)
             .child(SharedString::from(
-                name.chars().next().map(String::from).unwrap_or_default(),
+                name.chars().next().map_or_default(String::from),
             )),
     }
 }

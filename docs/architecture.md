@@ -124,4 +124,4 @@ The right panel's terminal links Ghostty's libghostty-vt 1.0.1 through the `libg
 
 `crates/rho-ui/vendor/pele` holds [pele](https://github.com/obsidianmd/pele) 1.9.0's browser build (`dist/pele.global.js` from npm, MIT), which draws Mermaid diagrams in an embedded QuickJS, or in a browser as the page's JavaScript. Update it by copying that file again; `pele`'s tests fail if the new build draws with a color the theme doesn't set.
 
-`Cargo.lock` follows GPUI Kit 0.11.0's own lock file, apart from crates that rho-ui's own dependencies settle: russh's RSA and elliptic-curve crates, rquickjs's `relative-path`, and the `wasm-bindgen` family. Its `test-support` feature does not resolve against newer versions of some shared crates.
+`Cargo.lock` follows GPUI Kit 0.12.0's own lock file, apart from crates that rho-ui's own dependencies settle: russh's RSA and elliptic-curve crates, rquickjs's `relative-path`, and the `wasm-bindgen` family. Its `test-support` feature does not resolve against newer versions of some shared crates.

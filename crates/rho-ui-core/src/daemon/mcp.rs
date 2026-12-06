@@ -166,8 +166,7 @@ impl Daemon {
         self.client
             .request::<methods::SessionMcpComplete>(&params)
             .await
-            .map(|response| response.values)
-            .unwrap_or_default()
+            .map_or_default(|response| response.values)
     }
 }
 

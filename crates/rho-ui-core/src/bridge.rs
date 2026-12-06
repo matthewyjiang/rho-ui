@@ -873,8 +873,7 @@ mod native {
                 let body = response
                     .body()
                     .as_deref()
-                    .map(String::from_utf8_lossy)
-                    .unwrap_or_default();
+                    .map_or_default(String::from_utf8_lossy);
                 match response.status() {
                     StatusCode::UNAUTHORIZED => DaemonError::Bridge(BridgeRefusal::Token),
                     StatusCode::FORBIDDEN if refuses_host(&body) => {

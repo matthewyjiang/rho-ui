@@ -95,7 +95,7 @@ impl SettingsView {
                 }
                 // Selecting the value again also clears a search the new
                 // list made stale. An unset setting keeps it, since Kit
-                // 0.11.0 clears the query only through `set_selected_value`.
+                // 0.12.0 clears the query only through `set_selected_value`.
                 if relisted || state.read(cx).selected_value() != current.as_ref() {
                     state.update(cx, |state, cx| match &current {
                         Some(value) => state.set_selected_value(value, window, cx),

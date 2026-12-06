@@ -250,7 +250,10 @@ fn the_agents_page_streams_into_the_panel_paced_by_acks() {
             .browser()
             .is_some_and(|browser| browser.tabs.len() == 2)
     });
-    assert!(ui.cx.update(|cx| app.read(cx).panel_tabs(cx)).is_empty());
+    assert_eq!(
+        ui.cx.update(|cx| app.read(cx).panel_tabs(cx)),
+        Vec::<Surface>::new()
+    );
 }
 
 /// The panel shows the agent's tab, and follows it to another. While the
@@ -1401,8 +1404,7 @@ fn a_new_tab_on_its_way_lets_go_when_it_cannot_show() {
     let urls: Vec<String> = ui
         .session()
         .browser()
-        .map(|browser| browser.tabs.iter().map(|tab| tab.url.clone()).collect())
-        .unwrap_or_default();
+        .map_or_default(|browser| browser.tabs.iter().map(|tab| tab.url.clone()).collect());
     assert!(
         !urls[1].contains("typed.test"),
         "the first new tab keeps its page: {urls:?}"

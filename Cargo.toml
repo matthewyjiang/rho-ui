@@ -7,9 +7,9 @@ edition = "2021"
 license = "MIT"
 repository = "https://github.com/matthewyjiang/rho-ui"
 publish = false
-# The suppression lints below need 1.81+; gpui-pre-util (under gpui-kit)
-# uses slice::as_array, stable in 1.93; Option::map_or_default is 1.98.
-rust-version = "1.98"
+# gpui-pre 0.3.15 (under gpui-kit 0.12) uses str::trim_prefix and
+# mem::DropGuard, stable in 1.100.
+rust-version = "1.100"
 
 [workspace.dependencies]
 # rho's daemon protocol: wire types and the client, released with rho 3.
@@ -55,7 +55,7 @@ rust-version = "1.98"
 # message the person did not (`origin`, the `message_origins` feature).
 rho-protocol = "1.13.0"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
-gpui-kit = { version = "=0.11.0", features = ["syntect"] }
+gpui-kit = { version = "=0.12.0", features = ["syntect"] }
 
 # From BeautifulRust lints/lints.toml (https://github.com/morganlinton/BeautifulRust),
 # matching the rust-best-practices skill in .agents/skills. CI-strict form:

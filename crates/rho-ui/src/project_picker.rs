@@ -329,8 +329,7 @@ impl ProjectPicker {
             .read(cx)
             .delegate()
             .landing(cx)
-            .map(|landing| landing.here())
-            .unwrap_or_default()
+            .map_or_default(|landing| landing.here())
     }
 
     /// The button naming where the session works, with a menu to choose:
@@ -1231,7 +1230,7 @@ impl ProjectList {
                 .find(&[folder])
                 .map_or_else(|| folder.clone(), |ix| workspaces.get(ix).root())
         });
-        let missing = landing.as_ref().map(Landing::missing).unwrap_or_default();
+        let missing = landing.as_ref().map_or_default(Landing::missing);
         let missing_keys: HashSet<&str> = missing
             .iter()
             .map(|&ix| workspaces.get(ix).project_key())

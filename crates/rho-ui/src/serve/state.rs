@@ -91,8 +91,7 @@ async fn share(shared: Arc<Shared>, mut socket: WebSocket) {
     // A file that can't be read is left out: the page has no last version
     // of it to keep.
     let themes = themes::folder::path()
-        .map(|folder| themes::folder::read(&folder))
-        .unwrap_or_default()
+        .map_or_default(|folder| themes::folder::read(&folder))
         .into_iter()
         .filter_map(|file| {
             Some(ThemeFile {

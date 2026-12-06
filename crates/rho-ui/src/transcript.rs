@@ -135,7 +135,7 @@ const CODE_BLOCK_PAD_BOTTOM: Pixels = px(21.);
 /// The group a message's hover shows its time through.
 const MESSAGE_GROUP: &str = "message";
 
-/// A Markdown heading's size relative to the body text, by level. Kit 0.11.0
+/// A Markdown heading's size relative to the body text, by level. Kit 0.12.0
 /// steps down from 1.8 and sets `####` at body size, so the `##` and `###`
 /// headings replies use came out barely bigger than their text; these follow
 /// GitHub's 2 / 1.5 / 1.25, a step larger below `#`, and keep `####` above

@@ -71,14 +71,12 @@ impl Daemon {
         )
         .await;
         let response = response?;
-        let sessions: HashMap<_, SessionId> = jobs
-            .map(|list| {
-                list.jobs
-                    .into_iter()
-                    .filter_map(|job| Some((job.id, job.session?.into())))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let sessions: HashMap<_, SessionId> = jobs.map_or_default(|list| {
+            list.jobs
+                .into_iter()
+                .filter_map(|job| Some((job.id, job.session?.into())))
+                .collect()
+        });
         Ok(response
             .worktrees
             .into_iter()

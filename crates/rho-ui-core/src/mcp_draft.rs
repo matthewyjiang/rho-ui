@@ -378,8 +378,7 @@ impl McpServerDraft {
         let delete = self
             .origin
             .as_ref()
-            .map(|entry| stored_names(&entry.value))
-            .unwrap_or_default()
+            .map_or_default(|entry| stored_names(&entry.value))
             .into_iter()
             .filter(|name| !named.iter().any(|it| it.as_str() == Some(name)))
             .collect();

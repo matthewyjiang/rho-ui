@@ -547,7 +547,7 @@ fn revert_group(
     cx: &App,
 ) -> SettingGroup {
     let changed: Vec<&RevertRow> = revert.review.changed().collect();
-    let at = sync.revertible(cx).map(clock).unwrap_or_default();
+    let at = sync.revertible(cx).map_or_default(clock);
     let header = SettingItem::new(
         format!(
             "{target} changed {} of these since the sync at {at}",

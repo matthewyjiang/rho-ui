@@ -392,7 +392,7 @@ impl Slot {
     /// Takes one of `running`'s, if one is free.
     fn take(running: &Arc<AtomicUsize>) -> Option<Self> {
         running
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
                 (taken < MAX_SHELLS).then_some(taken + 1)
             })
             .ok()

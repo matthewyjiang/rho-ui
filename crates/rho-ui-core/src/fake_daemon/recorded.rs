@@ -443,11 +443,10 @@ fn tracked_files(cwd: &Path) -> Vec<String> {
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .map(|output| {
+        .map_or_default(|output| {
             String::from_utf8_lossy(&output.stdout)
                 .lines()
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }

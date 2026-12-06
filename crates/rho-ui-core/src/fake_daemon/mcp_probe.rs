@@ -46,8 +46,7 @@ impl State {
         let held = self
             .secrets
             .mcp_server(identity)
-            .map(|(_, held)| held)
-            .unwrap_or_default();
+            .map_or_default(|(_, held)| held);
         match draft
             .keep
             .iter()

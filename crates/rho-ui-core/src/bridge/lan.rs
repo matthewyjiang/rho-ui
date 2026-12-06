@@ -357,7 +357,7 @@ mod tests {
                     reads += 1;
                     vec![if reads >= answered_on { lit() } else { dark() }]
                 },
-                trusted.map(std::slice::from_ref).unwrap_or_default(),
+                trusted.map_or_default(std::slice::from_ref),
                 |gateway| asked.push(gateway),
                 polls,
             );

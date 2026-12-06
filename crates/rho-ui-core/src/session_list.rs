@@ -839,10 +839,7 @@ impl SessionList {
     /// The requests of session `id` that wait on the person, as its job
     /// says.
     fn job_asks(&self, id: &SessionKey) -> Vec<InputRequest> {
-        self.jobs
-            .get(id)
-            .map(|job| job.asks.clone())
-            .unwrap_or_default()
+        self.jobs.get(id).map_or_default(|job| job.asks.clone())
     }
 
     /// The session that started session `id`, `listed` by the saved list
@@ -973,7 +970,7 @@ impl SessionList {
                 }),
             };
             let runtime = job.and_then(|job| job.runtime);
-            let asks = job.map(|job| job.asks.clone()).unwrap_or_default();
+            let asks = job.map_or_default(|job| job.asks.clone());
             let row = &mut self.rows[ix];
             row.asks = asks;
             row.parent = parent;

@@ -361,8 +361,7 @@ impl PanelLayout {
     pub(crate) fn openness(cx: &App) -> (Openness, Heading) {
         let (openness, pace) = cx
             .try_global::<Self>()
-            .map(|this| (this.openness.clone(), this.squeeze.pace()))
-            .unwrap_or_default();
+            .map_or_default(|this| (this.openness.clone(), this.squeeze.pace()));
         let toward = if Self::get(cx) {
             Toward::Open
         } else {
@@ -1486,8 +1485,7 @@ impl RightPanel {
     #[cfg(test)]
     pub(crate) fn tab_order(&self) -> Vec<Surface> {
         self.set()
-            .map(|set| set.tabs.iter().map(|tab| tab.key().surface).collect())
-            .unwrap_or_default()
+            .map_or_default(|set| set.tabs.iter().map(|tab| tab.key().surface).collect())
     }
 
     /// Notes the pointer over `key`'s tab.
@@ -1652,9 +1650,7 @@ impl RightPanel {
             }
         }
         let cx = &*cx;
-        let openable = set
-            .map(|set| set.openable(self.workspaces.read(cx), cx))
-            .unwrap_or_default();
+        let openable = set.map_or_default(|set| set.openable(self.workspaces.read(cx), cx));
         let offers_more = set.is_some_and(|set| set.active.is_some()) && !openable.is_empty();
         // Greyed when it offers nothing it can open, as at the terminals'
         // limit with every other surface open, saying why.

@@ -74,9 +74,7 @@ impl Checks {
 /// What [`pr_mark`] shows of `mark`, in words: "#12, checks failing, 1
 /// more".
 pub(crate) fn mark_label(mark: &Mark<'_>) -> String {
-    let checks = Checks::of(mark.pr)
-        .map(|checks| format!(", {}", checks.words()))
-        .unwrap_or_default();
+    let checks = Checks::of(mark.pr).map_or_default(|checks| format!(", {}", checks.words()));
     let more = match mark.more {
         0 => String::new(),
         more => format!(", {more} more"),

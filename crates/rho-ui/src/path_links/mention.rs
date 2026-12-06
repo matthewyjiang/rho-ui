@@ -397,7 +397,7 @@ mod tests {
             target("a/b-c+d@e~f.rs", 42, 7),
             target("C:/w/a.rs", 4, 0),
         ] {
-            assert_eq!(Target::from_url(&target.url()), Some(target.clone()));
+            assert_eq!(Target::from_url(&target.url()), Some(target));
         }
         assert_eq!(Target::from_url("https://example.com/a.rs"), None);
     }

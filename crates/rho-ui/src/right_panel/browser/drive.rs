@@ -411,8 +411,7 @@ impl BrowserSurface {
         }
         let before = self
             .browser(cx)
-            .map(|browser| browser.tabs.into_iter().map(|tab| tab.tab).collect())
-            .unwrap_or_default();
+            .map_or_default(|browser| browser.tabs.into_iter().map(|tab| tab.tab).collect());
         let ticket = self.driving.opened_tabs + 1;
         let went =
             self.act_then(

@@ -371,7 +371,7 @@ impl Render for LinkMenu {
         };
         // Kit offers a menu at the pointer only as `ContextMenuExt` on the
         // element pressed; this draws one the way it does (gpui-component
-        // 0.11.0 `menu/context_menu.rs`), over everything else.
+        // 0.12.0 `menu/context_menu.rs`), over everything else.
         #[expect(
             clippy::disallowed_methods,
             reason = "kept off the window's edge as Kit's context menu is, in pixels"

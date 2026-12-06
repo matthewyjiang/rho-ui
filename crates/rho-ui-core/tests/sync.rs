@@ -156,7 +156,7 @@ fn revert_after_a_retry_restores_what_the_retry_overwrote() {
         target.edit_hooks_file(Some("version = 1\n# mine\n"));
         target.add_hook_programs();
         let retried = sync::retry(machines(&from, &to), failure, &sync_id()).await;
-        assert!(retried.failed.is_empty());
+        assert_eq!(retried.failed, Vec::<sync::Failure>::new());
         assert_eq!(target.hooks_file().as_deref(), Some(synced));
 
         let snapshot =
