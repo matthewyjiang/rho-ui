@@ -55,7 +55,7 @@ pub fn shelf(mark: Option<SessionMark>, updated: i64, now: i64) -> Shelf {
     let touched = match mark {
         Some(SessionMark::Pinned { .. }) => return Shelf::Active,
         Some(SessionMark::Snoozed { until }) if now < secs(until) => return Shelf::Snoozed,
-        Some(SessionMark::Done { at }) if updated <= secs(at) => return Shelf::Settled,
+        _ if marked_done(mark, updated) => return Shelf::Settled,
         Some(SessionMark::Snoozed { until: at } | SessionMark::Kept { at }) => {
             updated.max(secs(at))
         }
@@ -74,6 +74,12 @@ pub fn pinned(mark: Option<SessionMark>) -> Option<i64> {
         Some(SessionMark::Pinned { at }) => Some(secs(at)),
         _ => None,
     }
+}
+
+/// Whether `mark` says the session is Done, rho's mark or the user's,
+/// with no activity since, given its last activity `updated`.
+pub fn marked_done(mark: Option<SessionMark>, updated: i64) -> bool {
+    matches!(mark, Some(SessionMark::Done { at }) if updated <= secs(at))
 }
 
 /// When a snoozed session wakes, or woke, in Unix seconds.

@@ -265,7 +265,7 @@ pub(crate) fn child_marks(
 
 /// A line nested under a row, named `label`, with `chevron` when a click
 /// opens or closes what it heads.
-fn nested_line(
+pub(super) fn nested_line(
     id: SharedString,
     label: String,
     chevron: Option<IconName>,
@@ -291,7 +291,7 @@ fn nested_line(
 }
 
 /// `line` in its slot of the list, indented as the children are.
-fn nested_slot(line: impl IntoElement) -> AnyElement {
+pub(super) fn nested_slot(line: impl IntoElement) -> AnyElement {
     div()
         .h(rems(FOLD_REMS))
         .px_2()

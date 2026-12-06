@@ -83,6 +83,7 @@ mod filter;
 mod folder_chooser;
 mod handoff;
 mod history;
+mod lead_cards;
 mod lead_draft;
 mod link_menu;
 mod live;
@@ -2768,7 +2769,7 @@ fn a_leads_panel_shows_its_agents_and_brief() {
             .expect("window is open")
     });
     // The jobs also say which of them works, which the shot shows.
-    ui.wait_for_label("session-local-new-2-fold", "2 agents · 1 working");
+    ui.wait_for_label("session-local-w1-rollup", "Working");
     // The session whose PR merged is finished, folded under a header that
     // counts it.
     ui.wait_for_label("agents-finished", "Finished · 1");

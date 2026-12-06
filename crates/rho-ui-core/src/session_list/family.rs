@@ -184,7 +184,7 @@ impl Row {
     /// `starter`: its own, but a lead reads its sessions' results itself,
     /// so one of those that is Done rests there. Its own row still says
     /// Done.
-    fn attention_under(&self, starter: Kind) -> Attention {
+    pub(super) fn attention_under(&self, starter: Kind) -> Attention {
         match (starter, self.attention()) {
             (Kind::Lead, Attention::Done) => Attention::Rests,
             (_, attention) => attention,
@@ -262,7 +262,8 @@ impl SessionList {
     }
 
     /// Opens or closes the settled line ([`SettledLine`]) of `starter`'s
-    /// fold. It stays as left this run, as the fold does.
+    /// fold, or of a lead's card its done line ([`super::DoneLine`]). It
+    /// stays as left this run, as the fold does.
     pub fn toggle_settled(&mut self, starter: &SessionKey) {
         if !self.open_settled.remove(starter) {
             self.open_settled.insert(starter.clone());
@@ -823,13 +824,13 @@ mod tests {
         assert_eq!(shown(&list), ["Lead", "⌄ 1 settled", "  Write"]);
     }
 
-    /// Active leads list first, under their header, each over the sessions
-    /// it started, then the other active sessions, which alone the active
-    /// shelf counts; a settled lead lists on its shelf. A lead reads its
-    /// sessions' results itself: its fold line counts who asks and who
-    /// works, never who is Done, and their Done doesn't rank it, though its
-    /// own does. A lead is in no project, so a project filter that hides
-    /// the others leaves it.
+    /// Active leads list first, under their header, each a card over the
+    /// workstreams it started, closed by `--`, then the other active
+    /// sessions, which alone the active shelf counts; a settled lead lists
+    /// on its shelf. A lead reads its
+    /// sessions' results itself: their Done doesn't rank it, though its own
+    /// does. A lead is in no project, so a project filter that hides the
+    /// others leaves it.
     #[test]
     fn active_leads_list_apart_over_their_families() {
         let lead = |text: &str, title: &str, updated: i64| SavedSession {
@@ -853,8 +854,10 @@ mod tests {
         let listed = [
             "[Leads]",
             "Next",
+            "--",
             "Lead",
-            "› 1 agents",
+            "= Write",
+            "--",
             "[Sessions]",
             "Other",
             "~",
@@ -866,8 +869,8 @@ mod tests {
         let writes = job("w1", JobActivity::Working, None);
         list.set_jobs(&here(), vec![writes], Instant::now(), 11);
         rebuild(&mut list, 11);
-        let working = ["[Leads]", "Next", "Lead", "› 1 agents, 1 working"];
-        assert_eq!(shown(&list)[..4], working);
+        let working = ["[Leads]", "Next", "--", "Lead", "= Write", "--"];
+        assert_eq!(shown(&list)[..6], working);
         // Write's turn ends off screen, and a session Lead starts asks.
         let asks = JobSession {
             parent: Some(id("lead")),
@@ -875,11 +878,12 @@ mod tests {
         };
         list.set_jobs(&here(), vec![asks], Instant::now(), 12);
         rebuild(&mut list, 12);
-        let asking = ["[Leads]", "Lead", "› 2 agents, 1 waiting", "Next"];
-        assert_eq!(shown(&list)[..4], asking);
+        let asking = ["[Leads]", "Lead", "= job w2", "= Write", "--", "Next"];
+        assert_eq!(shown(&list)[..6], asking);
         list.set_jobs(&here(), Vec::new(), Instant::now(), 13);
         rebuild(&mut list, 13);
-        assert_eq!(shown(&list)[..4], ["[Leads]", "Next", "Lead", "› 1 agents"]);
+        let quiet = ["[Leads]", "Next", "--", "Lead", "= Write", "--"];
+        assert_eq!(shown(&list)[..6], quiet);
         // Lead's own turn ends off screen.
         list.set_jobs(
             &here(),
@@ -889,14 +893,15 @@ mod tests {
         );
         list.set_jobs(&here(), Vec::new(), Instant::now(), 15);
         rebuild(&mut list, 15);
-        assert_eq!(shown(&list)[..4], ["[Leads]", "Lead", "› 1 agents", "Next"]);
+        let ranked = ["[Leads]", "Lead", "= Write", "--", "Next", "--"];
+        assert_eq!(shown(&list)[..6], ranked);
 
         // Kept to a project none of them is in.
         let mut filter = Filter::default();
         filter.toggle_project(&Place::new(here(), "/srv"));
         list.set_filter(filter);
         rebuild(&mut list, 15);
-        let kept = ["[Leads]", "Lead", "Next", "~", "[Settled 1]"];
+        let kept = ["[Leads]", "Lead", "--", "Next", "--", "~", "[Settled 1]"];
         assert_eq!(shown(&list), kept);
     }
 
