@@ -22,13 +22,15 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # Builds with Astro, then checks that every old URL and public file
+      # still resolves in docs/dist (docs/check-urls.mjs).
       - run: npm run docs:build
       - if: github.event_name != 'pull_request'
         uses: actions/configure-pages@v6
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5
         with:
-          path: docs/.vitepress/dist
+          path: docs/dist
 
   deploy:
     if: github.event_name != 'pull_request'

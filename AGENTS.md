@@ -2,7 +2,7 @@
 
 rho-ui is the desktop app for rho. See docs/architecture.md for the crate layout, docs/guide/ for behavior, and docs/testing.md for tests.
 
-`docs/` is also the docs site, built with VitePress and published to GitHub Pages from main (`npm run docs:dev` to preview). `docs/guide/` is the user guide. It covers what a user can't learn by using the app: setup, requirements, concepts, limits, and behavior that would surprise them. Don't narrate the UI (what a button does, what a row shows); the app shows that itself. When a change alters any of those, update the guide. Its screenshots come from the headless UI tests through `uv run docs/shots.py`.
+`docs/` is also the docs site, built with Astro and Starlight and published to GitHub Pages from main (`npm run docs:dev` to preview). `docs/old-urls.txt` lists every URL the site has served: keep each one working, with a page or a redirect, and add to the list rather than remove from it. A page takes its title from its `title:` frontmatter, not a `#` heading. `docs/guide/` is the user guide. It covers what a user can't learn by using the app: setup, requirements, concepts, limits, and behavior that would surprise them. Don't narrate the UI (what a button does, what a row shows); the app shows that itself. When a change alters any of those, update the guide. Its screenshots come from the headless UI tests through `uv run docs/shots.py`.
 
 ## Skills
 

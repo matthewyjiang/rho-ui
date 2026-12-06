@@ -1,0 +1,74 @@
+// A Sätteri hast plugin that keeps the Markdown VitePress understood working
+// on Starlight:
+//
+// - Root-relative links and images get the site's base, so
+//   `[Install](/guide/install)` and `![](/shots/x.webp)` work under the base.
+// - Relative links to Markdown files drop `.md`, so `guide/install.md#update`
+//   (which GitHub follows too) points at the built page.
+// - Headings get the ids VitePress gave them (its slugify, `-1` on repeats),
+//   so links to a section keep working. A heading ending in `{#id}` takes that
+//   id, and the suffix is dropped.
+
+// VitePress's slugify (@mdit-vue/shared).
+const slugify = (text) =>
+  text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036F]/g, '')
+    .replace(/[\u0000-\u001f]/g, '')
+    .replace(/[\s~`!@#$%^&*()\-_+=[\]{}|\\;:"'“”‘’<>,.?/]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/^(\d)/, '_$1')
+    .toLowerCase();
+
+export default function vitepressCompat({ base }) {
+  const prefix = base.replace(/\/$/, '');
+
+  const fixUrl = (url) => {
+    if (typeof url !== 'string') return url;
+    if (url.startsWith('/') && !url.startsWith('//')) {
+      return url === prefix || url.startsWith(`${prefix}/`) ? url : prefix + url;
+    }
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) return url.replace(/\.md(?=#|$)/, '');
+    return url;
+  };
+
+  const fixAttribute = (attribute) => (node, ctx) => {
+    const url = node.properties?.[attribute];
+    const fixed = fixUrl(url);
+    if (fixed !== url) ctx.setProperty(node, attribute, fixed);
+  };
+
+  // Sätteri calls this once per document.
+  return () => {
+    // Ids given so far in this document, for VitePress's `-1` suffixes.
+    const used = new Set();
+    const uniqueId = (slug) => {
+      let id = slug;
+      for (let n = 1; used.has(id); n++) id = `${slug}-${n}`;
+      used.add(id);
+      return id;
+    };
+
+    return {
+      name: 'vitepress-compat',
+      element: [
+        { filter: ['a'], visit: fixAttribute('href') },
+        { filter: ['img'], visit: fixAttribute('src') },
+        {
+          filter: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'],
+          visit(node, ctx) {
+            const last = node.children?.at(-1);
+            const match = last?.type === 'text' && last.value.match(/\s*\{#([\w-]+)\}\s*$/);
+            if (match) {
+              ctx.replaceNode(last, { type: 'text', value: last.value.slice(0, match.index) });
+              ctx.setProperty(node, 'id', uniqueId(match[1]));
+            } else {
+              ctx.setProperty(node, 'id', uniqueId(slugify(ctx.textContent(node))));
+            }
+          },
+        },
+      ],
+    };
+  };
+}

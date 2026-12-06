@@ -1,4 +1,6 @@
-# Sessions
+---
+title: Sessions
+---
 
 Sessions belong to the rho daemon, not to rho-ui. The sidebar lists every saved session on every machine you've added, whichever client started it, and shows when one is working or waiting on you, even if rho's terminal UI started the turn.
 

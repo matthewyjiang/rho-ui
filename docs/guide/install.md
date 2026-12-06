@@ -1,4 +1,6 @@
-# Install
+---
+title: Install
+---
 
 rho-ui is the desktop app for [rho](https://matthewyjiang.github.io/rho/). It runs on Linux, macOS and Windows, and needs a rho daemon to talk to, on this machine or on one you reach over ssh.
 

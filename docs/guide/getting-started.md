@@ -1,4 +1,6 @@
-# Getting started
+---
+title: Getting started
+---
 
 rho-ui is a window onto the [rho](https://matthewyjiang.github.io/rho/) daemon. The daemon runs the sessions; rho-ui lists them, shows them, and sends what you type. That has two consequences worth knowing up front:
 
