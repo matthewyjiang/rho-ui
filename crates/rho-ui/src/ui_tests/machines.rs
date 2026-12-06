@@ -233,16 +233,6 @@ fn assert_icon_fits(window: &mut Window, _: &mut App) {
     );
 }
 
-/// Sets Settings → UI scale to `percent`.
-fn set_ui_scale(ui: &mut Harness, percent: u16) {
-    ui.cx.update(|cx| {
-        let mut settings = cx.global::<Settings>().clone();
-        settings.ui_scale = UiScale::from_percent(percent).expect("a scale on offer");
-        settings.apply(cx);
-    });
-    ui.frame();
-}
-
 /// Asserts that each name names one control, inside element `id`:
 /// `find_by_label` fails on a name two controls share.
 fn assert_named(window: &Window, named: &[(&str, &'static str)]) {

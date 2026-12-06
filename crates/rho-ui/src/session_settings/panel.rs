@@ -10,28 +10,35 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Toggle, ToggleVariants as _},
+    button::{Button, ButtonVariants as _, Toggle, ToggleVariants as _},
     h_flex,
     list::{List, ListState},
-    tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rems, App, Decorations, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, MouseUpEvent, ParentElement as _, Pixels, Rems, SharedString, Styled as _,
+    div, px, rems, Anchor, AnyElement, App, Decorations, Edges, Entity, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, MouseUpEvent, ParentElement as _, Pixels, Rems, Styled,
     WeakEntity, Window,
 };
 use rho_ui_core::{Choices, Kind, OptionChange, ReasoningLevel, SessionOptions};
 
 use super::model_list::ModelList;
+use super::segmented;
 use super::started::{self, Applies, Shown};
-use super::{Availability, Change, Picking, SessionSettings};
+use super::{choice_menu, Availability, Change, MenuChoice, Picking, SessionSettings};
 use crate::design::{space, CHROME};
 
-/// The width of the settings panel, which the list fills: ten rows of
-/// model names (Claude Fable 5.2, Kimi K3) with room for a provider id.
-pub(super) const PANEL_WIDTH: Rems = Rems(26.);
+/// The width of the settings panel, which the list fills, when the window
+/// has room ([`content_width`]): ten rows of model names (Claude Fable 5.2,
+/// Kimi K3) with room for a provider id, and reasoning levels side by side
+/// beside fast mode, measured as [`segmented::fits`] does. Five, as
+/// Claude's largest models offer, fit at every UI scale even in the
+/// narrowest window: at 175% they take 525 px of its 613 in `DejaVu Sans`,
+/// the widest font measured. Seven fit at 100% in a window with room in
+/// Ubuntu (391 px of 396) and Liberation Sans (380), not in `DejaVu Sans`
+/// (412), which shows them as a menu.
+const PANEL_WIDTH: Rems = Rems(28.);
 
 /// The panel's edge to its parts: the list's rows, the search field and
 /// the bands, whose hairlines it insets alike.
@@ -67,30 +74,48 @@ impl Room {
     }
 
     /// The most the panel's content takes: the room above the button, less
-    /// [`POPOVER_OFFSET`], the surface's padding, and the margin Kit's popup
-    /// keeps from the window's top: 8 px, past the shadow a window with
-    /// client-side decorations draws there unless it is tiled (gpui-base's
-    /// `positioner.rs`, `frame_insets`).
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Kit's popup margin is a fixed 8 px"
-    )]
+    /// [`POPOVER_OFFSET`], the surface's padding, and what Kit's popup keeps
+    /// clear at the window's top ([`kept_clear`]).
     fn most_height(&self, window: &Window) -> Option<Pixels> {
-        let rem = window.rem_size();
-        let frame = match window.window_decorations() {
-            Decorations::Client { tiling } if !tiling.top => {
-                window.client_inset().unwrap_or_default()
-            }
-            _ => Pixels::default(),
-        };
         let top = self.button_top.get()?;
         Some(
-            top - POPOVER_OFFSET.to_pixels(rem)
-                - (PANEL_INSET * 2.).to_pixels(rem)
-                - frame
-                - px(8.),
+            top - POPOVER_OFFSET.to_pixels(window.rem_size())
+                - (PANEL_INSET * 2.).to_pixels(window.rem_size())
+                - kept_clear(window).top,
         )
     }
+}
+
+/// What Kit's popup keeps clear of each edge of the window: an 8 px margin,
+/// past the shadow a window with client-side decorations draws there
+/// unless that edge is tiled (gpui-base's `positioner.rs`, `frame_insets`).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Kit's popup margin is a fixed 8 px"
+)]
+fn kept_clear(window: &Window) -> Edges<Pixels> {
+    let inset = window.client_inset().unwrap_or_default();
+    let frame = |tiled: bool| if tiled { Pixels::default() } else { inset };
+    let frame = match window.window_decorations() {
+        Decorations::Client { tiling } => Edges {
+            top: frame(tiling.top),
+            right: frame(tiling.right),
+            bottom: frame(tiling.bottom),
+            left: frame(tiling.left),
+        },
+        Decorations::Server => Edges::default(),
+    };
+    frame + Edges::all(px(8.))
+}
+
+/// How wide the panel's content is: [`PANEL_WIDTH`] with its padding, or
+/// what a narrower window leaves Kit's popup, so the panel never runs off
+/// the window.
+pub(super) fn content_width(window: &Window) -> Pixels {
+    let rem = window.rem_size();
+    let clear = kept_clear(window);
+    let room = window.viewport_size().width - clear.left - clear.right;
+    PANEL_WIDTH.to_pixels(rem).min(room) - (PANEL_INSET * 2.).to_pixels(rem)
 }
 
 /// What the panel shows besides the list, read from the settings as the
@@ -119,14 +144,40 @@ pub(super) fn render_panel(
     options: &SessionOptions,
     panel: &Panel,
     settings: &WeakEntity<SessionSettings>,
-    window: &Window,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
     let typed = settings.clone();
+    let width = content_width(window);
+    // A window resized or scaled with the panel open wraps its reasons anew.
+    models.update(cx, |list, cx| {
+        if list.delegate_mut().rewrap(window, cx) {
+            cx.notify();
+        }
+    });
+    let scope = panel
+        .started
+        .as_ref()
+        .map(|(_, picking)| scope_switch(*picking, panel.kind, settings, window, cx));
+    let band = match &panel.started {
+        Some((started, Picking::Started)) => Some(
+            started::render_band(
+                started,
+                panel.applies,
+                options,
+                panel.availability,
+                settings,
+                cx,
+            )
+            .into_any_element(),
+        ),
+        _ if panel.sets_own_reasoning => None,
+        _ => own_band(options, panel.band, settings, width, window, cx),
+    };
     v_flex()
         .id("config-panel-content")
         .test_support()
-        .w(rems(PANEL_WIDTH.0 - 2. * PANEL_INSET.0))
+        .w(width)
         .when_some(panel.room.most_height(window), |this, most| {
             this.max_h(most)
         })
@@ -143,9 +194,7 @@ pub(super) fn render_panel(
                 cx.stop_propagation();
             }
         })
-        .when_some(panel.started.as_ref(), |this, (_, picking)| {
-            this.child(scope_switch(*picking, panel.kind, settings))
-        })
+        .children(scope)
         .child(
             // The one part that gives way to a short window.
             div()
@@ -153,21 +202,7 @@ pub(super) fn render_panel(
                 .min_h(LIST_LEAST)
                 .child(List::new(models).search_placeholder("Search models")),
         )
-        .map(|this| match &panel.started {
-            Some((started, Picking::Started)) => this.child(started::render_band(
-                started,
-                panel.applies,
-                options,
-                panel.availability,
-                settings,
-                cx,
-            )),
-            _ => this.children(
-                (!panel.sets_own_reasoning)
-                    .then(|| own_band(options, panel.band, settings, cx))
-                    .flatten(),
-            ),
-        })
+        .children(band)
 }
 
 /// Ends the drag of a model group, if one is on, wherever the mouse
@@ -191,48 +226,43 @@ fn scope_switch(
     picking: Picking,
     kind: Kind,
     settings: &WeakEntity<SessionSettings>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
     let settings = settings.clone();
     let own = match kind {
         Kind::Lead => "Lead Session",
         Kind::Session => "This Session",
     };
-    let tab = |id: &'static str, label: &'static str| {
-        Tab::new()
-            .flex_1()
-            .aria_label(label)
-            .child(div().id(id).test_support().child(label))
-    };
-    div().flex_shrink_0().pb(space::PART).child(
-        TabBar::new("config-scope")
-            .segmented()
-            .with_size(CHROME)
-            .w_full()
-            .selected_index(match picking {
-                Picking::Own => 0,
-                Picking::Started => 1,
-            })
-            .child(tab("config-scope-own", own))
-            .child(tab("config-scope-started", started::TAB))
-            .on_click(move |ix: &usize, window, cx| {
-                let picking = if *ix == 0 {
-                    Picking::Own
-                } else {
-                    Picking::Started
-                };
-                let _ = settings.update(cx, |this, cx| this.set_picking(picking, window, cx));
-            }),
-    )
+    let halves = [
+        ("config-scope-own", own, Picking::Own),
+        ("config-scope-started", started::TAB, Picking::Started),
+    ];
+    let items = halves.map(|(id, label, half)| {
+        let settings = settings.clone();
+        let pick = move |window: &mut Window, cx: &mut App| {
+            let _ = settings.update(cx, |this, cx| this.set_picking(half, window, cx));
+        };
+        segmented::item(id, label, (half, picking), pick, window, cx).flex_1()
+    });
+    div()
+        .flex_shrink_0()
+        .pb(space::PART)
+        .child(segmented::group("config-scope", "Whose model", items).w_full())
 }
 
 /// The band under the session's own list: its model's reasoning levels,
-/// side by side however many, and fast mode, where it has either.
+/// side by side however many, and fast mode, where it has either. The
+/// levels are a menu instead where the band is too narrow for them all
+/// ([`segmented::fits`]).
 fn own_band(
     options: &SessionOptions,
     availability: Availability,
     settings: &WeakEntity<SessionSettings>,
-    cx: &App,
-) -> Option<impl IntoElement> {
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let reasoning = options.reasoning();
     let fast_mode = options.fast_mode();
     if reasoning.is_none() && fast_mode.is_none() {
@@ -255,6 +285,20 @@ fn own_band(
                 });
             })
     });
+    let rem = window.rem_size();
+    // The band's padding, and the fast toggle, an icon alone, with its gap.
+    let beside = (space::PART * 2.).to_pixels(rem)
+        + fast_toggle.as_ref().map_or(Pixels::default(), |_| {
+            rems(segmented::SQUARE.0 + space::PART.0).to_pixels(rem)
+        });
+    let levels = reasoning.map(|reasoning| {
+        let labels = reasoning.available().iter().map(|level| level.label());
+        if segmented::fits(labels, width - beside, window, cx) {
+            reasoning_levels(reasoning, availability, settings, window, cx).into_any_element()
+        } else {
+            reasoning_menu(reasoning, availability, settings)
+        }
+    });
     Some(
         div()
             .flex_shrink_0()
@@ -264,59 +308,79 @@ fn own_band(
                 h_flex()
                     .p(space::PART)
                     .gap(space::PART)
-                    .children(
-                        reasoning
-                            .map(|reasoning| reasoning_levels(reasoning, availability, settings)),
-                    )
-                    .when(reasoning.is_none(), |this| this.child(div().flex_1()))
-                    .children(fast_toggle),
-            ),
+                    .children(levels)
+                    .children(fast_toggle.map(Styled::ml_auto)),
+            )
+            .into_any_element(),
     )
 }
 
-/// The reasoning levels the model offers, side by side.
+/// The reasoning levels the model offers, side by side; a click on the
+/// level in use changes nothing.
 fn reasoning_levels(
     reasoning: &Choices<ReasoningLevel>,
     availability: Availability,
     settings: &WeakEntity<SessionSettings>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
     let current = reasoning.current();
-    let levels = reasoning.available().to_vec();
-    let disabled = availability == Availability::Disabled;
-    let settings = settings.clone();
-    let selected = levels.iter().position(|&level| level == current);
-    TabBar::new("config-reasoning")
-        .segmented()
-        // Kit's tab padding is fixed per size: at XSmall, seven full labels
-        // still fit beside the fast toggle at 100% and 150% (measured 14 and
-        // 24 px to spare); at Medium they overflow by 78 and 29.
-        .xsmall()
+    let items: Vec<_> = reasoning
+        .available()
+        .iter()
+        .map(|&level| {
+            let settings = settings.clone();
+            let pick = move |window: &mut Window, cx: &mut App| {
+                let _ = settings.update(cx, |this, cx| {
+                    this.request(Change::Own(OptionChange::Reasoning(level)), window, cx);
+                });
+            };
+            segmented::item(
+                format!("config-reasoning-{}", reasoning_id(level)),
+                level.label(),
+                (level, current),
+                pick,
+                window,
+                cx,
+            )
+            .disabled(availability == Availability::Disabled)
+            // Grown from its content, as `segmented::fits` measures.
+            .flex_grow(1.)
+        })
+        .collect();
+    segmented::group("config-reasoning", "Reasoning", items)
         .flex_1()
         .min_w_0()
-        .when_some(selected, TabBar::selected_index)
-        .children(levels.iter().map(|&level| {
-            Tab::new()
-                .flex_1()
-                .disabled(disabled)
-                .aria_label(SharedString::from(format!("Reasoning, {}", level.label())))
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "config-reasoning-{}",
-                            reasoning_id(level)
-                        )))
-                        .test_support()
-                        .child(level.label()),
-                )
-        }))
-        .on_click(move |ix: &usize, window, cx| {
-            let Some(&level) = levels.get(*ix) else {
-                return;
-            };
-            let _ = settings.update(cx, |this, cx| {
-                this.request(Change::Own(OptionChange::Reasoning(level)), window, cx);
-            });
+}
+
+/// The reasoning levels as a menu, from a button naming the one in use.
+fn reasoning_menu(
+    reasoning: &Choices<ReasoningLevel>,
+    availability: Availability,
+    settings: &WeakEntity<SessionSettings>,
+) -> AnyElement {
+    let current = reasoning.current();
+    let choices = reasoning
+        .available()
+        .iter()
+        .map(|&level| MenuChoice {
+            label: level.label().into(),
+            checked: level == current,
+            change: Change::Own(OptionChange::Reasoning(level)),
         })
+        .collect();
+    choice_menu(
+        Button::new("config-reasoning")
+            .ghost()
+            .with_size(CHROME)
+            .label(current.label())
+            .accessibility_label("Reasoning"),
+        availability,
+        Anchor::BottomLeft,
+        choices,
+        settings,
+    )
+    .into_any_element()
 }
 
 fn reasoning_id(level: ReasoningLevel) -> &'static str {
