@@ -145,6 +145,8 @@ impl SessionView {
                 if let Some(added) = self.session.prepend_history(page) {
                     self.transcript.prepend(added, self.session.entries(), cx);
                     self.surfaces.sync(&mut self.session, window, cx);
+                    // Who wrote the page's messages, for what they offer.
+                    self.show_marks(cx);
                 }
                 Fetch::Idle
             }

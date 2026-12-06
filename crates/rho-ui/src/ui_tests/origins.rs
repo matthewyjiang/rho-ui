@@ -12,6 +12,7 @@ use rho_ui_core::{
 };
 
 use super::{click_label, is_visible, Harness};
+use crate::transcript::moves::{Move, MoveKind};
 
 const PR_READY: &str =
     "PR 1 is ready for review: https://github.com/lunarlab-gatech/retarget-bench/pull/1\n\n\
@@ -208,8 +209,9 @@ fn several_in_a_row(ui: &mut Harness) {
     ui.shot("several");
 }
 
-/// The History tab still lists message `pr`'s Edit, but it does nothing:
-/// the worker's words would go out as the person's own.
+/// The History tab offers message `pr` no Edit, and Edit asked of it
+/// anyway, as by a client that drew one, does nothing: the worker's words
+/// would go out as the person's own.
 fn no_edit_from_history(ui: &mut Harness, pr: &str) {
     ui.toggle_panel_key();
     ui.click("panel-surfaces");
@@ -217,9 +219,23 @@ fn no_edit_from_history(ui: &mut Harness, pr: &str) {
     let row: &'static str = format!("history-row-{pr}").leak();
     ui.wait_until("the message's row", |window, _, _| is_visible(window, row));
     ui.click(row);
-    let edit: &'static str = format!("history-edit-{pr}").leak();
-    ui.wait_until("its Edit", |window, _, _| is_visible(window, edit));
-    ui.click(edit);
+    let rewind: &'static str = format!("history-rewind-{pr}").leak();
+    ui.wait_until("its moves", |window, _, _| is_visible(window, rewind));
+    ui.act(|window, _| {
+        assert!(
+            window.try_find(format!("history-edit-{pr}")).is_none(),
+            "History offers no Edit"
+        );
+    });
+    let edit = Move {
+        prompt: SharedString::from(pr.to_owned()),
+        kind: MoveKind::Edit,
+    };
+    let app = ui.app.clone();
+    ui.act(|window, cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| view.take_move(&edit, window, cx));
+    });
     ui.settle();
     assert_eq!(ui.composer_text(), "", "nothing put back to send");
     assert!(

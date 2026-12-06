@@ -7,7 +7,7 @@
 //! Clicking a row opens it, and one on the current path also scrolls the
 //! transcript to its prompt. An open row offers the moves of its prompt's
 //! message in the transcript ([`crate::transcript::moves`]): Continue from
-//! here, Edit and resend, and Rewind; a row off the current path offers to
+//! here, Edit and resend if the person wrote it, and Rewind; a row off the current path offers to
 //! switch to its branch, from the end of the branch's newest turn. The
 //! session's view reads the tree and carries out the moves; this surface
 //! keeps a copy of what the view shows of it
@@ -425,14 +425,16 @@ impl HistorySurface {
                         .on_click(take(MoveKind::Continue)),
                 );
             }
-            buttons.push(
-                Button::new(SharedString::from(format!("history-edit-{id}")))
-                    .ghost()
-                    .with_size(TOOL)
-                    .icon(Lucide::Pencil)
-                    .label("Edit and resend")
-                    .on_click(take(MoveKind::Edit)),
-            );
+            if marks.edits {
+                buttons.push(
+                    Button::new(SharedString::from(format!("history-edit-{id}")))
+                        .ghost()
+                        .with_size(TOOL)
+                        .icon(Lucide::Pencil)
+                        .label("Edit and resend")
+                        .on_click(take(MoveKind::Edit)),
+                );
+            }
             if marks.rewinds {
                 buttons.push(
                     Button::new(SharedString::from(format!("history-rewind-{id}")))

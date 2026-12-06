@@ -70,6 +70,9 @@ pub(crate) struct Marks {
     /// A later turn is on the conversation's current path, so the turn's
     /// last reply can be continued from.
     pub(crate) continues: bool,
+    /// It can be edited and sent again: the person wrote it, or as far as
+    /// this client knows, as it hasn't the message.
+    pub(crate) edits: bool,
 }
 
 /// Whether the marks are the session's tree as the daemon has it.
