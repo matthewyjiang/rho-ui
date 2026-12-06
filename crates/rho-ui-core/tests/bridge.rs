@@ -9,8 +9,8 @@ use rho_ui_core::Keychain;
 use rho_ui_core::{
     fake_bridge::FakeBridge,
     fake_daemon::{FakeDaemon, HostMethods, Script},
-    redeem, BridgeAddress, BridgePaste, BridgeRefusal, BridgeRoute, BridgeTarget, Daemon,
-    DaemonError, DaemonEvent, DaemonTarget, PairError, PairingCode,
+    redeem, BridgeAddress, BridgePaste, BridgeRefusal, BridgeRoute, BridgeTarget,
+    CertificateProblem, Daemon, DaemonError, DaemonEvent, DaemonTarget, PairError, PairingCode,
 };
 use smol::block_on;
 
@@ -279,7 +279,8 @@ fn a_stalled_websocket_is_replaced_by_a_fresh_one_beside_it() {
 
 /// `wss://` reaches a bridge whose certificate a CA it trusts signed, as
 /// the OS checks it (Security.framework on macOS and iOS), and the daemon
-/// behind it answers; without that trust, the same bridge is refused.
+/// behind it answers; without that trust, the same bridge is refused for
+/// its certificate, which the user must fix, not as a network that failed.
 #[test]
 fn wss_reaches_a_bridge_whose_certificate_it_trusts() {
     let fake = FakeDaemon::start(Script::default());
@@ -307,12 +308,24 @@ fn wss_reaches_a_bridge_whose_certificate_it_trusts() {
             .await
             .expect("a session list over TLS");
 
-        let untrusted = within("a refusal", Box::pin(Daemon::connect(secure(None)))).await;
-        assert!(
-            untrusted.is_err(),
-            "the system doesn't trust the test CA: {:?}",
-            untrusted.map(|(daemon, _)| daemon)
-        );
+        match within("a refusal", Box::pin(Daemon::connect(secure(None)))).await {
+            Err(DaemonError::Bridge(BridgeRefusal::Certificate { host, problem })) => {
+                assert_eq!(host, "127.0.0.1");
+                // webpki names a CA it doesn't know; macOS and Windows may
+                // word it their own way.
+                let named = problem == CertificateProblem::UnknownIssuer;
+                assert!(
+                    named
+                        || (cfg!(not(target_os = "linux"))
+                            && matches!(problem, CertificateProblem::Other(_))),
+                    "{problem:?}"
+                );
+            }
+            other => panic!(
+                "the system doesn't trust the test CA, not {:?}",
+                other.map(|(daemon, _)| daemon)
+            ),
+        }
     });
 }
 

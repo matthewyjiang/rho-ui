@@ -6,8 +6,10 @@
 //!   with what only the app knows ([`Circumstances`]), as what the user is
 //!   told and offered: restart an older daemon, update the app, fix the
 //!   bridge's settings, or Retry.
-//! - [`DaemonError::is_network_failure`] tells a failure the network caused,
-//!   which a redial keeps trying, every [`REDIAL_WAIT`].
+//! - [`DaemonError::redial`] says what a redial does after a try fails:
+//!   try again, every [`REDIAL_WAIT`], while the network is what fails;
+//!   stop otherwise; and when the bridge refused the app, cut a stalled
+//!   connection too ([`Redial`]).
 //! - [`CONNECT_TIMEOUT`] bounds how long reaching a remote machine may take.
 
 use std::time::Duration;
@@ -18,13 +20,13 @@ use crate::{
 };
 
 /// How often an app tries a machine again while the network fails its
-/// tries ([`DaemonError::is_network_failure`]), counted from when each
-/// began. A try into a link that is down fails at once (no route, no
-/// name), and waits out the rest of this; or it dials until its connect's
-/// deadline ([`CONNECT_TIMEOUT`]), which puts a SYN on the link every
-/// second or few meanwhile (each second on Linux 6.8), and the next try
-/// follows at once, so a link that returns between them isn't left waiting
-/// a second more. A second bounds how often a dead link is tried.
+/// tries ([`Redial::Again`]), counted from when each began. A try into a
+/// link that is down fails at once (no route, no name), and waits out the
+/// rest of this; or it dials until its connect's deadline
+/// ([`CONNECT_TIMEOUT`]), which puts a SYN on the link every second or few
+/// meanwhile (each second on Linux 6.8), and the next try follows at once,
+/// so a link that returns between them isn't left waiting a second more.
+/// A second bounds how often a dead link is tried.
 pub const REDIAL_WAIT: Duration = Duration::from_secs(1);
 
 /// How long reaching a remote machine may take before the try fails as
@@ -38,13 +40,43 @@ pub const REDIAL_WAIT: Duration = Duration::from_secs(1);
 /// is far past any host that answers.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// What a redial does after a try fails ([`DaemonError::redial`]): an app
+/// dials a machine again while its connection stalls or drops by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Redial {
+    /// The network failed the try, so another may get through, as once a
+    /// plane's wifi is back: try again, [`REDIAL_WAIT`] after this one
+    /// began.
+    Again,
+    /// The daemon, the machine or the user must fix what failed, and
+    /// trying again won't help: stop, and say why. A stalled connection,
+    /// still there, is left to recover by itself. So is one whose bridge's
+    /// certificate the OS refused this time: the stalled one's was checked
+    /// when it opened, and a network on the way, such as a hotel's sign-in
+    /// page, may be what answered with another.
+    Stop,
+    /// The bridge refused the try, as for a token it doesn't know or a
+    /// network the user hasn't trusted: stop, and cut a stalled connection
+    /// too, rather than carry on over what the bridge or the user no longer
+    /// accepts, and say why.
+    Cut,
+}
+
 impl DaemonError {
-    /// Whether the network failed the try, so trying again may get
-    /// through, as once a plane's wifi is back: a redial keeps trying
-    /// after it, every [`REDIAL_WAIT`]. Any other failure is the daemon's,
-    /// the machine's or the user's to fix, and trying again won't help.
-    pub fn is_network_failure(&self) -> bool {
-        matches!(self, Self::Offline(_))
+    /// What a redial does after a try fails with this.
+    pub fn redial(&self) -> Redial {
+        match self {
+            Self::Offline(_) => Redial::Again,
+            Self::Bridge(BridgeRefusal::Certificate { .. })
+            | Self::Unreachable(_)
+            | Self::Refused(_)
+            | Self::Busy(_)
+            | Self::Stopping(_)
+            | Self::Conflict(_)
+            | Self::Closed
+            | Self::Incompatible(_) => Redial::Stop,
+            Self::Bridge(_) => Redial::Cut,
+        }
     }
 }
 
@@ -82,8 +114,9 @@ pub enum ConnectionFailure {
     /// The daemon refused the app for speaking a newer protocol: the app
     /// must be updated, or restarted if it was updated while it ran.
     NewerDaemon,
-    /// The machine's bridge refused the app, or the app didn't send it the
-    /// token: what the user fixes in the machine's settings.
+    /// The machine's bridge refused the app, the app didn't send it the
+    /// token, or the OS refused the bridge's certificate: what the user
+    /// fixes ([`BridgeRefusal`]).
     Refused(BridgeRefusal),
     /// The daemon restarted, as the app expected, but didn't answer again
     /// in time; why the last try failed, in rho's or ssh's words.
@@ -131,6 +164,7 @@ mod tests {
     use rho_protocol::{ProtocolVersion, PROTOCOL_VERSION};
 
     use super::*;
+    use crate::{bridge::CertificateProblem, keychain::KeychainError};
 
     /// The daemon's refusal of this crate's protocol, which `fix` names,
     /// with what a restart would cost.
@@ -205,19 +239,28 @@ mod tests {
         }
     }
 
-    /// Only a failure the network caused is redialed: one the daemon, the
-    /// bridge or the user must fix ends the redial with why.
+    /// What a redial does after each failure: only the network's is tried
+    /// again; a bridge's refusal cuts a stalled connection too, unless it
+    /// is of a certificate, which a network on the way may have shown.
     #[test]
-    fn only_the_networks_failures_are_redialed() {
+    fn only_the_networks_failures_are_redialed_and_a_bridges_refusal_cuts() {
+        use Redial::{Again, Cut, Stop};
+
+        let certificate = BridgeRefusal::Certificate {
+            host: "devbox".to_owned(),
+            problem: CertificateProblem::UnknownIssuer,
+        };
         let cases = [
-            (DaemonError::Offline("no route".to_owned()), true),
-            (DaemonError::Unreachable("no daemon".to_owned()), false),
-            (DaemonError::Closed, false),
-            (DaemonError::Bridge(BridgeRefusal::Token), false),
-            (mismatch(VersionFix::UpdateClient, None), false),
+            (DaemonError::Offline("no route".to_owned()), Again),
+            (DaemonError::Unreachable("no daemon".to_owned()), Stop),
+            (DaemonError::Closed, Stop),
+            (mismatch(VersionFix::UpdateClient, None), Stop),
+            (DaemonError::Bridge(certificate), Stop),
+            (DaemonError::Bridge(BridgeRefusal::Token), Cut),
+            (DaemonError::Bridge(KeychainError::Locked.into()), Cut),
         ];
-        for (error, redialed) in cases {
-            assert_eq!(error.is_network_failure(), redialed, "{error:?}");
+        for (error, redial) in cases {
+            assert_eq!(error.redial(), redial, "{error:?}");
         }
     }
 }
