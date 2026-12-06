@@ -320,13 +320,13 @@ impl SidebarView {
 
 /// `request`'s question on one line of plain text. rho titles an approval
 /// with its command in code spans, which read there as stray backticks.
-fn question(request: &InputRequest) -> SharedString {
+pub(crate) fn question(request: &InputRequest) -> SharedString {
     request.title().replace('`', "").into()
 }
 
 /// What leads a workstream's row: a tree for an orchestrator, a pull
 /// request for a worker.
-fn stream_glyph(kind: StreamKind) -> Lucide {
+pub(crate) fn stream_glyph(kind: StreamKind) -> Lucide {
     match kind {
         StreamKind::Orchestrator => Lucide::Network,
         StreamKind::Worker => Lucide::GitPullRequest,
@@ -334,7 +334,7 @@ fn stream_glyph(kind: StreamKind) -> Lucide {
 }
 
 /// What a rollup reads of session `id`'s pull request in `prs`.
-fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
+pub(crate) fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
     let mark = prs.mark(id)?;
     Some(PrState {
         number: mark.pr.id.number,
@@ -345,7 +345,7 @@ fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
 
 /// `rollup` as a line of small text, `id`'s `-rollup`: how far it got,
 /// muted, then what it does, in its color with its icon.
-fn rollup_line(id: &str, rollup: Rollup, theme: &Theme) -> AnyElement {
+pub(crate) fn rollup_line(id: &str, rollup: Rollup, theme: &Theme) -> AnyElement {
     let progress = rollup.progress.map(Progress::label);
     let (icon, color) = phase_mark(rollup.phase, theme);
     h_flex()

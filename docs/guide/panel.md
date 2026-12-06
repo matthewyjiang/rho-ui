@@ -44,7 +44,7 @@ A side chat asks something aside without changing the session. Start one with `/
 
 ## Agents
 
-**Agents** lists the session's children: the subagents it runs and the sessions it started, not the ones those started. It opens by itself the first time a session has one, and a lead's opens with the lead. Once you close it, it stays closed until you open it again from **+**. Subagents show here, not in **Background work**, which keeps the session's processes and workflow runs.
+**Agents** lists the session's children: the subagents it runs and the sessions it started, not the ones those started. A lead's also lists the workers its orchestrators started. It opens by itself the first time a session has one, and a lead's opens with the lead. Once you close it, it stays closed until you open it again from **+**. Subagents show here, not in **Background work**, which keeps the session's processes and workflow runs.
 
 ## Files and Diff
 

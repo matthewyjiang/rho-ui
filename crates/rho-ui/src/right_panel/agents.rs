@@ -3,13 +3,14 @@
 //! runs, which only it lists, and the sessions it started. They come in three parts by
 //! [`Stage`]: what needs the user, what is in progress, and what is
 //! finished. The finished part starts folded under a header that counts it,
-//! and stays as the user leaves it while the tab is open. A lead's surface
-//! lists its pull requests below them: those its sessions opened and those
-//! linked to it, the merged and closed ones folded under a header that
-//! counts them. A row opens its session, as a sidebar row does; a
-//! PR linked to the lead shows in the lead's Pull request surface. Every row
-//! is one line, as tall as the others. It redraws as the sidebar's list and
-//! the PRs change.
+//! and stays as the user leaves it while the tab is open. A started
+//! session with a pull request says its number and what it comes to, as a
+//! lead's card does ("#307 · CI passed"). A lead's surface lists its whole
+//! tree instead: what under it waits on the person, the questions first,
+//! then each workstream over its workers, then its subagents at work, then
+//! the finished workstreams and subagents folded. A
+//! row opens its session, as a sidebar row does. Every row is one line, as
+//! tall as the others. It redraws as the sidebar's list and the PRs change.
 
 mod parts;
 mod view;
@@ -18,12 +19,13 @@ mod view;
 mod tests;
 
 use gpui_kit::SharedString;
-use rho_ui_core::{Child, LinkedPullRequest, PullRequestId, PullRequestState, Runtime};
+use rho_ui_core::{Child, PullRequestState, Runtime};
 
 use crate::{
     machines::SessionKey,
-    pull_requests::{Mark, PullRequests},
-    session_list::{Row, Status},
+    pull_requests::PullRequests,
+    session_list::{Rollup, Row, Status},
+    sidebar,
 };
 
 pub(super) use view::AgentsSurface;
@@ -41,29 +43,52 @@ enum Stage {
 
 impl Stage {
     const ALL: [Stage; 3] = [Stage::NeedsYou, Stage::InProgress, Stage::Finished];
+}
 
+/// A part of the surface, in the order they show: a [`Stage`]'s agents,
+/// or on a lead's surface its workstreams too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    NeedsYou,
+    Workstreams,
+    InProgress,
+    Finished,
+}
+
+impl Part {
     /// Its header's element ID.
     fn id(self) -> &'static str {
         match self {
-            Stage::NeedsYou => "agents-needs-you",
-            Stage::InProgress => "agents-in-progress",
-            Stage::Finished => "agents-finished",
+            Part::NeedsYou => "agents-needs-you",
+            Part::Workstreams => "agents-workstreams",
+            Part::InProgress => "agents-in-progress",
+            Part::Finished => "agents-finished",
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Stage::NeedsYou => "Needs you",
-            Stage::InProgress => "In progress",
-            Stage::Finished => "Finished",
+            Part::NeedsYou => "Needs you",
+            Part::Workstreams => "Workstreams",
+            Part::InProgress => "In progress",
+            Part::Finished => "Finished",
         }
     }
 }
 
-/// A child of the session, from the sidebar's list, with its session's PR
-/// as the sidebar marks it.
+impl From<Stage> for Part {
+    fn from(stage: Stage) -> Self {
+        match stage {
+            Stage::NeedsYou => Part::NeedsYou,
+            Stage::InProgress => Part::InProgress,
+            Stage::Finished => Part::Finished,
+        }
+    }
+}
+
+/// A child of the session, from the sidebar's list, with its session's PR.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Agent<'a> {
+struct Agent {
     id: SessionKey,
     title: SharedString,
     /// What a sidebar row says of a session.
@@ -71,14 +96,27 @@ struct Agent<'a> {
     child: Child,
     runtime: Option<Runtime>,
     /// A subagent's PR is its parent's, so a subagent has none.
-    pr: Option<Mark<'a>>,
+    pr: Option<AgentPr>,
 }
 
-impl<'a> Agent<'a> {
+/// A started session's pull request: its state, and what the session
+/// comes to by it ("#307 · CI passed").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AgentPr {
+    state: PullRequestState,
+    rollup: Rollup,
+}
+
+impl Agent {
     /// `row`'s agent, if `row` is a child, with its PR from `prs`.
-    fn of(row: &Row, prs: &'a PullRequests) -> Option<Self> {
+    fn of(row: &Row, prs: &PullRequests) -> Option<Self> {
         let child = row.parent.as_ref()?.child.clone();
-        let pr = prs.mark(&row.id).filter(|_| !child.is_delegated());
+        let pr = sidebar::pr_state(prs, &row.id)
+            .filter(|_| !child.is_delegated())
+            .map(|pr| AgentPr {
+                state: pr.state,
+                rollup: row.rollup(Some(pr)),
+            });
         Some(Self {
             id: row.id.clone(),
             title: row.display_title().into(),
@@ -93,7 +131,7 @@ impl<'a> Agent<'a> {
     /// over, a session whose PR merged or closed, or an agent at rest is
     /// finished, unless its PR is still open; anything else is in progress.
     fn stage(&self) -> Stage {
-        let pr_ended = || self.pr.is_some_and(|mark| ended(mark.pr.state));
+        let pr_ended = || self.pr.is_some_and(|pr| ended(pr.state));
         match self.status {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Stage::NeedsYou,
             Some(Status::Ended(_)) => Stage::Finished,
@@ -111,107 +149,22 @@ fn ended(state: PullRequestState) -> bool {
 
 /// The agents of one stage.
 #[derive(Debug, PartialEq, Eq)]
-struct Section<'s, 'a> {
+struct Section<'a> {
     stage: Stage,
-    agents: Vec<&'s Agent<'a>>,
+    agents: Vec<&'a Agent>,
 }
 
 /// The parts `agents` fall in, each in the sidebar's order; a part with no
 /// rows is left out.
-fn sections<'s, 'a>(agents: &'s [Agent<'a>]) -> Vec<Section<'s, 'a>> {
+fn sections(agents: &[Agent]) -> Vec<Section<'_>> {
     Stage::ALL
         .into_iter()
         .filter_map(|stage| {
-            let agents: Vec<&Agent<'a>> = agents
+            let agents: Vec<&Agent> = agents
                 .iter()
                 .filter(|agent| agent.stage() == stage)
                 .collect();
             (!agents.is_empty()).then_some(Section { stage, agents })
         })
         .collect()
-}
-
-/// What a PR's row shows it in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Opens<'a> {
-    /// The lead's Pull request surface: the lead links it.
-    Lead,
-    /// The session whose PR it is: the lead doesn't link it.
-    Session(&'a SessionKey),
-}
-
-/// A row of a lead's pull requests.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PrRow<'a> {
-    id: &'a PullRequestId,
-    opens: Opens<'a>,
-    /// Its mark, or `None` for a PR linked to the lead that the daemon
-    /// couldn't read: it has no title or state to show, and its Pull
-    /// request surface says why.
-    read: Option<Mark<'a>>,
-}
-
-impl PrRow<'_> {
-    /// Whether its PR merged or closed: it folds away with the others.
-    fn ended(self) -> bool {
-        self.read.is_some_and(|mark| ended(mark.pr.state))
-    }
-
-    /// What its row is titled: its PR's title; one not read, by its ID.
-    fn title(self) -> SharedString {
-        match self.read {
-            Some(mark) => mark.pr.title.clone().into(),
-            None => self.id.to_string().into(),
-        }
-    }
-}
-
-/// A lead's pull requests, once each: those of the sessions it started, in
-/// `agents`' order, then those `linked` to it that no session has. A linked
-/// PR not read yet has no title or state to show, and waits until it is,
-/// unless the daemon says it couldn't read it.
-fn pull_requests<'a>(agents: &'a [Agent<'a>], linked: &'a [LinkedPullRequest]) -> Vec<PrRow<'a>> {
-    let to_lead = |id: &PullRequestId| linked.iter().any(|link| link.id == *id);
-    let mut rows: Vec<PrRow<'a>> = Vec::new();
-    for agent in agents {
-        let Some(mark) = agent.pr else { continue };
-        let id = &mark.pr.id;
-        if rows.iter().any(|row| row.id == id) {
-            continue;
-        }
-        let opens = if to_lead(id) {
-            Opens::Lead
-        } else {
-            Opens::Session(&agent.id)
-        };
-        rows.push(PrRow {
-            id,
-            opens,
-            read: Some(mark),
-        });
-    }
-    let claimed = rows.len();
-    let unclaimed = linked
-        .iter()
-        .filter(|link| !rows[..claimed].iter().any(|row| *row.id == link.id));
-    let lead_only: Vec<PrRow<'a>> = unclaimed
-        .filter_map(|link| {
-            let read = match (&link.summary, &link.trouble) {
-                (Some(pr), _) => Some(Mark {
-                    pr,
-                    watched: link.watched,
-                    more: 0,
-                }),
-                (None, Some(_)) => None,
-                (None, None) => return None,
-            };
-            Some(PrRow {
-                id: &link.id,
-                opens: Opens::Lead,
-                read,
-            })
-        })
-        .collect();
-    rows.extend(lead_only);
-    rows
 }

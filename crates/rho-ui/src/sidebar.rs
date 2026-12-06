@@ -150,6 +150,7 @@ mod children;
 pub(crate) use children::{child_marks, ends_mark, tally_words};
 mod filter;
 mod lead_card;
+pub(crate) use lead_card::{pr_state, question, rollup_line, stream_glyph};
 mod rail;
 
 pub(crate) use filter::SavedFilter;
@@ -700,12 +701,9 @@ impl SidebarView {
         Some(starter.display_title().into())
     }
 
-    /// The rows of `parent`'s children ([`SessionList::children_of`]).
-    pub(crate) fn children_of<'a>(
-        &'a self,
-        parent: &'a SessionKey,
-    ) -> impl Iterator<Item = &'a Row> + 'a {
-        self.list.children_of(parent)
+    /// The list the sidebar draws.
+    pub(crate) fn list(&self) -> &SessionList {
+        &self.list
     }
 
     /// The session on screen has no Done to show while the window has the
