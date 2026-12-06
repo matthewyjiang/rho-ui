@@ -1,5 +1,6 @@
 // A Sätteri hast plugin that keeps the Markdown VitePress understood working
-// on Starlight:
+// on Starlight. It sees the Markdown body only: links in frontmatter (hero
+// actions) and in src/nav.ts must be relative or carry the base themselves.
 //
 // - Root-relative links and images get the site's base, so
 //   `[Install](/guide/install)` and `![](/shots/x.webp)` work under the base.
@@ -25,12 +26,12 @@ export default function vitepressCompat({ base }) {
   const prefix = base.replace(/\/$/, '');
 
   const fixUrl = (url) => {
-    if (typeof url !== 'string') return url;
-    if (url.startsWith('/') && !url.startsWith('//')) {
-      return url === prefix || url.startsWith(`${prefix}/`) ? url : prefix + url;
+    if (typeof url !== 'string' || /^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith('//')) {
+      return url;
     }
-    if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) return url.replace(/\.md(?=#|$)/, '');
-    return url;
+    const page = url.replace(/\.md(?=[#?]|$)/, '');
+    const rooted = page.startsWith('/') && page !== prefix && !page.startsWith(`${prefix}/`);
+    return rooted ? prefix + page : page;
   };
 
   const fixAttribute = (attribute) => (node, ctx) => {
