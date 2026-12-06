@@ -391,8 +391,8 @@ fn unpaired(error: &rho_ui_core::PairError) -> Note {
     Note { text, untrusted }
 }
 
-/// What the page says of `refusal` under an address, where the address or
-/// its network is the fix.
+/// What the page says of `refusal` under an address, where the address, its
+/// network or the bridge's certificate is the fix.
 fn refusal_note(refusal: &BridgeRefusal) -> Option<SharedString> {
     match refusal {
         BridgeRefusal::Host { name } => Some(format!("The bridge refused the name {name}.").into()),

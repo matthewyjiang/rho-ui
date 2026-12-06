@@ -164,11 +164,8 @@ async fn exchange(
     let tls = TlsConnector::from(tls(route)?)
         .connect(name, tcp)
         .await
-        .map_err(|error| match refused_certificate(&error) {
-            Some(problem) => DaemonError::Bridge(BridgeRefusal::Certificate {
-                host: address.host(),
-                problem,
-            }),
+        .map_err(|error| match refused_certificate(address, &error) {
+            Some(refusal) => DaemonError::Bridge(refusal),
             None => DaemonError::Unreachable(format!("TLS to {address}: {error}")),
         })?;
     send(TokioIo::new(tls), request, address, sent).await

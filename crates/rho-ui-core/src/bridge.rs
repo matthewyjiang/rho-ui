@@ -891,11 +891,8 @@ mod native {
                     )),
                 }
             }
-            WsError::Io(error) => match refused_certificate(&error) {
-                Some(problem) => DaemonError::Bridge(BridgeRefusal::Certificate {
-                    host: address.host(),
-                    problem,
-                }),
+            WsError::Io(error) => match refused_certificate(address, &error) {
+                Some(refusal) => DaemonError::Bridge(refusal),
                 None => DaemonError::Offline(format!(
                     "the connection to the bridge at {address} failed: {error}"
                 )),
@@ -913,13 +910,16 @@ mod native {
         body.contains("Host")
     }
 
-    /// Why the OS's verifier refused the bridge's certificate, if that is
-    /// what failed the TLS handshake with `error`. tokio-tungstenite hands
-    /// back a failed handshake as the `io::Error` tokio-rustls wrapped
-    /// rustls' error in.
-    pub(super) fn refused_certificate(error: &std::io::Error) -> Option<CertificateProblem> {
+    /// The OS's verifier's refusal of the certificate of the bridge at
+    /// `address`, if that is what failed the TLS handshake with `error`.
+    /// tokio-tungstenite and tokio-rustls hand back a failed handshake as
+    /// the `io::Error` tokio-rustls wrapped rustls' error in.
+    pub(super) fn refused_certificate(
+        address: &BridgeAddress,
+        error: &std::io::Error,
+    ) -> Option<BridgeRefusal> {
         use rustls::{CertificateError as Why, Error as Tls};
-        Some(match error.get_ref()?.downcast_ref::<Tls>()? {
+        let problem = match error.get_ref()?.downcast_ref::<Tls>()? {
             Tls::InvalidCertificate(why) => match why {
                 Why::UnknownIssuer => CertificateProblem::UnknownIssuer,
                 Why::NotValidForName | Why::NotValidForNameContext { .. } => {
@@ -938,6 +938,10 @@ mod native {
             Tls::NoCertificatesPresented => CertificateProblem::Missing,
             Tls::InvalidCertRevocationList(_) => CertificateProblem::RevocationList,
             _ => return None,
+        };
+        Some(BridgeRefusal::Certificate {
+            host: address.host(),
+            problem,
         })
     }
 
