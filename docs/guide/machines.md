@@ -1,4 +1,6 @@
-# Remote machines
+---
+title: Remote machines
+---
 
 Add a machine in **Settings → Machines** by its SSH host, such as a `Host` in `~/.ssh/config`. rho-ui reaches it over ssh, starts its rho daemon if none runs, and shows its sessions beside this machine's. Its sessions, terminals, files and git all run there, in that machine's login environment.
 

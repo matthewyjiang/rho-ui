@@ -1,23 +1,25 @@
 ---
-layout: home
-
+title: rho-ui
+description: The desktop app for rho.
+template: splash
+editUrl: false
+lastUpdated: false
 hero:
-  name: rho-ui
-  text: The desktop app for rho
-  tagline: Run rho's coding-agent sessions in a window, on this machine and on any machine you reach over ssh. Sessions live in the rho daemon, so they keep going after you close the window, and sessions from rho's terminal UI show up here too.
+  title: rho-ui
+  tagline: <strong>The desktop app for rho</strong><br>Run rho's coding-agent sessions in a window, on this machine and on any machine you reach over ssh. Sessions live in the rho daemon, so they keep going after you close the window, and sessions from rho's terminal UI show up here too.
   image:
-    src: /icon.svg
+    file: ./public/icon.svg
     alt: rho-ui
   actions:
-    - theme: brand
-      text: Install
-      link: /guide/install
-    - theme: alt
-      text: Get started
-      link: /guide/getting-started
-    - theme: alt
-      text: GitHub
+    - text: Install
+      link: /rho-ui/guide/install
+      variant: primary
+    - text: Get started
+      link: /rho-ui/guide/getting-started
+      variant: secondary
+    - text: GitHub
       link: https://github.com/matthewyjiang/rho-ui
+      variant: secondary
 ---
 
 ![A session in rho-ui fixing a bug: the turn's tool calls and reply, beside its change in the Diff panel](/shots/work-steps.webp)

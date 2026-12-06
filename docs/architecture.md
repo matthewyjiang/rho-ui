@@ -1,4 +1,6 @@
-# Architecture
+---
+title: Architecture
+---
 
 rho-ui is a frontend of the rho daemon, like rho's terminal UI. It connects to the daemon of each machine you set up, this one and any remote ones, and speaks rho's own protocol through the [`rho-protocol`](https://crates.io/crates/rho-protocol) crate.
 
