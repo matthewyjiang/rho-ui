@@ -146,8 +146,3 @@ debug = false
 
 [profile.ci.package."*"]
 debug = false
-
-# TEMP: rho-protocol 1.13 (rho#2344, on rho main: who wrote a user message) is not on
-# crates.io yet; take it from git until a rho release publishes it.
-[patch.crates-io]
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "25888219deb74507fa81488644f56d3fc78db0d8" }
