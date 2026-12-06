@@ -229,7 +229,8 @@ enum Outgoing {
     /// Its try reached a daemon that was stopping, or a connection that
     /// ended, so its turn may or may not have begun. It goes again under
     /// the same key once an attach answers, which the daemon then takes
-    /// as the same prompt.
+    /// as the same prompt. One sent while a settings change waits for the
+    /// daemon's answer waits here too, and goes once the last is answered.
     Waiting { prompt: Prompt, key: PromptKey },
 }
 
@@ -1229,7 +1230,8 @@ impl SessionView {
 
     /// Puts the prompt waiting for a connection back in the composer, as
     /// none will send it: the connection is lost, the daemon refused to
-    /// follow the session again, or the user stopped it.
+    /// follow the session again or a settings change, or the user stopped
+    /// it.
     fn give_back_waiting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self.outgoing.take() {
             Some(Outgoing::Waiting { prompt, .. }) => {
@@ -1580,8 +1582,9 @@ impl SessionView {
         self.send_prompt(prompt, PromptKey::generate(), window, cx);
     }
 
-    /// Sends the prompt that waits for an attach to answer, if one does,
-    /// unless it follows up a subagent the view hasn't attached to yet.
+    /// Sends the prompt that waits for an attach or the settings to be
+    /// answered, if one does, unless it follows up a subagent the view
+    /// hasn't attached to yet.
     fn send_waiting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.joins_first(cx) {
             return;
@@ -1594,8 +1597,8 @@ impl SessionView {
 
     /// Tries `prompt`, named `key` for every try of it. A try that reached
     /// a daemon that was stopping, or a connection that ended, waits to go
-    /// again (see [`Outgoing::Waiting`]); one the daemon refused goes back
-    /// in the composer.
+    /// again (see [`Outgoing::Waiting`]), as one sent while a settings
+    /// change waits does; one the daemon refused goes back in the composer.
     fn send_prompt(
         &mut self,
         prompt: Prompt,
@@ -1604,8 +1607,11 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         // No connection follows the session now, or the one that did
-        // stalled: it goes once one follows it again.
-        if matches!(self.link, Link::Reconnecting | Link::Waiting(_)) {
+        // stalled: it goes once one follows it again. Its turn runs on the
+        // settings the user picked: it goes once they are answered.
+        if matches!(self.link, Link::Reconnecting | Link::Waiting(_))
+            || self.settings.read(cx).changing()
+        {
             self.outgoing = Some(Outgoing::Waiting { prompt, key });
             self.after_change(window, cx);
             return;
@@ -2285,6 +2291,14 @@ impl SessionView {
             SettingsEvent::Runtime { .. } => {}
         }
         self.after_change(window, cx);
+        // A prompt that waited for the settings goes once they're answered,
+        // and back in the composer if the daemon refused one: its turn
+        // would run on settings the user didn't pick.
+        if matches!(event, SettingsEvent::Failed(_)) {
+            self.give_back_waiting(window, cx);
+        } else {
+            self.send_waiting(window, cx);
+        }
     }
 
     /// Offers what is selected in the window as a quote, once a press in the
