@@ -29,10 +29,10 @@ use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
         report, write_program, Acted, Answers, FakeDaemon, HostMethods, JobLists, ProjectHooks,
-        PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED, KEY_AUTH, LOGIN_AUTH,
-        OLDER_RHO, PULL_REQUEST_BODY, QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY,
-        RHO_WITHOUT_SHELL, SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION,
-        UNCHECKED_KEY, WIDGETS_HEAD, WORKFLOW_ERROR,
+        PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED, FIVE_LEVELS,
+        KEY_AUTH, LOGIN_AUTH, OLDER_RHO, PULL_REQUEST_BODY, QUESTION_REASON,
+        QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS, SUBAGENT_AGENT,
+        SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD, WORKFLOW_ERROR,
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
     Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, ForgePullRequestAction, Form,
@@ -105,6 +105,7 @@ mod path_links;
 mod plugins;
 mod pr_scroll;
 mod project_icons;
+mod reasoning_bar;
 mod reasoning_change;
 mod reconnect;
 mod recorded;
@@ -1123,6 +1124,27 @@ fn labels(window: &Window) -> Vec<String> {
 
 fn is_visible(window: &Window, id: impl Into<ElementId>) -> bool {
     window.try_find(id).is_some_and(|element| element.visible())
+}
+
+/// Sets Settings → UI scale to `percent`.
+fn set_ui_scale(ui: &mut Harness, percent: u16) {
+    ui.cx.update(|cx| {
+        let mut settings = cx.global::<Settings>().clone();
+        settings.ui_scale = UiScale::from_percent(percent).expect("a scale on offer");
+        settings.apply(cx);
+    });
+    ui.frame();
+}
+
+/// Sets the UI scale to `percent` and the window to `width` by `height`
+/// px, and lets what moves settle there.
+fn scale_window(ui: &mut Harness, percent: u16, (width, height): (f32, f32)) {
+    set_ui_scale(ui, percent);
+    ui.act(|window, cx| {
+        window.resize(size(px(width), px(height)));
+        window.bounds_changed(cx);
+    });
+    ui.settle();
 }
 
 /// Whether control `id` is shown and enabled. One that never says it is
@@ -9869,7 +9891,8 @@ fn draft_in(dir: &Path) -> impl Fn(&Window, &App, &RhoApp) -> bool {
     }
 }
 
-/// Whether project row `id` shows the draft's check.
+/// Whether element `id` shows checked: a project row the draft's check,
+/// a toggle pressed.
 fn checked(window: &Window, id: &'static str) -> Option<bool> {
     window.try_find(id).and_then(|element| element.checked())
 }

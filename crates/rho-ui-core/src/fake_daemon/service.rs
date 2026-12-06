@@ -10,8 +10,8 @@ use std::{
 
 use rho_protocol::{
     methods::{
-        JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId, Resolution,
-        SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
+        JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId, ReasoningLevel,
+        Resolution, SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
         SessionDeleteResponse, SessionHistoryParams, SessionHistoryResponse, SessionId,
         SessionListParams, SessionListResponse, SessionObserveQuery, SessionRenameParams,
         SessionRenameResponse, SessionReportParams, SessionReportResponse, SessionRewindParams,
@@ -76,7 +76,7 @@ use super::{
     browser::BrowserCall,
     hold::{self, Answers},
     host::HostMethods,
-    report,
+    reasoning_levels, report,
     runtimes::{self, RuntimeMethods},
     shell_card, shell_output,
     started::{StartedChange, StartedRuntimes},
@@ -810,7 +810,13 @@ impl FakeSession {
     fn configure(&mut self, change: SessionChange) -> Result<SessionConfigureResponse, RpcError> {
         match change {
             SessionChange::PermissionMode { mode } => self.settings.mode = mode,
-            SessionChange::Model { model, .. } => self.settings.model = model,
+            SessionChange::Model { model, .. } => {
+                // A level the new model lacks falls back to one all offer.
+                if !reasoning_levels(&model).contains(&self.settings.reasoning) {
+                    self.settings.reasoning = ReasoningLevel::Medium;
+                }
+                self.settings.model = model;
+            }
             SessionChange::Reasoning { level } => self.settings.reasoning = level,
             SessionChange::FastMode { enabled } => self.settings.fast = enabled,
             // rho saves the session it adds a directory to.
