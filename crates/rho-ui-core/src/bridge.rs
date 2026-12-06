@@ -311,7 +311,9 @@ impl fmt::Display for LocalNetwork {
 }
 
 /// Why rho-ui didn't connect to a bridge, or the bridge refused it: each is
-/// something the user fixes in a field of their own.
+/// the user's to fix, in the machine's settings or, for a certificate, on
+/// the bridge or in the OS's trust settings; trying again as it is won't
+/// help.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BridgeRefusal {
     /// The bridge answered 401: it doesn't know the token, or it was
@@ -342,6 +344,15 @@ pub enum BridgeRefusal {
         /// The address's host.
         host: String,
     },
+    /// The OS refused the certificate `wss://` met, as it checks a
+    /// browser's.
+    #[error("{host}'s certificate {problem}")]
+    Certificate {
+        /// The address's host.
+        host: String,
+        /// What is wrong with it.
+        problem: CertificateProblem,
+    },
     /// The keychain keeps no token for the machine. Never for a token
     /// the app hands in ([`BridgeTarget::with_token`]).
     #[error("no token in the keychain")]
@@ -349,6 +360,36 @@ pub enum BridgeRefusal {
     /// The keychain couldn't be read.
     #[error(transparent)]
     Keychain(#[from] crate::keychain::KeychainError),
+}
+
+/// Why the OS refused a bridge's certificate
+/// ([`BridgeRefusal::Certificate`]). Its `Display` ends a sentence about
+/// the certificate.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CertificateProblem {
+    /// No CA the OS trusts signed it, as with a self-signed one the user
+    /// hasn't trusted.
+    #[error("isn't signed by a CA this system trusts")]
+    UnknownIssuer,
+    /// It doesn't name the address's host.
+    #[error("is for another name")]
+    WrongName,
+    /// Its validity ended.
+    #[error("expired")]
+    Expired,
+    /// Its validity hasn't begun, or this machine's clock is behind.
+    #[error("isn't valid yet")]
+    NotYetValid,
+    /// Its CA revoked it.
+    #[error("was revoked")]
+    Revoked,
+    /// The bridge sent none.
+    #[error("wasn't sent")]
+    Missing,
+    /// Another reason, in the OS's or the TLS library's words, as macOS
+    /// gives a certificate it doesn't trust.
+    #[error("was refused: {0}")]
+    Other(String),
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -395,7 +436,7 @@ mod native {
 
     #[cfg(lan_trust)]
     use super::{lan, LocalNetwork};
-    use super::{BridgeAddress, BridgeRefusal, BridgeToken, Network};
+    use super::{BridgeAddress, BridgeRefusal, BridgeToken, CertificateProblem, Network};
     #[cfg(keychain)]
     use crate::keychain::Keychain;
     use crate::{
@@ -847,9 +888,12 @@ mod native {
                     )),
                 }
             }
-            WsError::Io(error) => DaemonError::Offline(format!(
-                "the connection to the bridge at {address} failed: {error}"
-            )),
+            WsError::Io(error) => match refused_certificate(address, &error) {
+                Some(refusal) => DaemonError::Bridge(refusal),
+                None => DaemonError::Offline(format!(
+                    "the connection to the bridge at {address} failed: {error}"
+                )),
+            },
             other => DaemonError::Unreachable(format!(
                 "couldn't open a WebSocket to the bridge at {address}: {other}"
             )),
@@ -861,6 +905,41 @@ mod native {
     /// what was presented. rho says so in words alone.
     pub(super) fn refuses_host(body: &str) -> bool {
         body.contains("Host")
+    }
+
+    /// The OS's verifier's refusal of the certificate of the bridge at
+    /// `address`, if that is what failed the TLS handshake with `error`.
+    /// tokio-tungstenite and tokio-rustls hand back a failed handshake as
+    /// the `io::Error` tokio-rustls wrapped rustls' error in.
+    pub(super) fn refused_certificate(
+        address: &BridgeAddress,
+        error: &std::io::Error,
+    ) -> Option<BridgeRefusal> {
+        use rustls::{CertificateError as Why, Error as Tls};
+        let problem = match error.get_ref()?.downcast_ref::<Tls>()? {
+            Tls::InvalidCertificate(why) => match why {
+                Why::UnknownIssuer => CertificateProblem::UnknownIssuer,
+                Why::NotValidForName | Why::NotValidForNameContext { .. } => {
+                    CertificateProblem::WrongName
+                }
+                Why::Expired | Why::ExpiredContext { .. } => CertificateProblem::Expired,
+                Why::NotValidYet | Why::NotValidYetContext { .. } => {
+                    CertificateProblem::NotYetValid
+                }
+                Why::Revoked => CertificateProblem::Revoked,
+                // The verifier's own words, as macOS gives a certificate it
+                // doesn't trust, or webpki's name for what it refused.
+                Why::Other(words) => CertificateProblem::Other(words.to_string()),
+                // rustls names the rest as their Debug.
+                other => CertificateProblem::Other(other.to_string()),
+            },
+            Tls::NoCertificatesPresented => CertificateProblem::Missing,
+            _ => return None,
+        };
+        Some(BridgeRefusal::Certificate {
+            host: address.host(),
+            problem,
+        })
     }
 
     /// Carries the daemon's messages between `socket` and the stream rho's
@@ -959,6 +1038,61 @@ mod native {
         /// The route to a bridge at `address`.
         fn route(address: &str) -> BridgeRoute {
             BridgeRoute::new(BridgeAddress::parse(address).expect("an address"))
+        }
+
+        /// A TLS handshake that failed on the bridge's certificate is the
+        /// user's to fix, as the OS's verifier says why; any other failure
+        /// of the connection, TLS's own included, is the network's, which
+        /// a redial tries again.
+        #[test]
+        fn a_refused_certificate_is_a_refusal_and_the_rest_the_networks() {
+            use rustls::{CertificateError as Why, Error as Tls};
+            use std::io::{Error, ErrorKind};
+
+            let address = BridgeAddress::parse("wss://devbox:443/ws").expect("an address");
+            let tls = |error: Tls| Error::new(ErrorKind::InvalidData, error);
+            let refused = |problem| {
+                Some(BridgeRefusal::Certificate {
+                    host: "devbox".to_owned(),
+                    problem,
+                })
+            };
+            let not_trusted = "“devbox” certificate is not trusted: -67843";
+            let other = Why::Other(rustls::OtherError(Arc::new(Error::other(not_trusted))));
+            let cases = [
+                (
+                    tls(Tls::InvalidCertificate(Why::UnknownIssuer)),
+                    refused(CertificateProblem::UnknownIssuer),
+                ),
+                (
+                    tls(Tls::InvalidCertificate(Why::NotValidForName)),
+                    refused(CertificateProblem::WrongName),
+                ),
+                (
+                    tls(Tls::InvalidCertificate(Why::Expired)),
+                    refused(CertificateProblem::Expired),
+                ),
+                (
+                    tls(Tls::InvalidCertificate(other)),
+                    refused(CertificateProblem::Other(not_trusted.to_owned())),
+                ),
+                (
+                    tls(Tls::NoCertificatesPresented),
+                    refused(CertificateProblem::Missing),
+                ),
+                (tls(Tls::DecryptError), None),
+                (Error::from(ErrorKind::ConnectionReset), None),
+            ];
+            for (error, expected) in cases {
+                let why = format!("{error}");
+                match (refusal(&address, WsError::Io(error)), expected) {
+                    (DaemonError::Bridge(got), Some(expected)) => {
+                        assert_eq!(got, expected, "{why}");
+                    }
+                    (DaemonError::Offline(_), None) => {}
+                    (got, expected) => panic!("{why}: {got:?}, not {expected:?}"),
+                }
+            }
         }
 
         /// `ws://` to a LAN address is refused until the user trusts the
