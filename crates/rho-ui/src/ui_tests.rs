@@ -105,6 +105,7 @@ mod path_links;
 mod plugins;
 mod pr_scroll;
 mod project_icons;
+mod reasoning_change;
 mod reconnect;
 mod recorded;
 mod runtimes;
@@ -826,10 +827,7 @@ impl Harness {
     }
 
     /// Clicks control `id` once it is shown and enabled. A disabled one
-    /// takes no click, as while a change the app sent waits for the
-    /// daemon's answer: the session hears of the change from the daemon's
-    /// event, which can come first, so a test that waited for the session
-    /// can get here before the controls take input again.
+    /// takes no click, as while a session still opens.
     fn click(&mut self, id: &'static str) {
         self.wait_until(&format!("{id} to take a click"), |window, _, _| {
             is_usable(window, id)

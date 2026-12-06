@@ -135,7 +135,7 @@ pub(super) struct Catalog {
     pub(super) target: Target,
     /// What rho's providers read as over their models.
     pub(super) providers: ProviderNames,
-    /// Whether a pick goes through: not while a change is on its way.
+    /// Whether a pick goes through: not while the session can't change.
     pub(super) availability: Availability,
 }
 
@@ -1202,7 +1202,7 @@ impl ModelList {
     }
 
     /// What Enter on the row at `ix` picks: a model's pick, and `None` for
-    /// one that can't be picked, or while a change is on its way. A
+    /// one that can't be picked, or while the session can't change. A
     /// heading or note picks nothing, but for the first row a search
     /// highlights, which picks the first model of its runtime that can be.
     pub(super) fn pick_at(&self, ix: IndexPath) -> Option<Pick> {

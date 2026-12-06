@@ -104,6 +104,8 @@ pub(super) struct Panel {
     pub(super) kind: Kind,
     pub(super) applies: Applies,
     pub(super) availability: Availability,
+    /// Whether the session's reasoning and fast mode take a change.
+    pub(super) band: Availability,
     /// The session's runtime sets its model's reasoning and fast mode
     /// itself, as Claude Code and Antigravity do: no band for them.
     pub(super) sets_own_reasoning: bool,
@@ -162,7 +164,7 @@ pub(super) fn render_panel(
             )),
             _ => this.children(
                 (!panel.sets_own_reasoning)
-                    .then(|| own_band(options, panel.availability, settings, cx))
+                    .then(|| own_band(options, panel.band, settings, cx))
                     .flatten(),
             ),
         })

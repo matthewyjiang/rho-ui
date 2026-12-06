@@ -19,12 +19,19 @@
 //! The daemon owns the values. [`SessionSettings`] sends a user change itself
 //! and tells its owner, a session or a new session's draft, what the daemon
 //! answered; options the daemon pushes come in through [`SessionSettings::sync`].
+//! The controls show the daemon's values with every change on its way on
+//! top, and take more changes meanwhile: they go one at a time, in order
+//! ([`changes`]), so nothing else on screen changes while the daemon
+//! answers. Only the reasoning and fast mode wait for a switch of the
+//! model, whose answer says what the new model offers. A session's next
+//! prompt waits for every change ([`SessionSettings::changing`]).
 //! A change made while a turn runs applies, and is answered, when the turn
-//! ends; the controls wait for it. The sessions it starts are the same, but
+//! ends. The sessions it starts are the same, but
 //! their choice comes back as a session event, through
 //! [`SessionSettings::sync_started`], not in the answer, and the band says
 //! when a change to it waits for the turn.
 
+mod changes;
 mod groups;
 mod model_list;
 mod panel;
@@ -61,6 +68,7 @@ use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
 use crate::motion;
 use crate::rho_settings::{Loaded, RhoSettings};
+use changes::{Answer, Changes, Push};
 pub(crate) use groups::ModelGroups;
 pub(crate) use model_list::Scope;
 use model_list::{
@@ -75,7 +83,8 @@ use started::Applies;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Availability {
     Enabled,
-    /// The session is still opening, or a change is on its way.
+    /// The session is still opening, or the view doesn't hold it; or, for
+    /// the reasoning and fast mode, a switch of the model waits.
     Disabled,
 }
 
@@ -132,16 +141,13 @@ pub(crate) struct SessionSettings {
     allowed: Availability,
     /// Whether the session's turn is under way, as its owner last said.
     turn: Turn,
-    /// The change on its way, one at a time. Controls wait for the answer.
-    in_flight: Option<Change>,
-    /// The options as the daemon last sent them.
-    synced: Option<SessionOptions>,
-    /// What the controls show: `synced` plus a change on its way.
+    /// What the daemon said, and the changes it has yet to answer.
+    changes: Changes,
+    /// What the controls show: the options the daemon sent, with the
+    /// changes on their way on top.
     shown: Option<SessionOptions>,
-    /// What the sessions this one starts open with, as the session last
-    /// heard. `None` leaves their controls out until the daemon has said.
-    started: Option<StartedSessionDefaults>,
-    /// What those controls show: `started` plus a change on its way.
+    /// What the controls for the sessions this one starts show, likewise.
+    /// `None` leaves them out until the daemon has said.
     started_shown: Option<StartedSessionDefaults>,
     /// The model picker list, kept so its search and scroll survive a value
     /// update.
@@ -243,10 +249,8 @@ impl SessionSettings {
             session,
             allowed: Availability::Enabled,
             turn: Turn::Idle,
-            in_flight: None,
-            synced: None,
+            changes: Changes::default(),
             shown: None,
-            started: None,
             started_shown: None,
             models: None,
             scope,
@@ -517,7 +521,7 @@ impl SessionSettings {
                 .as_ref()
                 .map(|providers| providers.names(cx))
                 .unwrap_or_default(),
-            availability: self.availability(),
+            availability: self.allowed,
         })
     }
 
@@ -630,7 +634,7 @@ impl SessionSettings {
 
     /// Whether a change waits for the daemon's answer.
     pub(crate) fn changing(&self) -> bool {
-        self.in_flight.is_some()
+        self.changes.waiting()
     }
 
     /// What the sessions this one starts open with, as the user picked it:
@@ -639,36 +643,43 @@ impl SessionSettings {
         self.started_shown.as_ref()
     }
 
-    fn availability(&self) -> Availability {
-        if self.in_flight.is_none() {
-            self.allowed
-        } else {
+    /// Whether the session's reasoning and fast mode take a change: not
+    /// while a switch of its model waits, whose answer says what the new
+    /// model offers.
+    fn band_availability(&self) -> Availability {
+        if self.changes.switching_model() {
             Availability::Disabled
+        } else {
+            self.allowed
         }
     }
 
     /// When the change to the sessions it starts on its way applies: once
     /// the turn under way ends, if there is one.
     fn started_applies(&self) -> Applies {
-        match (&self.in_flight, self.turn) {
-            (Some(Change::Started(_)), Turn::UnderWay) => Applies::WhenTurnEnds,
+        match (self.changes.changing_started(), self.turn) {
+            (true, Turn::UnderWay) => Applies::WhenTurnEnds,
             _ => Applies::Now,
         }
     }
 
-    /// Makes the controls show `options`, dropping any change still shown as
-    /// requested. Does nothing if they already do.
+    /// Makes the controls show `options`, with the changes still on their
+    /// way on top. Does nothing if the daemon said so already.
     pub(crate) fn sync(
         &mut self,
         options: Option<&SessionOptions>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.synced.as_ref() == options && self.shown.as_ref() == options {
-            return;
+        if self.changes.sync(options) {
+            self.reshow(window, cx);
         }
-        self.synced = options.cloned();
-        self.shown = options.cloned();
+    }
+
+    /// Shows what the daemon said with the changes on their way on top.
+    fn reshow(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.shown = self.changes.shown();
+        self.started_shown = self.changes.started_shown();
         self.show_catalog(window, cx);
     }
 
@@ -710,45 +721,43 @@ impl SessionSettings {
 
     /// Makes the controls for the sessions this one starts show `defaults`,
     /// the session's choice, once it differs from the one they last had,
-    /// dropping any change still shown as requested. Until then a change
-    /// the daemon took stays shown: its answer doesn't carry the choice,
-    /// and the session's event may come after it. `None` leaves them out:
-    /// the daemon hasn't said yet.
+    /// with the changes still on their way on top. Until then a change the
+    /// daemon took stays shown: its answer doesn't carry the choice, and
+    /// the session's event may come after it. `None` leaves them out: the
+    /// daemon hasn't said yet.
     pub(crate) fn sync_started(
         &mut self,
         defaults: Option<&StartedSessionDefaults>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.started.as_ref() == defaults {
-            return;
+        if self.changes.sync_started(defaults) {
+            self.reshow(window, cx);
         }
-        self.started = defaults.cloned();
-        self.started_shown = defaults.cloned();
-        self.show_catalog(window, cx);
     }
 
-    /// Sends a change. Until the daemon answers, the controls show it and
-    /// take no other.
+    /// Sends a change once those before it are answered, unless it shows
+    /// nothing new. Until the daemon answers, the controls show it.
     fn request(&mut self, change: Change, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.availability() == Availability::Disabled {
+        if self.allowed == Availability::Disabled {
             return;
         }
-        match &change {
-            Change::Own(change) => {
-                if let Some(shown) = &mut self.shown {
-                    shown.apply_change(change);
-                }
-            }
-            Change::Started(change) => {
-                if let Some(shown) = &mut self.started_shown {
-                    shown.apply_change(change);
-                }
+        match self.changes.push(change) {
+            Push::Nothing => {}
+            Push::Later => self.reshow(window, cx),
+            Push::Now => {
+                self.reshow(window, cx);
+                self.send_next(window, cx);
             }
         }
-        self.in_flight = Some(change.clone());
-        self.show_catalog(window, cx);
+    }
 
+    /// Sends the change on its way, and the next once the daemon answers
+    /// it.
+    fn send_next(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(change) = self.changes.on_way().cloned() else {
+            return;
+        };
         let daemon = self.daemon.clone();
         let session = self.session.clone();
         let name = setting_name(&change);
@@ -763,25 +772,23 @@ impl SessionSettings {
                 }
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                this.in_flight = None;
                 match result {
                     Ok(options) => {
-                        this.sync(Some(&options), window, cx);
+                        this.changes.answered(Answer::Took);
+                        this.changes.sync(Some(&options));
+                        this.reshow(window, cx);
                         cx.emit(SettingsEvent::Changed(options));
                     }
                     Err(error) => {
-                        // Put back what the daemon still has.
-                        let synced = this.synced.take();
-                        this.sync(synced.as_ref(), window, cx);
-                        let started = this.started.take();
-                        this.sync_started(started.as_ref(), window, cx);
+                        // What the daemon still has shows again.
+                        this.changes.answered(Answer::Refused);
+                        this.reshow(window, cx);
                         cx.emit(SettingsEvent::Failed(format!(
                             "Couldn't change {name}: {error}"
                         )));
                     }
                 }
-                // The list takes picks again.
-                this.show_catalog(window, cx);
+                this.send_next(window, cx);
             });
         })
         .detach();
@@ -821,7 +828,7 @@ impl SessionSettings {
     /// The permission mode menu, for the left of the composer footer.
     pub(crate) fn render_mode(this: &Entity<Self>, cx: &App) -> impl IntoElement {
         let settings = this.read(cx);
-        let availability = settings.availability();
+        let availability = settings.allowed;
         let fixed = settings
             .engine
             .unavailable(Capability::PermissionMode)
@@ -858,7 +865,8 @@ impl SessionSettings {
                 .map(|started| (settings.started_view(started), settings.picking)),
             kind: settings.kind,
             applies: settings.started_applies(),
-            availability: settings.availability(),
+            availability: settings.allowed,
+            band: settings.band_availability(),
             sets_own_reasoning: settings
                 .engine
                 .unavailable(Capability::ModelSettings)
@@ -1004,9 +1012,9 @@ struct MenuChoice {
 /// button's; choosing one sends its change. A long menu scrolls within
 /// 18rem, less than the panel's 22rem list, so one opened from the panel
 /// stays inside it: a press outside the panel closes the panel before the
-/// menu's item takes the click. The menu stays on a disabled button, as a
-/// change in flight disables it: taking the menu away then would drop it
-/// before it hands the keyboard back.
+/// menu's item takes the click. The menu stays on a button disabled while
+/// it is open: taking the menu away then would drop it before it hands
+/// the keyboard back.
 fn choice_menu(
     button: Button,
     availability: Availability,
