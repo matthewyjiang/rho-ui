@@ -52,8 +52,8 @@ pub enum Activity {
     /// The session waits for a person; the first request arrived at this
     /// moment.
     Waiting(Instant),
-    /// It asks only questions the session that started it answers first
-    /// ([`rho_ui_core::InputRequest::for_person`]).
+    /// It asks only questions a session holds, which answers them or
+    /// passes them on ([`rho_ui_core::InputRequest::holder`]).
     Asking,
     /// No turn runs, but background work a turn started does, such as a
     /// subagent or a process: the session waits on it.
@@ -794,9 +794,10 @@ impl SessionList {
             (Some(Activity::Queued(None)), Some(Activity::Queued(place))) => {
                 Activity::Queued(place)
             }
-            // rho clears a question's `told_starter` once its starter's turn
-            // ends without answering it, in the jobs alone: the view's
-            // stream doesn't say.
+            // A question moves to the person once its holder's turn ends
+            // without answering it. rho 3.12's stream says so
+            // (`InputHolderChanged`); an earlier daemon's says it only in
+            // the jobs.
             (Some(Activity::Asking), Some(waiting @ Activity::Waiting(_))) => waiting,
             (Some(activity), _) => activity,
             (None, job) => job.unwrap_or_default(),

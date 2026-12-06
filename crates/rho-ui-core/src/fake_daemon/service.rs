@@ -80,8 +80,8 @@ use super::{
     runtimes::{self, RuntimeMethods},
     shell_card, shell_output,
     started::{StartedChange, StartedRuntimes},
-    steers, surface, Card, FakeSession, JobLists, Prompter, SavedReplay, SessionLists, Settings,
-    Started, State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
+    steers, surface, Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists,
+    Settings, Started, State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
 
 #[derive(Debug)]
@@ -263,6 +263,7 @@ pub(super) fn start_prompt(
     }
     let date = state.next_date();
     let turn = state.next_turn();
+    let holders = state.holders;
     let turn_id = turn.id.clone();
     let session = state.session(&params.session)?;
     if session.turn.is_some() {
@@ -350,7 +351,7 @@ pub(super) fn start_prompt(
     }
     let (ask, timeout) = other_ask(&prompt, session.secret_asks)
         .unwrap_or_else(|| (ls_approval(&session.cwd), None));
-    session.ask(params, (turn, prompter), ask, timeout);
+    session.ask(params, (turn, prompter), ask, timeout, holders);
     Ok(SessionPromptResponse { turn: turn_id })
 }
 
@@ -754,30 +755,35 @@ impl FakeSession {
 
     /// Starts `turn` for the prompt `params` from `prompter`, which waits on
     /// `ask`. An approval asks for the turn's tool call, `ls`, which shows
-    /// pending.
+    /// pending. A question for the starter names it as `holders` says.
     fn ask(
         &mut self,
         params: &SessionPromptParams,
         (turn, prompter): (Turn, Prompter),
         ask: Ask,
         timeout: Option<InputTimeout>,
+        holders: Holders,
     ) {
         let (turn_id, tool) = (turn.id.clone(), turn.tool.clone());
         let runs_ls = matches!(ask, Ask::Approval(_));
         // rho gives the starter a question of the turn it prompted.
-        let told_starter = matches!(ask, Ask::Question(_))
-            && self.parent.is_some()
-            && prompter == Prompter::Starter;
-        let request = InputRequest {
+        let to_starter = matches!(ask, Ask::Question(_)) && prompter == Prompter::Starter;
+        let starter = self.parent.as_deref().filter(|_| to_starter);
+        let mut request = InputRequest {
             id: InputRequestId(turn.number),
             ask,
             tool_call: runs_ls.then(|| tool.clone()),
             timeout,
             asker: InputAsker::Turn,
             subagent: None,
-            told_starter,
+            told_starter: false,
             held_by: None,
         };
+        if holders == Holders::Named {
+            request.set_held_by(starter.map(SessionId::new));
+        } else {
+            request.told_starter = starter.is_some();
+        }
         self.turn = Some(Turn {
             input: Some(request.clone()),
             ..turn
@@ -1035,6 +1041,9 @@ impl Service for Fake {
         features.insert(DaemonFeature::ReplayWindows);
         features.insert(DaemonFeature::DeferredToolOutput);
         features.insert(DaemonFeature::ToldStarter);
+        if state.holders == Holders::Named {
+            features.insert(DaemonFeature::HeldQuestions);
+        }
         if state.host.methods != HostMethods::Missing {
             features.insert(DaemonFeature::Host);
             features.insert(DaemonFeature::HostFs);

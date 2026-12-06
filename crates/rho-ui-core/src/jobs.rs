@@ -21,6 +21,7 @@ use crate::{
     background::{BackgroundId, BackgroundKind},
     child::{Child, Listed},
     daemon::SessionId,
+    input::InputRequest,
     runtime::Runtime,
 };
 
@@ -85,9 +86,8 @@ pub enum JobActivity {
     Working,
     /// The session waits for a person: an approval or a question.
     Waiting,
-    /// Its open requests are all questions rho gave the session that
-    /// started it, which answers them or asks the person itself
-    /// ([`crate::InputRequest::for_person`]).
+    /// Its open requests are all questions a session holds, which answers
+    /// them or passes them on ([`crate::InputRequest::holder`]).
     Asking,
     /// No turn runs, but background work a turn started still does: a
     /// subagent or workflow run the job list shows, or work the session's
@@ -159,6 +159,7 @@ pub struct Job {
     parent: Option<SessionId>,
     runtime: Option<Runtime>,
     updated: i64,
+    person_requests: Vec<InputRequest>,
 }
 
 impl Job {
@@ -210,6 +211,14 @@ impl Job {
         self.updated
     }
 
+    /// The requests open on the session that wait on a person, oldest
+    /// first ([`InputRequest::for_person`]): its turn's own and its
+    /// subagents'. A question a session holds isn't one. A daemon before
+    /// rho 3.11 lists none, though the job may be [`JobActivity::Waiting`].
+    pub fn person_requests(&self) -> &[InputRequest] {
+        &self.person_requests
+    }
+
     /// Whether `other` is this job as an earlier or later listing would
     /// show it: everything but [`Self::turn_elapsed`] is the same. Two
     /// listings that differ only in elapsed time changed nothing to show.
@@ -221,6 +230,7 @@ impl Job {
             && self.parent == other.parent
             && self.runtime == other.runtime
             && self.updated == other.updated
+            && self.person_requests == other.person_requests
     }
 
     /// The sessions with work under way among `jobs`, a whole listing.
@@ -265,11 +275,11 @@ impl Job {
             return None;
         }
         let live = job.live.as_ref();
-        let asks = live.is_some_and(|live| !live.inputs.is_empty());
+        let inputs = live.map_or(&[][..], |live| &live.inputs);
         let activity = match job.state {
             // A subagent's question waits whether or not a turn runs.
             _ if job.waits_on_person() => JobActivity::Waiting,
-            _ if asks => JobActivity::Asking,
+            _ if !inputs.is_empty() => JobActivity::Asking,
             JobState::Running => JobActivity::Working,
             JobState::Queued => JobActivity::Queued(job.queue.map(QueuePlace::from_wire)),
             _ if started.contains(&job.id) => JobActivity::Background,
@@ -297,6 +307,11 @@ impl Job {
                 .and_then(|child| child.engine)
                 .and_then(Runtime::from_wire),
             updated: i64::try_from(job.updated_at).unwrap_or(i64::MAX),
+            person_requests: inputs
+                .iter()
+                .filter(|request| request.for_person())
+                .map(|request| InputRequest::from_wire(request.clone()))
+                .collect(),
         })
     }
 }
@@ -579,6 +594,31 @@ mod tests {
         assert_eq!(
             activity(job("session", "completed", &live(5, &asks))),
             Some(JobActivity::Waiting)
+        );
+    }
+
+    /// A job asks the person only what no session holds: a question a
+    /// session holds leaves the job asking that session, and out of its
+    /// asks, until it moves to the person.
+    #[test]
+    fn a_job_asks_the_person_only_what_no_session_holds() {
+        let question = |held_by: Option<&str>| {
+            json!([{"id": 2, "ask": {"kind": "question", "title": "Which base?",
+                "questions": []}, "told_starter": held_by.is_some(), "held_by": held_by}])
+        };
+        let asked = |held_by| {
+            let job = job("session", "running", &live(5, &question(held_by))).expect("a job");
+            let titles: Vec<String> = job
+                .person_requests()
+                .iter()
+                .map(|ask| ask.title().to_owned())
+                .collect();
+            (job.activity(), titles)
+        };
+        assert_eq!(asked(Some("lead")), (JobActivity::Asking, vec![]));
+        assert_eq!(
+            asked(None),
+            (JobActivity::Waiting, vec!["Which base?".to_owned()])
         );
     }
 

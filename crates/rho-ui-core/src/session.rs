@@ -1710,8 +1710,8 @@ impl Session {
     }
 
     /// Whether any open request waits on a person
-    /// ([`InputRequest::for_person`]), rather than on the session that
-    /// started this one.
+    /// ([`InputRequest::for_person`]), rather than on a session that holds
+    /// it.
     pub fn waits_on_person(&self) -> bool {
         self.inputs.iter().any(InputRequest::for_person)
     }
@@ -2011,6 +2011,7 @@ impl Session {
             event @ (SessionEvent::InputRequested { .. }
             | SessionEvent::InputResolved { .. }
             | SessionEvent::InputHeld { .. }
+            | SessionEvent::InputHolderChanged { .. }
             | SessionEvent::InputTimeoutStarted { .. }) => self.track_input(event, arrived),
             SessionEvent::Background { work } => {
                 self.set_background(work);
@@ -2144,7 +2145,8 @@ impl Session {
     }
 
     /// Follows the session's open requests: one opened, closed, held, which
-    /// drops its timeout, or whose queued clock started. A request nobody
+    /// drops its timeout, moved to another holder, or whose queued clock
+    /// started. A request nobody
     /// answered by its deadline leaves a notice of the answer the agent
     /// continued with, the entry this returns: the user may have been about
     /// to answer it.
@@ -2184,6 +2186,11 @@ impl Session {
             SessionEvent::InputHeld { id } => {
                 if let Some(request) = self.input_mut(InputId(id.0)) {
                     request.hold();
+                }
+            }
+            SessionEvent::InputHolderChanged { id, held_by } => {
+                if let Some(request) = self.input_mut(InputId(id.0)) {
+                    request.move_to(held_by.map(SessionId::from));
                 }
             }
             SessionEvent::InputTimeoutStarted { id, deadline_ms } => {
