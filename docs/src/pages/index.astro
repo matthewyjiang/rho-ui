@@ -1,0 +1,159 @@
+---
+// rho-ui's homepage. Facts come from the README, docs/guide/install.md and
+// Cargo.toml (version, licence).
+import appCargo from '../../../crates/rho-ui/Cargo.toml?raw';
+import workspaceCargo from '../../../Cargo.toml?raw';
+import Landing from '../theme/landing/Landing.astro';
+import Hero from '../theme/landing/Hero.astro';
+import Shot from '../theme/landing/Shot.astro';
+import Section from '../theme/landing/Section.astro';
+import Points from '../theme/landing/Points.astro';
+import Point from '../theme/landing/Point.astro';
+import Split from '../theme/landing/Split.astro';
+import Paths from '../theme/landing/Paths.astro';
+import Install from '../theme/landing/Install.astro';
+import SiteFooter from '../theme/landing/SiteFooter.astro';
+import { siteHref } from '../theme/config';
+import { site } from '../site';
+
+const field = (toml: string, file: string, name: string) => {
+  const value = toml.match(new RegExp(`^${name} = "(.+)"$`, 'm'))?.[1];
+  if (!value) throw new Error(`${file} has no ${name}`);
+  return value;
+};
+const version = field(appCargo, 'crates/rho-ui/Cargo.toml', 'version');
+const licence = field(workspaceCargo, 'Cargo.toml', 'license');
+const installUnix = 'curl -fsSL https://matthewyjiang.github.io/rho-ui/install.sh | sh';
+const rho = 'https://matthewyjiang.github.io/rho/';
+---
+
+<Landing title={site.title} description={site.description}>
+  <Hero
+    title={site.title}
+    pitch={site.description}
+    actions={[
+      { label: 'Install', href: 'guide/install', kind: 'primary' },
+      { label: 'Get started', href: 'guide/getting-started', kind: 'ghost', icon: 'arrow' },
+    ]}
+    meta={[`v${version}`, 'Linux, macOS and Windows', 'Needs rho 3 or later']}
+    install={installUnix}
+  />
+
+  <Shot
+    hero
+    dark="shots/work-steps.webp"
+    width={1600}
+    height={900}
+    alt="A session in rho-ui fixing a bug: the turn's tool calls and reply, beside its change in the Diff panel"
+    caption="A session fixing a bug: the turn's tool calls and reply, beside its change in the Diff panel."
+  />
+
+  <Section title="What you get">
+    <Points>
+      <Point title="Sessions that outlive the window">
+        The rho daemon runs every turn. Quit rho-ui mid-turn and the work carries on; open it again and the session is
+        where it got to. <a href={siteHref('guide/sessions')}>Sessions</a>
+      </Point>
+      <Point title="Answers without leaving the keyboard">
+        Approvals, plan reviews and the agent's questions come up above the composer, and <kbd>Enter</kbd> answers them.
+        <a href={siteHref('guide/turns')}>Working with a turn</a>
+      </Point>
+      <Point title="Worktrees per session">
+        Start a session in a fresh git worktree so parallel sessions in one repository never write the same files.
+      </Point>
+      <Point title="In a browser too">
+        <code>rho-ui serve</code> runs the same app in a browser tab, with the same sessions, settings and terminal.
+        <a href={siteHref('guide/browser')}>In a browser</a>
+      </Point>
+    </Points>
+  </Section>
+
+  <Section title="Every machine in one list" wide>
+    <Split
+      shot={{
+        dark: 'shots/machines-listed.webp',
+        alt: 'The rho-ui sidebar listing sessions on this machine and on remote machines',
+        width: 1600,
+        height: 900,
+      }}
+    >
+      <p>
+        Add a remote machine by its ssh host. Its sessions sit beside this machine's, its terminals open there, and
+        rho-ui starts its daemon for you. <a href={siteHref('guide/machines')}>Remote machines</a>
+      </p>
+    </Split>
+  </Section>
+
+  <Section title="Tools beside the chat" wide>
+    <Split
+      flip
+      shot={{
+        dark: 'shots/pull-request-pr.webp',
+        alt: "rho-ui's right panel showing a session's pull request with checks and threads",
+        width: 1600,
+        height: 1067,
+      }}
+    >
+      <p>
+        A terminal, the session's files, its uncommitted diff, and its pull request with checks, threads and merge, in a
+        panel next to the transcript. <a href={siteHref('guide/panel')}>The right panel</a>
+      </p>
+    </Split>
+  </Section>
+
+  <Section title="Install" id="install">
+    <Install
+      name="rho-ui-install"
+      tabs={[
+        { label: 'Linux and macOS', lines: [installUnix] },
+        { label: 'Windows', lines: ['irm https://matthewyjiang.github.io/rho-ui/install.ps1 | iex'] },
+      ]}
+    >
+      Linux and Windows on x86_64, macOS on Apple silicon. rho-ui needs <a href={rho}>rho</a> 3 or later to run your
+      sessions, and offers to install it on a machine without it. Run the script again to update.
+      <a href={siteHref('guide/install')}>Install</a> has the requirements and how to install a release by hand.
+    </Install>
+  </Section>
+
+  <Section title="Guides">
+    <Paths
+      items={[
+        { title: 'Getting started', detail: 'Run rho-ui and start your first session', href: 'guide/getting-started' },
+        { title: 'Sessions', detail: 'Pinned and snoozed sessions, projects, worktrees', href: 'guide/sessions' },
+        { title: 'Working with a turn', detail: 'Steering, going back, questions and background work', href: 'guide/turns' },
+        { title: 'Remote machines', detail: 'What a machine needs, connections, synced settings', href: 'guide/machines' },
+        { title: 'Keyboard shortcuts', detail: 'App, composer, transcript and terminal keys', href: 'guide/keys' },
+      ]}
+    />
+  </Section>
+
+  <SiteFooter
+    columns={[
+      {
+        title: 'Start',
+        links: [
+          { label: 'Install', href: 'guide/install' },
+          { label: 'Getting started', href: 'guide/getting-started' },
+        ],
+      },
+      {
+        title: 'Use',
+        links: [
+          { label: 'Sessions', href: 'guide/sessions' },
+          { label: 'Remote machines', href: 'guide/machines' },
+          { label: 'Settings', href: 'guide/settings' },
+        ],
+      },
+      {
+        title: 'Project',
+        links: [
+          { label: 'Architecture', href: 'architecture' },
+          { label: 'GitHub', href: site.repo },
+          { label: 'Releases', href: `${site.repo}/releases` },
+          { label: 'rho', href: rho },
+        ],
+      },
+    ]}
+    note={`rho-ui is open source under the ${licence} licence.`}
+  />
+</Landing>

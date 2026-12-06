@@ -1,6 +1,11 @@
-// A Sätteri hast plugin that keeps the Markdown VitePress understood working
-// on Starlight. It sees the Markdown body only: links in frontmatter (hero
-// actions) and in src/nav.ts must be relative or carry the base themselves.
+// Sätteri plugins that keep the Markdown VitePress understood working on
+// Starlight. They see the Markdown body only.
+//
+// - ```mermaid fences become `<pre class="mermaid">` holding the diagram
+//   source, which the shared theme's MarkdownContent renders in the browser
+//   (mermaidBlocks, an mdast plugin, so Expressive Code never sees them).
+//
+// The rest is the default export, a hast plugin:
 //
 // - Root-relative links and images get the site's base, so
 //   `[Install](/guide/install)` and `![](/shots/x.webp)` work under the base.
@@ -21,6 +26,19 @@ const slugify = (text) =>
     .replace(/^-+|-+$/g, '')
     .replace(/^(\d)/, '_$1')
     .toLowerCase();
+
+const escapeHtml = (text) =>
+  text.replace(/[&<>]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]);
+
+// An `html` node is written out as is, so the diagram source keeps its braces
+// and indentation.
+export const mermaidBlocks = {
+  name: 'mermaid-blocks',
+  code(node) {
+    if (node.lang !== 'mermaid') return undefined;
+    return { type: 'html', value: `<pre class="mermaid">${escapeHtml(node.value)}</pre>` };
+  },
+};
 
 export default function vitepressCompat({ base }) {
   const prefix = base.replace(/\/$/, '');
