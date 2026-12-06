@@ -14,6 +14,9 @@
 //!   session offered, [`runtimes::ANTIGRAVITY_MODELS`]; with
 //!   [`Script::antigravity`] [`runtimes::Antigravity::Missing`], Antigravity is unavailable as
 //!   [`runtimes::ANTIGRAVITY_UNAVAILABLE`] says, with no models listed.
+//!   Once a test puts Claude Code's adapter in one folder
+//!   ([`FakeDaemon::install_claude_code`]), Claude Code is available only
+//!   to a request whose environment's PATH names that folder.
 //!   [`FakeDaemon::runtime_lists`] counts the requests. With
 //!   [`Script::runtimes`] [`RuntimeMethods::Absent`], the daemon is from
 //!   before 3.10: the list answers `MethodNotFound`, `rho/session/new`
@@ -916,6 +919,12 @@ impl FakeDaemon {
     /// `~` names there.
     pub fn set_home(&self, home: &Path) {
         self.service.lock().host.home = home.to_path_buf();
+    }
+
+    /// Makes `environment` what a login shell on its machine starts with,
+    /// as `rho/host/info` answers it.
+    pub fn set_login_environment(&self, environment: ClientEnvironment) {
+        self.service.lock().host.login_environment = environment;
     }
 
     /// Has its terminals run `program`, which `sh` is until then.
@@ -3828,6 +3837,9 @@ struct State {
     runtimes: RuntimeMethods,
     /// Whether its machine has agy.
     antigravity: Antigravity,
+    /// The one folder its machine has Claude Code's adapter in; `None`
+    /// where every PATH finds it.
+    claude_adapter: Option<PathBuf>,
     /// Whether it takes a runtime for the sessions a session starts.
     started_runtimes: StartedRuntimes,
     /// How many `rho/runtime/list` requests it got, each refusal one.
@@ -4069,6 +4081,7 @@ impl State {
             job_lists: 0,
             runtimes: script.runtimes,
             antigravity: script.antigravity,
+            claude_adapter: None,
             started_runtimes: script.started_runtimes,
             runtime_lists: 0,
             asked_runtime: None,

@@ -10,6 +10,11 @@
 //! A path a host call names travels as text, so a path that isn't UTF-8
 //! can't be asked about. Paths are spelled as the daemon's machine spells
 //! them, which rho-ui's callers already do.
+//!
+//! The machine's login environment, from `rho/host/info`, is also what a
+//! connection's sessions run in elsewhere; on this machine they run in
+//! rho-ui's own, with the login PATH's folders first
+//! ([`local_environment`]).
 
 use std::{
     num::NonZeroU32,
@@ -19,6 +24,10 @@ use std::{
 
 use base64::Engine as _;
 use futures::channel::oneshot;
+#[cfg(local)]
+use rho_protocol::ClientEnvironment;
+#[cfg(not(target_family = "wasm"))]
+use rho_protocol::DaemonFeature;
 use rho_protocol::{
     methods::{self, Method},
     Client, ClientError, FsIsFileParams, FsLookParams, FsLookResponse, FsMakeFolderParams, FsRead,
@@ -180,6 +189,61 @@ pub(crate) async fn machine_info(client: &Client) -> Result<HostInfo, ClientErro
                 .await
         }
     }
+}
+
+/// The machine `client`'s daemon runs on, as [`machine_info`] gives it;
+/// `None` from a daemon before rho 3.11, which serves no host calls. What
+/// a connection reads its sessions' environment from, over a bridge and
+/// on this machine alike.
+///
+/// # Errors
+///
+/// Fails if the daemon refuses the call or the connection is gone.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn served_machine_info(client: &Client) -> Result<Option<HostInfo>, ClientError> {
+    if client.daemon_features().contains(&DaemonFeature::Host) {
+        machine_info(client).await.map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+/// The environment the sessions of a daemon on this machine run in:
+/// this process's, `process`, with its PATH made the folders of the login
+/// shell's, `login_path`, then those of its own the login one lacks, each
+/// once. rho-ui started from the desktop has the desktop session's PATH,
+/// without what the login profile adds, such as mise's shims, where rho
+/// looks for an agent's program, such as Claude Code's `claude-agent-acp`.
+/// Only PATH comes from the login shell: a key a profile exports would
+/// otherwise override the user's sign-in. An empty entry, which would
+/// make the working directory a place to find programs in, is left out.
+/// With no login PATH, it is `process`. Unix only: Windows has no login
+/// shell.
+#[cfg(local)]
+pub(crate) fn local_environment(
+    process: ClientEnvironment,
+    login_path: Option<&str>,
+) -> ClientEnvironment {
+    let Some(login_path) = login_path else {
+        return process;
+    };
+    let own_path = process
+        .iter()
+        .find(|(name, _)| *name == "PATH")
+        .map(|(_, path)| path.to_owned())
+        .unwrap_or_default();
+    let mut entries: Vec<&str> = Vec::new();
+    for entry in login_path.split(':').chain(own_path.split(':')) {
+        if !entry.is_empty() && !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    let path = ("PATH".to_owned(), entries.join(":"));
+    process
+        .into_iter()
+        .filter(|(name, _)| name != "PATH")
+        .chain([path])
+        .collect()
 }
 
 impl Host {
@@ -537,4 +601,62 @@ pub(crate) fn decode(data: &str) -> Result<Vec<u8>, HostError> {
     base64::engine::general_purpose::STANDARD
         .decode(data)
         .map_err(|_| HostError::Unknown)
+}
+
+#[cfg(all(test, local))]
+mod tests {
+    use rho_protocol::ClientEnvironment;
+
+    use super::local_environment;
+
+    /// An environment of `variables`.
+    fn env(variables: &[(&str, &str)]) -> ClientEnvironment {
+        variables
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    /// A local daemon's sessions find a program on the login PATH first,
+    /// then on rho-ui's own, each folder once; every other variable is
+    /// rho-ui's; and without a login PATH they get rho-ui's environment
+    /// as it is.
+    #[test]
+    fn a_local_environment_takes_its_path_from_the_login_shell_first() {
+        let shims = "/home/me/.local/share/mise/shims";
+        let login = format!("{shims}:/usr/bin:{shims}");
+        let desktop = "/usr/bin:/opt/desktop/bin:/usr/bin";
+        let cases = [
+            (
+                "the login PATH first, then rho-ui's extra folders, each once",
+                env(&[("PATH", desktop), ("EDITOR", "code")]),
+                Some(login.as_str()),
+                env(&[
+                    ("PATH", &format!("{shims}:/usr/bin:/opt/desktop/bin")),
+                    ("EDITOR", "code"),
+                ]),
+            ),
+            (
+                "rho-ui without a PATH, and no empty entry",
+                env(&[("EDITOR", "code")]),
+                Some("::/usr/bin:"),
+                env(&[("PATH", "/usr/bin"), ("EDITOR", "code")]),
+            ),
+            (
+                "no login PATH: rho-ui's environment, as it is",
+                env(&[("PATH", desktop), ("EDITOR", "code")]),
+                None,
+                env(&[("PATH", desktop), ("EDITOR", "code")]),
+            ),
+        ];
+        // As lists: an environment's `Debug` hides its values.
+        let listed = |environment: ClientEnvironment| environment.into_iter().collect::<Vec<_>>();
+        for (case, process, login, expected) in cases {
+            assert_eq!(
+                listed(local_environment(process, login)),
+                listed(expected),
+                "{case}"
+            );
+        }
+    }
 }

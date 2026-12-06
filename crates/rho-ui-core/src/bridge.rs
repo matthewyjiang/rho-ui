@@ -414,8 +414,8 @@ mod native {
 
     use futures::{SinkExt as _, StreamExt as _};
     use rho_protocol::{
-        frame_channel, Client, ClientEnvironment, ClientHello, DaemonFeature, FrameStream,
-        HelloResponse, Notifications,
+        frame_channel, Client, ClientEnvironment, ClientHello, FrameStream, HelloResponse,
+        Notifications,
     };
     #[cfg(feature = "test-support")]
     use rustls::pki_types::CertificateDer;
@@ -1014,14 +1014,12 @@ mod native {
     /// else `rho/host/info` (rho 3.11). An earlier daemon says neither, and
     /// its sessions get the environment the bridge's own process has.
     async fn machine(client: &Client, wire: Arc<Wire>) -> Result<Machine, DaemonError> {
-        let (environment, home) = if client.daemon_features().contains(&DaemonFeature::Host) {
-            let info = crate::host::machine_info(client).await?;
-            (
+        let (environment, home) = match crate::host::served_machine_info(client).await? {
+            Some(info) => (
                 info.login_environment,
                 Some(PathBuf::from(info.home.as_str())),
-            )
-        } else {
-            (ClientEnvironment::default(), None)
+            ),
+            None => (ClientEnvironment::default(), None),
         };
         Ok(Machine {
             environment,

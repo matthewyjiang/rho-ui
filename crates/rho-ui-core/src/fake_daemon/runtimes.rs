@@ -18,14 +18,17 @@
 //!   and [`unavailable`] why a refusal ([`ErrorCode::EngineUnsupported`])
 //!   says it can't, from one table, so the two cannot disagree.
 
+use std::path::Path;
+
 use rho_protocol::{
     methods::{
         ModelChoice, ModelOptions, ModelRef, PermissionMode, PermissionModeOptions,
         ReasoningOptions, SessionOptions,
     },
-    AgentRuntime, ContentBlock, EngineUnsupported, ErrorCode, JobState, RpcError, RuntimeInfo,
-    RuntimeListResponse, RuntimeModels, SessionCapability, SessionCapabilityStatus, SessionChange,
-    SessionEvent, SessionId, TurnError, TurnErrorKind, TurnOutcome,
+    AgentRuntime, ClientEnvironment, ContentBlock, EngineUnsupported, ErrorCode, JobState,
+    RpcError, RuntimeInfo, RuntimeListResponse, RuntimeModels, SessionCapability,
+    SessionCapabilityStatus, SessionChange, SessionEvent, SessionId, TurnError, TurnErrorKind,
+    TurnOutcome,
 };
 
 use super::{FakeDaemon, FakeSession, Settings, StartedRuntimes, State, Turn};
@@ -58,6 +61,11 @@ pub enum Antigravity {
     /// doesn't open.
     Missing,
 }
+
+/// Why `rho/runtime/list` says a client's PATH can't run Claude Code, in
+/// rho's words.
+pub const CLAUDE_UNAVAILABLE: &str = "claude code: claude-agent-acp not found on PATH; install it \
+    with `npm install -g @agentclientprotocol/claude-agent-acp` (or `bun add -g`)";
 
 /// The provider Claude Code's models are named under.
 pub const CLAUDE_PROVIDER: &str = "claude-code";
@@ -184,11 +192,22 @@ fn opening_model(runtime: AgentRuntime) -> Option<ModelRef> {
     }
 }
 
-/// What `rho/runtime/list` answers: every runtime, rho's first.
-fn runtime_list(antigravity: Antigravity) -> RuntimeListResponse {
-    let claude = RuntimeModels::Static {
-        models: claude_models(),
-        default: claude_default(),
+/// What `rho/runtime/list` answers: every runtime, rho's first, with
+/// Claude Code unavailable for the reason `claude_missing` gives, if any.
+fn runtime_list(antigravity: Antigravity, claude_missing: Option<&str>) -> RuntimeListResponse {
+    let claude = match claude_missing {
+        None => {
+            let models = RuntimeModels::Static {
+                models: claude_models(),
+                default: claude_default(),
+            };
+            RuntimeInfo::new(AgentRuntime::ClaudeCli, None, models)
+        }
+        Some(why) => RuntimeInfo::new(
+            AgentRuntime::ClaudeCli,
+            Some(why.to_owned()),
+            RuntimeModels::Unlisted,
+        ),
     };
     let antigravity = match antigravity {
         Antigravity::Missing => RuntimeInfo::new(
@@ -215,7 +234,7 @@ fn runtime_list(antigravity: Antigravity) -> RuntimeListResponse {
     };
     RuntimeListResponse::new(vec![
         RuntimeInfo::new(AgentRuntime::Rho, None, RuntimeModels::ModelList),
-        RuntimeInfo::new(AgentRuntime::ClaudeCli, None, claude),
+        claude,
         antigravity,
     ])
 }
@@ -455,10 +474,22 @@ fn picked(asked: Option<AgentRuntime>, agent: Option<&str>) -> Result<AgentRunti
     }
 }
 
+/// Whether the PATH of `environment` names `folder`.
+fn on_path(environment: &ClientEnvironment, folder: &Path) -> bool {
+    environment
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("PATH"))
+        .flat_map(|(_, path)| std::env::split_paths(path))
+        .any(|entry| entry == folder)
+}
+
 impl State {
-    /// Answers `rho/runtime/list`, which a daemon from before runtimes
-    /// does not serve; counts each request.
-    pub(super) fn list_runtimes(&mut self) -> Result<RuntimeListResponse, RpcError> {
+    /// Answers `rho/runtime/list` for a client of `environment`, which a
+    /// daemon from before runtimes does not serve; counts each request.
+    pub(super) fn list_runtimes(
+        &mut self,
+        environment: &ClientEnvironment,
+    ) -> Result<RuntimeListResponse, RpcError> {
         self.runtime_lists += 1;
         if self.runtimes == RuntimeMethods::Absent {
             return Err(RpcError::new(
@@ -466,7 +497,12 @@ impl State {
                 "this rho daemon does not serve rho/runtime/list",
             ));
         }
-        Ok(runtime_list(self.antigravity))
+        let claude_missing = self
+            .claude_adapter
+            .as_deref()
+            .is_some_and(|folder| !on_path(environment, folder))
+            .then_some(CLAUDE_UNAVAILABLE);
+        Ok(runtime_list(self.antigravity, claude_missing))
     }
 
     /// Refuses, typed, what session `id`'s engine can't do. It leaves a
@@ -499,7 +535,7 @@ impl State {
         if runtime == AgentRuntime::Rho {
             return Ok(());
         }
-        let listed = runtime_list(self.antigravity)
+        let listed = runtime_list(self.antigravity, None)
             .runtimes
             .into_iter()
             .find(|info| info.runtime == runtime);
@@ -584,6 +620,14 @@ impl FakeSession {
 }
 
 impl FakeDaemon {
+    /// Puts Claude Code's adapter in `folder` alone, as mise's shims do:
+    /// as rho looks for it, `rho/runtime/list` lists Claude Code from here
+    /// on only for a request whose environment's PATH names `folder`, and
+    /// else as [`CLAUDE_UNAVAILABLE`] says, with no models.
+    pub fn install_claude_code(&self, folder: &Path) {
+        self.service.lock().claude_adapter = Some(folder.to_path_buf());
+    }
+
     /// How many `rho/runtime/list` requests the daemon got, each refusal
     /// one.
     pub fn runtime_lists(&self) -> usize {

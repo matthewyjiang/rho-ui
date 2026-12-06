@@ -79,6 +79,10 @@ pub(super) struct FakeHost {
     pub(super) checks: usize,
     /// Its terminals.
     pub(super) shells: super::shell::FakeShells,
+    /// The environment a login shell there starts with
+    /// ([`super::FakeDaemon::set_login_environment`]); none until a test
+    /// gives one, as where the login shell printed nothing.
+    pub(super) login_environment: ClientEnvironment,
 }
 
 impl FakeHost {
@@ -93,6 +97,7 @@ impl FakeHost {
             check: None,
             checks: 0,
             shells: super::shell::FakeShells::default(),
+            login_environment: ClientEnvironment::default(),
         }
     }
 }
@@ -279,7 +284,7 @@ impl HostService for Fake {
         Ok(HostInfo::new(
             host_path(&state.host.home),
             host_path(&state.host.rho_home),
-            ClientEnvironment::default(),
+            state.host.login_environment.clone(),
         ))
     }
 

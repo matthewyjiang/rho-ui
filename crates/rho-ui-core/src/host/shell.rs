@@ -243,8 +243,9 @@ pub struct Shells {
     /// How many of its shells run, or their terminals hold them: [`Slot`]s
     /// taken.
     running: Arc<AtomicUsize>,
-    /// The environment the daemon's sessions get from this client: this
-    /// process's on this machine, the login one elsewhere.
+    /// The environment the daemon's sessions get from this client: on this
+    /// machine this process's, its PATH the login shell's folders first
+    /// ([`crate::host::local_environment`]), the login one elsewhere.
     environment: Arc<ClientEnvironment>,
     /// How a shell's output is read.
     reads: Reads,

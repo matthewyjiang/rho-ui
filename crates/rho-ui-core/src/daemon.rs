@@ -123,7 +123,9 @@ pub use worktrees::ReportedWorktree;
 pub enum DaemonTarget {
     /// The daemon of the rho home `home`, found where rho-protocol's
     /// `LocalDaemon` says it listens. When none runs there, `rho daemon
-    /// start` through the program `rho` starts it.
+    /// start` through the program `rho` starts it. Its sessions run in
+    /// rho-ui's own environment, its PATH the login shell's folders first
+    /// (`host::local_environment`).
     #[cfg(local)]
     Home {
         /// The rho home, such as `~/.rho`.
@@ -131,7 +133,8 @@ pub enum DaemonTarget {
         /// The `rho` program that starts the daemon.
         rho: PathBuf,
     },
-    /// A daemon already listening on this socket.
+    /// A daemon already listening on this socket, on this machine; its
+    /// sessions run as [`Self::Home`]'s do.
     #[cfg(local)]
     Socket(PathBuf),
     /// The daemon of the default rho home on another machine, reached over
@@ -848,14 +851,42 @@ pub(crate) struct Machine {
 
 #[cfg(local)]
 impl Machine {
-    /// This machine, as this process sees it.
-    fn this_process() -> Self {
-        Self {
-            environment: ClientEnvironment::of_this_process(),
+    /// This machine, whose daemon `client` reaches: sessions run in this
+    /// process's environment, its PATH the login shell's folders first, as
+    /// the daemon reads them ([`crate::host::local_environment`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the connection is gone.
+    async fn this_one(client: &Client) -> Result<Self, ClientError> {
+        // Windows has no login shell, and a program the Start menu starts
+        // has the user's whole PATH already.
+        let login = if cfg!(windows) {
+            None
+        } else {
+            match crate::host::served_machine_info(client).await {
+                Ok(info) => info,
+                // A daemon that can't say, as where a home isn't UTF-8:
+                // this process's PATH alone, as before rho 3.11.
+                Err(ClientError::Rpc { .. }) => None,
+                Err(error) => return Err(error),
+            }
+        };
+        let login_path = login.as_ref().and_then(|info| {
+            info.login_environment
+                .iter()
+                .find(|(name, _)| *name == "PATH")
+                .map(|(_, path)| path)
+        });
+        Ok(Self {
+            environment: crate::host::local_environment(
+                ClientEnvironment::of_this_process(),
+                login_path,
+            ),
             home: platform::home_dir(),
             link: None,
             wire: None,
-        }
+        })
     }
 }
 
@@ -1003,7 +1034,8 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
                 }
                 Start::Never => platform::endpoint::connect_running(home, hello).await?,
             };
-            (client, notifications, hello, Machine::this_process())
+            let machine = Machine::this_one(&client).await?;
+            (client, notifications, hello, machine)
         }
         #[cfg(local)]
         DaemonTarget::Socket(socket) => {
@@ -1018,7 +1050,8 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
             let where_ = format!("at {}", socket.display());
             let (client, notifications, hello) =
                 handshake(stream, hello, &where_, Reach::Local).await?;
-            (client, notifications, hello, Machine::this_process())
+            let machine = Machine::this_one(&client).await?;
+            (client, notifications, hello, machine)
         }
         #[cfg(ssh)]
         DaemonTarget::Ssh(target) => ssh::connect(&target, hello, start).await?,

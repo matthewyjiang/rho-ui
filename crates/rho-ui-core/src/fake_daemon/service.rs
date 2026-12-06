@@ -2106,8 +2106,11 @@ impl Service for Fake {
         Ok(WorktreePruneResponse { worktrees })
     }
 
-    async fn list_runtimes(&self, _: RuntimeListParams) -> Result<RuntimeListResponse, RpcError> {
-        self.lock().list_runtimes()
+    async fn list_runtimes(
+        &self,
+        params: RuntimeListParams,
+    ) -> Result<RuntimeListResponse, RpcError> {
+        self.lock().list_runtimes(&params.environment)
     }
 
     async fn list_jobs(&self) -> JobListResponse {
