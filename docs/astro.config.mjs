@@ -34,10 +34,10 @@ export default defineConfig({
   site: 'https://matthewyjiang.github.io',
   base,
   // Pages build to `page.html`, so `/rho-ui/page.html` is the page itself and
-  // GitHub Pages answers `/rho-ui/page` with it, as the VitePress site did.
-  // Relative links in the guide (`./install`) resolve the same way too.
+  // GitHub Pages answers `/rho-ui/page` with it. Links leave off `.html`, and
+  // relative links in the guide (`./install`) resolve, as on the VitePress site.
   trailingSlash: 'never',
-  build: { format: 'file' },
+  build: { format: 'preserve' },
   markdown: {
     processor: satteri({
       hastPlugins: [vitepressCompat({ base })],
@@ -69,6 +69,7 @@ export default defineConfig({
       tableOfContents: { minHeadingLevel: 2, maxHeadingLevel: 3 },
       sidebar,
       customCss: ['./src/theme/fonts.css', './src/theme/theme.css'],
+      routeMiddleware: './src/theme/route-data.ts',
       components: {
         SocialIcons: './src/theme/components/SocialIcons.astro',
       },

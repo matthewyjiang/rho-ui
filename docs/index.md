@@ -12,10 +12,10 @@ hero:
     alt: rho-ui
   actions:
     - text: Install
-      link: ./guide/install
+      link: /rho-ui/guide/install
       variant: primary
     - text: Get started
-      link: ./guide/getting-started
+      link: /rho-ui/guide/getting-started
       variant: secondary
     - text: GitHub
       link: https://github.com/matthewyjiang/rho-ui
