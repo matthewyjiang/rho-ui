@@ -2,10 +2,10 @@
 //! `rho daemon serve --http` there, beside reaching it over ssh. One text
 //! frame carries each of rho-ui's messages, and each of the daemon's until
 //! it agrees to compress, then binary frames its zstd stream (rho 3.11, as
-//! [`crate::daemon::Reach::Bridge`] asks). Each upgrade sends the bridge's
+//! `Reach::Bridge` asks). Each upgrade sends the bridge's
 //! token as `Authorization: Bearer`: the one the OS keychain keeps
 //! ([`crate::keychain`]), or the one the app hands in
-//! ([`BridgeTarget::with_token`]), as the iOS app does from its own
+//! (`BridgeTarget::with_token`), as the iOS app does from its own
 //! Keychain. The bridge starts the daemon when none runs.
 //!
 //! The token crosses the network as the WebSocket does, so whether a
@@ -16,7 +16,7 @@
 //! `wss://`. The addresses a name resolves to are checked before the
 //! token is sent, and the connection goes to those very addresses.
 //!
-//! The connection has the heartbeat an ssh one has ([`crate::heartbeat`]):
+//! The connection has the heartbeat an ssh one has (`heartbeat.rs`):
 //! a WebSocket ping goes out when nothing has moved for a while, and one
 //! nothing comes over is stalled ([`crate::DaemonEvent::Stalled`]), so
 //! connecting again opens a fresh one beside it.
@@ -198,7 +198,7 @@ pub enum BridgePaste {
     },
     /// A version-2 pairing string (rho 3.12), which a client already
     /// paired minted: a one-time code this device redeems on the bridge
-    /// for a token of its own ([`redeem`]).
+    /// for a token of its own (`redeem`).
     Code {
         /// The bridge's address.
         address: BridgeAddress,
@@ -354,7 +354,7 @@ pub enum BridgeRefusal {
         problem: CertificateProblem,
     },
     /// The keychain keeps no token for the machine. Never for a token
-    /// the app hands in ([`BridgeTarget::with_token`]).
+    /// the app hands in (`BridgeTarget::with_token`).
     #[error("no token in the keychain")]
     NoToken,
     /// The keychain couldn't be read.
@@ -450,7 +450,7 @@ mod native {
     /// networks `ws://` may cross, and for tests, which certificate
     /// authorities `wss://` trusts beside the system's. A connection's
     /// token goes so ([`BridgeTarget`]), and a one-time pairing code
-    /// ([`super::redeem`]).
+    /// ([`super::redeem()`]).
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct BridgeRoute {
         address: BridgeAddress,
@@ -558,7 +558,7 @@ mod native {
             }
         }
 
-        /// As [`Self::new`], with a heartbeat that calls a connection
+        /// The same target, with a heartbeat that calls a connection
         /// stalled after `stall_after` with nothing: for tests.
         #[cfg(feature = "test-support")]
         #[must_use]
@@ -1146,23 +1146,17 @@ mod native {
                     network: None,
                 }))
             };
+            // One address of each network `ws://` may reach; which address
+            // is which network is for
+            // `only_loopback_and_tailscale_are_free_networks` to test.
             for (address, addr, checked) in [
                 ("ws://127.0.0.1:9", "127.0.0.1:9", Ok(())),
-                ("ws://[::1]:9", "[::1]:9", Ok(())),
                 ("ws://100.64.0.1:9", "100.64.0.1:9", Ok(())),
-                ("ws://100.127.255.254:9", "100.127.255.254:9", Ok(())),
-                (
-                    "ws://[fd7a:115c:a1e0::1]:9",
-                    "[fd7a:115c:a1e0::1]:9",
-                    Ok(()),
-                ),
                 (
                     "ws://192.168.1.20:9",
                     "192.168.1.20:9",
                     untrusted("192.168.1.20"),
                 ),
-                ("ws://10.0.0.2:9", "10.0.0.2:9", untrusted("10.0.0.2")),
-                ("ws://[fd00::1]:9", "[fd00::1]:9", untrusted("fd00::1")),
                 ("wss://192.168.1.20:9", "192.168.1.20:9", Ok(())),
             ] {
                 let addrs = vec![addr.parse().expect("an address")];

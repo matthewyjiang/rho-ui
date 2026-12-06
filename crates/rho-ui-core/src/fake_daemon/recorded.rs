@@ -242,7 +242,7 @@ impl Recorder {
     /// must run, returning once the daemon follows it for this recorder, so
     /// a prompt sent next is recorded whole. The recording ends once the
     /// session's turn ended, it went idle and rho titled it, or
-    /// [`TITLE_WAIT`] after it went idle.
+    /// `TITLE_WAIT` after it went idle.
     ///
     /// # Panics
     ///

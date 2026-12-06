@@ -3,7 +3,7 @@
 //! that machine, does both for it, each over a WebSocket of its own
 //! ([`wire`] lists them). It is the same work an ssh server does for the
 //! desktop app's remote machines (`ssh.rs`), and rho-ui asks the same of
-//! it: the setup script ([`crate::setup`]) starts the daemon and says
+//! it: the setup script (`setup.rs`) starts the daemon and says
 //! where it listens, the server relays that socket, and every script after
 //! runs as `sh -s` there.
 
