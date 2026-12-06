@@ -330,7 +330,7 @@ impl FakeDaemon {
         self.open_detail(session, widgets(pictures));
     }
 
-    /// [`Self::open_pull_request`], with [`images`] at `pictures` at the
+    /// [`Self::open_pull_request`], with `images` at `pictures` at the
     /// end of its description, and its first comment's icon.
     ///
     /// # Panics

@@ -3,11 +3,11 @@
 //! scrolling list shows: drafts of new sessions the user left unsent,
 //! active sessions, the leads ([`Kind::Lead`]) first under a header of
 //! their own, each part ranked as an inbox by what they want of the user
-//! ([`Attention`]), a gap, then each shelf's header and, when it's open,
+//! (`Attention`), a gap, then each shelf's header and, when it's open,
 //! its newest [`SHELF_PAGE`] sessions, then a Show more that adds as many
 //! again. A session another session started folds under that one
-//! ([`family`]); an active lead is a card over its tree instead
-//! ([`lead_tree`]). A [`Filter`] hides machines and keeps to chosen projects:
+//! (`family`); an active lead is a card over its tree instead
+//! (`lead_tree`). A [`Filter`] hides machines and keeps to chosen projects:
 //! a session shows for any project it works in (see rho-ui's
 //! `project_stack`), and a lead given none shows always. Plain data with
 //! no GUI code; rho-ui's sidebar draws it.
@@ -58,7 +58,7 @@ pub enum Activity {
     /// moment.
     Waiting(Instant),
     /// It asks only questions a session holds, which answers them or
-    /// passes them on ([`rho_ui_core::InputRequest::holder`]).
+    /// passes them on ([`crate::InputRequest::holder`]).
     Asking,
     /// No turn runs, but background work a turn started does, such as a
     /// subagent or a process: the session waits on it.
@@ -294,7 +294,7 @@ pub struct Row {
     /// When it was pinned, if it is: pinned rows come first among the
     /// active leads, and among the other active sessions.
     pub pinned: Option<i64>,
-    /// Its turn finished since it was last on screen (see [`Unseen`]): the
+    /// Its turn finished since it was last on screen (see `Unseen`): the
     /// row says Done once no work runs and the daemon lists it. As of the
     /// last rebuild.
     pub done: bool,
@@ -1180,7 +1180,7 @@ impl SessionList {
     /// pull request. A busy session is always active.
     /// The active leads come first, then the other active sessions; in
     /// each, pinned sessions first, the latest pinned first, then the rest
-    /// by [`Attention`], newest first within each. An open shelf
+    /// by `Attention`, newest first within each. An open shelf
     /// shows its newest sessions up to its limit, then a Show more. A
     /// session another started folds under the top-most starter listed, on
     /// its shelf, and shows by the filter, and by the search or its

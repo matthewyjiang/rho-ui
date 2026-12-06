@@ -193,7 +193,7 @@ impl Host {
     }
 
     /// What the machine is: its home, rho's home, and its login
-    /// environment ([`machine_info`]), at most once per connection.
+    /// environment (`machine_info`), at most once per connection.
     ///
     /// # Errors
     ///

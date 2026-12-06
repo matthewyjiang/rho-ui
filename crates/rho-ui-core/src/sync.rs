@@ -4,7 +4,7 @@
 //! [`read`] reads a machine as a [`Side`], and [`diff`] compares two of
 //! them, as groups of rows by kind, listing only what differs; each row
 //! knows what syncing it would write and what that overwrites.
-//! [`Diff::plan`] takes the rows the user checked, and [`apply`] writes
+//! [`Diff::plan`] takes the rows the user checked, and [`apply()`] writes
 //! them to the target: first the parts of rho's configuration the daemon
 //! guards with a revision (`Store`s), each all at once, in an order that
 //! never names something the target lacks yet; then, unless one was stale,
@@ -793,7 +793,7 @@ pub struct Snapshot {
     items: Vec<Planned>,
 }
 
-/// What a run of [`apply`] or [`retry`] is, for what it makes of the
+/// What a run of [`apply()`] or [`retry`] is, for what it makes of the
 /// target's [`Snapshot`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pass {

@@ -41,7 +41,7 @@ pub enum Family {
     /// family comes to.
     Top(FamilyMarks),
     /// Folded under the top-most session up its parents that the list
-    /// holds, whose family rests on shelf `rest` ([`FamilyMarks::rest`]).
+    /// holds, whose family rests on shelf `rest` (`FamilyMarks::rest`).
     Started {
         /// Where the family is when none of it is busy.
         rest: Shelf,
@@ -69,7 +69,7 @@ pub struct FamilyMarks {
 
 /// What a fold line counts of the children that show under a starter:
 /// every one, then how many wait for the user, are Done and work. A lead's
-/// are never Done here: see [`Row::attention_under`].
+/// are never Done here: see `Row::attention_under`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     /// Every child that shows.
@@ -166,7 +166,7 @@ impl Row {
             .filter(|&own| own != Shelf::Active && own != rest)
     }
 
-    /// Whether it is settled or snoozed apart from its family ([`Row::apart`])
+    /// Whether it is settled or snoozed apart from its family (`Row::apart`)
     /// while the family shows on the active list: its starter's fold leaves
     /// it out, but for a search or while it is on screen, and nothing counts
     /// it as wanting the user.

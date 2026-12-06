@@ -164,7 +164,8 @@ web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "Event", "M
 cfg_aliases = "0.2"
 
 # Without the defaults, so a test build with `--no-default-features` keeps
-# them off; a plain `cargo test` has them from the package's own.
+# them off, but for `local`, which `test-support` turns on; a plain
+# `cargo test` has them from the package's own.
 [dev-dependencies]
 rho-ui-core = { path = ".", default-features = false, features = ["test-support"] }
 # A test CA, for TLS in front of the fake bridge, for `wss://`

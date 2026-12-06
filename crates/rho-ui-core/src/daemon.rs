@@ -1323,7 +1323,7 @@ impl Daemon {
     /// followed session gets [`Detached::Restarting`] and the connection
     /// closes, so connect again. Turns under way are cut short; a rho that
     /// resumes them carries each on once a client attaches to its session
-    /// again, as `idle_wake: turn` (see [`session_setup`]) lets it start
+    /// again, as `idle_wake: turn` (see `session_setup`) lets it start
     /// turns of its own.
     ///
     /// # Errors

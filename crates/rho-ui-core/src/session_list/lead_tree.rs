@@ -107,7 +107,7 @@ pub enum Progress {
     Pr(u32),
 }
 
-/// What a workstream is doing; [`phase`] picks the most pressing.
+/// What a workstream is doing; `phase` picks the most pressing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     /// It or one of its workers waits on the person.

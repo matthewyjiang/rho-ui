@@ -48,7 +48,7 @@ use super::{FakeDaemon, State, UiSessionId};
 /// headless shell draws it at the viewport's size, JPEG at quality 60.
 const PAGE: &[u8] = include_bytes!("browser_page.jpg");
 
-/// How tall [`PAGE`]'s header of links is, in CSS pixels: the pointer
+/// How tall `PAGE`'s header of links is, in CSS pixels: the pointer
 /// shows over it.
 pub const PAGE_HEADER: f64 = 48.;
 
