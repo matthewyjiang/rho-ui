@@ -32,6 +32,8 @@ export default defineConfig({
       social: [{ icon: 'github', label: 'GitHub', href: site.repo }],
       editLink: { baseUrl: `${site.repo}/edit/main/docs/` },
       lastUpdated: true,
+      // expressiveCode, customCss and components wire in the shared theme:
+      // keep them the same as rho's docs/astro.config.mjs.
       expressiveCode: {
         themes: ['github-dark-default', 'github-light-default'],
         styleOverrides: {
