@@ -4,7 +4,7 @@
 //!
 //! Kit exposes the parser its view uses ([`parse_markdown`]), but not how
 //! the view turns the blocks into the text its range highlights index
-//! (`BlockNode::text` in gpui-base 0.11.0's `text/node.rs`, private). So
+//! (`BlockNode::text` in gpui-base 0.12.0's `text/node.rs`, private). So
 //! [`shown_text`] follows it, block by block. The tests check that it
 //! gives a view's `rendered_text()`, and find asserts the same, in debug
 //! builds, of each view it marks.

@@ -25,8 +25,9 @@ ratex-parser = "0.1.15"
 ratex-svg = { version = "0.1.15", features = ["embed-fonts"] }
 ratex-types = "0.1.15"
 # Draws a project's own SVG icon (see src/project_icon.rs), with what GPUI
-# already builds.
-resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+# already builds. `raster-images` draws the PNG data URLs icons embed; it
+# is named here, as GPUI's copy is not always this one.
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 # The terminal surface's emulator: Ghostty's libghostty-vt 1.0.1, built
 # with Zig (see mise.toml). From git until a release with vt-1.0.1 is out.
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "483ea3d5247b214060da58ef6037a95f30ae89fb", default-features = false }
@@ -74,8 +75,9 @@ sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
 # Off the browser: QuickJS for Mermaid diagrams, which a browser runs as
 # JavaScript itself.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-# Watches the custom themes folder (src/themes/folder.rs). GPUI Kit's
-# version, so no new crates.
+# Watches the custom themes folder (src/themes/folder.rs). GPUI Kit 0.12
+# moved to notify 9, whose event paths and renames differ; this stays on
+# 8 until the folder's tests run on 9, so both build meanwhile.
 notify = "8"
 # Runs pele, vendored in vendor/pele, for Mermaid diagrams; see src/pele.rs.
 rquickjs = "0.11"
@@ -127,15 +129,15 @@ rqrr = { version = "0.11", default-features = false }
 # GPUI already builds.
 [build-dependencies]
 embed-resource = "3"
-resvg = { version = "0.46", default-features = false }
+resvg = { version = "0.49", default-features = false }
 
 # The UI tests' text system on macOS, the one GPUI's Mac platform makes,
 # built alone: the platform must be made on the main thread, and tests run
 # on others. Same version as GPUI Kit pins, so features unify.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui-apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit"] }
+gpui-apple = { package = "gpui-pre-apple", version = "=0.3.15", features = ["font-kit"] }
 
 # GPUI has no offscreen renderer for Windows, so there the UI tests draw with
 # its wgpu one, on Mesa lavapipe as on Linux. Same version as GPUI Kit pins.
 [target.'cfg(windows)'.dev-dependencies]
-gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.14", features = ["test-support"] }
+gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15", features = ["test-support"] }

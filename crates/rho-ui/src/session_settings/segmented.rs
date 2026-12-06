@@ -4,7 +4,7 @@
 //!
 //! Kit's own `ToggleGroup::segmented().single()` draws this, but takes no
 //! keyboard: it acts on a click that reaches the group, which a focused
-//! item's Enter or Space never does (gpui-component 0.11.0's
+//! item's Enter or Space never does (gpui-component 0.12.0's
 //! `button/toggle.rs`, its test
 //! `legacy_toggle_group_keyboard_click_does_not_reach_the_group_callback`).
 //! So each item here is a Kit `Toggle` that acts itself, in Base's
