@@ -1,9 +1,10 @@
 // Sätteri plugins that keep the Markdown VitePress understood working on
 // Starlight. They see the Markdown body only.
 //
-// - ```mermaid fences become `<pre class="mermaid">` holding the diagram
-//   source, which the shared theme's MarkdownContent renders in the browser
-//   (mermaidBlocks, an mdast plugin, so Expressive Code never sees them).
+// - ```mermaid fences become `<pre class="mermaid" data-pagefind-ignore>`
+//   holding the diagram source, which the shared theme's MarkdownContent
+//   renders in the browser (mermaidBlocks, an mdast plugin, so Expressive
+//   Code never sees them). Search leaves the source out of its index.
 //
 // The rest is the default export, a hast plugin:
 //
@@ -36,7 +37,8 @@ export const mermaidBlocks = {
   name: 'mermaid-blocks',
   code(node) {
     if (node.lang !== 'mermaid') return undefined;
-    return { type: 'html', value: `<pre class="mermaid">${escapeHtml(node.value)}</pre>` };
+    // data-pagefind-ignore keeps diagram source out of the search index.
+    return { type: 'html', value: `<pre class="mermaid" data-pagefind-ignore>${escapeHtml(node.value)}</pre>` };
   },
 };
 

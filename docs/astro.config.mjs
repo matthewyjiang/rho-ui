@@ -2,6 +2,7 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { satteri } from '@astrojs/markdown-satteri';
 import vitepressCompat, { mermaidBlocks } from './src/markdown/vitepress-compat.mjs';
+import { tableScroll } from './src/theme/table-scroll.mjs';
 import { sidebar } from './src/nav.ts';
 import { site } from './src/site.ts';
 
@@ -18,7 +19,7 @@ export default defineConfig({
   markdown: {
     processor: satteri({
       mdastPlugins: [mermaidBlocks],
-      hastPlugins: [vitepressCompat({ base })],
+      hastPlugins: [vitepressCompat({ base }), tableScroll],
       // VitePress left quotes and dashes as typed.
       features: { smartPunctuation: false },
     }),
@@ -27,7 +28,7 @@ export default defineConfig({
     starlight({
       title: site.title,
       description: site.description,
-      favicon: '/icon.svg',
+      favicon: '/favicon.svg',
       // The top bar draws its own GitHub link; this one shows in the mobile menu.
       social: [{ icon: 'github', label: 'GitHub', href: site.repo }],
       editLink: { baseUrl: `${site.repo}/edit/main/docs/` },
