@@ -1,34 +1,32 @@
-//! The panel's joined groups of [`CHROME`] toggles, one of which is the
-//! choice: its items, whose selection fades from one to the next, and
+//! The panel's joined groups of [`CHROME`]-sized choices, one of which is
+//! in use: its items, whose selection fades from one to the next, and
 //! whether a row of them fits.
 //!
-//! Kit's own `ToggleGroup::segmented().single()` draws this, but takes no
-//! keyboard: it acts on a click that reaches the group, which a focused
-//! item's Enter or Space never does (gpui-component 0.12.0's
-//! `button/toggle.rs`, its test
+//! Each group is Base's `RadioGroup` of Base `Radio`s (gpui-base 0.12.0):
+//! the group is one Tab stop, the arrow keys move the choice and Space
+//! picks the focused one, and each item has its own name to assistive
+//! technology. Base draws nothing, so each item is drawn as Kit's outline
+//! `Toggle` of the same size is, and the items are joined as Kit's
+//! segmented `ToggleGroup` joins its toggles: gpui-component 0.12.0's
+//! `button/toggle.rs`, its size table (`Toggle::render`, lines 185-190),
+//! its outline and pressed colors (196-219) and its joins
+//! (`ToggleGroup::render`, 356-397). Kit's styled `Radio` is a dot and a
+//! label, and its `ToggleGroup` takes no keyboard (its test
 //! `legacy_toggle_group_keyboard_click_does_not_reach_the_group_callback`).
-//! So each item here is a Kit `Toggle` that acts itself, in Base's
-//! `ToggleGroup`, joined as Kit's segmented group joins them
-//! (`ToggleGroup::render`, lines 356-397).
-//!
-//! What Kit's toggle looks like, copied here to measure it and fade it, is
-//! from the same file: its size table (`Toggle::render`, lines 185-190)
-//! and its outline and pressed colors (196-219).
 
-use gpui_kit::base::ToggleGroup;
-use gpui_kit::component::{
-    button::{Toggle, ToggleVariants as _},
-    ActiveTheme as _, Sizable as _, Size,
-};
+use gpui_kit::base::{Radio, RadioGroup};
+use gpui_kit::component::{ActiveTheme as _, Size};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    font, px, rems, App, ParentElement as _, Pixels, Rems, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TextRun, Window,
+    font, point, px, relative, rems, App, Axis, BoxShadow, ClickEvent, InteractiveElement as _,
+    MouseButton, ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TextRun, Window,
 };
 
 use crate::design::CHROME;
 use crate::motion;
 
-/// How Kit sizes a toggle of [`CHROME`] size.
+/// How Kit sizes a toggle of [`CHROME`] size, which an item is drawn as.
 struct Metrics {
     /// Its label's text size.
     text: Rems,
@@ -72,23 +70,33 @@ const METRICS: Metrics = match CHROME {
 )]
 const HAIRLINE: Pixels = px(1.);
 
-/// The side of a toggle that shows only its icon.
+/// The width of the ring keyboard focus draws.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Kit's tabs draw keyboard focus as a 2 px ring"
+)]
+const RING: Pixels = px(2.);
+
+/// The side of a Kit toggle that shows only its icon.
 pub(super) const SQUARE: Rems = METRICS.least;
 
-/// A row of `items` joined into one outline, named `label` to assistive
-/// technology.
+/// A row of `items` joined into one outline, a radio group named `label`
+/// to assistive technology.
 pub(super) fn group(
     id: &'static str,
     label: &'static str,
-    items: impl IntoIterator<Item = Toggle>,
-) -> ToggleGroup {
-    let items: Vec<Toggle> = items.into_iter().collect();
-    let last = items.len().saturating_sub(1);
-    ToggleGroup::new(id)
+    items: impl IntoIterator<Item = Radio>,
+) -> RadioGroup {
+    let items: Vec<Radio> = items.into_iter().collect();
+    let count = items.len();
+    let last = count.saturating_sub(1);
+    RadioGroup::new(id)
+        .axis(Axis::Horizontal)
         .aria_label(label)
         .flex()
         .items_center()
         .children(items.into_iter().enumerate().map(|(ix, item)| {
+            let item = item.set_position(ix + 1, count);
             // The first keeps its left edge and corners, the last its
             // right ones; each after the first shares its left edge.
             match ix {
@@ -100,46 +108,112 @@ pub(super) fn group(
         }))
 }
 
-/// An item of a [`group`], checked when it is the group's `current`; a
-/// click on it, or Enter or Space, picks it, and does nothing while it is
-/// the choice. While the group's selection moves, its fill and label fade
-/// between Kit's two ([`motion::selection`]); at rest Kit draws it.
+/// An item of a [`group`] labelled `label`, which also names it to
+/// assistive technology unless the caller names it again, checked when it
+/// is the group's `current`. A click, an arrow key landing on it, or Space
+/// picks it, through `pick`, which is told how; `pick` is `None` while the
+/// group takes no change. It does nothing while it is the choice. While the group's
+/// selection moves, its fill and label fade between the two
+/// ([`motion::selection`]).
 pub(super) fn item<T: PartialEq>(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     (item, current): (T, T),
-    pick: impl Fn(&mut Window, &mut App) + 'static,
+    pick: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
     window: &mut Window,
     cx: &mut App,
-) -> Toggle {
+) -> Radio {
     let id: SharedString = id.into();
+    let label: SharedString = label.into();
     let checked = item == current;
-    let toggle = Toggle::new(id.clone())
-        .outline()
-        .with_size(CHROME)
-        .label(label)
-        .checked(checked)
-        .on_click(move |&on, window, cx| {
-            if on {
-                pick(window, cx);
-            }
-        });
     let target = if checked { 1. } else { 0. };
-    let Some(shown) = motion::selection(id, target, window, cx) else {
-        return toggle;
+    let shown = motion::selection(id.clone(), target, window, cx);
+    let radio = Radio::new(id)
+        .checked(checked)
+        .disabled(pick.is_none())
+        .accessibility_label(label.clone())
+        .child(label);
+    let look = match (checked, &pick) {
+        (true, _) => Look::Checked,
+        (false, Some(_)) => Look::Pickable,
+        (false, None) => Look::Still,
     };
-    // An outline toggle's fill and its pressed one, on the panel.
+    let radio = outline_toggle(radio, look, shown, cx);
+    match pick {
+        Some(pick) => radio.on_change(move |_, event, window, cx| pick(event, window, cx)),
+        // Kept from whatever holds the keyboard around it, as a disabled
+        // Base `Toggle` keeps its press (gpui-base 0.12.0's `toggle.rs`).
+        None => radio.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+    }
+}
+
+/// How an item draws at rest.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    /// The choice: lit.
+    Checked,
+    /// Another the group can pick: lit while hovered.
+    Pickable,
+    /// Another, while the group takes no change.
+    Still,
+}
+
+/// `radio` drawn as Kit's outline toggle of [`CHROME`] size, as `look`
+/// asks, or `shown` lit partway while its selection fades. Keyboard focus draws the theme's ring inside
+/// it, as Kit's tabs do (gpui-component 0.12.0's `tab/tab.rs`,
+/// `Tab::render`): inside, the next item doesn't cover it, and it takes
+/// the corners the group's joins leave.
+fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Radio {
     let theme = cx.theme();
-    let fill = |color| theme.popover.blend(color);
-    let (rest, lit) = (
-        fill(theme.tokens.background.color),
-        fill(theme.tokens.accent.color),
-    );
-    toggle.bg(rest.blend(lit.opacity(shown))).text_color(
-        theme
-            .popover_foreground
-            .blend(theme.accent_foreground.opacity(shown)),
-    )
+    let ring = theme.ring;
+    radio
+        .flex()
+        .items_center()
+        .justify_center()
+        .line_height(relative(1.25))
+        .min_w(METRICS.least)
+        .h(METRICS.least)
+        .px(METRICS.padding)
+        .text_size(METRICS.text)
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.tokens.background)
+        .when(look == Look::Checked, |this| {
+            this.bg(theme.tokens.accent)
+                .text_color(theme.accent_foreground)
+        })
+        // Registered always, as Kit's toggle does: GPUI refreshes a hover
+        // only while one is set.
+        .hover(|this| {
+            if look != Look::Pickable {
+                return this;
+            }
+            this.bg(theme.tokens.accent)
+                .text_color(theme.accent_foreground)
+        })
+        .when_some(shown, |this, shown| {
+            // The outline fill and the checked one, on the panel.
+            let fill = |color| theme.popover.blend(color);
+            let (rest, lit) = (
+                fill(theme.tokens.background.color),
+                fill(theme.tokens.accent.color),
+            );
+            this.bg(rest.blend(lit.opacity(shown))).text_color(
+                theme
+                    .popover_foreground
+                    .blend(theme.accent_foreground.opacity(shown)),
+            )
+        })
+        .focus_visible(|style| {
+            style.shadow(vec![BoxShadow {
+                color: ring,
+                offset: point(Pixels::ZERO, Pixels::ZERO),
+                blur_radius: Pixels::ZERO,
+                spread_radius: RING,
+                inset: true,
+            }])
+        })
 }
 
 /// Whether items labelled `labels` fit side by side in `room` at their

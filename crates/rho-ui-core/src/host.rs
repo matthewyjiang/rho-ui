@@ -230,8 +230,7 @@ pub(crate) fn local_environment(
     let own_path = process
         .iter()
         .find(|(name, _)| *name == "PATH")
-        .map(|(_, path)| path.to_owned())
-        .unwrap_or_default();
+        .map_or_default(|(_, path)| path.to_owned());
     let mut entries: Vec<&str> = Vec::new();
     for entry in login_path.split(':').chain(own_path.split(':')) {
         if !entry.is_empty() && !entries.contains(&entry) {

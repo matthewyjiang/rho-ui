@@ -543,8 +543,7 @@ impl SessionSettings {
         }
     }
 
-    /// Makes the list pick for `picking`, its search cleared, and hands
-    /// the keyboard back to the search.
+    /// Makes the list pick for `picking`, its search cleared.
     fn set_picking(&mut self, picking: Picking, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.picking != picking {
             self.picking = picking;
@@ -555,7 +554,6 @@ impl SessionSettings {
             }
             self.show_catalog(window, cx);
         }
-        self.focus_search(window, cx);
     }
 
     /// Hands the keyboard to the list's search.
@@ -802,6 +800,7 @@ impl SessionSettings {
         self.open = true;
         if self.picking != Picking::Own {
             self.set_picking(Picking::Own, window, cx);
+            self.focus_search(window, cx);
         }
         if let Some(picker) = &self.models {
             let list = picker.list.clone();

@@ -1,6 +1,6 @@
 //! The settings panel's reasoning levels: side by side while the panel has
-//! room for them, a menu where it doesn't, and a selection that fades from
-//! one level to the next.
+//! room for them, a menu where it doesn't, a selection that fades from one
+//! level to the next, and the arrow keys moving it.
 
 use std::path::Path;
 
@@ -33,9 +33,9 @@ fn pick_model(ui: &mut Harness, model: &str, levels: usize) {
 }
 
 /// Five levels sit side by side in the panel, in a row inside it, and a
-/// click on the one in use sends nothing; Tab and Enter pick one. Seven, in
-/// the narrowest window at the largest UI scale, give way to a menu that
-/// still sets the level, the panel kept inside the window.
+/// click on the one in use sends nothing. Seven, in the narrowest window
+/// at the largest UI scale, give way to a menu that still sets the level,
+/// the panel kept inside the window.
 #[test]
 fn the_reasoning_levels_fit_the_panel_or_become_a_menu() {
     let mut ui = Harness::start("reasoning-bar-fit", Script::default());
@@ -83,16 +83,6 @@ fn the_reasoning_levels_fit_the_panel_or_become_a_menu() {
     ui.fake().release(Answers::Configures);
     ui.shot("100-normal");
 
-    // The keyboard picks a level too.
-    tab_to(&mut ui, "config-reasoning-high");
-    ui.act(|window, cx| window.press("enter", cx));
-    ui.wait_for_session("the level from the keyboard", |session| {
-        session
-            .options()
-            .and_then(|options| options.reasoning().map(Choices::current))
-            == Some(ReasoningLevel::High)
-    });
-
     ui.act(|window, cx| window.press("escape", cx));
     ui.settle();
     pick_model(&mut ui, SEVEN_LEVELS.0, 7);
@@ -121,6 +111,76 @@ fn the_reasoning_levels_fit_the_panel_or_become_a_menu() {
     });
     let button = ui.label("config-panel").expect("the model button");
     assert!(button.ends_with("Max"), "the button says {button:?}");
+}
+
+/// Tab reaches the levels at the one in use, each named to assistive
+/// technology as a reasoning level. The arrow keys move the choice, round
+/// from the last level to the first, the session's level following each
+/// move, and Tab leaves the levels. On the scope switch they move the
+/// choice and keep the keyboard, to move back.
+#[test]
+fn the_arrow_keys_move_the_reasoning_level() {
+    const LOW_MEDIUM_HIGH: &[&str] = LEVELS.split_at(3).0;
+    let mut ui = Harness::start("reasoning-bar-keys", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-old")
+    });
+    ui.click("session-local-old");
+    ui.click("config-panel");
+    ui.wait_until("the levels", |window, _, _| {
+        is_visible(window, "config-reasoning-medium")
+    });
+    assert_eq!(
+        ui.label("config-reasoning-high").as_deref(),
+        Some("Reasoning, High")
+    );
+    tab_to(&mut ui, "config-reasoning-medium");
+
+    for (key, level, id) in [
+        ("right", ReasoningLevel::High, "config-reasoning-high"),
+        ("right", ReasoningLevel::Low, "config-reasoning-low"),
+    ] {
+        ui.act(|window, cx| window.press(key, cx));
+        ui.wait_for_session("the level from the arrow key", |session| {
+            session
+                .options()
+                .and_then(|options| options.reasoning().map(Choices::current))
+                == Some(level)
+        });
+        ui.act(|window, _| {
+            for &other in LOW_MEDIUM_HIGH {
+                let on = other == id;
+                assert_eq!(checked(window, other), Some(on), "{other} after {key}");
+                assert_eq!(focused(window, other), Some(on), "{other} after {key}");
+            }
+        });
+    }
+    let button = ui.label("config-panel").expect("the model button");
+    assert!(button.ends_with("Low"), "the button says {button:?}");
+    ui.settle();
+    ui.shot("keys");
+
+    ui.act(|window, cx| window.press("tab", cx));
+    ui.act(|window, _| {
+        for level in LOW_MEDIUM_HIGH {
+            assert_eq!(focused(window, level), Some(false), "Tab leaves {level}");
+        }
+    });
+
+    tab_to(&mut ui, "config-scope-own");
+    ui.act(|window, cx| window.press("right", cx));
+    ui.wait_until("the child sessions' band", |window, _, _| {
+        is_visible(window, "config-started-mode")
+    });
+    ui.act(|window, _| {
+        assert_eq!(checked(window, "config-scope-started"), Some(true));
+        assert_eq!(focused(window, "config-scope-started"), Some(true));
+    });
+}
+
+/// Whether element `id` has the keyboard.
+fn focused(window: &Window, id: &'static str) -> Option<bool> {
+    window.try_find(id).and_then(|element| element.focused())
 }
 
 /// A level picked lights while the one it leaves dims, over the theme's
@@ -205,9 +265,7 @@ fn tab_to(ui: &mut Harness, id: &'static str) {
     for _ in 0..32 {
         let focused = ui
             .cx
-            .update_window(ui.window, |_, window, _| {
-                window.try_find(id).and_then(|element| element.focused())
-            })
+            .update_window(ui.window, |_, window, _| focused(window, id))
             .expect("window is open");
         if focused == Some(true) {
             return;
