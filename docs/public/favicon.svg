@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="82 88 348 348">
+  <!-- The figure from icon.svg alone, framed tight, for 16-32px browser tabs. -->
+  <g fill="#6b8fe0">
+    <circle cx="256" cy="214" r="118"/>
+    <path d="M170 214V396" stroke="#6b8fe0" stroke-width="64" stroke-linecap="round"/>
+  </g>
+</svg>

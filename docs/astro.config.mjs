@@ -27,7 +27,7 @@ export default defineConfig({
     starlight({
       title: site.title,
       description: site.description,
-      favicon: '/icon.svg',
+      favicon: '/favicon.svg',
       // The top bar draws its own GitHub link; this one shows in the mobile menu.
       social: [{ icon: 'github', label: 'GitHub', href: site.repo }],
       editLink: { baseUrl: `${site.repo}/edit/main/docs/` },

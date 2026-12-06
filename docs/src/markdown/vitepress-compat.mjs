@@ -36,7 +36,8 @@ export const mermaidBlocks = {
   name: 'mermaid-blocks',
   code(node) {
     if (node.lang !== 'mermaid') return undefined;
-    return { type: 'html', value: `<pre class="mermaid">${escapeHtml(node.value)}</pre>` };
+    // data-pagefind-ignore keeps diagram source out of search excerpts.
+    return { type: 'html', value: `<pre class="mermaid" data-pagefind-ignore>${escapeHtml(node.value)}</pre>` };
   },
 };
 
