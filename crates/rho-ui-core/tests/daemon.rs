@@ -1303,6 +1303,32 @@ fn connecting_to_a_running_daemon_never_starts_one() {
     assert!(dir.path().join("ran").exists(), "rho never ran");
 }
 
+/// The daemon on this machine looks for an agent's program on the PATH
+/// rho-ui sends, which starts with the machine's login PATH: rho-ui
+/// started from the desktop, whose PATH lacks the folder a login profile
+/// adds, still finds Claude Code installed there. Windows has no login
+/// shell: rho-ui sends its own environment there.
+#[cfg(unix)]
+#[test]
+fn a_local_daemon_finds_an_agent_on_the_login_path() {
+    // Only the login PATH names this folder; this process's doesn't.
+    let shims = tempfile::tempdir().expect("a folder");
+    let fake = FakeDaemon::start(Script::default());
+    fake.install_claude_code(shims.path());
+    let path = shims.path().to_str().expect("a UTF-8 folder").to_owned();
+    fake.set_login_environment([("PATH".to_owned(), path)].into_iter().collect());
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        let runtimes = daemon.list_runtimes().await.expect("a runtime list");
+        let claude = runtimes
+            .iter()
+            .flatten()
+            .find(|info| info.runtime() == Runtime::ClaudeCode)
+            .expect("Claude Code is listed");
+        assert_eq!(claude.unavailable(), None);
+    });
+}
+
 /// A turn ends while the process it started runs on, which the session
 /// lists, as does the answer to a later attach. A stopped process is
 /// listed as stopped while the daemon's own turn tells the model, and

@@ -55,6 +55,7 @@ A session can run on Claude Code or Antigravity instead of rho's own loop. The m
 - **Claude Code keeps the conversation.** rho can't rewind, fork, side-chat or compact it. It takes text only, with no attachments, and reaches only the directories it opened with. Those controls stay greyed out, each saying why, as do rho's hooks and its Context and History surfaces. Reasoning and fast mode aren't offered: the runtime sets them itself. A message sent while a turn runs waits for the turn to end.
 - **Its copy of the conversation can go.** Claude Code keeps it on the machine the session ran on. Once it is gone, cleaned up or on another machine, the session takes no more turns: its transcript stays to read, and **Start fresh** opens a new session on the same runtime, where **New session** would start one. Its sidebar row reads Can't restore while rho-ui has it open.
 - **It needs a newer rho.** A machine whose rho doesn't list runtimes shows rho's models alone, as before.
+- **Local daemons find programs on your login shell's `PATH`**, even when rho-ui opens from the Dock or an app menu.
 
 ## Leads
 
