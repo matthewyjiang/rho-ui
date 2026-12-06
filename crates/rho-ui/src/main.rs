@@ -53,6 +53,7 @@ mod parts;
 mod path_links;
 mod pele;
 mod pictures;
+mod plain;
 mod plan;
 mod pr_mark;
 mod project_icon;

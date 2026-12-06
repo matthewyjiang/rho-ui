@@ -5,7 +5,7 @@
 use rho_protocol::methods::SessionHistoryResponse;
 use rho_protocol::EntryId;
 
-use super::{unix_millis, Entry, Seq, Session, SessionUpdate, Sync};
+use super::{unix_millis, Entry, Origin, Seq, Session, SessionUpdate, Sync};
 
 /// The newest saved entry a session doesn't show, as it opened with only
 /// the ones after it: the next page of its history ends with it.
@@ -40,6 +40,7 @@ impl HistoryPage {
                 // A page's stamps count the pages before it: no cursor
                 // for what follows the session's newest entries.
                 after_entry: None,
+                origin: sent.origin.map(Origin::from_wire),
             })
             .collect();
         Self {

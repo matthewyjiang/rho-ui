@@ -72,6 +72,8 @@ rho records when everything happened, so a conversation opened again later, or w
 
 A card takes a row for each event it tells of. Past the first four rows of cards in a row, the cards that don't need you, such as routine pull request news, fold behind one row that says what they hold. A card folds whole, so one that starts within those four rows shows all of its own. A card with a failure or a question waiting on you never folds, nor do the routine events it also tells of. rho says which is which; an older rho doesn't, and rho-ui goes by each card's color instead, so a peer's question can fold there.
 
+A message another session sent, as a worker does to its lead, sits among the cards rather than as one of yours. So does one rho wrote itself, as when it continues a turn a restart cut short. Neither folds, and neither can be edited, as you didn't write it, but you can still rewind to before it. Only a rho that says who wrote a message tells them apart; an older one shows them all as yours.
+
 ## Forms
 
 rho's `ui` tool can show you a form or a small panel in the transcript. A button sends what you entered back to the agent, which reads it at its next step. rho-ui draws images in a form only from `data:` URLs; other links open in your browser.

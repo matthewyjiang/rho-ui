@@ -9,19 +9,19 @@ use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
-        tree_start, tree_turn, FakeDaemon, PullRequestMethods, ReportMethod, Script, SessionLists,
-        Started, TreeChange, TuiJob, BROWSE_URL, KEY_AUTH, LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH,
-        TUI_SESSION,
+        tree_start, tree_turn, Delivered, FakeDaemon, PullRequestMethods, ReportMethod, Script,
+        SessionLists, Started, TreeChange, TuiJob, BROWSE_URL, KEY_AUTH, LOGIN_AUTH, LOGIN_URL,
+        OTHER_KEY_AUTH, TUI_SESSION,
     },
     surface::{Node, SurfaceStore},
     AgentSettings, Answer, Answered, Attachment, AuthStatus, BackgroundKind, BackgroundStatus,
     BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch, BrowserWatched, Checkout,
     ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
     DaemonTarget, Detached, Entry, Form, Image, ImageFormat, JobActivity, LoginOutcome, ModelRef,
-    NewSessionMark, OptionChange, PermissionMode, Prompt, PromptKey, PullRequestError,
-    PullRequestId, ReportError, RestartCost, RewoundConversation, RunState, Runtime, Session,
-    SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId, SessionMark,
-    SessionProviderContextReport, SessionSummary, StartedMode, StartedSessionChange,
+    NewSessionMark, OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError,
+    PullRequestId, ReportError, RestartCost, RewoundConversation, RhoNotice, RunState, Runtime,
+    Session, SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId,
+    SessionMark, SessionProviderContextReport, SessionSummary, StartedMode, StartedSessionChange,
     StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
     VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
 };
@@ -857,6 +857,51 @@ fn a_compact_turn_replays_as_its_compaction_alone() {
             "{:?}",
             replayed.entries()
         );
+    });
+}
+
+/// A user message another session sent, or rho wrote, keeps who wrote it,
+/// live and when a client attaches afresh and replays it.
+#[test]
+fn a_message_the_person_did_not_write_keeps_its_origin_live_and_replayed() {
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, mut events) = connect(&fake).await;
+        let mut session = new_session(&daemon).await;
+        let worker = Origin::Session {
+            id: SessionId::from("w1"),
+            title: Some("ARCTIC loader".to_owned()),
+        };
+        let restart = Origin::Rho(RhoNotice::Restart);
+        fake.deliver_messages(
+            session.id(),
+            &[
+                Delivered::Message(worker.clone(), "PR 1 is ready for review."),
+                Delivered::Message(restart.clone(), "The rho daemon restarted."),
+            ],
+            "Merged it.",
+        );
+        let ended = |s: &Session| {
+            s.state() == &RunState::Idle && matches!(s.entries().last(), Some(Entry::Agent(_)))
+        };
+        until(&mut events, &mut session, ended).await;
+        let origins = |s: &Session| -> Vec<Option<Origin>> {
+            s.entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::User(message) => Some(message.origin().cloned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let expected = [Some(worker), Some(restart)];
+        assert_eq!(origins(&session), expected, "live");
+
+        let (other, mut other_events) = connect(&fake).await;
+        let mut replayed = Session::new(session.id().clone());
+        replayed.attached(other.attach(replayed.id(), None).await.unwrap());
+        until(&mut other_events, &mut replayed, |s| !s.is_replaying()).await;
+        assert_eq!(origins(&replayed), expected, "replayed");
     });
 }
 

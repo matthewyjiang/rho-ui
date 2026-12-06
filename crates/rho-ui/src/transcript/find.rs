@@ -722,12 +722,12 @@ impl Transcript {
         let mut found = |field, text: &str| {
             hits.extend(matcher.find(text).map(|range| Hit { field, range }));
         };
-        if let Entry::Notice(notice) = shown {
-            for (n, line) in Card::of(entry, notice).lines.iter().enumerate() {
+        if let Some(railed) = self.railed(shown) {
+            for (n, line) in Card::of(entry, &railed).lines.iter().enumerate() {
                 if let Some(chip) = line.chip() {
                     found(Field::Card(n, CardPart::Chip), &chip);
                 }
-                found(Field::Card(n, CardPart::Text), line.text);
+                found(Field::Card(n, CardPart::Text), &line.text);
             }
         }
         let parts = self.markdown.get(entry).map_or(&[][..], Vec::as_slice);
@@ -874,7 +874,7 @@ impl Transcript {
             }
             // A card: its body opens for a match there, and its run unfolds
             // if it folds the card away.
-            Some(Row::Message(_)) if matches!(entries.get(at.entry), Some(Entry::Notice(_))) => {
+            Some(Row::Message(_)) if self.card_at(row, entries).is_some() => {
                 if matches!(field, Field::Part(_)) {
                     open(self.details.get_mut(at.entry));
                 }

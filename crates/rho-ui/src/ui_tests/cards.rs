@@ -37,7 +37,7 @@ fn line(key: &str, n: usize) -> SharedString {
 /// How each row of entry `ix`'s card reads on the rail: its dot and text
 /// come of these.
 fn looks(ix: usize, notice: &Notice) -> Vec<(Urgency, NoticeTone)> {
-    let card = rail::Card::of(ix, notice);
+    let card = rail::Card::of(ix, &rail::Railed::Card(notice));
     card.lines
         .iter()
         .map(|line| (line.urgency, line.tone))
@@ -260,7 +260,9 @@ fn an_older_rhos_cards_sit_on_the_rail_by_their_tone() {
     // opening its body.
     let bounds = ui.bounds_of(row.clone());
     let copied = ui.select_and_copy(bounds);
-    let text = rail::Card::of(failed, &cards[0].1).lines[0].text.to_owned();
+    let text = rail::Card::of(failed, &rail::Railed::Card(&cards[0].1)).lines[0]
+        .text
+        .to_string();
     assert!(
         copied.as_ref().is_some_and(|copied| copied.contains(&text)),
         "copied {copied:?}"

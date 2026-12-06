@@ -32,7 +32,7 @@
 //! conversation that moved on since the preview, as when another client's
 //! turn ended, is previewed and asked about again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -253,8 +253,16 @@ enum Then {
 }
 
 /// What each prompt's message on the conversation's current path can do
-/// along `tree`, by the message's ID.
-fn marks_of(tree: &SessionTree) -> HashMap<String, Marks> {
+/// along `tree`, by the message's ID, with the session's `entries` saying
+/// who wrote it.
+fn marks_of(tree: &SessionTree, entries: &[Entry]) -> HashMap<String, Marks> {
+    let not_persons: HashSet<&str> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::User(message) if message.origin().is_some() => Some(message.id()),
+            _ => None,
+        })
+        .collect();
     let turns: Vec<TreeRow<'_>> = tree
         .rows()
         .filter(TreeRow::on_current_path)
@@ -275,6 +283,7 @@ fn marks_of(tree: &SessionTree) -> HashMap<String, Marks> {
                 // A later turn to drop; a compaction after the last one is
                 // no reason to offer it.
                 continues: Some(row.depth()) != last_depth,
+                edits: !not_persons.contains(prompt.message.as_str()),
             };
             Some((prompt.message.as_str().to_owned(), marks))
         })
@@ -402,16 +411,19 @@ impl SessionView {
     }
 
     /// Gives the transcript the moves the tree offers, taking clicks only
-    /// while a move may go.
-    fn show_marks(&mut self, cx: &mut Context<'_, Self>) {
-        let marks = self.history.tree.read().map(marks_of).unwrap_or_default();
+    /// while a move may go: again when its messages change, as when an
+    /// older page brings some in.
+    pub(super) fn show_marks(&mut self, cx: &mut Context<'_, Self>) {
+        let entries = self.loading.drawn(&self.session).unwrap_or_default();
+        let marks = (self.history.tree.read())
+            .map(|tree| marks_of(tree, entries))
+            .unwrap_or_default();
         self.history.marks = Rc::new(marks.clone());
         let read = if !self.history.stale && matches!(self.history.phase, Phase::Idle) {
             TreeRead::Current
         } else {
             TreeRead::Stale
         };
-        let entries = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.set_marks(marks, read, entries, cx);
         // Only the engine refuses every move ahead of a read.
         self.transcript
@@ -441,7 +453,8 @@ impl SessionView {
     }
 
     /// What `action` selects or rewinds, by the tree as last read; `None`
-    /// for a prompt it no longer has on the conversation's current path.
+    /// for a prompt it no longer has on the conversation's current path,
+    /// or an Edit of one the person didn't write.
     fn resolve(&self, action: &Move, cx: &App) -> Option<Resolved> {
         let tree = self.history.tree.read()?;
         let current = tree.current()?.id().clone();
@@ -450,13 +463,14 @@ impl SessionView {
             .filter(TreeRow::on_current_path)?;
         // The tree keeps only the start of a long prompt.
         let entries = self.loading.drawn(&self.session)?;
-        let prompt = entries.iter().find_map(|entry| match entry {
-            Entry::User(message) if message.id() == action.prompt.as_ref() => {
-                Some(message.text().to_owned())
-            }
+        let message = entries.iter().find_map(|entry| match entry {
+            Entry::User(message) if message.id() == action.prompt.as_ref() => Some(message),
             _ => None,
         })?;
+        let prompt = message.text().to_owned();
         let (node, then) = match action.kind {
+            // Its text would go out as the person's own.
+            MoveKind::Edit if message.origin().is_some() => return None,
             MoveKind::Edit => {
                 let undo = current;
                 let viewport = self.transcript.viewport(entries, cx);

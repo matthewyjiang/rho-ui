@@ -214,6 +214,7 @@ impl FakeDaemon {
                 session.publish_as(
                     event.params.event.clone(),
                     Stamp::Recorded(event.at, event.notification.clone()),
+                    event.origin.clone(),
                 );
             }
             session.reload();

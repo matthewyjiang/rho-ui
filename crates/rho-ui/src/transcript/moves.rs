@@ -1,7 +1,8 @@
 //! What a message offers to move the session's conversation along its
-//! tree, as the tree's [`Marks`] say it can: a user message shows Edit, and
-//! Rewind when its turn took a workspace checkpoint, on hover, and the
-//! switcher under it when its prompt has other versions; the last reply of
+//! tree, as the tree's [`Marks`] say it can: on hover, a user message shows
+//! Edit, if the person wrote it, and Rewind, if its turn took a workspace
+//! checkpoint; under it, the switcher, when its prompt has other versions;
+//! the last reply of
 //! a turn the conversation went on past shows Continue from this reply,
 //! under its time. The transcript draws them; the session view reads the
 //! tree and carries out the [`Move`] a click asks for.
@@ -69,6 +70,9 @@ pub(crate) struct Marks {
     /// A later turn is on the conversation's current path, so the turn's
     /// last reply can be continued from.
     pub(crate) continues: bool,
+    /// It can be edited and sent again: the person wrote it, or as far as
+    /// this client knows, as it hasn't the message.
+    pub(crate) edits: bool,
 }
 
 /// Whether the marks are the session's tree as the daemon has it.
@@ -146,16 +150,29 @@ pub(super) fn user_actions(ix: usize, offer: &Offer<'_>) -> Option<AnyElement> {
                 MoveKind::Edit,
             ))
             .when(offer.marks.rewinds, |this| {
-                this.child(offer.button(
-                    "rewind",
-                    ix,
-                    Lucide::Undo2,
-                    "Rewind files and conversation to before this message",
-                    MoveKind::Rewind,
-                ))
+                this.child(rewind_button(ix, offer))
             })
             .into_any_element()
     })
+}
+
+/// Rewind, for user message `ix`, one the person didn't write, which
+/// offers no Edit: when its turn took a workspace checkpoint, and no turn
+/// runs. Its row shows it while the pointer is on it.
+pub(super) fn rewind(ix: usize, offer: &Offer<'_>) -> Option<AnyElement> {
+    (offer.moves != Moves::Waiting && offer.marks.rewinds)
+        .then(|| rewind_button(ix, offer).into_any_element())
+}
+
+/// The Rewind button of user message `ix`.
+fn rewind_button(ix: usize, offer: &Offer<'_>) -> Button {
+    offer.button(
+        "rewind",
+        ix,
+        Lucide::Undo2,
+        "Rewind files and conversation to before this message",
+        MoveKind::Rewind,
+    )
 }
 
 /// The switcher under user message `ix`, version `at` of `of`: "‹ 2 / 3 ›",

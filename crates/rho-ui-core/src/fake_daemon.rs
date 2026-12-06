@@ -356,12 +356,12 @@ use rho_protocol::{
     ChildRole, Choice, ClientEnvironment, CommandAudience, CommandKind, CompactionCounts,
     CompactionId, CompactionStatus, CompactionTrigger, ConfigTable, ContentBlock, Cursor,
     DaemonEnding, DaemonEndpoint, DaemonInfo, DefaultAnswer, DefaultStyle, DetachReason, EntryId,
-    ErrorCode, InputRequest, McpSecretKind, McpSecretSlot, ModelList, PermissionMode, PlanEntry,
-    PlanStatus, ProcessStream, ProtocolVersion, Published, Question, RefusedConnection, Resolution,
-    RestartCost, RetryReason, RpcError, Selection, SessionActivity, SessionAttachAnswer,
-    SessionAttachResponse, SessionEvent, StreamEvent, Subscription, ToolContent, ToolKind,
-    ToolStatus, TurnOutcome, VersionFix, VersionMismatch, VersionRefusal, WorktreeReport,
-    WorktreeVerdict, PROTOCOL_VERSION,
+    ErrorCode, InputRequest, McpSecretKind, McpSecretSlot, MessageOrigin, ModelList,
+    PermissionMode, PlanEntry, PlanStatus, ProcessStream, ProtocolVersion, Published, Question,
+    RefusedConnection, Resolution, RestartCost, RetryReason, RpcError, Selection, SessionActivity,
+    SessionAttachAnswer, SessionAttachResponse, SessionEvent, StreamEvent, Subscription,
+    ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionFix, VersionMismatch, VersionRefusal,
+    WorktreeReport, WorktreeVerdict, PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -376,6 +376,7 @@ mod auth;
 mod browser;
 mod cards;
 mod children;
+mod origins;
 pub use children::{AGENTS_SESSION, AGENTS_SESSION_TITLE};
 mod config;
 mod config_files;
@@ -440,6 +441,7 @@ pub use mcp::{
 };
 pub use mcp_probe::{Probed, PROBE_TOOLS};
 pub use models::OLLAMA_ADDRESS;
+pub use origins::{Delivered, LEAD_CARDS};
 use plugins::FakePlugins;
 pub use plugins::TRUSTED_PLUGINS_WORKSPACE;
 pub use poses::Pose;
@@ -2912,13 +2914,13 @@ impl FakeSession {
     /// Records `event` and sends it to every attached client, with the
     /// time it happened ([`event_time`]).
     fn publish(&mut self, event: SessionEvent) {
-        self.publish_as(event, Stamp::Timed(None));
+        self.publish_as(event, Stamp::Timed(None), None);
     }
 
     /// Records result `card` and sends it to every attached client, with
     /// what it is about when it says.
     fn publish_card(&mut self, card: &Card) {
-        self.publish_as(card.event(), Stamp::Timed(card.about.clone()));
+        self.publish_as(card.event(), Stamp::Timed(card.about.clone()), None);
     }
 
     /// Records notification card `card` and sends it to every attached
@@ -2928,10 +2930,13 @@ impl FakeSession {
             cards::Sender::Typed => Stamp::Timed(Some(card.info())),
             cards::Sender::Older => Stamp::Untimed,
         };
-        self.publish_as(card.event(), stamp);
+        self.publish_as(card.event(), stamp, None);
     }
 
-    fn publish_as(&mut self, event: SessionEvent, stamp: Stamp) {
+    /// Records `event`, stamped as `stamp` says and, for a user message the
+    /// person did not write, with its `origin`, and sends it to every
+    /// attached client.
+    fn publish_as(&mut self, event: SessionEvent, stamp: Stamp, origin: Option<MessageOrigin>) {
         if let SessionEvent::State { state, .. } = &event {
             self.state = *state;
             // Only a queued job has a place in line.
@@ -2943,6 +2948,7 @@ impl FakeSession {
         let mut sent = StreamEvent::new(Seq(self.live_seq), event);
         // The first event after a turn's save marks it, as rho's does.
         sent.after_entry = self.mark_next.take();
+        sent.origin = origin;
         match stamp {
             Stamp::Timed(notification) => {
                 sent.at = Some(event_time(self.live_seq));

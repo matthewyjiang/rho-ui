@@ -97,6 +97,7 @@ mod models;
 mod motion;
 mod older;
 mod onboarding;
+mod origins;
 mod outputs;
 mod panel_focus;
 mod panel_room;
