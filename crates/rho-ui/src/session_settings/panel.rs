@@ -17,9 +17,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rems, Anchor, AnyElement, App, Decorations, Edges, Entity, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, MouseUpEvent, ParentElement as _, Pixels, Rems, Styled,
-    WeakEntity, Window,
+    div, px, rems, Anchor, AnyElement, App, ClickEvent, Decorations, Edges, Entity,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseUpEvent,
+    ParentElement as _, Pixels, Rems, Styled, WeakEntity, Window,
 };
 use rho_ui_core::{Choices, Kind, OptionChange, ReasoningLevel, SessionOptions};
 
@@ -240,10 +240,17 @@ fn scope_switch(
     ];
     let items = halves.map(|(id, label, half)| {
         let settings = settings.clone();
-        let pick = move |window: &mut Window, cx: &mut App| {
-            let _ = settings.update(cx, |this, cx| this.set_picking(half, window, cx));
+        // A click hands the keyboard to the search; the arrow keys keep it
+        // on the switch, to move back.
+        let pick = move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+            let _ = settings.update(cx, |this, cx| {
+                this.set_picking(half, window, cx);
+                if !event.is_keyboard() {
+                    this.focus_search(window, cx);
+                }
+            });
         };
-        segmented::item(id, label, (half, picking), pick, window, cx).flex_1()
+        segmented::item(id, label, (half, picking), Some(pick), window, cx).flex_1()
     });
     div()
         .flex_shrink_0()
@@ -315,8 +322,8 @@ fn own_band(
     )
 }
 
-/// The reasoning levels the model offers, side by side; a click on the
-/// level in use changes nothing.
+/// The reasoning levels the model offers, side by side, each named
+/// "Reasoning, <level>" to assistive technology.
 fn reasoning_levels(
     reasoning: &Choices<ReasoningLevel>,
     availability: Availability,
@@ -330,7 +337,7 @@ fn reasoning_levels(
         .iter()
         .map(|&level| {
             let settings = settings.clone();
-            let pick = move |window: &mut Window, cx: &mut App| {
+            let pick = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 let _ = settings.update(cx, |this, cx| {
                     this.request(Change::Own(OptionChange::Reasoning(level)), window, cx);
                 });
@@ -339,11 +346,11 @@ fn reasoning_levels(
                 format!("config-reasoning-{}", reasoning_id(level)),
                 level.label(),
                 (level, current),
-                pick,
+                (availability != Availability::Disabled).then_some(pick),
                 window,
                 cx,
             )
-            .disabled(availability == Availability::Disabled)
+            .accessibility_label(format!("Reasoning, {}", level.label()))
             // Grown from its content, as `segmented::fits` measures.
             .flex_grow(1.)
         })
