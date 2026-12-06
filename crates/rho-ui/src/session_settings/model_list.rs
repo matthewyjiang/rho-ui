@@ -43,10 +43,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, font, px, AnyElement, App, AppContext as _, Context, Div, Entity, Font, IndentAdjustment,
-    InteractiveElement, IntoElement, LineFragment, LineWrapper, MouseButton, ParentElement as _,
-    Pixels, Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    WeakEntity, Window,
+    div, font, px, rems, AnyElement, App, AppContext as _, Context, Div, Entity, Font,
+    IndentAdjustment, InteractiveElement, IntoElement, LineFragment, LineWrapper, MouseButton,
+    ParentElement as _, Pixels, Rems, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     Capability, Engine, ModelChoice, ModelListKind, ModelRef, ModelRefreshOutcome,
@@ -54,7 +54,7 @@ use rho_ui_core::{
 };
 
 use super::groups::{Group, ModelGroups, Side};
-use super::panel::{PANEL_INSET, PANEL_WIDTH};
+use super::panel::{content_width, PANEL_INSET};
 use super::providers::{ProviderLabel, ProviderNames};
 use super::{Availability, SessionSettings};
 use crate::design::{space, LIST_ROW, TOOL};
@@ -698,7 +698,7 @@ struct ReasonWrap {
 impl ReasonWrap {
     fn of(window: &Window, cx: &App) -> Self {
         let rem = window.rem_size();
-        let far_edge = (PANEL_WIDTH.0 - PANEL_INSET.0 - ROW_INSET.0) * rem;
+        let far_edge = content_width(window) + rems(PANEL_INSET.0 - ROW_INSET.0).to_pixels(rem);
         Self {
             font: font(cx.theme().font_family.clone()),
             size: REASON_TEXT.to_pixels(rem),
@@ -1117,6 +1117,16 @@ impl ModelList {
         self.catalog = catalog;
         self.show(window, cx);
         true
+    }
+
+    /// Wraps the reasons again if the window now draws them otherwise, as
+    /// after a resize or a new UI scale; whether it did.
+    pub(super) fn rewrap(&mut self, window: &Window, cx: &App) -> bool {
+        let changed = self.wrap != ReasonWrap::of(window, cx);
+        if changed {
+            self.show(window, cx);
+        }
+        changed
     }
 
     /// Shows the sections the search matches, each reason wrapped as the

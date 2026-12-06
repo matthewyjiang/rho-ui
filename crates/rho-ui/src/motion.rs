@@ -1,5 +1,6 @@
 //! rho-ui's motion: how the sidebar and the right panel open and shut, how
-//! a message enters and how streamed text fades in, all timed by GPUI Kit's
+//! a message enters, how streamed text fades in and how a joined group's
+//! selection moves, all timed by GPUI Kit's
 //! `MotionTokens` (the theme's), so they move alike.
 //!
 //! Reduced motion follows the OS: Kit reads its setting at start and
@@ -13,7 +14,9 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::base::motion::{Easing, MotionStatus, Transition, TransitionState};
+use gpui_kit::base::motion::{
+    transition_with_status, Easing, MotionStatus, Transition, TransitionState,
+};
 use gpui_kit::component::{text::TextViewMotion, ActiveTheme as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -326,6 +329,32 @@ pub(crate) fn still_entering(ago: Duration, cx: &App) -> bool {
 /// first draw up to one whole entrance late (180 ms, 11 frames at 60 Hz)
 /// still ends in place, rather than jumping there.
 const ENTRANCE_SLACK: u32 = 2;
+
+/// How far an item of a joined group, keyed by `id`, is drawn selected
+/// this frame, from `0.` to `1.`, on its way to `target`, one of those:
+/// as the selection moves, the item it leaves fades out while the one it
+/// lands on fades in, over the theme's normal duration on its move curve.
+/// `None` at rest, where the group draws the item itself.
+pub(crate) fn selection(
+    id: impl Into<ElementId>,
+    target: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<f32> {
+    let tokens = cx.theme().motion_tokens().clone();
+    let sampled = transition_with_status(
+        (id, "selection"),
+        target,
+        Transition::new(tokens.duration_normal).easing(tokens.easing_move),
+        window,
+        cx,
+    );
+    matches!(
+        sampled.status,
+        MotionStatus::Delayed | MotionStatus::Running
+    )
+    .then_some(sampled.value)
+}
 
 /// How streamed text fades in: what an update adds reaches full color over
 /// the theme's normal duration, word after word, as Kit's own stream fade

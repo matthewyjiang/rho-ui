@@ -211,7 +211,10 @@
 //!   its `background` event last said, each item awaited unless it is a
 //!   service.
 //! - Settings are shaped like rho's: four permission modes, three models,
-//!   three reasoning levels, and fast mode. Every session offers the slash
+//!   three reasoning levels, and fast mode. A test may list models with five
+//!   or seven levels (`FIVE_LEVELS`, `SEVEN_LEVELS`); a switch to a model
+//!   without the level in use sets Medium (the fake's own choice). Every
+//!   session offers the slash
 //!   commands `compact` and `prompt:review` and the skills `pstack` and
 //!   `prove-it-works`. A session adds a directory that is one on this
 //!   machine, once, and refuses others as rho does; an add saves the
@@ -2199,6 +2202,25 @@ fn model(name: &str) -> ModelRef {
     }
 }
 
+/// A model, `(model, label)`, that offers five reasoning levels, Low to
+/// Max, as Claude's largest do. A test lists it with
+/// [`FakeDaemon::add_models`].
+pub const FIVE_LEVELS: (&str, &str) = ("five-levels", "Five Levels");
+
+/// A model, as [`FIVE_LEVELS`], that offers all seven reasoning levels.
+pub const SEVEN_LEVELS: (&str, &str) = ("seven-levels", "Seven Levels");
+
+/// The reasoning levels `model` offers: Low, Medium and High, but on
+/// [`FIVE_LEVELS`] and [`SEVEN_LEVELS`].
+fn reasoning_levels(model: &ModelRef) -> Vec<ReasoningLevel> {
+    use ReasoningLevel::{High, Low, Max, Medium, Minimal, Off, Xhigh};
+    match model.model.as_str() {
+        name if name == FIVE_LEVELS.0 => vec![Low, Medium, High, Xhigh, Max],
+        name if name == SEVEN_LEVELS.0 => vec![Off, Minimal, Low, Medium, High, Xhigh, Max],
+        _ => vec![Low, Medium, High],
+    }
+}
+
 /// `models`, each a `(model, label)` of provider `fake`, as a session and
 /// a model setting list them.
 fn model_choices(models: &[(&str, &str)]) -> Vec<ModelChoice> {
@@ -2304,11 +2326,7 @@ impl Settings {
             },
             reasoning: Some(ReasoningOptions {
                 current: self.reasoning,
-                available: vec![
-                    ReasoningLevel::Low,
-                    ReasoningLevel::Medium,
-                    ReasoningLevel::High,
-                ],
+                available: reasoning_levels(&self.model),
             }),
             fast_mode: Some(FastModeOptions { enabled: self.fast }),
             permission_mode: PermissionModeOptions {
