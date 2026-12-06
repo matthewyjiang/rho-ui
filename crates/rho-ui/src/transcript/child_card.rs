@@ -184,8 +184,7 @@ pub(crate) fn render(
     let runtime = linked.and_then(|linked| linked.runtime);
     let marks = linked
         .and_then(|linked| linked.child.as_ref())
-        .map(|child| child_marks(&id, child, runtime, theme))
-        .unwrap_or_default();
+        .map_or_default(|child| child_marks(&id, child, runtime, theme));
     let pr = linked
         .and_then(|linked| linked.pr.as_ref())
         .map(|pr| pr_part(&id, &pr.mark(), cx));

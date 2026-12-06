@@ -576,7 +576,7 @@ mod tests {
     #[test]
     fn text_that_panics_the_parser_has_no_diagrams() {
         let text = "```mermaid\npie\n```\n\na\n===\n---\nb\n===";
-        assert!(diagram_sources(text).is_empty());
+        assert_eq!(diagram_sources(text), Vec::<String>::new());
     }
 
     #[test]

@@ -90,7 +90,7 @@ fn servers(root: &Value) -> Vec<(String, &Value)> {
         return vec![(String::new(), root)];
     }
     // A map of servers on its own, as a README's snippet may be.
-    root.as_object().map(named).unwrap_or_default()
+    root.as_object().map_or_default(named)
 }
 
 fn named(map: &Map<String, Value>) -> Vec<(String, &Value)> {

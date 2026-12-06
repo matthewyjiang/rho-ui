@@ -1923,8 +1923,7 @@ impl FakeDaemon {
             .lock()
             .sessions
             .get(session.as_str())
-            .map(|session| session.surface_actions.clone())
-            .unwrap_or_default()
+            .map_or_default(|session| session.surface_actions.clone())
     }
 
     /// Unloads `session`, as rho's daemon does a while after nothing follows

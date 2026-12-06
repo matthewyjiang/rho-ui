@@ -6691,7 +6691,7 @@ fn open_pr_session(
         daemon.target(),
         Some(daemon),
         Machines {
-            settings: gh.map(|_| StubGh::settings()).unwrap_or_default(),
+            settings: gh.map_or_default(|_| StubGh::settings()),
             ..Machines::default()
         },
     );

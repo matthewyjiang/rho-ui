@@ -192,16 +192,13 @@ pub(crate) fn prune_old_copies(cx: &mut App) {
     let Some(cutoff) = cutoff() else {
         return;
     };
-    let busy: Vec<PathBuf> = cx
-        .try_global::<Copies>()
-        .map(|copies| {
-            copies
-                .0
-                .iter()
-                .map(|key| PathBuf::from(key.as_ref()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let busy: Vec<PathBuf> = cx.try_global::<Copies>().map_or_default(|copies| {
+        copies
+            .0
+            .iter()
+            .map(|key| PathBuf::from(key.as_ref()))
+            .collect()
+    });
     cx.background_spawn(async move { prune(&cache.join("opened"), cutoff, &busy) })
         .detach();
 }

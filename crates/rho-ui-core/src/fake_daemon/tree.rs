@@ -373,7 +373,6 @@ impl FakeDaemon {
             .lock()
             .sessions
             .get(session.as_str())
-            .map(|session| session.tree.changes.clone())
-            .unwrap_or_default()
+            .map_or_default(|session| session.tree.changes.clone())
     }
 }

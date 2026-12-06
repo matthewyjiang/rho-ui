@@ -327,9 +327,8 @@ impl SessionSearch {
         // The messages that match besides the one shown.
         let more = hit.matching_messages.saturating_sub(1);
         let more = (more > 0).then(|| SharedString::from(format!("+{more}")));
-        let (snippet, marks) = excerpt
-            .map(|excerpt| snippet(&excerpt.text, &excerpt.highlights))
-            .unwrap_or_default();
+        let (snippet, marks) =
+            excerpt.map_or_default(|excerpt| snippet(&excerpt.text, &excerpt.highlights));
         let icon = match excerpt.and_then(|excerpt| excerpt.role) {
             Some(ExcerptRole::User) => Lucide::User,
             Some(ExcerptRole::Agent) => Lucide::Bot,

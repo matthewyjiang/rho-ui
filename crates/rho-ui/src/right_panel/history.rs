@@ -140,8 +140,7 @@ impl HistorySurface {
             self.lines = new.as_deref().map_or_else(|| Rc::from([]), lines);
             self.summary = new
                 .as_deref()
-                .map(|tree| summary(tree, &self.lines))
-                .unwrap_or_default();
+                .map_or_default(|tree| summary(tree, &self.lines));
             if let Some(at) = at_top.and_then(|id| self.lines.iter().position(|line| line.id == id))
             {
                 top.item_ix = at + 1;

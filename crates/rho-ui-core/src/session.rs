@@ -2238,8 +2238,7 @@ impl Session {
                 let fallback = timeout.fallback();
                 let assumed = timeout
                     .assumption()
-                    .map(|assumption| format!("\nIt assumed: {assumption}"))
-                    .unwrap_or_default();
+                    .map_or_default(|assumption| format!("\nIt assumed: {assumption}"));
                 return Some(self.push_notice(Notice {
                     tone: NoticeTone::Accent,
                     urgency: Urgency::NeedsYou,

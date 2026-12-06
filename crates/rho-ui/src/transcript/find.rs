@@ -988,12 +988,10 @@ mod tests {
             ("", "anything", &[]),
         ];
         for (query, text, expected) in cases {
-            let found: Vec<_> = Matcher::new(query)
-                .map(|matcher| {
-                    let found = matcher.find(text);
-                    found.map(|range| (range.start, range.end)).collect()
-                })
-                .unwrap_or_default();
+            let found: Vec<_> = Matcher::new(query).map_or_default(|matcher| {
+                let found = matcher.find(text);
+                found.map(|range| (range.start, range.end)).collect()
+            });
             assert_eq!(found, expected, "{query:?} in {text:?}");
         }
     }

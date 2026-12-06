@@ -227,8 +227,7 @@ fn files(folder: &Path) -> Vec<String> {
             ])
             .current_dir(folder)
             .output()
-            .map(|output| output.stdout)
-            .unwrap_or_default();
+            .map_or_default(|output| output.stdout);
         return listed
             .split(|&byte| byte == 0)
             .filter_map(|path| std::str::from_utf8(path).ok())

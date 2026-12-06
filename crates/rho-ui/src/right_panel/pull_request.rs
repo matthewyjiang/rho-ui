@@ -272,9 +272,8 @@ impl PullRequestSurface {
     /// when any changed, and not while hidden, as a hidden tab's backlog
     /// would hold up the diagrams of the PR on screen.
     fn sync_texts(&mut self, cx: &mut Context<'_, Self>) {
-        let wanted: Vec<(SharedString, SharedString)> = self
-            .shown_detail(cx)
-            .map(|detail| {
+        let wanted: Vec<(SharedString, SharedString)> =
+            self.shown_detail(cx).map_or_default(|detail| {
                 let posts = every_post(detail).map(|post| {
                     (
                         SharedString::from(post.url.clone()),
@@ -289,8 +288,7 @@ impl PullRequestSurface {
                     .chain(posts)
                     .filter(|(_, text)| !text.trim().is_empty())
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         let mut parsed = std::mem::take(&mut self.texts);
         let mut changed = false;
         let order = wanted.iter().map(|(_, text)| text.clone()).collect();

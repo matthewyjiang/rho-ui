@@ -117,7 +117,7 @@ pub(super) fn mcp_group(
             Some(row::Edit {
                 target: target.clone(),
                 draft: McpServerDraft::from_entry(entry),
-                missing: found.map(Found::missing).unwrap_or_default(),
+                missing: found.map_or_default(Found::missing),
             })
         });
         items.push(server_item(
