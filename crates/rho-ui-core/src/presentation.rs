@@ -40,7 +40,7 @@ pub fn full_title(tool: &ToolCall) -> Option<&str> {
 }
 
 /// Whether `tool`'s step, opened, would show anything beyond images: its
-/// card's body or notes, its text, its [`full_title`], its
+/// card's body or notes, its [`shown_texts`], its [`full_title`], its
 /// [`shown_deferred`] items, or a diff.
 #[must_use]
 pub fn has_details(tool: &ToolCall) -> bool {
@@ -52,10 +52,7 @@ pub fn has_details(tool: &ToolCall) -> bool {
                     .iter()
                     .any(|fact| matches!(fact, ToolFact::Note(_) | ToolFact::Error(_)))
         }
-        None => tool
-            .content()
-            .iter()
-            .any(|content| matches!(content, ToolContent::Text(_))),
+        None => shown_texts(tool).next().is_some(),
     };
     shown
         || full_title(tool).is_some()
@@ -64,6 +61,23 @@ pub fn has_details(tool: &ToolCall) -> bool {
             .content()
             .iter()
             .any(|content| matches!(content, ToolContent::Diff { .. }))
+}
+
+/// The text outputs of `tool` its open step shows, in order: a call
+/// without a card shows its text content, as the model read it, with a
+/// line in place of an image this app can't show, and a deferred text
+/// joins them once fetched ([`shown_deferred`]). A call with a card shows
+/// the card's body instead, so this gives none for one.
+pub fn shown_texts(tool: &ToolCall) -> impl Iterator<Item = &str> {
+    let content = if tool.card().is_some() {
+        &[][..]
+    } else {
+        tool.content()
+    };
+    content.iter().filter_map(|content| match content {
+        ToolContent::Text(text) => Some(text.as_str()),
+        ToolContent::Diff { .. } | ToolContent::Image(_) | ToolContent::Deferred(_) => None,
+    })
 }
 
 /// The deferred items of `tool` its open step shows, to fetch as it opens:
@@ -125,7 +139,45 @@ fn hms(seconds: u128) -> String {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::{Entry, Session, SessionId, SessionUpdate};
+
+    /// A finished call whose content is `content`, with `display`.
+    fn call(content: &serde_json::Value, display: Option<&serde_json::Value>) -> ToolCall {
+        let mut session = Session::following(SessionId::from("s"));
+        let event = json!({"type": "tool_call", "id": "t", "title": "x", "kind": "other",
+            "status": "completed", "content": content, "display": display});
+        session.apply(SessionUpdate {
+            seq: rho_protocol::Seq(0),
+            event: serde_json::from_value(event).expect("a valid event"),
+            at: None,
+            notification: None,
+            after_entry: None,
+            origin: None,
+        });
+        match session.entries() {
+            [Entry::Tool(tool)] => (**tool).clone(),
+            other => panic!("one call: {other:?}"),
+        }
+    }
+
+    /// A call without a card shows its texts, in order, and nothing else of
+    /// its content; a call with a card shows the card, not its raw text.
+    #[test]
+    fn only_a_call_without_a_card_shows_its_texts() {
+        let content = json!([{"type": "text", "text": "first"},
+            {"type": "diff", "path": "/w/a", "old_text": "a", "new_text": "b"},
+            {"type": "text", "text": "second"}]);
+        let card = json!({"card": {"status": "ok", "family": "default",
+            "header": {"kind": "status_first", "identity": "ran", "detail": "ok"}}});
+        let bare = call(&content, None);
+        assert_eq!(shown_texts(&bare).collect::<Vec<_>>(), ["first", "second"]);
+        let carded = call(&content, Some(&card));
+        assert!(carded.card().is_some(), "the daemon sent a card");
+        assert_eq!(shown_texts(&carded).next(), None);
+    }
 
     #[test]
     fn turn_lengths_read_like_t3_code() {
