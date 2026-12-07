@@ -186,7 +186,7 @@ fn a_fresh_link_follows_the_machines_jobs() {
         WAIT,
         "the turn over",
         |ui| {
-            ui.cx.advance_clock(crate::app::JOB_POLL);
+            ui.cx.advance_clock(rho_ui_core::JobFeed::POLL);
             ui.frame();
             ui.cx
                 .update_window(ui.window, |_, window, _| {

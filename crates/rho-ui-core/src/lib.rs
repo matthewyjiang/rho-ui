@@ -68,7 +68,7 @@ pub use connection::{Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, 
 pub use daemon::{
     Answered, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Daemon,
     DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget,
-    Detached, DeviceError, Enablement, Excerpt, ExcerptRole, HistoryError, HookEditError,
+    Detached, DeviceError, Enablement, Excerpt, ExcerptRole, FeedWait, HistoryError, HookEditError,
     HooksFileRead, IfExists, JobFeed, LeftSecret, Location, McpEditError, McpProbeError, McpSave,
     OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey, PullRequestError, Report,
     ReportError, ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview, SearchHit,

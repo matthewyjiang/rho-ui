@@ -218,6 +218,24 @@ impl State {
     }
 }
 
+/// Why the daemon refuses a list of its sessions while
+/// [`super::Script::failed_session_lists`] has failures left.
+const SESSIONS_UNREAD: &str = "could not list sessions: database is locked";
+
+/// Why the daemon refuses a list of the sessions' background work while
+/// [`super::Script::failed_job_reads`] has failures left.
+const BACKGROUND_UNREAD: &str = "could not list background work: database is locked";
+
+/// Refuses a request with `message` while `left`, the failures a
+/// [`super::Script`] asked for, has some, and counts this one off.
+fn refuse(left: &mut usize, message: &str) -> Result<(), RpcError> {
+    if *left == 0 {
+        return Ok(());
+    }
+    *left -= 1;
+    Err(RpcError::new(ErrorCode::InternalError, message))
+}
+
 /// Session `id` as a row of `rho/session/list_detailed`, with its engine
 /// unless the daemon is from before `runtimes`.
 pub(super) fn detailed(
@@ -1604,13 +1622,14 @@ impl Service for Fake {
     async fn answer_session_background_list(
         &self,
     ) -> Result<SessionBackgroundListAnswer, RpcError> {
-        let state = self.lock();
+        let mut state = self.lock();
         if state.session_lists == SessionLists::Plain {
             return Err(RpcError::new(
                 ErrorCode::MethodNotFound,
                 "this rho daemon does not serve rho/session/background/list",
             ));
         }
+        refuse(&mut state.failed_job_reads, BACKGROUND_UNREAD)?;
         let sessions = state
             .sessions
             .iter()
@@ -1641,7 +1660,8 @@ impl Service for Fake {
         params: SessionListParams,
     ) -> Result<SessionListResponse, RpcError> {
         let (answer, wait) = {
-            let state = self.lock();
+            let mut state = self.lock();
+            refuse(&mut state.failed_session_lists, SESSIONS_UNREAD)?;
             let answer =
                 state
                     .saved_page(params.cursor.as_deref())
@@ -1675,6 +1695,7 @@ impl Service for Fake {
                     "this rho daemon does not serve rho/session/list_detailed",
                 ));
             }
+            refuse(&mut state.failed_session_lists, SESSIONS_UNREAD)?;
             let runtimes = state.runtimes;
             let answer = state.saved_page(params.cursor.as_deref()).map(|page| {
                 let sessions = page
@@ -1804,13 +1825,10 @@ impl Service for Fake {
         _: ProviderListParams,
     ) -> Result<ProviderListResponse, RpcError> {
         let mut state = self.lock();
-        if state.failed_provider_lists > 0 {
-            state.failed_provider_lists -= 1;
-            return Err(RpcError::new(
-                ErrorCode::InternalError,
-                "could not load config: expected `=`",
-            ));
-        }
+        refuse(
+            &mut state.failed_provider_lists,
+            "could not load config: expected `=`",
+        )?;
         Ok(ProviderListResponse::new(FakeAuth::providers()))
     }
 

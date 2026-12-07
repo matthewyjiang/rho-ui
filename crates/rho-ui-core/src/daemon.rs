@@ -110,7 +110,7 @@ pub use devices::{DeviceError, PairedDevice};
 pub use history::HistoryError;
 pub use hooks_config::HookEditError;
 use jobs::JobChanges;
-pub use jobs::JobFeed;
+pub use jobs::{FeedWait, JobFeed};
 pub use marks::SessionMark;
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
 pub use mcp_probe::McpProbeError;

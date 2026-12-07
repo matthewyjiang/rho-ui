@@ -10,7 +10,10 @@
 //! result, and whenever the app says its timer ran out while a session
 //! waits on such work.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use futures::{channel::mpsc, StreamExt};
 use rho_protocol::{
@@ -127,8 +130,8 @@ impl Daemon {
 
 /// The daemon's jobs, kept current: by the changes the daemon pushes, or
 /// by listing them again from one that pushes none. A caller loops:
-/// [`Self::refresh`], show [`Self::jobs`], then wait for [`Self::changed`]
-/// or its own timer, calling [`Self::elapsed`] when the timer wins.
+/// [`Self::refresh`], show [`Self::jobs`], then wait as [`Self::next_wait`]
+/// says, calling [`Self::elapsed`] when its timer wins.
 pub struct JobFeed {
     daemon: Daemon,
     source: Source,
@@ -161,7 +164,56 @@ impl std::fmt::Debug for JobFeed {
     }
 }
 
+/// What a [`JobFeed`]'s caller waits on before its next
+/// [`JobFeed::refresh`], as [`JobFeed::next_wait`] says. Either way, a
+/// timer that runs out is followed by [`JobFeed::elapsed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedWait {
+    /// Its timer alone, for this long: after a read that failed, which a
+    /// pushed change shouldn't hurry, or from a daemon that pushes nothing.
+    Timer(Duration),
+    /// [`JobFeed::changed`], or its timer, when this sets one, if that runs
+    /// out first.
+    Changed(Option<Duration>),
+}
+
 impl JobFeed {
+    /// How often a daemon that pushes nothing (before rho 3.10) is listed
+    /// again, as rho's terminal UI polled at 500 ms before `job_changes`;
+    /// and how soon a read that failed is tried again. Against a daemon
+    /// built from rho's `daemon-v3` (bf3af5b) holding one job, a
+    /// `rho/job/list` round trip took 0.18 ms at the median and 0.22 ms at
+    /// the 99th percentile (n = 200), so once a second is under a
+    /// thousandth of the connection's time, and a turn another client
+    /// starts shows within a second. The list holds every job the daemon
+    /// has a record of, so the cost grows with a rho home's history:
+    /// measure again before polling faster.
+    pub const POLL: Duration = Duration::from_secs(1);
+
+    /// How often a daemon that pushes its job list is asked again for the
+    /// sessions' background work while one waits on some
+    /// ([`Self::awaits_background`]), such as a task process: work that
+    /// ends starts a turn, a pushed change that reads it again, but work
+    /// whose results are held ends with none. One read of it was 83 bytes
+    /// asked and 888 answered on a daemon with two sessions' work listed,
+    /// so asking every 10 s is about 0.8 kbit/s while work runs, under the
+    /// 1 kbit/s an idle connection may take, and nothing at all once it
+    /// ends.
+    pub const AWAITED_POLL: Duration = Duration::from_secs(10);
+
+    /// What to wait on before the next [`Self::refresh`], after `read`:
+    /// the feed's refresh, with whatever the caller reads alongside.
+    /// [`Self::POLL`] alone after a failed read or from a daemon that
+    /// pushes nothing; else the next change, or [`Self::AWAITED_POLL`]
+    /// first while a session [`Self::awaits_background`].
+    pub fn next_wait<T, E>(&self, read: &Result<T, E>) -> FeedWait {
+        if read.is_err() || !self.is_pushed() {
+            FeedWait::Timer(Self::POLL)
+        } else {
+            FeedWait::Changed(self.awaits_background().then_some(Self::AWAITED_POLL))
+        }
+    }
+
     /// The jobs as they are now.
     pub fn jobs(&self) -> Jobs {
         Jobs::from_list(self.list().jobs.clone(), &self.background)

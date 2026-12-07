@@ -9,8 +9,9 @@
 use std::{mem, time::Duration};
 
 use gpui_kit::{App, Context, Task, Window};
+use rho_ui_core::JobFeed;
 
-use super::{RhoApp, JOB_POLL};
+use super::RhoApp;
 use crate::{
     attention::{self, Call, Called, Notifier, Watch},
     machines::{MachineId, SessionKey},
@@ -21,12 +22,12 @@ use crate::{
 
 /// How long the first session to want the user waits for others, to go in
 /// one notification with them. A session that isn't open here changes on
-/// the daemon's jobs, pushed as they change or polled every [`JOB_POLL`]
+/// the daemon's jobs, pushed as they change or polled every [`JobFeed::POLL`]
 /// from a daemon before rho 3.10, so sessions that settle together, as a
 /// lead's workers or a turn and the session it started, land at most one
 /// poll apart: two polls catch them, and a notification
 /// two seconds late costs nothing to someone away from the window.
-const COALESCE: Duration = JOB_POLL.saturating_mul(2);
+const COALESCE: Duration = JobFeed::POLL.saturating_mul(2);
 
 /// What [`RhoApp`] keeps to tell the user of sessions that want them.
 pub(super) struct Attention {
