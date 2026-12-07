@@ -2,8 +2,8 @@
 //! newest first, which shelf each is on, and the items the sidebar's one
 //! scrolling list shows: drafts of new sessions the user left unsent,
 //! active sessions, the leads ([`Kind::Lead`]) first under a header of
-//! their own that folds them, each part ranked as an inbox by what they want of the user
-//! (`Attention`), a gap, then each shelf's header and, when it's open,
+//! their own that folds them, each part ranked as an inbox by what they
+//! want of the user (`Attention`), a gap, then each shelf's header and, when it's open,
 //! its newest [`SHELF_PAGE`] sessions, then a Show more that adds as many
 //! again. A session another session started folds under that one
 //! (`family`); an active lead is a card over its tree instead
@@ -590,6 +590,9 @@ pub struct SessionList {
     open: [bool; 3],
     /// Whether the user folded the active leads under their header.
     leads_folded: bool,
+    /// The active leads under their header, by row, drawn or folded, as of
+    /// the last rebuild.
+    leads: Vec<usize>,
     /// How many times each shelf's Show more was pressed since it opened.
     more: [usize; 3],
     query: String,
@@ -1124,6 +1127,12 @@ impl SessionList {
         self.leads_folded
     }
 
+    /// The active leads under their header as of the last rebuild, folded
+    /// or not.
+    pub fn leads(&self) -> impl Iterator<Item = &Row> {
+        self.leads.iter().map(|&ix| &self.rows[ix])
+    }
+
     /// Shows [`SHELF_PAGE`] more of `which`'s sessions.
     pub fn show_more(&mut self, which: Shelf) {
         self.more[slot(which)] += 1;
@@ -1268,11 +1277,12 @@ impl SessionList {
 
     /// Pushes the leads among `shown`, the active families in order, each
     /// as a card over its tree ([`Self::push_lead_tree`]), under their
-    /// header ([`LeadsLine`]), unless the user folded them and no search
-    /// runs; then the header of the other active families when any
-    /// follow. Returns those others: the active shelf counts only them.
+    /// header ([`LeadsLine`]); folded by the user while no search runs, only
+    /// the card of the lead whose family is on screen, so it keeps a row.
+    /// Then the header of the other active families when any follow.
+    /// Returns those others: the active shelf counts only them.
     fn push_leads(
-        &self,
+        &mut self,
         items: &mut Vec<Item>,
         streams: &mut Vec<Stream>,
         families: &Families,
@@ -1282,6 +1292,7 @@ impl SessionList {
         let (leads, rest): (Vec<_>, Vec<_>) = shown
             .into_iter()
             .partition(|&(ix, _)| self.rows[ix].kind == Kind::Lead);
+        self.leads = leads.iter().map(|&(ix, _)| ix).collect();
         if leads.is_empty() {
             return rest;
         }
@@ -1304,12 +1315,17 @@ impl SessionList {
             done: pressing(Attention::Done),
             fold,
         }));
-        if fold != Fold::Closed {
-            for &(ix, _) in &leads {
-                items.push(Item::Lead(ix));
-                self.push_lead_tree(items, streams, families, ix, passes);
-                items.push(Item::LeadEnd);
+        let on_screen = |ix: usize| {
+            let shown = |ix: usize| self.on_screen() == Some(&self.rows[ix].id);
+            shown(ix) || families.members(ix).iter().copied().any(shown)
+        };
+        for &(ix, _) in &leads {
+            if fold == Fold::Closed && !on_screen(ix) {
+                continue;
             }
+            items.push(Item::Lead(ix));
+            self.push_lead_tree(items, streams, families, ix, passes);
+            items.push(Item::LeadEnd);
         }
         if !rest.is_empty() {
             items.push(Item::Sessions);
@@ -1791,7 +1807,21 @@ mod tests {
                     format!("{chevron} {} done", line.count)
                 }
                 Item::Header(shelf) => format!("[{} {}]", shelf.label(), list.count(shelf)),
-                Item::Leads(_) => "[Leads]".to_owned(),
+                Item::Leads(line) if line.fold == Fold::Open => "[Leads]".to_owned(),
+                Item::Leads(line) => {
+                    let chevron = if line.fold == Fold::Closed {
+                        "›"
+                    } else {
+                        "•"
+                    };
+                    let LeadsLine {
+                        count,
+                        waiting,
+                        done,
+                        ..
+                    } = line;
+                    format!("[Leads {chevron} {count}, {waiting} waiting, {done} done]")
+                }
                 Item::More(shelf) => format!("[{} more {}]", shelf.label(), list.held_back(shelf)),
                 Item::Gap => "~".to_owned(),
                 Item::Sessions => "[Sessions]".to_owned(),

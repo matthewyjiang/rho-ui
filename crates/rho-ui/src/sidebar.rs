@@ -1,9 +1,9 @@
 //! The session list, drawn: one scrolling list of every machine's active
 //! sessions, the leads first under a header of their own that folds them
-//! (remembered across runs; folded, it counts those that want the user),
-//! pinned sessions
-//! first in each part and the rest ranked as an inbox (see
-//! [`crate::session_list`]), then the Snoozed and Settled shelves, held at
+//! (remembered across runs; folded, it counts those that want the user and
+//! keeps the card of the lead on screen), pinned sessions first in each
+//! part and the rest ranked as an inbox (see [`crate::session_list`]),
+//! then the Snoozed and Settled shelves, held at
 //! the bottom until opened shelves fill the list. Drafts of new sessions
 //! the user left with a message come before them all, saying Draft;
 //! hovering one offers Discard. An active row shows the workspace, the
@@ -384,7 +384,7 @@ impl SidebarState {
         Self {
             layout: SidebarLayout::load(db),
             filter: SavedFilter::load(db),
-            leads: LeadsFold { db: db.clone() },
+            leads: LeadsFold::load(db),
         }
     }
 }
@@ -397,6 +397,10 @@ pub(crate) struct LeadsFold {
 }
 
 impl LeadsFold {
+    fn load(db: &StateDb) -> Self {
+        Self { db: db.clone() }
+    }
+
     fn folded(&self) -> bool {
         self.db.get(Key::LeadsFold).as_deref() == Some("folded")
     }
@@ -881,9 +885,10 @@ impl SidebarView {
         // Every session on the active shelf the filter shows has its PRs
         // listed by its daemon, under a closed fold too, as what it watches
         // ranks its family; so has every top row drawn there, a starter
-        // shown for its sessions included, every workstream drawn with its
-        // workers, which its rollup reads whatever the filter shows, and
-        // the session on screen, for its title bar.
+        // shown for its sessions included, every lead, drawn or folded,
+        // every workstream drawn with its workers, which its rollup reads
+        // whatever the filter shows, and the session on screen, for its
+        // title bar.
         let drawn = self.list.items().iter().flat_map(|item| match *item {
             Item::Session(ix) | Item::Lead(ix) => vec![self.list.row_at(ix).id.clone()],
             Item::Stream(ix) => {
@@ -896,9 +901,11 @@ impl SidebarView {
             _ => Vec::new(),
         });
         let active = self.list.on_active_shelf(named);
+        let leads = self.list.leads().map(|row| row.id.clone());
         let mut listed: Vec<SessionKey> = Vec::new();
         for id in active
             .into_iter()
+            .chain(leads)
             .chain(drawn)
             .chain(self.list.on_screen().cloned())
         {
@@ -1640,9 +1647,9 @@ impl SidebarView {
         } else {
             Fold::Closed
         };
-        let header = fold_header(id, which.label(), self.list.count(which), fold, cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(which, cx)));
-        header_slot(header)
+        let count = self.list.count(which);
+        let toggle = move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle(which, cx);
+        header_slot(fold_header(id, which.label(), count, fold, toggle, cx))
     }
 
     /// "Leads 3 ⌄": how many leads there are; a click folds their cards or
@@ -1655,19 +1662,21 @@ impl SidebarView {
             (line.waiting, theme.warning, "needs you", "need you"),
             (line.done, theme.success, "done", "done"),
         ];
-        let (said, words) = match line.fold {
-            Fold::Closed => children::tally_parts(&parts),
-            Fold::Open | Fold::Showing => (Vec::new(), Vec::new()),
+        let parts: &[_] = match line.fold {
+            Fold::Closed => &parts,
+            Fold::Open | Fold::Showing => &[],
         };
-        let label = iter::once("Leads".to_owned())
-            .chain(said)
-            .collect::<Vec<_>>();
-        let title = h_flex().gap_1().child("Leads").children(words);
-        let header = fold_header("leads-header", title, line.count, line.fold, cx)
-            .aria_label(label.join(" · "))
-            .when(line.fold != Fold::Showing, |this| {
-                this.on_click(cx.listener(|this, _, _, cx| this.toggle_leads(cx)))
-            });
+        let (label, words) = children::tally("Leads".to_owned(), parts);
+        let title = h_flex().gap_1().children(words);
+        let header = fold_header(
+            "leads-header",
+            title,
+            line.count,
+            line.fold,
+            Self::toggle_leads,
+            cx,
+        )
+        .aria_label(label);
         header_slot(header)
     }
 
@@ -2248,15 +2257,17 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
 }
 
 /// A header that folds the part of the list under it: `label`, then
-/// `count` and a chevron that says which way `fold` has it, which a search
-/// holding it open ([`Fold::Showing`]) leaves out. Kit's `Accordion` owns
-/// its items, which here are separate rows of the virtual list, so the
-/// header is laid out by hand.
+/// `count` and a chevron that says which way `fold` has it, and a click
+/// calls `toggle`. A search holding it open ([`Fold::Showing`]) leaves out
+/// the chevron and the click. Kit's `Accordion` owns its items, which here
+/// are separate rows of the virtual list, so the header is laid out by
+/// hand.
 fn fold_header(
     id: &'static str,
     label: impl IntoElement,
     count: usize,
     fold: Fold,
+    toggle: impl Fn(&mut SidebarView, &mut Context<'_, SidebarView>) + 'static,
     cx: &Context<'_, SidebarView>,
 ) -> impl StatefulInteractiveElement + IntoElement {
     let theme = cx.theme();
@@ -2282,6 +2293,7 @@ fn fold_header(
             this.cursor_pointer()
                 .hover(move |style| style.bg(hover))
                 .child(Icon::new(chevron).xsmall().text_color(muted))
+                .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
         })
 }
 

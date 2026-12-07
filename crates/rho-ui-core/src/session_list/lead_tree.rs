@@ -465,7 +465,7 @@ mod tests {
 
     use super::*;
     use crate::session_list::{
-        tests::{here, id, job, mark, rebuild, saved, shown},
+        tests::{ended, here, id, job, mark, rebuild, saved, shown},
         JobSession, SavedSession,
     };
     use crate::Kind;
@@ -714,8 +714,54 @@ mod tests {
         // A search that finds a finished one shows it, its line held open.
         list.set_query("merged");
         rebuild(&mut list, 10);
-        let found = ["[Leads]", "Lead", "• 1 done", "= merged", "--"];
+        let found = [
+            "[Leads • 1, 0 waiting, 0 done]",
+            "Lead",
+            "• 1 done",
+            "= merged",
+            "--",
+        ];
         assert_eq!(shown(&list), found);
+    }
+
+    /// Folded, the leads' header counts the leads that wait on the person
+    /// and those whose own turn ended, not one whose session's did, and
+    /// draws only the card of the lead whose family is on screen. A search
+    /// holds them open.
+    #[test]
+    fn folded_leads_count_what_wants_the_person() {
+        let lead = |text: &str| SavedSession {
+            kind: Kind::Lead,
+            ..saved(text, Some(text), 3)
+        };
+        let saved = vec![
+            lead("asks"),
+            lead("ended"),
+            lead("quiet"),
+            under("w1", "quiet", Some("pr-worker")),
+        ];
+        let mut list = SessionList::default();
+        list.set_saved(&here(), saved);
+        list.set_seen(&here(), ended(&["ended", "w1"]));
+        let asking = JobSession {
+            parent: Some(id("asks")),
+            ..job("w2", JobActivity::Waiting, None)
+        };
+        list.set_jobs(&here(), vec![asking], Instant::now(), 10);
+        list.toggle_leads();
+        rebuild(&mut list, 10);
+        let folded = "[Leads › 3, 1 waiting, 1 done]";
+        assert_eq!(shown(&list), [folded]);
+
+        list.set_on_screen(Some(&id("w1")));
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), [folded, "quiet", "= w1", "--"]);
+
+        list.set_on_screen(None);
+        list.set_query("asks");
+        rebuild(&mut list, 10);
+        let found = shown(&list);
+        assert_eq!(found[..2], ["[Leads • 1, 1 waiting, 0 done]", "asks"]);
     }
 
     /// rho marks an orchestrator Done when it reports done, and a later
