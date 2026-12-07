@@ -480,7 +480,7 @@ mod tests {
     use super::*;
     use crate::{
         session_list::{
-            tests::{here, id, job, mark, rebuild, saved, shown},
+            tests::{ended, here, id, job, mark, rebuild, saved, shown},
             Filter, JobSession, SavedSession,
         },
         Child, JobActivity, MachineId, Place, RunEnd, SessionMark,
@@ -653,6 +653,7 @@ mod tests {
         // Write's turn ends off screen while Test works: the line counts
         // both, and Done ranks the family over Other at rest.
         let testing = || job("w2", JobActivity::Working, None);
+        list.set_seen(&here(), ended(&["w1"]));
         list.set_jobs(&here(), vec![testing()], Instant::now(), 12);
         list.toggle_fold(&id("lead"));
         rebuild(&mut list, 12);
@@ -717,6 +718,7 @@ mod tests {
         // Test's turn ends off screen, then its pull request merges.
         let testing = || job("w2", JobActivity::Working, None);
         list.set_jobs(&here(), vec![testing()], Instant::now(), 60);
+        list.set_seen(&here(), ended(&["w2"]));
         list.set_jobs(&here(), Vec::new(), Instant::now(), 60);
         mark(&mut list, "w2", SessionMark::Done { at: 70 });
         list.toggle_fold(&id("lead"));
@@ -876,6 +878,7 @@ mod tests {
             parent: Some(id("lead")),
             ..job("w2", JobActivity::Waiting, None)
         };
+        list.set_seen(&here(), ended(&["w1"]));
         list.set_jobs(&here(), vec![asks], Instant::now(), 12);
         rebuild(&mut list, 12);
         let asking = ["[Leads]", "Lead", "= job w2", "= Write", "--", "Next"];
@@ -891,6 +894,7 @@ mod tests {
             Instant::now(),
             14,
         );
+        list.set_seen(&here(), ended(&["w1", "lead"]));
         list.set_jobs(&here(), Vec::new(), Instant::now(), 15);
         rebuild(&mut list, 15);
         let ranked = ["[Leads]", "Lead", "= Write", "--", "Next", "--"];

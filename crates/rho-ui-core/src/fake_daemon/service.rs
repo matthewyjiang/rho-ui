@@ -52,13 +52,14 @@ use rho_protocol::{
     SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
     SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
     SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
-    SessionSearchResponse, SessionSteerQuery, SessionSteerResponse, SessionSurfaceActionParams,
-    SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, StreamEvent,
-    Subscription, SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
-    SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
-    SyncRecipientParams, SyncRecipientResponse, SyncRevertParams, SyncRevertResponse,
-    SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus, TurnOutcome,
-    UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
+    SessionSearchResponse, SessionSeenParams, SessionSeenResponse, SessionSteerQuery,
+    SessionSteerResponse, SessionSurfaceActionParams, SessionSurfaceActionResponse,
+    SessionWorktree, SettingsService, SignIn, StreamEvent, Subscription, SyncCompareParams,
+    SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse, SyncExportParams,
+    SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse, SyncRecipientParams,
+    SyncRecipientResponse, SyncRevertParams, SyncRevertResponse, SyncStatusParams,
+    SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus, TurnOutcome, UnsteerOutcome,
+    WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
 };
 
 use rho_protocol::{methods::CONVERSATION_MODEL, ProviderListParams, ProviderListResponse};
@@ -659,7 +660,7 @@ pub(super) fn question_deadline_ms() -> u64 {
 }
 
 /// `time` as Unix time in milliseconds.
-fn unix_ms(time: SystemTime) -> u64 {
+pub(super) fn unix_ms(time: SystemTime) -> u64 {
     let ms = time
         .duration_since(UNIX_EPOCH)
         .expect("the clock is past 1970")
@@ -1051,6 +1052,7 @@ impl Service for Fake {
             features.insert(DaemonFeature::HeldQuestions);
         }
         features.insert(DaemonFeature::MessageOrigins);
+        features.insert(DaemonFeature::SessionSeen);
         if state.host.methods != HostMethods::Missing {
             features.insert(DaemonFeature::Host);
             features.insert(DaemonFeature::HostFs);
@@ -1716,6 +1718,20 @@ impl Service for Fake {
         Ok(SessionMarkResponse::new(mark))
     }
 
+    /// Records the sight while the session is Done, as rho does, never
+    /// before its turn's end; the lock's release pushes the changed job.
+    async fn see_session(
+        &self,
+        params: SessionSeenParams,
+    ) -> Result<SessionSeenResponse, RpcError> {
+        let mut state = self.lock();
+        let seen = &mut state.session(&params.session)?.seen;
+        if let Some(ended) = seen.turn_ended_at_ms.filter(|_| seen.ended_unseen()) {
+            seen.seen_at_ms = Some(unix_ms(SystemTime::now()).max(ended));
+        }
+        Ok(SessionSeenResponse::new(*seen))
+    }
+
     /// Refuses a blank title or one with a control character, as rho does.
     async fn rename_session(
         &self,
@@ -2177,6 +2193,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         worktree: session.worktree.clone(),
         worktree_stale: false,
         child: child(session),
+        seen: session.seen,
         // rho follows a subagent's run only while it is under way.
         live: (!session.subagent || session.state.in_progress()).then(|| JobLive {
             title: session.title.clone(),

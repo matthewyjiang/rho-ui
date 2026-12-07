@@ -7752,9 +7752,8 @@ dependencies = [
 
 [[package]]
 name = "rho-protocol"
-version = "1.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21d02c73ed5982fb155de95c29871c2f1242dca2a39c4c853e95ef29c2b62a7d"
+version = "1.14.0"
+source = "git+https://github.com/matthewyjiang/rho?rev=6c435f50010babcee828102abb5aa94ff6a7e1df#6c435f50010babcee828102abb5aa94ff6a7e1df"
 dependencies = [
  "base64 0.23.1",
  "schemars",

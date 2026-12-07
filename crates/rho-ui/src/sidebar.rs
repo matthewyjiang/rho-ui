@@ -68,7 +68,8 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Child, Job, Kind, NewSessionMark, RunEnd, Runtime, SessionId, SessionMark, SessionSummary,
+    Child, Job, Kind, NewSessionMark, RunEnd, Runtime, SessionId, SessionMark, SessionSeen,
+    SessionSummary,
 };
 
 use crate::{
@@ -92,7 +93,6 @@ use crate::{
     store::StateDb,
     time,
     title_bar::TOP_ROW_REMS,
-    unseen::Unseen,
     updates::{self, Updates},
     window_chrome::{self, DragArea, MovesWindow as _},
     window_fit::{Push, Side},
@@ -336,6 +336,9 @@ pub(crate) enum SidebarEvent {
     ToggleCollapsed,
     /// The open sidebar went back to its default width; lay it out again.
     Resized,
+    /// Tell the session's daemon the user saw it. Its row says Done no
+    /// more already.
+    Seen(SessionKey),
 }
 
 /// What a drag of the open sidebar's edge carries. The drag draws nothing:
@@ -365,11 +368,10 @@ struct Renaming {
 }
 
 /// What the sidebar remembers between runs, each part loaded from the
-/// state database: the sessions Done and not yet seen, whether it is
-/// collapsed, and its filter. Pinned, settled and snoozed sessions are their
-/// daemons' to keep (see [`crate::shelf`]).
+/// state database: whether it is collapsed, and its filter. Pinned, settled
+/// and snoozed sessions are their daemons' to keep (see [`crate::shelf`]),
+/// as is which are Done.
 pub(crate) struct SidebarState {
-    pub(crate) unseen: Unseen,
     pub(crate) layout: SidebarLayout,
     pub(crate) filter: SavedFilter,
 }
@@ -377,7 +379,6 @@ pub(crate) struct SidebarState {
 impl SidebarState {
     pub(crate) fn load(db: &StateDb) -> Self {
         Self {
-            unseen: Unseen::load(db),
             layout: SidebarLayout::load(db),
             filter: SavedFilter::load(db),
         }
@@ -398,8 +399,6 @@ pub(crate) struct SidebarView {
     prs: Entity<PullRequests>,
     layout: SidebarLayout,
     saved_filter: SavedFilter,
-    /// Where the sessions the list holds Done are kept between runs.
-    unseen: Unseen,
     /// Whether the window has the focus, as its last change said: the
     /// session on screen counts as seen only while it does.
     focus: Focus,
@@ -498,7 +497,7 @@ impl SidebarView {
                 break;
             }
         });
-        let mut list = SessionList::new(state.unseen.keys());
+        let mut list = SessionList::default();
         list.set_filter(state.filter.filter().clone());
         Self {
             list,
@@ -509,7 +508,6 @@ impl SidebarView {
             projects,
             prs,
             layout: state.layout,
-            unseen: state.unseen,
             saved_filter: state.filter,
             focus: Focus::Focused,
             active_draft: None,
@@ -629,7 +627,32 @@ impl SidebarView {
         });
         self.list
             .set_jobs(machine, jobs, Instant::now(), time::now_unix());
-        self.mark_active_seen();
+        self.rebuild(cx);
+    }
+
+    /// Replaces when each of `machine`'s sessions last ended a turn and the
+    /// user last saw it since, as its daemon's jobs say: which are Done.
+    /// The session on screen is seen, while the window has the focus.
+    pub(crate) fn set_seen(
+        &mut self,
+        machine: &MachineId,
+        seen: &HashMap<SessionId, SessionSeen>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let seen = seen
+            .iter()
+            .map(|(id, seen)| (SessionKey::new(machine.clone(), id.clone()), *seen))
+            .collect();
+        let changed = self.list.set_seen(machine, seen);
+        if self.mark_active_seen(cx) || changed {
+            self.rebuild(cx);
+        }
+    }
+
+    /// Shows session `id` Done again once telling its daemon the user saw
+    /// it failed.
+    pub(crate) fn unheard_seen(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
+        self.list.unheard_seen(id);
         self.rebuild(cx);
     }
 
@@ -642,7 +665,6 @@ impl SidebarView {
             (workspaces.index(&place, cx), added)
         });
         if self.list.set_live(live, workspace, added, time::now_unix()) {
-            self.mark_active_seen();
             self.rebuild(cx);
         }
     }
@@ -674,7 +696,7 @@ impl SidebarView {
         if self.list.on_screen() != id {
             self.list.set_on_screen(id);
             // Opening a session is seeing it, focus or not.
-            self.list.mark_on_screen_seen();
+            self.see_on_screen(cx);
             // Its PR is listed, whichever shelf it is on.
             self.rebuild(cx);
         }
@@ -709,11 +731,22 @@ impl SidebarView {
     /// The session on screen has no Done to show while the window has the
     /// focus: its turn ended in view. While it doesn't, the user may not
     /// have seen it, so its row says Done until the focus comes back
-    /// ([`Self::set_focus`]). The list needs a rebuild after it.
-    fn mark_active_seen(&mut self) {
-        if self.focus == Focus::Focused {
-            self.list.mark_on_screen_seen();
+    /// ([`Self::set_focus`]). Returns whether it cleared a Done; the list
+    /// needs a rebuild after one.
+    fn mark_active_seen(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        self.focus == Focus::Focused && self.see_on_screen(cx)
+    }
+
+    /// Clears the Done of the session on screen and asks the app to tell
+    /// its daemon, which keeps Done for every client. Returns whether it
+    /// was Done; the list needs a rebuild after it.
+    fn see_on_screen(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let id = self.list.mark_on_screen_seen();
+        let seen = id.is_some();
+        if let Some(id) = id {
+            cx.emit(SidebarEvent::Seen(id));
         }
+        seen
     }
 
     /// The window gained the focus or lost it. Back in it, the user sees
@@ -721,7 +754,7 @@ impl SidebarView {
     pub(crate) fn set_focus(&mut self, focus: Focus, cx: &mut Context<'_, Self>) {
         if self.focus != focus {
             self.focus = focus;
-            self.mark_active_seen();
+            self.mark_active_seen(cx);
             self.rebuild(cx);
         }
     }
@@ -813,7 +846,6 @@ impl SidebarView {
         let watching = self.prs.read(cx).watching();
         let named = named(self.workspaces.read(cx), self.projects.read(cx));
         self.list.rebuild(time::now_unix(), &watching, named);
-        self.unseen.save(self.list.take_unseen_changes());
         // Every session on the active shelf the filter shows has its PRs
         // listed by its daemon, under a closed fold too, as what it watches
         // ranks its family; so has every top row drawn there, a starter
@@ -2837,7 +2869,7 @@ mod tests {
             runtime: None,
             agent: None,
         };
-        let mut list = SessionList::new(Vec::new());
+        let mut list = SessionList::default();
         let sessions = vec![
             session("busy", None),
             session("w1", Some("lead")),

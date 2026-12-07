@@ -14,7 +14,7 @@ use std::{
 
 use rho_protocol::{
     BackgroundItem, Budget, JobId, JobKind, JobState, JobSummary, ListedSessionBackground,
-    SessionId as WireSessionId,
+    SessionId as WireSessionId, SessionSeen,
 };
 
 use crate::{
@@ -36,6 +36,12 @@ pub struct Jobs {
     /// started it, at work or at rest: a session at rest has no
     /// [`Self::active`] job, but its job still says.
     pub children: HashMap<SessionId, Child>,
+    /// When each session's last turn ended and when a person last saw it
+    /// since, which say whether it is Done ([`SessionSeen::ended_unseen`]),
+    /// as the latest job of its turns says, at work or at rest. Every one
+    /// is empty from a daemon before rho 3.14, whose sessions are never
+    /// Done.
+    pub seen: HashMap<SessionId, SessionSeen>,
     /// The runs each session started.
     pub runs: Runs,
 }
@@ -59,9 +65,29 @@ impl Jobs {
         Self {
             active: Job::from_list(&jobs, &awaiting(background)),
             children,
+            seen: seen_of(&jobs),
             runs: Runs::from_list(jobs),
         }
     }
+}
+
+/// Each session's [`SessionSeen`] in `jobs`, a whole listing, from the
+/// latest job of its turns, as the daemon orders them.
+fn seen_of(jobs: &[JobSummary]) -> HashMap<SessionId, SessionSeen> {
+    let mut latest: HashMap<&WireSessionId, &JobSummary> = HashMap::new();
+    for job in jobs.iter().filter(|job| job.kind == JobKind::Session) {
+        let Some(session) = &job.session else {
+            continue;
+        };
+        let later = |last: &&JobSummary| (last.created_at, &last.id) < (job.created_at, &job.id);
+        if latest.get(session).is_none_or(later) {
+            latest.insert(session, job);
+        }
+    }
+    latest
+        .into_iter()
+        .map(|(session, job)| (SessionId::from(session.clone()), job.seen))
+        .collect()
 }
 
 /// The sessions in `background`, every loaded session's background work,
@@ -922,5 +948,28 @@ mod tests {
 
         let waiting = job("session", "waiting_for_input", &live(2_000, &json!([])));
         assert!(!earlier.is_same_work(&waiting.expect("a waiting job")));
+    }
+
+    /// A session's Done is what the latest job of its turns says, at rest
+    /// too, however the listing orders them; a subagent's run says none.
+    #[test]
+    fn a_sessions_seen_is_its_latest_session_jobs() {
+        let job = |id: &str, kind: &str, session: &str, created_at: u64, ended: u64| {
+            let job = json!({"id": id, "kind": kind, "state": "completed", "workspace": "/w",
+                "session": session, "created_at": created_at, "updated_at": 0,
+                "turn_ended_at_ms": ended});
+            serde_json::from_value::<JobSummary>(job).expect("a valid job summary")
+        };
+        let jobs = [
+            job("j2", "session", "s1", 2, 20),
+            job("j1", "session", "s1", 1, 10),
+            job("j3", "subagent", "sub", 3, 30),
+        ];
+        let seen = seen_of(&jobs);
+        assert_eq!(
+            seen.get(&SessionId::from("s1")),
+            Some(&SessionSeen::new(Some(20), None))
+        );
+        assert_eq!(seen.get(&SessionId::from("sub")), None);
     }
 }

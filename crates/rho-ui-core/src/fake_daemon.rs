@@ -61,6 +61,9 @@
 //!   another client, or the daemon itself, would. A daemon from before
 //!   `list_detailed` ([`SessionLists::Plain`]) is from before marks too,
 //!   and answers `MethodNotFound`.
+//! - A session's job stamps when its turn ends and clears that as the next
+//!   starts, and `rho/session/seen` records a sight while it is Done, as
+//!   rho's do; the job list carries both ([`FakeDaemon::seen`]).
 //! - Attaching to "old" replays one agent message, "replayed", then
 //!   [`Script::replay_turns`] turns, each a question, a thought, three tool
 //!   calls, an edit, and a Markdown answer.
@@ -1531,6 +1534,16 @@ impl FakeDaemon {
         session.started = choice;
     }
 
+    /// When session `id`'s last turn ended and a person last saw it since,
+    /// as its job says; empty for a session it doesn't have.
+    pub fn seen(&self, id: &str) -> rho_protocol::SessionSeen {
+        let state = self.service.lock();
+        state
+            .sessions
+            .get(id)
+            .map_or_default(|session| session.seen)
+    }
+
     /// The mark session `id` has saved, if it has one.
     pub fn mark(&self, id: &str) -> Option<SessionMark> {
         let mark = self.service.lock().sessions.get(id)?.mark.clone()?;
@@ -1867,6 +1880,7 @@ impl FakeDaemon {
             worktree_stale: false,
             // Its agent nodes; a drive is no session's child.
             child: (kind == JobKind::Subagent).then(|| ChildInfo::new(ChildRole::WorkflowNode)),
+            seen: rho_protocol::SessionSeen::default(),
         };
         let drive = format!("job-{run}");
         let workflow = JobSummary {
@@ -2461,6 +2475,10 @@ struct FakeSession {
     /// Changes to `started` sent while a turn ran, waiting for its end.
     held_started: Vec<HeldChange>,
     state: JobState,
+    /// When its last turn ended and a client said a person saw it since, as
+    /// its job says: stamped as rho's are ([`Self::publish_as`],
+    /// `rho/session/seen`).
+    seen: rho_protocol::SessionSeen,
     /// Where its turn waits for a slot while queued, as the job list says.
     queue: Option<QueuePlace>,
     /// The worktree of its own the job list says it works in.
@@ -2579,6 +2597,7 @@ impl FakeSession {
             started: StartedChoice::Chosen(StartedSessionDefaults::default()),
             held_started: Vec::new(),
             state: JobState::Idle,
+            seen: rho_protocol::SessionSeen::default(),
             queue: None,
             worktree: None,
             turn: None,
@@ -2964,6 +2983,16 @@ impl FakeSession {
     /// attached client.
     fn publish_as(&mut self, event: SessionEvent, stamp: Stamp, origin: Option<MessageOrigin>) {
         if let SessionEvent::State { state, .. } = &event {
+            // As rho's daemon does, a session's turn that ends stamps its
+            // end, and one that starts or queues clears both times; a
+            // subagent's job keeps none.
+            if !self.subagent && state.in_progress() != self.state.in_progress() {
+                self.seen = if state.in_progress() {
+                    rho_protocol::SessionSeen::default()
+                } else {
+                    rho_protocol::SessionSeen::new(Some(service::unix_ms(SystemTime::now())), None)
+                };
+            }
             self.state = *state;
             // Only a queued job has a place in line.
             if *state != JobState::Queued {

@@ -16,7 +16,7 @@ A session whose agent watches a pull request isn't Done: Rho wakes it when the p
 
 Nor is a session whose turn ended while work it waits on runs on: a background task, a subagent, or a workflow run. It reads **Waiting** until that work ends, and any turn Rho starts to read its result is over; only then does it turn Done and notify. A process the agent started as a service, such as a dev server, doesn't count: the session can be Done while it runs. With a Rho older than 3.9, a session that isn't open here reads Done while its background processes run.
 
-A session stays Done until you open it, even across restarts of Rho UI. A turn that finishes while Rho UI is closed doesn't mark its session Done, since Rho UI didn't see it end. The session on screen turns Done too if its turn ends while Rho UI's window doesn't have the focus, until you come back to the window.
+Rho keeps which sessions are Done, so every app connected to it shows the same: a session stays Done until you open it there or in any other of them, and a turn that ends while Rho UI is closed leaves its session Done too. With a Rho older than 3.14, no session turns Done. The session on screen turns Done too if its turn ends while Rho UI's window doesn't have the focus, until you come back to the window.
 
 ## Notifications
 
