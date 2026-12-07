@@ -8,7 +8,8 @@
 //! While Settings is open, each connected machine's devices are read at
 //! once, then every [`IDLE`]; the machine being paired is read each second
 //! besides, as [`pairing`] says. A daemon says nothing when a device pairs,
-//! so the page polls.
+//! so the page polls. A slow machine holds up no other: each machine's
+//! reads run on their own, one at a time.
 
 mod pairing;
 mod qr;
@@ -16,7 +17,6 @@ mod qr;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use futures::future::join_all;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -50,16 +50,26 @@ pub(super) struct DeviceFields {
     machines: HashMap<MachineId, MachineDevices>,
     /// The one pairing open, if any.
     pairing: Option<Pairing>,
+    /// What the next machine to connect is known by, in [`MachineDevices::connection`].
+    next_connection: u64,
     rho_settings: Entity<RhoSettings>,
     _poll: Task<()>,
     _connected: Subscription,
 }
 
-/// What is known of one connected machine's devices.
-#[derive(Default)]
+/// What is known of one connected machine's devices. One read runs at a
+/// time, so the reads land in the order asked: one asked while another
+/// runs follows it, as after an unpair.
 struct MachineDevices {
+    /// Which connection to the machine this is about: a read from an
+    /// earlier one is dropped.
+    connection: u64,
     /// What the last read found; `None` until one lands.
     read: Option<Read>,
+    /// Whether a read runs.
+    reading: bool,
+    /// Whether another read was asked for while one ran.
+    again: bool,
     /// The device whose unpair failed last, and why, until the next.
     unpair_failed: Option<(String, Problem)>,
 }
@@ -136,23 +146,14 @@ impl DeviceFields {
     ) -> Self {
         // A machine that connects is read at once; one gone is forgotten.
         let connected = cx.observe(rho_settings, |this, _, cx| this.follow_connections(cx));
-        // Each turn waits for its reads, so a slow machine's read is never
-        // cut short by the next.
         let poll = cx.spawn(async move |this, cx| loop {
-            let Ok(due) = this.update(cx, |this, cx| this.machines.devices.due(cx)) else {
-                break;
-            };
-            let reads = join_all(due.into_iter().map(|(machine, daemon)| async move {
-                let read = daemon.devices().await;
-                (machine, read)
-            }))
-            .await;
-            let landed = this.update(cx, |this, cx| {
-                for (machine, read) in reads {
-                    this.devices_read(&machine, read.into(), cx);
+            let polled = this.update(cx, |this, cx| {
+                this.follow_connections(cx);
+                for machine in this.machines.devices.due() {
+                    this.read_devices(&machine, cx);
                 }
             });
-            if landed.is_err() {
+            if polled.is_err() {
                 break;
             }
             cx.background_executor().timer(IDLE).await;
@@ -160,6 +161,7 @@ impl DeviceFields {
         Self {
             machines: HashMap::new(),
             pairing: None,
+            next_connection: 0,
             rho_settings: rho_settings.clone(),
             _poll: poll,
             _connected: connected,
@@ -170,22 +172,13 @@ impl DeviceFields {
         self.rho_settings.read(cx).daemon(machine)
     }
 
-    /// Each connected machine whose devices a read may change, with its
-    /// daemon: all but those whose Rho serves none.
-    fn due(&self, cx: &App) -> Vec<(MachineId, Daemon)> {
-        let rho_settings = self.rho_settings.read(cx);
-        rho_settings
-            .machines()
-            .filter(|machine| {
-                !matches!(
-                    self.machines.get(*machine),
-                    Some(MachineDevices {
-                        read: Some(Read::Failed(Problem::Unserved)),
-                        ..
-                    })
-                )
-            })
-            .filter_map(|machine| Some((machine.clone(), rho_settings.daemon(machine)?)))
+    /// Each connected machine whose devices a read may change: all but
+    /// those whose Rho serves none.
+    fn due(&self) -> Vec<MachineId> {
+        self.machines
+            .iter()
+            .filter(|(_, known)| !matches!(known.read, Some(Read::Failed(Problem::Unserved))))
+            .map(|(machine, _)| machine.clone())
             .collect()
     }
 }
@@ -196,77 +189,106 @@ impl SettingsView {
     fn follow_connections(&mut self, cx: &mut Context<'_, Self>) {
         let devices = &mut self.machines.devices;
         let connected: Vec<MachineId> = devices.rho_settings.read(cx).machines().cloned().collect();
-        let had = devices.machines.len();
-        devices
+        let gone: Vec<MachineId> = devices
             .machines
-            .retain(|machine, _| connected.contains(machine));
-        let mut changed = devices.machines.len() != had;
+            .keys()
+            .filter(|machine| !connected.contains(machine))
+            .cloned()
+            .collect();
+        for machine in &gone {
+            devices.machines.remove(machine);
+        }
+        // A pairing that failed on a machine never connected stays, to say
+        // so.
         if devices
             .pairing
             .as_ref()
-            .is_some_and(|pairing| !connected.contains(&pairing.machine))
+            .is_some_and(|pairing| gone.contains(&pairing.machine))
         {
             devices.pairing = None;
-            changed = true;
         }
         let new: Vec<MachineId> = connected
             .into_iter()
             .filter(|machine| !devices.machines.contains_key(machine))
             .collect();
         for machine in &new {
-            devices
-                .machines
-                .insert(machine.clone(), MachineDevices::default());
+            devices.next_connection += 1;
+            let known = MachineDevices {
+                connection: devices.next_connection,
+                read: None,
+                reading: false,
+                again: false,
+                unpair_failed: None,
+            };
+            devices.machines.insert(machine.clone(), known);
         }
         for machine in &new {
             self.read_devices(machine, cx);
         }
-        if changed {
+        if !gone.is_empty() {
             cx.notify();
         }
     }
 
-    /// Reads `machine`'s devices once, besides the poll.
-    fn read_devices(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        let Some(daemon) = self.machines.devices.daemon(machine, cx) else {
+    /// Reads `machine`'s devices, once the read running, if any, lands.
+    fn read_devices(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let daemon = self.machines.devices.daemon(machine, cx);
+        let (Some(known), Some(daemon)) = (self.machines.devices.machines.get_mut(machine), daemon)
+        else {
             return;
         };
-        let machine = machine.clone();
+        if known.reading {
+            known.again = true;
+            return;
+        }
+        known.reading = true;
+        let (machine, connection) = (machine.clone(), known.connection);
         cx.spawn(async move |this, cx| {
             let read = daemon.devices().await;
-            let _ = this.update(cx, |this, cx| this.devices_read(&machine, read.into(), cx));
+            let _ = this.update(cx, |this, cx| {
+                this.devices_read(&machine, connection, read.into(), cx);
+            });
         })
         .detach();
     }
 
-    /// A read of `machine`'s devices found `read`. A pairing open for it
-    /// closes once a device it didn't have shows.
-    fn devices_read(&mut self, machine: &MachineId, read: Read, cx: &mut Context<'_, Self>) {
+    /// A read of `machine`'s devices on `connection` found `read`. A
+    /// pairing open for it closes once a device it didn't have shows.
+    fn devices_read(
+        &mut self,
+        machine: &MachineId,
+        connection: u64,
+        read: Read,
+        cx: &mut Context<'_, Self>,
+    ) {
         let devices = &mut self.machines.devices;
-        // Gone since it was asked.
-        if devices.daemon(machine, cx).is_none() {
+        let Some(known) = devices
+            .machines
+            .get_mut(machine)
+            .filter(|known| known.connection == connection)
+        else {
             return;
-        }
-        let known = devices.machines.entry(machine.clone()).or_default();
+        };
         if let (Read::Listed(listed), Some(pairing)) = (&read, &devices.pairing) {
             if pairing.machine == *machine && pairing.redeemed(listed) {
                 devices.pairing = None;
             }
         }
         known.read = Some(read);
+        known.reading = false;
+        if std::mem::take(&mut known.again) {
+            self.read_devices(machine, cx);
+        }
         cx.notify();
     }
 
     /// Unpairs device `name` from `machine`, then reads its devices again.
-    /// It runs on after Settings closes: the user confirmed it.
+    /// It runs on after Settings closes: the user confirmed it. Nothing is
+    /// done on a machine gone since, whose devices no longer show.
     fn unpair(&mut self, machine: &MachineId, name: String, cx: &mut Context<'_, Self>) {
         let daemon = self.machines.devices.daemon(machine, cx);
-        let Some(known) = self.machines.devices.machines.get_mut(machine) else {
-            return;
-        };
-        let Some(daemon) = daemon else {
-            known.unpair_failed = Some((name, Problem::Failed("it isn't connected".into())));
-            cx.notify();
+        let (Some(known), Some(daemon)) = (self.machines.devices.machines.get_mut(machine), daemon)
+        else {
             return;
         };
         known.unpair_failed = None;

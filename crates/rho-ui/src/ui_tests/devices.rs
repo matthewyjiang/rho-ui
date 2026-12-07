@@ -234,6 +234,7 @@ fn a_machine_that_cant_pair_says_why() {
         is_visible(window, "pairing-new-box")
     });
     ui.act(|window, _| {
-        assert_eq!(window.find_all("devices-problem-box").len(), 1, "said once");
+        assert!(is_visible(window, "pairing-problem-box"));
+        assert!(!is_visible(window, "devices-problem-box"), "said once");
     });
 }

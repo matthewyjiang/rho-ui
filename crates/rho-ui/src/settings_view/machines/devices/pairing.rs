@@ -70,11 +70,12 @@ struct Code {
 }
 
 impl Code {
-    /// How long it still works; `None` once it doesn't.
-    fn left(&self, now: Instant) -> Option<Duration> {
+    /// How long it still works, as of `now` on the app's clock and in wall
+    /// time; `None` once it doesn't.
+    fn left(&self, (now, now_wall): (Instant, SystemTime)) -> Option<Duration> {
         let left = self.expires.saturating_duration_since(now).min(
             self.expires_wall
-                .duration_since(SystemTime::now())
+                .duration_since(now_wall)
                 .unwrap_or_default(),
         );
         (!left.is_zero()).then_some(left)
@@ -101,7 +102,7 @@ impl Pairing {
     }
 
     /// Whether it is minting, or its code still works.
-    fn working(&self, now: Instant) -> bool {
+    fn working(&self, now: (Instant, SystemTime)) -> bool {
         match &self.minted {
             Minted::Waiting => true,
             Minted::Code(code) => code.left(now).is_some(),
@@ -154,7 +155,7 @@ impl Pairing {
             Minted::Waiting => return Spinner::new().small().into_any_element(),
             Minted::Failed(problem) => {
                 let words = problem.words(label, Doing::Pair);
-                let id = SharedString::from(format!("devices-problem-{machine}"));
+                let id = SharedString::from(format!("pairing-problem-{machine}"));
                 return v_flex()
                     .gap_2()
                     .child(problem_line(id, problem, words, cx))
@@ -163,7 +164,7 @@ impl Pairing {
             }
             Minted::Code(code) => code,
         };
-        let Some(left) = code.left(cx.background_executor().now()) else {
+        let Some(left) = code.left((cx.background_executor().now(), SystemTime::now())) else {
             return v_flex()
                 .gap_2()
                 .child(
@@ -299,7 +300,7 @@ impl SettingsView {
             Inspected::AddMachine | Inspected::Sync => MachineId::local(),
         };
         self.inspect(Inspected::Machine(machine.clone()), cx);
-        let now = cx.background_executor().now();
+        let now = (cx.background_executor().now(), SystemTime::now());
         let working = self
             .machines
             .devices
@@ -344,14 +345,14 @@ impl SettingsView {
             {
                 return;
             }
+            // The countdown moves each tick, whether or not the read asked
+            // at the last has landed.
             loop {
                 cx.background_executor().timer(TICK).await;
-                let read = daemon.devices().await;
                 let working = this.update(cx, |this, cx| {
-                    this.devices_read(&id, read.into(), cx);
-                    // Counts down, and shows the code expired once it is.
+                    this.read_devices(&id, cx);
                     cx.notify();
-                    let now = cx.background_executor().now();
+                    let now = (cx.background_executor().now(), SystemTime::now());
                     this.machines
                         .devices
                         .pairing
