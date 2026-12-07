@@ -60,7 +60,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Row, SessionId, Step, Timed,
-    Timeline, ToolContent, TurnClock, UserMessage,
+    Timeline, ToolContent, TurnChange, TurnClock, TurnInstant, TurnState, UserMessage,
 };
 
 use crate::design::CONTENT_WIDTH;
@@ -1126,16 +1126,39 @@ impl Transcript {
     /// A turn began `since`, here or in another client: it is the next
     /// one, though its prompt row comes only when the daemon echoes the
     /// prompt. The turns before it stay folded.
-    pub(crate) fn expect_turn(&mut self, since: Instant) {
+    pub(crate) fn expect_turn(&mut self, since: TurnInstant) {
         self.clock.expect(since);
     }
 
-    /// The session was attached with a turn under way since `since`: it is
-    /// the newest one, which unfolds. A long one may have opened before
-    /// the rows loaded.
-    pub(crate) fn resume_turn(&mut self, since: Instant, cx: &mut App) {
-        let newest = self.clock.resume(since);
-        self.remeasure(self.timeline.turn_rows(newest), cx);
+    /// The session was attached at `now`, with a turn that had run for
+    /// `elapsed` if one was under way ([`TurnClock::attached`]).
+    pub(crate) fn attached(&mut self, elapsed: Option<Duration>, now: TurnInstant) {
+        self.clock.attached(elapsed, now);
+    }
+
+    /// The session caught up with its daemon at `now`, in `state`
+    /// ([`TurnClock::caught_up`]). A turn the attach found under way is the
+    /// newest one, which unfolds; a long one may have opened before the
+    /// rows loaded. A turn that ended folds.
+    pub(crate) fn caught_up(
+        &mut self,
+        state: TurnState,
+        now: TurnInstant,
+        entries: &[Entry],
+        cx: &mut App,
+    ) -> Option<TurnChange> {
+        let change = self.clock.caught_up(state, now)?;
+        match change {
+            TurnChange::Began => {}
+            TurnChange::Resumed(newest) => self.remeasure(self.timeline.turn_rows(newest), cx),
+            TurnChange::Ended(timed) => self.turn_ended(timed, entries, cx),
+        }
+        Some(change)
+    }
+
+    /// When the running turn began.
+    pub(crate) fn running_since(&self) -> Option<TurnInstant> {
+        self.clock.running_since()
     }
 
     /// Forgets the running turn without timing it, as when the session is
@@ -1152,12 +1175,13 @@ impl Transcript {
         }
     }
 
-    /// The running turn finished, and folds.
-    pub(crate) fn end_turn(&mut self, entries: &[Entry], cx: &mut App) {
+    /// The running turn finished, taking `timed` if it had a prompt, and
+    /// folds.
+    fn turn_ended(&mut self, timed: Option<Timed>, entries: &[Entry], cx: &mut App) {
         // The turn may have written files its messages showed before
         // they were there.
         self.pictures.update(cx, Pictures::retry);
-        if let Some(timed) = self.clock.end(Instant::now()) {
+        if let Some(timed) = timed {
             self.timed(timed, entries, cx);
         }
         // It may have written files its messages and calls named before:
@@ -1174,10 +1198,10 @@ impl Transcript {
     /// joined finishes, and the new one runs ([`TurnClock::split`]).
     ///
     /// A steer that came while the session was being attached arrives
-    /// before [`Self::resume_turn`], so the turn it joined goes untimed and
-    /// the steer's counts from the turn's start.
+    /// before it caught up ([`Self::caught_up`]), so the turn it joined
+    /// goes untimed and the steer's counts from the turn's start.
     fn split(&mut self, turn: usize, entries: &[Entry], cx: &mut App) {
-        if let Some(timed) = self.clock.split(turn, Instant::now()) {
+        if let Some(timed) = self.clock.split(turn, TurnInstant::now()) {
             self.timed(timed, entries, cx);
         }
     }

@@ -90,7 +90,7 @@ use rho_ui_core::{
     BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
     DaemonError, Delay, Entry, InputId, JobActivity, Kind, Location, Prompt, PromptKey,
     PullRequestId, Run, RunState, Runtime, Session, SessionId, SessionUpdate, SteerId,
-    SurfaceActionError, TurnId, Unsteered,
+    SurfaceActionError, TurnChange, TurnId, TurnInstant, TurnState, Unsteered,
 };
 
 use self::find_bar::FindBar;
@@ -336,10 +336,7 @@ pub(crate) struct SessionView {
     /// The first prompt was accepted, so the session is saved.
     prompted: bool,
     /// When the running turn started.
-    busy_since: Option<Instant>,
-    /// When the turn under way started, for a session attached mid-turn:
-    /// the daemon says how long it had run.
-    turn_began: Option<Instant>,
+    busy_since: Option<TurnInstant>,
     /// Since when an open request waits on a person
     /// ([`Session::waits_on_person`]).
     waiting_since: Option<Instant>,
@@ -489,7 +486,6 @@ impl SessionView {
             runs: Vec::new(),
             processes,
             busy_since: None,
-            turn_began: None,
             waiting_since: None,
             reported: None,
             kind: Kind::Session,
@@ -1050,7 +1046,7 @@ impl SessionView {
             (None, Some(_)) if self.session.delay() == Some(Delay::Queued) => {
                 Activity::Queued(None)
             }
-            (None, Some(since)) => Activity::Working(since),
+            (None, Some(since)) => Activity::Working(since.monotonic()),
             (None, None) if self.session.waits_on_background() => Activity::Background,
             (None, None) => Activity::Idle,
         }
@@ -1098,11 +1094,8 @@ impl SessionView {
         let answered = result.is_ok();
         match result {
             Ok(attached) => {
-                // A turn this client began meanwhile is already timed.
-                self.turn_began = attached
-                    .turn_elapsed()
-                    .filter(|_| self.busy_since.is_none())
-                    .and_then(|elapsed| Instant::now().checked_sub(elapsed));
+                self.transcript
+                    .attached(attached.turn_elapsed(), TurnInstant::now());
                 // Ready once the replay has caught up; see `after_change`.
                 if let Continuity::Replaced { shown, kept } = self.session.attached(attached) {
                     self.replaced(shown, kept);
@@ -1157,7 +1150,6 @@ impl SessionView {
         // The turn under way, if any, is timed again from what the attach
         // says: it may have ended meanwhile, or another begun.
         self.busy_since = None;
-        self.turn_began = None;
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.forget_turn(drawn, cx);
         self.settings
@@ -1433,24 +1425,28 @@ impl SessionView {
         let work = self.session.background();
         self.processes
             .update(cx, |processes, cx| processes.sync(work, cx));
-        let now = Instant::now();
+        let now = TurnInstant::now();
         let busy = self.is_busy();
-        match (busy, self.busy_since, self.turn_began) {
-            // Attached with a turn under way: it is the newest one.
-            (true, None, Some(since)) => {
-                self.turn_began = None;
-                self.busy_since = Some(since);
-                self.transcript.resume_turn(since, cx);
-            }
+        let state = if self.session.state().is_busy() {
+            TurnState::Running
+        } else if busy {
+            TurnState::Sending
+        } else {
+            TurnState::Idle
+        };
+        let change = self
+            .transcript
+            .caught_up(state, now, self.session.entries(), cx);
+        match change {
+            // Attached with a turn under way: it runs on.
+            Some(TurnChange::Resumed(_)) => self.busy_since = self.transcript.running_since(),
             // A turn began, from here or from another client.
-            (true, None, None) => {
-                self.busy_since = Some(now);
-                self.transcript.expect_turn(now);
+            Some(TurnChange::Began) => {
+                self.busy_since = self.transcript.running_since();
                 self.history_turn_began();
             }
-            (false, Some(_), _) => {
+            Some(TurnChange::Ended(_)) => {
                 self.busy_since = None;
-                self.transcript.end_turn(self.session.entries(), cx);
                 self.history_stale(cx);
                 // A sign-out elsewhere fails the next turn: read whether
                 // the model's profile is still signed in.
@@ -1461,7 +1457,7 @@ impl SessionView {
                 }
                 cx.emit(SessionEvent::Saved);
             }
-            _ => {}
+            None => {}
         }
         if let Some(mcp) = &self.mcp {
             let refused = self.unavailable(Capability::McpReload);
@@ -1474,7 +1470,7 @@ impl SessionView {
         }
         self.waiting_since = match (self.session.waits_on_person(), self.waiting_since) {
             (false, _) => None,
-            (true, since) => Some(since.unwrap_or(now)),
+            (true, since) => Some(since.unwrap_or(now.monotonic())),
         };
         // A stop that took leaves the work no longer running.
         let work = self.session.background();
@@ -1604,7 +1600,7 @@ impl SessionView {
         // history. The turn this prompt starts is the next one all the
         // same: its echo can't come before it is sent.
         if self.session.is_replaying() && self.busy_since.is_none() {
-            let now = Instant::now();
+            let now = TurnInstant::now();
             self.busy_since = Some(now);
             self.transcript.expect_turn(now);
         }

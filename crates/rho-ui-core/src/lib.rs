@@ -249,4 +249,4 @@ pub use timeline::{
     summary, thought_line, worst_ending, Lead, Row, Step, Summary, Synced, Timeline,
 };
 pub use tool_card::{SearchLine, ToolBody, ToolCard, ToolFact};
-pub use turn_clock::{Timed, TurnClock};
+pub use turn_clock::{Timed, TurnChange, TurnClock, TurnInstant, TurnState};
