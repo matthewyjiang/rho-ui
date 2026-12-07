@@ -16,14 +16,14 @@ use gpui_kit::{AppContext as _, Task};
 #[cfg(target_family = "wasm")]
 use rho_ui_core::ServerTarget;
 use rho_ui_core::{
-    BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonTarget, LocalNetwork, RestartCost,
-    RhoInstall,
+    presentation, BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonTarget, LocalNetwork,
+    RestartCost, RhoInstall,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget};
 use web_time::{Instant, SystemTime};
 
-use crate::{forge::CliPaths, machine_icon::MachineIcon, time};
+use crate::{forge::CliPaths, machine_icon::MachineIcon};
 
 pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 
@@ -519,7 +519,7 @@ impl Outage {
 
     /// What an open session on the machine `label` says of it at `now`.
     pub(crate) fn notice(self, label: &str, now: Instant) -> Notice {
-        let quiet = time::running(self.quiet_for(now));
+        let quiet = presentation::running(self.quiet_for(now));
         let (title, text) = match self.down {
             Down::Stalled => (
                 format!("Waiting on {label}"),
@@ -540,7 +540,7 @@ impl Outage {
             Down::Stalled => "quiet",
             Down::Dropped => "offline",
         };
-        let quiet = time::running(self.quiet_for(now));
+        let quiet = presentation::running(self.quiet_for(now));
         format!("Reconnecting to {label} · {how} {quiet}")
     }
 }

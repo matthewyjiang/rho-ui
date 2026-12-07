@@ -59,8 +59,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Row, SessionId, Step, Timeline,
-    ToolContent, UserMessage,
+    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Row, SessionId, Step, Timed,
+    Timeline, ToolContent, TurnClock, UserMessage,
 };
 
 use crate::design::CONTENT_WIDTH;
@@ -291,28 +291,6 @@ enum Opens {
     Unknown,
 }
 
-/// The turn in progress.
-#[derive(Clone, Copy, Debug)]
-struct Running {
-    /// By its index among the timeline's turns. It may not have its opening
-    /// row yet: the prompt's comes when the daemon echoes it, and a turn
-    /// the daemon began itself opens with its first entry ([`Entry::Wake`]).
-    turn: usize,
-    since: Instant,
-    opened: Opened,
-}
-
-/// Where the running turn's prompt is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Opened {
-    /// Among the loaded rows, or yet to come.
-    Loaded,
-    /// In older history not loaded yet: the rows before the first prompt
-    /// are the turn's, and its index is the newest prompt's of the page
-    /// that brings it.
-    Older,
-}
-
 /// An entry's Markdown, or one part of a reply's, parsed once and kept
 /// while the transcript lives.
 ///
@@ -359,11 +337,10 @@ pub(crate) struct Transcript {
     leads: RefCell<HashMap<String, SharedString>>,
     /// Per turn: whether its folded working is open.
     worked: Vec<Disclosure>,
-    /// Per turn: how long it took, for turns rho-ui watched. The daemon
-    /// replays no turn times, so a replayed turn has one only from
-    /// [`TurnTimes`].
-    took: Vec<Option<Duration>>,
-    running: Option<Running>,
+    /// The running turn, and per turn how long it took, for turns rho-ui
+    /// watched. The daemon replays no turn times, so a replayed turn has
+    /// one only from [`TurnTimes`].
+    clock: TurnClock,
     /// What holds up the running turn, which its header says.
     delay: Option<Delay>,
     /// What the session's running browser calls do.
@@ -437,8 +414,7 @@ impl Transcript {
             excerpts: RefCell::default(),
             leads: RefCell::default(),
             worked: Vec::new(),
-            took: Vec::new(),
-            running: None,
+            clock: TurnClock::default(),
             delay: None,
             browsing: Browsing::default(),
             diffs: Vec::new(),
@@ -540,7 +516,9 @@ impl Transcript {
     ) -> Option<Offer<'a>> {
         let moves = match &self.refused {
             Some(why) => Moves::Refused(why),
-            None if self.read == TreeRead::Current && self.running.is_none() => Moves::Live,
+            None if self.read == TreeRead::Current && self.clock.running_turn().is_none() => {
+                Moves::Live
+            }
             None => Moves::Waiting,
         };
         self.offered(ix, entries).map(|(marks, prompt)| Offer {
@@ -696,7 +674,7 @@ impl Transcript {
     /// Whether entry `ix`'s text is final: not the newest entry of a turn
     /// that runs, which may still be written.
     fn is_settled(&self, ix: usize, entries: &[Entry]) -> bool {
-        self.running.is_none() || ix + 1 < entries.len()
+        self.clock.running_turn().is_none() || ix + 1 < entries.len()
     }
 
     /// Finds the paths entry `ix` mentions, if its text is final, and has
@@ -740,24 +718,6 @@ impl Transcript {
                 }
             }
         }
-    }
-
-    /// Whether `row` of `turn` folds behind the turn's "Worked for" line
-    /// once the turn ends. A compaction stays out, as the model sees what
-    /// came before it only as a summary, which matters after the turn too;
-    /// so does a child's card, as the child goes on after the turn, and a
-    /// surface, which stays usable (see [`Self::render_item`]).
-    fn folds_in_working(&self, turn: usize, row: usize, entries: &[Entry]) -> bool {
-        let working = self.timeline.working(turn);
-        let stays = matches!(
-            self.timeline.rows().get(row),
-            Some(Row::Message(entry))
-                if matches!(
-                    entries.get(*entry),
-                    Some(Entry::Compaction(_) | Entry::Child(_) | Entry::Surface(_))
-                )
-        );
-        working.is_some_and(|rows| rows.contains(&row)) && !stays
     }
 
     /// Unfolds the run of cards whose first is entry `first`; whether it
@@ -834,7 +794,7 @@ impl Transcript {
             .collect();
         let added = self.items.borrow_mut().extend(counts);
         self.splice(added, cx);
-        let known = self.took.len();
+        let known = self.clock.turns();
         let turns = self.timeline.turns().len();
         let seen = self.attachments.len();
         self.attachments
@@ -842,21 +802,18 @@ impl Transcript {
         self.steps.resize(rows, Disclosure::Folded);
         self.details.resize(entries.len(), Disclosure::Folded);
         self.worked.resize(turns, Disclosure::Folded);
-        self.took.resize(turns, None);
+        self.clock
+            .extend(self.saved_times(known..turns, entries, cx));
         for turn in known..turns {
             let opener = self.opener(turn, entries);
-            let prompt = match opener {
-                Some(Entry::User(prompt)) => Some(prompt),
-                _ => None,
-            };
-            self.took[turn] = prompt.and_then(|prompt| cx.global::<TurnTimes>().get(prompt.id()));
-            if prompt.is_some_and(UserMessage::is_steer) || matches!(opener, Some(Entry::Wake(_))) {
+            let steer = matches!(opener, Some(Entry::User(prompt)) if prompt.is_steer());
+            if steer || matches!(opener, Some(Entry::Wake(_))) {
                 self.split(turn, entries, cx);
             }
         }
         // A finished turn that grows, as history replays, folds more rows.
         if let Some(newest) = turns.checked_sub(1) {
-            if (synced.added > 0 || synced.grew.is_some()) && self.is_finished(newest) {
+            if (synced.added > 0 || synced.grew.is_some()) && self.clock.is_finished(newest) {
                 self.remeasure(self.timeline.turn_rows(newest), cx);
             }
         }
@@ -972,7 +929,7 @@ impl Transcript {
         self.bodies.retain(|body| body.entry < from);
         self.find_truncate(from);
         self.worked.truncate(turns);
-        self.took.truncate(turns);
+        self.clock.truncate(turns);
         let gone = self.items.borrow_mut().truncate(rows);
         self.splice(gone, cx);
         // A run of work may have lost steps, and a run of cards the cards
@@ -1170,26 +1127,14 @@ impl Transcript {
     /// one, though its prompt row comes only when the daemon echoes the
     /// prompt. The turns before it stay folded.
     pub(crate) fn expect_turn(&mut self, since: Instant) {
-        self.running = Some(Running {
-            turn: self.timeline.turns().len(),
-            since,
-            opened: Opened::Loaded,
-        });
+        self.clock.expect(since);
     }
 
     /// The session was attached with a turn under way since `since`: it is
     /// the newest one, which unfolds. A long one may have opened before
     /// the rows loaded.
     pub(crate) fn resume_turn(&mut self, since: Instant, cx: &mut App) {
-        let (newest, opened) = match self.timeline.turns().len().checked_sub(1) {
-            Some(newest) => (newest, Opened::Loaded),
-            None => (0, Opened::Older),
-        };
-        self.running = Some(Running {
-            turn: newest,
-            since,
-            opened,
-        });
+        let newest = self.clock.resume(since);
         self.remeasure(self.timeline.turn_rows(newest), cx);
     }
 
@@ -1199,8 +1144,8 @@ impl Transcript {
     /// may come to find them; if it is still written, they show as written
     /// until it ends ([`PathLinks::shown`]).
     pub(crate) fn forget_turn(&mut self, entries: &[Entry], cx: &mut App) {
-        if let Some(running) = self.running.take() {
-            self.remeasure(self.timeline.turn_rows(running.turn), cx);
+        if let Some(turn) = self.clock.forget() {
+            self.remeasure(self.timeline.turn_rows(turn), cx);
         }
         if let Some(last) = entries.len().checked_sub(1) {
             self.scan(last, entries, cx);
@@ -1212,8 +1157,8 @@ impl Transcript {
         // The turn may have written files its messages showed before
         // they were there.
         self.pictures.update(cx, Pictures::retry);
-        if let Some(running) = self.running.take() {
-            self.time(running, Instant::now(), entries, cx);
+        if let Some(timed) = self.clock.end(Instant::now()) {
+            self.timed(timed, entries, cx);
         }
         // It may have written files its messages and calls named before:
         // the paths that weren't are checked again, and the newest
@@ -1225,46 +1170,42 @@ impl Transcript {
         }
     }
 
-    /// A steer or a wake opened `turn` while another ran. The daemon's
-    /// replay can't tell a steer from a prompt, nor a result delivered
-    /// after the reply from a turn of the daemon's own, so each opens a
-    /// turn of its own, as it will when the session replays: the turn it
-    /// joined finishes there, and the running one is the new one, timed
-    /// from now. Two steers the model read at once leave the first one's
-    /// turn at about 0s. A wake that opens the running turn itself joins
-    /// none.
+    /// A steer or a wake opened `turn` while another ran: the turn it
+    /// joined finishes, and the new one runs ([`TurnClock::split`]).
     ///
     /// A steer that came while the session was being attached arrives
     /// before [`Self::resume_turn`], so the turn it joined goes untimed and
     /// the steer's counts from the turn's start.
     fn split(&mut self, turn: usize, entries: &[Entry], cx: &mut App) {
-        let Some(joined) = self.running.filter(|running| running.turn < turn) else {
-            return;
-        };
-        let now = Instant::now();
-        self.time(joined, now, entries, cx);
-        self.running = Some(Running {
-            turn,
-            since: now,
-            opened: Opened::Loaded,
-        });
+        if let Some(timed) = self.clock.split(turn, Instant::now()) {
+            self.timed(timed, entries, cx);
+        }
     }
 
-    /// Times `running`, which finished at `end`, and folds it. Its time is
-    /// saved for when the session replays, under its prompt: a turn the
-    /// daemon began itself has none, and a prompt that never arrived
-    /// leaves no turn to time.
-    fn time(&mut self, running: Running, end: Instant, entries: &[Entry], cx: &mut App) {
-        let Running { turn, since, .. } = running;
-        let Some(slot) = self.took.get_mut(turn) else {
-            return;
-        };
-        let took = end.saturating_duration_since(since);
-        *slot = Some(took);
+    /// `turn` finished, taking `took`, and folds. Its time is saved for
+    /// when the session replays, under its prompt: a turn the daemon began
+    /// itself has none.
+    fn timed(&mut self, Timed { turn, took }: Timed, entries: &[Entry], cx: &mut App) {
         if let Some(prompt) = self.prompt(turn, entries) {
             cx.global_mut::<TurnTimes>().record(prompt.id(), took);
         }
         self.remeasure(self.timeline.turn_rows(turn), cx);
+    }
+
+    /// The times [`TurnTimes`] saved for `turns`, under their prompts.
+    fn saved_times(
+        &self,
+        turns: Range<usize>,
+        entries: &[Entry],
+        cx: &App,
+    ) -> Vec<Option<Duration>> {
+        let times = cx.global::<TurnTimes>();
+        turns
+            .map(|turn| {
+                self.prompt(turn, entries)
+                    .and_then(|prompt| times.get(prompt.id()))
+            })
+            .collect()
     }
 
     /// `turn`'s prompt, or steer.
@@ -1340,11 +1281,7 @@ impl Transcript {
     /// How long `turn` took, if this view ran it.
     #[cfg(test)]
     pub(crate) fn took(&self, turn: usize) -> Option<Duration> {
-        self.took.get(turn).copied().flatten()
-    }
-
-    fn is_finished(&self, turn: usize) -> bool {
-        self.running.is_none_or(|running| turn < running.turn)
+        self.clock.took(turn)
     }
 
     /// Measures `rows` again.
@@ -1397,8 +1334,8 @@ impl Transcript {
                 .child(self.render_content(place, entries, handlers, cx))
                 .into_any_element();
         };
-        if self.folds_in_working(turn, row, entries) {
-            let shows = if self.is_finished(turn) {
+        if self.timeline.folds_in_working(turn, row, entries) {
+            let shows = if self.clock.is_finished(turn) {
                 self.worked[turn]
             } else {
                 Disclosure::Open
@@ -1435,15 +1372,15 @@ impl Transcript {
     /// runs, then folds the turn's working; a turn with no working has no
     /// header once it finishes, so the running one's folds away.
     fn render_header(&self, turn: usize, act: &ActionHandler, cx: &App) -> AnyElement {
-        let finished = self.is_finished(turn);
+        let finished = self.clock.is_finished(turn);
         let has_working = self.timeline.working(turn).is_some();
-        let header = match self.running {
-            Some(running) if !finished => Header::Working {
-                running: running.since.elapsed(),
+        let header = match self.clock.running_since() {
+            Some(since) if !finished => Header::Working {
+                running: since.elapsed(),
                 delay: self.delay,
             },
             _ => Header::Worked {
-                took: self.took[turn],
+                took: self.clock.took(turn),
                 fold: has_working.then_some(self.worked[turn]),
             },
         };
@@ -1517,7 +1454,7 @@ impl Transcript {
             return div().into_any_element();
         };
         let turn = self.timeline.turn_of(row);
-        let running = turn.is_some() && turn == self.running.map(|running| running.turn);
+        let running = turn.is_some() && turn == self.clock.running_turn();
         let phase = if running && ends_row && row + 1 == self.timeline.rows().len() {
             Phase::Live
         } else {

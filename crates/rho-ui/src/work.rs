@@ -33,8 +33,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
-    Delay, Entry, Lead, RetryReason, SearchLine, SessionId, Step, ToolBody, ToolCall, ToolContent,
-    ToolFact, ToolKind, ToolStatus,
+    presentation, Delay, Entry, Lead, RetryReason, SearchLine, SessionId, Step, ToolBody, ToolCall,
+    ToolContent, ToolFact, ToolKind, ToolStatus,
 };
 
 use crate::design::space;
@@ -44,7 +44,7 @@ use crate::{
     path_links::{self, PathLinks},
     rail::{self, OpenHandler},
     session_list::Status,
-    sidebar, time,
+    sidebar,
     transcript::{
         find::{Field, Find, Marks},
         message_style, small_text, Linked, Phase, IMAGE_HEIGHT,
@@ -514,8 +514,9 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         // below, so the line sums up the row instead.
         Some(newest) if live && !listed.is_open() => (
             Spinner::new().xsmall().into_any_element(),
-            waiting_label(newest, browsing.calls, cx)
-                .unwrap_or_else(|| ShimmerText::new(step_label(newest)).into_any_element()),
+            waiting_label(newest, browsing.calls, cx).unwrap_or_else(|| {
+                ShimmerText::new(presentation::step_label(newest)).into_any_element()
+            }),
         ),
         _ if live => (
             Spinner::new().xsmall().into_any_element(),
@@ -603,7 +604,7 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
         ),
         Step::Tool(tool) => (
             status_icon(tool, cx),
-            has_details(tool) || !images.is_empty(),
+            presentation::has_details(tool) || !images.is_empty(),
         ),
     };
     let facts = match step {
@@ -621,9 +622,9 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
         None => facts,
     };
     // An open thought's text is right below, so its line just says so.
-    let label = match step {
+    let label: SharedString = match step {
         Step::Thought(_) if details.is_open() => "Thought".into(),
-        _ => step_label(step),
+        _ => presentation::step_label(step).into(),
     };
     let marks = state.find.marks(ix, Field::Line, cx);
     let label = if let Some(waiting) = waiting_label(step, state.browsing.calls, cx) {
@@ -735,7 +736,7 @@ fn details_body(step: Step<'_>, state: StepState<'_>, cx: &App) -> AnyElement {
         Step::Tool(tool) => v_flex()
             .gap(space::PART)
             // The command as written, then what it printed, dimmer.
-            .when_some(full_title(tool), |this, title| {
+            .when_some(presentation::full_title(tool), |this, title| {
                 let command = div().text_color(cx.theme().foreground).child(monospace(
                     title,
                     find.marks(ix, Field::Command, cx),
@@ -835,7 +836,7 @@ fn delay_text(delay: Delay, now: Instant) -> String {
         .filter(|left| !left.is_zero())
         .map(|left| Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0)));
     let retrying = match left {
-        Some(left) => format!("retrying in {}", time::running(left)),
+        Some(left) => format!("retrying in {}", presentation::running(left)),
         None => "retrying".to_owned(),
     };
     match why {
@@ -857,7 +858,7 @@ pub(crate) fn turn_header(
 ) -> AnyElement {
     let (label, fold) = match header {
         Header::Working { running, delay } => {
-            let running = format!("Working for {}", time::running(running));
+            let running = format!("Working for {}", presentation::running(running));
             let label = match delay {
                 Some(delay) => format!("{running} · {}", delay_text(delay, Instant::now())),
                 None => running,
@@ -867,7 +868,7 @@ pub(crate) fn turn_header(
         Header::Worked {
             took: Some(took),
             fold,
-        } => (format!("Worked for {}", time::took(took)), fold),
+        } => (format!("Worked for {}", presentation::took(took)), fold),
         Header::Worked { took: None, fold } => ("Worked".to_owned(), fold),
     };
     line(None, label.clone().into_any_element(), None, fold, cx)
@@ -1051,35 +1052,6 @@ fn session_status(status: Status, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// A step in one line; a thought shows its first line.
-fn step_label(step: Step<'_>) -> SharedString {
-    match step {
-        Step::Thought(thought) => {
-            let line = rho_ui_core::thought_line(thought.text());
-            if line.is_empty() {
-                "Thinking".into()
-            } else {
-                line.into()
-            }
-        }
-        Step::Tool(tool) if tool.label().trim().is_empty() => "Tool call".into(),
-        // `truncate` cuts a line too wide, not a line break, so a label over
-        // several lines (a heredoc) is cut here, marked the same way.
-        Step::Tool(tool) => match tool.label().trim().split_once('\n') {
-            Some((first, _)) => format!("{}…", first.trim_end()).into(),
-            None => tool.label().trim().to_owned().into(),
-        },
-    }
-}
-
-/// A tool's whole label, for its details, when its line may cut it short:
-/// a command, which is often wider than the line, or any label over one line.
-fn full_title(tool: &ToolCall) -> Option<&str> {
-    let title = tool.label().trim();
-    (!title.is_empty() && (tool.kind() == ToolKind::Execute || title.contains('\n')))
-        .then_some(title)
-}
-
 /// Show, after a finished browser call's line, which shows the tab it
 /// acted in in the panel; greyed out once the tab closed.
 fn show_button(step: Step<'_>, state: StepState<'_>) -> Option<AnyElement> {
@@ -1190,30 +1162,6 @@ fn status_icon(tool: &ToolCall, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Whether an open step would show anything.
-fn has_details(tool: &ToolCall) -> bool {
-    let shown = match tool.card() {
-        Some(card) => {
-            *card.body() != ToolBody::None
-                || card
-                    .facts()
-                    .iter()
-                    .any(|fact| matches!(fact, ToolFact::Note(_) | ToolFact::Error(_)))
-        }
-        None => tool
-            .content()
-            .iter()
-            .any(|content| matches!(content, ToolContent::Text(_))),
-    };
-    shown
-        || full_title(tool).is_some()
-        || deferred::shown(tool).next().is_some()
-        || tool
-            .content()
-            .iter()
-            .any(|content| matches!(content, ToolContent::Diff { .. }))
-}
-
 /// The facts short enough for a step's line: lines added and removed, and
 /// counts such as "32 lines" or "exit 1".
 fn line_facts(tool: &ToolCall, cx: &App) -> Option<AnyElement> {
@@ -1304,8 +1252,8 @@ pub(crate) fn searched(step: Step<'_>) -> Vec<(Field, Cow<'_, str>)> {
         Step::Thought(_) => return Vec::new(),
         Step::Tool(tool) => tool,
     };
-    let mut texts = vec![(Field::Line, Cow::Owned(step_label(step).to_string()))];
-    let command = full_title(tool).map(shown_tail);
+    let mut texts = vec![(Field::Line, Cow::Owned(presentation::step_label(step)))];
+    let command = presentation::full_title(tool).map(shown_tail);
     texts.extend(command.map(|title| (Field::Command, Cow::Borrowed(title))));
     let notes = note_texts(tool).enumerate();
     texts.extend(notes.map(|(n, (text, _))| (Field::Note(n), Cow::Borrowed(text))));

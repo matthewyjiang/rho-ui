@@ -15,9 +15,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{Entry, Row, Timeline};
 
-use super::{previews, Opened, Transcript};
+use super::{previews, Transcript};
 use crate::design::CONTENT_WIDTH;
-use crate::turn_times::TurnTimes;
 use crate::work::Disclosure;
 
 /// Where the session's older history stands, as the row above the first
@@ -82,24 +81,8 @@ impl Transcript {
             .splice(0..0, std::iter::repeat_n(Disclosure::Folded, added));
         self.worked
             .splice(0..0, std::iter::repeat_n(Disclosure::Folded, new_turns));
-        let times = cx.global::<TurnTimes>();
-        let took: Vec<_> = (0..new_turns)
-            .map(|turn| {
-                self.prompt(turn, entries)
-                    .and_then(|prompt| times.get(prompt.id()))
-            })
-            .collect();
-        self.took.splice(0..0, took);
-        if let Some(running) = &mut self.running {
-            match running.opened {
-                Opened::Older if new_turns > 0 => {
-                    running.turn = new_turns - 1;
-                    running.opened = Opened::Loaded;
-                }
-                Opened::Older => {}
-                Opened::Loaded => running.turn += new_turns,
-            }
-        }
+        self.clock
+            .prepend(self.saved_times(0..new_turns, entries, cx));
         self.unfolded = self.unfolded.iter().map(|first| first + added).collect();
         self.placed.get_mut().clear();
         self.excerpts.get_mut().clear();

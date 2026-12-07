@@ -16,7 +16,7 @@ use gpui_kit::{
     div, rems, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use rho_ui_core::{Deferred, OutputKind, OutputRef, ToolCall, ToolContent};
+use rho_ui_core::{presentation, Deferred, OutputKind, OutputRef, ToolCall};
 
 use crate::transcript::IMAGE_HEIGHT;
 
@@ -48,21 +48,6 @@ pub(crate) struct Fetches<'a> {
     pub(crate) retry: &'a OutputRetry,
 }
 
-/// The deferred items of `tool` its open step shows: a call with a card
-/// shows the card's text rather than its content's, so its text isn't
-/// fetched.
-pub(crate) fn shown(tool: &ToolCall) -> impl Iterator<Item = &Deferred> {
-    let carded = tool.card().is_some();
-    tool.content()
-        .iter()
-        .filter_map(move |content| match content {
-            ToolContent::Deferred(deferred) if !(carded && deferred.kind() == OutputKind::Text) => {
-                Some(deferred)
-            }
-            _ => None,
-        })
-}
-
 /// `bytes` as people read a download's size: "840 B", "227 KB", "1.4 MB".
 fn size(bytes: u64) -> String {
     match bytes {
@@ -83,7 +68,7 @@ pub(crate) fn placeholders(
     fetches: Fetches<'_>,
     cx: &App,
 ) -> Option<AnyElement> {
-    let rows: Vec<AnyElement> = shown(tool)
+    let rows: Vec<AnyElement> = presentation::shown_deferred(tool)
         .enumerate()
         .map(|(n, deferred)| {
             let fetch = fetches

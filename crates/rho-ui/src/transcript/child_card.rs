@@ -352,12 +352,12 @@ impl Transcript {
     /// turn's working.
     fn is_folded_away(&self, row: usize, entries: &[Entry]) -> bool {
         self.timeline.turn_of(row).is_some_and(|turn| {
-            self.is_finished(turn)
+            self.clock.is_finished(turn)
                 && self
                     .worked
                     .get(turn)
                     .is_some_and(|worked| !worked.is_open())
-                && self.folds_in_working(turn, row, entries)
+                && self.timeline.folds_in_working(turn, row, entries)
         })
     }
 

@@ -23,14 +23,15 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{
-    ContextMessageKind, Daemon, PromptSourceKind, ReportError, SessionCompactionReport,
-    SessionContextReport, SessionId, SessionProviderContextReport, ToolSchemaOrigin,
+    presentation, ContextMessageKind, Daemon, PromptSourceKind, ReportError,
+    SessionCompactionReport, SessionContextReport, SessionId, SessionProviderContextReport,
+    ToolSchemaOrigin,
 };
 
 use super::report_read::{Placeholder, ReportRead};
 use crate::design::{space, TOOL};
 use crate::session_view::SessionView;
-use crate::{time::took, usage::tokens, workspaces::tilde};
+use crate::{usage::tokens, workspaces::tilde};
 
 /// The reports the surface draws, as one read found them.
 struct Reports {
@@ -510,7 +511,7 @@ fn compacted(report: &SessionCompactionReport, cx: &App) -> Option<AnyElement> {
         );
         details.push(format!(
             "Took {}",
-            took(Duration::from_millis(run.latency_ms))
+            presentation::took(Duration::from_millis(run.latency_ms))
         ));
         details
     });

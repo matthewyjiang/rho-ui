@@ -40,15 +40,14 @@ use gpui_kit::{
     Styled as _, Window,
 };
 use rho_ui_core::{
-    BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork, ProcessState, Run, RunStatus,
-    SessionId, SessionProcess,
+    presentation, BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork, ProcessState,
+    Run, RunStatus, SessionId, SessionProcess,
 };
 
 pub(crate) use self::output::BackHandler;
 use self::output::OutputView;
 use self::processes::Processes;
 use crate::design::{space, CHROME, TOOL};
-use crate::time;
 
 /// How long a running process must have written nothing before its status
 /// says how long it has been quiet: as rho's terminal UI does
@@ -750,14 +749,14 @@ fn timing(process: &SessionProcess) -> Option<String> {
     if process.state == ProcessState::FailedToStart {
         return None;
     }
-    let elapsed = time::running(Duration::from_secs(process.elapsed_seconds));
+    let elapsed = presentation::running(Duration::from_secs(process.elapsed_seconds));
     let quiet = process
         .quiet_seconds
         .filter(|&quiet| is_live(process.state) && quiet >= QUIET_AFTER_SECONDS);
     Some(match quiet {
         Some(quiet) => format!(
             "{elapsed} · quiet {}",
-            time::running(Duration::from_secs(quiet))
+            presentation::running(Duration::from_secs(quiet))
         ),
         None => elapsed,
     })
