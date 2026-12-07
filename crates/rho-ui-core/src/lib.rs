@@ -68,12 +68,13 @@ pub use connection::{Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, 
 pub use daemon::{
     Answered, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Daemon,
     DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget,
-    Detached, Enablement, Excerpt, ExcerptRole, HistoryError, HookEditError, HooksFileRead,
-    IfExists, JobFeed, LeftSecret, Location, McpEditError, McpProbeError, McpSave, OutputError,
-    PendingUpgrade, PluginError, PromptKey, PullRequestError, Report, ReportError,
-    ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview, SearchHit, SearchPage,
-    SecretStep, SessionId, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead,
-    TreeError, Unsteered, VersionFix, VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    Detached, DeviceError, Enablement, Excerpt, ExcerptRole, HistoryError, HookEditError,
+    HooksFileRead, IfExists, JobFeed, LeftSecret, Location, McpEditError, McpProbeError, McpSave,
+    OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey, PullRequestError, Report,
+    ReportError, ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview, SearchHit,
+    SearchPage, SecretStep, SessionId, SessionMark, SessionSummary, Start, SurfaceActionError,
+    TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, LEAD_AGENT,
+    MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
@@ -181,6 +182,10 @@ pub use rho_protocol::{
     HooksFileScope, HooksFileStatus, HooksListResponse, HooksProjectTrust, McpListResponse,
     McpSeenOutcome, McpServerSeen, McpServerSource, McpTransport,
 };
+/// A device paired with a machine's bridge, as [`Daemon::devices`] lists it
+/// in [`PairedDevice`], the push service it registered with, and the
+/// pairing [`Daemon::pair_device`] mints, as rho-protocol has them.
+pub use rho_protocol::{Device, DevicePairResponse, PushEnvironment};
 /// What a machine's `gh` is, and what to do to a pull request with it, as
 /// [`Host::gh_status`] answers and [`Host::act_on_pull_request`] takes,
 /// as rho-protocol has them.

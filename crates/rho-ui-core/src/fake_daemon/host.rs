@@ -303,6 +303,10 @@ impl HostService for Fake {
         self
     }
 
+    fn devices(&self) -> &impl rho_protocol::DeviceService {
+        self
+    }
+
     async fn update(
         &self,
         caller: Caller,

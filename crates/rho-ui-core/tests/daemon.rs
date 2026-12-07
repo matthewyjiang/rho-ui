@@ -9,21 +9,21 @@ use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
-        tree_start, tree_turn, Answers, Delivered, FakeDaemon, Pose, PullRequestMethods,
-        ReportMethod, Script, SessionLists, Started, TreeChange, TuiJob, BROWSE_URL, KEY_AUTH,
-        LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
+        tree_start, tree_turn, Answers, Delivered, DeviceMethods, FakeDaemon, Pose,
+        PullRequestMethods, ReportMethod, Script, SessionLists, Started, TreeChange, TuiJob,
+        BROWSE_URL, KEY_AUTH, LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
     },
     surface::{Node, SurfaceStore},
     AgentSettings, Answer, Answered, Attachment, AuthStatus, BackgroundKind, BackgroundStatus,
     BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch, BrowserWatched, Checkout,
     ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
-    DaemonTarget, Detached, Entry, Form, Image, ImageFormat, JobActivity, LoginOutcome, ModelRef,
-    NewSessionMark, OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError,
-    PullRequestId, ReportError, RestartCost, RewoundConversation, RhoNotice, RunState, Runtime,
-    Session, SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId,
-    SessionMark, SessionProviderContextReport, SessionSummary, StartedMode, StartedSessionChange,
-    StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
-    VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
+    DaemonTarget, Detached, DeviceError, Entry, Form, Image, ImageFormat, JobActivity,
+    LoginOutcome, ModelRef, NewSessionMark, OptionChange, Origin, PermissionMode, Prompt,
+    PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost, RewoundConversation,
+    RhoNotice, RunState, Runtime, Session, SessionCompactionReport, SessionContextReport,
+    SessionHooksReport, SessionId, SessionMark, SessionProviderContextReport, SessionSummary,
+    StartedMode, StartedSessionChange, StartedSessionDefaults, SurfaceActionError, ToolStatus,
+    TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use smol::block_on;
 
@@ -722,6 +722,37 @@ fn pull_request_refusals_read_as_what_they_are() {
             .collect();
         assert_eq!((&linked.pull_request, links), (&widgets, vec![&widgets]));
     });
+}
+
+/// A daemon from before paired devices reads as one that serves none, and
+/// a machine without a bridge as such, with the daemon's word on what to
+/// run, for every device call.
+#[test]
+fn device_refusals_read_as_what_they_are() {
+    let refusals = |methods: DeviceMethods| {
+        let fake = FakeDaemon::start(Script {
+            devices: methods,
+            ..Script::default()
+        });
+        block_on(async {
+            let (daemon, _events) = connect(&fake).await;
+            [
+                daemon.devices().await.expect_err("no list"),
+                daemon.pair_device().await.expect_err("no pairing"),
+                daemon.revoke_device("phone").await.expect_err("no revoke"),
+            ]
+        })
+    };
+    assert_eq!(
+        refusals(DeviceMethods::Missing),
+        [const { DeviceError::Unserved }; 3]
+    );
+    for refusal in refusals(DeviceMethods::Served) {
+        assert!(
+            matches!(&refusal, DeviceError::NoBridge(message) if !message.is_empty()),
+            "no bridge, not {refusal:?}"
+        );
+    }
 }
 
 /// A session's reports come between turns, typed: a turn under way reads
