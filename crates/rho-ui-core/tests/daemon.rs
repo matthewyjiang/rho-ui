@@ -9,9 +9,9 @@ use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
-        tree_start, tree_turn, Delivered, FakeDaemon, PullRequestMethods, ReportMethod, Script,
-        SessionLists, Started, TreeChange, TuiJob, BROWSE_URL, KEY_AUTH, LOGIN_AUTH, LOGIN_URL,
-        OTHER_KEY_AUTH, TUI_SESSION,
+        tree_start, tree_turn, Answers, Delivered, FakeDaemon, Pose, PullRequestMethods,
+        ReportMethod, Script, SessionLists, Started, TreeChange, TuiJob, BROWSE_URL, KEY_AUTH,
+        LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
     },
     surface::{Node, SurfaceStore},
     AgentSettings, Answer, Answered, Attachment, AuthStatus, BackgroundKind, BackgroundStatus,
@@ -797,6 +797,41 @@ fn reports_come_between_turns_and_refusals_read_as_what_they_are() {
             .session_report::<SessionContextReport>(session.id())
             .await;
         assert!(context.is_ok(), "{context:?}");
+    });
+}
+
+/// A session saved while the list's pages are read moves ahead of the
+/// cursor, onto the first page: the list still has it, and every session
+/// once, newest first.
+#[test]
+fn a_session_saved_during_a_paged_list_stays_listed() {
+    let fake = FakeDaemon::start(Script::default());
+    fake.save_session("new", Path::new("/w/c"), "new");
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        fake.hold(Answers::SessionLists);
+        let listing = smol::spawn({
+            let daemon = daemon.clone();
+            async move { daemon.list_sessions().await }
+        });
+        for _ in 0..500 {
+            if fake.waiting(Answers::SessionLists) == 1 {
+                break;
+            }
+            smol::Timer::after(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            fake.waiting(Answers::SessionLists),
+            1,
+            "the first page read"
+        );
+        // The oldest, on the second page, saves a turn's end.
+        fake.pose("old", Pose::Working);
+        fake.finish("old");
+        fake.release(Answers::SessionLists);
+        let sessions = listing.await.unwrap();
+        let ids: Vec<_> = sessions.iter().map(|s| s.id().as_str()).collect();
+        assert_eq!(ids, ["old", "new", "s1"]);
     });
 }
 

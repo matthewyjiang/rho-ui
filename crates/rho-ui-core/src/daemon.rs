@@ -21,7 +21,8 @@
 #[cfg(local)]
 use std::process::Command;
 use std::{
-    collections::BTreeSet,
+    cmp::Reverse,
+    collections::{BTreeSet, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -1300,7 +1301,11 @@ impl Daemon {
     }
 
     /// Every page of the session list method `M`, from the first, each read
-    /// by `read` into its sessions and the next page's cursor.
+    /// by `read` into its sessions and the next page's cursor; newest
+    /// first, each session once. A session saved while the pages are read
+    /// moves ahead of the cursor, onto the first page, so no later page
+    /// lists it: with more than one page, the first is read again, and its
+    /// rows win.
     async fn list_pages<M>(
         &self,
         read: impl Fn(M::Result) -> (Vec<SessionSummary>, Option<String>),
@@ -1308,21 +1313,32 @@ impl Daemon {
     where
         M: methods::Method<Params = SessionListParams>,
     {
-        let mut sessions = Vec::new();
-        let mut cursor = None;
-        loop {
+        let page = async |cursor| {
             let params = SessionListParams {
                 cwd: None,
                 cursor,
                 limit: None,
             };
-            let (page, next) = read(self.client.request::<M>(&params).await?);
-            sessions.extend(page);
-            match next {
-                Some(next) => cursor = Some(next),
-                None => return Ok(sessions),
-            }
+            Ok::<_, ClientError>(read(self.client.request::<M>(&params).await?))
+        };
+        let (mut sessions, mut next) = page(None).await?;
+        if next.is_none() {
+            return Ok(sessions);
         }
+        while let Some(cursor) = next {
+            let (more, after) = page(Some(cursor)).await?;
+            sessions.extend(more);
+            next = after;
+        }
+        let (first, _) = page(None).await?;
+        let mut listed = HashSet::new();
+        let mut sessions: Vec<_> = first
+            .into_iter()
+            .chain(sessions)
+            .filter(|session| listed.insert(session.id.clone()))
+            .collect();
+        sessions.sort_by_key(|session| Reverse(session.updated_at));
+        Ok(sessions)
     }
 
     /// What the daemon is doing now: what stopping or restarting it would
