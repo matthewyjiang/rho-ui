@@ -150,9 +150,3 @@ debug = false
 
 [profile.ci.package."*"]
 debug = false
-
-# TEMP: rho-protocol 1.14 (on rho main: rho#2373, the daemon keeps each session's seen
-# state; rho#2372, it keeps each session's ended background work) is not on crates.io
-# yet; take it from git until a rho release publishes it.
-[patch.crates-io]
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "6c435f50010babcee828102abb5aa94ff6a7e1df" }
