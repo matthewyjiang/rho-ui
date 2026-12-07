@@ -89,7 +89,6 @@ mod turn_times;
     reason = "tests size the window and place the pointer in pixels"
 )]
 mod ui_tests;
-mod unseen;
 mod updates;
 mod usage;
 #[cfg(target_family = "wasm")]

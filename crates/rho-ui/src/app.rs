@@ -1025,8 +1025,8 @@ impl RhoApp {
     /// gives each of its open sessions the runs it started. A change in
     /// the sessions with work is also when the saved list goes stale: a
     /// session another client started appears, or one's turn ended. A
-    /// listing also clears why the last one was refused. Returns whether
-    /// the sessions with work changed.
+    /// listing also clears why the last one was refused, and says which
+    /// sessions are Done. Returns whether the sessions with work changed.
     fn set_jobs(&mut self, machine: &MachineId, jobs: &Jobs, cx: &mut Context<'_, Self>) -> bool {
         self.set_listing_error(machine, Listing::Jobs, None, cx);
         for open in self
@@ -1051,6 +1051,10 @@ impl RhoApp {
             .cloned()
             .collect();
         let active = active.as_slice();
+        // Before the jobs: a session whose turn ended keeps its row while
+        // Done.
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_seen(machine, &jobs.seen, cx));
         let Some(connection) = self.connection_mut(machine) else {
             return false;
         };
@@ -1274,6 +1278,7 @@ impl RhoApp {
                 self.rename_session(id.clone(), title.clone(), window, cx);
             }
             SidebarEvent::Mark { marks } => self.mark_sessions(marks.clone(), window, cx),
+            SidebarEvent::Seen(id) => self.see_session(id, cx),
             SidebarEvent::OpenSettings => self.open_settings(window, cx),
             SidebarEvent::SearchSessions { query } => self.search_sessions(query, window, cx),
             SidebarEvent::ToggleCollapsed => self.toggle_sidebar(window, cx),
@@ -2328,6 +2333,26 @@ impl RhoApp {
                 }
                 this.refresh_sessions(&id.machine, cx);
             });
+        })
+        .detach();
+    }
+
+    /// Tells session `id`'s daemon that the user saw it. A failure, or a
+    /// machine not connected, says nothing to the user: the row shows Done
+    /// again, as its daemon still says.
+    fn see_session(&self, id: &SessionKey, cx: &mut Context<'_, Self>) {
+        let unheard = |sidebar: &Entity<SidebarView>, id: &SessionKey, cx: &mut App| {
+            sidebar.update(cx, |sidebar, cx| sidebar.unheard_seen(id, cx));
+        };
+        let Some(daemon) = self.daemon(&id.machine).cloned() else {
+            unheard(&self.sidebar, id, cx);
+            return;
+        };
+        let id = id.clone();
+        cx.spawn(async move |this, cx| {
+            if daemon.see_session(&id.id).await.is_err() {
+                let _ = this.update(cx, |this, cx| unheard(&this.sidebar, &id, cx));
+            }
         })
         .detach();
     }

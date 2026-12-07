@@ -94,6 +94,7 @@ mod processes;
 mod pull_requests;
 mod reports;
 mod search;
+mod seen;
 mod sync_secrets;
 mod tool_output;
 mod tree;

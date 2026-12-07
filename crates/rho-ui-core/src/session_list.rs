@@ -12,9 +12,10 @@
 //! `project_stack`), and a lead given none shows always. Plain data with
 //! no GUI code; rho-ui's sidebar draws it.
 //!
-//! Which sessions are Done is the app's to keep between runs: the list
-//! starts from the set the app gives [`SessionList::new`], and the app takes
-//! what changed with [`SessionList::take_unseen_changes`] to save it.
+//! Which sessions are Done is their daemons' to say, the same on every
+//! client: [`SessionList::set_seen`] takes what the jobs say, and
+//! [`SessionList::mark_on_screen_seen`] names the session to tell its
+//! daemon a person saw.
 
 use std::{
     cmp::Reverse,
@@ -29,22 +30,21 @@ use web_time::Instant;
 
 use crate::{
     Child, InputRequest, JobActivity, Kind, MachineId, Place, QueuePlace, RunEnd, Runtime,
-    SessionKey, SessionMark,
+    SessionKey, SessionMark, SessionSeen,
 };
 
 mod family;
 mod lead_tree;
+mod seen;
 pub mod shelf;
-mod unseen;
 
 pub use family::{Counts, Family, FamilyMarks, Fold, FoldLine, SettledLine};
 use family::{Families, OnScreen};
 pub use lead_tree::{
     AskLine, DoneLine, LeadTree, Phase, PrState, Progress, Rollup, Stream, StreamKind,
 };
+use seen::Seen;
 use shelf::Shelf;
-use unseen::Unseen;
-pub use unseen::UnseenChange;
 
 /// What a session is doing, for the status at the right of its row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,7 +86,7 @@ impl Activity {
 enum Attention {
     /// It waits for an answer.
     Asks,
-    /// Its turn finished since it was last on screen.
+    /// Its turn ended since a person last saw it.
     Done,
     /// At rest, and seen.
     #[default]
@@ -294,9 +294,9 @@ pub struct Row {
     /// When it was pinned, if it is: pinned rows come first among the
     /// active leads, and among the other active sessions.
     pub pinned: Option<i64>,
-    /// Its turn finished since it was last on screen (see `Unseen`): the
-    /// row says Done once no work runs and the daemon lists it. As of the
-    /// last rebuild.
+    /// Its turn ended since a person last saw it, as its daemon says
+    /// ([`SessionSeen::ended_unseen`]): the row says Done once no work runs
+    /// and the daemon lists it. As of the last rebuild.
     pub done: bool,
     /// Its agent watches a pull request, which the row says instead of
     /// Done or its age while no work runs. An active row's only: nothing
@@ -417,7 +417,7 @@ pub enum Status {
     Background,
     /// Its agent watches a pull request, which wakes it.
     Watching,
-    /// Its turn finished since it was last on screen.
+    /// Its turn ended since a person last saw it.
     Done,
     /// Its runtime couldn't restore the conversation: it takes no more
     /// turns, and needs the user.
@@ -547,7 +547,7 @@ impl Item {
 
 /// The sidebar's model: every listed session and the items it shows; see
 /// the module's docs.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SessionList {
     /// Unsaved sessions first, then saved ones of every machine, newest
     /// first.
@@ -562,8 +562,8 @@ pub struct SessionList {
     /// What each child session is to the session that started it, as the
     /// daemon's jobs say, at work or at rest.
     children: HashMap<SessionKey, Child>,
-    /// Sessions whose turn finished since they were last on screen.
-    unseen: Unseen,
+    /// Which sessions are Done.
+    seen: Seen,
     /// What the list shows, filtered by the search.
     items: Vec<Item>,
     /// Families the search and the filter show on each shelf, indexed by
@@ -649,39 +649,7 @@ fn slot(shelf: Shelf) -> usize {
     }
 }
 
-/// For tests: nothing unseen.
-#[cfg(test)]
-impl Default for SessionList {
-    fn default() -> Self {
-        Self::new(Vec::new())
-    }
-}
-
 impl SessionList {
-    /// An empty list, with the sessions in `unseen`, as the app kept them,
-    /// Done once listed.
-    pub fn new(unseen: Vec<SessionKey>) -> Self {
-        let unseen = Unseen::new(unseen);
-        Self {
-            rows: Vec::new(),
-            drafts: Vec::new(),
-            live: Vec::new(),
-            jobs: HashMap::new(),
-            children: HashMap::new(),
-            unseen,
-            items: Vec::new(),
-            counts: [0; 3],
-            open: [false; 3],
-            more: [0; 3],
-            query: String::new(),
-            filter: Filter::default(),
-            open_folds: HashSet::new(),
-            open_settled: HashSet::new(),
-            on_screen: None,
-            streams: Vec::new(),
-        }
-    }
-
     /// Replaces the saved sessions of `machine`, whose daemon listed
     /// `saved`. Unsaved sessions the daemon now lists become saved rows;
     /// live titles and activity carry over. One it doesn't list that is
@@ -691,7 +659,6 @@ impl SessionList {
     pub fn set_saved(&mut self, machine: &MachineId, saved: Vec<SavedSession>) {
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
         let has_job = |id: &SessionKey| self.jobs.contains_key(id);
-        let mut unlisted = Vec::new();
         self.rows.retain(|row| {
             if row.id.machine != *machine {
                 return true;
@@ -699,15 +666,8 @@ impl SessionList {
             if row.saved || saved.iter().any(|session| session.id == row.id) {
                 return false;
             }
-            let kept = is_open(&row.id) || has_job(&row.id);
-            if !kept {
-                unlisted.push(row.id.clone());
-            }
-            kept
+            is_open(&row.id) || has_job(&row.id)
         });
-        for id in &unlisted {
-            self.unseen.remove(id);
-        }
         // Keep the unsaved rows on top.
         self.rows.sort_by_key(|row| row.saved);
         let unsaved = self.rows.iter().take_while(|row| !row.saved).count();
@@ -782,8 +742,7 @@ impl SessionList {
             if !row.activity.is_idle() && live.activity.is_idle() {
                 row.updated = now;
             }
-            let activity = self.activity(&live.id);
-            self.set_activity(ix, activity);
+            self.rows[ix].activity = self.activity(&live.id);
         } else {
             let activity = self.activity(&live.id);
             self.rows.insert(
@@ -869,9 +828,22 @@ impl SessionList {
         self.children.extend(children);
     }
 
+    /// Replaces when each of `machine`'s sessions last ended a turn and a
+    /// person last saw it since, as its daemon's jobs say
+    /// ([`crate::Jobs::seen`]); before [`Self::set_jobs`] with the same
+    /// listing. A connection's end leaves them as they were. Returns
+    /// whether they changed; the list needs a rebuild after one.
+    pub fn set_seen(
+        &mut self,
+        machine: &MachineId,
+        seen: HashMap<SessionKey, SessionSeen>,
+    ) -> bool {
+        self.seen.set(machine, seen)
+    }
+
     /// Replaces the jobs of `machine`'s daemon. A session that isn't open
     /// here takes its activity from them, and one the saved list doesn't
-    /// have gets a row while its job lasts, and after while unseen, until
+    /// have gets a row while its job lasts, and after while Done, until
     /// the daemon's next list. A job that goes on keeps the moment its
     /// activity began, so its clock doesn't jump between listings.
     pub fn set_jobs(
@@ -981,49 +953,16 @@ impl SessionList {
             if !self.rows[ix].activity.is_idle() && activity.is_idle() {
                 self.rows[ix].updated = now_unix;
             }
-            self.set_activity(ix, activity);
+            self.rows[ix].activity = activity;
         }
-        // A row whose turn just ended stays, unseen, though the daemon's
-        // list may not have it yet: that list is asked for when the jobs
-        // change, so it can land after the turn's end, and says it Done.
-        // This must follow the loop above, which marks the row unseen.
+        // A row whose turn just ended stays, Done, though the daemon's list
+        // may not have it yet: that list is asked for when the jobs change,
+        // so it can land after the turn's end, and says it Done.
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
         let has_job = |id: &SessionKey| self.jobs.contains_key(id);
         self.rows.retain(|row| {
-            row.saved || is_open(&row.id) || has_job(&row.id) || self.unseen.contains(&row.id)
+            row.saved || is_open(&row.id) || has_job(&row.id) || self.seen.is_done(&row.id)
         });
-    }
-
-    /// Sets what row `ix`'s session is doing. A turn that stops working
-    /// leaves the session unseen, which shows as Done once its background
-    /// work ends too and the daemon lists it; a new turn, or a request for
-    /// the user, clears it.
-    fn set_activity(&mut self, ix: usize, activity: Activity) {
-        let row = &mut self.rows[ix];
-        match activity {
-            Activity::Idle | Activity::Background => {
-                if matches!(row.activity, Activity::Working(_) | Activity::Asking) {
-                    self.unseen.insert(&row.id);
-                }
-            }
-            // A subagent's end is its parent's to read, not Done for the
-            // user.
-            Activity::Working(_)
-            | Activity::Waiting(_)
-            | Activity::Asking
-            | Activity::Lost
-            | Activity::Queued(_)
-            | Activity::Ended(_) => {
-                self.unseen.remove(&row.id);
-            }
-        }
-        row.activity = activity;
-    }
-
-    /// What changed in the sessions held Done since the last call, oldest
-    /// first, for the app to keep: call it after any change to the list.
-    pub fn take_unseen_changes(&mut self) -> Vec<UnseenChange> {
-        self.unseen.take_changes()
     }
 
     /// Replaces the listed drafts. Returns whether anything changed.
@@ -1050,8 +989,7 @@ impl SessionList {
             self.jobs.remove(id);
         }
         if let Some(ix) = self.rows.iter().position(|row| row.id == *id) {
-            let activity = self.activity(id);
-            self.set_activity(ix, activity);
+            self.rows[ix].activity = self.activity(id);
         }
     }
 
@@ -1080,16 +1018,26 @@ impl SessionList {
     }
 
     /// Clears the Done of the session on screen ([`Self::set_on_screen`]),
-    /// as the user sees it. The list needs a rebuild after it.
-    pub fn mark_on_screen_seen(&mut self) {
-        if let Some(shown) = &self.on_screen {
-            self.unseen.remove(&shown.id);
-        }
+    /// as the user sees it, and returns that session if it was Done, for
+    /// the app to tell its daemon ([`crate::Daemon::see_session`]): once
+    /// per turn's end, unless the daemon didn't hear
+    /// ([`Self::unheard_seen`]). The list needs a rebuild after it.
+    #[must_use = "the daemon keeps Done until it is told"]
+    pub fn mark_on_screen_seen(&mut self) -> Option<SessionKey> {
+        let id = &self.on_screen.as_ref()?.id;
+        self.seen.tell(id).then(|| id.clone())
+    }
+
+    /// Shows session `id` Done again, as its daemon still says, once
+    /// telling the daemon the user saw it failed. The list needs a rebuild
+    /// after it.
+    pub fn unheard_seen(&mut self, id: &SessionKey) {
+        self.seen.untell(id);
     }
 
     /// Drops a deleted session.
     pub fn remove(&mut self, id: &SessionKey) {
-        self.unseen.remove(id);
+        self.seen.remove(id);
         if self.on_screen() == Some(id) {
             self.on_screen = None;
         }
@@ -1120,6 +1068,7 @@ impl SessionList {
     /// Drops every session of `machine`, gone from the settings.
     pub fn remove_machine(&mut self, machine: &MachineId) {
         self.clear_live(machine);
+        self.seen.remove_machine(machine);
         self.rows.retain(|row| row.id.machine != *machine);
     }
 
@@ -1328,7 +1277,7 @@ impl SessionList {
         for row in &mut self.rows {
             // Done waits for the daemon's list, which drops a session it
             // never lists, as a fork, before it says Done or notifies.
-            row.done = row.saved && self.unseen.contains(&row.id);
+            row.done = row.saved && self.seen.is_done(&row.id);
             row.watching = watching.contains(&row.id);
             row.apart = None;
         }
@@ -1814,6 +1763,13 @@ mod tests {
         assert!(list.set_mark(&id(text), mark), "{text} is listed");
     }
 
+    /// What a daemon says of sessions `texts`: each turn ended at 5 and
+    /// unseen since.
+    pub(super) fn ended(texts: &[&str]) -> HashMap<SessionKey, SessionSeen> {
+        let seen = SessionSeen::new(Some(5), None);
+        texts.iter().map(|text| (id(text), seen)).collect()
+    }
+
     pub(super) fn job(text: &str, activity: JobActivity, elapsed: Option<u64>) -> JobSession {
         JobSession {
             id: id(text),
@@ -1924,6 +1880,7 @@ mod tests {
             now,
             4,
         );
+        list.set_seen(&here(), ended(&["fork"]));
         list.set_jobs(&here(), Vec::new(), now, 5);
         rebuild(&mut list, 5);
         assert_eq!(
@@ -1934,7 +1891,6 @@ mod tests {
         list.set_saved(&here(), Vec::new());
         rebuild(&mut list, 5);
         assert!(shown(&list).is_empty(), "the daemon doesn't list it");
-        assert!(!list.unseen.contains(&id("fork")));
     }
 
     #[test]
@@ -2043,9 +1999,8 @@ mod tests {
                 .collect(),
         );
         mark(&mut list, "pinned", SessionMark::Pinned { at: 10 });
+        list.set_seen(&here(), ended(&["done"]));
         for (name, activity) in [
-            ("done", Activity::Working(now)),
-            ("done", Activity::Idle),
             ("working", Activity::Working(now)),
             ("asking", Activity::Waiting(now)),
             ("background", Activity::Background),
@@ -2061,6 +2016,7 @@ mod tests {
 
         // Its turn over, a session rises to the Done ones, newest first.
         list.set_live(live("working", None, Activity::Idle), 0, None, 21);
+        list.set_seen(&here(), ended(&["done", "working"]));
         rebuild(&mut list, 21);
         assert_eq!(
             shown(&list),
@@ -2134,89 +2090,44 @@ mod tests {
         }
     }
 
-    /// A turn that stops working marks its row Done until the session is
-    /// seen or works again, across restarts too; waiting on a person is not
-    /// Done, and a turn that leaves background work running waits on it
-    /// before Done shows.
+    /// Seeing the session on screen clears its Done at once and names it
+    /// for the daemon once per turn's end, however often the app asks or
+    /// other sessions' word moves, until the daemon answers or didn't hear.
     #[test]
-    fn a_finished_turn_is_done_until_seen() {
+    fn seeing_a_done_session_names_it_once_until_the_daemon_answers() {
         let done = |list: &mut SessionList| {
             rebuild(list, 0);
             list.row(&id("a")).is_some_and(|row| row.done)
         };
-        // What the app keeps of Done between runs, as it saves the
-        // changes the list reports.
-        let mut kept = BTreeSet::new();
-        let save = |list: &mut SessionList, kept: &mut BTreeSet<SessionKey>| {
-            for change in list.take_unseen_changes() {
-                match change {
-                    UnseenChange::Added(id) => kept.insert(id),
-                    UnseenChange::Removed(id) => kept.remove(&id),
-                };
-            }
+        // What the daemon says of "a", and of "b", whose turn ended at
+        // `b_ended`.
+        let says_with = |list: &mut SessionList, ended, seen, b_ended| {
+            let a = (id("a"), SessionSeen::new(Some(ended), seen));
+            let b = (id("b"), SessionSeen::new(Some(b_ended), None));
+            list.set_seen(&here(), HashMap::from([a, b]));
         };
-        let mut list = SessionList::new(Vec::new());
+        let says = |list: &mut SessionList, ended, seen| says_with(list, ended, seen, 1);
+        let mut list = SessionList::default();
         list.set_saved(&here(), vec![saved("a", Some("a"), 1)]);
-        let now = Instant::now();
-        list.set_live(live("a", None, Activity::Waiting(now)), 0, None, 2);
-        list.set_live(live("a", None, Activity::Idle), 0, None, 3);
-        assert!(
-            !done(&mut list),
-            "a request answered no is not a finished turn"
-        );
-
-        list.set_live(live("a", None, Activity::Working(now)), 0, None, 4);
-        list.set_live(live("a", None, Activity::Idle), 0, None, 5);
-        assert!(done(&mut list));
-        list.set_live(live("a", None, Activity::Working(now)), 0, None, 6);
-        assert!(!done(&mut list), "working again");
-
-        // A turn another client ran, seen through the daemon's jobs.
-        list.forget_live(&id("a"));
-        list.set_jobs(&here(), vec![job("a", JobActivity::Working, None)], now, 7);
-        list.set_jobs(&here(), Vec::new(), now, 8);
-        assert!(done(&mut list));
-        // The app lists the sessions again when the jobs change.
-        list.set_saved(&here(), vec![saved("a", Some("a"), 8)]);
-        assert!(done(&mut list), "the daemon's list keeps Done");
         list.set_on_screen(Some(&id("a")));
-        list.mark_on_screen_seen();
+        assert_eq!(list.mark_on_screen_seen(), None, "nothing to tell");
+        says(&mut list, 5, None);
+        assert!(done(&mut list));
+
+        assert_eq!(list.mark_on_screen_seen(), Some(id("a")));
+        assert!(!done(&mut list), "seen at once");
+        assert_eq!(list.mark_on_screen_seen(), None, "told once");
+        says_with(&mut list, 5, None, 2);
+        assert!(!done(&mut list), "another session's word moved, not its");
+
+        list.unheard_seen(&id("a"));
+        assert!(done(&mut list), "the daemon didn't hear");
+        assert_eq!(list.mark_on_screen_seen(), Some(id("a")));
+        says(&mut list, 5, Some(6));
         assert!(!done(&mut list));
-
-        list.set_live(live("a", None, Activity::Working(now)), 0, None, 9);
-        list.set_live(live("a", None, Activity::Background), 0, None, 10);
-        assert_eq!(
-            list.row(&id("a")).map(|row| row.activity),
-            Some(Activity::Background)
-        );
-        list.set_live(live("a", None, Activity::Idle), 0, None, 11);
-        assert!(done(&mut list), "done once the background work ends");
-
-        // A view let go as its turn ends knows more than the last listing,
-        // which still had the turn running.
-        list.set_live(live("a", None, Activity::Working(now)), 0, None, 12);
-        list.set_jobs(&here(), vec![job("a", JobActivity::Working, None)], now, 12);
-        list.set_live(live("a", None, Activity::Idle), 0, None, 13);
-        list.forget_live(&id("a"));
-        assert!(done(&mut list), "Done outlives following the session");
-        assert_eq!(
-            list.row(&id("a")).map(|row| row.activity),
-            Some(Activity::Idle)
-        );
-
-        // The next run, from what the app kept, shows it Done until seen.
-        save(&mut list, &mut kept);
-        let restart = |kept: &BTreeSet<SessionKey>| {
-            let mut list = SessionList::new(kept.iter().cloned().collect());
-            list.set_saved(&here(), vec![saved("a", Some("a"), 13)]);
-            list
-        };
-        let mut list = restart(&kept);
-        assert!(done(&mut list), "Done outlives a restart");
-        list.set_on_screen(Some(&id("a")));
-        list.mark_on_screen_seen();
-        save(&mut list, &mut kept);
-        assert!(!done(&mut restart(&kept)), "seen stays seen");
+        assert_eq!(list.mark_on_screen_seen(), None);
+        says(&mut list, 7, Some(6));
+        assert_eq!(list.mark_on_screen_seen(), Some(id("a")), "a new end");
     }
 
     #[test]

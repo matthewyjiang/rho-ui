@@ -137,6 +137,10 @@ pub use rho_protocol::methods::{
 };
 /// The mark [`Daemon::mark_session`] sets, as rho-protocol has it.
 pub use rho_protocol::NewSessionMark;
+/// When a session's last turn ended and a person last saw it since, which
+/// [`Jobs::seen`] holds, as rho-protocol has it: its `ended_unseen` is the
+/// one rule for Done.
+pub use rho_protocol::SessionSeen;
 /// The auth profiles, logins and credential store [`Daemon`]'s sign-in
 /// methods speak of, as rho-protocol has them.
 pub use rho_protocol::{

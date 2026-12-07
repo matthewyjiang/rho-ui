@@ -41,8 +41,8 @@ use rho_ui_core::{
     PromptKey, PullRequestId, PullRequestLinkOrigin, PullRequestMergeMethod, PullRequestRead,
     PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTrouble, ReasoningLevel,
     ReportError, RestartCost, RetryReason, RhoInstall, RunState, Session, SessionId, SessionMark,
-    SessionOptions, SessionPullRequests, StartedMode, StartedSessionDefaults, ToolStatus,
-    WorktreeVerdict, LEAD_AGENT,
+    SessionOptions, SessionPullRequests, SessionSeen, StartedMode, StartedSessionDefaults,
+    ToolStatus, WorktreeVerdict, LEAD_AGENT,
 };
 
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
@@ -65,7 +65,6 @@ use crate::{
     store::{Key, StateDb},
     title_bar::TOP_ROW_REMS,
     turn_times::TurnTimes,
-    unseen::Unseen,
     updates::{Entry as UpdatesEntry, Item as UpdateItem, RowState},
     window_chrome::Chrome,
 };
@@ -448,7 +447,6 @@ impl Harness {
             notifier: Notifier::Kept(Rc::clone(&notifications)),
         };
         let sidebar = SidebarState {
-            unseen: Unseen::load(&state),
             layout: SidebarLayout::load(&state),
             filter: SavedFilter::load(&state),
         };
@@ -912,6 +910,24 @@ impl Harness {
                     Send::Steer => daemon.steer(&id, &text.into()).await.map(drop),
                 }
                 .expect("the daemon takes the other client's message");
+            })
+            .detach();
+        });
+    }
+
+    /// Says session `id` was seen, as another client of the fake daemon
+    /// does when it shows the session to a person.
+    fn see_from_elsewhere(&mut self, id: &str) {
+        let (target, id) = (self.target.clone(), SessionId::from(id));
+        self.cx.update(|cx| {
+            cx.spawn(async move |_| {
+                let (daemon, _events) = Daemon::connect(target)
+                    .await
+                    .expect("a second client connects");
+                daemon
+                    .see_session(&id)
+                    .await
+                    .expect("the daemon records the sight");
             })
             .detach();
         });
@@ -5328,10 +5344,11 @@ fn a_steer_moves_the_running_header_under_it() {
     );
 }
 
-/// A turn that ends while its session is off screen leaves the row Done
-/// until the session is opened.
+/// Done is the daemon's: a turn that ends while its session is off screen
+/// makes the row Done until a person sees the session, here by opening it
+/// or in another client, and a new turn clears it.
 #[test]
-fn a_turn_finished_off_screen_is_done_until_opened() {
+fn done_follows_the_daemon_until_someone_sees_the_session() {
     let script = Script {
         tui_job: TuiJob::Running,
         ..Script::default()
@@ -5344,17 +5361,48 @@ fn a_turn_finished_off_screen_is_done_until_opened() {
                 .and_then(|status| status.label().map(|label| label.starts_with("Working")))
                 .unwrap_or(false)
     });
-    // Only once the sidebar has seen the turn at work: a turn that ends
-    // before the first poll of the jobs was never under way here.
+    let ended_unseen = |ui: &Harness| ui.fake().seen(TUI_SESSION).ended_unseen();
     ui.send_from_elsewhere(TUI_SESSION, "wrap up", Send::Steer);
-    // The sidebar learns of it from the daemon's jobs, which it polls.
     ui.wait_for_label("session-local-tui-1-done", "Done");
+    assert!(ended_unseen(&ui), "the daemon holds it Done");
     ui.shot("done");
 
+    // Opening it tells the daemon it was seen.
     ui.click("session-local-tui-1");
-    ui.wait_until("the session open and the row seen", |window, _, app| {
+    ui.wait_for_daemon("the session seen", |fake| {
+        fake.seen(TUI_SESSION).seen_at_ms.is_some()
+    });
+    ui.wait_until("the session open, its row not Done", |window, _, app| {
         app.active_session().is_some() && !is_visible(window, "session-local-tui-1-done")
     });
+
+    // Off screen again, another turn ends: Done until another client sees
+    // it, though it is never opened here.
+    ui.click("new-session");
+    ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
+    ui.send_from_elsewhere(TUI_SESSION, "report", Send::Prompt);
+    ui.wait_for_label("session-local-tui-1-done", "Done");
+    ui.see_from_elsewhere(TUI_SESSION);
+    ui.wait_until("Done gone with the session unopened", |window, _, app| {
+        app.active_session().is_none() && !is_visible(window, "session-local-tui-1-done")
+    });
+    assert!(!ended_unseen(&ui), "the daemon holds it seen");
+
+    // Done once more, then a new turn clears it.
+    ui.send_from_elsewhere(TUI_SESSION, "report", Send::Prompt);
+    ui.wait_for_label("session-local-tui-1-done", "Done");
+    ui.send_from_elsewhere(TUI_SESSION, "once more", Send::Prompt);
+    ui.wait_until("the new turn asks, its row not Done", |window, _, _| {
+        let asks = window
+            .try_find("session-local-tui-1-busy")
+            .and_then(|status| status.label().map(|label| label.starts_with("Needs you")));
+        asks.unwrap_or(false) && !is_visible(window, "session-local-tui-1-done")
+    });
+    assert_eq!(
+        ui.fake().seen(TUI_SESSION),
+        SessionSeen::default(),
+        "the new turn cleared the last one's end"
+    );
 }
 
 /// Background work a session waits on that ends with no turn to say so,
