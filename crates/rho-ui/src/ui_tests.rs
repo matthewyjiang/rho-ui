@@ -3183,22 +3183,22 @@ fn open_settings(ui: &mut Harness) {
     ui.cx.advance_clock(Duration::from_secs(1));
 }
 
-/// Shows Settings page `page`, one with titled groups, once it is listed.
-/// Kit's page rows aren't labelled for tests; the page's submenu toggle
-/// is, at the row's right end, so this clicks the row left of it.
+/// Shows Settings page `page`, once it is listed: clicks its row in the
+/// page list, which Kit names after the page.
 fn open_settings_page(ui: &mut Harness, page: &str) {
-    let toggle = format!("Toggle {page} submenu");
+    let row = |window: &Window| {
+        window
+            .find_all_by_label(page)
+            .into_iter()
+            .find(|element| element.path().contains(&ElementId::from("sidebar-item")))
+            .map(|row| row.bounds().center())
+    };
     ui.wait_until(&format!("the {page} page listed"), |window, _, _| {
-        !window.find_all_by_label(&toggle).is_empty()
+        row(window).is_some()
     });
     let center = ui
         .cx
-        .update_window(ui.window, |_, window, _| {
-            window
-                .find_all_by_label(&toggle)
-                .first()
-                .map(|toggle| toggle.bounds().center() - gpui_kit::point(px(60.), px(0.)))
-        })
+        .update_window(ui.window, |_, window, _| row(window))
         .expect("window is open")
         .expect("the page is listed");
     ui.act(|window, cx| {
@@ -10347,7 +10347,7 @@ fn a_machine_added_in_settings_lists_its_sessions() {
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
     ui.wait_until("the Machines page", |window, _, _| {
-        is_visible(window, "new-machine-host")
+        is_visible(window, "machine-clone-folder-local")
     });
     // This machine's clone folder applies as typed, trimmed, and empty
     // means the default, which the field then shows.
@@ -10367,6 +10367,7 @@ fn a_machine_added_in_settings_lists_its_sessions() {
     ui.cx
         .update(|cx| assert_eq!(cx.global::<Settings>().local_clone_folder, ""));
 
+    machines::open_add_machine(&mut ui);
     ui.click("add-machine");
     ui.cx.update(|cx| {
         assert!(

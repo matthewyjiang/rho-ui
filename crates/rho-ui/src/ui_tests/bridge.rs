@@ -10,6 +10,7 @@ use rho_ui_core::{
     BridgeAddress, BridgeRefusal, KeychainError,
 };
 
+use super::machines::{inspect_machine, open_add_machine};
 use super::*;
 use crate::machines::Reach;
 
@@ -69,6 +70,12 @@ fn open(
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    // The add form's fields, or devbox's.
+    if shown.starts_with("new-machine") {
+        open_add_machine(&mut ui);
+    } else {
+        inspect_machine(&mut ui, DEVBOX);
+    }
     ui.wait_until(shown, |window, _, _| is_visible(window, shown));
     Rig {
         ui,
@@ -466,6 +473,7 @@ fn a_locked_keychain_says_so_and_try_again_connects_once_it_is_unlocked() {
     });
     ui.shot("locked");
 
+    open_add_machine(&mut ui);
     choose_reach(&mut ui, "WebSocket bridge");
     let other = FakeBridge::pairing("ws://100.101.102.103:8766/ws", TOKEN, "other");
     paste_into(&mut ui, "new-machine-paste", &other);
@@ -480,6 +488,7 @@ fn a_locked_keychain_says_so_and_try_again_connects_once_it_is_unlocked() {
     });
 
     keychain.fail_with(None);
+    inspect_machine(&mut ui, DEVBOX);
     ui.click("machine-token-retry-devbox");
     wait_connected(&mut ui, DEVBOX);
 }
@@ -552,6 +561,7 @@ fn a_bridge_machine_updates_rho_through_its_daemon() {
     close_dialogs(&mut ui);
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    inspect_machine(&mut ui, DEVBOX);
     ui.act(|window, _| assert!(is_visible(window, "machine-rho-failed-devbox-notice")));
 
     remote.answer_updates(FakeUpdate::installs(
@@ -686,6 +696,7 @@ fn an_up_to_date_bridge_machine_offers_no_update_and_isnt_asked_again() {
     close_dialogs(&mut ui);
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    inspect_machine(&mut ui, DEVBOX);
     wait_for_row(&mut ui, "still up to date", |says| {
         says.ends_with(", up to date")
     });

@@ -1,5 +1,5 @@
-//! A bridge machine's rows on the Machines page: its address and its token.
-//! Its Rho row is in [`super::rho`].
+//! A bridge machine's rows in the Machines page's inspector: its address
+//! and its token. Its Rho row is in [`super::rho`].
 //!
 //! The token goes to the keychain as the machine is added, and never shows
 //! again: a refused one, or none, reopens the box for a new pairing string
@@ -17,7 +17,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    setting::{SettingField, SettingItem},
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::{
@@ -30,6 +29,7 @@ use rho_ui_core::{
     PairingCode, PasteProblem,
 };
 
+use super::rows::Row;
 use super::{bridge_machine_at, change_machine, Field, Reached, SettingsView, CONTROL_REMS};
 use crate::machines::{
     self, DaemonAction, MachineId, MachineStatus, Machines, Reach, RemoteMachine,
@@ -413,12 +413,10 @@ fn refusal_note(refusal: &BridgeRefusal) -> Option<SharedString> {
 /// Trust this network, `id`, which calls `trust`.
 pub(super) fn trust_button(
     id: SharedString,
-    size: gpui_kit::component::Size,
     trust: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Button {
     Button::new(id)
         .outline()
-        .with_size(size)
         .label("Trust this network")
         .on_click(move |_, window, cx| trust(window, cx))
 }
@@ -428,14 +426,13 @@ pub(super) fn trust_button(
 pub(super) fn note_trust(
     id: SharedString,
     note: Option<&Note>,
-    size: gpui_kit::component::Size,
     view: &WeakEntity<SettingsView>,
     trust: impl Fn(&mut SettingsView, &LocalNetwork, &mut Window, &mut Context<'_, SettingsView>)
         + 'static,
 ) -> Option<gpui_kit::Div> {
     let network = note?.untrusted.clone()?;
     let view = view.clone();
-    let button = trust_button(id, size, move |window, cx| {
+    let button = trust_button(id, move |window, cx| {
         let _ = view.update(cx, |this, cx| trust(this, &network, window, cx));
     });
     Some(h_flex().child(button))
@@ -453,20 +450,19 @@ pub(super) fn keychain_note(error: &KeychainError) -> SharedString {
 /// A bridge machine's address, which applies on Enter or as it loses the
 /// keyboard, with why it can't be one, or what the bridge or rho-ui
 /// refused of it: Trust this network where that is the fix.
-pub(super) fn address_item(
+pub(super) fn address_row(
     id: &MachineId,
     fields: &BridgeFields,
     machines: &Machines,
     view: &WeakEntity<SettingsView>,
     cx: &App,
-) -> SettingItem {
+) -> Row {
     let BridgeFields {
         address,
         address_problem,
         ..
     } = fields;
-    let id = id.clone();
-    let refused = match machines.status(&id) {
+    let refused = match machines.status(id) {
         Some(MachineStatus::Refused(refusal)) => Some(refusal.clone()),
         _ => None,
     };
@@ -477,163 +473,134 @@ pub(super) fn address_item(
         Some(BridgeRefusal::Untrusted { network, .. }) => network,
         _ => None,
     };
-    let (state, view) = (address.clone(), view.clone());
-    let input_id = SharedString::from(format!("{}-{id}", Field::Address.id()));
-    let name = machines.control_name(Field::Address.title(), &id);
-    let danger = cx.theme().danger;
-    SettingItem::new(
-        Field::Address.title(),
-        SettingField::render(move |options, _, _| {
-            let trust = untrusted.clone().map(|network| {
-                let (id, view) = (id.clone(), view.clone());
-                let button = SharedString::from(format!("machine-trust-{id}"));
-                trust_button(button, options.size(), move |_, cx| {
-                    trust_network(&id, &network, cx);
-                    let _ = view.update(cx, |_, cx| cx.notify());
-                })
-            });
-            v_flex()
-                .gap_1()
-                .w(rems(CONTROL_REMS))
-                .child(
-                    Input::new(&state)
-                        .id(input_id.clone())
-                        .aria_label(name.clone())
-                        .with_size(options.size()),
-                )
-                .children(note.clone().map(|note| {
-                    div()
-                        .id(SharedString::from(format!("machine-address-note-{id}")))
-                        .test_support()
-                        .aria_label(note.clone())
-                        .text_xs()
-                        .text_color(danger)
-                        .child(note)
-                }))
-                .children(trust)
-        }),
-    )
+    let trust = untrusted.map(|network| {
+        let (id, view) = (id.clone(), view.clone());
+        let button = SharedString::from(format!("machine-trust-{id}"));
+        trust_button(button, move |_, cx| {
+            trust_network(&id, &network, cx);
+            let _ = view.update(cx, |_, cx| cx.notify());
+        })
+    });
+    let control = v_flex()
+        .gap_1()
+        .w(rems(CONTROL_REMS))
+        .child(
+            Input::new(address)
+                .id(SharedString::from(format!("{}-{id}", Field::Address.id())))
+                .aria_label(machines.control_name(Field::Address.title(), id)),
+        )
+        .children(note.map(|note| {
+            div()
+                .id(SharedString::from(format!("machine-address-note-{id}")))
+                .test_support()
+                .aria_label(note.clone())
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(note)
+        }))
+        .children(trust);
+    Row::new(Field::Address.title(), control)
 }
 
 /// A bridge machine's token row, as [`TokenRow`] says.
-pub(super) fn token_item(
+pub(super) fn token_row(
     id: &MachineId,
     fields: &BridgeFields,
     machines: &Machines,
     view: &WeakEntity<SettingsView>,
     cx: &App,
-) -> SettingItem {
-    let row = token_row(id, fields, machines, cx);
-    let id = id.clone();
-    let (state, view) = (fields.token.clone(), view.clone());
-    let keeping = fields.keeping.is_some();
-    let name = machines.control_name("Token", &id);
-    let replace_name = machines.control_name("Replace token", &id);
+) -> Row {
     let theme = cx.theme();
     let (danger, muted, success) = (theme.danger, theme.muted_foreground, theme.success);
-    SettingItem::new(
-        "Token",
-        SettingField::render(move |options, _, _| -> AnyElement {
-            let size = options.size();
+    let line = |kind: &str, text: SharedString, color| {
+        div()
+            .id(SharedString::from(format!("machine-token-{kind}-{id}")))
+            .test_support()
+            .aria_label(text.clone())
+            .text_xs()
+            .text_color(color)
+            .child(text)
+    };
+    let row_of = |children: Vec<AnyElement>| {
+        h_flex()
+            .gap_2()
+            .w(rems(CONTROL_REMS))
+            .children(children)
+            .into_any_element()
+    };
+    let control = match token_shown(id, fields, machines, cx) {
+        TokenRow::Kept => {
             let (id, view) = (id.clone(), view.clone());
-            let line = |kind: &str, text: SharedString, color| {
-                div()
-                    .id(SharedString::from(format!("machine-token-{kind}-{id}")))
-                    .test_support()
-                    .aria_label(text.clone())
-                    .text_xs()
-                    .text_color(color)
-                    .child(text)
-            };
-            let row_of = |children: Vec<AnyElement>| {
-                h_flex()
-                    .gap_2()
-                    .w(rems(CONTROL_REMS))
-                    .children(children)
+            let replace = Button::new(SharedString::from(format!("machine-token-replace-{id}")))
+                .outline()
+                .label("Replace")
+                .accessibility_label(machines.control_name("Replace token", &id))
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| this.replace_token(&id, cx));
+                });
+            let kept = h_flex()
+                .flex_1()
+                .gap_1()
+                .text_sm()
+                .text_color(muted)
+                .child(Icon::new(Lucide::KeyRound).small().text_color(success))
+                .child("In the keychain");
+            // A browser can't reach the keychain to keep a new one.
+            let replace = (!cfg!(target_family = "wasm")).then(|| replace.into_any_element());
+            row_of(
+                std::iter::once(kept.into_any_element())
+                    .chain(replace)
+                    .collect(),
+            )
+        }
+        TokenRow::Unreadable { why, retry } => {
+            let note = div()
+                .flex_1()
+                .child(line("note", why, danger))
+                .into_any_element();
+            let retry = retry.then(|| {
+                let (id, view) = (id.clone(), view.clone());
+                Button::new(SharedString::from(format!("machine-token-retry-{id}")))
+                    .outline()
+                    .label("Try again")
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            let connect = DaemonAction::Connect(id.clone());
+                            machines::ask(&this.machine_list, connect, cx);
+                        });
+                    })
                     .into_any_element()
-            };
-            match &row {
-                TokenRow::Kept => {
-                    let replace =
-                        Button::new(SharedString::from(format!("machine-token-replace-{id}")))
-                            .outline()
-                            .with_size(size)
-                            .label("Replace")
-                            .accessibility_label(replace_name.clone())
-                            .on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |this, cx| this.replace_token(&id, cx));
-                            });
-                    let kept = h_flex()
-                        .flex_1()
-                        .gap_1()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(Icon::new(Lucide::KeyRound).small().text_color(success))
-                        .child("In the keychain");
-                    // A browser can't reach the keychain to keep a new one.
-                    let replace =
-                        (!cfg!(target_family = "wasm")).then(|| replace.into_any_element());
-                    row_of(
-                        std::iter::once(kept.into_any_element())
-                            .chain(replace)
-                            .collect(),
-                    )
-                }
-                TokenRow::Unreadable { why, retry } => {
-                    let note = div()
-                        .flex_1()
-                        .child(line("note", why.clone(), danger))
-                        .into_any_element();
-                    let retry = retry.then(|| {
-                        Button::new(SharedString::from(format!("machine-token-retry-{id}")))
-                            .outline()
-                            .with_size(size)
-                            .label("Try again")
-                            .on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    let connect = DaemonAction::Connect(id.clone());
-                                    machines::ask(&this.machine_list, connect, cx);
-                                });
-                            })
-                            .into_any_element()
-                    });
-                    row_of(std::iter::once(note).chain(retry).collect())
-                }
-                TokenRow::Open { moves, note } => {
-                    let save = save_button(&id, size, &view)
-                        .disabled(keeping)
-                        .loading(keeping);
-                    let trust_id = id.clone();
-                    let trust = note_trust(
-                        format!("machine-token-trust-{id}").into(),
-                        note.as_ref(),
-                        size,
-                        &view,
-                        move |this, network, window, cx| {
-                            this.trust_for_token(&trust_id, network, window, cx);
-                        },
-                    );
-                    token_box(&id, &state, name.clone(), size, save)
-                        .children(moves.clone().map(|moves| line("moves", moves, muted)))
-                        .children(note.clone().map(|note| line("note", note.text, danger)))
-                        .children(trust)
-                        .into_any_element()
-                }
-            }
-        }),
-    )
+            });
+            row_of(std::iter::once(note).chain(retry).collect())
+        }
+        TokenRow::Open { moves, note } => {
+            let keeping = fields.keeping.is_some();
+            let save = save_button(id, view).disabled(keeping).loading(keeping);
+            let trust_id = id.clone();
+            let trust = note_trust(
+                format!("machine-token-trust-{id}").into(),
+                note.as_ref(),
+                view,
+                move |this, network, window, cx| {
+                    this.trust_for_token(&trust_id, network, window, cx);
+                },
+            );
+            let name = machines.control_name("Token", id);
+            token_box(id, &fields.token, name, save)
+                .children(moves.map(|moves| line("moves", moves, muted)))
+                .children(note.map(|note| line("note", note.text, danger)))
+                .children(trust)
+                .into_any_element()
+        }
+    };
+    Row::new("Token", control)
 }
 
 /// Save, which keeps what bridge machine `id`'s box holds.
-fn save_button(
-    id: &MachineId,
-    size: gpui_kit::component::Size,
-    view: &WeakEntity<SettingsView>,
-) -> Button {
+fn save_button(id: &MachineId, view: &WeakEntity<SettingsView>) -> Button {
     let (save_id, view) = (id.clone(), view.clone());
     Button::new(SharedString::from(format!("machine-token-save-{id}")))
         .primary()
-        .with_size(size)
         .label("Save")
         .on_click(move |_, window, cx| {
             let _ = view.update(cx, |this, cx| this.save_token(&save_id, window, cx));
@@ -646,7 +613,6 @@ fn token_box(
     id: &MachineId,
     state: &Entity<InputState>,
     name: SharedString,
-    size: gpui_kit::component::Size,
     save: Button,
 ) -> gpui_kit::Div {
     v_flex().gap_1().w(rems(CONTROL_REMS)).child(
@@ -657,7 +623,6 @@ fn token_box(
                     Input::new(state)
                         .id(SharedString::from(format!("machine-token-{id}")))
                         .aria_label(name)
-                        .with_size(size)
                         .mask_toggle(),
                 ),
             )
@@ -684,8 +649,8 @@ enum TokenRow {
     },
 }
 
-/// The token row of bridge machine `machine`, with `fields`.
-fn token_row(
+/// What the token row of bridge machine `machine` shows, with `fields`.
+fn token_shown(
     machine: &MachineId,
     fields: &BridgeFields,
     machines: &Machines,

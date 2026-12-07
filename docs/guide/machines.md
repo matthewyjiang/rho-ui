@@ -67,7 +67,7 @@ Open sessions stay open while their machine's connection comes and goes:
 
 ## Syncing settings
 
-**Settings → Machines → Sync** copies Rho's settings, model aliases and favorites, provider profiles, API keys, MCP servers, your hooks file and your plugins from one machine to another, once. It doesn't keep them in step afterwards.
+**Sync settings**, in **Settings → Machines**, copies Rho's settings, model aliases and favorites, provider profiles, API keys, MCP servers, your hooks file and your plugins from one machine to another, once. It doesn't keep them in step afterwards.
 
 - **What can't be copied.** A plugin syncs only when it came from git, since the target fetches it again with its own `git` and credentials, on the same branch and folder. A plugin copied from a folder or linked to one names a folder on the source machine, so it can't be copied: install it on the target from git, or link a folder there. A setting the target's Rho doesn't have, or a value it doesn't take, such as a choice an older Rho lacks, can't be copied either. Project plugins aren't synced.
 - **Secrets never pass through Rho UI.** API keys and the header and environment values of MCP servers go sealed from one daemon to the other: the target hands out a one-time key, the source seals its values to it, and only the target can open them. The page compares them the same way, so it can say whether the target already holds the same key without either side showing it. A secret the target already holds the same is left as it is. An MCP server's URL and command arguments aren't treated as secrets: they show on the page and in what Rho UI keeps for Revert, so keep tokens in its headers or environment.

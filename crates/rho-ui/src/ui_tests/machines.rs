@@ -1,10 +1,143 @@
-//! Settings → Machines and About: the controls each machine has, as
-//! assistive technology names them (`settings_view/machines.rs`,
-//! `settings_view/about.rs`).
+//! Settings → Machines and About: the list of machines beside the
+//! inspector, and the controls each machine has, as assistive technology
+//! names them (`settings_view/machines.rs`, `settings_view/about.rs`).
 
 use crate::machine_icon::MachineIcon;
 
 use super::*;
+
+/// Shows machine `id` in the Machines page's inspector, from its row.
+pub(super) fn inspect_machine(ui: &mut Harness, id: &str) {
+    let row = SharedString::from(format!("machine-row-{id}"));
+    let name = SharedString::from(format!("machine-name-{id}"));
+    ui.wait_until(&format!("{id}'s row"), |window, _, _| {
+        is_visible(window, row.clone())
+    });
+    ui.act(|window, cx| window.click(row.clone(), cx));
+    ui.wait_until(&format!("{id} in the inspector"), |window, _, _| {
+        is_visible(window, name.clone())
+    });
+}
+
+/// Shows the form to add a machine in the Machines page's inspector.
+pub(super) fn open_add_machine(ui: &mut Harness) {
+    ui.click("machines-add");
+    ui.wait_until("the form to add a machine", |window, _, _| {
+        is_visible(window, "add-machine")
+    });
+}
+
+/// Shows settings sync in the Machines page's inspector.
+pub(super) fn open_sync(ui: &mut Harness) {
+    ui.click("machines-sync");
+    ui.wait_until("settings sync", |window, _, _| {
+        is_visible(window, "machine-picker-from")
+    });
+}
+
+/// The page lists this machine first, then the others as the settings
+/// do, each saying how it is doing in the page's words. The inspector
+/// shows this machine until another row is picked, then that one; Sync
+/// settings and Add machine take it over from the toolbar, and removing
+/// the machine shown brings this machine back.
+#[test]
+fn the_list_picks_the_machine_the_inspector_shows() {
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
+    let DaemonTarget::Socket(remote_socket) = remote.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    let mut settings = Settings::default();
+    // "gone" has no daemon to reach.
+    settings.machines = vec![RemoteMachine::new("box"), RemoteMachine::new("gone")];
+    let mut ui = Harness::open_with(
+        "machine-list",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            remote_sockets: vec![("box".to_owned(), remote_socket)],
+            ..Machines::default()
+        },
+    );
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    let says = |window: &Window, id: &'static str| {
+        window
+            .try_find(id)
+            .and_then(|state| state.label().map(str::to_owned))
+    };
+    ui.wait_until("each machine's state", |window, _, _| {
+        says(window, "machine-state-local").as_deref() == Some("Online")
+            && says(window, "machine-state-box").as_deref() == Some("Online")
+            && says(window, "machine-state-gone").as_deref() == Some("Unreachable")
+    });
+    ui.act(|window, _| {
+        let tops: Vec<_> = ["machine-row-local", "machine-row-box", "machine-row-gone"]
+            .map(|id| window.find(id).bounds().top())
+            .into();
+        assert!(
+            tops.is_sorted(),
+            "this machine first, then the settings' order: {tops:?}"
+        );
+        assert_eq!(window.find("machine-row-local").checked(), Some(true));
+        assert!(
+            is_visible(window, "machine-name-local"),
+            "this machine by default"
+        );
+        assert!(!is_visible(window, "machine-name-box"));
+        assert!(
+            !is_visible(window, "remove-machine-local"),
+            "this machine stays"
+        );
+    });
+    ui.shot("local");
+
+    inspect_machine(&mut ui, "box");
+    ui.act(|window, _| {
+        assert_eq!(window.find("machine-row-box").checked(), Some(true));
+        assert_eq!(window.find("machine-row-local").checked(), Some(false));
+        assert!(!is_visible(window, "machine-name-local"));
+        assert_eq!(
+            window.find("machine-reached-box").label(),
+            Some("ssh"),
+            "box's own settings"
+        );
+        assert_eq!(
+            says(window, "machine-head-state-box").as_deref(),
+            Some("Online")
+        );
+    });
+    ui.shot("box");
+
+    open_sync(&mut ui);
+    ui.act(|window, _| {
+        assert_eq!(window.find("machines-sync").checked(), Some(true));
+        assert_eq!(window.find("machine-row-box").checked(), Some(false));
+        assert!(!is_visible(window, "machine-name-box"));
+    });
+    ui.shot("sync");
+    open_add_machine(&mut ui);
+    ui.act(|window, _| {
+        assert_eq!(window.find("machines-add").checked(), Some(true));
+        assert_eq!(window.find("machines-sync").checked(), Some(false));
+    });
+
+    inspect_machine(&mut ui, "box");
+    ui.click("remove-machine-box");
+    ui.wait_until("box gone, and this machine shown", |window, _, _| {
+        !is_visible(window, "machine-row-box") && is_visible(window, "machine-name-local")
+    });
+    ui.cx.update(|cx| {
+        let ids: Vec<String> = cx
+            .global::<Settings>()
+            .machines
+            .iter()
+            .map(|machine| machine.id.to_string())
+            .collect();
+        assert_eq!(ids, ["gone"]);
+    });
+}
 
 /// Each machine's fields on the Machines page carry a name, and an element
 /// ID, of their own that says which machine they belong to, so a screen
@@ -29,20 +162,28 @@ fn each_machines_fields_are_named_after_it() {
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
-    ui.wait_until("the Machines page", |window, _, _| {
-        is_visible(window, "new-machine-host")
+    ui.wait_until("this machine's fields", |window, _, _| {
+        is_visible(window, "machine-name-local")
     });
+    ui.act(|window, _| {
+        assert_named(
+            window,
+            &[
+                ("Name on local", "machine-name-local"),
+                ("Clone folder on local", "machine-clone-folder-local"),
+            ],
+        );
+    });
+    open_add_machine(&mut ui);
     ui.click("new-machine-host");
     ui.act(|window, cx| window.input("box", cx));
     ui.click("add-machine");
-    ui.wait_until("the box's fields", |window, _, _| {
+    ui.wait_until("the box's fields, in the inspector", |window, _, _| {
         is_visible(window, "remove-machine-box")
     });
     ui.shot("added");
 
     let named = [
-        ("Name on local", "machine-name-local"),
-        ("Clone folder on local", "machine-clone-folder-local"),
         ("Name on box", "machine-name-box"),
         ("Icon on box", "machine-icon-box"),
         ("Rho path on box", "machine-rho-box"),
@@ -67,6 +208,7 @@ fn each_machines_fields_are_named_after_it() {
     });
 
     // This machine's name, emptied, goes back to "local", setting and field.
+    inspect_machine(&mut ui, "local");
     click_label(&mut ui, "Name on local");
     ui.act(|window, cx| {
         window.press("secondary-a", cx);
@@ -80,29 +222,7 @@ fn each_machines_fields_are_named_after_it() {
     });
 
     // The box takes this machine's label: each then adds its ID.
-    click_label(&mut ui, "Name on box");
-    ui.act(|window, cx| window.input("local", cx));
-    ui.cx.update(|cx| {
-        let label = cx
-            .global::<Settings>()
-            .machine("box")
-            .map(|box_| box_.label.clone());
-        assert_eq!(label.as_deref(), Some("local"));
-    });
-    ui.frame();
-    ui.act(|window, _| {
-        assert_named(
-            window,
-            &[
-                (
-                    "Clone folder on local (local)",
-                    "machine-clone-folder-local",
-                ),
-                ("Clone folder on local (box)", "machine-clone-folder-box"),
-                ("Remove local (box)", "remove-machine-box"),
-            ],
-        );
-    });
+    share_the_local_label(&mut ui);
 
     open_settings_page(&mut ui, "About");
     ui.wait_until(
@@ -119,6 +239,41 @@ fn each_machines_fields_are_named_after_it() {
                 ("Stop on local (local)", "about-stop-local"),
                 ("Stop on local (box)", "about-stop-box"),
             ],
+        );
+    });
+}
+
+/// Names box as this machine is named, "local": each machine's controls
+/// then add its ID to their names.
+fn share_the_local_label(ui: &mut Harness) {
+    inspect_machine(ui, "box");
+    click_label(ui, "Name on box");
+    ui.act(|window, cx| window.input("local", cx));
+    ui.cx.update(|cx| {
+        let label = cx
+            .global::<Settings>()
+            .machine("box")
+            .map(|box_| box_.label.clone());
+        assert_eq!(label.as_deref(), Some("local"));
+    });
+    ui.frame();
+    ui.act(|window, _| {
+        assert_named(
+            window,
+            &[
+                ("Clone folder on local (box)", "machine-clone-folder-box"),
+                ("Remove local (box)", "remove-machine-box"),
+            ],
+        );
+    });
+    inspect_machine(ui, "local");
+    ui.act(|window, _| {
+        assert_named(
+            window,
+            &[(
+                "Clone folder on local (local)",
+                "machine-clone-folder-local",
+            )],
         );
     });
 }
@@ -150,6 +305,7 @@ fn a_machines_icon_is_chosen_from_its_name_field() {
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    inspect_machine(&mut ui, "box");
     // 100 last: the rest of the test runs at the default.
     for percent in [80, 150, 100] {
         set_ui_scale(&mut ui, percent);

@@ -1,7 +1,7 @@
-//! The Sync group at the end of the Machines page: a From and a To machine,
+//! Settings sync in the Machines page's inspector: a From and a To machine,
 //! what differs between them by kind, checked for the next sync, and what
 //! the last sync or revert came to. [`crate::settings_sync`] holds it all;
-//! this draws it. A group and its rows draw from their fields alone, so a
+//! this draws it. A section and its rows draw from their fields alone, so a
 //! kind `rho_ui_core::sync` adds shows up with no change here.
 
 use std::collections::BTreeSet;
@@ -11,19 +11,23 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    setting::{SettingField, SettingGroup, SettingItem},
-    v_flex, Disableable as _, Sizable as _,
+    setting::RenderOptions,
+    v_flex, Disableable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Axis, Context, Entity, IntoElement as _, ParentElement as _, SharedString, Styled as _,
-    Subscription,
+    div, AnyElement, App, Context, Entity, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, Subscription,
 };
-use rho_ui_core::sync::{Action, Group, Offer, RevertRow, RevertState, Row, RowKey, RowState};
+use rho_ui_core::sync::{
+    Action, Group, Offer, RevertRow, RevertState, Row as SyncRow, RowKey, RowState,
+};
 use rho_ui_core::{AuthStatus, AuthSummary};
 
-use super::{described, machine_dropdown, status_mark, value, Mark, SettingsView, Tone};
+use super::rows::{section, Row};
+use super::SettingsView;
 use crate::design::space;
+use crate::settings_view::{status_mark, MachineDropdown, Mark, Tone};
 use crate::{
     auths::Auths,
     machines::{self, DaemonAction, MachineId, Machines},
@@ -32,9 +36,9 @@ use crate::{
     sign_in,
 };
 
-/// The group's own state: the app's sync, which outlives the dialog, and
-/// the machines' sign-ins, for the rows that sign the target in.
-pub(super) struct SyncFields {
+/// Sync's own state: the app's sync, which outlives the dialog, and the
+/// machines' sign-ins, for the rows that sign the target in.
+pub(in crate::settings_view) struct SyncFields {
     sync: Entity<SettingsSync>,
     auths: Entity<Auths>,
     _subscriptions: [Subscription; 2],
@@ -43,7 +47,7 @@ pub(super) struct SyncFields {
 impl SyncFields {
     /// Opens the sync on the page, and reads again once a machine it
     /// waits on connects.
-    pub(super) fn new(
+    pub(in crate::settings_view) fn new(
         machines: &Entity<Machines>,
         rho_settings: &Entity<RhoSettings>,
         auths: &Entity<Auths>,
@@ -68,44 +72,43 @@ fn row_id(part: &str, key: &RowKey) -> SharedString {
     format!("{part}-{}-{}", key.kind.id(), key.id).into()
 }
 
+/// Nothing, as a row's control: the row says it all.
+fn nothing() -> AnyElement {
+    div().into_any_element()
+}
+
 impl SettingsView {
-    /// The Sync group, and below it the groups of what differs, or of what
-    /// a revert would undo.
-    pub(super) fn sync_groups(&self, cx: &mut Context<'_, Self>) -> Vec<SettingGroup> {
+    /// The Sync section, and below it the sections of what differs, or of
+    /// what a revert would undo.
+    pub(super) fn sync_sections(&self, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
         let entity = self.sync.sync.clone();
         let sync = entity.read(cx);
         let machines = self.machine_list.read(cx);
-        let mut head = SettingGroup::new().title("Sync");
+        let head = |rows: Vec<AnyElement>| {
+            section("sync", Some("Sync settings".into()), rows).into_any_element()
+        };
         let Some(to) = sync.to().cloned() else {
-            return vec![head.item(SettingItem::new(
-                "Machines",
-                value("No other machines", Tone::Muted),
-            ))];
+            let none = Tone::Muted.text("No other machines", cx);
+            return vec![head(vec![Row::new("Machines", none).into_any_element()])];
         };
         let target = machines.label(&to);
         let busy = sync.busy();
-        head = head
-            .item(machine_item(
+        let mut rows = vec![
+            machine_row(
                 "From",
                 machines,
                 sync.from(),
                 &entity,
                 SettingsSync::pick_from,
                 busy,
-            ))
-            .item(machine_item(
-                "To",
-                machines,
-                &to,
-                &entity,
-                SettingsSync::pick_to,
-                busy,
-            ))
-            .item(compare_item(sync, machines, &to, &entity));
-        head = head.items(banners(sync, &target, &entity, &self.machine_list, cx));
-        let mut groups = vec![head];
+            ),
+            machine_row("To", machines, &to, &entity, SettingsSync::pick_to, busy),
+            compare_row(sync, machines, &to, &entity),
+        ];
+        rows.extend(banners(sync, &target, &entity, &self.machine_list, cx));
+        let mut sections = vec![head(rows)];
         if let Some(revert) = sync.revert() {
-            groups.push(revert_group(revert, sync, &target, &entity, cx));
+            sections.push(revert_section(revert, sync, &target, &entity, cx));
         } else if let Compare::Ready { diff, checked } = sync.compare() {
             let on = Target {
                 machine: &to,
@@ -113,41 +116,41 @@ impl SettingsView {
                 auths: &self.sync.auths,
             };
             for group in &diff.groups {
-                groups.push(diff_group(group, checked, &on, &entity, cx));
+                sections.push(diff_section(group, checked, &on, &entity, cx));
             }
             let selected = diff.plan(checked).len();
-            groups.push(submit_group(selected, sync.busy(), &target, &entity));
+            sections.push(submit_section(selected, sync.busy(), &target, &entity));
         }
-        groups
+        sections
     }
 }
 
 /// The picker of the From or To machine.
-fn machine_item(
+fn machine_row(
     title: &'static str,
     machines: &Machines,
     shown: &MachineId,
     sync: &Entity<SettingsSync>,
     pick: fn(&mut SettingsSync, MachineId, &mut Context<'_, SettingsSync>),
     busy: Option<&Busy>,
-) -> SettingItem {
+) -> AnyElement {
     let sync = sync.clone();
-    SettingItem::new(
-        title,
-        machine_dropdown(title, machines, shown, move |machine, cx| {
-            sync.update(cx, |sync, cx| pick(sync, machine, cx));
-        }),
-    )
-    .disabled(busy.is_some())
+    let dropdown = MachineDropdown::new(title, machines, shown, move |machine, cx| {
+        sync.update(cx, |sync, cx| pick(sync, machine, cx));
+    });
+    let options = RenderOptions::new().with_disabled(busy.is_some());
+    Row::new(title, dropdown.button(&options))
+        .when(busy.is_some(), Row::disabled)
+        .into_any_element()
 }
 
 /// What the comparison stands at, with Swap and Re-read.
-fn compare_item(
+fn compare_row(
     sync: &SettingsSync,
     machines: &Machines,
     to: &MachineId,
     entity: &Entity<SettingsSync>,
-) -> SettingItem {
+) -> AnyElement {
     let summary = match sync.compare() {
         Compare::Idle => [sync.from(), to]
             .into_iter()
@@ -177,30 +180,27 @@ fn compare_item(
     };
     let idle = sync.busy().is_none();
     let (swap, reread) = (entity.clone(), entity.clone());
-    let field = SettingField::render(move |options, _, _| {
-        let (swap, reread) = (swap.clone(), reread.clone());
-        h_flex()
-            .gap_2()
-            .child(
-                Button::new("sync-swap")
-                    .outline()
-                    .with_size(options.size())
-                    .icon(Lucide::ArrowLeftRight)
-                    .label("Swap")
-                    .disabled(!idle)
-                    .on_click(move |_, _, cx| swap.update(cx, SettingsSync::swap)),
-            )
-            .child(
-                Button::new("sync-reread")
-                    .outline()
-                    .with_size(options.size())
-                    .icon(Lucide::RotateCw)
-                    .label("Re-read")
-                    .disabled(!idle)
-                    .on_click(move |_, _, cx| reread.update(cx, SettingsSync::reread)),
-            )
-    });
-    SettingItem::new("Differences", field).description(summary)
+    let buttons = h_flex()
+        .gap_2()
+        .child(
+            Button::new("sync-swap")
+                .outline()
+                .icon(Lucide::ArrowLeftRight)
+                .label("Swap")
+                .disabled(!idle)
+                .on_click(move |_, _, cx| swap.update(cx, SettingsSync::swap)),
+        )
+        .child(
+            Button::new("sync-reread")
+                .outline()
+                .icon(Lucide::RotateCw)
+                .label("Re-read")
+                .disabled(!idle)
+                .on_click(move |_, _, cx| reread.update(cx, SettingsSync::reread)),
+        );
+    Row::new("Differences", buttons)
+        .description(Some(summary))
+        .into_any_element()
 }
 
 /// The last run's outcome and Revert, a line with Retry per row that
@@ -212,48 +212,49 @@ fn banners(
     entity: &Entity<SettingsSync>,
     machine_list: &Entity<Machines>,
     cx: &App,
-) -> Vec<SettingItem> {
+) -> Vec<AnyElement> {
     let busy = sync.busy();
     let revertible = sync.revertible(cx);
     let outcome = sync
         .outcome()
         .filter(|outcome| Some(&outcome.target) == sync.to());
-    let mut items = Vec::new();
+    let mut rows = Vec::new();
     let title = outcome
         .and_then(|outcome| outcome_title(outcome, target))
         .or_else(|| revertible.map(|at| (format!("Last sync to {target} · {}", clock(at)), None)));
     if let Some((title, stopped)) = title {
         let revert = revertible.map(|_| {
-            let (entity, busy) = (entity.clone(), busy.cloned());
-            SettingField::render(move |options, _, _| {
-                let entity = entity.clone();
-                Button::new("sync-revert")
-                    .outline()
-                    .with_size(options.size())
-                    .icon(Lucide::Undo2)
-                    .label("Revert")
-                    .loading(busy == Some(Busy::Reverting))
-                    .disabled(busy.is_some())
-                    .on_click(move |_, _, cx| entity.update(cx, SettingsSync::start_revert))
-            })
+            let entity = entity.clone();
+            Button::new("sync-revert")
+                .outline()
+                .icon(Lucide::Undo2)
+                .label("Revert")
+                .loading(busy == Some(&Busy::Reverting))
+                .disabled(busy.is_some())
+                .on_click(move |_, _, cx| entity.update(cx, SettingsSync::start_revert))
+                .into_any_element()
         });
-        let field = revert.unwrap_or_else(|| value("", Tone::Muted));
-        items.push(described(SettingItem::new(title, field), stopped));
+        let control = revert.unwrap_or_else(nothing);
+        rows.push(
+            Row::new(title, control)
+                .description(stopped)
+                .into_any_element(),
+        );
     }
     let Some(outcome) = outcome else {
-        return items;
+        return rows;
     };
     let (failed, restart) = match &outcome.ran {
         Ran::Unread(why) => {
-            items.push(unwritten_item(outcome.kind, why.clone(), target));
-            return items;
+            rows.push(unwritten_row(outcome.kind, why.clone(), target));
+            return rows;
         }
         Ran::Written {
             failed, restart, ..
         } => {
             if outcome.ran.stop() == Some(Stop::Before) {
                 let why = "It changed since it was read.".to_owned();
-                items.push(unwritten_item(outcome.kind, why, target));
+                rows.push(unwritten_row(outcome.kind, why, target));
             }
             (failed, restart)
         }
@@ -264,47 +265,42 @@ fn banners(
     };
     for failure in failed {
         let key = failure.item.key().clone();
-        let (entity, busy) = (entity.clone(), busy.cloned());
-        let field = SettingField::render(move |options, _, _| {
-            let (entity, key) = (entity.clone(), key.clone());
-            let retrying = busy.as_ref() == Some(&Busy::Retrying(key.clone()));
-            Button::new(row_id("sync-retry", &key))
-                .outline()
-                .with_size(options.size())
-                .label("Retry")
-                .loading(retrying)
-                .disabled(busy.is_some())
-                .on_click(move |_, _, cx| entity.update(cx, |sync, cx| sync.retry(&key, cx)))
-        });
+        let retrying = busy == Some(&Busy::Retrying(key.clone()));
+        let entity = entity.clone();
+        let retry = Button::new(row_id("sync-retry", &key))
+            .outline()
+            .label("Retry")
+            .loading(retrying)
+            .disabled(busy.is_some())
+            .on_click(move |_, _, cx| entity.update(cx, |sync, cx| sync.retry(&key, cx)));
         let title = format!("{} didn't {verb}", failure.item.label());
-        items.push(SettingItem::new(title, field).description(failure.reason.clone()));
+        rows.push(
+            Row::new(title, retry)
+                .description(Some(failure.reason.clone()))
+                .into_any_element(),
+        );
     }
     if !restart.is_empty() {
-        items.push(restart_item(restart, &outcome.target, target, machine_list));
+        rows.push(restart_row(restart, &outcome.target, target, machine_list));
     }
-    items
+    rows
 }
 
 /// One prompt to restart `machine`, `target`, for the settings that apply
 /// only then.
-fn restart_item(
+fn restart_row(
     restart: &[String],
     machine: &MachineId,
     target: &str,
     machine_list: &Entity<Machines>,
-) -> SettingItem {
+) -> AnyElement {
     let (machines, machine) = (machine_list.clone(), machine.clone());
-    let label = SharedString::from(format!("Restart {target}…"));
-    let field = SettingField::render(move |options, _, _| {
-        let (machines, machine) = (machines.clone(), machine.clone());
-        Button::new("sync-restart")
-            .outline()
-            .with_size(options.size())
-            .label(label.clone())
-            .on_click(move |_, _, cx| {
-                machines::ask(&machines, DaemonAction::Restart(machine.clone()), cx);
-            })
-    });
+    let button = Button::new("sync-restart")
+        .outline()
+        .label(format!("Restart {target}…"))
+        .on_click(move |_, _, cx| {
+            machines::ask(&machines, DaemonAction::Restart(machine.clone()), cx);
+        });
     let title = format!(
         "{} {} once {target}'s Rho restarts",
         restart.join(", "),
@@ -314,16 +310,18 @@ fn restart_item(
             "apply"
         },
     );
-    SettingItem::new(title, field)
+    Row::new(title, button).into_any_element()
 }
 
 /// Why a run wrote nothing.
-fn unwritten_item(kind: RunKind, why: String, target: &str) -> SettingItem {
+fn unwritten_row(kind: RunKind, why: String, target: &str) -> AnyElement {
     let title = match kind {
         RunKind::Sync => format!("Nothing was synced to {target}"),
         RunKind::Revert => format!("Nothing was reverted on {target}"),
     };
-    SettingItem::new(title, value("", Tone::Muted)).description(why)
+    Row::new(title, nothing())
+        .description(Some(why))
+        .into_any_element()
 }
 
 /// What the last run wrote, as its banner's title, with what a run that
@@ -365,13 +363,13 @@ struct Target<'a> {
 }
 
 /// One kind's rows, under a header that checks or unchecks them all.
-fn diff_group(
+fn diff_section(
     group: &Group,
     checked: &BTreeSet<RowKey>,
     target: &Target<'_>,
     entity: &Entity<SettingsSync>,
     cx: &App,
-) -> SettingGroup {
+) -> AnyElement {
     let copyable: Vec<&RowKey> = group
         .rows
         .iter()
@@ -385,118 +383,114 @@ fn diff_group(
     let all = !copyable.is_empty() && selected == copyable.len();
     let mixed = selected > 0 && !all;
     let kind = group.kind;
-    let header_field = if copyable.is_empty() {
-        value("", Tone::Muted)
+    let header_control = if copyable.is_empty() {
+        nothing()
     } else {
         let entity = entity.clone();
-        let title = kind.title();
-        SettingField::render(move |options, _, _| {
-            let entity = entity.clone();
-            Checkbox::new(SharedString::from(format!("sync-group-{}", kind.id())))
-                .with_size(options.size())
-                .accessibility_label(format!("Sync all {title}"))
-                .checked(all)
-                .indeterminate(mixed)
-                .on_click(move |_, _, cx| entity.update(cx, |sync, cx| sync.toggle_group(kind, cx)))
-        })
+        Checkbox::new(SharedString::from(format!("sync-group-{}", kind.id())))
+            .accessibility_label(format!("Sync all {}", kind.title()))
+            .checked(all)
+            .indeterminate(mixed)
+            .on_click(move |_, _, cx| entity.update(cx, |sync, cx| sync.toggle_group(kind, cx)))
+            .into_any_element()
     };
     let differ = group.rows.len();
-    let header = SettingItem::new(kind.title(), header_field)
-        .description(format!("{differ} differ · {selected} selected"));
+    let header = Row::new(kind.title(), header_control)
+        .description(Some(format!("{differ} differ · {selected} selected")))
+        .into_any_element();
     let rows = group
         .rows
         .iter()
-        .map(|row| row_item(row, checked, target, entity, cx));
-    SettingGroup::new().item(header).items(rows)
+        .map(|row| sync_row(row, checked, target, entity, cx));
+    section(
+        SharedString::from(format!("sync-kind-{}", kind.id())),
+        None,
+        std::iter::once(header).chain(rows),
+    )
+    .into_any_element()
 }
 
 /// One row: its check, or why it can't be copied, under what it changes;
 /// for a row that offers it, what signs the target in instead.
-fn row_item(
-    row: &Row,
+fn sync_row(
+    row: &SyncRow,
     checked: &BTreeSet<RowKey>,
     target: &Target<'_>,
     entity: &Entity<SettingsSync>,
     cx: &App,
-) -> SettingItem {
+) -> AnyElement {
     let checked = checked.contains(&row.key);
     let id = row_id("sync-row", &row.key);
     let label = row.label.clone();
-    let lines = row_lines(row, target.label);
+    let lines = Some(row_lines(row, target.label).join("\n"));
     let offered = row.offer.as_ref().and_then(|offer| match offer {
         Offer::SignIn { auth } => {
             let profile = target.auths.read(cx).profile(target.machine, auth)?;
-            Some(sign_in_item(row, profile, target, cx))
+            Some(sign_in_row(row, profile, target, cx))
         }
     });
-    if let Some(item) = offered {
-        return item.description(lines.join("\n"));
+    if let Some(row) = offered {
+        return row.description(lines).into_any_element();
     }
-    let field = match row.state() {
-        RowState::CantCopy(_) => SettingField::render(move |_, _, cx| {
-            status_mark(
-                id.clone(),
-                format!("{label}: can't copy"),
-                Mark::Off,
-                "Can't copy",
-                cx,
-            )
-        }),
+    let control = match row.state() {
+        RowState::CantCopy(_) => status_mark(
+            id,
+            format!("{label}: can't copy"),
+            Mark::Off,
+            "Can't copy",
+            cx,
+        )
+        .into_any_element(),
         RowState::Checked | RowState::Unchecked => {
             let (entity, key) = (entity.clone(), row.key.clone());
-            SettingField::render(move |options, _, _| {
-                let (entity, key) = (entity.clone(), key.clone());
-                Checkbox::new(id.clone())
-                    .with_size(options.size())
-                    .accessibility_label(format!("Sync {label}"))
-                    .checked(checked)
-                    .on_click(move |_, _, cx| entity.update(cx, |sync, cx| sync.toggle(&key, cx)))
-            })
+            Checkbox::new(id)
+                .accessibility_label(format!("Sync {label}"))
+                .checked(checked)
+                .on_click(move |_, _, cx| entity.update(cx, |sync, cx| sync.toggle(&key, cx)))
+                .into_any_element()
         }
     };
-    SettingItem::new(row.label.clone(), field).description(lines.join("\n"))
+    Row::new(row.label.clone(), control)
+        .description(lines)
+        .into_any_element()
 }
 
 /// A row whose profile signs in on the target instead: Sign in, the login's
 /// page and code while it waits, then that it signed in.
-fn sign_in_item(row: &Row, profile: &AuthSummary, target: &Target<'_>, cx: &App) -> SettingItem {
+fn sign_in_row(row: &SyncRow, profile: &AuthSummary, target: &Target<'_>, cx: &App) -> Row {
     let ids = row_id("sync-sign-in", &row.key).to_string();
-    let logging_in = target
-        .auths
+    let auths = target.auths;
+    let logging_in = auths
         .read(cx)
         .login(target.machine)
         .is_some_and(|login| login.auth == profile.auth);
-    let (auths, machine, profile) = (
-        target.auths.clone(),
-        target.machine.clone(),
-        profile.clone(),
-    );
-    let field = SettingField::render(move |options, _, cx| {
-        let controls = if profile.status == AuthStatus::SignedIn {
-            let label = format!("{}: signed in", profile.label);
-            status_mark(ids.clone().into(), label, Mark::Good, "Signed in", cx).into_any_element()
-        } else {
-            sign_in::controls(&ids, &auths, &machine, &profile, None, options.size(), cx)
-        };
-        let note = auths.read(cx).note(&machine, &profile.auth).cloned();
-        v_flex()
-            .gap(space::PART)
-            .child(controls)
-            .when_some(note.as_ref(), |this, note| {
-                this.child(sign_in::note_line(&ids, note, cx))
-            })
-    });
-    let item = SettingItem::new(row.label.clone(), field);
-    if logging_in {
-        item.layout(Axis::Vertical)
+    let controls = if profile.status == AuthStatus::SignedIn {
+        let label = format!("{}: signed in", profile.label);
+        status_mark(ids.clone().into(), label, Mark::Good, "Signed in", cx).into_any_element()
     } else {
-        item
-    }
+        sign_in::controls(
+            &ids,
+            auths,
+            target.machine,
+            profile,
+            None,
+            Size::default(),
+            cx,
+        )
+    };
+    let note = auths.read(cx).note(target.machine, &profile.auth).cloned();
+    let control = v_flex()
+        .gap(space::PART)
+        .child(controls)
+        .when_some(note.as_ref(), |this, note| {
+            this.child(sign_in::note_line(&ids, note, cx))
+        });
+    Row::new(row.label.clone(), control).when(logging_in, Row::vertical)
 }
 
 /// What a row says under its label: what syncing it changes, and what
 /// stands in its way.
-fn row_lines(row: &Row, target: &str) -> Vec<String> {
+fn row_lines(row: &SyncRow, target: &str) -> Vec<String> {
     let missing = String::new;
     let source = row.source.clone().unwrap_or_else(missing);
     let there = row.target.clone().unwrap_or_else(missing);
@@ -516,70 +510,64 @@ fn row_lines(row: &Row, target: &str) -> Vec<String> {
 }
 
 /// The Sync button, under what it writes.
-fn submit_group(
+fn submit_section(
     selected: usize,
     busy: Option<&Busy>,
     target: &str,
     entity: &Entity<SettingsSync>,
-) -> SettingGroup {
-    let label = SharedString::from(format!("Sync {selected} to {target}"));
-    let (entity, busy) = (entity.clone(), busy.cloned());
-    let field = SettingField::render(move |options, _, _| {
-        let entity = entity.clone();
-        Button::new("sync-submit")
-            .primary()
-            .with_size(options.size())
-            .label(label.clone())
-            .loading(busy == Some(Busy::Syncing))
-            .disabled(selected == 0 || busy.is_some())
-            .on_click(move |_, _, cx| entity.update(cx, SettingsSync::sync))
-    });
-    SettingGroup::new().item(SettingItem::new("Sync", field))
+) -> AnyElement {
+    let entity = entity.clone();
+    let button = Button::new("sync-submit")
+        .primary()
+        .label(format!("Sync {selected} to {target}"))
+        .loading(busy == Some(&Busy::Syncing))
+        .disabled(selected == 0 || busy.is_some())
+        .on_click(move |_, _, cx| entity.update(cx, SettingsSync::sync));
+    section(
+        "sync-submit-section",
+        None,
+        [Row::new("Sync", button).into_any_element()],
+    )
+    .into_any_element()
 }
 
 /// What the target changed since the sync, each kept unless checked, and
 /// Revert for the rest.
-fn revert_group(
+fn revert_section(
     revert: &Revert,
     sync: &SettingsSync,
     target: &str,
     entity: &Entity<SettingsSync>,
     cx: &App,
-) -> SettingGroup {
+) -> AnyElement {
     let changed: Vec<&RevertRow> = revert.review.changed().collect();
     let at = sync.revertible(cx).map_or_default(clock);
-    let header = SettingItem::new(
+    let header = Row::new(
         format!(
             "{target} changed {} of these since the sync at {at}",
             changed.len()
         ),
-        value("Kept as they are now", Tone::Muted),
-    );
+        Tone::Muted.text("Kept as they are now", cx),
+    )
+    .into_any_element();
     let rows = changed.into_iter().map(|row| {
         let id = row_id("sync-revert-row", &row.key);
         let label = row.label.clone();
-        let (field, reason) = match &row.state {
-            RevertState::Blocked(why) => (
-                SettingField::render(move |_, _, cx| {
-                    let text = format!("{label}: can't revert");
-                    status_mark(id.clone(), text, Mark::Off, "Can't revert", cx)
-                }),
-                Some(why.clone()),
-            ),
+        let (control, reason) = match &row.state {
+            RevertState::Blocked(why) => {
+                let text = format!("{label}: can't revert");
+                let mark = status_mark(id, text, Mark::Off, "Can't revert", cx);
+                (mark.into_any_element(), Some(why.clone()))
+            }
             RevertState::Changed | RevertState::Unchanged => {
                 let (entity, key) = (entity.clone(), row.key.clone());
-                let checked = revert.anyway.contains(&row.key);
-                let field = SettingField::render(move |options, _, _| {
-                    let (entity, key) = (entity.clone(), key.clone());
-                    Checkbox::new(id.clone())
-                        .with_size(options.size())
-                        .accessibility_label(format!("Revert {label} anyway"))
-                        .checked(checked)
-                        .on_click(move |_, _, cx| {
-                            entity.update(cx, |sync, cx| sync.toggle_anyway(&key, cx));
-                        })
-                });
-                (field, None)
+                let checkbox = Checkbox::new(id)
+                    .accessibility_label(format!("Revert {label} anyway"))
+                    .checked(revert.anyway.contains(&row.key))
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |sync, cx| sync.toggle_anyway(&key, cx));
+                    });
+                (checkbox.into_any_element(), None)
             }
         };
         let values = format!(
@@ -587,38 +575,39 @@ fn revert_group(
             row.synced, row.now, row.before
         );
         let lines: Vec<String> = std::iter::once(values).chain(reason).collect();
-        SettingItem::new(row.label.clone(), field).description(lines.join("\n"))
+        Row::new(row.label.clone(), control)
+            .description(Some(lines.join("\n")))
+            .into_any_element()
     });
     let count = revert.review.plan(&revert.anyway).len();
-    let label = SharedString::from(if revert.anyway.is_empty() {
+    let label = if revert.anyway.is_empty() {
         format!("Revert the other {count}")
     } else {
         format!("Revert {count}")
-    });
+    };
     let busy = sync.busy().is_some();
     let (cancel, submit) = (entity.clone(), entity.clone());
-    let footer = SettingField::render(move |options, _, _| {
-        let (cancel, submit) = (cancel.clone(), submit.clone());
-        h_flex()
-            .gap_2()
-            .child(
-                Button::new("sync-revert-cancel")
-                    .outline()
-                    .with_size(options.size())
-                    .label("Cancel")
-                    .on_click(move |_, _, cx| cancel.update(cx, SettingsSync::cancel_revert)),
-            )
-            .child(
-                Button::new("sync-revert-submit")
-                    .danger()
-                    .with_size(options.size())
-                    .label(label.clone())
-                    .disabled(count == 0 || busy)
-                    .on_click(move |_, _, cx| submit.update(cx, SettingsSync::finish_revert)),
-            )
-    });
-    SettingGroup::new()
-        .item(header)
-        .items(rows)
-        .item(SettingItem::new("Revert", footer))
+    let footer = h_flex()
+        .gap_2()
+        .child(
+            Button::new("sync-revert-cancel")
+                .outline()
+                .label("Cancel")
+                .on_click(move |_, _, cx| cancel.update(cx, SettingsSync::cancel_revert)),
+        )
+        .child(
+            Button::new("sync-revert-submit")
+                .danger()
+                .label(label)
+                .disabled(count == 0 || busy)
+                .on_click(move |_, _, cx| submit.update(cx, SettingsSync::finish_revert)),
+        );
+    section(
+        "sync-revert-review",
+        None,
+        std::iter::once(header).chain(rows).chain(std::iter::once(
+            Row::new("Revert", footer).into_any_element(),
+        )),
+    )
+    .into_any_element()
 }
