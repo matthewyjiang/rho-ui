@@ -163,7 +163,8 @@ fn agents_list_by_section_and_an_override_saves_at_once() {
 /// One of the user's agent files opens as text: rho's refusal of text
 /// that defines no valid agent shows in the dialog and writes nothing,
 /// and the fixed text saves. Delete… deletes the file once the user
-/// confirms. Another's file opens read-only.
+/// confirms, and the built-in agent it shadowed shows in its place, saying
+/// so. Another's file opens read-only.
 #[test]
 fn an_agent_file_is_edited_as_text_and_deleted() {
     let mut ui = Harness::start("agents-settings-file", Script::default());
@@ -212,10 +213,23 @@ fn an_agent_file_is_edited_as_text_and_deleted() {
     click_label(&mut ui, "Delete…");
     shot_dialog(&mut ui, "Delete", "agents-delete");
     click_label(&mut ui, "Delete");
-    ui.wait_until("the row gone", |window, _, _| {
+    ui.wait_until("the file's row gone", |window, _, _| {
         window.try_find("agent-def-reviewer/edit").is_none()
     });
-    assert!(listed(&ui, "reviewer").is_none(), "the file is deleted");
+    reveal(&mut ui, "agent-def-reviewer/view");
+    ui.act(|window, _| {
+        let note = window.find("agent-def-reviewer/details-shown-0");
+        assert_eq!(
+            note.label(),
+            Some("The built-in agent of this name applies now."),
+            "the built-in reviewer in its place says so"
+        );
+    });
+    assert_eq!(
+        listed(&ui, "reviewer").map(|agent| agent.origin),
+        Some(rho_ui_core::AgentOrigin::BuiltIn),
+        "the file is deleted"
+    );
 }
 
 /// What New agent… sends.

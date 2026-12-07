@@ -14,14 +14,16 @@
 //! Given a workspace, its project has its own `deployer` too, in
 //! `.agents/agents`, which comes first: the fake trusts every project.
 //!
-//! A saved file must name its agent (`name: <id>`) and describe it
-//! (`description: ...`), else it is refused as `AgentInvalid`; its
-//! description is the row's then. With [`Script::agents`]
+//! A saved file must describe its agent (`description: ...`) and, as Rho
+//! 3.15 reads one, name it only by its file, with no `name` field, else it
+//! is refused as `AgentInvalid`; its description is the row's then. A
+//! user's agent hides a built-in one of its name, as Rho's `reviewer`,
+//! which a delete brings back. With [`Script::agents`]
 //! [`AgentMethods::Missing`] it is a daemon from before agents, which
 //! answers `MethodNotFound`.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash as _, Hasher as _},
     path::{Path, PathBuf},
 };
@@ -89,14 +91,18 @@ impl FakeAgents {
         Ok(())
     }
 
-    /// Every agent a session in `workspace` would load, overrides applied.
+    /// Every agent a session in `workspace` would load, overrides applied:
+    /// of those sharing an id, the first, as rho shows only the definition
+    /// that wins.
     pub(super) fn list(&mut self, workspace: Option<&Path>) -> Vec<AgentInfo> {
         let project = workspace.map_or_else(Vec::new, |workspace| {
             project(&mut self.projects, workspace).clone()
         });
+        let mut ids = BTreeSet::new();
         project
             .iter()
             .chain(&self.user)
+            .filter(|agent| ids.insert(agent.info.id.clone()))
             .map(|agent| self.with_override(&agent.info))
             .collect()
     }
@@ -188,7 +194,7 @@ impl FakeAgents {
         if revision(text) != params.revision {
             return Err(RpcError::new(
                 ErrorCode::ConfigConflict,
-                format!("{} changed since it was read", path.display()),
+                "agent file changed since editing began",
             ));
         }
         let field = |name: &str| {
@@ -198,16 +204,18 @@ impl FakeAgents {
                 .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
                 .map(|value| value.trim().to_owned())
         };
-        if field("name").as_deref() != Some(params.id.as_str()) {
+        // As Rho 3.15 reads a file: its name is the agent's id, and a
+        // `name` field is one it doesn't know.
+        if field("name").is_some() {
             return Err(RpcError::new(
                 ErrorCode::AgentInvalid,
-                format!("the file must define agent {}", params.id),
+                format!("{}: unknown field `name`", path.display()),
             ));
         }
         let Some(description) = field("description").filter(|it| !it.is_empty()) else {
             return Err(RpcError::new(
                 ErrorCode::AgentInvalid,
-                "description: an agent needs a description",
+                format!("{}: field 'description': is required", path.display()),
             ));
         };
         agent.info.description = description;
@@ -225,12 +233,25 @@ impl FakeAgents {
         }
         let path = agent.info.path.clone().unwrap_or_default();
         let id = params.id.clone();
-        let keep = |agents: &mut Vec<Agent>| agents.retain(|agent| agent.info.id != id);
-        keep(&mut self.user);
-        if let Some(workspace) = &params.workspace {
-            keep(project(&mut self.projects, workspace));
+        let origin = agent.info.origin;
+        let deleted = |agents: &mut Vec<Agent>| {
+            let at = agents
+                .iter()
+                .position(|agent| agent.info.id == id && agent.info.origin == origin);
+            at.map(|at| agents.remove(at))
+        };
+        if deleted(&mut self.user).is_none() {
+            if let Some(workspace) = &params.workspace {
+                deleted(project(&mut self.projects, workspace));
+            }
         }
-        Ok(AgentsFileDeleteResponse::new(path, None))
+        // The definition it shadowed, which wins now.
+        let revealed = self
+            .list(params.workspace.as_deref())
+            .into_iter()
+            .find(|agent| agent.id == id)
+            .map(|agent| agent.origin);
+        Ok(AgentsFileDeleteResponse::new(path, revealed))
     }
 }
 
@@ -256,9 +277,9 @@ fn info(id: &str, origin: AgentOrigin, access: AgentAccess, description: &str) -
     )
 }
 
-/// The text of a definition file of agent `id`.
-fn definition(id: &str, description: &str, body: &str) -> String {
-    format!("---\nname: {id}\ndescription: {description}\n---\n\n{body}\n")
+/// The text of an agent's definition file.
+fn definition(description: &str, body: &str) -> String {
+    format!("---\ndescription: {description}\n---\n\n{body}\n")
 }
 
 /// An agent of a file at `path`, with `description`.
@@ -274,7 +295,7 @@ fn file_agent(
     info.prompt = AgentPrompt::new(AgentPromptPolicy::Extend, body.to_owned());
     Agent {
         info,
-        text: Some(definition(id, description, body)),
+        text: Some(definition(description, body)),
     }
 }
 
@@ -313,6 +334,13 @@ fn user_agents() -> Vec<Agent> {
         "Compare two designs.",
     );
     architect.info.plugin = Some("pstack".to_owned());
+    // As rho reads `model: fake/small`: the provider stays in the model.
+    architect.info.model = AgentModel::new(
+        AgentModelPolicy::Prefer,
+        None,
+        Some("fake/small".to_owned()),
+        None,
+    );
     let mut critic = file_agent(
         "critic",
         (AgentOrigin::UserPlugin, AgentAccess::ReadOnly),
@@ -322,6 +350,24 @@ fn user_agents() -> Vec<Agent> {
     );
     critic.info.plugin = Some("pstack".to_owned());
     critic.info.runtime = AgentRuntime::ClaudeCli;
+    vec![reviewer, researcher, architect, critic]
+        .into_iter()
+        .chain(rhos_agents())
+        .collect()
+}
+
+/// Rho's own agents: built in, then internal.
+fn rhos_agents() -> [Agent; 6] {
+    // Rho's own reviewer, which the user's shadows, as Rho 3.15's does.
+    let builtin_reviewer = Agent {
+        info: info(
+            "reviewer",
+            AgentOrigin::BuiltIn,
+            AgentAccess::ReadOnly,
+            "Reviews a change.",
+        ),
+        text: Some(definition("Reviews a change.", "Review it.")),
+    };
     let explorer = Agent {
         info: info(
             "explorer",
@@ -330,7 +376,6 @@ fn user_agents() -> Vec<Agent> {
             "Reads code to answer a question.",
         ),
         text: Some(definition(
-            "explorer",
             "Reads code to answer a question.",
             "Search wide.",
         )),
@@ -346,12 +391,9 @@ fn user_agents() -> Vec<Agent> {
         info.accepts_claude_cli = claude;
         Agent { info, text: None }
     };
-    vec![
-        reviewer,
-        researcher,
-        architect,
-        critic,
+    [
         explorer,
+        builtin_reviewer,
         internal("advisor", "Advises the conversation's model.", true, true),
         internal(
             "compaction",

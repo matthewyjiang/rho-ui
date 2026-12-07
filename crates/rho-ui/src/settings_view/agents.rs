@@ -399,9 +399,11 @@ fn unset_model(agent: &AgentInfo) -> &'static str {
 }
 
 /// `agent`'s model, reasoning and runtime, as one line, where they say
-/// more than its picker does.
+/// more than its picker does: a plugin's agent's picker shows only "Agent
+/// default" for the model its definition names.
 fn model_line(agent: &AgentInfo) -> Option<String> {
     let model = match (&agent.model_override, agent.access) {
+        (None, AgentAccess::ModelOnly) => declared(&agent.model),
         // The picker shows it.
         (_, AgentAccess::Internal | AgentAccess::ModelOnly) => None,
         (Some(_), _) => Some(format!("{} (override)", model_text(agent))),

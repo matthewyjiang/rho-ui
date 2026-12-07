@@ -143,11 +143,18 @@ impl DetailedRow {
                 .w_full()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .children(
-                    self.all()
-                        .take(shown)
-                        .map(|line| div().w_full().min_w_0().truncate().child(line.clone())),
-                );
+                .children(self.all().take(shown).enumerate().map(|(ix, line)| {
+                    // `{id}-shown-{ix}`, labelled with the whole line, which
+                    // it may cut.
+                    div()
+                        .id(SharedString::from(format!("{}-shown-{ix}", self.id)))
+                        .test_support()
+                        .aria_label(line.clone())
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .child(line.clone())
+                }));
             if too_many {
                 details
             } else {
