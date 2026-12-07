@@ -1,10 +1,10 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# rho-ui
+# Rho UI
 
 The desktop app for [rho](https://github.com/matthewyjiang/rho). Run rho's coding-agent sessions in a window, on this machine and on any machine you reach over ssh. Sessions live in the rho daemon, so they keep running after you close the window, and sessions started in rho's terminal UI show up here too.
 
-![A session in rho-ui fixing a bug: the turn's tool calls and reply, beside its change in the Diff panel](docs/public/shots/work-steps.webp)
+![A session in Rho UI fixing a bug: the turn's tool calls and reply, beside its change in the Diff panel](docs/public/shots/work-steps.webp)
 
 ## Install
 
@@ -22,9 +22,9 @@ irm https://matthewyjiang.github.io/rho-ui/install.ps1 | iex
 
 The script installs the [latest release](https://github.com/matthewyjiang/rho-ui/releases/latest) after checking its checksum. Then open **Rho** from your app menu, or run `rho-ui`.
 
-- **rho:** rho-ui needs [rho](https://github.com/matthewyjiang/rho) 3 or later to run your sessions, and offers to install it on a machine without it. A remote machine, reached over ssh, needs rho 3.1 or later: see [Remote machines](https://matthewyjiang.github.io/rho-ui/guide/machines).
+- **rho:** Rho UI needs [rho](https://github.com/matthewyjiang/rho) 3 or later to run your sessions, and offers to install it on a machine without it. A remote machine, reached over ssh, needs rho 3.1 or later: see [Remote machines](https://matthewyjiang.github.io/rho-ui/guide/machines).
 - **Linux:** glibc 2.39 or later (Ubuntu 24.04, Debian 13 or newer), and Wayland or X11 with a working Vulkan driver.
-- **Updating:** rho-ui offers **Update** when a release is out. Running the script again updates it too.
+- **Updating:** Rho UI offers **Update** when a release is out. Running the script again updates it too.
 
 [Install](https://matthewyjiang.github.io/rho-ui/guide/install) has where each OS's install goes, how to install a release by hand (none of the builds is signed yet), and what to do on other platforms.
 
@@ -42,4 +42,4 @@ cargo xtask web && cargo run -p rho-ui -- serve   # the browser build
 cargo xtask dist                                  # a release build, web build inside
 ```
 
-[docs/architecture.md](docs/architecture.md) explains the crate layout and how rho-ui talks to the daemon, and [docs/testing.md](docs/testing.md) the tests. [AGENTS.md](AGENTS.md) has the rules for changes. The docs site's source is [docs/](docs/) (`npm run docs:dev` to preview).
+[docs/architecture.md](docs/architecture.md) explains the crate layout and how Rho UI talks to the daemon, and [docs/testing.md](docs/testing.md) the tests. [AGENTS.md](AGENTS.md) has the rules for changes. The docs site's source is [docs/](docs/) (`npm run docs:dev` to preview).
