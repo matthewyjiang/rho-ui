@@ -148,6 +148,8 @@ impl DeviceFields {
         let connected = cx.observe(rho_settings, |this, _, cx| this.follow_connections(cx));
         let poll = cx.spawn(async move |this, cx| loop {
             let polled = this.update(cx, |this, cx| {
+                // The first turn fills the table with the machines already
+                // connected as Settings opens, which the observer never saw.
                 this.follow_connections(cx);
                 for machine in this.machines.devices.due() {
                     this.read_devices(&machine, cx);
