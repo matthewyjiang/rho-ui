@@ -187,9 +187,9 @@ fn unpair_asks_then_removes_the_device() {
     });
 }
 
-/// A machine whose Rho is from before paired devices says to update it,
-/// and one with no bridge says how to set one up; Pair device… there
-/// says so once, in the pairing.
+/// Pair device… on a machine whose Rho is from before paired devices says
+/// to update it, and on one with no bridge that it isn't listening, with
+/// the daemon's words; each says so once, in the pairing.
 #[test]
 fn a_machine_that_cant_pair_says_why() {
     let local = FakeDaemon::start(Script {
@@ -219,22 +219,23 @@ fn a_machine_that_cant_pair_says_why() {
             .try_find(id)
             .and_then(|state| state.label().map(str::to_owned))
     };
+    // Nothing said until the user pairs a device there.
+    ui.wait_until("this machine read", |window, _, _| {
+        says(window, "machine-state-local").as_deref() == Some("Online")
+    });
+    ui.click("machines-pair");
     ui.wait_until("this machine's Rho too old", |window, _, _| {
-        says(window, "devices-problem-local").as_deref()
+        says(window, "pairing-problem-local").as_deref()
             == Some("Update Rho on local to pair devices.")
     });
 
     super::machines::inspect_machine(&mut ui, "box");
+    ui.click("machines-pair");
     ui.wait_until("box without a bridge", |window, _, _| {
-        says(window, "devices-problem-box").as_deref() == Some("box isn't listening for devices.")
+        says(window, "pairing-problem-box").as_deref() == Some("box isn't listening for devices.")
     });
     ui.shot("no-bridge");
-    ui.click("machines-pair");
-    ui.wait_until("the pairing says it", |window, _, _| {
-        is_visible(window, "pairing-new-box")
-    });
     ui.act(|window, _| {
-        assert!(is_visible(window, "pairing-problem-box"));
         assert!(!is_visible(window, "devices-problem-box"), "said once");
     });
 }

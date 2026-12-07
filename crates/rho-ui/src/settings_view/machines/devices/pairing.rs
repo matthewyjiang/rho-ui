@@ -93,14 +93,6 @@ impl Pairing {
             .any(|device| !code.before.contains(&device.device.name))
     }
 
-    /// Why it failed, if it did.
-    pub(super) fn failure(&self) -> Option<&Problem> {
-        match &self.minted {
-            Minted::Failed(problem) => Some(problem),
-            Minted::Waiting | Minted::Code(_) => None,
-        }
-    }
-
     /// Whether it is minting, or its code still works.
     fn working(&self, now: (Instant, SystemTime)) -> bool {
         match &self.minted {

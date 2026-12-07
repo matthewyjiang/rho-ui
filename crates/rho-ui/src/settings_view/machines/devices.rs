@@ -343,8 +343,10 @@ impl SettingsView {
                     device_row(machine, device, unpair, &view, cx)
                 }));
             }
-            // Said once, by the pairing, when it failed the same way.
-            Some(Read::Failed(problem)) if pairing.and_then(Pairing::failure) != Some(problem) => {
+            // A machine whose Rho serves no devices, or that has no bridge,
+            // says so once the user pairs a device there: most machines
+            // have none, and their devices go without saying.
+            Some(Read::Failed(problem @ Problem::Failed(_))) => {
                 let words = problem.words(&label, Doing::Read);
                 let id = SharedString::from(format!("devices-problem-{machine}"));
                 rows.push(problem_line(id, problem, words, cx));
