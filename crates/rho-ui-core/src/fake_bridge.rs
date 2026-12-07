@@ -11,6 +11,7 @@
 //! [`FakeBridge::stall`] makes every WebSocket open now go quiet both
 //! ways, as a link that went dark does, pongs included, while new ones
 //! work, as after a wifi handoff; [`FakeBridge::resume`] brings them back.
+//! [`FakeBridge::swallow`] has the daemon never answer one method.
 //!
 //! It pairs devices by one-time code as rho 3.12's does: `POST /pair`
 //! redeems a code [`FakeBridge::pairing_code`] minted, once, for a token of
@@ -73,6 +74,7 @@ pub struct FakeBridge {
     binary_frames: Arc<AtomicUsize>,
     asked: Arc<Mutex<Vec<String>>>,
     before_3_12: Arc<AtomicBool>,
+    swallowed: Arc<Mutex<Vec<String>>>,
     tokens: SharedTokens,
     _runtime: Runtime,
 }
@@ -99,12 +101,14 @@ impl FakeBridge {
         let binary_frames = Arc::new(AtomicUsize::new(0));
         let asked = Arc::default();
         let before_3_12 = Arc::default();
+        let swallowed = Arc::default();
         let tokens = Arc::new(Mutex::new(Tokens::new(token, DEVICE)));
         let rules = Arc::new(Rules {
             socket: socket.to_owned(),
             binary_frames: Arc::clone(&binary_frames),
             asked: Arc::clone(&asked),
             before_3_12: Arc::clone(&before_3_12),
+            swallowed: Arc::clone(&swallowed),
             tokens: Arc::clone(&tokens),
         });
         runtime.spawn(async move {
@@ -120,6 +124,7 @@ impl FakeBridge {
             binary_frames,
             asked,
             before_3_12,
+            swallowed,
             tokens,
             _runtime: runtime,
         }
@@ -145,6 +150,12 @@ impl FakeBridge {
     /// each hello it relays, and names no device on them.
     pub fn as_before_3_12(&self) {
         self.before_3_12.store(true, Ordering::Relaxed);
+    }
+
+    /// Has the daemon behind it never answer `method`, as one that hangs
+    /// on it: the bridge passes on no request naming it.
+    pub fn swallow(&self, method: &str) {
+        lock(&self.swallowed).push(method.to_owned());
     }
 
     /// How many messages naming `method` clients sent through it, over
@@ -255,8 +266,22 @@ struct Rules {
     asked: Arc<Mutex<Vec<String>>>,
     /// [`FakeBridge::as_before_3_12`].
     before_3_12: Arc<AtomicBool>,
+    /// [`FakeBridge::swallow`]: the methods it passes on no request of.
+    swallowed: Arc<Mutex<Vec<String>>>,
     /// The codes it minted, and the tokens it takes.
     tokens: SharedTokens,
+}
+
+impl Rules {
+    /// Whether it passes on no request naming `method`
+    /// ([`FakeBridge::swallow`]).
+    fn swallows(&self, method: Option<&str>) -> bool {
+        method.is_some_and(|method| {
+            lock(&self.swallowed)
+                .iter()
+                .any(|swallowed| swallowed == method)
+        })
+    }
 }
 
 /// Whether `host`, a `Host` header's value, names the host the bridge
@@ -325,6 +350,9 @@ async fn serve(tcp: TcpStream, rules: Arc<Rules>, mut darkness: watch::Receiver<
                         .unwrap_or_default();
                     let method = message.get("method").and_then(|method| method.as_str());
                     lock(&rules.asked).extend(method.map(str::to_owned));
+                    if rules.swallows(method) {
+                        continue;
+                    }
                     let mut text = text.as_str().to_owned();
                     if method == Some("rho/hello") {
                         if let Some(params) = message.get_mut("params").and_then(|params| params.as_object_mut()) {
