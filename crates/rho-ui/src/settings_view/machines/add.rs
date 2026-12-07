@@ -207,7 +207,10 @@ impl SettingsView {
                     for input in [&add.paste, &add.address] {
                         input.update(cx, |input, cx| input.set_value("", window, cx));
                     }
-                    this.inspect(Inspected::Machine(id), cx);
+                    // Unless the user went on to something else meanwhile.
+                    if this.machines.inspected == Inspected::AddMachine {
+                        this.inspect(Inspected::Machine(id), cx);
+                    }
                 }
                 cx.notify();
             });

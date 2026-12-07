@@ -24,7 +24,7 @@ use self::add::AddFields;
 use self::bridge::{forget_token, BridgeFields};
 use super::{update, SettingsView, CONTROL_REMS};
 use crate::{
-    machines::{self, MachineId, Machines, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
+    machines::{self, MachineId, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
     settings::Settings,
 };
 
@@ -60,7 +60,7 @@ pub(super) struct MachineFields {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Inspected {
     /// A machine's settings: this machine's until the user picks another,
-    /// and again once the one picked is removed.
+    /// and again once the one picked leaves the settings.
     Machine(MachineId),
     /// The form to add a machine.
     AddMachine,
@@ -85,6 +85,30 @@ enum Reached {
     Ssh { rho: Entity<InputState> },
     Bridge(BridgeFields),
 }
+
+/// What a settings search finds the page by: Kit matches its one item by
+/// these alone. The inspector's row titles, and the toolbar's tools.
+const KEYWORDS: [&str; 19] = [
+    "Machines",
+    "This machine",
+    Field::Name.title(),
+    "Icon",
+    "Reached over",
+    "ssh",
+    "Bridge",
+    Field::Rho.title(),
+    Field::Address.title(),
+    "Token",
+    "Rho",
+    Field::CloneFolder.title(),
+    "Add machine",
+    "Remove machine",
+    "Sync settings",
+    "From",
+    "To",
+    "Differences",
+    "Revert",
+];
 
 /// What an empty clone folder means, on any machine.
 const DEFAULT_CLONE_FOLDER: &str = "$RHO_HOME/projects";
@@ -137,17 +161,6 @@ impl MachineFields {
             _subscriptions: [local_name_typed, local_folder_typed, machines],
         }
     }
-
-    /// What the inspector shows of `machines`: this machine in place of
-    /// one picked that is gone.
-    fn inspected(&self, machines: &Machines) -> Inspected {
-        match &self.inspected {
-            Inspected::Machine(id) if machines.get(id).is_none() => {
-                Inspected::Machine(MachineId::local())
-            }
-            inspected => inspected.clone(),
-        }
-    }
 }
 
 impl SettingsView {
@@ -182,13 +195,17 @@ impl SettingsView {
     }
 
     /// Gives each remote machine its fields, drops the fields of machines
-    /// that are gone, and shows each bridge machine's address as the
-    /// settings hold it, as after its token row moved it.
+    /// that are gone, with the inspector's hold on one, and shows each
+    /// bridge machine's address as the settings hold it, as after its token
+    /// row moved it.
     pub(super) fn sync_machine_fields(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let machines = cx.global::<Settings>().machines.clone();
-        self.machines
-            .remote
-            .retain(|fields| machines.iter().any(|machine| machine.id == fields.id));
+        let kept = |id: &MachineId| machines.iter().any(|machine| machine.id == *id);
+        self.machines.remote.retain(|fields| kept(&fields.id));
+        if matches!(&self.machines.inspected, Inspected::Machine(id) if !id.is_local() && !kept(id))
+        {
+            self.machines.inspected = Inspected::Machine(MachineId::local());
+        }
         for machine in machines {
             if let Some(fields) = self
                 .machines
@@ -217,20 +234,7 @@ impl SettingsView {
             view.update(cx, Self::machines_shell)
                 .unwrap_or_else(|_| div().into_any_element())
         })
-        .keywords([
-            "Machine",
-            "Name",
-            "Icon",
-            "Clone folder",
-            "Rho path",
-            "Address",
-            "Token",
-            "ssh",
-            "Bridge",
-            "Add machine",
-            "Remove machine",
-            "Sync settings",
-        ]);
+        .keywords(KEYWORDS);
         SettingPage::new("Machines")
             .icon(Lucide::Server)
             .header_style(&super::page_header())
@@ -246,7 +250,7 @@ impl SettingsView {
     fn machines_shell(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
-        let inspected = self.machines.inspected(machines);
+        let inspected = self.machines.inspected.clone();
         let picked = match &inspected {
             Inspected::Machine(id) => Some(id.clone()),
             Inspected::AddMachine | Inspected::Sync => None,
@@ -406,7 +410,7 @@ enum Field {
 
 impl Field {
     /// What its row says, which begins its accessible name.
-    fn title(self) -> &'static str {
+    const fn title(self) -> &'static str {
         match self {
             Self::Name => "Name",
             Self::Rho => "Rho path",

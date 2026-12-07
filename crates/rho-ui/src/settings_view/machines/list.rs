@@ -2,7 +2,12 @@
 //! first, then the others as the settings list them. A row shows the
 //! machine's icon and name, "This machine" on this one, and how it is
 //! doing; picking it shows the machine in the inspector.
+//!
+//! The rows come from the settings, not [`Machines`]: in a browser, the app
+//! reaches no bridge machine, so [`Machines`] leaves it out, and the page
+//! still edits it. [`Machines`] says how each is doing.
 
+use chrono::{DateTime, Local};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -14,29 +19,42 @@ use gpui_kit::{
     div, App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
+use web_time::SystemTime;
 
 use super::{Inspected, SettingsView};
 use crate::design::space;
-use crate::machines::{Connection, MachineId, MachineStatus, Machines};
-use crate::settings_sync::clock;
+use crate::machines::{Connection, MachineId, MachineStatus, Machines, RemoteMachine};
+use crate::settings::Settings;
+use crate::time;
 
-/// Every machine in `machines`, `picked` shown as the one the inspector
-/// holds; picking another shows it there.
+/// Every machine the settings list, `picked` shown as the one the
+/// inspector holds; picking another shows it there.
 pub(super) fn machine_list(
     machines: &Machines,
     picked: Option<&MachineId>,
     view: &WeakEntity<SettingsView>,
     cx: &App,
 ) -> impl IntoElement {
+    let settings = cx.global::<Settings>();
+    let ids =
+        std::iter::once(MachineId::local()).chain(settings.machines.iter().map(RemoteMachine::id));
     v_flex()
         .id("machine-list")
         .w_full()
         .gap(space::PART)
-        .children(
-            machines
-                .iter()
-                .map(|machine| row(&machine.id, machines, picked, view, cx)),
-        )
+        .children(ids.map(|id| row(&id, machines, picked, view, cx)))
+}
+
+/// What machine `id` is called, as the settings name it.
+pub(super) fn label(id: &MachineId, cx: &App) -> SharedString {
+    let settings = cx.global::<Settings>();
+    if id.is_local() {
+        return settings.local_label.clone();
+    }
+    settings.machine(id.as_str()).map_or_else(
+        || id.as_str().into(),
+        |machine| machine.shown_label().into(),
+    )
 }
 
 /// Machine `id`'s row, selected while the inspector holds it, as `picked`.
@@ -56,7 +74,7 @@ fn row(
                 .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
-                .child(machines.label(id)),
+                .child(label(id, cx)),
         )
         .children(id.is_local().then(|| {
             Tag::secondary()
@@ -79,7 +97,7 @@ fn row(
                 .min_w_0()
                 .gap_3()
                 .child(
-                    machines
+                    cx.global::<Settings>()
                         .icon(id)
                         .with_status(Size::Medium, state(machines, id).color(cx)),
                 )
@@ -141,60 +159,53 @@ pub(super) fn state_line(
 /// How a machine is doing, in the words the Machines page says it in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
-    Online,
-    Connecting,
-    /// Its link went quiet at this time, in Unix seconds, while rho-ui
-    /// dials it again.
-    UnreachableSince(i64),
-    /// rho-ui couldn't connect to it, or it refused rho-ui.
-    Unreachable,
-    Stopped,
-    /// Its Rho and rho-ui speak different protocols.
-    NeedsUpdate,
+    /// As its connection is doing.
+    Link(Connection),
+    /// Its ssh link went quiet at this time, while rho-ui dials it again.
+    UnreachableSince(SystemTime),
 }
 
 /// How machine `id` is doing, as `machines` knows it.
 pub(super) fn state(machines: &Machines, id: &MachineId) -> State {
-    if let Some(outage) = machines.outage(id) {
-        return State::UnreachableSince(outage.since_unix());
-    }
-    match Connection::of(machines.status(id)) {
-        Connection::Connected => State::Online,
-        Connection::Connecting => State::Connecting,
-        Connection::Stopped => State::Stopped,
-        Connection::Outdated => State::NeedsUpdate,
-        Connection::Unreachable => State::Unreachable,
+    match machines.outage(id) {
+        Some(outage) => State::UnreachableSince(outage.since()),
+        None => State::Link(Connection::of(machines.status(id))),
     }
 }
 
 impl State {
     fn words(self) -> String {
         match self {
-            Self::Online => "Online".to_owned(),
-            Self::Connecting => "Connecting".to_owned(),
-            Self::UnreachableSince(at) => format!("Unreachable since {}", clock(at)),
-            Self::Unreachable => "Unreachable".to_owned(),
-            Self::Stopped => "Stopped".to_owned(),
-            Self::NeedsUpdate => "Needs update".to_owned(),
+            Self::Link(Connection::Connected) => "Online".to_owned(),
+            Self::Link(Connection::Connecting) => "Connecting".to_owned(),
+            Self::Link(Connection::Stopped) => "Stopped".to_owned(),
+            Self::Link(Connection::Outdated) => "Needs update".to_owned(),
+            Self::Link(Connection::Unreachable) => "Unreachable".to_owned(),
+            Self::UnreachableSince(at) => {
+                // Today's time, or an earlier day's date, as after a sleep.
+                let since = DateTime::from_timestamp(time::unix(at), 0)
+                    .map_or_else(String::new, |at| time::day(at, Local::now()));
+                format!("Unreachable since {since}")
+            }
         }
     }
 
     /// The colour of the dot on the machine's icon.
     pub(super) fn color(self, cx: &App) -> Hsla {
-        let theme = cx.theme();
         match self {
-            Self::Online => theme.success,
-            Self::Connecting | Self::Stopped => theme.muted_foreground,
-            Self::NeedsUpdate | Self::UnreachableSince(_) => theme.warning,
-            Self::Unreachable => theme.danger,
+            Self::Link(connection) => connection.color(cx),
+            Self::UnreachableSince(_) => cx.theme().warning,
         }
     }
 
     /// The colour of its words: muted unless something is wrong.
     fn text_color(self, cx: &App) -> Hsla {
         match self {
-            Self::Online | Self::Connecting | Self::Stopped => cx.theme().muted_foreground,
-            Self::UnreachableSince(_) | Self::Unreachable | Self::NeedsUpdate => self.color(cx),
+            Self::Link(Connection::Connected | Connection::Connecting | Connection::Stopped) => {
+                cx.theme().muted_foreground
+            }
+            Self::Link(Connection::Outdated | Connection::Unreachable)
+            | Self::UnreachableSince(_) => self.color(cx),
         }
     }
 }

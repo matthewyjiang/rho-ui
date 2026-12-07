@@ -20,13 +20,24 @@ use gpui_kit::{
 };
 
 use super::rows::{section, Row};
-use super::{bridge, list, remove_machine, rho, Field, Reached, SettingsView, CONTROL_REMS};
+use super::{
+    bridge, list, remove_machine, rho, Field, Reached, RemoteFields, SettingsView, CONTROL_REMS,
+};
 use crate::{
     design::space,
     machine_icon::{MachineIcon, GROUPS},
     machines::{MachineId, Machines},
-    settings::update,
+    settings::{update, Settings},
 };
+
+/// The machine the inspector shows, with the fields the page keeps for it.
+enum Shown<'a> {
+    Local,
+    Remote(&'a RemoteFields),
+    /// A remote machine the page has no fields for yet: they come as the
+    /// settings that add it are seen.
+    Unknown,
+}
 
 impl SettingsView {
     /// What the inspector shows of machine `id`: who it is, then its
@@ -38,47 +49,59 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
-        let head = head(id, machines, cx).into_any_element();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let fields = self.machines.remote.iter().find(|fields| fields.id == *id);
-        let (name, clone_folder) = match fields {
-            Some(fields) => (&fields.name, &fields.clone_folder),
-            None => (&self.machines.local_name, &self.machines.local_clone_folder),
+        let head = head(id, machines, cx);
+        let shown = if id.is_local() {
+            Shown::Local
+        } else {
+            self.machines
+                .remote
+                .iter()
+                .find(|fields| fields.id == *id)
+                .map_or(Shown::Unknown, Shown::Remote)
         };
-        rows.push(field_row(Field::Name, id, machines, name, cx));
-        match fields.map(|fields| &fields.reached) {
-            None => {}
-            Some(Reached::Ssh { rho }) => {
-                rows.push(reached_over(id, Lucide::Terminal, "ssh", cx));
-                rows.push(field_row(Field::Rho, id, machines, rho, cx));
+        let field = |field, state| field_row(field, id, machines, state, cx);
+        let (rows, removable): (Vec<AnyElement>, bool) = match shown {
+            Shown::Unknown => return vec![head],
+            Shown::Local => (
+                vec![
+                    field(Field::Name, &self.machines.local_name),
+                    field(Field::CloneFolder, &self.machines.local_clone_folder),
+                ],
+                false,
+            ),
+            Shown::Remote(fields) => {
+                let mut rows = vec![field(Field::Name, &fields.name)];
+                let removable = match &fields.reached {
+                    Reached::Ssh { rho } => {
+                        rows.push(reached_over(id, Lucide::Terminal, "ssh", cx));
+                        rows.push(field(Field::Rho, rho));
+                        true
+                    }
+                    Reached::Bridge(bridge) => {
+                        rows.push(reached_over(id, Lucide::Globe, "WebSocket bridge", cx));
+                        rows.push(
+                            bridge::address_row(id, bridge, machines, &view, cx).into_any_element(),
+                        );
+                        rows.push(
+                            bridge::token_row(id, bridge, machines, &view, cx).into_any_element(),
+                        );
+                        rows.extend(rho::rho_rows(id, machines, &self.installs, cx));
+                        // A browser can't reach the keychain the token is in:
+                        // the desktop app removes a bridge machine, and its
+                        // token with it.
+                        !cfg!(target_family = "wasm")
+                    }
+                };
+                rows.push(field(Field::CloneFolder, &fields.clone_folder));
+                (rows, removable)
             }
-            Some(Reached::Bridge(bridge)) => {
-                rows.push(reached_over(id, Lucide::Globe, "WebSocket bridge", cx));
-                rows.push(bridge::address_row(id, bridge, machines, &view, cx).into_any_element());
-                rows.push(bridge::token_row(id, bridge, machines, &view, cx).into_any_element());
-                rows.extend(rho::rho_rows(id, machines, &self.installs, cx));
-            }
-        }
-        rows.push(field_row(
-            Field::CloneFolder,
-            id,
-            machines,
-            clone_folder,
-            cx,
-        ));
+        };
         let settings = section(
             SharedString::from(format!("machine-settings-{id}")),
             None,
             rows,
         )
         .into_any_element();
-        // A browser can't reach the keychain the token is in: the desktop
-        // app removes a bridge machine, and its token with it.
-        let removable = match fields.map(|fields| &fields.reached) {
-            None => false,
-            Some(Reached::Ssh { .. }) => true,
-            Some(Reached::Bridge(_)) => !cfg!(target_family = "wasm"),
-        };
         let remove = removable.then(|| {
             let remove_id = id.clone();
             h_flex()
@@ -97,17 +120,12 @@ impl SettingsView {
 
 /// Machine `id`'s icon and name, with how it is doing and how it is
 /// reached under them, as its row in the list says.
-fn head(id: &MachineId, machines: &Machines, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    h_flex()
-        .id(SharedString::from(format!("machine-head-{id}")))
+fn head(id: &MachineId, machines: &Machines, cx: &App) -> AnyElement {
+    let who = h_flex()
         .w_full()
         .gap_3()
-        .p_4()
-        .rounded(theme.radius)
-        .bg(theme.tokens.group_box)
         .child(
-            machines
+            cx.global::<Settings>()
                 .icon(id)
                 .with_status(Size::Large, list::state(machines, id).color(cx)),
         )
@@ -121,10 +139,16 @@ fn head(id: &MachineId, machines: &Machines, cx: &App) -> impl IntoElement {
                         .truncate()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(machines.label(id)),
+                        .child(list::label(id, cx)),
                 )
                 .child(list::state_line(id, machines, "machine-head-state", cx)),
-        )
+        );
+    section(
+        SharedString::from(format!("machine-head-{id}")),
+        None,
+        [who.into_any_element()],
+    )
+    .into_any_element()
 }
 
 /// What `machine` is reached over, which stays as it was added.
@@ -164,7 +188,7 @@ fn field_row(
         Field::Name => {
             let icon = IconPicker {
                 machine: machine.clone(),
-                icon: machines.icon(machine),
+                icon: cx.global::<Settings>().icon(machine),
                 name: machines.control_name("Icon", machine),
             };
             // `=`, which no host has, keeps it apart from another machine's.
