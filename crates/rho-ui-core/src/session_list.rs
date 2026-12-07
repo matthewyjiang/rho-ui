@@ -1164,7 +1164,9 @@ impl SessionList {
     /// pull request. A busy session is always active.
     /// The active leads come first, then the other active sessions; in
     /// each, pinned sessions first, the latest pinned first, then the rest
-    /// by `Attention`, newest first within each. An open shelf
+    /// by `Attention`, newest first within each. Only a lead's own turns,
+    /// and a question under it that waits on the person, move it
+    /// ([`FamilyMarks`]). An open shelf
     /// shows its newest sessions up to its limit, then a Show more. A
     /// session another started folds under the top-most starter listed, on
     /// its shelf, and shows by the filter, and by the search or its
@@ -1229,14 +1231,14 @@ impl SessionList {
                 })
                 .collect();
             // The active by pin, then by what presses most; each shelf's
-            // ties by the newest activity in the family.
+            // ties by the family's newest activity, a lead's by its own.
             match shelf {
                 Shelf::Active => shown.sort_by_key(|&(ix, marks)| {
                     let pinned = Reverse(self.rows[ix].pinned);
-                    (pinned, marks.attention, Reverse(marks.updated))
+                    (pinned, marks.attention, Reverse(marks.ranked))
                 }),
                 Shelf::Snoozed | Shelf::Settled => {
-                    shown.sort_by_key(|&(_, marks)| Reverse(marks.updated));
+                    shown.sort_by_key(|&(_, marks)| Reverse(marks.ranked));
                 }
             }
             if shelf == Shelf::Active {
