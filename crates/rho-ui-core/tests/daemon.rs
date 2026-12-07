@@ -1533,6 +1533,29 @@ fn a_session_that_fell_behind_carries_on_from_its_cursor() {
     });
 }
 
+/// A daemon from before rho kept ended background work, which answers
+/// `rho/session/background/ended` with `MethodNotFound`, still attaches:
+/// the session starts with no ended work.
+#[test]
+fn a_daemon_that_keeps_no_ended_work_still_attaches() {
+    let fake = FakeDaemon::start(Script::default());
+    let s1 = SessionId::from("s1");
+    fake.ended_while_away(&s1, 3);
+    fake.without_ended_background();
+    block_on(async {
+        let (daemon, mut events) = connect(&fake).await;
+        let mut session = Session::new(s1.clone());
+        let attached = daemon
+            .attach(&s1, None)
+            .await
+            .expect("the attach asks only for what the daemon serves");
+        session.attached(attached);
+        until(&mut events, &mut session, |s| !s.is_replaying()).await;
+        assert_eq!(session.ended_background(), []);
+        assert_eq!(session.ended_background_dropped(), 0);
+    });
+}
+
 /// A session whose daemon restarted, which took its stream and so its
 /// cursor, resumes after the last saved entry it saw: the daemon sends
 /// only what followed that entry, which takes the place of what the

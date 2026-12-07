@@ -39,12 +39,13 @@ use rho_protocol::{
     FrameError, HandshakeOptions, HelloResponse, IdempotencyKey, IdleWake, JobChangedParams,
     LoginId, LoginOutcome, LoginPrompt, ModelListParams, Notifications, ReplayWindow,
     RestartParams, SessionAnswerParams, SessionAttachParams, SessionAttachQuery,
-    SessionBackgroundStopParams, SessionCancelParams, SessionChange, SessionConfigureParams,
-    SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionHoldParams,
-    SessionListParams, SessionNewParams, SessionNewQuery, SessionObserveParams,
-    SessionObserveQuery, SessionPromptParams, SessionRenameParams, SessionSteerParams,
-    SessionSteerQuery, SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SignIn,
-    StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundStopParams,
+    SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
+    SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
+    SessionNewQuery, SessionObserveParams, SessionObserveQuery, SessionPromptParams,
+    SessionRenameParams, SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams,
+    SessionUnsteerParams, SettingChange, SignIn, StatusParams, StopParams, TurnOutcome,
+    UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -403,6 +404,12 @@ impl DaemonInfo {
     /// a word.
     pub fn says_how_it_ends(&self) -> bool {
         self.features.contains(&DaemonFeature::StoppingNotice)
+    }
+
+    /// Whether it keeps each session's ended background work and lists it
+    /// (`ended_background`, rho 3.14 on).
+    pub(crate) fn keeps_ended_background(&self) -> bool {
+        self.features.contains(&DaemonFeature::EndedBackground)
     }
 
     /// Whether it pushes what changes in its job list (`job_changes`).
@@ -1549,7 +1556,8 @@ impl Daemon {
     /// `after` names, which only a daemon that resumes from one marks. The
     /// replay may arrive before this returns, so create the session's
     /// [`crate::Session`] first; it keeps the events until
-    /// [`crate::Session::attached`] gets this answer.
+    /// [`crate::Session::attached`] gets this answer. The session's ended
+    /// background work comes with it, from a daemon that keeps it.
     ///
     /// # Errors
     ///
@@ -1574,11 +1582,12 @@ impl Daemon {
         if let Some(deferral) = self.deferral() {
             query = query.with_defer_tool_output(deferral);
         }
-        let answer = self
-            .client
-            .request::<methods::SessionAttachQueried>(&query)
-            .await?;
-        Ok(Attached(Box::new(answer)))
+        let attach = self.client.request::<methods::SessionAttachQueried>(&query);
+        let (ended, answer) = futures::future::join(self.ended_background(id), attach).await;
+        Ok(Attached {
+            answer: Box::new(answer?),
+            ended: ended?,
+        })
     }
 
     /// Follows session `id` without taking part in it, as for a subagent's
@@ -1612,11 +1621,34 @@ impl Daemon {
         if let Some(deferral) = self.deferral() {
             query = query.with_defer_tool_output(deferral);
         }
-        let answer = self
+        let observe = self
             .client
-            .request::<methods::SessionObserveQueried>(&query)
+            .request::<methods::SessionObserveQueried>(&query);
+        let (ended, answer) = futures::future::join(self.ended_background(id), observe).await;
+        Ok(Attached {
+            answer: Box::new(answer?),
+            ended: ended?,
+        })
+    }
+
+    /// What the daemon kept of session `id`'s ended background work, for
+    /// [`Self::attach`] and [`Self::observe`], asked for alongside them, so
+    /// opening a session waits no longer; `None` from a daemon that keeps
+    /// none. A piece both it and the attach's list or events name is told
+    /// apart by its ID ([`crate::Session::attached`]).
+    async fn ended_background(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<SessionBackgroundEndedResponse>, DaemonError> {
+        if !self.info.keeps_ended_background() {
+            return Ok(None);
+        }
+        let params = SessionBackgroundEndedParams::new(id.to_wire());
+        let ended = self
+            .client
+            .request::<methods::SessionBackgroundEnded>(&params)
             .await?;
-        Ok(Attached(Box::new(answer)))
+        Ok(Some(ended))
     }
 
     /// Stops following session `id`. The session and any turn it runs stay

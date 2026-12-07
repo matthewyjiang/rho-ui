@@ -22,7 +22,6 @@ mod attachments;
 mod attention;
 mod auths;
 mod background;
-mod background_log;
 mod badge;
 mod cloning;
 mod composer;
@@ -120,7 +119,6 @@ use rho_ui_core::session_list::{self, shelf};
 
 use crate::{
     app::{LaunchConfig, RhoApp},
-    background_log::BackgroundLog,
     project_picker::LastCheckout,
     projects::Projects,
     right_panel::{Direction, PaneCommand, PanelLayout, TerminalShortcut, BROWSER_KEY_CONTEXT},
@@ -502,7 +500,6 @@ fn init(cx: &mut App, db: &StateDb) {
     cx.set_app_identity("io.github.matthewyjiang.rho-ui", window_chrome::TITLE);
     Settings::default().apply(cx);
     cx.set_global(TurnTimes::load(db));
-    cx.set_global(BackgroundLog::new(db));
     cx.set_global(PanelLayout::load(db));
     cx.set_global(LastCheckout::load(db));
     cx.set_global(themes::RecentThemes::load(db));

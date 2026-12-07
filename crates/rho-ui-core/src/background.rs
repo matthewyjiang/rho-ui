@@ -30,9 +30,10 @@ pub enum BackgroundStatus {
     Failed,
     /// Someone stopped it.
     Cancelled,
-    /// It ended while this client did not follow the session, and the
-    /// daemon dropped it once the model had its result, so how it ended is
-    /// unknown. Only [`crate::Session::remember_background`] leads here.
+    /// It ended out of sight, so how is unknown: the daemon stopped or
+    /// died while it ran (rho's `lost`), or, with a daemon that keeps no
+    /// ended work, it ended while this client did not follow the session
+    /// and the daemon dropped it once the model had its result.
     Ended,
 }
 
@@ -46,19 +47,6 @@ impl BackgroundId {
     /// A process, by the ID the session's `process` tool gave it.
     pub fn process(id: String) -> Self {
         Self(rho_protocol::BackgroundItem::Process { id })
-    }
-
-    /// A workflow run, by its run ID.
-    pub fn workflow(run: String) -> Self {
-        Self(rho_protocol::BackgroundItem::Workflow { run })
-    }
-
-    /// A subagent, by its run ID, with its own session once it opened one.
-    pub fn subagent(run: String, session: Option<&SessionId>) -> Self {
-        Self(rho_protocol::BackgroundItem::Subagent {
-            run,
-            session: session.map(|session| rho_protocol::SessionId::new(session.as_str())),
-        })
     }
 
     /// A subagent's own session, once it opened one.
@@ -103,22 +91,6 @@ pub struct BackgroundWork {
 }
 
 impl BackgroundWork {
-    /// Work as a client saw it, such as one it kept between runs to give
-    /// [`crate::Session::remember_background`].
-    pub fn new(
-        id: BackgroundId,
-        title: String,
-        status: BackgroundStatus,
-        exit_code: Option<i32>,
-    ) -> Self {
-        Self {
-            id,
-            title,
-            status,
-            exit_code,
-        }
-    }
-
     pub(crate) fn from_wire(work: rho_protocol::BackgroundWork) -> Self {
         use rho_protocol::BackgroundStatus as Status;
 
@@ -129,6 +101,7 @@ impl BackgroundWork {
                 Status::Completed => BackgroundStatus::Completed,
                 Status::Failed => BackgroundStatus::Failed,
                 Status::Cancelled => BackgroundStatus::Cancelled,
+                Status::Lost => BackgroundStatus::Ended,
                 _ => BackgroundStatus::Running,
             },
             exit_code: work.exit_code,

@@ -67,7 +67,6 @@ use crate::machines::RemoteMachine;
 use crate::{
     attention::Notifier,
     auths::Auths,
-    background_log::BackgroundLog,
     cloning,
     configured::Configured,
     draft::{DraftEvent, DraftSettings, DraftView},
@@ -1606,8 +1605,7 @@ impl RhoApp {
         .detach();
     }
 
-    /// Drops a session that is gone from its daemon, with its record of
-    /// background work.
+    /// Drops a session that is gone from its daemon.
     fn session_deleted(
         &mut self,
         id: &SessionKey,
@@ -1615,7 +1613,6 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         self.forget_session(id, window, cx);
-        cx.global::<BackgroundLog>().forget(id);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.remove(id, cx));
         self.refresh_sessions(&id.machine, cx);

@@ -38,9 +38,10 @@ use rho_protocol::display::{
 };
 use rho_protocol::{
     AnswerStop, CardTone, CompactionStatus, CompactionTrigger, EntryId, JobState, MessageOrigin,
-    ReplayStart, Resolution, Seq, SessionActivity, SessionAttachAnswer, SessionCall, SessionEvent,
-    SessionEventEnvelope, SessionOptions as WireOptions, SessionPullRequests, StreamId,
-    ToolCallUpdate, TurnErrorKind, TurnOutcome,
+    ReplayStart, Resolution, Seq, SessionActivity, SessionAttachAnswer,
+    SessionBackgroundEndedResponse, SessionCall, SessionEvent, SessionEventEnvelope,
+    SessionOptions as WireOptions, SessionPullRequests, StreamId, ToolCallUpdate, TurnErrorKind,
+    TurnOutcome,
 };
 
 use crate::{
@@ -263,20 +264,30 @@ impl Worktree {
     }
 }
 
-/// What `rho/session/attach` returned. Hand it to [`Session::attached`].
+/// What `rho/session/attach` returned, with the session's ended background
+/// work. Hand it to [`Session::attached`].
 #[derive(Debug)]
-pub struct Attached(pub(crate) Box<SessionAttachAnswer>);
+pub struct Attached {
+    pub(crate) answer: Box<SessionAttachAnswer>,
+    /// The session's ended background work, read just before the attach,
+    /// from a daemon that keeps it (`ended_background`); `None` from an
+    /// earlier one.
+    pub(crate) ended: Option<SessionBackgroundEndedResponse>,
+}
 
 impl Attached {
     /// The directory the session works in: in its worktree, for one that
     /// has one.
     pub fn workspace(&self) -> &Path {
-        &self.0.response.workspace
+        &self.answer.response.workspace
     }
 
     /// How long the turn under way had run when the attachment began.
     pub fn turn_elapsed(&self) -> Option<Duration> {
-        self.0.response.turn_elapsed_ms.map(Duration::from_millis)
+        self.answer
+            .response
+            .turn_elapsed_ms
+            .map(Duration::from_millis)
     }
 }
 
@@ -1121,11 +1132,13 @@ pub struct Session {
     /// Whether the session is settled, as its `activity` event last said;
     /// unknown until it says, as from a daemon that doesn't.
     activity: SessionActivity,
-    /// Background work seen to end, in the order it ended; only ever
-    /// appended to. See [`Self::ended_background`].
+    /// Background work seen to end, in the order it first ended. See
+    /// [`Self::ended_background`].
     ended_background: Vec<BackgroundWork>,
-    /// Background work an earlier run of the client saw running, until the
-    /// attachment catches up; see [`Self::remember_background`].
+    /// See [`Self::ended_background_dropped`].
+    ended_background_dropped: u64,
+    /// Background work seen running before [`Self::reattach`], until the
+    /// new attachment catches up.
     remembered_running: Vec<BackgroundWork>,
     /// A message the turn could not take; see [`Self::hold`].
     held: Option<Held>,
@@ -1190,6 +1203,16 @@ struct LiveTurn {
     compacts: bool,
 }
 
+/// What [`Session::note_ended`] does with a piece of ended work already
+/// known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Known {
+    /// Takes the new outcome: the daemon's list of ended work says best.
+    Replace,
+    /// Keeps the outcome first seen.
+    Keep,
+}
+
 /// How far the session's attachment has come.
 #[derive(Clone, Debug)]
 enum Sync {
@@ -1238,6 +1261,7 @@ impl Session {
             browser: None,
             activity: SessionActivity::Unknown,
             ended_background: Vec::new(),
+            ended_background_dropped: 0,
             remembered_running: Vec::new(),
             held: None,
             dropped_steers: None,
@@ -1273,7 +1297,7 @@ impl Session {
     /// a saved entry, to a session that was attached before
     /// ([`Continuity::Replaced`]).
     pub fn attached(&mut self, attached: Attached) -> Continuity {
-        let answer = *attached.0;
+        let answer = *attached.answer;
         let followed = self.stream.is_some();
         let rewind = match answer.start() {
             ReplayStart::Tail => None,
@@ -1320,6 +1344,9 @@ impl Session {
         self.settle(response.state);
         for request in response.inputs {
             self.open_input(InputRequest::from_wire(request));
+        }
+        if let Some(ended) = attached.ended {
+            self.keep_ended(ended);
         }
         self.set_background(response.background);
         let replay = match response.replay_events {
@@ -1472,26 +1499,6 @@ impl Session {
             }
         }
         shown.len().min(self.entries.len())
-    }
-
-    /// Background work an earlier run of the client saw, given before the
-    /// attach: what had ended, in the order it ended, as
-    /// [`Self::ended_background`] listed it, and what still ran. What ended
-    /// starts [`Self::ended_background`]. What still ran and the daemon no
-    /// longer lists once the attachment caught up ended while the client was
-    /// away, and joins it as [`BackgroundStatus::Ended`].
-    pub fn remember_background(&mut self, seen: impl IntoIterator<Item = BackgroundWork>) {
-        debug_assert!(
-            matches!(self.sync, Sync::Attaching(_)),
-            "background work is remembered before the attach"
-        );
-        for work in seen {
-            if work.status() == BackgroundStatus::Running {
-                self.remembered_running.push(work);
-            } else {
-                self.ended_background.push(work);
-            }
-        }
     }
 
     /// Replaces the settings after [`crate::Daemon::set_option`].
@@ -1698,17 +1705,25 @@ impl Session {
                 .any(|work| work.status() == BackgroundStatus::Running)
     }
 
-    /// Background work this session has seen end, with how it ended, in
-    /// the order it ended, after what [`Self::remember_background`] gave.
-    /// Unlike [`Self::background`], it keeps work the daemon stopped
-    /// listing once the model had its result, so how each piece ended can
-    /// still be looked up. Work seen running that the daemon stopped
-    /// listing without saying how it ended is here as
-    /// [`BackgroundStatus::Ended`]; work nobody here saw run, as work
-    /// started and ended between two attaches, is not. Only ever appended
-    /// to.
+    /// Background work that ended, with how it ended, in the order it
+    /// ended. It starts with what the daemon kept of the session's ended
+    /// work when the session attached, from a daemon that keeps it, then
+    /// adds what this session sees end. Unlike [`Self::background`], it
+    /// keeps work the daemon stopped listing once the model had its result,
+    /// so how each piece ended can still be looked up. Work that ended out
+    /// of sight is here as [`BackgroundStatus::Ended`]. With an earlier
+    /// daemon, work that started and ended before the attach is not here.
+    /// A piece stays where it first ended; only the daemon's list of ended
+    /// work changes how it ended.
     pub fn ended_background(&self) -> &[BackgroundWork] {
         &self.ended_background
+    }
+
+    /// How many older pieces of the session's ended work the daemon no
+    /// longer keeps, past its limit, so [`Self::ended_background`] lacks
+    /// them; as of the latest attach.
+    pub fn ended_background_dropped(&self) -> u64 {
+        self.ended_background_dropped
     }
 
     /// The turn that ended last, as far as this session has heard. Take it
@@ -1960,9 +1975,48 @@ impl Session {
         }
     }
 
-    /// Settles the background work an earlier run saw running, once the
-    /// attachment caught up: what the daemon no longer lists, and the
-    /// replay did not show end, ended unseen.
+    /// Takes in what the daemon kept of the session's ended work, in the
+    /// order it ended. The daemon knows best how each piece ended: its
+    /// outcome replaces one already known, such as one that ended out of
+    /// this client's sight, or the first run of a workflow resumed under
+    /// the same ID. A piece whose result the model has yet to be given is
+    /// in the attach's list too. A status a newer daemon sends ended all
+    /// the same.
+    fn keep_ended(&mut self, ended: SessionBackgroundEndedResponse) {
+        self.ended_background_dropped = ended.dropped;
+        for work in ended.work {
+            let work = BackgroundWork::from_wire(work.work);
+            let work = if work.status() == BackgroundStatus::Running {
+                work.ended_unseen()
+            } else {
+                work
+            };
+            self.note_ended(work, Known::Replace);
+        }
+    }
+
+    /// Adds `work`, which ended, to [`Self::ended_background`]; for a piece
+    /// already there, does as `known` says. A kind this client doesn't know
+    /// equals nothing, so it is left out: it would be added again each time.
+    fn note_ended(&mut self, work: BackgroundWork, known: Known) {
+        if work.kind() == BackgroundKind::Other {
+            return;
+        }
+        let seen = self
+            .ended_background
+            .iter_mut()
+            .find(|seen| seen.id() == work.id());
+        match (seen, known) {
+            (Some(seen), Known::Replace) => *seen = work,
+            (Some(_), Known::Keep) => {}
+            (None, _) => self.ended_background.push(work),
+        }
+    }
+
+    /// Settles the background work seen running before
+    /// [`Self::reattach`], once the new attachment caught up: what the
+    /// daemon no longer lists, and the replay did not show end, ended
+    /// unseen.
     fn settle_remembered(&mut self) {
         for work in std::mem::take(&mut self.remembered_running) {
             self.lose(&work);
@@ -2330,19 +2384,14 @@ impl Session {
     fn set_background(&mut self, work: Vec<rho_protocol::BackgroundWork>) {
         let listed = work.into_iter().map(BackgroundWork::from_wire).collect();
         let before = std::mem::replace(&mut self.background, listed);
-        // A kind this client doesn't know has no ID to tell it apart from
-        // the same work in the next list, so it is left out.
-        let ended = self.background.iter().filter(|work| {
-            work.status() != BackgroundStatus::Running && work.kind() != BackgroundKind::Other
-        });
+        let ended: Vec<_> = self
+            .background
+            .iter()
+            .filter(|work| work.status() != BackgroundStatus::Running)
+            .cloned()
+            .collect();
         for work in ended {
-            if !self
-                .ended_background
-                .iter()
-                .any(|seen| seen.id() == work.id())
-            {
-                self.ended_background.push(work.clone());
-            }
+            self.note_ended(work, Known::Keep);
         }
         // Work a list drops while it ran ended, and the model had its
         // result, between two lists. A replay's lists are of the past, and

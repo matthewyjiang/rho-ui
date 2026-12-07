@@ -103,6 +103,10 @@ fn a_narrow_window_keeps_the_pane_its_room() {
         is_visible(window, "session-local-old")
     });
     ui.click("session-local-old");
+    // Until the attach answers, the composer loads and keeps what is sent.
+    ui.wait_for_session("old attached", |session| {
+        session.id().as_str() == "old" && !session.is_replaying()
+    });
     ui.send("list files");
     ui.wait_until("the turn, which Stop ends", |window, _, _| {
         is_visible(window, "approval-allow-once") && is_visible(window, "composer-stop")

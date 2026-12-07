@@ -77,6 +77,7 @@ mod cards;
 mod composer_footer;
 mod configured;
 mod draft_settings;
+mod ended_background;
 mod endings;
 mod filter;
 mod folder_chooser;

@@ -8,7 +8,6 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    background::BackgroundId,
     input::{Form, Holder, InputChoice},
     options::{ModelChoice, ModelRef, PermissionMode},
     prompt::ImageFormat,
@@ -55,19 +54,22 @@ fn options() -> WireOptions {
 /// An attach response for a session in `state`, whose replay is `replay`
 /// events long.
 fn attach_response(state: JobState, replay: u64) -> Attached {
-    Attached(Box::new(SessionAttachAnswer::new(SessionAttachResponse {
-        stream: StreamId::new("stream"),
-        workspace: PathBuf::from("/w"),
-        replay: Replay::Reset,
-        replay_events: replay,
-        state,
-        turn: None,
-        turn_elapsed_ms: None,
-        inputs: Vec::new(),
-        title: None,
-        options: options(),
-        background: Vec::new(),
-    })))
+    Attached {
+        ended: None,
+        answer: Box::new(SessionAttachAnswer::new(SessionAttachResponse {
+            stream: StreamId::new("stream"),
+            workspace: PathBuf::from("/w"),
+            replay: Replay::Reset,
+            replay_events: replay,
+            state,
+            turn: None,
+            turn_elapsed_ms: None,
+            inputs: Vec::new(),
+            title: None,
+            options: options(),
+            background: Vec::new(),
+        })),
+    }
 }
 
 fn session() -> Session {
@@ -844,7 +846,7 @@ fn recorded_tool_cards_say_what_to_show() {
     let workspace = "/home/matthewjiang/.t3/worktrees/rho-ui/t3-27b0095d-da83f35b4b7ad271";
     let mut session = Session::new(SessionId::from("s1"));
     let mut attached = attach_response(JobState::Idle, 0);
-    attached.0.response.workspace = PathBuf::from(workspace);
+    attached.answer.response.workspace = PathBuf::from(workspace);
     session.attached(attached);
     for line in include_str!("../tests/fixtures/tool_cards.jsonl").lines() {
         session.apply(update(serde_json::from_str(line).unwrap()));
@@ -1135,7 +1137,7 @@ fn a_queued_question_counts_down_once_its_clock_starts() {
     };
     let mut session = session();
     let mut attached = attach_response(JobState::WaitingForInput, 0);
-    attached.0.response.inputs =
+    attached.answer.response.inputs =
         vec![serde_json::from_value(question(1)).expect("a valid request")];
     session.attached(attached);
     for id in [2, 3] {
@@ -1442,7 +1444,7 @@ fn a_turn_that_ended_while_detached_runs_on_in_its_tail() {
 
     session.reattach();
     let mut tail = attach_response(JobState::Idle, 2);
-    tail.0.response.replay = Replay::Tail;
+    tail.answer.response.replay = Replay::Tail;
     assert_eq!(session.attached(tail), Continuity::Kept);
     session.apply(update(json!({"type": "turn_ended", "turn": "t1",
         "outcome": {"type": "answered", "text": "done", "stop": "end_turn"}})));
@@ -1554,25 +1556,21 @@ fn ended_background_work_outlives_the_daemons_list() {
     );
 }
 
-/// A session opened again in a later run starts its ended work with what
-/// that run saw end. Work it saw running that the daemon no longer lists
-/// once the attachment caught up ended while it was away, unless the
-/// replay showed how; work still running is followed as any other, and
-/// ends unseen too if a live list drops it while it runs.
+/// A session attached again adds what the daemon kept of its ended work,
+/// each piece once though it saw it end before or the attach lists it, as
+/// the daemon last says it ended, as for work run again under its ID; work
+/// that ended out of the daemon's sight, or as a newer daemon says, as
+/// ended. Work it saw running that
+/// the daemon no longer lists once the attachment caught up ended while it
+/// was away, unless the replay showed how; work still running is followed
+/// as any other, and ends unseen too if a live list drops it while it runs.
 #[test]
-fn remembered_background_work_settles_once_the_attach_catches_up() {
-    let remembered = |id: &str, status| {
-        BackgroundWork::new(
-            BackgroundId::process(id.to_owned()),
-            id.to_owned(),
-            status,
-            None,
-        )
-    };
+fn a_reattached_session_settles_its_background_work_once_caught_up() {
+    let process = |id: &str, status: &str| json!({"item": {"kind": "process", "id": id}, "title": id, "status": status});
     let listed = |work: &[(&str, &str)]| {
         json!(work
             .iter()
-            .map(|(id, status)| json!({"item": {"kind": "process", "id": id}, "title": id, "status": status}))
+            .map(|(id, status)| process(id, status))
             .collect::<Vec<_>>())
     };
     let ended = |session: &Session| -> Vec<(String, BackgroundStatus)> {
@@ -1582,37 +1580,58 @@ fn remembered_background_work_settles_once_the_attach_catches_up() {
             .map(|work| (work.title().to_owned(), work.status()))
             .collect()
     };
-    let mut session = Session::new(SessionId::from("s1"));
-    session.remember_background([
-        remembered("seen", BackgroundStatus::Completed),
-        remembered("away", BackgroundStatus::Running),
-        remembered("replayed", BackgroundStatus::Running),
-        remembered("still", BackgroundStatus::Running),
-    ]);
+    let mut session = session();
+    session.apply(update(json!({"type": "background", "work": listed(&[
+        ("seen", "failed"),
+        ("away", "running"),
+        ("replayed", "running"),
+        ("still", "running")
+    ])})));
+    session.reattach();
     let mut response = attach_response(JobState::Idle, 2);
-    response.0.response.background =
-        serde_json::from_value(listed(&[("still", "running")])).expect("a valid list");
+    response.answer.response.background =
+        serde_json::from_value(listed(&[("still", "running"), ("told", "completed")]))
+            .expect("a valid list");
+    let kept = |id: &str, status: &str| {
+        let mut work = process(id, status);
+        work["started_at"] = json!(1);
+        work
+    };
+    let kept = [
+        kept("seen", "failed"),
+        kept("again", "completed"),
+        kept("gone", "lost"),
+        kept("newer", "paused"),
+        kept("again", "failed"),
+        kept("told", "completed"),
+    ];
+    response.ended = Some(
+        serde_json::from_value(json!({"work": kept, "dropped": 3, "limit": 1000}))
+            .expect("a valid answer"),
+    );
     session.attached(response);
     session.apply(update(json!({"type": "background",
         "work": listed(&[("replayed", "completed"), ("still", "running")])})));
+    let caught_up = [
+        ("seen".to_owned(), BackgroundStatus::Failed),
+        ("again".to_owned(), BackgroundStatus::Failed),
+        ("gone".to_owned(), BackgroundStatus::Ended),
+        ("newer".to_owned(), BackgroundStatus::Ended),
+        ("told".to_owned(), BackgroundStatus::Completed),
+        ("replayed".to_owned(), BackgroundStatus::Completed),
+    ];
     assert_eq!(
         ended(&session),
-        [
-            ("seen".to_owned(), BackgroundStatus::Completed),
-            ("replayed".to_owned(), BackgroundStatus::Completed)
-        ],
-        "nothing ended unseen while the replay runs"
+        caught_up,
+        "the daemon's ended work, each piece once, and nothing ended unseen while the replay runs"
     );
+    assert_eq!(session.ended_background_dropped(), 3);
     session.apply(update(
         json!({"type": "background", "work": listed(&[("still", "running")])}),
     ));
     assert_eq!(
-        ended(&session),
-        [
-            ("seen".to_owned(), BackgroundStatus::Completed),
-            ("replayed".to_owned(), BackgroundStatus::Completed),
-            ("away".to_owned(), BackgroundStatus::Ended)
-        ]
+        ended(&session)[caught_up.len()..],
+        [("away".to_owned(), BackgroundStatus::Ended)]
     );
     assert_eq!(session.background()[0].status(), BackgroundStatus::Running);
 
@@ -1773,8 +1792,8 @@ fn a_resume_after_an_entry_shows_each_entry_once() {
         let cursor = session.reattach().expect("events arrived");
         assert_eq!(cursor.entry, Some(EntryId::new("e1")), "{case}");
         let mut resumed = attach_response(JobState::Idle, u64::try_from(replay.len()).unwrap());
-        resumed.0.response.replay = Replay::Tail;
-        resumed.0.resumed_after = Some(EntryId::new("e1"));
+        resumed.answer.response.replay = Replay::Tail;
+        resumed.answer.resumed_after = Some(EntryId::new("e1"));
         assert!(
             matches!(
                 session.attached(resumed),
@@ -1815,8 +1834,8 @@ fn a_resume_keeps_the_surfaces_a_cut_replay_placed() {
 
     session.reattach().expect("events arrived");
     let mut resumed = attach_response(JobState::Idle, 1);
-    resumed.0.response.replay = Replay::Tail;
-    resumed.0.resumed_after = Some(EntryId::new("e1"));
+    resumed.answer.response.replay = Replay::Tail;
+    resumed.answer.resumed_after = Some(EntryId::new("e1"));
     session.attached(resumed);
     let placed: Vec<String> = session
         .take_placed_surfaces()
@@ -1837,7 +1856,7 @@ fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
     };
     let mut session = Session::new(SessionId::from("s1"));
     let mut windowed = attach_response(JobState::Running, 0);
-    windowed.0.earlier = Some(EntryId::new("e0"));
+    windowed.answer.earlier = Some(EntryId::new("e0"));
     session.attached(windowed);
     session.apply(SessionUpdate {
         after_entry: Some(EntryId::new("e0")),
@@ -1877,8 +1896,8 @@ fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
 
     session.reattach().expect("events arrived");
     let mut resumed = attach_response(JobState::Idle, 1);
-    resumed.0.response.replay = Replay::Tail;
-    resumed.0.resumed_after = Some(EntryId::new("e0"));
+    resumed.answer.response.replay = Replay::Tail;
+    resumed.answer.resumed_after = Some(EntryId::new("e0"));
     session.attached(resumed);
     session.apply(update(user("u1")));
     assert_eq!(texts(&session), shown);
@@ -2196,7 +2215,7 @@ fn a_fetched_item_fills_its_call_again_after_a_replay_and_in_a_page() {
     // A windowed reset leaves the call out, for a page to bring back.
     session.reattach();
     let mut windowed = attach_response(JobState::Idle, 1);
-    windowed.0.earlier = Some(EntryId::new("e0"));
+    windowed.answer.earlier = Some(EntryId::new("e0"));
     session.attached(windowed);
     session.apply(SessionUpdate {
         after_entry: Some(EntryId::new("e0")),
