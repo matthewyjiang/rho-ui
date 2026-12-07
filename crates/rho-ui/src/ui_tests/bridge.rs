@@ -10,6 +10,7 @@ use rho_ui_core::{
     BridgeAddress, BridgeRefusal, KeychainError,
 };
 
+use super::machines::{inspect_machine, open_add_machine};
 use super::*;
 use crate::machines::Reach;
 
@@ -38,11 +39,19 @@ fn remote(host: HostMethods) -> FakeDaemon {
     })
 }
 
+/// What [`open`] shows in the Machines page's inspector.
+#[derive(Clone, Copy)]
+enum Opens {
+    AddForm,
+    /// devbox, once element `.0` shows.
+    Devbox(&'static str),
+}
+
 fn open(
     name: &'static str,
     bridged: impl FnOnce(&FakeBridge) -> Vec<RemoteMachine>,
     keychain: Keychain,
-    shown: &'static str,
+    opens: Opens,
     remote: FakeDaemon,
 ) -> Rig {
     let local = FakeDaemon::start(Script::default());
@@ -69,7 +78,13 @@ fn open(
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
-    ui.wait_until(shown, |window, _, _| is_visible(window, shown));
+    match opens {
+        Opens::AddForm => open_add_machine(&mut ui),
+        Opens::Devbox(shown) => {
+            inspect_machine(&mut ui, DEVBOX);
+            ui.wait_until(shown, |window, _, _| is_visible(window, shown));
+        }
+    }
     Rig {
         ui,
         bridge,
@@ -175,7 +190,7 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
         "bridge-add",
         |_| Vec::new(),
         Keychain::memory(),
-        "new-machine-host",
+        Opens::AddForm,
         remote(HostMethods::Served),
     );
     choose_reach(&mut ui, "WebSocket bridge");
@@ -238,7 +253,7 @@ fn a_one_time_code_pairs_this_device_with_a_token_of_its_own() {
         "bridge-code",
         |_| Vec::new(),
         Keychain::memory(),
-        "new-machine-host",
+        Opens::AddForm,
         remote(HostMethods::Served),
     );
     let at = bridge.address().to_string();
@@ -306,7 +321,7 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
         "bridge-by-hand",
         |_| Vec::new(),
         Keychain::memory(),
-        "new-machine-host",
+        Opens::AddForm,
         remote(HostMethods::Served),
     );
     choose_reach(&mut ui, "WebSocket bridge");
@@ -354,7 +369,7 @@ fn a_refused_token_reopens_its_box_and_a_new_pairing_string_connects() {
         "bridge-refused",
         |bridge| devbox(bridge.address()),
         keychain_with("rho_daemon_revoked"),
-        "machine-token-devbox",
+        Opens::Devbox("machine-token-devbox"),
         remote(HostMethods::Missing),
     );
     ui.cx.update(|cx| {
@@ -409,7 +424,7 @@ fn a_refused_host_name_shows_under_the_address_and_a_pairing_string_moves_it() {
         "bridge-host-refused",
         |bridge| devbox(bridge.address_by_name()),
         keychain_with(TOKEN),
-        "machine-address-note-devbox",
+        Opens::Devbox("machine-address-note-devbox"),
         remote(HostMethods::Served),
     );
     ui.act(|window, _| {
@@ -455,7 +470,7 @@ fn a_locked_keychain_says_so_and_try_again_connects_once_it_is_unlocked() {
         "bridge-locked",
         |bridge| devbox(bridge.address()),
         keychain,
-        "machine-token-retry-devbox",
+        Opens::Devbox("machine-token-retry-devbox"),
         remote(HostMethods::Served),
     );
     ui.act(|window, _| {
@@ -466,6 +481,7 @@ fn a_locked_keychain_says_so_and_try_again_connects_once_it_is_unlocked() {
     });
     ui.shot("locked");
 
+    open_add_machine(&mut ui);
     choose_reach(&mut ui, "WebSocket bridge");
     let other = FakeBridge::pairing("ws://100.101.102.103:8766/ws", TOKEN, "other");
     paste_into(&mut ui, "new-machine-paste", &other);
@@ -480,6 +496,7 @@ fn a_locked_keychain_says_so_and_try_again_connects_once_it_is_unlocked() {
     });
 
     keychain.fail_with(None);
+    inspect_machine(&mut ui, DEVBOX);
     ui.click("machine-token-retry-devbox");
     wait_connected(&mut ui, DEVBOX);
 }
@@ -516,7 +533,7 @@ fn a_bridge_machine_updates_rho_through_its_daemon() {
         "bridge-update",
         |bridge| devbox(bridge.address()),
         keychain_with(TOKEN),
-        "machine-rho-update-devbox",
+        Opens::Devbox("machine-rho-update-devbox"),
         remote(HostMethods::Served),
     );
     ui.shot("ready");
@@ -552,6 +569,7 @@ fn a_bridge_machine_updates_rho_through_its_daemon() {
     close_dialogs(&mut ui);
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    inspect_machine(&mut ui, DEVBOX);
     ui.act(|window, _| assert!(is_visible(window, "machine-rho-failed-devbox-notice")));
 
     remote.answer_updates(FakeUpdate::installs(
@@ -587,7 +605,7 @@ fn an_older_bridge_daemon_updates_rho_over_its_refused_connection() {
         "bridge-update-older",
         |bridge| devbox(bridge.address()),
         keychain_with(TOKEN),
-        "machine-rho-update-devbox",
+        Opens::Devbox("machine-rho-update-devbox"),
         remote,
     );
     ui.act(|window, _| {
@@ -638,7 +656,7 @@ fn a_bridge_machine_with_a_newer_rho_updates_from_the_updates_dialog() {
         "bridge-check",
         |bridge| devbox(bridge.address()),
         keychain_with(TOKEN),
-        "machine-rho-update-devbox",
+        Opens::Devbox("machine-rho-update-devbox"),
         remote,
     );
     ui.wait_until("devbox's update out", |_, cx, app| {
@@ -676,7 +694,7 @@ fn an_up_to_date_bridge_machine_offers_no_update_and_isnt_asked_again() {
         "bridge-check-current",
         |bridge| devbox(bridge.address()),
         keychain_with(TOKEN),
-        "machine-rho-devbox",
+        Opens::Devbox("machine-rho-devbox"),
         remote,
     );
     wait_for_row(&mut ui, "up to date", |says| says.ends_with(", up to date"));
@@ -686,6 +704,7 @@ fn an_up_to_date_bridge_machine_offers_no_update_and_isnt_asked_again() {
     close_dialogs(&mut ui);
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    inspect_machine(&mut ui, DEVBOX);
     wait_for_row(&mut ui, "still up to date", |says| {
         says.ends_with(", up to date")
     });
@@ -714,7 +733,7 @@ fn an_older_bridge_daemon_with_nothing_newer_offers_no_update() {
         "bridge-check-older",
         |bridge| devbox(bridge.address()),
         keychain_with(TOKEN),
-        "machine-rho-devbox",
+        Opens::Devbox("machine-rho-devbox"),
         remote,
     );
     // Update shows until the check answers.

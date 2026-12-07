@@ -517,6 +517,11 @@ impl Outage {
         now.saturating_duration_since(self.since).max(wall)
     }
 
+    /// When the link went quiet, in wall time.
+    pub(crate) fn since(self) -> SystemTime {
+        self.since_wall
+    }
+
     /// What an open session on the machine `label` says of it at `now`.
     pub(crate) fn notice(self, label: &str, now: Instant) -> Notice {
         let quiet = presentation::running(self.quiet_for(now));

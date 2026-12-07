@@ -3,9 +3,9 @@
 //! on the left with a search, groups of items on the right. Each change
 //! applies at once and is saved. rho-ui's own settings come first, kept in
 //! its settings file: Appearance, whose themes are in [`appearance`] and
-//! [`theme_picker`], Notifications, the Machines page in
-//! [`machines`], which ends with settings sync between machines, in
-//! [`sync`], and the forge CLIs on each machine in [`source_control`].
+//! [`theme_picker`], Notifications, the Machines page in [`machines`],
+//! which also syncs settings between machines, and the forge CLIs on each
+//! machine in [`source_control`].
 //! Then come rho's own: each machine's sign-ins to providers, in
 //! [`providers`], the worktrees it added for sessions, in [`worktrees`], a
 //! page per category its daemon describes, saved in that machine's
@@ -24,7 +24,6 @@ mod plugins;
 mod providers;
 mod rho;
 mod source_control;
-mod sync;
 mod theme_picker;
 mod worktrees;
 
@@ -39,7 +38,10 @@ use gpui_kit::component::{
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
-    setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings as SettingsPanel},
+    setting::{
+        RenderOptions, SettingField, SettingGroup, SettingItem, SettingPage,
+        Settings as SettingsPanel,
+    },
     ActiveTheme as _, Disableable as _, Icon, IconName, Side, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -69,11 +71,10 @@ use crate::{
     worktrees::Worktrees,
 };
 use configured::ConfiguredFields;
-use machines::MachineFields;
+use machines::{MachineFields, SyncFields};
 use providers::ProvidersFields;
 use rho::RhoFields;
 use source_control::SourceControlFields;
-use sync::SyncFields;
 use worktrees::WorktreesFields;
 
 /// How much of the window the dialog takes in each direction, so a large
@@ -433,19 +434,59 @@ fn machine_dropdown(
     shown: &MachineId,
     pick: impl Fn(MachineId, &mut App) + 'static,
 ) -> SettingField<SharedString> {
-    let choices: Vec<(MachineId, SharedString, Icon)> = machines
-        .iter()
-        .map(|machine| {
-            let icon = Icon::new(machine.icon);
-            (machine.id.clone(), machine.label.clone(), icon)
-        })
-        .collect();
-    let (shown, label, icon) = (shown.clone(), machines.label(shown), machines.icon(shown));
-    let id = SharedString::from(format!("machine-picker-{}", title.to_lowercase()));
-    let pick = Rc::new(pick);
-    SettingField::render(move |options, _, _| {
-        let (choices, shown, pick) = (choices.clone(), shown.clone(), Rc::clone(&pick));
-        Button::new(id.clone())
+    let dropdown = MachineDropdown::new(title, machines, shown, pick);
+    SettingField::render(move |options, _, _| dropdown.button(options))
+}
+
+/// [`machine_dropdown`]'s button, for a row outside a settings page.
+struct MachineDropdown {
+    id: SharedString,
+    /// Its accessible name: the title, then the machine shown.
+    name: SharedString,
+    choices: Vec<(MachineId, SharedString, Icon)>,
+    shown: MachineId,
+    label: SharedString,
+    icon: Icon,
+    pick: Pick,
+}
+
+/// What a [`MachineDropdown`] does with the machine chosen.
+type Pick = Rc<dyn Fn(MachineId, &mut App)>;
+
+impl MachineDropdown {
+    fn new(
+        title: &'static str,
+        machines: &Machines,
+        shown: &MachineId,
+        pick: impl Fn(MachineId, &mut App) + 'static,
+    ) -> Self {
+        let choices = machines
+            .iter()
+            .map(|machine| {
+                let icon = Icon::new(machine.icon);
+                (machine.id.clone(), machine.label.clone(), icon)
+            })
+            .collect();
+        let label = machines.label(shown);
+        Self {
+            id: format!("machine-picker-{}", title.to_lowercase()).into(),
+            name: format!("{title}: {label}").into(),
+            choices,
+            shown: shown.clone(),
+            label,
+            icon: Icon::new(machines.icon(shown)),
+            pick: Rc::new(pick),
+        }
+    }
+
+    /// The button, sized and enabled as `options` say.
+    fn button(&self, options: &RenderOptions) -> impl IntoElement {
+        let (choices, shown, pick) = (
+            self.choices.clone(),
+            self.shown.clone(),
+            Rc::clone(&self.pick),
+        );
+        Button::new(self.id.clone())
             .outline()
             .with_size(options.size())
             .disabled(options.is_disabled())
@@ -457,16 +498,16 @@ fn machine_dropdown(
                 h_flex()
                     .min_w_0()
                     .gap_2()
-                    .child(Icon::new(icon).small().flex_shrink_0())
+                    .child(self.icon.clone().small().flex_shrink_0())
                     .child(
                         div()
                             .min_w_0()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(label.clone()),
+                            .child(self.label.clone()),
                     ),
             )
-            .accessibility_label(format!("{title}: {label}"))
+            .accessibility_label(self.name.clone())
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 choices.iter().fold(
@@ -482,7 +523,7 @@ fn machine_dropdown(
                     },
                 )
             })
-    })
+    }
 }
 
 /// How a value reads: muted when it stands in for one not known yet.
@@ -716,7 +757,7 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let appearance = self.appearance_page();
         let notifications = notifications_page();
-        let machines = self.machines_page(cx);
+        let machines = Self::machines_page(cx);
         let source_control = self.source_control_page(window, cx);
         let providers = self.providers_page(window, cx);
         let worktrees = self.worktrees_page(cx);

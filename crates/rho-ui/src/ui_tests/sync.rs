@@ -1,4 +1,4 @@
-//! Settings → Machines → Sync: copying rho's settings, tables, sign-ins,
+//! Settings → Machines → Sync settings: copying rho's settings, tables, sign-ins,
 //! MCP servers, hooks file and plugins from this machine to another, and
 //! reverting it (`settings_sync.rs`).
 
@@ -7,6 +7,7 @@ use rho_ui_core::{agent_settings::SettingValue, ConfigTable, McpSecretKind, Plug
 use serde_json::json;
 
 use super::configured::{scroll_page, End};
+use super::machines::open_sync;
 use super::*;
 
 /// How far one step of [`shown`] scrolls the page.
@@ -169,6 +170,7 @@ fn a_sync_copies_to_another_machine_and_reverts() {
     let (mut ui, remote) = open_with_remote(local_to_copy());
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    open_sync(&mut ui);
     let rows = [
         "sync-row-settings-general.permission_mode",
         "sync-row-settings-tools.shell",
@@ -289,6 +291,7 @@ fn a_login_row_signs_the_target_in() {
     let (mut ui, remote) = open_with_remote(local);
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    open_sync(&mut ui);
     click_revealed(&mut ui, "sync-sign-in-sign-ins-fake-login-login");
     reveal(&mut ui, "sync-sign-in-sign-ins-fake-login-cancel");
     ui.shot("sign-in");

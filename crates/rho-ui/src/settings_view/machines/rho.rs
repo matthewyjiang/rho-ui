@@ -1,4 +1,4 @@
-//! A bridge machine's Rho row on the Machines page: the version its daemon
+//! A bridge machine's Rho row in the Machines page's inspector: the version its daemon
 //! runs, with Update unless its check found nothing newer. Update has the
 //! daemon update rho itself
 //! ([`Installs::update`]), as the machine has no ssh to run `rho update`
@@ -9,19 +9,16 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::Alert,
-    button::Button,
-    h_flex,
-    setting::{SettingField, SettingItem},
-    spinner::Spinner,
-    v_flex, ActiveTheme as _, Icon, Sizable as _,
+    alert::Alert, button::Button, h_flex, spinner::Spinner, v_flex, ActiveTheme as _, Icon,
+    Sizable as _,
 };
 use gpui_kit::{
     div, rems, AnyElement, App, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 
-use super::CONTROL_REMS;
+use super::rows::Row;
+use super::{list, CONTROL_REMS};
 use crate::{
     design::space,
     machines::{MachineId, MachineStatus, Machines, Serves},
@@ -120,12 +117,12 @@ fn shown(machine: &MachineId, machines: &Machines, installs: &Installs, cx: &App
 
 /// `machine`'s Rho row and, after a failed update, what it said, each
 /// control named after the machine as `machines` call it.
-pub(super) fn rho_items(
+pub(super) fn rho_rows(
     machine: &MachineId,
     machines: &Machines,
     installs: &Entity<Installs>,
     cx: &App,
-) -> Vec<SettingItem> {
+) -> Vec<AnyElement> {
     let Some(shown) = shown(machine, machines, installs.read(cx), cx) else {
         return Vec::new();
     };
@@ -134,18 +131,14 @@ pub(super) fn rho_items(
         _ => None,
     };
     let names = Names {
-        update: machines.control_name("Update", machine),
-        retry: machines.control_name("Try again", machine),
-        copy: machines.control_name("Copy", machine),
+        update: list::control_name("Update", machine, cx),
+        retry: list::control_name("Try again", machine, cx),
+        copy: list::control_name("Copy", machine, cx),
     };
-    let (machine, installs) = (machine.clone(), installs.clone());
-    let row = SettingItem::new(
-        "Rho",
-        SettingField::render(move |options, _, cx| {
-            render(&shown, &machine, &installs, &names, options.size(), cx)
-        }),
-    );
-    std::iter::once(row).chain(failure).collect()
+    let row = Row::new("Rho", render(&shown, machine, installs, &names, cx));
+    std::iter::once(row.into_any_element())
+        .chain(failure)
+        .collect()
 }
 
 /// The accessible names of a row's controls.
@@ -160,7 +153,6 @@ fn render(
     machine: &MachineId,
     installs: &Entity<Installs>,
     names: &Names,
-    size: gpui_kit::component::Size,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -169,7 +161,6 @@ fn render(
         let (installs, machine) = (installs.clone(), machine.clone());
         Button::new(SharedString::from(format!("machine-rho-{id}-{machine}")))
             .outline()
-            .with_size(size)
             .icon(icon)
             .label(label)
             .accessibility_label(name.clone())
@@ -302,16 +293,12 @@ fn progress(machine: &MachineId, said: &SharedString, cx: &App) -> impl IntoElem
 }
 
 /// The end of what a failed update of `machine` said, under its row.
-fn failure(machine: &MachineId, why: &SharedString) -> SettingItem {
-    let (id, why) = (
-        SharedString::from(format!("machine-rho-failed-{machine}")),
-        last_lines(why),
-    );
-    SettingItem::render(move |_, _, _| {
-        div()
-            .id(SharedString::from(format!("{id}-notice")))
-            .test_support()
-            .w_full()
-            .child(Alert::error(id.clone(), why.clone()).small())
-    })
+fn failure(machine: &MachineId, why: &SharedString) -> AnyElement {
+    let id = SharedString::from(format!("machine-rho-failed-{machine}"));
+    div()
+        .id(SharedString::from(format!("{id}-notice")))
+        .test_support()
+        .w_full()
+        .child(Alert::error(id, last_lines(why)).small())
+        .into_any_element()
 }
