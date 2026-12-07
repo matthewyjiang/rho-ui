@@ -927,13 +927,26 @@ const _: () = {
 /// deadline, which covers a whole login and `rho daemon start`.
 pub(crate) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
 
-/// How long rho's daemon may take to read its machine before it answers a
-/// hello that asked for it ([`Reach::Bridge`]): its login shell's
-/// deadline, 30 s (`LOGIN_SHELL_DEADLINE`, rho 3.12), on the first read
-/// after it starts. A hung login profile then isn't taken for a daemon
+/// How long rho's daemon may take to read its machine before it says it,
+/// in the answer to a hello that asked ([`Reach::Bridge`]) or to
+/// `rho/host/info`: its login shell's deadline, 30 s
+/// (`LOGIN_SHELL_DEADLINE`, in rho since 3.11), on the first read after
+/// it starts. A hung login profile then isn't taken for a daemon
 /// that doesn't answer.
 #[cfg(not(target_family = "wasm"))]
 const MACHINE_READ_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long the daemon behind a bridge may take to say which machine it
+/// runs on: in the answer to a hello that asks (rho 3.12), or to
+/// `rho/host/info` after the handshake, from an earlier daemon or bridge.
+/// One round trip's tripwire and the read it waits on
+/// ([`MACHINE_READ_DEADLINE`]). Against rho 3.14 through its bridge on
+/// loopback, `rho/host/info` took 0.3 ms at p99 (180 asks), and 15 ms at
+/// most when it read the login shell, first after the daemon started (20
+/// restarts).
+#[cfg(not(target_family = "wasm"))]
+pub(crate) const MACHINE_DEADLINE: Duration =
+    HANDSHAKE_DEADLINE.saturating_add(MACHINE_READ_DEADLINE);
 
 /// A daemon's stream: what [`handshake`] runs the connection's I/O on.
 /// Natively the I/O runtime runs it, so it must be `Send`; a browser runs
@@ -1004,7 +1017,7 @@ pub(crate) async fn handshake(
         #[cfg(not(target_family = "wasm"))]
         Reach::Bridge => (
             HandshakeOptions::compressed().with_host_info(),
-            HANDSHAKE_DEADLINE + MACHINE_READ_DEADLINE,
+            MACHINE_DEADLINE,
         ),
     };
     let (handshake, io) = Client::handshake_with_io_options(stream, hello, options);

@@ -406,6 +406,7 @@ pub use self::redeem::{redeem, PairError};
 #[cfg(not(target_family = "wasm"))]
 mod native {
     use std::{
+        future::Future,
         net::{IpAddr, SocketAddr},
         path::PathBuf,
         sync::{Arc, OnceLock},
@@ -441,7 +442,7 @@ mod native {
     use crate::keychain::Keychain;
     use crate::{
         connection::CONNECT_TIMEOUT,
-        daemon::{handshake, DaemonError, Machine, Reach},
+        daemon::{handshake, DaemonError, Machine, Reach, MACHINE_DEADLINE},
         exec,
         heartbeat::{self, Beating, Heartbeat, Monitored, Pulse},
     };
@@ -639,15 +640,28 @@ mod native {
         target: &BridgeTarget,
         hello: ClientHello,
     ) -> Result<(Client, Notifications, HelloResponse, Machine), DaemonError> {
+        connect_within(target, hello, MACHINE_DEADLINE).await
+    }
+
+    /// As [`connect`], where the daemon must say which machine it runs on
+    /// within `machine_limit` once the handshake is done.
+    async fn connect_within(
+        target: &BridgeTarget,
+        hello: ClientHello,
+        machine_limit: Duration,
+    ) -> Result<(Client, Notifications, HelloResponse, Machine), DaemonError> {
         let (stream, wire) = open(target).await?;
-        let (client, notifications, hello) = handshake(
-            stream,
-            hello,
-            &format!("behind the bridge at {}", target.address()),
-            Reach::Bridge,
-        )
-        .await?;
-        let machine = machine(&client, wire).await?;
+        let where_ = format!("behind the bridge at {}", target.address());
+        let (client, notifications, hello) =
+            handshake(stream, hello, &where_, Reach::Bridge).await?;
+        let machine = exec::within(machine_limit, machine(&client, wire))
+            .await
+            .map_err(|_| {
+                DaemonError::Unreachable(format!(
+                    "the Rho daemon {where_} didn't say which machine it runs on within {} s",
+                    machine_limit.as_secs()
+                ))
+            })??;
         Ok((client, notifications, hello, machine))
     }
 
@@ -708,13 +722,42 @@ mod native {
         }
     }
 
-    /// The addresses `address`'s host resolves to.
+    /// How long a bridge's DNS lookup may take before the try fails as the
+    /// network's, as when the resolver hangs. Measured on Linux, glibc
+    /// through systemd-resolved (100 lookups each): 0.4 ms at p99 from the LAN
+    /// resolver's cache, 34 ms uncached through full recursion. A missing
+    /// `.local` name failed by itself after 5 s, and with a DNS server that
+    /// never answers glibc gave up after 20 s. 10 s is twice a lookup that
+    /// loses one query to glibc's 5 s retry.
+    const LOOKUP_DEADLINE: Duration = Duration::from_secs(10);
+
+    /// The addresses `address`'s host resolves to, within
+    /// [`LOOKUP_DEADLINE`].
     pub(super) async fn resolve(address: &BridgeAddress) -> Result<Vec<SocketAddr>, DaemonError> {
         let host = address.host();
-        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), address.port()))
+        let lookup = tokio::net::lookup_host((host.as_str(), address.port()));
+        addresses(&host, lookup, LOOKUP_DEADLINE).await
+    }
+
+    /// What `lookup` finds for `host` within `limit`. A lookup given up
+    /// on finishes on its blocking thread, unread: one more per redial
+    /// while the resolver hangs, until the OS's own timeout (glibc's 20 s)
+    /// ends it.
+    async fn addresses<A: Iterator<Item = SocketAddr>>(
+        host: &str,
+        lookup: impl Future<Output = std::io::Result<A>>,
+        limit: Duration,
+    ) -> Result<Vec<SocketAddr>, DaemonError> {
+        // As ssh's connect does: with the network down, no name resolves,
+        // and trying again gets through once it is back.
+        let addrs: Vec<SocketAddr> = exec::within(limit, lookup)
             .await
-            // As ssh's connect does: with the network down, no name
-            // resolves, and trying again gets through once it is back.
+            .map_err(|_| {
+                DaemonError::Offline(format!(
+                    "couldn't find {host}: the DNS lookup took longer than {} s",
+                    limit.as_secs()
+                ))
+            })?
             .map_err(|error| DaemonError::Offline(format!("couldn't find {host}: {error}")))?
             .collect();
         if addrs.is_empty() {
@@ -1090,6 +1133,64 @@ mod native {
                     (got, expected) => panic!("{why}: {got:?}, not {expected:?}"),
                 }
             }
+        }
+
+        /// A DNS lookup that hangs fails the try as the network's, so a
+        /// redial asks again, naming the host and how long it waited.
+        #[test]
+        fn a_hung_lookup_fails_within_its_limit() {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("a runtime");
+            let hung = std::future::pending::<std::io::Result<std::vec::IntoIter<SocketAddr>>>();
+            let failed = runtime.block_on(addresses("devbox", hung, Duration::from_secs(1)));
+            match failed {
+                Err(DaemonError::Offline(why)) => assert_eq!(
+                    why,
+                    "couldn't find devbox: the DNS lookup took longer than 1 s"
+                ),
+                other => panic!("the network's failure, not {other:?}"),
+            }
+        }
+
+        /// A daemon that answers the handshake but never says which
+        /// machine it runs on, as one before rho 3.12 is asked after it,
+        /// fails the try within its limit, saying what it waited on and how
+        /// long, rather than holding it open.
+        #[test]
+        fn a_daemon_that_never_says_its_machine_fails_within_the_limit() {
+            use crate::{
+                daemon::hello,
+                fake_bridge::FakeBridge,
+                fake_daemon::{FakeDaemon, Script},
+            };
+            use rho_protocol::methods::HOST_INFO;
+
+            const TOKEN: &str =
+                "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
+            let daemon = FakeDaemon::start(Script::default());
+            let bridge = FakeBridge::start(daemon.socket(), TOKEN);
+            bridge.as_before_3_12();
+            bridge.swallow(HOST_INFO);
+            let address = bridge.address();
+            let target = BridgeTarget::with_token(address.clone(), TOKEN.parse().expect("a token"));
+            let failed = smol::block_on(exec::on_io(async move {
+                connect_within(&target, hello(), Duration::from_secs(1))
+                    .await
+                    .map(drop)
+            }))
+            .expect("the I/O runtime runs it");
+            match failed {
+                Err(DaemonError::Unreachable(why)) => assert_eq!(
+                    why,
+                    format!(
+                        "the Rho daemon behind the bridge at {address} didn't say which machine it runs on within 1 s"
+                    )
+                ),
+                other => panic!("a daemon that doesn't answer, not {other:?}"),
+            }
+            assert_eq!(bridge.asked(HOST_INFO), 1, "the request went to the daemon");
         }
 
         /// `ws://` to a LAN address is refused until the user trusts the
