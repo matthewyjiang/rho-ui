@@ -2,7 +2,7 @@
 
 # Rho UI
 
-The desktop app for [rho](https://github.com/matthewyjiang/rho). Run rho's coding-agent sessions in a window, on this machine and on any machine you reach over ssh. Sessions live in the rho daemon, so they keep running after you close the window, and sessions started in rho's terminal UI show up here too.
+The desktop app for [Rho](https://github.com/matthewyjiang/rho). Run Rho's coding-agent sessions in a window, on this machine and on any machine you reach over ssh. Sessions live in the Rho daemon, so they keep running after you close the window, and sessions started in Rho's terminal UI show up here too.
 
 ![A session in Rho UI fixing a bug: the turn's tool calls and reply, beside its change in the Diff panel](docs/public/shots/work-steps.webp)
 
@@ -22,7 +22,7 @@ irm https://matthewyjiang.github.io/rho-ui/install.ps1 | iex
 
 The script installs the [latest release](https://github.com/matthewyjiang/rho-ui/releases/latest) after checking its checksum. Then open **Rho** from your app menu, or run `rho-ui`.
 
-- **rho:** Rho UI needs [rho](https://github.com/matthewyjiang/rho) 3 or later to run your sessions, and offers to install it on a machine without it. A remote machine, reached over ssh, needs rho 3.1 or later: see [Remote machines](https://matthewyjiang.github.io/rho-ui/guide/machines).
+- **Rho:** Rho UI needs [Rho](https://github.com/matthewyjiang/rho) 3 or later to run your sessions, and offers to install it on a machine without it. A remote machine, reached over ssh, needs Rho 3.1 or later: see [Remote machines](https://matthewyjiang.github.io/rho-ui/guide/machines).
 - **Linux:** glibc 2.39 or later (Ubuntu 24.04, Debian 13 or newer), and Wayland or X11 with a working Vulkan driver.
 - **Updating:** Rho UI offers **Update** when a release is out. Running the script again updates it too.
 

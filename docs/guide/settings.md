@@ -2,7 +2,7 @@
 title: Settings
 ---
 
-Rho UI's own settings live in `~/.config/rho-ui/settings`, apart from rho's: they have to apply before the first frame, before any daemon answers. rho's settings are saved in each machine's `~/.rho/config.toml`. Pages that depend on the machine have a **Machine** picker, since each machine has its own `gh`, sign-ins, worktrees and rho config.
+Rho UI's own settings live in `~/.config/rho-ui/settings`, apart from Rho's: they have to apply before the first frame, before any daemon answers. Rho's settings are saved in each machine's `~/.rho/config.toml`. Pages that depend on the machine have a **Machine** picker, since each machine has its own `gh`, sign-ins, worktrees and Rho config.
 
 ## Appearance
 
@@ -42,58 +42,58 @@ Your own themes are files in the `themes` folder beside the settings file: `~/.c
 
 ## Source control
 
-The Pull request panel's comments and merges run `gh`, through each machine's rho daemon (rho 3.11 or later). The daemon looks for it on `PATH`, then through your login shell, then among [mise](https://mise.jdx.dev)'s shims (`MISE_SHIMS_DIR`, else `shims` in mise's data folder, `~/.local/share/mise` by default); set **Program** if it lives elsewhere. A shim runs only when mise has a `gh` version to run, as from its global config. Reading the PR is rho's job: each machine's rho daemon finds `gh` on its own, whatever **Program** says. A rho newer than 3.5.0 looks in the same places; rho 3.4 and 3.5 check only their `PATH` and your login shell. Signing in to `gh` asks questions in a terminal, so run `gh auth login` in one on that machine.
+The Pull request panel's comments and merges run `gh`, through each machine's Rho daemon (Rho 3.11 or later). The daemon looks for it on `PATH`, then through your login shell, then among [mise](https://mise.jdx.dev)'s shims (`MISE_SHIMS_DIR`, else `shims` in mise's data folder, `~/.local/share/mise` by default); set **Program** if it lives elsewhere. A shim runs only when mise has a `gh` version to run, as from its global config. Reading the PR is Rho's job: each machine's Rho daemon finds `gh` on its own, whatever **Program** says. A Rho newer than 3.5.0 looks in the same places; Rho 3.4 and 3.5 check only their `PATH` and your login shell. Signing in to `gh` asks questions in a terminal, so run `gh auth login` in one on that machine.
 
 `gh` prefers a token from a variable such as `GH_TOKEN` over its own sign-in, so when that token is refused, signing in again doesn't help: change the variable where it's set.
 
 ## Providers
 
-Sign-ins belong to each machine's rho, and reach its sessions at once.
+Sign-ins belong to each machine's Rho, and reach its sessions at once.
 
 - **Keys from the environment**, such as `ANTHROPIC_API_KEY`, count as signed in but can't be changed or signed out here. The page names the variable.
 - **Account logins on a remote machine** use a device code, which works from any browser, where the provider offers one.
 - **Sign-ins made in a terminal** show the next time the page opens.
-- **Model lists** are fetched from each provider when you sign in, so a model released later doesn't show anywhere until you refresh them, from **Models** here or from a model search that finds nothing. A refresh uses the sign-ins of the machine it runs on and also reloads the models.dev catalog of model names and limits. When a provider's fetch fails, rho keeps the list it had.
-- **The credential store** is the OS keyring or a file in rho's home, and the page can switch it. A daemon started over ssh often can't reach the Secret Service on Linux, so a remote machine may need the file store. `RHO_CREDENTIAL_STORE` in rho's environment overrides the choice, and the page then shows the store without a picker.
+- **Model lists** are fetched from each provider when you sign in, so a model released later doesn't show anywhere until you refresh them, from **Models** here or from a model search that finds nothing. A refresh uses the sign-ins of the machine it runs on and also reloads the models.dev catalog of model names and limits. When a provider's fetch fails, Rho keeps the list it had.
+- **The credential store** is the OS keyring or a file in Rho's home, and the page can switch it. A daemon started over ssh often can't reach the Secret Service on Linux, so a remote machine may need the file store. `RHO_CREDENTIAL_STORE` in Rho's environment overrides the choice, and the page then shows the store without a picker.
 
 ## Worktrees
 
-**Remove** prunes the worktrees rho added for sessions, as `rho worktrees prune` does. A worktree can be removed once it is clean, merged into its checkout's current `HEAD`, and its session is idle. Branches are kept.
+**Remove** prunes the worktrees Rho added for sessions, as `rho worktrees prune` does. A worktree can be removed once it is clean, merged into its checkout's current `HEAD`, and its session is idle. Branches are kept.
 
 ## Rho
 
-rho's own settings, as each machine's daemon describes them, so settings a newer rho adds show up without a new Rho UI. Depending on the setting, a change applies at once, from the next turn, or to new sessions only; a setting that waits for rho to restart says so. While `config.toml` doesn't load, rho keeps the last values that did, and the page shows why. If `config.toml` changed elsewhere since the page read it, rho refuses the write and the page shows the settings as they are now.
+Rho's own settings, as each machine's daemon describes them, so settings a newer Rho adds show up without a new Rho UI. Depending on the setting, a change applies at once, from the next turn, or to new sessions only; a setting that waits for Rho to restart says so. While `config.toml` doesn't load, Rho keeps the last values that did, and the page shows why. If `config.toml` changed elsewhere since the page read it, Rho refuses the write and the page shows the settings as they are now.
 
-A model setting lists the models that machine's rho can run with its sign-ins, and the list follows each sign-in and sign-out. If rho can't list them, the page says why and shows the model without a picker. A rho too old to list them also shows the model alone: change it with `/config` in rho's terminal UI.
+A model setting lists the models that machine's Rho can run with its sign-ins, and the list follows each sign-in and sign-out. If Rho can't list them, the page says why and shows the model without a picker. A Rho too old to list them also shows the model alone: change it with `/config` in Rho's terminal UI.
 
 ## MCP & hooks
 
-What each machine's rho sets up for its sessions: its MCP servers, from `config.toml` and plugins, and its hooks files, the user's `~/.rho/hooks.toml` and a project's `.rho/hooks.toml`.
+What each machine's Rho sets up for its sessions: its MCP servers, from `config.toml` and plugins, and its hooks files, the user's `~/.rho/hooks.toml` and a project's `.rho/hooks.toml`.
 
-- **Adding, editing, turning off or removing a server** changes `config.toml` on that machine, through its rho; Rho UI never writes the file itself. Servers are per machine: every session there can use them. A plugin's server goes with its plugin: turn the plugin off on Plugins.
-- **Values never land in `config.toml`.** Each environment variable or header value you type goes to that machine's credential store (the OS keyring, unless rho is set to use its file), and the server's entry names it in `env_from_secret` or `headers_from_secret`. A value written into `config.toml` by hand is kept as it is unless you type over it, which moves it to the store. *From env* reads a variable of the environment rho runs in there instead. Removing a server deletes the values stored for it.
+- **Adding, editing, turning off or removing a server** changes `config.toml` on that machine, through its Rho; Rho UI never writes the file itself. Servers are per machine: every session there can use them. A plugin's server goes with its plugin: turn the plugin off on Plugins.
+- **Values never land in `config.toml`.** Each environment variable or header value you type goes to that machine's credential store (the OS keyring, unless Rho is set to use its file), and the server's entry names it in `env_from_secret` or `headers_from_secret`. A value written into `config.toml` by hand is kept as it is unless you type over it, which moves it to the store. *From env* reads a variable of the environment Rho runs in there instead. Removing a server deletes the values stored for it.
 - **A server keeps its name, and so does each value it holds.** Stored values belong to their names, so to rename a server, add it again under the new name and remove the old one; to rename a value, remove it and add it again.
 - **Paste config** reads the JSON a server's README gives for Claude, Cursor or VS Code, or a TOML `[mcp.servers]` table, and fills in Add server; nothing is saved until you save it. A paste that names several servers fills in the first: paste again for the others. A value written as `${VAR}` or `${env:VAR}` reads that variable. One that only stands for a value, such as `Bearer ${TOKEN}`, `$TOKEN`, `<YOUR_TOKEN>` or `your-api-key`, is left for you to type.
 - **Test connection** starts the server as a session on that machine would, lists its tools and stops it. It saves nothing: values you typed are used for the test and stored only when you save. A server sign-in (OAuth) can't happen in a test; the first session that starts the server asks for it. From a server's menu it tests the server as saved.
 - **Open sessions keep the servers they started with** until they reload. The notice after a change offers to reload the session on screen; reload others from their composer's plug mark. A reload waits while a turn runs.
-- **Status comes from the session on screen, else from the last session to start the server.** When the session on screen runs on the machine shown, each server reads as that session sees it: connected with its tools, waiting for a key, or failed. Otherwise it reads as the last session on that machine found it when it started. The daemon forgets that when it restarts or a key stored for the server changes, and shows it only while the server's entry is as that session started it, so an edit hides it until a session starts the server again. Until then, an enabled server reads only as enabled. A server that connected then may have stopped answering since. A rho too old to keep it shows enabled or disabled only.
+- **Status comes from the session on screen, else from the last session to start the server.** When the session on screen runs on the machine shown, each server reads as that session sees it: connected with its tools, waiting for a key, or failed. Otherwise it reads as the last session on that machine found it when it started. The daemon forgets that when it restarts or a key stored for the server changes, and shows it only while the server's entry is as that session started it, so an edit hides it until a session starts the server again. Until then, an enabled server reads only as enabled. A server that connected then may have stopped answering since. A Rho too old to keep it shows enabled or disabled only.
 - **Project.** A project's plugins and hooks file apply only to sessions in it, so the page reads for one project, as Plugins does: the folder of the session or draft on screen when Settings opened (and its machine), else none, which lists your own alone. For a session in a worktree that's the worktree, whose hooks file the session loads, not the main checkout's; for a lead, the first project it works in. Pick another of that machine's projects to see what its sessions get.
-- **Trusting a project.** rho loads a project's hooks file only when the environment Rho UI gives its sessions sets `RHO_TRUST_PROJECT_HOOKS=1`, and a project's plugins, with their MCP servers, only with `RHO_TRUST_PROJECT_PLUGINS=1`. Either trusts every project on that machine, not just one. On this machine that environment is the one Rho UI started with; on a remote machine, the login environment there. Restart Rho UI after changing it. An untrusted project's plugins show on Plugins as untrusted, and their MCP servers don't show here.
+- **Trusting a project.** Rho loads a project's hooks file only when the environment Rho UI gives its sessions sets `RHO_TRUST_PROJECT_HOOKS=1`, and a project's plugins, with their MCP servers, only with `RHO_TRUST_PROJECT_PLUGINS=1`. Either trusts every project on that machine, not just one. On this machine that environment is the one Rho UI started with; on a remote machine, the login environment there. Restart Rho UI after changing it. An untrusted project's plugins show on Plugins as untrusted, and their MCP servers don't show here.
 - **Secrets.** An HTTP server's URL shows without its user, password, query values or fragment, the usual places of a token, as `https://api.example.com/mcp?key=…`. A stdio server's command line shows as written: keep tokens in its environment, not its arguments.
-- **Adding, editing, turning off or removing a hook** changes its hooks file on that machine, through its rho, which checks the whole file as a session would load it and refuses a change that would break it. A new hook goes in your file or, when the page reads for a project, the project's; a project's hook runs from the project's folder and must name its program by path (`./scripts/lint.sh`), and the project's file runs only once it's trusted. A hook's **Tools** are names or prefixes such as `mcp/github/*`, separated by commas; left empty, it runs for every tool. Its **Variables** are names, separated by commas, whose values it gets from rho's environment. A hook keeps its name and its file: to rename or move one, add it again and remove the old one. Comments in the file are kept.
-- **A hook that runs before a tool can stop it.** rho waits for these hooks before the tool runs, and one that fails or runs out of time denies the tool call.
+- **Adding, editing, turning off or removing a hook** changes its hooks file on that machine, through its Rho, which checks the whole file as a session would load it and refuses a change that would break it. A new hook goes in your file or, when the page reads for a project, the project's; a project's hook runs from the project's folder and must name its program by path (`./scripts/lint.sh`), and the project's file runs only once it's trusted. A hook's **Tools** are names or prefixes such as `mcp/github/*`, separated by commas; left empty, it runs for every tool. Its **Variables** are names, separated by commas, whose values it gets from Rho's environment. A hook keeps its name and its file: to rename or move one, add it again and remove the old one. Comments in the file are kept.
+- **A hook that runs before a tool can stop it.** Rho waits for these hooks before the tool runs, and one that fails or runs out of time denies the tool call.
 - **Open sessions keep the hooks they loaded** until they reload their hooks; a change applies to sessions started after it.
-- **An invalid hooks file** stops every hook, the other file's too, until it's fixed. A file that doesn't parse can't be read hook by hook: fix your own with *Edit file…*, which saves only text rho would load, and a project's in the project.
-- **Running a hook to try it isn't available yet**: rho has no way to run one outside a session.
-- **A rho too old** to list them says so; update rho on that machine.
+- **An invalid hooks file** stops every hook, the other file's too, until it's fixed. A file that doesn't parse can't be read hook by hook: fix your own with *Edit file…*, which saves only text Rho would load, and a project's in the project.
+- **Running a hook to try it isn't available yet**: Rho has no way to run one outside a session.
+- **A Rho too old** to list them says so; update Rho on that machine.
 
 ## Plugins
 
-Agent plugins bring sessions skills, MCP servers and agent files. Each machine's rho has your plugins, in `~/.agents/plugins`, and each project's, in its `.agents/plugins`, which load only for sessions in that project, and only when it's trusted (see [MCP & hooks](#mcp-hooks) for the project the page reads and how to trust one).
+Agent plugins bring sessions skills, MCP servers and agent files. Each machine's Rho has your plugins, in `~/.agents/plugins`, and each project's, in its `.agents/plugins`, which load only for sessions in that project, and only when it's trusted (see [MCP & hooks](#mcp-hooks) for the project the page reads and how to trust one).
 
 - **New sessions only.** Adding, enabling, updating or removing a plugin changes what sessions opened afterwards load. Open sessions keep what they loaded.
 - **Same name.** A trusted project's plugin takes the place of yours of the same name in sessions there.
-- **Where it runs.** A path names a folder on that machine, never this one; a copy keeps the folder as it was, a link follows its edits. A git URL, including a GitHub link to a branch or a folder, is fetched by `git` on that machine, and so is every update. git can't prompt there, and rho refuses a URL with a password in it, so a private repository needs credentials git finds on its own, such as an ssh key or a credential helper.
+- **Where it runs.** A path names a folder on that machine, never this one; a copy keeps the folder as it was, a link follows its edits. A git URL, including a GitHub link to a branch or a folder, is fetched by `git` on that machine, and so is every update. git can't prompt there, and Rho refuses a URL with a password in it, so a private repository needs credentials git finds on its own, such as an ssh key or a credential helper.
 - **Removing** deletes the plugin's folder, or only the link to one, and keeps its data.
 
 ## The daemon
@@ -102,13 +102,13 @@ Agent plugins bring sessions skills, MCP servers and agent files. Each machine's
 
 - **Restart** cuts running turns short. They carry on afterwards, but background processes stop.
 - **Stop** sticks: Rho UI won't start that daemon again by itself until you press **Start** or Rho UI restarts.
-- **Both disconnect every other client** of that daemon, such as rho's terminal UI or another Rho UI. Before you confirm, they say how many, if the daemon runs rho 3.9 or later.
-- **A daemon too old for Rho UI** refuses to connect. **Updates** offers to update rho there, or to restart the daemon into the newer rho installed there. On a remote machine, that takes rho 3.9 or later installed there when the daemon is busy: with an older rho, Rho UI can only show rho's message with **Retry**.
+- **Both disconnect every other client** of that daemon, such as Rho's terminal UI or another Rho UI. Before you confirm, they say how many, if the daemon runs Rho 3.9 or later.
+- **A daemon too old for Rho UI** refuses to connect. **Updates** offers to update Rho there, or to restart the daemon into the newer Rho installed there. On a remote machine, that takes Rho 3.9 or later installed there when the daemon is busy: with an older Rho, Rho UI can only show Rho's message with **Retry**.
 - **A daemon newer than Rho UI** refuses to connect too, and **Updates** says to update Rho UI.
 - **A daemon of another build**, such as one built from source, speaks the same protocol, but some requests may fail. The sidebar warns until you close the warning or turn off **Warn about other builds** in About.
 
-## Updating rho
+## Updating Rho
 
-Rho UI checks each machine for a newer rho when it connects, at most once an hour, because GitHub allows 60 unauthenticated requests an hour. **Updates**, in the sidebar and in **Settings → About**, runs `rho update` on each machine you leave checked, so rho updates itself the way it was installed. When that needs a terminal, as pacman's `sudo` does, Rho UI shows the command to copy instead. So does rho on Windows before 3.10, which only prints its update, and a Scoop, Cargo or mise install of rho there.
+Rho UI checks each machine for a newer Rho when it connects, at most once an hour, because GitHub allows 60 unauthenticated requests an hour. **Updates**, in the sidebar and in **Settings → About**, runs `rho update` on each machine you leave checked, so Rho updates itself the way it was installed. When that needs a terminal, as pacman's `sudo` does, Rho UI shows the command to copy instead. So does Rho on Windows before 3.10, which only prints its update, and a Scoop, Cargo or mise install of Rho there.
 
-After an update, the daemon keeps running the old rho until nothing would be cut short, and Rho UI connects again by itself once it restarts. **Restart now** in its row doesn't wait. A rho too old for `rho update --check` gets no offer: update it once by hand.
+After an update, the daemon keeps running the old Rho until nothing would be cut short, and Rho UI connects again by itself once it restarts. **Restart now** in its row doesn't wait. A Rho too old for `rho update --check` gets no offer: update it once by hand.
