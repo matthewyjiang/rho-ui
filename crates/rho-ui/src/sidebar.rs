@@ -1,7 +1,9 @@
 //! The session list, drawn: one scrolling list of every machine's active
-//! sessions, the leads first under a header of their own, pinned sessions
-//! first in each part and the rest ranked as an inbox (see
-//! [`crate::session_list`]), then the Snoozed and Settled shelves, held at
+//! sessions, the leads first under a header of their own that folds them
+//! (remembered across runs; folded, it counts those that want the user and
+//! keeps the card of the lead on screen), pinned sessions first in each
+//! part and the rest ranked as an inbox (see [`crate::session_list`]),
+//! then the Snoozed and Settled shelves, held at
 //! the bottom until opened shelves fill the list. Drafts of new sessions
 //! the user left with a message come before them all, saying Draft;
 //! hovering one offers Discard. An active row shows the workspace, the
@@ -85,12 +87,12 @@ use crate::{
     pull_requests::{Focus, PullRequests},
     rho_install::{render_install, Installs},
     session_list::{
-        DraftRow, Family, Item, JobSession, LiveSession, Named, Row, SavedSession, SessionList,
-        Status, SHELF_PAGE,
+        DraftRow, Family, Fold, Item, JobSession, LeadsLine, LiveSession, Named, Row, SavedSession,
+        SessionList, Status, SHELF_PAGE,
     },
     settings::{self, Settings},
     shelf::{self, Shelf},
-    store::StateDb,
+    store::{Key, StateDb},
     time,
     title_bar::TOP_ROW_REMS,
     updates::{self, Updates},
@@ -163,7 +165,7 @@ fn item_rems(item: Item) -> f32 {
     match item {
         Item::Draft(_) | Item::Session(_) => ROW_REMS,
         Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
-        Item::Header(_) | Item::Leads | Item::Sessions => HEADER_REMS,
+        Item::Header(_) | Item::Leads(_) | Item::Sessions => HEADER_REMS,
         Item::Fold(_) | Item::Settled(_) | Item::LeadDone(_) => FOLD_REMS,
         Item::Child(_) => children::CHILD_ROW_REMS,
         Item::Lead(_) => lead_card::LEAD_REMS,
@@ -368,12 +370,13 @@ struct Renaming {
 }
 
 /// What the sidebar remembers between runs, each part loaded from the
-/// state database: whether it is collapsed, and its filter. Pinned, settled
-/// and snoozed sessions are their daemons' to keep (see [`crate::shelf`]),
-/// as is which are Done.
+/// state database: whether it is collapsed, its filter, and whether the
+/// leads are folded. Pinned, settled and snoozed sessions are their
+/// daemons' to keep (see [`crate::shelf`]), as is which are Done.
 pub(crate) struct SidebarState {
     pub(crate) layout: SidebarLayout,
     pub(crate) filter: SavedFilter,
+    pub(crate) leads: LeadsFold,
 }
 
 impl SidebarState {
@@ -381,7 +384,35 @@ impl SidebarState {
         Self {
             layout: SidebarLayout::load(db),
             filter: SavedFilter::load(db),
+            leads: LeadsFold::load(db),
         }
+    }
+}
+
+/// Whether the Leads header folds the active leads, remembered across runs
+/// under [`Key::LeadsFold`] as `open` or `folded`: open until the user
+/// folds it. The list holds it while the app runs.
+pub(crate) struct LeadsFold {
+    db: StateDb,
+}
+
+impl LeadsFold {
+    fn load(db: &StateDb) -> Self {
+        Self { db: db.clone() }
+    }
+
+    fn folded(&self) -> bool {
+        self.db.get(Key::LeadsFold).as_deref() == Some("folded")
+    }
+
+    /// Saves how `list` has the leads.
+    fn save(&self, list: &SessionList) {
+        let value = if list.leads_folded() {
+            "folded"
+        } else {
+            "open"
+        };
+        self.db.set(Key::LeadsFold, value);
     }
 }
 
@@ -399,6 +430,7 @@ pub(crate) struct SidebarView {
     prs: Entity<PullRequests>,
     layout: SidebarLayout,
     saved_filter: SavedFilter,
+    leads_fold: LeadsFold,
     /// Whether the window has the focus, as its last change said: the
     /// session on screen counts as seen only while it does.
     focus: Focus,
@@ -499,6 +531,9 @@ impl SidebarView {
         });
         let mut list = SessionList::default();
         list.set_filter(state.filter.filter().clone());
+        if state.leads.folded() {
+            list.toggle_leads();
+        }
         Self {
             list,
             workspaces,
@@ -509,6 +544,7 @@ impl SidebarView {
             prs,
             layout: state.layout,
             saved_filter: state.filter,
+            leads_fold: state.leads,
             focus: Focus::Focused,
             active_draft: None,
             hover: None,
@@ -849,9 +885,10 @@ impl SidebarView {
         // Every session on the active shelf the filter shows has its PRs
         // listed by its daemon, under a closed fold too, as what it watches
         // ranks its family; so has every top row drawn there, a starter
-        // shown for its sessions included, every workstream drawn with its
-        // workers, which its rollup reads whatever the filter shows, and
-        // the session on screen, for its title bar.
+        // shown for its sessions included, every lead, drawn or folded,
+        // every workstream drawn with its workers, which its rollup reads
+        // whatever the filter shows, and the session on screen, for its
+        // title bar.
         let drawn = self.list.items().iter().flat_map(|item| match *item {
             Item::Session(ix) | Item::Lead(ix) => vec![self.list.row_at(ix).id.clone()],
             Item::Stream(ix) => {
@@ -864,9 +901,11 @@ impl SidebarView {
             _ => Vec::new(),
         });
         let active = self.list.on_active_shelf(named);
+        let leads = self.list.leads().map(|row| row.id.clone());
         let mut listed: Vec<SessionKey> = Vec::new();
         for id in active
             .into_iter()
+            .chain(leads)
             .chain(drawn)
             .chain(self.list.on_screen().cloned())
         {
@@ -880,6 +919,12 @@ impl SidebarView {
 
     fn toggle(&mut self, which: Shelf, cx: &mut Context<'_, Self>) {
         self.list.toggle(which);
+        self.rebuild(cx);
+    }
+
+    fn toggle_leads(&mut self, cx: &mut Context<'_, Self>) {
+        self.list.toggle_leads();
+        self.leads_fold.save(&self.list);
         self.rebuild(cx);
     }
 
@@ -1214,8 +1259,8 @@ impl SidebarView {
                     self.render_shelved(row, tag(row), age_width, clock, cx)
                 }
                 Item::Header(which) => self.render_shelf_header(which, cx),
-                Item::Leads => Self::render_kind_header("leads-header", "Leads"),
-                Item::Sessions => Self::render_kind_header("sessions-header", "Sessions"),
+                Item::Leads(line) => Self::render_leads_header(line, cx),
+                Item::Sessions => Self::render_sessions_header(),
                 Item::Fold(line) => self.render_fold(line, cx),
                 Item::Settled(line) => self.render_settled(line, cx),
                 Item::Child(row) => {
@@ -1592,69 +1637,61 @@ impl SidebarView {
     /// "Snoozed 1 ⌄": the shelf's name and how many families it holds, a
     /// session and those it started counting once; a click opens or folds
     /// it.
-    /// Kit's `Accordion` owns its items, which here are separate rows of
-    /// the virtual list, so the header is laid out by hand.
     fn render_shelf_header(&self, which: Shelf, cx: &Context<'_, Self>) -> AnyElement {
         let id = match which {
             Shelf::Snoozed => "toggle-snoozed",
             Shelf::Settled | Shelf::Active => "toggle-settled",
         };
-        let theme = cx.theme();
-        let hover = theme.sidebar_accent.opacity(0.5);
-        let chevron = if self.list.is_open(which) {
-            IconName::ChevronDown
+        let fold = if self.list.is_open(which) {
+            Fold::Open
         } else {
-            IconName::ChevronRight
+            Fold::Closed
         };
-        div()
-            .h(rems(HEADER_REMS))
-            .px_2()
-            .py(rems(GUTTER_REMS))
-            .child(
-                h_flex()
-                    .id(id)
-                    .test_support()
-                    .size_full()
-                    .px_2()
-                    .gap_1()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .text_sm()
-                    .hover(move |style| style.bg(hover))
-                    .child(div().flex_1().child(which.label()))
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child(self.list.count(which).to_string()),
-                    )
-                    .child(
-                        Icon::new(chevron)
-                            .xsmall()
-                            .text_color(theme.muted_foreground),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(which, cx))),
-            )
-            .into_any_element()
+        let count = self.list.count(which);
+        let toggle = move |this: &mut Self, cx: &mut Context<'_, Self>| this.toggle(which, cx);
+        header_slot(fold_header(id, which.label(), count, fold, toggle, cx))
     }
 
-    /// The header over the active leads, or over the active sessions that
-    /// follow them, laid out as a shelf header is, but it neither folds
-    /// nor counts.
-    fn render_kind_header(id: &'static str, label: &'static str) -> AnyElement {
-        div()
-            .h(rems(HEADER_REMS))
-            .px_2()
-            .py(rems(GUTTER_REMS))
-            .child(
-                h_flex()
-                    .id(id)
-                    .test_support()
-                    .size_full()
-                    .px_2()
-                    .text_sm()
-                    .child(label),
-            )
-            .into_any_element()
+    /// "Leads 3 ⌄": how many leads there are; a click folds their cards or
+    /// opens them, unless a search holds them open, which leaves out the
+    /// chevron. Folded, it says how many want the user, in their rows'
+    /// colors, as a fold line does: "Leads · 2 need you · 1 done 3 ›".
+    fn render_leads_header(line: LeadsLine, cx: &Context<'_, Self>) -> AnyElement {
+        let theme = cx.theme();
+        let parts = [
+            (line.waiting, theme.warning, "needs you", "need you"),
+            (line.done, theme.success, "done", "done"),
+        ];
+        let parts: &[_] = match line.fold {
+            Fold::Closed => &parts,
+            Fold::Open | Fold::Showing => &[],
+        };
+        let (label, words) = children::tally("Leads".to_owned(), parts);
+        let title = h_flex().gap_1().children(words);
+        let header = fold_header(
+            "leads-header",
+            title,
+            line.count,
+            line.fold,
+            Self::toggle_leads,
+            cx,
+        )
+        .aria_label(label);
+        header_slot(header)
+    }
+
+    /// The header over the active sessions that follow the leads, laid out
+    /// as a shelf header is, but it neither folds nor counts.
+    fn render_sessions_header() -> AnyElement {
+        header_slot(
+            h_flex()
+                .id("sessions-header")
+                .test_support()
+                .size_full()
+                .px_2()
+                .text_sm()
+                .child("Sessions"),
+        )
     }
 
     /// "Show 25 more" under a shelf that holds back sessions, or as many as
@@ -2217,6 +2254,57 @@ fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button 
                 query: query.clone(),
             });
         }))
+}
+
+/// A header that folds the part of the list under it: `label`, then
+/// `count` and a chevron that says which way `fold` has it, and a click
+/// calls `toggle`. A search holding it open ([`Fold::Showing`]) leaves out
+/// the chevron and the click. Kit's `Accordion` owns its items, which here
+/// are separate rows of the virtual list, so the header is laid out by
+/// hand.
+fn fold_header(
+    id: &'static str,
+    label: impl IntoElement,
+    count: usize,
+    fold: Fold,
+    toggle: impl Fn(&mut SidebarView, &mut Context<'_, SidebarView>) + 'static,
+    cx: &Context<'_, SidebarView>,
+) -> impl StatefulInteractiveElement + IntoElement {
+    let theme = cx.theme();
+    let hover = theme.sidebar_accent.opacity(0.5);
+    let muted = theme.muted_foreground;
+    let chevron = match fold {
+        Fold::Open => Some(IconName::ChevronDown),
+        Fold::Closed => Some(IconName::ChevronRight),
+        Fold::Showing => None,
+    };
+    h_flex()
+        .id(id)
+        .test_support()
+        .aria_expanded(fold != Fold::Closed)
+        .size_full()
+        .px_2()
+        .gap_1()
+        .rounded(theme.radius)
+        .text_sm()
+        .child(div().flex_1().child(label))
+        .child(div().text_color(muted).child(count.to_string()))
+        .when_some(chevron, |this, chevron| {
+            this.cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .child(Icon::new(chevron).xsmall().text_color(muted))
+                .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+        })
+}
+
+/// `header` in its slot of the list.
+fn header_slot(header: impl IntoElement) -> AnyElement {
+    div()
+        .h(rems(HEADER_REMS))
+        .px_2()
+        .py(rems(GUTTER_REMS))
+        .child(header)
+        .into_any_element()
 }
 
 fn new_lead_button(cx: &Context<'_, SidebarView>) -> Button {

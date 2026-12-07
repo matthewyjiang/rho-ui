@@ -116,8 +116,9 @@ pub enum Fold {
     Open,
     /// The user hasn't opened it, or closed it again.
     Closed,
-    /// Open because the search or the filter shows some of them and not
-    /// the starter, which shows only for them: the user can't close it.
+    /// Held open by the search or the filter, as when they show some of
+    /// a starter's sessions and not the starter, which shows only for
+    /// them: the user can't close it.
     Showing,
 }
 

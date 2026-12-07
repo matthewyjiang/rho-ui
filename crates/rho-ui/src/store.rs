@@ -87,6 +87,8 @@ pub(crate) enum Key {
     /// The open sidebar's width in rems; see
     /// [`crate::sidebar::SidebarLayout`].
     SidebarWidth,
+    /// `open` or `folded`; see [`crate::sidebar::LeadsFold`].
+    LeadsFold,
     /// `shown` or `hidden`; see [`crate::right_panel::PanelLayout`].
     RightPanel,
     /// The right panel's width in rems; see
@@ -111,6 +113,7 @@ impl Key {
         match self {
             Key::SidebarLayout => "sidebar-layout",
             Key::SidebarWidth => "sidebar-width",
+            Key::LeadsFold => "leads-fold",
             Key::RightPanel => "right-panel",
             Key::RightPanelWidth => "right-panel-width",
             Key::Checkout => "checkout",

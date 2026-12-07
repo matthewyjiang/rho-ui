@@ -177,11 +177,9 @@ impl SidebarView {
     }
 }
 
-/// How many agents there are, then each part of them `parts` counts, as
-/// (count, color, word for one, word for more), in words and as the
-/// elements that say it: "5 agents · 1 needs you · 2 working", each part
-/// in its color. A part of none is left out. A fold line and the header of
-/// a box of children's cards count alike.
+/// How many agents there are, then each part of them `parts` counts; see
+/// [`tally`]. A fold line and the header of a box of children's cards
+/// count alike.
 pub(crate) fn tally_words(
     agents: usize,
     parts: &[(usize, Hsla, &str, &str)],
@@ -190,27 +188,31 @@ pub(crate) fn tally_words(
         1 => "1 agent".to_owned(),
         agents => format!("{agents} agents"),
     };
-    let parts: Vec<_> = parts
-        .iter()
-        .filter(|&&(n, ..)| n > 0)
-        .map(|&(n, color, one, many)| {
-            let word = if n == 1 { one } else { many };
-            (color, format!("{n} {word}"))
-        })
-        .collect();
-    let label = std::iter::once(count.clone())
-        .chain(parts.iter().map(|(_, part)| part.clone()))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let words = std::iter::once(count.into_any_element())
-        .chain(parts.into_iter().map(|(color, part)| {
+    tally(count, parts)
+}
+
+/// `head`, then each of `parts`, as (count, color, word for one, word for
+/// more), in words and as the elements that say it: "5 agents · 1 needs
+/// you · 2 working", each part in its color. A part of none is left out.
+pub(super) fn tally(
+    head: String,
+    parts: &[(usize, Hsla, &str, &str)],
+) -> (String, Vec<AnyElement>) {
+    let mut label = head.clone();
+    let mut words = vec![head.into_any_element()];
+    for &(n, color, one, many) in parts.iter().filter(|&&(n, ..)| n > 0) {
+        let word = if n == 1 { one } else { many };
+        let part = format!("{n} {word}");
+        label.push_str(" · ");
+        label.push_str(&part);
+        words.push(
             h_flex()
                 .gap_1()
                 .child("·")
                 .child(div().text_color(color).child(part))
-                .into_any_element()
-        }))
-        .collect();
+                .into_any_element(),
+        );
+    }
     (label, words)
 }
 

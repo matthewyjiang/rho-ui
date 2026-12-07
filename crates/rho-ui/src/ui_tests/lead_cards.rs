@@ -547,3 +547,55 @@ fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
         session.id().as_str() == "w-fold" && session.waits_on_person()
     });
 }
+
+/// The Leads header folds the cards away, still saying how many leads
+/// need the user; a search shows them anyway. The app opens with the
+/// leads as the user left them.
+#[test]
+fn the_leads_fold_and_stay_folded_across_runs() {
+    let (leads, plain) = busy();
+    let Tree {
+        mut ui,
+        _home,
+        _projects,
+    } = open("leads-fold", WIDE_REMS, &leads, &plain);
+    ui.shot("open");
+
+    ui.click("leads-header");
+    ui.wait_until("the leads folded", |window, _, _| {
+        !is_visible(window, SharedString::from(row("lead-ui")))
+            && is_visible(window, SharedString::from(row("p-scroll")))
+    });
+    assert!(!ui.shown(&ask("w-fold", 0)), "a folded card hides its asks");
+    assert_eq!(
+        ui.label("leads-header").as_deref(),
+        Some("Leads · 2 need you")
+    );
+    assert_eq!(ui.state.get(Key::LeadsFold).as_deref(), Some("folded"));
+    ui.shot("folded");
+
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("Ship", cx));
+    ui.wait_until("the matching lead", |window, _, _| {
+        is_visible(window, SharedString::from(row("lead-ui")))
+    });
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+    });
+    ui.wait_until("folded again once the search is cleared", |window, _, _| {
+        !is_visible(window, SharedString::from(row("lead-ui")))
+    });
+
+    let mut ui = ui.reopen("leads-fold-reopened");
+    ui.wait_until("the leads, still folded", |window, _, _| {
+        is_visible(window, "leads-header")
+            && is_visible(window, SharedString::from(row("p-scroll")))
+            && !is_visible(window, SharedString::from(row("lead-ui")))
+    });
+    ui.click("leads-header");
+    ui.wait_until("the leads open", |window, _, _| {
+        is_visible(window, SharedString::from(row("lead-ui")))
+    });
+    assert_eq!(ui.state.get(Key::LeadsFold).as_deref(), Some("open"));
+}
