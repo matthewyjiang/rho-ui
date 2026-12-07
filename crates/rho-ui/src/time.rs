@@ -1,6 +1,4 @@
-//! Wall-clock helpers: Unix seconds, compact ages and turn lengths.
-
-use std::time::Duration;
+//! Wall-clock helpers: Unix seconds, compact ages and running durations.
 
 use chrono::{DateTime, Datelike as _, Local, Utc};
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -68,62 +66,11 @@ pub(crate) fn elapsed(seconds: u64) -> Option<String> {
     }
 }
 
-/// How long a turn took, as T3 Code writes it: "850ms", "4.2s", "38s",
-/// "1m 20s", "2h 5m".
-pub(crate) fn took(duration: Duration) -> String {
-    let millis = duration.as_millis();
-    if millis < 1_000 {
-        return format!("{}ms", millis.max(1));
-    }
-    if millis < 10_000 {
-        // Tenths of a second, rounded half up: 4_250 ms is "4.3s".
-        let tenths = (millis + 50) / 100;
-        return format!("{}.{}s", tenths / 10, tenths % 10);
-    }
-    // Round before choosing units, so 59.5 s never reads "60s".
-    hms((millis + 500) / 1_000)
-}
-
-/// How long a running turn has run, in whole seconds so it ticks once a
-/// second: "0s", "38s", "1m 20s". It reads as [`took`] from 10 s on.
-pub(crate) fn running(duration: Duration) -> String {
-    hms(u128::from(duration.as_secs()))
-}
-
-/// "38s", "1m 20s", "2h 5m": units with nothing in them are left out.
-fn hms(seconds: u128) -> String {
-    if seconds < 60 {
-        return format!("{seconds}s");
-    }
-    let parts = [
-        (seconds / 3_600, "h"),
-        (seconds % 3_600 / 60, "m"),
-        (seconds % 60, "s"),
-    ];
-    parts
-        .iter()
-        .filter(|(count, _)| *count > 0)
-        .map(|(count, unit)| format!("{count}{unit}"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone as _;
 
     use super::*;
-
-    #[test]
-    fn turn_lengths_read_like_t3_code() {
-        let ms = Duration::from_millis;
-        assert_eq!(took(ms(0)), "1ms");
-        assert_eq!(took(ms(4_250)), "4.3s");
-        assert_eq!(took(ms(59_400)), "59s");
-        assert_eq!(took(ms(59_600)), "1m");
-        assert_eq!(took(ms(80_000)), "1m 20s");
-        assert_eq!(took(ms(7_500_000)), "2h 5m");
-    }
 
     /// A day reads shorter the nearer it is, in local time.
     #[test]
@@ -143,14 +90,6 @@ mod tests {
         for (at, want) in cases {
             assert_eq!(day(at.with_timezone(&Utc), now), want, "{at}");
         }
-    }
-
-    #[test]
-    fn a_running_turn_ticks_in_whole_seconds() {
-        let ms = Duration::from_millis;
-        assert_eq!(running(ms(400)), "0s");
-        assert_eq!(running(ms(4_900)), "4s");
-        assert_eq!(running(ms(80_999)), "1m 20s");
     }
 
     #[test]

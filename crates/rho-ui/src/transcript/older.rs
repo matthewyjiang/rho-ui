@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{Entry, Row, Timeline};
 
-use super::{previews, Opened, Transcript};
+use super::{previews, Transcript};
 use crate::design::CONTENT_WIDTH;
 use crate::turn_times::TurnTimes;
 use crate::work::Disclosure;
@@ -89,17 +89,7 @@ impl Transcript {
                     .and_then(|prompt| times.get(prompt.id()))
             })
             .collect();
-        self.took.splice(0..0, took);
-        if let Some(running) = &mut self.running {
-            match running.opened {
-                Opened::Older if new_turns > 0 => {
-                    running.turn = new_turns - 1;
-                    running.opened = Opened::Loaded;
-                }
-                Opened::Older => {}
-                Opened::Loaded => running.turn += new_turns,
-            }
-        }
+        self.clock.prepend(took);
         self.unfolded = self.unfolded.iter().map(|first| first + added).collect();
         self.placed.get_mut().clear();
         self.excerpts.get_mut().clear();

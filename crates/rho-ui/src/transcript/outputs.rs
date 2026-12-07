@@ -2,10 +2,10 @@
 //! to fetch, and where each fetch stands ([`work::deferred`]).
 
 use gpui_kit::App;
-use rho_ui_core::{Entry, OutputRef};
+use rho_ui_core::{presentation, Entry, OutputRef};
 
 use super::Transcript;
-use crate::work::deferred::{self, OutputFetch};
+use crate::work::deferred::OutputFetch;
 
 impl Transcript {
     /// Marks the deferred items the open steps show that nobody asked for
@@ -19,7 +19,7 @@ impl Transcript {
             if !self.details.get(ix).is_some_and(|open| open.is_open()) {
                 continue;
             }
-            for shown in deferred::shown(tool) {
+            for shown in presentation::shown_deferred(tool) {
                 let item = shown.item();
                 if self.outputs.contains_key(item) {
                     continue;

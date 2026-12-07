@@ -22,6 +22,7 @@ use gpui_kit::{
     div, px, relative, rems, Anchor, AnyElement, App, Context, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window,
 };
+use rho_ui_core::presentation::took;
 use rho_ui_core::{
     ContextMessageKind, Daemon, PromptSourceKind, ReportError, SessionCompactionReport,
     SessionContextReport, SessionId, SessionProviderContextReport, ToolSchemaOrigin,
@@ -30,7 +31,7 @@ use rho_ui_core::{
 use super::report_read::{Placeholder, ReportRead};
 use crate::design::{space, TOOL};
 use crate::session_view::SessionView;
-use crate::{time::took, usage::tokens, workspaces::tilde};
+use crate::{usage::tokens, workspaces::tilde};
 
 /// The reports the surface draws, as one read found them.
 struct Reports {

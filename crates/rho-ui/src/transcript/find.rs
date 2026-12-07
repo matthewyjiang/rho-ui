@@ -851,7 +851,8 @@ impl Transcript {
         };
         let mut opened = row..row + 1;
         if let Some(turn) = self.timeline.turn_of(row) {
-            let folds = self.is_finished(turn) && self.folds_in_working(turn, row, entries);
+            let folds =
+                self.clock.is_finished(turn) && self.timeline.folds_in_working(turn, row, entries);
             if let Some(worked) = self.worked.get_mut(turn).filter(|_| folds) {
                 if !worked.is_open() {
                     *worked = Disclosure::Open;

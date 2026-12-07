@@ -183,6 +183,25 @@ impl Timeline {
         Some(first..first + last + 1)
     }
 
+    /// Whether `row` of `turn` folds behind the turn's "Worked for" line
+    /// once the turn ends: it lies in the turn's [`Self::working`]. A
+    /// compaction stays out, as the model sees what came before it only as
+    /// a summary, which matters after the turn too; so does a child's card,
+    /// as the child goes on after the turn, and a surface, which stays
+    /// usable.
+    #[must_use]
+    pub fn folds_in_working(&self, turn: usize, row: usize, entries: &[Entry]) -> bool {
+        let stays = matches!(
+            self.rows.get(row),
+            Some(Row::Message(entry))
+                if matches!(
+                    entries.get(*entry),
+                    Some(Entry::Compaction(_) | Entry::Child(_) | Entry::Surface(_))
+                )
+        );
+        self.working(turn).is_some_and(|rows| rows.contains(&row)) && !stays
+    }
+
     /// The row holding entry `ix`; none for one that has no row, as a
     /// result its child's card shows.
     pub fn row_of(&self, ix: usize) -> Option<usize> {

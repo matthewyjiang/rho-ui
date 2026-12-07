@@ -24,6 +24,7 @@ use gpui_kit::{
     div, rems, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Task, Window,
 };
+use rho_ui_core::presentation::took;
 use rho_ui_core::{
     Daemon, HookActivityRecord, HookContract, HookEvent, HookOutcome, HookStatus, HookTools,
     HooksReloadOutcome, Report, ReportError, SessionHooksReport, SessionId,
@@ -36,7 +37,6 @@ use crate::{
     configured::{event_name, trust_hint, warning_line},
     design::{Pill as _, TOOL},
     machines::MachineId,
-    time::took,
     workspaces::tilde,
 };
 

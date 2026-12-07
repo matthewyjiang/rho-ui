@@ -31,6 +31,7 @@ mod machine;
 mod mcp_draft;
 mod options;
 pub mod platform;
+pub mod presentation;
 mod process_log;
 mod prompt;
 #[cfg(local)]
@@ -50,6 +51,7 @@ pub mod sync;
 mod timeline;
 mod tool_card;
 mod tool_diff;
+mod turn_clock;
 
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
@@ -242,3 +244,4 @@ pub use timeline::{
     summary, thought_line, worst_ending, Lead, Row, Step, Summary, Synced, Timeline,
 };
 pub use tool_card::{SearchLine, ToolBody, ToolCard, ToolFact};
+pub use turn_clock::{Timed, TurnClock};
