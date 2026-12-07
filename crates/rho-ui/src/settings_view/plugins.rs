@@ -36,24 +36,16 @@ use gpui_kit::{
 use rho_ui_core::{Plugin, PluginScope, PluginSource, PluginStatus, PluginTarget};
 
 use super::{
-    configured::{project_picker, redacted_url, refresh_button, too_old, unlisted, Shown},
+    configured::{redacted_url, Shown, Spot},
     described,
     detailed::DetailedRow,
-    machine_picker, page_header, status_mark, value, Mark, SettingsView, Tone, CONTROL_REMS,
+    status_mark, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{short, Answer, Change, ChangeState, Configured, Outcome, UpdateAllState},
     design::space,
-    machines::{unreachable_note, MachineId},
     workspaces::tilde,
 };
-
-/// The machine a page shows, and the project it reads there.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Spot {
-    machine: MachineId,
-    workspace: Option<PathBuf>,
-}
 
 /// One plugin, as the page showed it on a machine for a project.
 #[derive(Clone, Debug)]
@@ -98,82 +90,33 @@ fn failed(change: Change) -> &'static str {
 
 impl SettingsView {
     pub(super) fn plugins_page(&self, cx: &mut Context<'_, Self>) -> SettingPage {
-        let (machine, workspace) = self.configured_target(cx);
-        let spot = Spot { machine, workspace };
         let view = cx.entity().downgrade();
-        let machines = self.machine_list.read(cx);
-        let page = SettingPage::new("Plugins")
-            .icon(Lucide::Puzzle)
-            .header_style(&page_header());
-        let mut head = Vec::new();
-        if machines.several() {
-            head.push(machine_picker(
-                machines,
-                &spot.machine,
-                view.clone(),
-                Self::pick_configured_machine,
-            ));
-        }
-        if let Some(why) = unreachable_note(machines, &spot.machine) {
-            head.push(SettingItem::new("Status", value(why, Tone::Muted)));
-            return page.group(SettingGroup::new().items(head));
-        }
-        let fields = &self.configured;
-        let home = fields.workspaces.read(cx).home(&spot.machine);
-        let label = machines.label(&spot.machine);
-        head.push(project_picker(
-            fields.projects.read(cx),
-            &spot.machine,
-            spot.workspace.as_deref(),
-            home.as_deref(),
-            view,
-        ));
-        let page = page.title_suffix(refresh_button(
-            &fields.configured,
-            &spot.machine,
-            spot.workspace.clone(),
-        ));
-        let configured = fields.configured.read(cx);
-        let reading = configured
-            .reading(&spot.machine)
-            .filter(|reading| reading.workspace == spot.workspace);
-        let Some(reading) = reading else {
-            head.push(SettingItem::new("Status", value("Reading…", Tone::Muted)));
-            return page.group(SettingGroup::new().items(head));
+        let page = SettingPage::new("Plugins").icon(Lucide::Puzzle);
+        let mut head = match self.configured_head(page, view, cx) {
+            Ok(head) => head,
+            Err(page) => return *page,
         };
+        let reading = head.reading;
         let plugins = match &reading.plugins {
             Answer::Listed(plugins) => plugins,
-            Answer::TooOld => {
-                let status = too_old(&label, "its plugins");
-                return page
-                    .group(SettingGroup::new().items(head))
-                    .group(SettingGroup::new().title("Status").item(status));
-            }
-            unread @ Answer::Failed(_) => {
-                let status = unlisted(unread, "plugins", &label);
-                return page
-                    .group(SettingGroup::new().items(head))
-                    .group(SettingGroup::new().title("Status").items(status));
-            }
+            unread => return head.unlisted(unread, "plugins"),
         };
-        let shown = Shown {
-            machine: &spot.machine,
-            label: &label,
-            home: home.as_deref(),
-        };
+        let shown = head.shown();
         let rows = Rows {
-            configured,
-            entity: &fields.configured,
-            spot: &spot,
+            configured: head.configured,
+            entity: &self.configured.configured,
+            spot: &head.spot,
             plugins,
             shown: &shown,
         };
-        head.push(rows.actions());
-        let mut page = page.group(SettingGroup::new().items(head));
-        if spot.workspace.is_some() {
-            page = page.group(rows.group(PluginScope::Project));
+        let actions = rows.actions();
+        let mut groups = Vec::new();
+        if head.spot.workspace.is_some() {
+            groups.push(rows.group(PluginScope::Project));
         }
-        page.group(rows.group(PluginScope::User))
+        groups.push(rows.group(PluginScope::User));
+        head.items.push(actions);
+        head.page(groups)
     }
 }
 

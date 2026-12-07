@@ -9,21 +9,22 @@ use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
-        tree_start, tree_turn, Answers, Delivered, DeviceMethods, FakeDaemon, Pose,
+        tree_start, tree_turn, AgentMethods, Answers, Delivered, DeviceMethods, FakeDaemon, Pose,
         PullRequestMethods, ReportMethod, Script, SessionLists, Started, TreeChange, TuiJob,
         BROWSE_URL, KEY_AUTH, LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
     },
     surface::{Node, SurfaceStore},
-    AgentSettings, Answer, Answered, Attachment, AuthStatus, BackgroundKind, BackgroundStatus,
-    BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch, BrowserWatched, Checkout,
-    ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
-    DaemonTarget, Detached, DeviceError, Entry, Form, Image, ImageFormat, JobActivity,
-    LoginOutcome, ModelRef, NewSessionMark, OptionChange, Origin, PermissionMode, Prompt,
-    PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost, RewoundConversation,
-    RhoNotice, RunState, Runtime, Session, SessionCompactionReport, SessionContextReport,
-    SessionHooksReport, SessionId, SessionMark, SessionProviderContextReport, SessionSummary,
-    StartedMode, StartedSessionChange, StartedSessionDefaults, SurfaceActionError, ToolStatus,
-    TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
+    AgentError, AgentSettings, Answer, Answered, Attachment, AuthStatus, BackgroundKind,
+    BackgroundStatus, BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch,
+    BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
+    DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, Entry, Form, Image,
+    ImageFormat, JobActivity, LoginOutcome, ModelRef, NewSessionMark, OptionChange, Origin,
+    PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost,
+    RewoundConversation, RhoNotice, RunState, Runtime, Session, SessionCompactionReport,
+    SessionContextReport, SessionHooksReport, SessionId, SessionMark, SessionProviderContextReport,
+    SessionSummary, StartedMode, StartedSessionChange, StartedSessionDefaults, SurfaceActionError,
+    ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict,
+    MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use smol::block_on;
 
@@ -753,6 +754,56 @@ fn device_refusals_read_as_what_they_are() {
             "no bridge, not {refusal:?}"
         );
     }
+}
+
+/// Each agent refusal reads as what it is, so Settings → Agents can say
+/// it plainly: text that defines no valid agent, a file changed since it
+/// was read, an agent without a file, and an override rho won't clear;
+/// and a daemon from before agents as one that lists none.
+#[test]
+fn agent_refusals_read_as_what_they_are() {
+    let older = FakeDaemon::start(Script {
+        agents: AgentMethods::Missing,
+        ..Script::default()
+    });
+    let listed = block_on(async { connect(&older).await.0.agents(None).await });
+    assert_eq!(listed, Ok(None), "a daemon from before agents lists none");
+
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        let read = daemon.agent_file("reviewer", None).await.expect("a file");
+        let invalid = daemon
+            .set_agent_file(
+                "reviewer",
+                "no frontmatter".to_owned(),
+                read.revision.clone(),
+                None,
+            )
+            .await;
+        assert!(
+            matches!(invalid, Err(AgentError::Invalid(_))),
+            "{invalid:?}"
+        );
+        fake.edit_agent_file("reviewer", &read.text.replace("bugs", "typos"));
+        let stale = daemon
+            .set_agent_file("reviewer", read.text.clone(), read.revision, None)
+            .await;
+        assert!(
+            matches!(stale, Err(AgentError::Daemon(DaemonError::Conflict(_)))),
+            "{stale:?}"
+        );
+        let no_file = daemon.agent_file("compaction", None).await;
+        assert!(
+            matches!(no_file, Err(AgentError::NotEditable(_))),
+            "{no_file:?}"
+        );
+        let required = daemon.set_agent_model("advisor", None, None, None).await;
+        assert!(
+            matches!(required, Err(AgentError::Daemon(DaemonError::Refused(_)))),
+            "{required:?}"
+        );
+    });
 }
 
 /// A session's reports come between turns, typed: a turn under way reads

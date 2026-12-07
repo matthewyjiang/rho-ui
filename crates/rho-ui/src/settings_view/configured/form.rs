@@ -83,13 +83,13 @@ pub(super) fn lined(field: Field, problem: Option<String>, id: &'static str) -> 
 /// A small alert of `variant` saying `text`, under `title` if it has one,
 /// in a box `id` that UI tests find, labelled as the alert reads: Kit's
 /// Alert doesn't register for tests.
-pub(super) fn alerted(
-    id: &'static str,
+pub(in crate::settings_view) fn alerted(
+    id: impl Into<SharedString>,
     variant: AlertVariant,
     title: Option<&str>,
     text: impl Into<SharedString>,
 ) -> impl IntoElement {
-    let text = text.into();
+    let (id, text) = (id.into(), text.into());
     let alert_id = ElementId::from(SharedString::from(format!("{id}-alert")));
     // Each of Kit's constructors gives its variant its icon; `new` gives
     // every variant the Info one.

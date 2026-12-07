@@ -10,7 +10,8 @@ use std::future::Future;
 
 use gpui_kit::{Context, Task};
 use rho_ui_core::{
-    Daemon, DaemonError, Enablement, HookDraft, HookEditError, HooksConfigScope, HooksFileRead,
+    agent_settings::ConfigRevision, Daemon, DaemonError, Enablement, HookDraft, HookEditError,
+    HooksConfigScope, HooksFileRead,
 };
 
 use super::{ChangeState, Changes, Configured, MachineConfig, Outcome};
@@ -115,8 +116,8 @@ impl Configured {
         Some(cx.spawn(async move |_, _| daemon.hooks_file().await))
     }
 
-    /// Writes the user's hooks file on `machine` as `text`, against the
-    /// revision of `read`, then reads it all again. `None`, sending
+    /// Writes the user's hooks file on `machine` as `text`, against
+    /// `revision`, then reads it all again. `None`, sending
     /// nothing, while a change to a hook is on its way.
     ///
     /// It isn't tracked as a hook's change is: its dialog stays open and
@@ -125,7 +126,7 @@ impl Configured {
     pub(crate) fn save_hooks_file(
         &mut self,
         machine: &MachineId,
-        read: &HooksFileRead,
+        revision: ConfigRevision,
         text: String,
         cx: &mut Context<'_, Self>,
     ) -> Option<Task<Outcome>> {
@@ -133,21 +134,9 @@ impl Configured {
             return None;
         }
         let daemon = self.entry(machine)?.daemon.clone();
-        let machine = machine.clone();
-        let revision = read.revision.clone();
-        Some(cx.spawn(async move |this, cx| {
-            let outcome = match daemon.set_hooks_file(revision, Some(text)).await {
-                Ok(()) => Outcome::Done(None),
-                Err(DaemonError::Conflict(_)) => {
-                    Outcome::Failed("The file changed on disk since this opened.".into())
-                }
-                Err(error) => Outcome::Failed(error.to_string().into()),
-            };
-            if let Outcome::Done(_) = outcome {
-                let _ = this.update(cx, |this, cx| this.read_again(&machine, None, cx));
-            }
-            outcome
-        }))
+        let saved = async move { daemon.set_hooks_file(revision, Some(text)).await };
+        let changed = "The file changed on disk since this opened.";
+        Some(Self::save_file(machine, (None, changed), saved, cx))
     }
 
     /// Runs `run` on `machine`'s daemon for `change` to hook `key`

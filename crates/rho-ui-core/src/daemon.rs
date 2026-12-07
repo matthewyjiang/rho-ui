@@ -79,6 +79,7 @@ use crate::{
     surface::SurfaceAction,
 };
 
+mod agents;
 mod auth;
 mod browser;
 mod config_files;
@@ -103,6 +104,7 @@ mod tool_output;
 mod tree;
 mod worktrees;
 
+pub use agents::AgentError;
 use browser::SharedRoutes;
 pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched};
 pub use config_files::{HooksFileRead, TableRead};

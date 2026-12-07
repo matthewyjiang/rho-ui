@@ -151,6 +151,11 @@ pub(crate) struct DraftView {
     /// The first message went to the app to start in a session of its own
     /// ([`DraftEvent::StartIn`]).
     launching: bool,
+    /// Whether the send under way goes to the project's checkout itself,
+    /// whichever checkout the user last chose: the creator New agent…
+    /// starts writes a project's agent where the Agents page reads it.
+    /// A send that doesn't go out drops it.
+    in_checkout: bool,
     /// Why opening the session, or a settings change, failed.
     error: Option<String>,
     /// What runs the draft's session, which a model of another runtime in
@@ -271,6 +276,7 @@ impl DraftView {
             request: 0,
             queued: false,
             launching: false,
+            in_checkout: false,
             error: None,
             runtime: Runtime::Rho,
             picked: None,
@@ -625,6 +631,7 @@ impl DraftView {
     pub(crate) fn fail(&mut self, error: String, cx: &mut Context<'_, Self>) {
         self.state = SessionState::Failed;
         self.queued = false;
+        self.in_checkout = false;
         self.error = Some(error);
         cx.notify();
     }
@@ -710,6 +717,7 @@ impl DraftView {
             SettingsEvent::Failed(message) => {
                 self.error = Some(message.clone());
                 self.queued = false;
+                self.in_checkout = false;
             }
             SettingsEvent::Runtime { runtime, model } => {
                 self.move_to_runtime(*runtime, model.clone(), window, cx);
@@ -754,6 +762,20 @@ impl DraftView {
         window.focus(&self.composer.focus_handle(cx), cx);
     }
 
+    /// Sends `text` as the session's first message, as though the user
+    /// typed it, once the session is open, in the project's checkout.
+    pub(crate) fn send_in_checkout(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let input = self.composer.read(cx).input().clone();
+        input.update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+        self.in_checkout = true;
+        self.send(cx);
+    }
+
     fn send(&mut self, cx: &mut Context<'_, Self>) {
         if self.queued || self.launching {
             return;
@@ -764,7 +786,8 @@ impl DraftView {
         }
         // In the project's checkout, the draft's own session takes it; in a
         // new worktree, or in no project, a session of its own.
-        let own = !self.in_no_project(cx) && self.picker.read(cx).checkout(cx) == Checkout::Local;
+        let local = self.in_checkout || self.picker.read(cx).checkout(cx) == Checkout::Local;
+        let own = !self.in_no_project(cx) && local;
         // Its turn must reach the session live, not in the replay of an
         // attach the daemon answers after it; and the session that takes
         // it must have the settings the user picked, not those from before

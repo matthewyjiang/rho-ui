@@ -35,12 +35,12 @@ use rho_ui_core::{
     AgentSettings,
 };
 
+use super::model_picker::ModelPickers;
 use super::{machine_picker, page_header, PickedMachine, SettingsView, CONTROL_REMS};
 use crate::{
     machines::{unreachable_note, MachineId, Machines},
     rho_settings::{Loaded, RhoSettings},
 };
-use models::ModelPicker;
 
 mod models;
 
@@ -50,7 +50,7 @@ pub(super) struct RhoFields {
     settings: Entity<RhoSettings>,
     machine: PickedMachine,
     inputs: Vec<SettingInput>,
-    models: Vec<ModelPicker>,
+    models: ModelPickers<SettingKey>,
     /// The machine whose settings `inputs` and `models` hold.
     controls_for: Option<MachineId>,
     _subscriptions: [Subscription; 2],
@@ -90,7 +90,7 @@ impl RhoFields {
             settings,
             machine: PickedMachine::new(),
             inputs: Vec::new(),
-            models: Vec::new(),
+            models: ModelPickers::default(),
             controls_for: None,
             _subscriptions: subscriptions,
         }
@@ -152,6 +152,12 @@ enum Note {
 }
 
 impl SettingsView {
+    /// rho's own settings on each machine, with the models a model
+    /// setting may take.
+    pub(super) fn rho_settings<'a>(&self, cx: &'a App) -> &'a RhoSettings {
+        self.rho.settings.read(cx)
+    }
+
     /// The machine whose settings show.
     fn rho_machine(&self, cx: &App) -> MachineId {
         self.rho.machine.shown(self.machine_list.read(cx))
@@ -172,7 +178,7 @@ impl SettingsView {
         let machine = self.rho_machine(cx);
         if self.rho.controls_for.as_ref() != Some(&machine) {
             self.rho.inputs.clear();
-            self.rho.models.clear();
+            self.rho.models = ModelPickers::default();
             self.rho.controls_for = Some(machine.clone());
         }
         self.sync_text_boxes(&machine, window, cx);

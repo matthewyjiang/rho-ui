@@ -545,8 +545,15 @@ fn with_no_session_on_screen_rows_say_how_sessions_last_found_them() {
     );
 }
 
+/// Selects all of text box `id` and types `text` over it.
+pub(super) fn retype(ui: &mut Harness, id: &'static str, text: &str) {
+    ui.click(id);
+    ui.act(|window, cx| window.press(key("ctrl-a", "cmd-a"), cx));
+    ui.act(|window, cx| window.input(text, cx));
+}
+
 /// Waits for the dialog holding element `id` to close, past its fade.
-fn wait_gone(ui: &mut Harness, id: &'static str) {
+pub(super) fn wait_gone(ui: &mut Harness, id: &'static str) {
     ui.poll(
         WAIT,
         &format!("{id}'s dialog closed"),
