@@ -1,8 +1,9 @@
 //! The Machines page. A toolbar adds a machine or opens settings sync.
 //! Under it, the page's view of the machines, the list in [`list`], sits
 //! beside an inspector that is always open, on what [`Inspected`] says: a
-//! machine's settings ([`inspector`]), the form to add one ([`add`]), or
-//! settings sync between two machines ([`sync`]). Adding a machine connects
+//! machine's settings and paired devices ([`inspector`], [`devices`]), the
+//! form to add one ([`add`]), or settings sync between two machines
+//! ([`sync`]). Adding a machine connects
 //! to it at once; removing one drops its sessions from the sidebar, and
 //! they stay on the machine.
 
@@ -22,9 +23,11 @@ use gpui_kit::{
 
 use self::add::AddFields;
 use self::bridge::{forget_token, BridgeFields};
+use self::devices::DeviceFields;
 use super::{update, SettingsView, CONTROL_REMS};
 use crate::{
     machines::{self, MachineId, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
+    rho_settings::RhoSettings,
     settings::Settings,
 };
 
@@ -32,6 +35,7 @@ pub(super) use self::sync::SyncFields;
 
 mod add;
 mod bridge;
+mod devices;
 mod inspector;
 mod list;
 mod rho;
@@ -44,8 +48,8 @@ mod sync;
 const VIEW_REMS: f32 = 14.;
 
 /// The page's own state: what the inspector shows, this machine's name and
-/// clone folder, the machine being added, and each remote machine's
-/// fields. This machine's name and clone folder apply as typed, and follow
+/// clone folder, the machine being added, each remote machine's fields,
+/// and each machine's devices. This machine's name and clone folder apply as typed, and follow
 /// the settings when another window changes them.
 pub(super) struct MachineFields {
     inspected: Inspected,
@@ -53,6 +57,7 @@ pub(super) struct MachineFields {
     local_clone_folder: Entity<InputState>,
     add: AddFields,
     remote: Vec<RemoteFields>,
+    devices: DeviceFields,
     _subscriptions: [Subscription; 3],
 }
 
@@ -88,7 +93,7 @@ enum Reached {
 
 /// What a settings search finds the page by: Kit matches its one item by
 /// these alone. The inspector's row titles, and the toolbar's tools.
-const KEYWORDS: [&str; 19] = [
+const KEYWORDS: [&str; 22] = [
     "Machines",
     "This machine",
     Field::Name.title(),
@@ -108,13 +113,20 @@ const KEYWORDS: [&str; 19] = [
     "To",
     "Differences",
     "Revert",
+    "Devices",
+    "Pair device",
+    "Unpair",
 ];
 
 /// What an empty clone folder means, on any machine.
 const DEFAULT_CLONE_FOLDER: &str = "$RHO_HOME/projects";
 
 impl MachineFields {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<'_, SettingsView>) -> Self {
+    pub(super) fn new(
+        rho_settings: &Entity<RhoSettings>,
+        window: &mut Window,
+        cx: &mut Context<'_, SettingsView>,
+    ) -> Self {
         let label = cx.global::<Settings>().local_label.clone();
         let local_name = cx.new(|cx| InputState::new(window, cx).default_value(label));
         let local_name_typed = cx.subscribe_in(
@@ -158,6 +170,7 @@ impl MachineFields {
             local_clone_folder,
             add: AddFields::new(window, cx),
             remote: Vec::new(),
+            devices: DeviceFields::new(rho_settings, cx),
             _subscriptions: [local_name_typed, local_folder_typed, machines],
         }
     }
@@ -248,6 +261,7 @@ impl SettingsView {
 
     /// The toolbar, then the view of the machines beside the inspector.
     fn machines_shell(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
+        self.watch_devices(cx);
         let entity = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let inspected = self.machines.inspected.clone();
@@ -255,7 +269,14 @@ impl SettingsView {
             Inspected::Machine(id) => Some(id.clone()),
             Inspected::AddMachine | Inspected::Sync => None,
         };
-        let view = list::machine_list(machines, picked.as_ref(), &entity, cx).into_any_element();
+        let view = list::machine_list(
+            machines,
+            picked.as_ref(),
+            &self.machines.devices,
+            &entity,
+            cx,
+        )
+        .into_any_element();
         let inspector: Vec<AnyElement> = match inspected {
             Inspected::Machine(id) => self.machine_inspector(&id, cx),
             Inspected::AddMachine => vec![self.add_section(cx).into_any_element()],
@@ -284,8 +305,9 @@ impl SettingsView {
     }
 
     /// Sync settings and Add machine, each shown selected while the
-    /// inspector holds it.
+    /// inspector holds it, with Pair device… between them.
     fn machines_toolbar(&self, cx: &mut Context<'_, Self>) -> impl gpui_kit::IntoElement {
+        let pair = Self::pair_device_tool(cx);
         let inspected = &self.machines.inspected;
         let tool = |id: &'static str, icon: Lucide, label: &'static str, shows: Inspected| {
             let view = cx.entity().downgrade();
@@ -309,6 +331,7 @@ impl SettingsView {
                 "Sync settings",
                 Inspected::Sync,
             ))
+            .child(pair)
             .child(tool(
                 "machines-add",
                 Lucide::Plus,

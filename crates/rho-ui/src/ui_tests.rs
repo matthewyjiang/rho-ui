@@ -77,6 +77,7 @@ mod browser;
 mod cards;
 mod composer_footer;
 mod configured;
+mod devices;
 mod draft_settings;
 mod ended_background;
 mod endings;

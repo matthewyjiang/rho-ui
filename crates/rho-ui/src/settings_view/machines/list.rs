@@ -1,7 +1,8 @@
 //! The Machines page's list of machines: a row for each, this machine
 //! first, then the others as the settings list them. A row shows the
 //! machine's icon and name, "This machine" on this one, and how it is
-//! doing; picking it shows the machine in the inspector.
+//! doing, with the devices paired with it under it ([`devices::nested`]);
+//! picking it shows the machine in the inspector.
 //!
 //! The rows come from the settings, not [`Machines`]: in a browser, the app
 //! reaches no bridge machine, so [`Machines`] leaves it out, and the page
@@ -21,17 +22,19 @@ use gpui_kit::{
 };
 use web_time::SystemTime;
 
-use super::{Inspected, SettingsView};
+use super::{devices, devices::DeviceFields, Inspected, SettingsView};
 use crate::design::space;
 use crate::machines::{Connection, MachineId, MachineStatus, Machines, Reach, RemoteMachine};
 use crate::settings::Settings;
 use crate::time;
 
 /// Every machine the settings list, `picked` shown as the one the
-/// inspector holds; picking another shows it there.
+/// inspector holds, each with its `devices`; picking another shows it
+/// there.
 pub(super) fn machine_list(
     machines: &Machines,
     picked: Option<&MachineId>,
+    devices: &DeviceFields,
     view: &WeakEntity<SettingsView>,
     cx: &App,
 ) -> impl IntoElement {
@@ -42,7 +45,11 @@ pub(super) fn machine_list(
         .id("machine-list")
         .w_full()
         .gap(space::PART)
-        .children(ids.map(|id| row(&id, machines, picked, view, cx)))
+        .children(ids.map(|id| {
+            v_flex()
+                .child(row(&id, machines, picked, view, cx))
+                .children(devices::nested(&id, devices, cx))
+        }))
 }
 
 /// What machine `id` is called, as the settings name it.
