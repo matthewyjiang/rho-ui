@@ -17,9 +17,21 @@
 //! the device's own, which it then takes too; one it never minted or
 //! already redeemed is refused (403), and one [`FakeBridge::expire_codes`]
 //! expired too (410), each with the body rho's sends.
+//!
+//! On every hello it relays it names the device whose token opened the
+//! WebSocket (`bridge_device`), as rho's bridge does: [`DEVICE`] for the
+//! token it started with, and the name a device's token got when it
+//! redeemed a code; a bridge before 3.12 names none.
+//!
+//! [`FakeBridge::start`] runs one by hand, of which the daemon knows
+//! nothing; [`FakeBridge::set_up`] sets one up for a
+//! [`FakeDaemon`](crate::fake_daemon::FakeDaemon), which then pairs, lists
+//! and revokes the devices whose tokens the bridge takes (`rho/device/*`):
+//! a revoked token is refused from the next upgrade on.
+
+mod tokens;
 
 use std::{
-    collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
@@ -42,7 +54,14 @@ use tokio_tungstenite::tungstenite::{
     Message,
 };
 
-use crate::{bridge::BridgeAddress, platform};
+pub(crate) use tokens::SharedTokens;
+use tokens::{Tokens, Unredeemed};
+
+use crate::{bridge::BridgeAddress, fake_daemon::FakeDaemon, platform};
+
+/// The name of the token [`FakeBridge::start`] takes, as `rho daemon
+/// bridge setup` names the one it makes.
+pub const DEVICE: &str = "rho-ui";
 
 /// A WebSocket bridge to one daemon. Dropping it stops it, and ends every
 /// WebSocket open.
@@ -54,22 +73,8 @@ pub struct FakeBridge {
     binary_frames: Arc<AtomicUsize>,
     asked: Arc<Mutex<Vec<String>>>,
     before_3_12: Arc<AtomicBool>,
-    pairings: Arc<Mutex<Pairings>>,
+    tokens: SharedTokens,
     _runtime: Runtime,
-}
-
-/// The codes the bridge minted and the devices it paired.
-#[derive(Debug, Default)]
-struct Pairings {
-    /// Each code not yet redeemed, and whether it expired.
-    codes: HashMap<String, bool>,
-    /// How many codes it has minted.
-    minted: u64,
-    /// The whole `Authorization` value each token it takes sends: the one
-    /// it started with, then each device's.
-    tokens: Vec<String>,
-    /// Each device that redeemed a code: the name and platform it gave.
-    paired: Vec<(String, Option<String>)>,
 }
 
 impl FakeBridge {
@@ -94,16 +99,13 @@ impl FakeBridge {
         let binary_frames = Arc::new(AtomicUsize::new(0));
         let asked = Arc::default();
         let before_3_12 = Arc::default();
-        let pairings = Arc::new(Mutex::new(Pairings {
-            tokens: vec![format!("Bearer {token}")],
-            ..Pairings::default()
-        }));
+        let tokens = Arc::new(Mutex::new(Tokens::new(token, DEVICE)));
         let rules = Arc::new(Rules {
             socket: socket.to_owned(),
             binary_frames: Arc::clone(&binary_frames),
             asked: Arc::clone(&asked),
             before_3_12: Arc::clone(&before_3_12),
-            pairings: Arc::clone(&pairings),
+            tokens: Arc::clone(&tokens),
         });
         runtime.spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
@@ -118,15 +120,29 @@ impl FakeBridge {
             binary_frames,
             asked,
             before_3_12,
-            pairings,
+            tokens,
             _runtime: runtime,
         }
+    }
+
+    /// A bridge to `daemon`, that takes `token`, set up as `rho daemon
+    /// bridge setup` sets one up: the daemon knows where it is, and its
+    /// `rho/device/*` pair, list and revoke the devices whose tokens it
+    /// takes, `token` among them as [`DEVICE`].
+    ///
+    /// # Panics
+    ///
+    /// If it can't listen on 127.0.0.1.
+    pub fn set_up(daemon: &FakeDaemon, token: &str) -> Self {
+        let bridge = Self::start(daemon.socket(), token);
+        daemon.set_up_bridge(bridge.address().to_string(), Arc::clone(&bridge.tokens));
+        bridge
     }
 
     /// Has it act as a bridge before rho 3.12 does: it serves no `/pair`
     /// (404), and the daemon behind it answers hellos without its machine,
     /// which the hello's `host_info` asks for, as the bridge drops that from
-    /// each hello it relays.
+    /// each hello it relays, and names no device on them.
     pub fn as_before_3_12(&self) {
         self.before_3_12.store(true, Ordering::Relaxed);
     }
@@ -189,29 +205,18 @@ impl FakeBridge {
     ///
     /// If `address` isn't a bridge's.
     pub fn pairing_code(&self, address: &str, name: &str) -> String {
-        let mut pairings = lock(&self.pairings);
-        pairings.minted += 1;
-        let code = format!("rho_code_{:032x}", pairings.minted);
-        pairings.codes.insert(code.clone(), false);
-        rho_protocol::CodePairing::new(
-            address.parse().expect("a bridge's address"),
-            code.parse().expect("a pairing code"),
-            name,
-        )
-        .to_string()
+        lock(&self.tokens).mint(address, name).pairing
     }
 
     /// Lets every code minted so far and not yet redeemed expire.
     pub fn expire_codes(&self) {
-        for expired in lock(&self.pairings).codes.values_mut() {
-            *expired = true;
-        }
+        lock(&self.tokens).expire_codes();
     }
 
     /// Each device that redeemed a code, in order: the name and platform it
     /// gave.
     pub fn paired(&self) -> Vec<(String, Option<String>)> {
-        lock(&self.pairings).paired.clone()
+        lock(&self.tokens).redeemed()
     }
 
     /// Makes every WebSocket open now go quiet both ways, answering no
@@ -233,7 +238,8 @@ impl FakeBridge {
 /// Whether each WebSocket opened is quiet, in the order opened.
 type Links = Arc<Mutex<Vec<watch::Sender<bool>>>>;
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+/// Locks `mutex`, whatever a test that panicked holding it left.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -250,7 +256,7 @@ struct Rules {
     /// [`FakeBridge::as_before_3_12`].
     before_3_12: Arc<AtomicBool>,
     /// The codes it minted, and the tokens it takes.
-    pairings: Arc<Mutex<Pairings>>,
+    tokens: SharedTokens,
 }
 
 /// Whether `host`, a `Host` header's value, names the host the bridge
@@ -266,6 +272,8 @@ async fn serve(tcp: TcpStream, rules: Arc<Rules>, mut darkness: watch::Receiver<
         pair(tcp, &rules).await;
         return;
     }
+    // The device whose token the upgrade presented.
+    let mut device = String::new();
     #[expect(
         clippy::result_large_err,
         reason = "tungstenite's handshake callback returns its ErrorResponse"
@@ -284,13 +292,11 @@ async fn serve(tcp: TcpStream, rules: Arc<Rules>, mut darkness: watch::Receiver<
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default();
-        if !lock(&rules.pairings)
-            .tokens
-            .iter()
-            .any(|token| token == presented)
-        {
+        let tokens = lock(&rules.tokens);
+        let Some(name) = tokens.device_of(presented) else {
             return Err(refusal(StatusCode::UNAUTHORIZED, "invalid bearer token"));
-        }
+        };
+        name.clone_into(&mut device);
         Ok(response)
     };
     let Ok(socket) = tokio_tungstenite::accept_hdr_async(tcp, check).await else {
@@ -320,9 +326,13 @@ async fn serve(tcp: TcpStream, rules: Arc<Rules>, mut darkness: watch::Receiver<
                     let method = message.get("method").and_then(|method| method.as_str());
                     lock(&rules.asked).extend(method.map(str::to_owned));
                     let mut text = text.as_str().to_owned();
-                    if method == Some("rho/hello") && rules.before_3_12.load(Ordering::Relaxed) {
+                    if method == Some("rho/hello") {
                         if let Some(params) = message.get_mut("params").and_then(|params| params.as_object_mut()) {
-                            params.remove("host_info");
+                            if rules.before_3_12.load(Ordering::Relaxed) {
+                                params.remove("host_info");
+                            } else {
+                                params.insert("bridge_device".to_owned(), device.clone().into());
+                            }
                         }
                         text = message.to_string();
                     }
@@ -447,7 +457,7 @@ async fn pair(tcp: TcpStream, rules: &Rules) {
         )
     } else {
         match serde_json::from_slice::<rho_protocol::PairRequest>(&body) {
-            Ok(request) => redeem(&mut lock(&rules.pairings), request),
+            Ok(request) => redeem(&mut lock(&rules.tokens), &request),
             Err(_) => (
                 StatusCode::BAD_REQUEST,
                 "the pairing is not {code, device_name, platform}".to_owned(),
@@ -464,27 +474,19 @@ async fn pair(tcp: TcpStream, rules: &Rules) {
 
 /// Redeems `request`'s code, spending it whatever the answer, with the
 /// status and body rho's bridge answers.
-fn redeem(pairings: &mut Pairings, request: rho_protocol::PairRequest) -> (StatusCode, String) {
-    match pairings.codes.remove(&request.code) {
-        None => (
+fn redeem(tokens: &mut Tokens, request: &rho_protocol::PairRequest) -> (StatusCode, String) {
+    match tokens.redeem(request) {
+        Err(Unredeemed::Unknown) => (
             StatusCode::FORBIDDEN,
             "the pairing code is not one this machine issued, or it was already used".to_owned(),
         ),
-        Some(true) => (
+        Err(Unredeemed::Expired) => (
             StatusCode::GONE,
             "the pairing code expired; pair the device again".to_owned(),
         ),
-        Some(false) => {
-            let token = format!("rho_daemon_{:064x}", pairings.paired.len() + 1);
-            pairings.tokens.push(format!("Bearer {token}"));
-            pairings
-                .paired
-                .push((request.device_name.clone(), request.platform.clone()));
-            let paired = rho_protocol::PairResponse::new(token, request.device_name);
-            (
-                StatusCode::OK,
-                serde_json::to_string(&paired).expect("two strings encode"),
-            )
-        }
+        Ok(paired) => (
+            StatusCode::OK,
+            serde_json::to_string(&paired).expect("two strings encode"),
+        ),
     }
 }

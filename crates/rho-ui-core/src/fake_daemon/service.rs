@@ -76,6 +76,7 @@ use rho_protocol::{
 use super::{
     auth::FakeAuth,
     browser::BrowserCall,
+    devices::DeviceMethods,
     hold::{self, Answers},
     host::HostMethods,
     reasoning_levels, report,
@@ -1076,6 +1077,10 @@ impl Service for Fake {
         if state.host.methods == HostMethods::Served {
             features.insert(DaemonFeature::HostStreamQueuedReads);
             features.insert(DaemonFeature::HostShellForeground);
+        }
+        if state.devices.methods == DeviceMethods::Served {
+            features.insert(DaemonFeature::Devices);
+            features.insert(DaemonFeature::DevicesInBridgeStore);
         }
         features
     }

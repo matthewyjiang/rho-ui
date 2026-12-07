@@ -338,6 +338,11 @@
 //!   [`FakeDaemon::answer_model_refresh`] says otherwise; the models
 //!   [`FakeDaemon::release_models`] released join the lists then
 //!   (`fake_daemon/models.rs`).
+//! - `rho/device/*` pair, list and revoke the devices whose tokens the
+//!   bridge set up for it takes ([`crate::fake_bridge::FakeBridge::set_up`]),
+//!   as `fake_daemon/devices.rs` says, and refuse each as
+//!   `BridgeNotSetUp` until one is. With [`Script::devices`]
+//!   [`DeviceMethods::Missing`] each answers `MethodNotFound`.
 //! - [`FakeDaemon::replaying`] serves sessions a real rho daemon sent, as
 //!   [`Recorder`] recorded them, in place of the sessions above, and
 //!   reports that daemon's version (`fake_daemon/recorded.rs`).
@@ -392,6 +397,7 @@ mod config;
 mod config_files;
 mod configured;
 mod deferral;
+mod devices;
 mod ended;
 pub use ended::{AWAY_PROCESS, LOST_PROCESS};
 mod forge;
@@ -438,6 +444,7 @@ pub use configured::{
     MCP_NOTES_SECRET,
 };
 pub use deferral::ToolOutputs;
+pub use devices::DeviceMethods;
 pub use forge::Acted;
 pub use history::HistoryPages;
 use history::SavedStart;
@@ -736,6 +743,9 @@ pub struct Script {
     /// Whether the daemon serves host calls and terminals, or is from
     /// before rho 3.12 or 3.11.
     pub host: HostMethods,
+    /// Whether the daemon serves paired devices, or is from before them,
+    /// as it is too with a [`Self::host`] from before rho 3.12.
+    pub devices: DeviceMethods,
 }
 
 /// Whether "old" ends with a turn of big tool output.
@@ -3965,6 +3975,8 @@ struct State {
     on_demand: OnDemand,
     configured: FakeConfigured,
     plugins: FakePlugins,
+    /// The devices paired with its machine's bridge.
+    devices: devices::FakeDevices,
     /// Restart as the next prompt arrives; see
     /// [`FakeDaemon::restart_at_next_prompt`].
     restart_at_prompt: bool,
@@ -4169,6 +4181,7 @@ impl State {
             on_demand: OnDemand::default(),
             configured: FakeConfigured::new(&script),
             plugins: FakePlugins::new(&script),
+            devices: devices::FakeDevices::new(script.devices, script.host),
             restart_at_prompt: false,
             version: match script.host {
                 HostMethods::Served | HostMethods::ShellAlone => "9.9.9",

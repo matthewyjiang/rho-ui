@@ -2,14 +2,18 @@
 //! this process, relays to a fake daemon's socket, as `rho daemon serve
 //! --http` relays to its daemon's.
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 #[cfg(feature = "keychain")]
 use rho_ui_core::Keychain;
 use rho_ui_core::{
-    fake_bridge::FakeBridge,
+    fake_bridge::{self, FakeBridge},
     fake_daemon::{FakeDaemon, HostMethods, Script},
-    redeem, BridgeAddress, BridgePaste, BridgeRefusal, BridgeRoute, BridgeTarget,
+    redeem, BridgeAddress, BridgePaste, BridgeRefusal, BridgeRoute, BridgeTarget, BridgeToken,
     CertificateProblem, Daemon, DaemonError, DaemonEvent, DaemonTarget, PairError, PairingCode,
 };
 use smol::block_on;
@@ -117,6 +121,86 @@ fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
                 BridgeRefusal::NoToken
             );
         }
+    });
+}
+
+/// A pairing's code, redeemed on the bridge, gets the new device a token
+/// that reaches the daemon, where the device is "this device" and
+/// connected, and the device that paired it is connected but not this one.
+/// A revoke unpairs a device, says so only the first time, and its token
+/// no longer reaches the daemon.
+#[test]
+fn a_paired_device_is_this_device_until_revoked() {
+    let fake = FakeDaemon::start(Script::default());
+    let bridge = FakeBridge::set_up(&fake, TOKEN);
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("the clock is past 1970")
+            .as_secs()
+    };
+    let connect = |token: BridgeToken| {
+        let target = DaemonTarget::Bridge(BridgeTarget::with_token(bridge.address(), token));
+        Box::pin(Daemon::connect(target))
+    };
+    block_on(async {
+        let (daemon, _events) = within("the hello", connect(TOKEN.parse().expect("a token")))
+            .await
+            .expect("the fake daemon answers through the bridge");
+        let before = now();
+        let pairing = within("a pairing", daemon.pair_device())
+            .await
+            .expect("a pairing");
+        let ttl = rho_protocol::PAIRING_CODE_TTL_SECS;
+        assert!(
+            (before + ttl..=now() + ttl).contains(&pairing.expires_at),
+            "expires {ttl} s after it was minted, not at {}",
+            pairing.expires_at
+        );
+        let Ok(BridgePaste::Code { address, code, .. }) = BridgePaste::read(&pairing.pairing)
+        else {
+            panic!("a code's pairing string, not {pairing:?}");
+        };
+        let token = within(
+            "the redeem",
+            redeem(address.into(), code, "Matt's phone".to_owned()),
+        )
+        .await
+        .expect("the code redeems");
+        let (phone, _events) = within("the phone's hello", connect(token.clone()))
+            .await
+            .expect("the phone's token reaches the daemon");
+        let listed = within("a device list", phone.devices())
+            .await
+            .expect("a device list")
+            .into_iter()
+            .map(|paired| {
+                (
+                    paired.device.name,
+                    paired.this_device,
+                    paired.device.connected,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            listed,
+            [
+                ("Matts-phone".to_owned(), true, true),
+                (fake_bridge::DEVICE.to_owned(), false, true),
+            ]
+        );
+
+        let revoke = |by: &'static str, daemon| async move {
+            within("a revoke", Daemon::revoke_device(daemon, "Matts-phone"))
+                .await
+                .unwrap_or_else(|error| panic!("{by} revokes: {error}"))
+        };
+        assert!(revoke("the phone", &phone).await, "the phone was paired");
+        assert!(!revoke("the desktop", &daemon).await, "and is no longer");
+        assert_eq!(
+            within("the revoked hello", connect(token)).await.err(),
+            Some(DaemonError::Bridge(BridgeRefusal::Token))
+        );
     });
 }
 
