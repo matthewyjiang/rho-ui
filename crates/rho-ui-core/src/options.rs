@@ -101,7 +101,9 @@ impl ReasoningLevel {
         }
     }
 
-    pub(crate) fn from_wire(level: rho_protocol::ReasoningLevel) -> Option<Self> {
+    /// The level rho-protocol names, as an agent's in
+    /// [`crate::AgentInfo::reasoning`]; `None` for one a newer rho sends.
+    pub fn from_wire(level: rho_protocol::ReasoningLevel) -> Option<Self> {
         match level {
             rho_protocol::ReasoningLevel::Off => Some(Self::Off),
             rho_protocol::ReasoningLevel::Minimal => Some(Self::Minimal),

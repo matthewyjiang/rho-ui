@@ -1,40 +1,75 @@
 //! What each connected machine's rho configuration sets up for its
-//! sessions, for Settings → MCP & hooks and Plugins: the MCP servers of
-//! its `config.toml` and plugins, its hooks files with the hooks they
-//! define, and its agent plugins, as a session in one workspace would see
-//! them, with the entries of its `config.toml` and hooks files that the
-//! dialogs edit. All are read at once, since a plugin brings MCP servers.
+//! sessions, for Settings → MCP & hooks, Plugins and Agents: the MCP
+//! servers of its `config.toml` and plugins, its hooks files with the hooks
+//! they define, its agent plugins, and the agents a session loads, as a
+//! session in one workspace would see them, with the entries of its
+//! `config.toml` and hooks files that the dialogs edit. All are read at
+//! once, since a plugin brings MCP servers and agents.
 //! How hooks are worded, which the panel's Hooks surface shares, is here
 //! too.
 //!
 //! Nothing pushes changes to them. The pages read them when Settings
 //! opens, when another machine or project is picked, on Refresh, and after
-//! each change to a plugin, which it also sends. The latest read wins: an
+//! each change to a plugin or an agent, which it also sends. The latest read wins: an
 //! earlier one still on its way, for another project, answers for nothing.
 //!
-//! A change to a plugin, an MCP server ([`mcp`]) or a hook ([`hooks`]) is
-//! kept as [`changes`] keeps each kind's.
+//! A change to a plugin, an MCP server ([`mcp`]), a hook ([`hooks`]) or an
+//! agent ([`agents`]) is kept as [`changes`] keeps each kind's.
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    future::Future,
+    path::{Path, PathBuf},
+};
 
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
-    Daemon, DaemonError, Enablement, HookEvent, HookWarning, HooksConfigGetResponse,
-    HooksConfigScope, HooksListResponse, IfExists, McpConfigGetResponse, McpListResponse, Plugin,
-    PluginError, PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome,
-    PluginsUpdateResponse,
+    AgentError, AgentsListResponse, Daemon, DaemonError, Enablement, HookEvent, HookWarning,
+    HooksConfigGetResponse, HooksConfigScope, HooksListResponse, IfExists, McpConfigGetResponse,
+    McpListResponse, Plugin, PluginError, PluginInstallSource, PluginScope, PluginTarget,
+    PluginUpdateOutcome, PluginsUpdateResponse,
 };
 
 use crate::machines::MachineId;
 
+mod agents;
 mod changes;
 mod hooks;
 mod mcp;
+
+pub(crate) use agents::{AgentChange, AgentKey};
 
 pub(crate) use changes::{ChangeState, Outcome};
 use changes::{Changes, Stage};
 pub(crate) use hooks::{HookChange, HookKey};
 pub(crate) use mcp::{McpChange, Notice as McpNotice};
+
+/// Why a file's daemon didn't write it.
+enum Unsaved {
+    /// The daemon refused the revision sent (`ConfigConflict`): the file
+    /// changed since, or, for an agent's, another rho holds its edit lock.
+    Changed,
+    /// Anything else, as the daemon said it.
+    Refused(String),
+}
+
+impl From<DaemonError> for Unsaved {
+    fn from(error: DaemonError) -> Self {
+        match error {
+            DaemonError::Conflict(_) => Self::Changed,
+            error => Self::Refused(error.to_string()),
+        }
+    }
+}
+
+impl From<AgentError> for Unsaved {
+    fn from(error: AgentError) -> Self {
+        match error {
+            AgentError::Daemon(error) => error.into(),
+            error => Self::Refused(error.to_string()),
+        }
+    }
+}
 
 /// What one listing said.
 pub(crate) enum Answer<T> {
@@ -70,6 +105,7 @@ pub(crate) struct Reading {
     /// The hooks of each file listed, which Add and Edit start from.
     pub(crate) hook_entries: HookEntries,
     pub(crate) plugins: Answer<Vec<Plugin>>,
+    pub(crate) agents: Answer<AgentsListResponse>,
 }
 
 /// The hooks of the user's file and, read for a project, its project's,
@@ -101,6 +137,8 @@ struct MachineConfig {
     mcp_tests: BTreeSet<String>,
     /// The latest change to each hook of its hooks files.
     hook_changes: Changes<HookKey, HookChange>,
+    /// The latest change to each agent, by the workspace it was asked for.
+    agent_changes: Changes<AgentKey, AgentChange>,
 }
 
 impl MachineConfig {
@@ -166,6 +204,16 @@ impl Configured {
         self.entry(machine)?.read.as_ref()
     }
 
+    /// The read of `machine`, if it is for `workspace`.
+    pub(crate) fn reading_in(
+        &self,
+        machine: &MachineId,
+        workspace: Option<&Path>,
+    ) -> Option<&Reading> {
+        self.reading(machine)
+            .filter(|reading| reading.workspace.as_deref() == workspace)
+    }
+
     /// Whether a read of `machine` is on its way.
     pub(crate) fn asking(&self, machine: &MachineId) -> bool {
         self.entry(machine)
@@ -192,6 +240,7 @@ impl Configured {
             mcp_notice: None,
             mcp_tests: BTreeSet::new(),
             hook_changes: Changes::default(),
+            agent_changes: Changes::default(),
         });
         cx.notify();
     }
@@ -252,11 +301,12 @@ impl Configured {
                     None => None,
                 }
             };
-            let (mcp, mcp_entries, hooks, plugins, user_hooks, project_hooks) = futures::join!(
+            let (mcp, mcp_entries, hooks, plugins, agents, user_hooks, project_hooks) = futures::join!(
                 daemon.configured_mcp_servers(place),
                 daemon.mcp_config(),
                 daemon.configured_hooks(place),
                 daemon.plugins(place),
+                daemon.agents(place),
                 daemon.hooks_config(&HooksConfigScope::User),
                 project_hooks,
             );
@@ -281,6 +331,7 @@ impl Configured {
                         project: project_hooks.map(Answer::from),
                     },
                     plugins: plugins.into(),
+                    agents: agents.into(),
                 });
                 cx.notify();
             });
@@ -306,6 +357,29 @@ impl Configured {
         };
         self.read(machine, workspace, cx);
         Some(self.asks)
+    }
+
+    /// Runs `saved`, a write of a whole file on `machine`, then, once it's
+    /// written, reads it all again, as a change for `workspace` does; a
+    /// conflict reads as `changed` says. It isn't tracked as a row's
+    /// change is: the file's dialog stays open and busy until it lands.
+    fn save_file<E: Into<Unsaved>>(
+        machine: &MachineId,
+        (workspace, changed): (Option<PathBuf>, &'static str),
+        saved: impl Future<Output = Result<(), E>> + 'static,
+        cx: &mut Context<'_, Self>,
+    ) -> Task<Outcome> {
+        let machine = machine.clone();
+        cx.spawn(
+            async move |this, cx| match saved.await.map_err(Into::into) {
+                Ok(()) => {
+                    let _ = this.update(cx, |this, cx| this.read_again(&machine, workspace, cx));
+                    Outcome::Done(None)
+                }
+                Err(Unsaved::Changed) => Outcome::Failed(changed.into()),
+                Err(Unsaved::Refused(why)) => Outcome::Failed(why.into()),
+            },
+        )
     }
 
     /// Where the latest change to `target` in `workspace` stands, if any.

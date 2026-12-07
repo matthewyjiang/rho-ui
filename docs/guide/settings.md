@@ -96,6 +96,18 @@ Agent plugins bring sessions skills, MCP servers and agent files. Each machine's
 - **Where it runs.** A path names a folder on that machine, never this one; a copy keeps the folder as it was, a link follows its edits. A git URL, including a GitHub link to a branch or a folder, is fetched by `git` on that machine, and so is every update. git can't prompt there, and Rho refuses a URL with a password in it, so a private repository needs credentials git finds on its own, such as an ssh key or a credential helper.
 - **Removing** deletes the plugin's folder, or only the link to one, and keeps its data.
 
+## Agents
+
+The agents each machine's Rho loads for a session in the project the page reads (as [MCP & hooks](#mcp-hooks) picks it), as `/agents` lists them in Rho's terminal UI.
+
+- **Precedence.** When two definitions share a name, the first of these wins and the others don't show: a workflow's, the project's `.agents/agents`, `~/.rho/agents`, `~/.agents/agents`, the project's plugins, your plugins, then Rho's built-in agents. Deleting a file brings back the one it hid.
+- **Project agents need trust.** Rho loads a project's agent files only when the environment Rho UI gives its sessions sets `RHO_TRUST_PROJECT_AGENTS=1`, which trusts every project on that machine. Until then they don't show here at all.
+- **Model overrides** go in that machine's `config.toml`, under `[internal_agents.<name>]`, and apply in every project. A loaded session picks up the advisor's, compaction's and the session titler's from its next turn; any other agent's applies to sessions opened afterwards. A plugin's agent takes one only when it runs on Rho itself, and only some internal agents run on Claude Code. Changing the model keeps the override's reasoning level.
+- **The advisor and the permission classifier** never fall back to the conversation's model: they stay off until they have a model of their own.
+- **Editing a file** saves only text Rho would load as that agent. If the file changed on disk since the dialog opened, or Rho's terminal UI is editing it, Rho refuses the save; reopen it to see the change. Files of shared agents, plugins and built-in agents are read-only here.
+- **New agent…** starts a session that asks what the agent is for, then writes its file, so it runs on that session's model and asks before it writes as any session would. It works in the project's own checkout, even when new sessions start in a worktree, so a project agent lands where this page reads it. The new agent shows here the next time Settings opens.
+- **A Rho too old** to list agents says so; update Rho on that machine.
+
 ## The daemon
 
 **Settings → About** shows each machine's daemon, with **Restart** and **Stop**.

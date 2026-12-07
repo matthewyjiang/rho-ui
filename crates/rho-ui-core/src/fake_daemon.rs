@@ -300,6 +300,10 @@
 //!   as `fake_daemon/plugins.rs` says; [`FakeDaemon::plugins`] lists them
 //!   as they are now. [`Script::configured`] makes it a daemon from before
 //!   them too.
+//! - `rho/agents/*` list the agents it keeps in memory, set their model
+//!   overrides and change the user's agent files, as
+//!   `fake_daemon/agents.rs` says; [`FakeDaemon::agents`] lists them as
+//!   they are now. [`Script::agents`] makes it a daemon from before them.
 //! - `rho/daemon/status` reports the upgrade [`FakeDaemon::replace_program`]
 //!   set, if any, and what [`FakeDaemon::set_in_progress`] and
 //!   [`FakeDaemon::set_clients`] set.
@@ -396,6 +400,7 @@ mod cards;
 mod children;
 mod origins;
 pub use children::{AGENTS_SESSION, AGENTS_SESSION_TITLE};
+mod agents;
 mod config;
 mod config_files;
 mod configured;
@@ -432,6 +437,7 @@ pub mod surface;
 mod tree;
 mod update;
 
+pub use agents::AgentMethods;
 use auth::FakeAuth;
 pub use auth::{
     KEY_AUTH, LOGIN_AUTH, LOGIN_CODE, LOGIN_URL, OTHER_KEY_AUTH, REFUSED_KEY, SAVED_KEY,
@@ -762,6 +768,9 @@ pub struct Script {
     /// Whether the daemon serves paired devices, or is from before them,
     /// as it is too with a [`Self::host`] from before rho 3.12.
     pub devices: DeviceMethods,
+    /// Whether the daemon lists agents and edits their files, or is from
+    /// before that.
+    pub agents: AgentMethods,
 }
 
 /// Whether "old" ends with a turn of big tool output.
@@ -2284,12 +2293,17 @@ fn model_choices(models: &[(&str, &str)]) -> Vec<ModelChoice> {
         .collect()
 }
 
-/// `models` as `rho/model/list` answers: no Claude Code models, since the
-/// fake's model setting runs on rho alone.
+/// `models` as `rho/model/list` answers, with Claude Code's own default,
+/// which only an agent that may run on Claude Code offers: the fake's
+/// model settings run on rho alone.
 fn model_list(models: &[(&str, &str)]) -> ModelList {
     ModelList {
         models: model_choices(models),
-        claude_cli: Vec::new(),
+        claude_cli: vec![rho_protocol::ClaudeCliModel {
+            model: None,
+            label: "claude-code/default".to_owned(),
+            detail: "Claude Code's own default".to_owned(),
+        }],
     }
 }
 
@@ -3649,6 +3663,27 @@ pub fn report() -> String {
     sections.concat()
 }
 
+/// The sessions a fake daemon starts with: "s1", "old", and the
+/// `past_sessions` of `script`, each an hour older than the one before.
+fn seeded_sessions(script: &Script) -> BTreeMap<String, FakeSession> {
+    let mut sessions = BTreeMap::new();
+    sessions.insert(
+        "s1".to_owned(),
+        FakeSession::new("/w/a", Some("first"), 1_767_312_000),
+    );
+    sessions.insert("old".to_owned(), old_session(script));
+    let mut updated = 1_767_225_600;
+    for n in 0..script.past_sessions {
+        updated -= 3600;
+        let title = format!("past {n}");
+        sessions.insert(
+            format!("past-{n}"),
+            FakeSession::new("/w/b", Some(&title), updated),
+        );
+    }
+    sessions
+}
+
 /// Session "old", as `script` has it, all of it saved as rho loads it
 /// from its file.
 fn old_session(script: &Script) -> FakeSession {
@@ -3995,6 +4030,7 @@ struct State {
     on_demand: OnDemand,
     configured: FakeConfigured,
     plugins: FakePlugins,
+    agents: agents::FakeAgents,
     /// The devices paired with its machine's bridge.
     devices: devices::FakeDevices,
     /// Restart as the next prompt arrives; see
@@ -4126,23 +4162,8 @@ impl State {
     }
 
     fn new(script: Script) -> Self {
-        let mut sessions = BTreeMap::new();
-        sessions.insert(
-            "s1".to_owned(),
-            FakeSession::new("/w/a", Some("first"), 1_767_312_000),
-        );
-        sessions.insert("old".to_owned(), old_session(&script));
-        let mut updated = 1_767_225_600;
-        for n in 0..script.past_sessions {
-            updated -= 3600;
-            let title = format!("past {n}");
-            sessions.insert(
-                format!("past-{n}"),
-                FakeSession::new("/w/b", Some(&title), updated),
-            );
-        }
         let mut state = Self {
-            sessions,
+            sessions: seeded_sessions(&script),
             unlisted: BTreeSet::new(),
             session_lists: script.session_lists,
             detailed_lists: 0,
@@ -4203,6 +4224,7 @@ impl State {
             on_demand: OnDemand::default(),
             configured: FakeConfigured::new(&script),
             plugins: FakePlugins::new(&script),
+            agents: agents::FakeAgents::new(&script),
             devices: devices::FakeDevices::new(script.devices, script.host),
             restart_at_prompt: false,
             version: match script.host {

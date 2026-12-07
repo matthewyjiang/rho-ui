@@ -184,16 +184,14 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
     if file.scope != HooksFileScope::User {
         return status_item(format!("hooks-file-{scope}"), title, status, lines);
     }
-    let opens = file::Opens {
-        machine: shown.machine.clone(),
-        title: title.clone(),
-        configured: page.configured.clone(),
-    };
+    let (machine, configured) = (shown.machine.clone(), page.configured.clone());
     let held = page.held;
     let (mark, text) = status;
     let label = format!("{title}: {text}");
+    let file_title = title.clone();
     let controls = move |options: &RenderOptions, _: &mut Window, cx: &mut App| {
-        let opens = opens.clone();
+        let (machine, configured, title) =
+            (machine.clone(), configured.clone(), file_title.clone());
         h_flex()
             .w(rems(CONTROL_REMS))
             .justify_between()
@@ -210,7 +208,9 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
                     .with_size(options.size())
                     .label("Edit file…")
                     .disabled(held)
-                    .on_click(move |_, window, cx| opens.open(window, cx)),
+                    .on_click(move |_, window, cx| {
+                        file::dialog(&machine, title.clone(), &configured, cx).open(window, cx);
+                    }),
             )
     };
     DetailedRow::new("hooks-file-user-details", title, lines, [], controls).item()

@@ -1305,6 +1305,14 @@ impl RhoApp {
             forges: self.forges.clone(),
             installs: self.installs.clone(),
             updates: self.updates.clone(),
+            new_session: {
+                let this = cx.entity().downgrade();
+                Rc::new(move |cwd, text, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.new_session_sending(cwd, &text, window, cx);
+                    });
+                })
+            },
         };
         settings_view::open(app, window, cx);
     }
@@ -1709,6 +1717,32 @@ impl RhoApp {
             }
         }
         let cwd = self.new_session_cwd(cx);
+        self.make_draft(kind, runtime, cwd, window, cx);
+    }
+
+    /// Starts a session in `cwd` whose first message is `text`, as
+    /// Settings → Agents' New agent… does, and shows it.
+    pub(crate) fn new_session_sending(
+        &mut self,
+        cwd: Place,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let view = self.make_draft(Kind::Session, Runtime::Rho, cwd, window, cx);
+        view.update(cx, |draft, cx| draft.send_in_checkout(text, window, cx));
+    }
+
+    /// Shows a new draft of `kind` in `cwd`, a lead's on its machine, and
+    /// opens its session right away, on `runtime`.
+    fn make_draft(
+        &mut self,
+        kind: Kind,
+        runtime: Runtime,
+        cwd: Place,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Entity<DraftView> {
         let (workspaces, projects, machines) = (&self.workspaces, &self.projects, &self.machines);
         let auths = self.auths.clone();
         let rho_settings = self.rho_settings.clone();
@@ -1763,7 +1797,8 @@ impl RhoApp {
             view.update(cx, |draft, cx| draft.set_runtime(runtime, window, cx));
         }
         self.open_draft_session(&view, window, cx);
-        self.show(Pane::Draft(view), window, cx);
+        self.show(Pane::Draft(view.clone()), window, cx);
+        view
     }
 
     /// Shows the draft `id` the sidebar lists.

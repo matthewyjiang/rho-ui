@@ -10,16 +10,20 @@
 //! [`providers`], the worktrees it added for sessions, in [`worktrees`], a
 //! page per category its daemon describes, saved in that machine's
 //! `config.toml`: see [`rho`], the MCP servers and hooks its
-//! configuration sets up, read-only, in [`configured`], and its agent
-//! plugins, which [`plugins`] manages. Last, [`about`]
+//! configuration sets up, in [`configured`], its agent plugins, which
+//! [`plugins`] manages, and the agents its sessions load, in [`agents`].
+//! Last, [`about`]
 //! shows the versions of rho-ui and of Rho on each machine.
 
 mod about;
+mod agents;
 mod appearance;
 mod configured;
 mod custom_themes;
 mod detailed;
+mod file_dialog;
 mod machines;
+mod model_picker;
 mod plugins;
 mod providers;
 mod rho;
@@ -70,6 +74,7 @@ use crate::{
     workspaces::Workspaces,
     worktrees::Worktrees,
 };
+use agents::AgentsFields;
 use configured::ConfiguredFields;
 use machines::{MachineFields, SyncFields};
 use providers::ProvidersFields;
@@ -160,6 +165,8 @@ pub(crate) struct AppState {
     pub(crate) installs: Entity<Installs>,
     /// rho-ui's and every Rho's updates, for About.
     pub(crate) updates: Entity<Updates>,
+    /// Starts a session, as Agents' New agent… does.
+    pub(crate) new_session: agents::NewSession,
 }
 
 /// One choice in a font Select.
@@ -238,6 +245,7 @@ struct SettingsView {
     providers: ProvidersFields,
     worktrees: WorktreesFields,
     configured: ConfiguredFields,
+    agents: AgentsFields,
     sync: SyncFields,
     /// Each machine's rho, for About.
     installs: Entity<Installs>,
@@ -262,6 +270,7 @@ impl SettingsView {
             forges,
             installs,
             updates,
+            new_session,
         } = app;
         let installs_subscription = cx.observe(&installs, |_, _, cx| cx.notify());
         let updates_subscription = cx.observe(&updates, |_, _, cx| cx.notify());
@@ -276,9 +285,11 @@ impl SettingsView {
             .collect();
         let (ui_font, ui_subscription) = font_select(FontRole::Ui, fonts.clone(), window, cx);
         let (code_font, code_subscription) = font_select(FontRole::Code, fonts, window, cx);
+        let agents = AgentsFields::new(&configured, &rho_settings, new_session, window, cx);
         let mut view = Self {
             ui_font,
             code_font,
+            agents,
             machines: MachineFields::new(window, cx),
             configured: ConfiguredFields::new(
                 &machines,
@@ -306,6 +317,7 @@ impl SettingsView {
         };
         view.sync_machine_fields(window, cx);
         view.sync_rho_controls(window, cx);
+        view.sync_agent_pickers(window, cx);
         view
     }
 
@@ -764,6 +776,7 @@ impl Render for SettingsView {
         let rho = self.rho_page(window, cx);
         let configured = self.configured_page(cx);
         let plugins = self.plugins_page(cx);
+        let agents = self.agents_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
         let theme = cx.theme();
         // The page list is tinted and rounded where it meets the dialog's
@@ -790,6 +803,7 @@ impl Render for SettingsView {
                     .page(rho)
                     .page(configured)
                     .page(plugins)
+                    .page(agents)
                     .page(about),
             )
     }

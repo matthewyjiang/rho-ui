@@ -14,7 +14,7 @@
 //! machine's other projects. Opening Settings, or picking a machine or a
 //! project, reads afresh; the refresh beside the title reads again.
 
-mod form;
+pub(super) mod form;
 mod hooks;
 mod mcp;
 
@@ -46,6 +46,49 @@ use crate::{
     session_view::SessionView,
     workspaces::{tilde, Workspaces},
 };
+
+/// The machine a page shows, and the project it reads there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Spot {
+    pub(super) machine: MachineId,
+    pub(super) workspace: Option<PathBuf>,
+}
+
+/// The top of a page of what a machine's rho reads, as MCP & hooks,
+/// Plugins and Agents each start: the machine and project pickers and
+/// Refresh, over the read the page shows.
+pub(super) struct Head<'a> {
+    page: SettingPage,
+    /// Its first group: the pickers, then what the page adds.
+    pub(super) items: Vec<SettingItem>,
+    pub(super) spot: Spot,
+    label: SharedString,
+    home: Option<PathBuf>,
+    pub(super) configured: &'a Configured,
+    pub(super) reading: &'a Reading,
+}
+
+impl Head<'_> {
+    pub(super) fn shown(&self) -> Shown<'_> {
+        Shown {
+            machine: &self.spot.machine,
+            label: &self.label,
+            home: self.home.as_deref(),
+        }
+    }
+
+    /// The page: its first group, then `groups`.
+    pub(super) fn page(self, groups: impl IntoIterator<Item = SettingGroup>) -> SettingPage {
+        let page = self.page.group(SettingGroup::new().items(self.items));
+        groups.into_iter().fold(page, SettingPage::group)
+    }
+
+    /// The page of a rho that couldn't list `what` (`unread`), saying why.
+    pub(super) fn unlisted<T>(self, unread: &Answer<T>, what: &str) -> SettingPage {
+        let status = unlisted(unread, what, &self.label);
+        self.page([SettingGroup::new().title("Status").items(status)])
+    }
+}
 
 /// The machine a page shows, as its rows name it.
 pub(super) struct Shown<'a> {
@@ -106,7 +149,7 @@ impl ConfiguredFields {
             cx.observe(&projects, |_, _, cx| cx.notify()),
             // A machine connecting: read it, if it is the one shown.
             cx.observe(machines, |this, _, cx| {
-                let (machine, workspace) = this.configured_target(cx);
+                let Spot { machine, workspace } = this.configured_target(cx);
                 this.configured.configured.update(cx, |configured, cx| {
                     configured.ensure_read(&machine, workspace, cx);
                 });
@@ -173,8 +216,9 @@ impl ConfiguredFields {
 
 impl SettingsView {
     /// The machine the page shows, and the project it reads there.
-    pub(super) fn configured_target(&self, cx: &App) -> (MachineId, Option<PathBuf>) {
-        self.configured.target(self.machine_list.read(cx))
+    pub(super) fn configured_target(&self, cx: &App) -> Spot {
+        let (machine, workspace) = self.configured.target(self.machine_list.read(cx));
+        Spot { machine, workspace }
     }
 
     /// Shows `machine`, read afresh for its project.
@@ -194,7 +238,7 @@ impl SettingsView {
 
     /// Reads the machine shown for `workspace`, and keeps it picked there.
     fn pick_configured_project(&mut self, workspace: Option<PathBuf>, cx: &mut Context<'_, Self>) {
-        let (machine, _) = self.configured_target(cx);
+        let machine = self.configured_target(cx).machine;
         let fields = &mut self.configured;
         fields.picked.retain(|(on, _)| *on != machine);
         fields.picked.push((machine.clone(), workspace.clone()));
@@ -204,71 +248,85 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(super) fn configured_page(&self, cx: &mut Context<'_, Self>) -> SettingPage {
-        let (machine, workspace) = self.configured_target(cx);
-        let view = cx.entity().downgrade();
+    /// `page`'s [`Head`]; or the page as it stands while its machine
+    /// can't be reached or its read isn't in.
+    pub(super) fn configured_head<'a>(
+        &'a self,
+        page: SettingPage,
+        view: WeakEntity<Self>,
+        cx: &'a App,
+    ) -> Result<Head<'a>, Box<SettingPage>> {
+        let spot = self.configured_target(cx);
         let machines = self.machine_list.read(cx);
-        let mut page = SettingPage::new("MCP & hooks")
-            .icon(Lucide::Plug)
-            .header_style(&page_header());
-        let mut pickers = Vec::new();
+        let page = page.header_style(&page_header());
+        let mut items = Vec::new();
         if machines.several() {
-            pickers.push(machine_picker(
+            items.push(machine_picker(
                 machines,
-                &machine,
+                &spot.machine,
                 view.clone(),
                 Self::pick_configured_machine,
             ));
         }
-        if let Some(why) = unreachable_note(machines, &machine) {
-            pickers.push(SettingItem::new("Status", value(why, Tone::Muted)));
-            return page.group(SettingGroup::new().items(pickers));
+        if let Some(why) = unreachable_note(machines, &spot.machine) {
+            items.push(SettingItem::new("Status", value(why, Tone::Muted)));
+            return Err(Box::new(page.group(SettingGroup::new().items(items))));
         }
         let fields = &self.configured;
-        let home = fields.workspaces.read(cx).home(&machine);
-        let home = home.as_deref();
-        let label = machines.label(&machine);
-        pickers.push(project_picker(
+        let home = fields.workspaces.read(cx).home(&spot.machine);
+        items.push(project_picker(
             fields.projects.read(cx),
-            &machine,
-            workspace.as_deref(),
-            home,
+            &spot.machine,
+            spot.workspace.as_deref(),
+            home.as_deref(),
             view,
         ));
-        let state = fields.configured.read(cx);
-        page = page.title_suffix(refresh_button(
+        let page = page.title_suffix(refresh_button(
             &fields.configured,
-            &machine,
-            workspace.clone(),
+            &spot.machine,
+            spot.workspace.clone(),
         ));
-        let reading = state
-            .reading(&machine)
-            .filter(|reading| reading.workspace == workspace);
+        let configured = fields.configured.read(cx);
+        let reading = configured.reading_in(&spot.machine, spot.workspace.as_deref());
         let Some(reading) = reading else {
-            pickers.push(SettingItem::new("Status", value("Reading…", Tone::Muted)));
-            return page.group(SettingGroup::new().items(pickers));
+            items.push(SettingItem::new("Status", value("Reading…", Tone::Muted)));
+            return Err(Box::new(page.group(SettingGroup::new().items(items))));
         };
+        Ok(Head {
+            page,
+            items,
+            label: machines.label(&spot.machine),
+            home,
+            spot,
+            configured,
+            reading,
+        })
+    }
+
+    pub(super) fn configured_page(&self, cx: &mut Context<'_, Self>) -> SettingPage {
+        let view = cx.entity().downgrade();
+        let page = SettingPage::new("MCP & hooks").icon(Lucide::Plug);
+        let head = match self.configured_head(page, view, cx) {
+            Ok(head) => head,
+            Err(page) => return *page,
+        };
+        let reading = head.reading;
         if let Reading {
             mcp: Answer::TooOld,
             hooks: Answer::TooOld,
             ..
         } = reading
         {
-            return page.group(SettingGroup::new().items(pickers)).group(
-                SettingGroup::new()
-                    .title("Status")
-                    .item(too_old(&label, "its MCP servers and hooks")),
-            );
+            let status = too_old(&head.label, "its MCP servers and hooks");
+            return head.page([SettingGroup::new().title("Status").item(status)]);
         }
-        let shown = Shown {
-            machine: &machine,
-            label: &label,
-            home,
-        };
+        let fields = &self.configured;
+        let machine = &head.spot.machine;
+        let shown = head.shown();
         let session = fields
             .shown
             .as_ref()
-            .filter(|place| place.machine == machine)
+            .filter(|place| place.machine == *machine)
             .and(fields.session_mcp.as_ref().map(|(mark, _)| mark));
         let mcp = mcp::mcp_group(
             &reading.mcp,
@@ -276,7 +334,7 @@ impl SettingsView {
                 shown: &shown,
                 configured: &fields.configured,
                 session,
-                held: fields.configured.read(cx).mcp_busy(&machine),
+                held: head.configured.mcp_busy(machine),
                 entries: &reading.mcp_entries,
             },
             cx,
@@ -287,14 +345,12 @@ impl SettingsView {
                 shown: &shown,
                 configured: &fields.configured,
                 workspace: reading.workspace.as_deref(),
-                held: fields.configured.read(cx).hooks_busy(&machine),
+                held: head.configured.hooks_busy(machine),
                 entries: &reading.hook_entries,
             },
             cx,
         );
-        page.group(SettingGroup::new().items(pickers))
-            .group(mcp)
-            .groups(hooks)
+        head.page(std::iter::once(mcp).chain(hooks))
     }
 }
 

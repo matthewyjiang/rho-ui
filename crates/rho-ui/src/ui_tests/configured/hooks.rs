@@ -5,13 +5,6 @@
 
 use super::*;
 
-/// Types `text` into input `id` in place of what it holds.
-fn retype(ui: &mut Harness, id: &'static str, text: &str) {
-    ui.click(id);
-    ui.act(|window, cx| window.press(key("ctrl-a", "cmd-a"), cx));
-    ui.act(|window, cx| window.input(text, cx));
-}
-
 /// A hook added to an untrusted project's file names its program by path,
 /// as rho asks of a project's; the dialog says so while it doesn't, and
 /// warns that the project's hooks don't run yet, as rho says though the

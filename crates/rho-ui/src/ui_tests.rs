@@ -70,6 +70,7 @@ use crate::{
 };
 
 mod agents;
+mod agents_settings;
 mod agents_tab;
 mod bridge;
 mod browser;
@@ -3185,7 +3186,9 @@ fn open_settings(ui: &mut Harness) {
 }
 
 /// Shows Settings page `page`, once it is listed: clicks its row in the
-/// page list, which Kit names after the page.
+/// page list, which Kit names after the page, once the list has scrolled
+/// it into the dialog, as a large UI scale pushes the last pages past its
+/// end.
 fn open_settings_page(ui: &mut Harness, page: &str) {
     let row = |window: &Window| {
         window
@@ -3197,11 +3200,40 @@ fn open_settings_page(ui: &mut Harness, page: &str) {
     ui.wait_until(&format!("the {page} page listed"), |window, _, _| {
         row(window).is_some()
     });
-    let center = ui
-        .cx
-        .update_window(ui.window, |_, window, _| row(window))
-        .expect("window is open")
-        .expect("the page is listed");
+    let place = |ui: &mut Harness| {
+        ui.frame();
+        ui.cx
+            .update_window(ui.window, |_, window, _| {
+                let shown = window.find("settings-view").bounds();
+                (row(window).expect("the page is listed"), shown)
+            })
+            .expect("window is open")
+    };
+    // A row is clickable once its middle is inside the dialog, with 8 px
+    // to spare. 10 scrolls of 200 px are 2000 px, about 60 rows at 125%,
+    // over four times the page list's 13 rows.
+    let inside =
+        |row: gpui_kit::Point<Pixels>, shown: Bounds<Pixels>| row.y < shown.bottom() - px(8.);
+    for _ in 0..10 {
+        let (row, shown) = place(ui);
+        if inside(row, shown) {
+            break;
+        }
+        ui.act(|window, cx| {
+            let event = gpui_kit::ScrollEvent {
+                position: row - gpui_kit::point(px(0.), row.y - shown.bottom() + px(40.)),
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-200.))),
+                ..Default::default()
+            };
+            window.dispatch_event(gpui_kit::InputEvent::to_platform_input(event), cx);
+        });
+        ui.cx.advance_clock(Duration::from_secs(1));
+    }
+    let (center, shown) = place(ui);
+    assert!(
+        inside(center, shown),
+        "{page}'s row at {center:?} is still outside Settings at {shown:?} after 10 scrolls"
+    );
     ui.act(|window, cx| {
         window.pointer_down(center, MouseButton::Left, cx);
         window.pointer_up(center, MouseButton::Left, cx);

@@ -2387,6 +2387,41 @@ impl SettingsService for Fake {
         self.lock().configured_hooks(&params)
     }
 
+    async fn list_agents(
+        &self,
+        params: rho_protocol::AgentsListParams,
+    ) -> Result<rho_protocol::AgentsListResponse, RpcError> {
+        self.lock().agents_list(&params)
+    }
+
+    async fn set_agent_model(
+        &self,
+        params: rho_protocol::AgentsModelSetParams,
+    ) -> Result<rho_protocol::AgentsModelSetResponse, RpcError> {
+        self.lock().agents_model_set(&params)
+    }
+
+    async fn read_agent_file(
+        &self,
+        params: rho_protocol::AgentsFileGetParams,
+    ) -> Result<rho_protocol::AgentsFileGetResponse, RpcError> {
+        self.lock().agents_file_get(&params)
+    }
+
+    async fn write_agent_file(
+        &self,
+        params: rho_protocol::AgentsFileSetParams,
+    ) -> Result<rho_protocol::AgentsFileSetResponse, RpcError> {
+        self.lock().agents_file_set(&params)
+    }
+
+    async fn delete_agent_file(
+        &self,
+        params: rho_protocol::AgentsFileDeleteParams,
+    ) -> Result<rho_protocol::AgentsFileDeleteResponse, RpcError> {
+        self.lock().agents_file_delete(&params)
+    }
+
     async fn list_plugins(
         &self,
         params: PluginsListParams,

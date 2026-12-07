@@ -66,15 +66,15 @@ pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
 pub use connection::{Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT};
 pub use daemon::{
-    Answered, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Daemon,
-    DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget,
-    Detached, DeviceError, Enablement, Excerpt, ExcerptRole, FeedWait, HistoryError, HookEditError,
-    HooksFileRead, IfExists, JobFeed, LeftSecret, Location, McpEditError, McpProbeError, McpSave,
-    OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey, PullRequestError, Report,
-    ReportError, ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview, SearchHit,
-    SearchPage, SecretStep, SessionId, SessionMark, SessionSummary, Start, SurfaceActionError,
-    TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, LEAD_AGENT,
-    MAX_RESOURCE_TEXT_BYTES,
+    AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch,
+    BrowserWatched, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo,
+    DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt, ExcerptRole, FeedWait,
+    HistoryError, HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, Location,
+    McpEditError, McpProbeError, McpSave, OutputError, PairedDevice, PendingUpgrade, PluginError,
+    PromptKey, PullRequestError, Report, ReportError, ReportedWorktree, ResourceAttachment,
+    RestartCost, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionMark,
+    SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix,
+    VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
@@ -144,6 +144,13 @@ pub use rho_protocol::NewSessionMark;
 /// [`Jobs::seen`] holds, as rho-protocol has it: its `ended_unseen` is the
 /// one rule for Done.
 pub use rho_protocol::SessionSeen;
+/// The agents a session would load, as [`Daemon::agents`] lists them and
+/// its sibling methods change them, as rho-protocol has them.
+pub use rho_protocol::{
+    AgentAccess, AgentInfo, AgentModel, AgentModelOverride, AgentModelPolicy, AgentOrigin,
+    AgentPrompt, AgentPromptPolicy, AgentRuntime, AgentTools, AgentsFileDeleteResponse,
+    AgentsFileGetResponse, AgentsListResponse, SkippedAgentFile,
+};
 /// The auth profiles, logins and credential store [`Daemon`]'s sign-in
 /// methods speak of, as rho-protocol has them.
 pub use rho_protocol::{
