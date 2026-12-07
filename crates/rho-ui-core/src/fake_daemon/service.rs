@@ -222,10 +222,6 @@ impl State {
 /// [`super::Script::failed_session_lists`] has failures left.
 const SESSIONS_UNREAD: &str = "could not list sessions: database is locked";
 
-/// Why the daemon refuses a list of the sessions' background work while
-/// [`super::Script::failed_job_reads`] has failures left.
-const BACKGROUND_UNREAD: &str = "could not list background work: database is locked";
-
 /// Refuses a request with `message` while `left`, the failures a
 /// [`super::Script`] asked for, has some, and counts this one off.
 fn refuse(left: &mut usize, message: &str) -> Result<(), RpcError> {
@@ -1629,7 +1625,10 @@ impl Service for Fake {
                 "this rho daemon does not serve rho/session/background/list",
             ));
         }
-        refuse(&mut state.failed_job_reads, BACKGROUND_UNREAD)?;
+        refuse(
+            &mut state.failed_job_reads,
+            "could not list background work: database is locked",
+        )?;
         let sessions = state
             .sessions
             .iter()

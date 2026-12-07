@@ -131,7 +131,8 @@ impl Daemon {
 /// The daemon's jobs, kept current: by the changes the daemon pushes, or
 /// by listing them again from one that pushes none. A caller loops:
 /// [`Self::refresh`], show [`Self::jobs`], then wait as [`Self::next_wait`]
-/// says, calling [`Self::elapsed`] when its timer wins.
+/// says, calling [`Self::elapsed`] when its timer wins. It stops at
+/// [`DaemonError::Closed`], from either: the connection has ended.
 pub struct JobFeed {
     daemon: Daemon,
     source: Source,
@@ -202,12 +203,14 @@ impl JobFeed {
     pub const AWAITED_POLL: Duration = Duration::from_secs(10);
 
     /// What to wait on before the next [`Self::refresh`], after `read`:
-    /// the feed's refresh, with whatever the caller reads alongside.
+    /// the feed's refresh, with whatever the caller reads alongside, such
+    /// as the saved sessions it lists again when the jobs change. A failed
+    /// refresh counts as a failed read whatever `read` says.
     /// [`Self::POLL`] alone after a failed read or from a daemon that
     /// pushes nothing; else the next change, or [`Self::AWAITED_POLL`]
     /// first while a session [`Self::awaits_background`].
     pub fn next_wait<T, E>(&self, read: &Result<T, E>) -> FeedWait {
-        if read.is_err() || !self.is_pushed() {
+        if self.stale || read.is_err() || !self.is_pushed() {
             FeedWait::Timer(Self::POLL)
         } else {
             FeedWait::Changed(self.awaits_background().then_some(Self::AWAITED_POLL))

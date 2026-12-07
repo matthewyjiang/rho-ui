@@ -6,14 +6,14 @@ use rho_ui_core::{fake_daemon::Script, JobFeed};
 use super::{advance_until, is_visible, Harness};
 
 /// Refused lists each show why in the sidebar's footer, the connection
-/// staying up, and asking again every [`JobFeed::POLL`] clears both once
-/// the daemon answers: the jobs, then the saved sessions, which a change
-/// in the jobs lists again.
+/// staying up. The job feed asks again every [`JobFeed::POLL`]; once the
+/// daemon answers it, its first jobs list the saved sessions again, and
+/// both warnings clear.
 #[test]
 fn refused_lists_show_stale_until_the_daemon_answers() {
     let script = Script {
         failed_session_lists: 1,
-        failed_job_reads: 2,
+        failed_job_reads: 1,
         ..Script::default()
     };
     let mut ui = Harness::start("stale-lists", script);

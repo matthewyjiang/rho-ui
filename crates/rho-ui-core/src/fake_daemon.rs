@@ -753,7 +753,8 @@ pub struct Script {
     /// answers one; the connection stays up. Each fails a client's job
     /// read ([`crate::Daemon::jobs`], [`crate::JobFeed::refresh`]), all
     /// but a follow's first answer: rho-protocol's `rho/job/list` can't
-    /// answer an error.
+    /// answer an error. None fail on a daemon from before the background
+    /// list ([`SessionLists::Plain`]).
     pub failed_job_reads: usize,
     /// Whether the daemon serves host calls and terminals, or is from
     /// before rho 3.12 or 3.11.
