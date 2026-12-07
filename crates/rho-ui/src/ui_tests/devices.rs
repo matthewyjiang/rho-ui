@@ -23,8 +23,8 @@ fn redeem_as(pairing: &str, name: &str) {
         .expect("the bridge takes the code");
 }
 
-/// The Machines page of an app whose local daemon has `bridge` set up, as
-/// `name`'s UI test.
+/// The Machines page of an app whose daemon is `local`, as `name`'s UI
+/// test.
 fn open_machines(name: &'static str, local: FakeDaemon) -> Harness {
     let mut ui = Harness::open_with(
         name,
@@ -129,7 +129,7 @@ fn a_phone_pairs_by_the_code_shown() {
     ui.wait_until("the new device, and the pairing closed", |window, _, _| {
         is_visible(window, "device-local=Pixel-7")
             && is_visible(window, "machine-device-local=Pixel-7")
-            && !is_visible(window, "pairing-cancel-local")
+            && !is_visible(window, "pairing-close-local")
     });
     ui.act(|window, _| {
         assert!(is_visible(window, paired.clone()), "the first device stays");
@@ -226,8 +226,7 @@ fn a_machine_that_cant_pair_says_why() {
 
     super::machines::inspect_machine(&mut ui, "box");
     ui.wait_until("box without a bridge", |window, _, _| {
-        says(window, "devices-problem-box").as_deref()
-            == Some("box isn't listening for devices yet. Set it up in a terminal there:")
+        says(window, "devices-problem-box").as_deref() == Some("box isn't listening for devices.")
     });
     ui.shot("no-bridge");
     ui.click("machines-pair");

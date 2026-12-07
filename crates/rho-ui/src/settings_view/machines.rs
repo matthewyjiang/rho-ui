@@ -1,11 +1,11 @@
-//! The Machines page. A toolbar adds a machine or opens settings sync.
-//! Under it, the page's view of the machines, the list in [`list`], sits
-//! beside an inspector that is always open, on what [`Inspected`] says: a
-//! machine's settings and paired devices ([`inspector`], [`devices`]), the
-//! form to add one ([`add`]), or settings sync between two machines
-//! ([`sync`]). Adding a machine connects
-//! to it at once; removing one drops its sessions from the sidebar, and
-//! they stay on the machine.
+//! The Machines page. A toolbar adds a machine, pairs a device or opens
+//! settings sync. Under it, the page's view of the machines, the list in
+//! [`list`], sits beside an inspector that is always open, on what
+//! [`Inspected`] says: a machine's settings and paired devices
+//! ([`inspector`], [`devices`]), the form to add one ([`add`]), or
+//! settings sync between two machines ([`sync`]). Adding a machine
+//! connects to it at once; removing one drops its sessions from the
+//! sidebar, and they stay on the machine.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -49,8 +49,8 @@ const VIEW_REMS: f32 = 14.;
 
 /// The page's own state: what the inspector shows, this machine's name and
 /// clone folder, the machine being added, each remote machine's fields,
-/// and each machine's devices. This machine's name and clone folder apply as typed, and follow
-/// the settings when another window changes them.
+/// and each machine's devices. This machine's name and clone folder apply
+/// as typed, and follow the settings when another window changes them.
 pub(super) struct MachineFields {
     inspected: Inspected,
     local_name: Entity<InputState>,
@@ -261,7 +261,6 @@ impl SettingsView {
 
     /// The toolbar, then the view of the machines beside the inspector.
     fn machines_shell(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
-        self.watch_devices(cx);
         let entity = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let inspected = self.machines.inspected.clone();

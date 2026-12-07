@@ -51,11 +51,11 @@ For a bridge you run yourself, as on Windows or before Rho 3.12, paste the token
 
 ## Phones and other devices
 
-A phone, or another Rho UI, reaches a machine over its bridge with a token of its own: a **device**. **Pair device…** in **Settings → Machines** pairs one with the machine the page shows, this machine unless you picked another. It shows a one-time pairing string, as a QR code to scan with Rho on the phone, and as text to paste. The string works once, within 10 minutes of being made; the new device shows under the machine as it redeems it.
+A phone, or another Rho UI, reaches a machine over its bridge as a **device**, with access of its own. **Pair device…** in **Settings → Machines** pairs one with the machine the page shows, this machine unless you picked another. It shows a one-time pairing string, as a QR code to scan with Rho on the phone, and as text to paste. The string works once, within 10 minutes of being made, and the new device shows under the machine as it redeems it. Closing the code doesn't end it: it still works until it expires, so if someone else may have seen it, unpair whatever device redeems it.
 
-- **The machine needs its bridge set up**, with Rho 3.12 or later there: run `rho daemon bridge setup` once, in a terminal on that machine.
-- **Every device has full control of the machine**, as with the bridge's own token: it can do anything you can there.
-- **Unpair** deletes the device's token. The device loses access within seconds, its open connections included. Unpairing the device Rho UI itself reaches the machine through cuts Rho UI off it too, until you pair it again. With an older Rho there, whose bridge may read its tokens from another store, an unpaired device may keep access until Rho is updated on that machine.
+- **The machine needs its bridge running**, set up with Rho 3.12 or later there by `rho daemon bridge setup`. Where it isn't, the machine's devices say what its daemon reported.
+- **Every device has full control of the machine**, as the bridge's own pairing string gives: it can do anything you can there.
+- **Unpair** ends the device's access within seconds, its open connections included. Unpairing the device Rho UI itself reaches the machine through cuts Rho UI off it too, until you pair it again. With an older Rho there, whose bridge may keep its devices elsewhere, an unpaired device may keep access until Rho is updated on that machine.
 
 ## Connections
 

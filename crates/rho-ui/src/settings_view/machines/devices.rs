@@ -1,80 +1,67 @@
 //! The devices paired with each machine, on the Machines page: phones and
 //! other apps that reach the machine's daemon over its bridge with a token
 //! of their own. The list nests each machine's devices under its row
-//! ([`nested`]); the inspector lists them with Unpair, and holds the
-//! pairing the toolbar's Pair device… opened: a one-time pairing string, as
-//! a QR code and as text, until it expires ([`SettingsView::device_sections`]).
+//! ([`nested`]); the inspector lists them with Unpair, then the pairing the
+//! toolbar's Pair device… opened ([`pairing`]),
+//! [`SettingsView::device_sections`].
 //!
-//! The page reads each connected machine's devices while it is drawn
-//! ([`SettingsView::watch_devices`]), every [`IDLE`], and the machine being
-//! paired every [`PAIRING_TICK`], so the device that redeems the code shows
-//! within a second, and the pairing closes as it does. A daemon says
-//! nothing when a device pairs, so the page polls.
+//! While Settings is open, each connected machine's devices are read at
+//! once, then every [`IDLE`]; the machine being paired is read each second
+//! besides, as [`pairing`] says. A daemon says nothing when a device pairs,
+//! so the page polls.
 
+mod pairing;
 mod qr;
 
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::time::Duration;
 
+use futures::future::join_all;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariant, ButtonVariants as _},
-    clipboard::Clipboard,
+    button::{Button, ButtonVariant},
     dialog::DialogEntrance,
     h_flex,
-    spinner::Spinner,
     tag::Tag,
     v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     div, rems, AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, WeakEntity, Window,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, WeakEntity, Window,
 };
 use rho_ui_core::{Daemon, Device, DeviceError, PairedDevice};
-use web_time::Instant;
 
+use self::pairing::Pairing;
 use super::rows::section;
-use super::{list, Inspected, SettingsView};
+use super::{list, SettingsView};
 use crate::{design::space, machines::MachineId, rho_settings::RhoSettings, time};
 
-/// How often the page reads each connected machine's devices while it is
-/// drawn: a device's "last seen" moves about once a minute while it is
+/// How often each connected machine's devices are read while Settings is
+/// open: a device's "last seen" moves about once a minute while it is
 /// connected (rho-protocol's `Device::last_seen`), so a read every half
 /// minute keeps it, and "Connected", at most that stale.
 const IDLE: Duration = Duration::from_secs(30);
 
-/// How often the page reads the devices of the machine being paired, and
-/// counts the code's time down: the countdown shows seconds.
-const PAIRING_TICK: Duration = Duration::from_secs(1);
-
-/// A pairing's QR code, a side: 192 px at the default text size holds a
-/// pairing string's ~57 modules, quiet zone included, at 3 screen pixels
-/// each at 1x and 6 at 2x, which a phone's camera reads from across a desk.
-const QR_SIDE: Rems = Rems(12.);
-
-/// What sets a bridge up, for a machine that has none.
-const BRIDGE_SETUP: &str = "rho daemon bridge setup";
-
-/// The page's devices: each machine's as last read, the pairing open, and
-/// the reads under way.
+/// The page's devices: what is known of each connected machine's, and the
+/// pairing open.
 pub(super) struct DeviceFields {
-    /// Each connected machine's devices, once read.
-    read: HashMap<MachineId, Read>,
-    /// The read under way of each machine's devices.
-    reading: HashMap<MachineId, Task<()>>,
+    machines: HashMap<MachineId, MachineDevices>,
     /// The one pairing open, if any.
     pairing: Option<Pairing>,
-    /// Why the last unpair on a machine failed, until the next.
-    unpair_failed: Option<(MachineId, SharedString)>,
-    /// Whether the page was drawn since the poll last looked.
-    drawn: bool,
-    /// Reads the devices while the page is drawn.
-    poll: Option<Task<()>>,
     rho_settings: Entity<RhoSettings>,
+    _poll: Task<()>,
     _connected: Subscription,
+}
+
+/// What is known of one connected machine's devices.
+#[derive(Default)]
+struct MachineDevices {
+    /// What the last read found; `None` until one lands.
+    read: Option<Read>,
+    /// The device whose unpair failed last, and why, until the next.
+    unpair_failed: Option<(String, Problem)>,
 }
 
 /// What a read of a machine's devices found.
@@ -83,13 +70,24 @@ enum Read {
     Failed(Problem),
 }
 
+impl From<Result<Vec<PairedDevice>, DeviceError>> for Read {
+    fn from(read: Result<Vec<PairedDevice>, DeviceError>) -> Self {
+        match read {
+            Ok(devices) => Self::Listed(devices),
+            Err(error) => Self::Failed(error.into()),
+        }
+    }
+}
+
 /// Why a machine listed, paired or unpaired no device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Problem {
-    /// Its Rho is from before paired devices.
+    /// Its Rho is from before paired devices; that stays so until it
+    /// connects again, to an updated daemon.
     Unserved,
-    /// It has no bridge set up for a device to reach.
-    NoBridge,
+    /// It has no bridge running that a device could reach, in the daemon's
+    /// words, which say what to do there.
+    NoBridge(SharedString),
     /// Anything else, in the daemon's words.
     Failed(SharedString),
 }
@@ -98,56 +96,37 @@ impl From<DeviceError> for Problem {
     fn from(error: DeviceError) -> Self {
         match error {
             DeviceError::Unserved => Self::Unserved,
-            DeviceError::NoBridge(_) => Self::NoBridge,
+            DeviceError::NoBridge(why) => Self::NoBridge(why.into()),
             DeviceError::Daemon(error) => Self::Failed(error.to_string().into()),
         }
     }
 }
 
-/// A pairing opened for one machine.
-struct Pairing {
-    machine: MachineId,
-    minted: Minted,
-    _minting: Task<()>,
+/// What failed, for the words that say so.
+#[derive(Clone, Copy)]
+enum Doing<'a> {
+    Read,
+    Pair,
+    Unpair(&'a str),
 }
 
-/// How a pairing is doing.
-enum Minted {
-    /// The daemon is minting its code.
-    Waiting,
-    Code(Code),
-    Failed(Problem),
-}
-
-/// A one-time pairing string, for a new device to redeem.
-struct Code {
-    pairing: SharedString,
-    modules: Rc<qr::Modules>,
-    /// When it stops working, on the app's clock, which UI tests drive.
-    expires: Instant,
-    /// The devices paired as it was minted: one not among them redeemed it.
-    before: Vec<(String, Option<u64>)>,
-}
-
-impl Code {
-    /// How long it still works, as of `now`; `None` once it doesn't.
-    fn left(&self, now: Instant) -> Option<Duration> {
-        let left = self.expires.saturating_duration_since(now);
-        (!left.is_zero()).then_some(left)
+impl Problem {
+    /// What the page says of it on the machine called `label`, as `doing`
+    /// failed. [`Problem::NoBridge`]'s details go under it.
+    fn words(&self, label: &str, doing: Doing<'_>) -> String {
+        match (self, doing) {
+            (Self::Unserved, Doing::Unpair(_)) => {
+                format!("Update Rho on {label} to unpair devices.")
+            }
+            (Self::Unserved, Doing::Read | Doing::Pair) => {
+                format!("Update Rho on {label} to pair devices.")
+            }
+            (Self::NoBridge(_), _) => format!("{label} isn't listening for devices."),
+            (Self::Failed(why), Doing::Read) => format!("Couldn't read its devices: {why}"),
+            (Self::Failed(why), Doing::Pair) => format!("Couldn't pair: {why}"),
+            (Self::Failed(why), Doing::Unpair(name)) => format!("Couldn't unpair {name}: {why}"),
+        }
     }
-
-    /// Whether a device in `listed` redeemed it.
-    fn redeemed(&self, listed: &[PairedDevice]) -> bool {
-        listed
-            .iter()
-            .any(|device| !self.before.contains(&paired_as(device)))
-    }
-}
-
-/// A device as [`Code::before`] tells it apart: by name and when it got
-/// its token, as a device paired again under its old name gets a new one.
-fn paired_as(device: &PairedDevice) -> (String, Option<u64>) {
-    (device.device.name.clone(), device.device.paired_at)
 }
 
 impl DeviceFields {
@@ -157,271 +136,151 @@ impl DeviceFields {
     ) -> Self {
         // A machine that connects is read at once; one gone is forgotten.
         let connected = cx.observe(rho_settings, |this, _, cx| this.follow_connections(cx));
+        // Each turn waits for its reads, so a slow machine's read is never
+        // cut short by the next.
+        let poll = cx.spawn(async move |this, cx| loop {
+            let Ok(due) = this.update(cx, |this, cx| this.machines.devices.due(cx)) else {
+                break;
+            };
+            let reads = join_all(due.into_iter().map(|(machine, daemon)| async move {
+                let read = daemon.devices().await;
+                (machine, read)
+            }))
+            .await;
+            let landed = this.update(cx, |this, cx| {
+                for (machine, read) in reads {
+                    this.devices_read(&machine, read.into(), cx);
+                }
+            });
+            if landed.is_err() {
+                break;
+            }
+            cx.background_executor().timer(IDLE).await;
+        });
         Self {
-            read: HashMap::new(),
-            reading: HashMap::new(),
+            machines: HashMap::new(),
             pairing: None,
-            unpair_failed: None,
-            drawn: false,
-            poll: None,
             rho_settings: rho_settings.clone(),
+            _poll: poll,
             _connected: connected,
         }
-    }
-
-    /// The pairing open for `machine`, if one is.
-    fn pairing_of(&self, machine: &MachineId) -> Option<&Pairing> {
-        self.pairing
-            .as_ref()
-            .filter(|pairing| pairing.machine == *machine)
     }
 
     fn daemon(&self, machine: &MachineId, cx: &App) -> Option<Daemon> {
         self.rho_settings.read(cx).daemon(machine)
     }
 
-    fn connected(&self, cx: &App) -> Vec<MachineId> {
-        self.rho_settings.read(cx).machines().cloned().collect()
+    /// Each connected machine whose devices a read may change, with its
+    /// daemon: all but those whose Rho serves none.
+    fn due(&self, cx: &App) -> Vec<(MachineId, Daemon)> {
+        let rho_settings = self.rho_settings.read(cx);
+        rho_settings
+            .machines()
+            .filter(|machine| {
+                !matches!(
+                    self.machines.get(*machine),
+                    Some(MachineDevices {
+                        read: Some(Read::Failed(Problem::Unserved)),
+                        ..
+                    })
+                )
+            })
+            .filter_map(|machine| Some((machine.clone(), rho_settings.daemon(machine)?)))
+            .collect()
     }
 }
 
 impl SettingsView {
-    /// Notes the page is drawn, and starts reading the devices if nothing
-    /// does: the Machines page calls it as it draws.
-    pub(super) fn watch_devices(&mut self, cx: &mut Context<'_, Self>) {
-        let devices = &mut self.machines.devices;
-        devices.drawn = true;
-        if devices.poll.is_some() {
-            return;
-        }
-        devices.poll = Some(cx.spawn(async move |this, cx| loop {
-            let Ok(Some(wait)) = this.update(cx, Self::poll_devices) else {
-                break;
-            };
-            cx.background_executor().timer(wait).await;
-        }));
-    }
-
-    /// Starts the poll over, at once, as a pairing starts counting down.
-    fn restart_device_poll(&mut self, cx: &mut Context<'_, Self>) {
-        self.machines.devices.poll = None;
-        self.watch_devices(cx);
-    }
-
-    /// One turn of the poll: reads the devices, and says how long until
-    /// the next, or `None` to stop, as the page wasn't drawn since the last.
-    /// Each turn draws the page again, which notes it is still shown.
-    fn poll_devices(&mut self, cx: &mut Context<'_, Self>) -> Option<Duration> {
-        let devices = &mut self.machines.devices;
-        if !std::mem::take(&mut devices.drawn) {
-            devices.poll = None;
-            return None;
-        }
-        cx.notify();
-        let now = cx.background_executor().now();
-        let counting = devices
-            .pairing
-            .as_ref()
-            .and_then(|pairing| match &pairing.minted {
-                Minted::Code(code) => code.left(now).map(|_| pairing.machine.clone()),
-                Minted::Waiting | Minted::Failed(_) => None,
-            });
-        if let Some(machine) = counting {
-            self.read_devices(&machine, cx);
-            return Some(PAIRING_TICK);
-        }
-        for machine in devices.connected(cx) {
-            self.read_devices(&machine, cx);
-        }
-        Some(IDLE)
-    }
-
-    /// Reads each machine that connected since, and forgets what was read
-    /// of each that no longer is.
+    /// Reads each machine that connected since, and forgets each that no
+    /// longer is, with any pairing open for it.
     fn follow_connections(&mut self, cx: &mut Context<'_, Self>) {
         let devices = &mut self.machines.devices;
-        let connected = devices.connected(cx);
-        let had = devices.read.len();
+        let connected: Vec<MachineId> = devices.rho_settings.read(cx).machines().cloned().collect();
+        let had = devices.machines.len();
         devices
-            .read
+            .machines
             .retain(|machine, _| connected.contains(machine));
-        devices
-            .reading
-            .retain(|machine, _| connected.contains(machine));
-        if devices.read.len() != had {
-            cx.notify();
+        let mut changed = devices.machines.len() != had;
+        if devices
+            .pairing
+            .as_ref()
+            .is_some_and(|pairing| !connected.contains(&pairing.machine))
+        {
+            devices.pairing = None;
+            changed = true;
         }
-        let unread: Vec<MachineId> = connected
+        let new: Vec<MachineId> = connected
             .into_iter()
-            .filter(|machine| {
-                !devices.read.contains_key(machine) && !devices.reading.contains_key(machine)
-            })
+            .filter(|machine| !devices.machines.contains_key(machine))
             .collect();
-        for machine in &unread {
+        for machine in &new {
+            devices
+                .machines
+                .insert(machine.clone(), MachineDevices::default());
+        }
+        for machine in &new {
             self.read_devices(machine, cx);
+        }
+        if changed {
+            cx.notify();
         }
     }
 
-    /// Reads `machine`'s devices, in place of any read under way. A pairing
-    /// open for it closes once a device it didn't have shows.
-    fn read_devices(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+    /// Reads `machine`'s devices once, besides the poll.
+    fn read_devices(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let Some(daemon) = self.machines.devices.daemon(machine, cx) else {
             return;
         };
-        let id = machine.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let read = match daemon.devices().await {
-                Ok(devices) => Read::Listed(devices),
-                Err(error) => Read::Failed(error.into()),
-            };
-            let _ = this.update(cx, |this, cx| {
-                let devices = &mut this.machines.devices;
-                devices.reading.remove(&id);
-                let redeemed = match (&read, devices.pairing_of(&id)) {
-                    (
-                        Read::Listed(listed),
-                        Some(Pairing {
-                            minted: Minted::Code(code),
-                            ..
-                        }),
-                    ) => code.redeemed(listed),
-                    _ => false,
-                };
-                if redeemed {
-                    devices.pairing = None;
-                }
-                devices.read.insert(id, read);
-                cx.notify();
-            });
-        });
-        self.machines.devices.reading.insert(machine.clone(), task);
+        let machine = machine.clone();
+        cx.spawn(async move |this, cx| {
+            let read = daemon.devices().await;
+            let _ = this.update(cx, |this, cx| this.devices_read(&machine, read.into(), cx));
+        })
+        .detach();
     }
 
-    /// Pair device…: shows the machine the inspector shows, or this
-    /// machine, with a pairing for it, unless one still works there.
-    fn pair_shown_machine(&mut self, cx: &mut Context<'_, Self>) {
-        let machine = match &self.machines.inspected {
-            Inspected::Machine(id) => id.clone(),
-            Inspected::AddMachine | Inspected::Sync => MachineId::local(),
-        };
-        self.inspect(Inspected::Machine(machine.clone()), cx);
-        let now = cx.background_executor().now();
-        let working = self
-            .machines
-            .devices
-            .pairing_of(&machine)
-            .is_some_and(|pairing| match &pairing.minted {
-                Minted::Waiting => true,
-                Minted::Code(code) => code.left(now).is_some(),
-                Minted::Failed(_) => false,
-            });
-        if !working {
-            self.pair(&machine, cx);
-        }
-    }
-
-    /// Opens a pairing for `machine`, in place of any open: has its daemon
-    /// mint a code, and reads its devices to tell the one that redeems it.
-    fn pair(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        let daemon = self.machines.devices.daemon(machine, cx);
-        let id = machine.clone();
-        let minting = cx.spawn(async move |this, cx| {
-            let minted = match daemon {
-                Some(daemon) => Self::mint(&daemon).await,
-                None => Err(Problem::Failed("it isn't connected".into())),
-            };
-            let _ = this.update(cx, |this, cx| {
-                let now = cx.background_executor().now();
-                let code = minted.map(|(pairing, left, modules, before)| Code {
-                    pairing,
-                    modules: Rc::new(modules),
-                    expires: now + left,
-                    before,
-                });
-                this.minted(&id, code, cx);
-            });
-        });
-        self.machines.devices.pairing = Some(Pairing {
-            machine: machine.clone(),
-            minted: Minted::Waiting,
-            _minting: minting,
-        });
-        cx.notify();
-    }
-
-    /// Has `daemon` mint a pairing: its string, how long it works, its QR
-    /// code, and the devices paired before it.
-    async fn mint(
-        daemon: &Daemon,
-    ) -> Result<
-        (
-            SharedString,
-            Duration,
-            qr::Modules,
-            Vec<(String, Option<u64>)>,
-        ),
-        Problem,
-    > {
-        let minted = daemon.pair_device().await?;
-        let modules = qr::Modules::of(&minted.pairing)
-            .ok_or_else(|| Problem::Failed("its pairing string is too long".into()))?;
-        let before = daemon.devices().await?.iter().map(paired_as).collect();
-        // The daemon's clock says when it expires: on another machine's,
-        // seconds off at most.
-        let now = u64::try_from(time::now_unix()).unwrap_or_default();
-        let left = Duration::from_secs(minted.expires_at.saturating_sub(now));
-        Ok((minted.pairing.into(), left, modules, before))
-    }
-
-    /// The pairing for `machine` minted `code`, or why it didn't.
-    fn minted(
-        &mut self,
-        machine: &MachineId,
-        code: Result<Code, Problem>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(pairing) = self.machines.devices.pairing.as_mut() else {
-            return;
-        };
-        if pairing.machine != *machine {
+    /// A read of `machine`'s devices found `read`. A pairing open for it
+    /// closes once a device it didn't have shows.
+    fn devices_read(&mut self, machine: &MachineId, read: Read, cx: &mut Context<'_, Self>) {
+        let devices = &mut self.machines.devices;
+        // Gone since it was asked.
+        if devices.daemon(machine, cx).is_none() {
             return;
         }
-        pairing.minted = match code {
-            Ok(code) => Minted::Code(code),
-            Err(problem) => Minted::Failed(problem),
-        };
-        self.restart_device_poll(cx);
-        cx.notify();
-    }
-
-    /// Closes the pairing open. Its code still works until it expires.
-    fn close_pairing(&mut self, cx: &mut Context<'_, Self>) {
-        if self.machines.devices.pairing.take().is_some() {
-            cx.notify();
+        let known = devices.machines.entry(machine.clone()).or_default();
+        if let (Read::Listed(listed), Some(pairing)) = (&read, &devices.pairing) {
+            if pairing.machine == *machine && pairing.redeemed(listed) {
+                devices.pairing = None;
+            }
         }
+        known.read = Some(read);
+        cx.notify();
     }
 
     /// Unpairs device `name` from `machine`, then reads its devices again.
-    /// It runs on after the page closes: the user confirmed it.
+    /// It runs on after Settings closes: the user confirmed it.
     fn unpair(&mut self, machine: &MachineId, name: String, cx: &mut Context<'_, Self>) {
-        let Some(daemon) = self.machines.devices.daemon(machine, cx) else {
+        let daemon = self.machines.devices.daemon(machine, cx);
+        let Some(known) = self.machines.devices.machines.get_mut(machine) else {
             return;
         };
-        self.machines.devices.unpair_failed = None;
+        let Some(daemon) = daemon else {
+            known.unpair_failed = Some((name, Problem::Failed("it isn't connected".into())));
+            cx.notify();
+            return;
+        };
+        known.unpair_failed = None;
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
             let unpaired = daemon.revoke_device(&name).await;
-            let _ = this.update(cx, |this, cx| {
-                match unpaired {
-                    Ok(_) => this.read_devices(&id, cx),
-                    Err(error) => {
-                        let label = list::label(&id, cx);
-                        let failed = format!("Couldn't unpair {name}");
-                        let why = Problem::from(error).words(&label, &failed);
-                        this.machines.devices.unpair_failed = Some((id, why.into()));
+            let _ = this.update(cx, |this, cx| match unpaired {
+                Ok(_) => this.read_devices(&id, cx),
+                Err(error) => {
+                    if let Some(known) = this.machines.devices.machines.get_mut(&id) {
+                        known.unpair_failed = Some((name, error.into()));
+                        cx.notify();
                     }
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -438,13 +297,18 @@ impl SettingsView {
         let devices = &self.machines.devices;
         let view = cx.entity().downgrade();
         let label = list::label(machine, cx);
-        let pairing = devices.pairing_of(machine);
+        let pairing = devices
+            .pairing
+            .as_ref()
+            .filter(|pairing| pairing.machine == *machine);
+        let known = devices.machines.get(machine);
         let mut rows: Vec<AnyElement> = Vec::new();
-        match devices.read.get(machine) {
+        match known.and_then(|known| known.read.as_ref()) {
             Some(Read::Listed(listed)) => {
+                // Unknown without a daemon: warn, as an older one would.
                 let revokes = devices
                     .daemon(machine, cx)
-                    .is_none_or(|daemon| daemon.info().revokes_on_the_bridge());
+                    .is_some_and(|daemon| daemon.info().revokes_on_the_bridge());
                 rows.extend(listed.iter().map(|device| {
                     let unpair = Unpair {
                         machine: machine.clone(),
@@ -455,25 +319,18 @@ impl SettingsView {
                     device_row(machine, device, unpair, &view, cx)
                 }));
             }
-            Some(Read::Failed(problem)) => {
-                // Said once, by the pairing, when it failed the same way.
-                let said = pairing.is_some_and(
-                    |pairing| matches!(&pairing.minted, Minted::Failed(failed) if failed == problem),
-                );
-                if !said {
-                    let failed = "Couldn't read its devices";
-                    rows.push(problem_line(machine, problem, &label, failed, cx));
-                }
+            // Said once, by the pairing, when it failed the same way.
+            Some(Read::Failed(problem)) if pairing.and_then(Pairing::failure) != Some(problem) => {
+                let words = problem.words(&label, Doing::Read);
+                let id = SharedString::from(format!("devices-problem-{machine}"));
+                rows.push(problem_line(id, problem, words, cx));
             }
-            None => {}
+            Some(Read::Failed(_)) | None => {}
         }
-        if let Some((_, why)) = devices
-            .unpair_failed
-            .as_ref()
-            .filter(|(failed, _)| failed == machine)
-        {
+        if let Some((name, problem)) = known.and_then(|known| known.unpair_failed.as_ref()) {
+            let words = problem.words(&label, Doing::Unpair(name));
             let id = SharedString::from(format!("unpair-failed-{machine}"));
-            rows.push(failure(id, why.clone(), cx));
+            rows.push(problem_line(id, problem, words, cx));
         }
         let listed = (!rows.is_empty()).then(|| {
             section(
@@ -483,28 +340,8 @@ impl SettingsView {
             )
             .into_any_element()
         });
-        let pairing = pairing.map(|pairing| {
-            section(
-                SharedString::from(format!("machine-pairing-{machine}")),
-                Some("Pair a phone".into()),
-                [pairing_body(machine, pairing, &label, &view, cx)],
-            )
-            .into_any_element()
-        });
+        let pairing = pairing.map(|pairing| pairing.section(&label, &view, cx));
         listed.into_iter().chain(pairing).collect()
-    }
-
-    /// The toolbar's Pair device…, which pairs a device with the machine
-    /// the inspector shows.
-    pub(super) fn pair_device_tool(cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let view = cx.entity().downgrade();
-        Button::new("machines-pair")
-            .outline()
-            .icon(Lucide::Smartphone)
-            .label("Pair device…")
-            .on_click(move |_, _, cx| {
-                let _ = view.update(cx, Self::pair_shown_machine);
-            })
     }
 }
 
@@ -516,7 +353,7 @@ pub(super) fn nested(
     devices: &DeviceFields,
     cx: &App,
 ) -> Option<impl IntoElement> {
-    let Some(Read::Listed(listed)) = devices.read.get(machine) else {
+    let Some(Read::Listed(listed)) = devices.machines.get(machine)?.read.as_ref() else {
         return None;
     };
     if listed.is_empty() {
@@ -610,6 +447,28 @@ struct Unpair {
     revokes: bool,
 }
 
+impl Unpair {
+    /// What unpairing does: the device loses access, or may keep it where
+    /// the machine's Rho is older; and this device needs pairing again.
+    fn effect(&self) -> String {
+        let (name, label) = (&self.device.device.name, &self.machine_label);
+        let who = if self.device.this_device {
+            "This device"
+        } else {
+            name.as_str()
+        };
+        let mut effect = if self.revokes {
+            format!("{who} loses access to {label} within seconds.")
+        } else {
+            format!("Rho on {label} is older: {who} may keep access until Rho there is updated.")
+        };
+        if self.device.this_device {
+            effect.push_str(" Rho UI needs a new pairing string to reach it again.");
+        }
+        effect
+    }
+}
+
 /// `paired`'s row in the inspector: its icon and name, "This device" on
 /// the one this app reaches the machine through, how it is doing, and
 /// Unpair.
@@ -670,8 +529,8 @@ fn device_row(
         .into_any_element()
 }
 
-/// Asks before unpairing `unpair`'s device, saying it loses access, or may
-/// keep it where the machine's Rho is older; Unpair unpairs it.
+/// Asks before unpairing `unpair`'s device, saying what that does
+/// ([`Unpair::effect`]); Unpair unpairs it.
 fn confirm_unpair(
     unpair: &Unpair,
     view: &WeakEntity<SettingsView>,
@@ -680,28 +539,8 @@ fn confirm_unpair(
 ) {
     let (unpair, view) = (unpair.clone(), view.clone());
     window.open_alert_dialog(cx, move |alert, _, cx| {
-        let Unpair {
-            machine,
-            machine_label,
-            device,
-            revokes,
-        } = unpair.clone();
-        let name = device.device.name;
-        let who = if device.this_device {
-            "This device".to_owned()
-        } else {
-            name.clone()
-        };
-        let mut effect = if revokes {
-            format!("{who} loses access to {machine_label} within seconds.")
-        } else {
-            format!(
-                "Rho on {machine_label} is older: {who} may keep access until Rho there is updated."
-            )
-        };
-        if device.this_device {
-            effect.push_str(" Rho UI needs a new pairing string to reach it again.");
-        }
+        let effect = unpair.effect();
+        let (machine, name) = (unpair.machine.clone(), unpair.device.device.name.clone());
         let view = view.clone();
         alert
             .entrance(DialogEntrance::Fade)
@@ -719,232 +558,72 @@ fn confirm_unpair(
     });
 }
 
-impl Problem {
-    /// What the page says of it on the machine called `label`; `failed`
-    /// begins the words of any other failure.
-    fn words(&self, label: &str, failed: &str) -> String {
-        match self {
-            Self::Unserved => format!("Update Rho on {label} to pair devices."),
-            Self::NoBridge => {
-                format!("{label} isn't listening for devices yet. Set it up in a terminal there:")
-            }
-            Self::Failed(why) => format!("{failed}: {why}"),
-        }
-    }
-}
-
-/// `problem` on `machine`, called `label`, in a line; with the command to
-/// run where it has no bridge.
-fn problem_line(
-    machine: &MachineId,
-    problem: &Problem,
-    label: &str,
-    failed: &str,
-    cx: &App,
-) -> AnyElement {
-    let words = problem.words(label, failed);
-    let id = SharedString::from(format!("devices-problem-{machine}"));
-    if let Problem::Failed(_) = problem {
-        return failure(id, words.into(), cx);
-    }
-    let line = div()
-        .id(id)
-        .test_support()
-        .aria_label(SharedString::from(words.clone()))
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(words);
+/// `problem`, said as `words`, in a line `id` names: muted for what the
+/// user can fix there, with the daemon's own words under it where the
+/// machine has no bridge; in the danger colour for a failure.
+fn problem_line(id: SharedString, problem: &Problem, words: String, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let color = match problem {
+        Problem::Unserved | Problem::NoBridge(_) => theme.muted_foreground,
+        Problem::Failed(_) => theme.danger,
+    };
+    let details = match problem {
+        Problem::NoBridge(why) => Some(why.clone()),
+        Problem::Unserved | Problem::Failed(_) => None,
+    };
     v_flex()
         .gap_1()
-        .child(line)
-        .children((*problem == Problem::NoBridge).then(|| setup_command(machine, cx)))
-        .into_any_element()
-}
-
-/// `why` something failed, in the danger colour.
-fn failure(id: SharedString, why: SharedString, cx: &App) -> AnyElement {
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(why.clone())
         .text_sm()
-        .text_color(cx.theme().danger)
-        .child(why)
-        .into_any_element()
-}
-
-/// [`BRIDGE_SETUP`], with a button to copy it.
-fn setup_command(machine: &MachineId, cx: &App) -> AnyElement {
-    h_flex()
-        .gap_1()
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .id(id)
+                .test_support()
+                .aria_label(SharedString::from(words.clone()))
+                .text_color(color)
+                .child(words),
+        )
+        .children(details.map(|why| {
+            div()
                 .text_xs()
-                .font_family(cx.theme().mono_font_family.clone())
-                .child(BRIDGE_SETUP),
-        )
-        .child(
-            Clipboard::new(SharedString::from(format!("copy-bridge-setup-{machine}")))
-                .value(BRIDGE_SETUP)
-                .tooltip("Copy")
-                .accessibility_label(list::control_name("Copy", machine, cx)),
-        )
+                .text_color(theme.muted_foreground)
+                .child(why)
+        }))
         .into_any_element()
 }
 
-/// What a pairing for `machine`, called `label`, shows: its QR code and
-/// string, counting down; once expired, New code; or why it failed, with
-/// Try again.
-fn pairing_body(
-    machine: &MachineId,
-    pairing: &Pairing,
-    label: &str,
-    view: &WeakEntity<SettingsView>,
-    cx: &App,
-) -> AnyElement {
-    let cancel = |text: &'static str| {
-        let view = view.clone();
-        Button::new(SharedString::from(format!("pairing-cancel-{machine}")))
-            .ghost()
-            .small()
-            .label(text)
-            .on_click(move |_, _, cx| {
-                let _ = view.update(cx, SettingsView::close_pairing);
-            })
-    };
-    let again = |text: &'static str| {
-        let (view, machine) = (view.clone(), machine.clone());
-        Button::new(SharedString::from(format!("pairing-new-{machine}")))
-            .outline()
-            .small()
-            .icon(Lucide::RefreshCw)
-            .label(text)
-            .on_click(move |_, _, cx| {
-                let _ = view.update(cx, |this, cx| this.pair(&machine, cx));
-            })
-    };
-    let muted = cx.theme().muted_foreground;
-    let code = match &pairing.minted {
-        Minted::Waiting => return Spinner::new().small().into_any_element(),
-        Minted::Failed(problem) => {
-            return v_flex()
-                .gap_2()
-                .child(problem_line(machine, problem, label, "Couldn't pair", cx))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(again("Try again"))
-                        .child(cancel("Close")),
-                )
-                .into_any_element();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unpair's question warns of what the brief asks: this device losing
+    /// its own way in, and an older machine that may let the device keep
+    /// access.
+    #[test]
+    fn unpairing_says_who_loses_access_and_when() {
+        let unpair = |this_device, revokes| Unpair {
+            machine: MachineId::local(),
+            machine_label: "box".into(),
+            device: PairedDevice {
+                device: Device::new("Pixel-7"),
+                this_device,
+            },
+            revokes,
+        };
+        for (this_device, revokes, effect) in [
+            (false, true, "Pixel-7 loses access to box within seconds."),
+            (
+                true,
+                true,
+                "This device loses access to box within seconds. \
+                 Rho UI needs a new pairing string to reach it again.",
+            ),
+            (
+                false,
+                false,
+                "Rho on box is older: Pixel-7 may keep access until Rho there is updated.",
+            ),
+        ] {
+            assert_eq!(unpair(this_device, revokes).effect(), effect);
         }
-        Minted::Code(code) => code,
-    };
-    let Some(left) = code.left(cx.background_executor().now()) else {
-        return v_flex()
-            .gap_2()
-            .child(
-                div()
-                    .id(SharedString::from(format!("pairing-expired-{machine}")))
-                    .test_support()
-                    .text_sm()
-                    .text_color(muted)
-                    .child("This code expired."),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(again("New code"))
-                    .child(cancel("Cancel")),
-            )
-            .into_any_element();
-    };
-    open_code(machine, code, left, cancel("Cancel"), cx)
-}
-
-/// `code`, which works for `left` yet: as a QR code and as text, with
-/// Copy, counting down, and `cancel`.
-fn open_code(
-    machine: &MachineId,
-    code: &Code,
-    left: Duration,
-    cancel: Button,
-    cx: &App,
-) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    let expiry = format!("Works once · expires in {}", countdown(left));
-    let string = h_flex()
-        .w_full()
-        .gap_1()
-        .px_2()
-        .py_1()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .id(SharedString::from(format!("pairing-string-{machine}")))
-                .test_support()
-                .aria_label(code.pairing.clone())
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_xs()
-                .font_family(cx.theme().mono_font_family.clone())
-                .child(code.pairing.clone()),
-        )
-        .child(
-            Clipboard::new(SharedString::from(format!("pairing-copy-{machine}")))
-                .value(code.pairing.clone())
-                .tooltip("Copy")
-                .accessibility_label(list::control_name("Copy pairing string", machine, cx)),
-        );
-    h_flex()
-        .w_full()
-        .items_start()
-        .gap_4()
-        .child(
-            div()
-                .id(SharedString::from(format!("pairing-qr-{machine}")))
-                .test_support()
-                .flex_shrink_0()
-                .rounded(cx.theme().radius)
-                .overflow_hidden()
-                .child(qr::code(Rc::clone(&code.modules), QR_SIDE)),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(muted)
-                        .child("Scan it with Rho on the phone, or paste the string there."),
-                )
-                .child(string)
-                .child(
-                    h_flex()
-                        .id(SharedString::from(format!("pairing-expiry-{machine}")))
-                        .test_support()
-                        .aria_label(SharedString::from(expiry.clone()))
-                        .gap_1()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(Icon::new(Lucide::Timer).small().text_color(muted))
-                        .child(expiry),
-                )
-                .child(h_flex().child(cancel)),
-        )
-        .into_any_element()
-}
-
-/// `left` as minutes and seconds, rounded up, as a countdown shows it:
-/// "9:41".
-fn countdown(left: Duration) -> String {
-    let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
 }
