@@ -9,7 +9,7 @@ export const sidebar = [
     ],
   },
   {
-    label: 'Use rho-ui',
+    label: 'Use Rho UI',
     items: [
       { label: 'Sessions', slug: 'guide/sessions' },
       { label: 'Working with a turn', slug: 'guide/turns' },

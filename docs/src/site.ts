@@ -1,8 +1,8 @@
-// What rho-ui's site hands the shared theme (src/theme/config.ts has the type).
+// What Rho UI's site hands the shared theme (src/theme/config.ts has the type).
 import type { SiteConfig } from './theme/config';
 
 export const site: SiteConfig = {
-  title: 'rho-ui',
+  title: 'Rho UI',
   description:
     'The desktop app for rho. Run its coding-agent sessions in a window, on this machine and on any machine you reach over ssh.',
   repo: 'https://github.com/matthewyjiang/rho-ui',

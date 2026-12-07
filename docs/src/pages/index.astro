@@ -1,5 +1,5 @@
 ---
-// rho-ui's homepage. Facts come from the README, docs/guide/install.md and
+// Rho UI's homepage. Facts come from the README, docs/guide/install.md and
 // Cargo.toml (version, licence).
 import appCargo from '../../../crates/rho-ui/Cargo.toml?raw';
 import workspaceCargo from '../../../Cargo.toml?raw';
@@ -44,14 +44,14 @@ const rho = 'https://matthewyjiang.github.io/rho/';
     dark="shots/work-steps.webp"
     width={1600}
     height={900}
-    alt="A session in rho-ui fixing a bug: the turn's tool calls and reply, beside its change in the Diff panel"
+    alt="A session in Rho UI fixing a bug: the turn's tool calls and reply, beside its change in the Diff panel"
     caption="A session fixing a bug: the turn's tool calls and reply, beside its change in the Diff panel."
   />
 
   <Section title="What you get">
     <Points>
       <Point title="Sessions that outlive the window">
-        The rho daemon runs every turn. Quit rho-ui mid-turn and the work carries on; open it again and the session is
+        The rho daemon runs every turn. Quit Rho UI mid-turn and the work carries on; open it again and the session is
         where it got to. <a href={siteHref('guide/sessions')}>Sessions</a>
       </Point>
       <Point title="Answers without leaving the keyboard">
@@ -72,14 +72,14 @@ const rho = 'https://matthewyjiang.github.io/rho/';
     <Split
       shot={{
         dark: 'shots/machines-listed.webp',
-        alt: 'The rho-ui sidebar listing sessions on this machine and on remote machines',
+        alt: 'The Rho UI sidebar listing sessions on this machine and on remote machines',
         width: 1600,
         height: 900,
       }}
     >
       <p>
         Add a remote machine by its ssh host. Its sessions sit beside this machine's, its terminals open there, and
-        rho-ui starts its daemon for you. <a href={siteHref('guide/machines')}>Remote machines</a>
+        Rho UI starts its daemon for you. <a href={siteHref('guide/machines')}>Remote machines</a>
       </p>
     </Split>
   </Section>
@@ -89,7 +89,7 @@ const rho = 'https://matthewyjiang.github.io/rho/';
       flip
       shot={{
         dark: 'shots/pull-request-pr.webp',
-        alt: "rho-ui's right panel showing a session's pull request with checks and threads",
+        alt: "Rho UI's right panel showing a session's pull request with checks and threads",
         width: 1600,
         height: 1067,
       }}
@@ -109,7 +109,7 @@ const rho = 'https://matthewyjiang.github.io/rho/';
         { label: 'Windows', lines: ['irm https://matthewyjiang.github.io/rho-ui/install.ps1 | iex'] },
       ]}
     >
-      Linux and Windows on x86_64, macOS on Apple silicon. rho-ui needs <a href={rho}>rho</a> 3 or later to run your
+      Linux and Windows on x86_64, macOS on Apple silicon. Rho UI needs <a href={rho}>rho</a> 3 or later to run your
       sessions, and offers to install it on a machine without it. Run the script again to update.
       <a href={siteHref('guide/install')}>Install</a> has the requirements and how to install a release by hand.
     </Install>
@@ -118,7 +118,7 @@ const rho = 'https://matthewyjiang.github.io/rho/';
   <Section title="Guides">
     <Paths
       items={[
-        { title: 'Getting started', detail: 'Run rho-ui and start your first session', href: 'guide/getting-started' },
+        { title: 'Getting started', detail: 'Run Rho UI and start your first session', href: 'guide/getting-started' },
         { title: 'Sessions', detail: 'Pinned and snoozed sessions, projects, worktrees', href: 'guide/sessions' },
         { title: 'Working with a turn', detail: 'Steering, going back, questions and background work', href: 'guide/turns' },
         { title: 'Remote machines', detail: 'What a machine needs, connections, synced settings', href: 'guide/machines' },
@@ -154,6 +154,6 @@ const rho = 'https://matthewyjiang.github.io/rho/';
         ],
       },
     ]}
-    note={`rho-ui is open source under the ${licence} licence.`}
+    note={`Rho UI is open source under the ${licence} licence.`}
   />
 </Landing>
