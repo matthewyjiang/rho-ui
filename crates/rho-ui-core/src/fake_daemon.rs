@@ -215,7 +215,8 @@
 //!   attachments join its text in the user message (`steers`).
 //! - `rho/session/background/list` lists each session's background work as
 //!   its `background` event last said, each item awaited unless it is a
-//!   service.
+//!   service. `rho/session/background/ended` lists what of it ended, kept
+//!   as rho 3.14 keeps it (see `ended.rs`).
 //! - Settings are shaped like rho's: four permission modes, three models,
 //!   three reasoning levels, and fast mode. A test may list models with five
 //!   or seven levels (`FIVE_LEVELS`, `SEVEN_LEVELS`); a switch to a model
@@ -391,6 +392,8 @@ mod config;
 mod config_files;
 mod configured;
 mod deferral;
+mod ended;
+pub use ended::{AWAY_PROCESS, LOST_PROCESS};
 mod forge;
 mod git;
 mod handoff;
@@ -2524,6 +2527,8 @@ struct FakeSession {
     services: Vec<String>,
     /// What its background processes wrote.
     processes: FakeProcesses,
+    /// Its background work that ended; see `ended.rs`.
+    ended: ended::FakeEnded,
     /// Whether a prompt "busy" was already refused.
     refused_busy: bool,
     /// A subagent's session, which its run writes: observed, and attached
@@ -2617,6 +2622,7 @@ impl FakeSession {
             background: Vec::new(),
             services: Vec::new(),
             processes: FakeProcesses::default(),
+            ended: ended::FakeEnded::default(),
             refused_busy: false,
             subagent: false,
             fork_of: None,
@@ -3176,6 +3182,7 @@ impl FakeSession {
     /// Tells clients the session's background work as it is now.
     fn report_background(&mut self) {
         self.processes.sync(&self.background);
+        self.ended.record(&self.background);
         self.publish(SessionEvent::Background {
             work: self.background.clone(),
         });
@@ -3912,6 +3919,9 @@ struct State {
     /// ([`rho_protocol::DaemonFeature::StoppingNotice`]), as rho does from
     /// 3.8 on.
     says_how_it_ends: bool,
+    /// Whether it keeps each session's ended background work
+    /// (`ended_background`); see `ended.rs`.
+    ended_work: ended::EndedWork,
     /// Whether it names the session that holds a question and says when
     /// it moves ([`rho_protocol::DaemonFeature::HeldQuestions`]).
     holders: Holders,
@@ -4129,6 +4139,7 @@ impl State {
             newer: false,
             turn_away: 0,
             says_how_it_ends: true,
+            ended_work: ended::EndedWork::Kept,
             holders: Holders::Named,
             ending: None,
             refusals: 0,

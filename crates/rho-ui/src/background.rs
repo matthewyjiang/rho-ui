@@ -445,15 +445,17 @@ impl RenderOnce for BackgroundList {
 /// the list of it, newest first, with how each piece ended.
 #[derive(IntoElement)]
 pub(crate) struct BackgroundHistory {
-    rows: Rc<[Row]>,
+    ended: EndedRows,
     on_open: OpenHandler,
 }
 
 impl BackgroundHistory {
     /// `ended` with what `sources` say of it; each row opens what it opens
-    /// with `on_open`. `None` when nothing ended yet.
+    /// with `on_open`. `dropped` counts the older pieces the daemon no
+    /// longer keeps. `None` when nothing ended yet.
     pub(crate) fn new(
         ended: &[BackgroundWork],
+        dropped: u64,
         sources: &Sources<'_>,
         on_open: OpenHandler,
     ) -> Option<Self> {
@@ -461,19 +463,67 @@ impl BackgroundHistory {
             return None;
         }
         Some(Self {
-            rows: ended_rows(ended, sources),
+            ended: EndedRows::new(ended, dropped, sources),
             on_open,
         })
     }
 }
 
-/// The rows of `ended` work, newest first, with what `sources` say of it.
-fn ended_rows(ended: &[BackgroundWork], sources: &Sources<'_>) -> Rc<[Row]> {
-    ended
-        .iter()
-        .rev()
-        .map(|work| Row::new(&sources.listed(work), sources.output, Stop::Never))
-        .collect()
+/// The rows of the ended work, newest first, and under them, when the
+/// daemon no longer keeps older pieces, a line that says so.
+struct EndedRows {
+    rows: Rc<[Row]>,
+    dropped: bool,
+}
+
+impl EndedRows {
+    /// `ended` with what `sources` say of it, after `dropped` older pieces
+    /// the daemon no longer keeps.
+    fn new(ended: &[BackgroundWork], dropped: u64, sources: &Sources<'_>) -> Self {
+        let rows = ended
+            .iter()
+            .rev()
+            .map(|work| Row::new(&sources.listed(work), sources.output, Stop::Never))
+            .collect();
+        Self {
+            rows,
+            dropped: dropped > 0,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The rows, named `ids-N`, each opening what it opens with `open`,
+    /// then the line, `ids-dropped`: in line with the rows' titles, where
+    /// the older pieces would be, as the process output says it dropped
+    /// earlier output.
+    fn render(&self, ids: &str, nest: Nest, open: &OpenHandler, cx: &App) -> Vec<AnyElement> {
+        let mut rows: Vec<_> = self
+            .rows
+            .iter()
+            .enumerate()
+            .flat_map(|(ix, row)| row.render_tree(&format!("{ids}-{ix}"), 0, None, nest, open, cx))
+            .collect();
+        if self.dropped {
+            let note = "Older ended work is no longer kept.";
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("{ids}-dropped")))
+                    .test_support()
+                    .aria_label(note)
+                    .pl(rems(INSET_REMS + STEP_REMS))
+                    .pr_4()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(note)
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
 }
 
 /// The button that stops `work`, named `id`, disabled once the stop was
@@ -501,7 +551,7 @@ fn stop_button(
 
 impl RenderOnce for BackgroundHistory {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let (rows, on_open) = (self.rows, self.on_open);
+        let (ended, on_open) = (self.ended, self.on_open);
         Popover::new("background-history")
             .anchor(Anchor::TopRight)
             .trigger(
@@ -509,7 +559,7 @@ impl RenderOnce for BackgroundHistory {
                     .ghost()
                     .with_size(CHROME)
                     .icon(Lucide::ListChecks)
-                    .label(rows.len().to_string())
+                    .label(ended.rows.len().to_string())
                     .accessibility_label("Ended background work")
                     .tooltip("Ended background work"),
             )
@@ -531,10 +581,7 @@ impl RenderOnce for BackgroundHistory {
                             .max_h(rems(20.))
                             .overflow_y_scroll()
                             .gap_1()
-                            .children(rows.iter().enumerate().flat_map(|(ix, row)| {
-                                let id = format!("background-ended-{ix}");
-                                row.render_tree(&id, 0, None, Nest::None, &on_open, cx)
-                            })),
+                            .children(ended.render("background-ended", Nest::None, &on_open, cx)),
                     )
             })
     }
@@ -552,7 +599,7 @@ pub(crate) struct BackgroundSurface(Shows);
 enum Shows {
     Lists {
         running: Option<BackgroundList>,
-        ended: Rc<[Row]>,
+        ended: EndedRows,
         on_open: OpenHandler,
     },
     /// Boxed: it holds the followed work whole.
@@ -562,12 +609,14 @@ enum Shows {
 impl BackgroundSurface {
     /// `work` is the daemon's list, of which the running work shows, and
     /// `ended` the work seen to end, oldest first, each with what
-    /// `sources` say of it. Each row opens what it opens with `on_open`.
+    /// `sources` say of it, after `dropped` older pieces the daemon no
+    /// longer keeps. Each row opens what it opens with `on_open`.
     /// While `processes` follows a process's output, the surface shows it,
     /// with Back, which `on_back` takes.
     pub(crate) fn new(
         work: &[BackgroundWork],
         ended: &[BackgroundWork],
+        dropped: u64,
         sources: &Sources<'_>,
         processes: &Entity<Processes>,
         on_open: OpenHandler,
@@ -585,7 +634,7 @@ impl BackgroundSurface {
         Self(Shows::Lists {
             running: BackgroundList::new(work, sources, Rc::clone(&on_open))
                 .map(|list| list.nested("panel-background")),
-            ended: ended_rows(ended, sources),
+            ended: EndedRows::new(ended, dropped, sources),
             on_open,
         })
     }
@@ -650,16 +699,14 @@ impl RenderOnce for BackgroundSurface {
                 )
             })
             .when(!ended.is_empty(), |this| {
-                this.child(
-                    v_flex().gap(space::SIBLING).child(heading("Ended")).child(
-                        v_flex()
-                            .gap(space::PART)
-                            .children(ended.iter().enumerate().flat_map(|(ix, row)| {
-                                let id = format!("panel-ended-{ix}");
-                                row.render_tree(&id, 0, None, Nest::Runs, &on_open, cx)
-                            })),
-                    ),
-                )
+                this.child(v_flex().gap(space::SIBLING).child(heading("Ended")).child(
+                    v_flex().gap(space::PART).children(ended.render(
+                        "panel-ended",
+                        Nest::Runs,
+                        &on_open,
+                        cx,
+                    )),
+                ))
             });
         // Kit's scrollbar takes the scrolled element's ID: the surface's,
         // which UI tests find, goes inside it.

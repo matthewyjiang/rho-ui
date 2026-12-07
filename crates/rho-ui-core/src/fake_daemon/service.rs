@@ -40,13 +40,14 @@ use rho_protocol::{
     PluginsUpdateParams, PluginsUpdateResponse, ProtocolVersion, QuestionAsk, ReplaceParams,
     ReplaceResponse, RestartCost, RpcError, RuntimeListParams, RuntimeListResponse, SecretAsk,
     Service, SessionAnswerParams, SessionAnswerResponse, SessionAttachAnswer, SessionAttachQuery,
-    SessionBackgroundListAnswer, SessionBackgroundStopParams, SessionBackgroundStopResponse,
-    SessionCancelParams, SessionCancelResponse, SessionCapability, SessionChange, SessionEvent,
-    SessionForkParams, SessionForkResponse, SessionHoldParams, SessionHoldResponse,
-    SessionHooksReloadParams, SessionHooksReloadResponse, SessionListDetailedResponse,
-    SessionMarkParams, SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams,
-    SessionMcpCompleteParams, SessionMcpCompleteResponse, SessionMcpInventoryAnswer,
-    SessionMcpParams, SessionMcpReloadAnswer, SessionMcpReloadParams, SessionMcpResourceParams,
+    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundListAnswer,
+    SessionBackgroundStopParams, SessionBackgroundStopResponse, SessionCancelParams,
+    SessionCancelResponse, SessionCapability, SessionChange, SessionEvent, SessionForkParams,
+    SessionForkResponse, SessionHoldParams, SessionHoldResponse, SessionHooksReloadParams,
+    SessionHooksReloadResponse, SessionListDetailedResponse, SessionMarkParams,
+    SessionMarkResponse, SessionMcpCatalog, SessionMcpCatalogParams, SessionMcpCompleteParams,
+    SessionMcpCompleteResponse, SessionMcpInventoryAnswer, SessionMcpParams,
+    SessionMcpReloadAnswer, SessionMcpReloadParams, SessionMcpResourceParams,
     SessionMcpResourceResponse, SessionNewParams, SessionNewQuery, SessionNewResponse,
     SessionProcessesParams, SessionProcessesResponse, SessionPromptParams, SessionPromptResponse,
     SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
@@ -1053,6 +1054,9 @@ impl Service for Fake {
         }
         features.insert(DaemonFeature::MessageOrigins);
         features.insert(DaemonFeature::SessionSeen);
+        if state.ended_work == super::ended::EndedWork::Kept {
+            features.insert(DaemonFeature::EndedBackground);
+        }
         if state.host.methods != HostMethods::Missing {
             features.insert(DaemonFeature::Host);
             features.insert(DaemonFeature::HostFs);
@@ -1583,6 +1587,13 @@ impl Service for Fake {
             session.wake(turn, &result, &told);
         }
         Ok(SessionBackgroundStopResponse {})
+    }
+
+    async fn session_background_ended(
+        &self,
+        params: SessionBackgroundEndedParams,
+    ) -> Result<SessionBackgroundEndedResponse, RpcError> {
+        self.lock().ended_background(&params)
     }
 
     async fn answer_session_background_list(

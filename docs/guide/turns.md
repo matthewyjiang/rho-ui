@@ -30,7 +30,7 @@ The agent can ask you for a secret one of Rho's MCP servers reads, such as an AP
 
 ## Background work
 
-Processes, workflow runs and subagents a turn starts can outlive the turn. When one finishes, the daemon starts a turn of its own to give the model the result. Rho UI keeps a history of the work that ended, across restarts. Work that started and ended while Rho UI was closed isn't in it.
+Processes, workflow runs and subagents a turn starts can outlive the turn. When one finishes, the daemon starts a turn of its own to give the model the result. Rho keeps each session's ended work, the newest 1,000 per session, so the history includes work that ended while Rho UI was closed. Work that was still running when Rho stopped shows as **Ended**: how it ended is unknown. With a Rho older than 3.14, the history holds only what Rho UI saw end since it opened the session.
 
 A subagent's session is read-only while its run is under way: only the subagent writes to it, and its questions come to the session that started it. Once a run on Rho's own loop ends, you can follow it up there. Watching the session holds nothing, so until you send a message, the session that started the subagent can still follow it up itself. Once you send one, the session is yours: its questions come to you, and the parent can't follow it up while it's on your screen. A message sent while the parent is following it up waits: the session shows the parent's run, and your message is back in the box once that run ends, to send then. A subagent on Claude Code or Antigravity can't be continued.
 

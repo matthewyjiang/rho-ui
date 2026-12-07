@@ -46,9 +46,8 @@
 //!
 //! The session's running background work is listed above the box, with a
 //! button to stop each piece; what ended is behind a button in the title
-//! bar. The view records the work as it starts and ends, and a session
-//! opened again after a restart lists what ended from that record (see
-//! [`crate::background_log`]).
+//! bar. What ended before the session attached comes from the daemon, which
+//! keeps each session's ended work ([`Session::ended_background`]).
 
 mod find_bar;
 mod handoff;
@@ -104,7 +103,6 @@ use crate::{
         processes::Processes, BackgroundHistory, BackgroundList, BackgroundSurface, OpenHandler,
         Opens, OpensOutput, Sources, StopHandler,
     },
-    background_log::{BackgroundLog, Recorded},
     composer::{Composer, ComposerMode, ComposerState, McpLink},
     design::{self, space, CONTENT_WIDTH, TOOL},
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
@@ -335,8 +333,6 @@ pub(crate) struct SessionView {
     /// The session's background processes as the daemon reads them, and
     /// the output the user follows.
     processes: Entity<Processes>,
-    /// What the background log holds of the session's work.
-    recorded: Recorded,
     /// The first prompt was accepted, so the session is saved.
     prompted: bool,
     /// When the running turn started.
@@ -413,22 +409,11 @@ struct Selected {
 }
 
 impl SessionView {
-    /// What the background log holds of `session`'s work: one about to
-    /// attach may have run background work in an earlier run of the app,
-    /// which the daemon may no longer list.
-    fn remembered(loading: &Loading, cwd: &Place, session: &mut Session, cx: &App) -> Recorded {
-        if !matches!(loading, Loading::Attaching) {
-            return Recorded::default();
-        }
-        let key = SessionKey::new(cwd.machine.clone(), session.id().clone());
-        cx.global::<BackgroundLog>().remember(&key, session)
-    }
-
     /// A saved session starts as [`Loading::Attaching`] until its replay
     /// has caught up.
     pub(crate) fn new(
         daemon: Daemon,
-        mut session: Session,
+        session: Session,
         workspace: WorkspaceRef,
         machines: &Entity<Machines>,
         loading: Loading,
@@ -437,7 +422,6 @@ impl SessionView {
     ) -> Self {
         let cwd = workspace.read(cx).place().clone();
         let transcript = Transcript::new(&cwd, workspace.table(), cx);
-        let recorded = Self::remembered(&loading, &cwd, &mut session, cx);
         let remote = machines.read(cx).remote_label(&cwd.machine);
         let composer = cx.new(|cx| ComposerState::new(remote, window, cx));
         let input = composer.read(cx).input().clone();
@@ -504,7 +488,6 @@ impl SessionView {
             stopping: Vec::new(),
             runs: Vec::new(),
             processes,
-            recorded,
             busy_since: None,
             turn_began: None,
             waiting_since: None,
@@ -1497,9 +1480,6 @@ impl SessionView {
         let work = self.session.background();
         self.stopping
             .retain(|id| work.iter().any(|work| work.id() == id && work.can_stop()));
-        let key = self.key();
-        cx.global::<BackgroundLog>()
-            .record(&key, &self.session, &mut self.recorded);
         self.report_live(cx);
         self.check_handoff(cx);
         cx.notify();
@@ -2737,6 +2717,7 @@ impl SessionView {
         let surface = BackgroundSurface::new(
             &no_subagents(this.session.background()),
             &no_subagents(this.session.ended_background()),
+            this.session.ended_background_dropped(),
             &this.sources(cx),
             &this.processes,
             Self::open_handler(view.downgrade()),
@@ -2923,6 +2904,7 @@ impl SessionView {
         }
         let ended = BackgroundHistory::new(
             self.session.ended_background(),
+            self.session.ended_background_dropped(),
             &self.sources(cx),
             Self::open_handler(cx.entity().downgrade()),
         );

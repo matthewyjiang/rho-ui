@@ -7,10 +7,7 @@ use gpui_kit::{AppContext as _, Context, Entity, Window};
 use rho_ui_core::{Daemon, Prompt, Session};
 
 use super::RhoApp;
-use crate::{
-    background_log::BackgroundLog, machines::SessionKey, right_panel::PanelLayout,
-    session_view::SessionView,
-};
+use crate::{machines::SessionKey, right_panel::PanelLayout, session_view::SessionView};
 
 impl RhoApp {
     /// Starts a side chat of `parent`: forks its session, then follows the
@@ -129,13 +126,15 @@ impl RhoApp {
             // The daemon deletes no session a client follows.
             let _ = daemon.detach(&id.id).await;
             let deleted = daemon.delete_session(&id.id).await;
-            let _ = cx.update(|window, cx| match deleted {
-                Ok(()) => cx.global::<BackgroundLog>().forget(&id),
-                Err(error) => window.push_notification(
-                    Notification::error(error.to_string()).title("Couldn't delete the side chat"),
-                    cx,
-                ),
-            });
+            if let Err(error) = deleted {
+                let _ = cx.update(|window, cx| {
+                    window.push_notification(
+                        Notification::error(error.to_string())
+                            .title("Couldn't delete the side chat"),
+                        cx,
+                    );
+                });
+            }
         })
         .detach();
     }

@@ -54,7 +54,9 @@ rust-version = "1.100"
 # and reads the bridge's pairing string. 1.13 says who wrote a user
 # message the person did not (`origin`, the `message_origins` feature).
 # 1.14 keeps which sessions are Done for every client (`SessionSeen` on
-# each session job, `rho/session/seen`, the `session_seen` feature).
+# each session job, `rho/session/seen`, the `session_seen` feature), and
+# lists a session's ended background work, kept by the daemon
+# (`rho/session/background/ended`, the `ended_background` feature).
 rho-protocol = "1.14.0"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.12.0", features = ["syntect"] }
@@ -149,7 +151,8 @@ debug = false
 [profile.ci.package."*"]
 debug = false
 
-# TEMP: rho-protocol 1.14 (rho#2373, on rho main: the daemon keeps each session's seen
-# state) is not on crates.io yet; take it from git until a rho release publishes it.
+# TEMP: rho-protocol 1.14 (on rho main: rho#2373, the daemon keeps each session's seen
+# state; rho#2372, it keeps each session's ended background work) is not on crates.io
+# yet; take it from git until a rho release publishes it.
 [patch.crates-io]
 rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "6c435f50010babcee828102abb5aa94ff6a7e1df" }
