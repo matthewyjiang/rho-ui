@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/rho-ui-core", "crates/rho-ui", "xtask"]
+members = ["crates/rho-ui-core", "crates/rho-ui", "crates/rho-ui-widgets", "xtask"]
 resolver = "2"
 
 [workspace.package]
