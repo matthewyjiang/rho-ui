@@ -101,8 +101,8 @@ impl FakeDaemon {
         session.state(JobState::WaitingForInput);
     }
 
-    /// Ends session `id`'s turn, as [`Self::pose`] started it, answered,
-    /// and saves the session now, as rho does at a turn's end.
+    /// Ends session `id`'s turn that `pose(Pose::Working)` started,
+    /// answered, and saves the session now, as rho does at a turn's end.
     ///
     /// # Panics
     ///

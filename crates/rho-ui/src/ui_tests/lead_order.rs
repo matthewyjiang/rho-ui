@@ -84,7 +84,7 @@ fn only_a_leads_own_turns_and_questions_move_it() {
     ui.shot("after-reports");
     assert!(above(&mut ui, "lead-b", "lead-a"), "lead A stays put");
 
-    // Lead A's own turn: it moves up once that ends.
+    // Lead A's own turn: it moves up, Done, once that ends.
     ui.fake().pose("lead-a", Pose::Working);
     advance_until(&mut ui, step, "lead A at work", |ui| {
         ui.label("session-local-lead-a-busy").is_some()
@@ -94,7 +94,7 @@ fn only_a_leads_own_turns_and_questions_move_it() {
         above(ui, "lead-a", "lead-b")
     });
 
-    // Its next turn doesn't sink it, once the list dates its last.
+    // Its next turn doesn't sink it: the list dates its last one newest.
     ui.fake().retitle("s-a", "Fix the fold, again");
     ui.fake().pose("lead-a", Pose::Working);
     advance_until(&mut ui, step, "lead A at work again", |ui| {
