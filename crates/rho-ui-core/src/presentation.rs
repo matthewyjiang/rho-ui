@@ -1,6 +1,7 @@
-//! How a transcript says things, for any UI that draws one: a work step in
-//! one line, what an open step shows, and how long a turn took or has run.
-//! Each is plain text or a decision; the UI picks the widgets.
+//! How a UI says things, for any UI over rho-ui-core: a transcript's work
+//! step in one line and what it shows open, and a duration in words, as
+//! how long a turn took or something has run. Each is plain text or a
+//! decision; the UI picks the widgets.
 
 use std::time::Duration;
 

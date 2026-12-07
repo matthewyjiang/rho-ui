@@ -22,10 +22,10 @@ use gpui_kit::{
     div, px, relative, rems, Anchor, AnyElement, App, Context, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window,
 };
-use rho_ui_core::presentation::took;
 use rho_ui_core::{
-    ContextMessageKind, Daemon, PromptSourceKind, ReportError, SessionCompactionReport,
-    SessionContextReport, SessionId, SessionProviderContextReport, ToolSchemaOrigin,
+    presentation, ContextMessageKind, Daemon, PromptSourceKind, ReportError,
+    SessionCompactionReport, SessionContextReport, SessionId, SessionProviderContextReport,
+    ToolSchemaOrigin,
 };
 
 use super::report_read::{Placeholder, ReportRead};
@@ -511,7 +511,7 @@ fn compacted(report: &SessionCompactionReport, cx: &App) -> Option<AnyElement> {
         );
         details.push(format!(
             "Took {}",
-            took(Duration::from_millis(run.latency_ms))
+            presentation::took(Duration::from_millis(run.latency_ms))
         ));
         details
     });

@@ -802,14 +802,8 @@ impl Transcript {
         self.steps.resize(rows, Disclosure::Folded);
         self.details.resize(entries.len(), Disclosure::Folded);
         self.worked.resize(turns, Disclosure::Folded);
-        let times = cx.global::<TurnTimes>();
-        let saved: Vec<_> = (known..turns)
-            .map(|turn| {
-                self.prompt(turn, entries)
-                    .and_then(|prompt| times.get(prompt.id()))
-            })
-            .collect();
-        self.clock.extend(saved);
+        self.clock
+            .extend(self.saved_times(known..turns, entries, cx));
         for turn in known..turns {
             let opener = self.opener(turn, entries);
             let steer = matches!(opener, Some(Entry::User(prompt)) if prompt.is_steer());
@@ -1196,6 +1190,22 @@ impl Transcript {
             cx.global_mut::<TurnTimes>().record(prompt.id(), took);
         }
         self.remeasure(self.timeline.turn_rows(turn), cx);
+    }
+
+    /// The times [`TurnTimes`] saved for `turns`, under their prompts.
+    fn saved_times(
+        &self,
+        turns: Range<usize>,
+        entries: &[Entry],
+        cx: &App,
+    ) -> Vec<Option<Duration>> {
+        let times = cx.global::<TurnTimes>();
+        turns
+            .map(|turn| {
+                self.prompt(turn, entries)
+                    .and_then(|prompt| times.get(prompt.id()))
+            })
+            .collect()
     }
 
     /// `turn`'s prompt, or steer.

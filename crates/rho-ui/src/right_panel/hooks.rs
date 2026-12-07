@@ -24,10 +24,9 @@ use gpui_kit::{
     div, rems, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Task, Window,
 };
-use rho_ui_core::presentation::took;
 use rho_ui_core::{
-    Daemon, HookActivityRecord, HookContract, HookEvent, HookOutcome, HookStatus, HookTools,
-    HooksReloadOutcome, Report, ReportError, SessionHooksReport, SessionId,
+    presentation, Daemon, HookActivityRecord, HookContract, HookEvent, HookOutcome, HookStatus,
+    HookTools, HooksReloadOutcome, Report, ReportError, SessionHooksReport, SessionId,
 };
 
 use super::report_read::{Placeholder, ReportRead};
@@ -601,7 +600,11 @@ fn contract(hook: &HookContract, home: Option<&std::path::Path>, cx: &App) -> An
             mono(tilde(&hook.working_directory, home)).into_any_element(),
             1,
         )
-        .item("Timeout", took(Duration::from_millis(hook.timeout_ms)), 1);
+        .item(
+            "Timeout",
+            presentation::took(Duration::from_millis(hook.timeout_ms)),
+            1,
+        );
     if !hook.environment.is_empty() {
         let names = mono(hook.environment.join(" ")).into_any_element();
         fields = fields.item("Gets", names, 1);
@@ -651,7 +654,9 @@ fn recent_runs(activity: &[HookActivityRecord], cx: &App) -> Option<AnyElement> 
             Some(hook) => div().font_weight(FontWeight::MEDIUM).child(hook.clone()),
             None => div().text_color(theme.muted_foreground).child("No hook"),
         };
-        let took = record.duration_ms.map(|ms| took(Duration::from_millis(ms)));
+        let took = record
+            .duration_ms
+            .map(|ms| presentation::took(Duration::from_millis(ms)));
         let head = h_flex()
             .gap(space::PART)
             .child(hook.min_w_0().truncate())
