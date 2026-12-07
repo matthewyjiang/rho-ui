@@ -192,6 +192,19 @@ pub enum Form {
     Unsupported,
 }
 
+impl Form {
+    /// Whether it answers a plan approval: the session, in plan mode, asks
+    /// to carry out its plan, which is the request's
+    /// [`InputRequest::description`], in Markdown. Its choices approve the
+    /// plan in a mode or keep planning.
+    #[must_use]
+    pub fn is_plan(&self) -> bool {
+        matches!(self, Self::Choices { choices, .. } if choices.iter().any(|choice| {
+            matches!(choice.reply, Reply::ApprovePlan(_) | Reply::KeepPlanning)
+        }))
+    }
+}
+
 /// A box for the text some choices carry ([`InputChoice::answer`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextBox {
@@ -809,6 +822,7 @@ mod tests {
             "source": {"kind": "built_in_tool", "name": "bash"},
             "operation": {"kind": "run_process", "program": "ls", "args": [], "cwd": "/w"},
             "reason": "asks"}));
+        assert!(!request.form().is_plan());
         let (_, text) = choices(&request);
         let text = text.expect("a reason may go with Deny");
         let enter = text.enter.as_ref().expect("Enter in the box denies");
@@ -828,6 +842,8 @@ mod tests {
     fn a_plan_approval_offers_each_mode_and_carries_feedback() {
         let request = ask(&json!({"kind": "plan_approval", "plan": "1. Refactor",
             "modes": ["allow_edits", "auto"]}));
+        assert!(request.form().is_plan());
+        assert_eq!(request.description(), Some("1. Refactor"));
         assert_eq!(
             offered(&request),
             [

@@ -1218,15 +1218,6 @@ fn notes(tool: &ToolCall, ix: usize, find: &Find, cx: &App) -> Option<AnyElement
     (!notes.is_empty()).then(|| v_flex().text_sm().children(notes).into_any_element())
 }
 
-/// The texts a call without a card shows: its text content, as the model
-/// read it, which [`monospace`] cuts to its tail.
-fn content_texts(tool: &ToolCall) -> impl Iterator<Item = &str> {
-    tool.content().iter().filter_map(|content| match content {
-        ToolContent::Text(text) => Some(text.as_str()),
-        ToolContent::Diff { .. } | ToolContent::Image(_) | ToolContent::Deferred(_) => None,
-    })
-}
-
 /// The part of `text` [`monospace`] shows.
 fn shown_tail(text: &str) -> &str {
     tail(text.trim_end()).0
@@ -1280,7 +1271,7 @@ pub(crate) fn searched(step: Step<'_>) -> Vec<(Field, Cow<'_, str>)> {
         // A deferred item's text isn't searched: find doesn't fetch it,
         // so a match there is missed until its step opens.
         None => {
-            let outputs = content_texts(tool).map(shown_tail).enumerate();
+            let outputs = presentation::shown_texts(tool).map(shown_tail).enumerate();
             texts.extend(outputs.map(|(n, text)| (Field::Output(n), Cow::Borrowed(text))));
         }
     }
@@ -1310,7 +1301,8 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
             .into_iter()
             .collect(),
         Some(ToolBody::Search(lines)) => vec![search_results(lines, ix, find, cx)],
-        None => content_texts(tool)
+        // [`monospace`] cuts each to its tail.
+        None => presentation::shown_texts(tool)
             .enumerate()
             .map(|(n, text)| {
                 let marks = find.marks(ix, Field::Output(n), cx);
