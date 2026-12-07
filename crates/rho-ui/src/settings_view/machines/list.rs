@@ -23,7 +23,7 @@ use web_time::SystemTime;
 
 use super::{Inspected, SettingsView};
 use crate::design::space;
-use crate::machines::{Connection, MachineId, MachineStatus, Machines, RemoteMachine};
+use crate::machines::{Connection, MachineId, MachineStatus, Machines, Reach, RemoteMachine};
 use crate::settings::Settings;
 use crate::time;
 
@@ -90,7 +90,7 @@ fn row(
         .py_2()
         .selected(selected)
         .toggled(selected)
-        .accessibility_label(machines.spoken_label(id))
+        .accessibility_label(spoken_label(id, cx))
         .child(
             h_flex()
                 .flex_1()
@@ -117,6 +117,30 @@ fn row(
         })
 }
 
+/// What assistive technology calls `id`: its name, with its ID after it
+/// where another machine in the settings has the same name, as
+/// [`Machines::spoken_label`] says it of the machines the app reaches.
+pub(super) fn spoken_label(id: &MachineId, cx: &App) -> String {
+    let settings = cx.global::<Settings>();
+    let name = label(id, cx);
+    let names = std::iter::once(MachineId::local())
+        .chain(settings.machines.iter().map(RemoteMachine::id))
+        .filter(|other| label(other, cx) == name)
+        .count();
+    if names > 1 {
+        format!("{name} ({id})")
+    } else {
+        name.to_string()
+    }
+}
+
+/// The accessible name of `action` on machine `id`, as
+/// [`Machines::control_name`] says it, after [`spoken_label`].
+pub(super) fn control_name(action: &str, id: &MachineId, cx: &App) -> SharedString {
+    let action = action.trim_end_matches('…');
+    format!("{action} on {}", spoken_label(id, cx)).into()
+}
+
 /// How machine `id` is doing, then how it is reached and the Rho it runs,
 /// on one line. `kind` begins its element ID, which tests read it by.
 pub(super) fn state_line(
@@ -127,33 +151,41 @@ pub(super) fn state_line(
 ) -> impl IntoElement {
     let state = state(machines, id);
     let words = state.words();
-    let over = (!id.is_local()).then(|| machines.reached_over(id));
+    let over = match cx
+        .global::<Settings>()
+        .machine(id.as_str())
+        .map(|machine| &machine.reach)
+    {
+        Some(Reach::Ssh { .. }) => Some("ssh"),
+        Some(Reach::Bridge { .. }) => Some("bridge"),
+        None => None,
+    };
     let version = match machines.status(id) {
         Some(MachineStatus::Ready { version, .. }) => Some(format!("Rho {version}")),
         _ => None,
     };
     let rest: Vec<String> = over.map(str::to_owned).into_iter().chain(version).collect();
+    let rest = match (&words, rest.is_empty()) {
+        (_, true) => None,
+        (Some(_), false) => Some(format!("· {}", rest.join(" · "))),
+        (None, false) => Some(rest.join(" · ")),
+    };
     let muted = cx.theme().muted_foreground;
     h_flex()
         .id(SharedString::from(format!("{kind}-{id}")))
         .test_support()
-        .aria_label(SharedString::from(words.clone()))
+        .aria_label(SharedString::from(words.clone().unwrap_or_default()))
         .min_w_0()
         .gap_1()
         .text_sm()
         .text_color(muted)
-        .child(
+        .children(words.map(|words| {
             div()
                 .flex_shrink_0()
                 .text_color(state.text_color(cx))
-                .child(words),
-        )
-        .children((!rest.is_empty()).then(|| {
-            div()
-                .min_w_0()
-                .truncate()
-                .child(format!("· {}", rest.join(" · ")))
+                .child(words)
         }))
+        .children(rest.map(|rest| div().min_w_0().truncate().child(rest)))
 }
 
 /// How a machine is doing, in the words the Machines page says it in.
@@ -163,10 +195,16 @@ pub(super) enum State {
     Link(Connection),
     /// Its ssh link went quiet at this time, while rho-ui dials it again.
     UnreachableSince(SystemTime),
+    /// The app doesn't reach it, as a browser reaches no bridge machine:
+    /// nothing to say.
+    NotReached,
 }
 
 /// How machine `id` is doing, as `machines` knows it.
 pub(super) fn state(machines: &Machines, id: &MachineId) -> State {
+    if machines.get(id).is_none() {
+        return State::NotReached;
+    }
     match machines.outage(id) {
         Some(outage) => State::UnreachableSince(outage.since()),
         None => State::Link(Connection::of(machines.status(id))),
@@ -174,8 +212,8 @@ pub(super) fn state(machines: &Machines, id: &MachineId) -> State {
 }
 
 impl State {
-    fn words(self) -> String {
-        match self {
+    fn words(self) -> Option<String> {
+        Some(match self {
             Self::Link(Connection::Connected) => "Online".to_owned(),
             Self::Link(Connection::Connecting) => "Connecting".to_owned(),
             Self::Link(Connection::Stopped) => "Stopped".to_owned(),
@@ -187,7 +225,8 @@ impl State {
                     .map_or_else(String::new, |at| time::day(at, Local::now()));
                 format!("Unreachable since {since}")
             }
-        }
+            Self::NotReached => return None,
+        })
     }
 
     /// The colour of the dot on the machine's icon.
@@ -195,15 +234,15 @@ impl State {
         match self {
             Self::Link(connection) => connection.color(cx),
             Self::UnreachableSince(_) => cx.theme().warning,
+            Self::NotReached => cx.theme().muted_foreground,
         }
     }
 
     /// The colour of its words: muted unless something is wrong.
     fn text_color(self, cx: &App) -> Hsla {
         match self {
-            Self::Link(Connection::Connected | Connection::Connecting | Connection::Stopped) => {
-                cx.theme().muted_foreground
-            }
+            Self::Link(Connection::Connected | Connection::Connecting | Connection::Stopped)
+            | Self::NotReached => cx.theme().muted_foreground,
             Self::Link(Connection::Outdated | Connection::Unreachable)
             | Self::UnreachableSince(_) => self.color(cx),
         }

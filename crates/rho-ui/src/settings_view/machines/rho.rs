@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use super::rows::Row;
-use super::CONTROL_REMS;
+use super::{list, CONTROL_REMS};
 use crate::{
     design::space,
     machines::{MachineId, MachineStatus, Machines, Serves},
@@ -131,9 +131,9 @@ pub(super) fn rho_rows(
         _ => None,
     };
     let names = Names {
-        update: machines.control_name("Update", machine),
-        retry: machines.control_name("Try again", machine),
-        copy: machines.control_name("Copy", machine),
+        update: list::control_name("Update", machine, cx),
+        retry: list::control_name("Try again", machine, cx),
+        copy: list::control_name("Copy", machine, cx),
     };
     let row = Row::new("Rho", render(&shown, machine, installs, &names, cx));
     std::iter::once(row.into_any_element())

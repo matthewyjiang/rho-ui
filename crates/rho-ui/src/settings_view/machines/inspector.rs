@@ -59,7 +59,7 @@ impl SettingsView {
                 .find(|fields| fields.id == *id)
                 .map_or(Shown::Unknown, Shown::Remote)
         };
-        let field = |field, state| field_row(field, id, machines, state, cx);
+        let field = |field, state| field_row(field, id, state, cx);
         let (rows, removable): (Vec<AnyElement>, bool) = match shown {
             Shown::Unknown => return vec![head],
             Shown::Local => (
@@ -109,7 +109,7 @@ impl SettingsView {
                     Button::new(SharedString::from(format!("remove-machine-{id}")))
                         .outline()
                         .label("Remove machine")
-                        .accessibility_label(format!("Remove {}", machines.spoken_label(id)))
+                        .accessibility_label(format!("Remove {}", list::spoken_label(id, cx)))
                         .on_click(move |_, _, cx| remove_machine(&remove_id, cx)),
                 )
                 .into_any_element()
@@ -176,20 +176,19 @@ fn reached_over(machine: &MachineId, icon: Lucide, how: &'static str, cx: &App) 
 fn field_row(
     field: Field,
     machine: &MachineId,
-    machines: &Machines,
     state: &Entity<InputState>,
     cx: &App,
 ) -> AnyElement {
     let id = SharedString::from(format!("{}-{machine}", field.id()));
     let input = Input::new(state)
         .id(id.clone())
-        .aria_label(machines.control_name(field.title(), machine));
+        .aria_label(list::control_name(field.title(), machine, cx));
     let control = match field {
         Field::Name => {
             let icon = IconPicker {
                 machine: machine.clone(),
                 icon: cx.global::<Settings>().icon(machine),
-                name: machines.control_name("Icon", machine),
+                name: list::control_name("Icon", machine, cx),
             };
             // `=`, which no host has, keeps it apart from another machine's.
             InputGroup::new(SharedString::from(format!("{id}=group")))

@@ -30,7 +30,7 @@ use rho_ui_core::{
 };
 
 use super::rows::Row;
-use super::{bridge_machine_at, change_machine, Field, Reached, SettingsView, CONTROL_REMS};
+use super::{bridge_machine_at, change_machine, list, Field, Reached, SettingsView, CONTROL_REMS};
 use crate::machines::{
     self, DaemonAction, MachineId, MachineStatus, Machines, Reach, RemoteMachine,
 };
@@ -487,7 +487,7 @@ pub(super) fn address_row(
         .child(
             Input::new(address)
                 .id(SharedString::from(format!("{}-{id}", Field::Address.id())))
-                .aria_label(machines.control_name(Field::Address.title(), id)),
+                .aria_label(list::control_name(Field::Address.title(), id, cx)),
         )
         .children(note.map(|note| {
             div()
@@ -534,7 +534,7 @@ pub(super) fn token_row(
             let replace = Button::new(SharedString::from(format!("machine-token-replace-{id}")))
                 .outline()
                 .label("Replace")
-                .accessibility_label(machines.control_name("Replace token", &id))
+                .accessibility_label(list::control_name("Replace token", &id, cx))
                 .on_click(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| this.replace_token(&id, cx));
                 });
@@ -585,7 +585,7 @@ pub(super) fn token_row(
                     this.trust_for_token(&trust_id, network, window, cx);
                 },
             );
-            let name = machines.control_name("Token", id);
+            let name = list::control_name("Token", id, cx);
             token_box(id, &fields.token, name, save)
                 .children(moves.map(|moves| line("moves", moves, muted)))
                 .children(note.map(|note| line("note", note.text, danger)))
