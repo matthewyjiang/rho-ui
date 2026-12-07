@@ -1,6 +1,7 @@
 //! Puts the fake's sessions in the states a lead's tree shows, lead →
 //! orchestrator → workers, without driving a turn for each:
-//! [`FakeDaemon::pose`] and [`FakeDaemon::set_agent`].
+//! [`FakeDaemon::pose`], [`FakeDaemon::finish`] and
+//! [`FakeDaemon::set_agent`].
 
 use std::path::PathBuf;
 
@@ -98,5 +99,21 @@ impl FakeDaemon {
             request: Box::new(request),
         });
         session.state(JobState::WaitingForInput);
+    }
+
+    /// Ends session `id`'s turn that `pose(Pose::Working)` started,
+    /// answered, and saves the session now, as rho does at a turn's end.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`, or no turn of it runs: the test
+    /// has a bug.
+    pub fn finish(&self, id: &str) {
+        let mut state = self.service.lock();
+        let date = state.next_date();
+        let session = state.sessions.get_mut(id).expect("a session of the test's");
+        assert!(session.turn.is_some(), "{id} runs no turn to finish");
+        session.updated_at = date;
+        session.answer(&format!("{id}-m{date}"), "Done.");
     }
 }

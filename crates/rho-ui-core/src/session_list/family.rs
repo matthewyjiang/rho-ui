@@ -56,9 +56,11 @@ pub enum Family {
 /// says what moves its row offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FamilyMarks {
-    /// The newest last activity in it, in Unix seconds.
+    /// The last activity it ranks by on its shelf, in Unix seconds: the
+    /// newest in it, but a lead's own.
     pub(super) updated: i64,
-    /// The most pressing in it, which ranks it on the active shelf.
+    /// What presses most in it, which ranks it on the active shelf; a
+    /// lead's as [`Families::marks`] says.
     pub(super) attention: Attention,
     /// Any session of it is busy, which keeps it active.
     pub busy: bool,
@@ -181,10 +183,11 @@ impl Row {
         self.family != Family::Hidden
     }
 
-    /// What it presses on the family it folds in, under a starter of kind
-    /// `starter`: its own, but a lead reads its sessions' results itself,
-    /// so one of those that is Done rests there. Its own row still says
-    /// Done.
+    /// What it counts as under a starter of kind `starter`, on its fold
+    /// line and in a lead's card: its own, but a lead reads its sessions'
+    /// results itself, so one of those that is Done rests there. Its own
+    /// row still says Done. What ranks a lead is narrower: see
+    /// [`Families::marks`].
     pub(super) fn attention_under(&self, starter: Kind) -> Attention {
         match (starter, self.attention()) {
             (Kind::Lead, Attention::Done) => Attention::Rests,
@@ -227,10 +230,13 @@ impl Families {
     }
 
     /// The marks of top row `top`'s family as of `now`, from what its rows
-    /// do, are Done and watch as they stand, each session under it by what
-    /// it presses on the family ([`Row::attention_under`]). One settled or
-    /// snoozed apart from it ([`Row::apart`]) presses on nothing: on the
-    /// active shelf, where alone the family ranks, it is away.
+    /// do, are Done and watch as they stand. One settled or snoozed apart
+    /// from it ([`Row::apart`]) presses on nothing: on the active shelf,
+    /// where alone the family ranks, it is away. A lead reads its
+    /// sessions' results itself, so it ranks by its own attention and date,
+    /// but for one of its sessions that wants the person ([`Attention::Asks`]).
+    /// Running ranks it as at rest: its sessions wake it whenever they
+    /// report, and it would sink at each.
     pub(super) fn marks(&self, rows: &[Row], top: usize, now: i64) -> FamilyMarks {
         let starter = &rows[top];
         let members = || self.members(top).iter().map(|&ix| &rows[ix]);
@@ -238,12 +244,22 @@ impl Families {
             .map(|row| row.updated)
             .fold(starter.updated, i64::max);
         let rest = shelf::shelf(starter.mark, updated, now);
-        let attention = members()
+        let mut pressing = members()
             .filter(|row| row.apart_from(rest, now).is_none())
-            .map(|row| row.attention_under(starter.kind))
-            .fold(starter.attention(), Ord::min);
+            .map(Row::attention);
+        let (attention, ranked) = match starter.kind {
+            Kind::Session => (pressing.fold(starter.attention(), Ord::min), updated),
+            Kind::Lead => {
+                let asks = pressing.any(|pressed| pressed == Attention::Asks);
+                let own = match starter.attention() {
+                    Attention::Runs => Attention::Rests,
+                    own => own,
+                };
+                (if asks { Attention::Asks } else { own }, starter.updated)
+            }
+        };
         FamilyMarks {
-            updated,
+            updated: ranked,
             attention,
             busy: std::iter::once(starter)
                 .chain(members())
