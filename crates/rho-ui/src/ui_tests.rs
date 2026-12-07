@@ -61,7 +61,7 @@ use crate::{
     rho_install::Offer,
     right_panel::{PanelLayout, Surface, TerminalView, SYMBOLS_FONT},
     settings::{Appearance, Settings, SmoothScroll, UiScale},
-    sidebar::{SavedFilter, SidebarLayout, SidebarState},
+    sidebar::{SavedFilter, SidebarState},
     store::{Key, StateDb},
     title_bar::TOP_ROW_REMS,
     turn_times::TurnTimes,
@@ -447,10 +447,7 @@ impl Harness {
             keychain,
             notifier: Notifier::Kept(Rc::clone(&notifications)),
         };
-        let sidebar = SidebarState {
-            layout: SidebarLayout::load(&state),
-            filter: SavedFilter::load(&state),
-        };
+        let sidebar = SidebarState::load(&state);
         let (window, app) = cx
             .update(|cx| {
                 gpui_kit::open_window(

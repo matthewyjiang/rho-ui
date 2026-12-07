@@ -190,28 +190,36 @@ pub(crate) fn tally_words(
         1 => "1 agent".to_owned(),
         agents => format!("{agents} agents"),
     };
-    let parts: Vec<_> = parts
+    let (said, words) = tally_parts(parts);
+    let label = std::iter::once(count.clone())
+        .chain(said)
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let words = std::iter::once(count.into_any_element())
+        .chain(words)
+        .collect();
+    (label, words)
+}
+
+/// Each of `parts`, as (count, color, word for one, word for more), in
+/// words and as the elements that say it after a "·", in its color: a
+/// part of none is left out. The tail of [`tally_words`], and what the
+/// folded Leads header says.
+pub(super) fn tally_parts(parts: &[(usize, Hsla, &str, &str)]) -> (Vec<String>, Vec<AnyElement>) {
+    parts
         .iter()
         .filter(|&&(n, ..)| n > 0)
         .map(|&(n, color, one, many)| {
             let word = if n == 1 { one } else { many };
-            (color, format!("{n} {word}"))
-        })
-        .collect();
-    let label = std::iter::once(count.clone())
-        .chain(parts.iter().map(|(_, part)| part.clone()))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let words = std::iter::once(count.into_any_element())
-        .chain(parts.into_iter().map(|(color, part)| {
-            h_flex()
+            let part = format!("{n} {word}");
+            let element = h_flex()
                 .gap_1()
                 .child("·")
-                .child(div().text_color(color).child(part))
-                .into_any_element()
-        }))
-        .collect();
-    (label, words)
+                .child(div().text_color(color).child(part.clone()))
+                .into_any_element();
+            (part, element)
+        })
+        .unzip()
 }
 
 /// How a child of `role` ends, as element `id`'s `-ends`: an icon, and
