@@ -7,11 +7,11 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{point, px, ElementId, SharedString, Window};
 use rho_ui_core::{
     fake_daemon::{FakeDaemon, Script, Started, WORKER, WORKER_TITLE},
-    Entry, RunState,
+    Entry, JobFeed, RunState,
 };
 
 use super::{advance_until, is_visible, keep, new_session_with, Harness, Send};
-use crate::{app::JOB_POLL, projects::Projects, work::Disclosure};
+use crate::{projects::Projects, work::Disclosure};
 
 /// The element IDs of the session's steps, in the order the fake daemon
 /// makes the calls, and of the work rows that hold them: the first call
@@ -127,7 +127,7 @@ fn sessions_steps_link_the_sessions_they_acted_on() {
 
     // The worker's turn ends; the steps say so without a prompt here.
     ui.send_from_elsewhere(WORKER, "That's all.", Send::Steer);
-    advance_until(&mut ui, JOB_POLL, "the worker shown done", |ui| {
+    advance_until(&mut ui, JobFeed::POLL, "the worker shown done", |ui| {
         let mut done = false;
         ui.act(|window, _| {
             done = label_in(window, third, "session-status").as_deref() == Some("Done");

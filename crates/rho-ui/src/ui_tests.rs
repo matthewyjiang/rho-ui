@@ -114,6 +114,7 @@ mod runtimes;
 mod secret_ask;
 mod sessions_steps;
 mod sign_ins;
+mod stale_lists;
 mod surfaces;
 mod sync;
 mod themes;
@@ -5247,7 +5248,7 @@ fn the_sidebar_polls_a_daemon_that_pushes_no_jobs() {
         is_visible(window, "session-local-tui-1-busy")
     });
     ui.send_from_elsewhere(TUI_SESSION, "wrap up", Send::Steer);
-    advance_until(&mut ui, crate::app::JOB_POLL, "the turn over", |ui| {
+    advance_until(&mut ui, rho_ui_core::JobFeed::POLL, "the turn over", |ui| {
         ui.label("session-local-tui-1-done").is_some()
     });
     assert!(ui.fake().job_lists() > 1, "the list asked for again");
@@ -5425,7 +5426,7 @@ fn awaited_work_that_ends_with_no_turn_ends_the_wait() {
     );
     ui.fake()
         .finish_background_held(&SessionId::from(TUI_SESSION), 0);
-    advance_until(&mut ui, crate::app::JOB_POLL, "the wait over", |ui| {
+    advance_until(&mut ui, rho_ui_core::JobFeed::POLL, "the wait over", |ui| {
         ui.label("session-local-tui-1-done").is_some()
     });
 }
@@ -5468,7 +5469,7 @@ fn a_turn_that_leaves_a_process_running_waits_on_it_off_screen() {
         .finish_background(&SessionId::from(TUI_SESSION), 0);
     advance_until(
         &mut ui,
-        crate::app::JOB_POLL,
+        rho_ui_core::JobFeed::POLL,
         "the turn that reads the result",
         |ui| ui.label("session-local-tui-1-busy").is_some(),
     );
@@ -5550,7 +5551,7 @@ fn a_turn_finished_in_the_background_notifies_and_opens_on_a_click() {
         WAIT,
         "the turn over, its row kept",
         |ui| {
-            ui.cx.advance_clock(crate::app::JOB_POLL);
+            ui.cx.advance_clock(rho_ui_core::JobFeed::POLL);
             ui.frame();
             ui.cx
                 .update_window(ui.window, |_, window, _| {
@@ -6698,7 +6699,7 @@ fn linked_numbers(fake: &FakeDaemon, session: &SessionKey) -> Vec<u32> {
 /// loop, whose next timer starts only once the last status answers, which
 /// may be after a step.
 const UPGRADE_STEP: Duration =
-    Duration::from_secs(crate::app::UPGRADE_POLL.as_secs() + crate::app::JOB_POLL.as_secs());
+    Duration::from_secs(crate::app::UPGRADE_POLL.as_secs() + rho_ui_core::JobFeed::POLL.as_secs());
 
 /// Moves the clock on by `step` at a time until `ready` holds: for a
 /// timer that starts as an answer lands, which may still be on its way.

@@ -101,18 +101,6 @@ use crate::{
     ToggleSidebar,
 };
 
-/// How often the sidebar asks a daemon that doesn't push its job list
-/// (`job_changes`, rho 3.10 on) which sessions have work under way, as
-/// rho's terminal UI polled at 500 ms before it; and how soon a daemon that
-/// does is asked again after it refused a read. Against a daemon built from rho's
-/// `daemon-v3` (bf3af5b) holding one job, a `rho/job/list` round trip
-/// took 0.18 ms at the median and 0.22 ms at the 99th percentile (n = 200),
-/// so once a second is under a thousandth of the connection's time, and a
-/// turn started in a terminal shows up here within a second. The list holds
-/// every job the daemon has a record of, so the cost grows with a rho
-/// home's history: measure again before polling faster.
-pub(crate) const JOB_POLL: Duration = Duration::from_secs(1);
-
 /// How often to ask a daemon for the upgrade it waits to run when its jobs
 /// stay the same. `rho/daemon/status` reads the daemon's settings and its
 /// credential store each time, a D-Bus call on Linux, so it isn't asked

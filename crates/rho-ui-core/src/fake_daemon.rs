@@ -47,6 +47,9 @@
 //!   before `list_detailed`, which answers `MethodNotFound`, as
 //!   `rho/session/background/list` does.
 //!   [`FakeDaemon::detailed_lists`] counts the `list_detailed` requests.
+//!   [`Script::failed_session_lists`] refuses the first lists, and
+//!   [`Script::failed_job_reads`] the first background lists, which a
+//!   job read makes, with the connection up, for a client's stale list.
 //! - `rho/job/list` lists a job for each session, then the runs no session
 //!   writes. A `follow` gets `rho/job/changed` as the list changes, as from
 //!   rho 3.10, which names `job_changes`, but none for a turn's time alone,
@@ -740,6 +743,19 @@ pub struct Script {
     /// How many `rho/provider/list` requests fail before one answers, as
     /// when the daemon's config won't load.
     pub failed_provider_lists: usize,
+    /// How many saved-session lists (`rho/session/list` and
+    /// `list_detailed`, each page one) the daemon refuses before it
+    /// answers one, as when it can't read its sessions; the connection
+    /// stays up.
+    pub failed_session_lists: usize,
+    /// How many reads of the sessions' background work
+    /// (`rho/session/background/list`) the daemon refuses before it
+    /// answers one; the connection stays up. Each fails a client's job
+    /// read ([`crate::Daemon::jobs`], [`crate::JobFeed::refresh`]), all
+    /// but a follow's first answer: rho-protocol's `rho/job/list` can't
+    /// answer an error. None fail on a daemon from before the background
+    /// list ([`SessionLists::Plain`]).
+    pub failed_job_reads: usize,
     /// Whether the daemon serves host calls and terminals, or is from
     /// before rho 3.12 or 3.11.
     pub host: HostMethods,
@@ -3922,6 +3938,10 @@ struct State {
     newer: bool,
     /// How many `rho/provider/list` requests have yet to fail.
     failed_provider_lists: usize,
+    /// How many saved-session lists have yet to fail.
+    failed_session_lists: usize,
+    /// How many `rho/session/background/list` requests have yet to fail.
+    failed_job_reads: usize,
     /// How many of the next connections it closes before their hello, as
     /// a restarting daemon not listening yet looks to a client.
     turn_away: usize,
@@ -4163,6 +4183,8 @@ impl State {
             extra_jobs: Vec::new(),
             config: FakeConfig::new(script.conversation_model),
             failed_provider_lists: script.failed_provider_lists,
+            failed_session_lists: script.failed_session_lists,
+            failed_job_reads: script.failed_job_reads,
             config_files: FakeConfigFiles::default(),
             hooks_files: FakeHooksFiles::default(),
             secrets: FakeSecrets::new(script.mcp_config),
