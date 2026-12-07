@@ -1,16 +1,27 @@
 //! An interactive node-link graph: nodes, edges between them, and
-//! satellites that sit around one node, with selection.
+//! satellites that sit around one node, with selection, drag to connect,
+//! and a keyboard path for both.
 //!
 //! [`GraphState`] is the retained part, an entity its owner keeps: the
-//! model. [`Graph`] draws it each frame with what the owner decides: how a
-//! node looks and what is selected.
+//! model, each item's focus, a connect under way and the last announcement.
+//! [`Graph`] draws it each frame with what the owner decides: how a node
+//! looks, what is selected, what may connect and what a connect does.
 //!
 //! The canvas paints the lines; every node, satellite and edge chip is an
-//! element above it, with an [`ElementId`] ([`Selection::element_id`]), an
-//! accessible label and test support.
+//! element above it, with an [`ElementId`] ([`Selection::element_id`]),
+//! focus, an accessible label and test support.
+//!
+//! Keys, with focus on an item ([`crate::init`] binds them, in the `Graph`
+//! key context): arrows move focus to the nearest item that way, Enter or
+//! Space selects it, `c` starts a connect from a focused node (arrows pick
+//! the node to connect to, Enter connects), and Escape cancels a connect.
+//! Only one item at a time is a Tab stop, the one last focused, else the
+//! selected one, else the first node, so Tab moves into and out of the graph
+//! in one step.
 
 mod behavior;
 mod layout;
+mod nav;
 mod paint;
 mod render;
 mod state;
@@ -18,11 +29,45 @@ mod state;
 use std::{collections::HashMap, fmt, hash::Hash, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    rems, AnyElement, App, ElementId, Entity, IntoElement, Point, Rems, SharedString, Size, Window,
+    actions, rems, AnyElement, App, ElementId, Entity, IntoElement, KeyBinding, Pixels, Point,
+    Rems, SharedString, Size, Window,
 };
 
-use behavior::OnSelect;
+use behavior::{CanConnect, OnConnect, OnSelect};
 pub use state::GraphState;
+
+actions!(
+    graph,
+    [
+        /// Moves focus to the nearest item to the left.
+        FocusLeft,
+        /// Moves focus to the nearest item to the right.
+        FocusRight,
+        /// Moves focus to the nearest item above.
+        FocusUp,
+        /// Moves focus to the nearest item below.
+        FocusDown,
+        /// Starts a connect from the focused node.
+        Connect,
+        /// Cancels a connect under way.
+        Cancel,
+    ]
+);
+
+/// The key context of a graph's items.
+const CONTEXT: &str = "Graph";
+
+/// Binds the graph's keys; [`crate::init`] calls it.
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("left", FocusLeft, Some(CONTEXT)),
+        KeyBinding::new("right", FocusRight, Some(CONTEXT)),
+        KeyBinding::new("up", FocusUp, Some(CONTEXT)),
+        KeyBinding::new("down", FocusDown, Some(CONTEXT)),
+        KeyBinding::new("c", Connect, Some(CONTEXT)),
+        KeyBinding::new("escape", Cancel, Some(CONTEXT)),
+    ]);
+}
 
 /// What a graph shows. Ids must be unique across nodes and satellites.
 #[derive(Debug, Clone)]
@@ -197,11 +242,44 @@ impl<Id: Clone + Into<ElementId>> Selection<Id> {
     }
 }
 
+/// Whether one node may connect to another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// The connect goes ahead.
+    Allow,
+    /// The connect is refused, for this reason, which the graph announces
+    /// when a person tries it.
+    Refuse(SharedString),
+}
+
+/// Where a connect landed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectTarget<Id> {
+    /// On a node that [`Graph::can_connect`] allowed.
+    Node(Id),
+    /// On the canvas off any node, at this point in the window.
+    Empty(Point<Pixels>),
+}
+
+/// A node's part in a connect under way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectRole {
+    /// The connect starts here.
+    Source,
+    /// The connect may end here, or is refused here and why.
+    Target(Verdict),
+}
+
 /// How an item is to look this frame, for the owner's renderer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemState {
     /// The item is the selection.
     pub selected: bool,
+    /// The item has keyboard focus.
+    pub focused: bool,
+    /// The node's part in a connect under way; `None` when none is, and
+    /// always for satellites and chips.
+    pub connect: Option<ConnectRole>,
 }
 
 type RenderItem<Id> = dyn Fn(&Id, ItemState, &mut Window, &mut App) -> AnyElement;
@@ -212,6 +290,7 @@ type RenderChip<Id> = dyn Fn(&Edge<Id>, ItemState, &mut Window, &mut App) -> Any
 ///
 /// The graph fills its parent, which sizes it. Selection is the owner's:
 /// [`Graph::on_select`] asks for a change and [`Graph::selected`] shows it.
+/// Connecting is on once [`Graph::on_connect`] is given.
 pub struct Graph<Id: 'static> {
     state: Entity<GraphState<Id>>,
     layout: Layout<Id>,
@@ -222,6 +301,8 @@ pub struct Graph<Id: 'static> {
     render_node: Option<Rc<RenderItem<Id>>>,
     render_chip: Option<Rc<RenderChip<Id>>>,
     on_select: Option<Rc<OnSelect<Id>>>,
+    can_connect: Option<Rc<CanConnect<Id>>>,
+    on_connect: Option<Rc<OnConnect<Id>>>,
 }
 
 impl<Id: fmt::Debug + 'static> fmt::Debug for Graph<Id> {
@@ -257,6 +338,8 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
             render_node: None,
             render_chip: None,
             on_select: None,
+            can_connect: None,
+            on_connect: None,
         }
     }
 
@@ -299,8 +382,8 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
         self
     }
 
-    /// Draws a chip at the middle of each edge, which selects the edge.
-    /// Without it edges have no chips, and can't be selected.
+    /// Draws a chip at the middle of each edge, which selects the edge and
+    /// takes focus. Without it edges have no chips, and can't be selected.
     #[must_use]
     pub fn render_chip(
         mut self,
@@ -310,13 +393,35 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
         self
     }
 
-    /// Asks the owner to select an item, which a click on it does.
+    /// Asks the owner to select an item, which a click or Enter on it does.
     #[must_use]
     pub fn on_select(
         mut self,
         on_select: impl Fn(&Selection<Id>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_select = Some(Rc::new(on_select));
+        self
+    }
+
+    /// Decides whether a node may connect to another, which a connect's
+    /// drop and the nodes' looks follow. Everything may by default.
+    #[must_use]
+    pub fn can_connect(
+        mut self,
+        can_connect: impl Fn(&Id, &Id, &App) -> Verdict + 'static,
+    ) -> Self {
+        self.can_connect = Some(Rc::new(can_connect));
+        self
+    }
+
+    /// Turns connecting on, and says what a connect from a node does: on a
+    /// node [`Graph::can_connect`] allowed, or on empty canvas.
+    #[must_use]
+    pub fn on_connect(
+        mut self,
+        on_connect: impl Fn(&Id, &ConnectTarget<Id>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_connect = Some(Rc::new(on_connect));
         self
     }
 }

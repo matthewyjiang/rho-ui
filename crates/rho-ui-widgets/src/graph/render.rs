@@ -2,21 +2,58 @@
 //! satellite, edge chip and node, each centred on where
 //! [`Placement::locate`](super::layout::Placement::locate) puts it.
 
-use std::{cell::Cell, collections::HashMap, hash::Hash, rc::Rc};
+use std::{cell::Cell, collections::HashMap, hash::Hash, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    base::ObservedElement, canvas, component::ActiveTheme as _, div, prelude::*, relative, rems,
-    App, Div, ElementId, EntityId, Point, Role, SharedString, Stateful, TestSupportExt as _,
+    base::ObservedElement,
+    canvas,
+    component::{live_region::LiveRegion, ActiveTheme as _},
+    div,
+    prelude::*,
+    relative, rems, App, Context, Div, DragMoveEvent, ElementId, EntityId, FocusHandle, Hsla,
+    Pixels, Point, Rems, Role, SharedString, Size, Stateful, TestSupportExt as _, WeakEntity,
     Window,
 };
 
 use super::{
     behavior::{Behavior, Frame},
-    layout::{Placement, Spot},
+    layout::{Placement, Spot, HANDLE_INSET, HANDLE_SIZE},
+    nav::Direction,
     paint::{self, Ink, Palette},
-    state::Item,
-    Edge, Graph, ItemState, RenderChip, RenderItem, Satellite, Selection,
+    state::{By, Chips, Connecting, GraphState, Item},
+    Cancel, Connect, ConnectRole, ConnectTarget, Edge, FocusDown, FocusLeft, FocusRight, FocusUp,
+    Graph, ItemState, RenderChip, RenderItem, Satellite, Selection, Verdict, CONTEXT,
 };
+
+/// The group every node's element is in, for its handle's hover style.
+const NODE_GROUP: &str = "graph-node";
+
+/// What a drag from a node carries: the node, and the graph it is in, so
+/// another graph ignores it.
+#[derive(Debug, Clone)]
+struct ConnectDrag<Id> {
+    from: Id,
+    graph: EntityId,
+}
+
+impl<Id> ConnectDrag<Id> {
+    /// Whether the drag started in `graph`.
+    fn is_from(&self, graph: EntityId) -> bool {
+        self.graph == graph
+    }
+}
+
+/// What a connect drag shows under the pointer: nothing, as the rubber band
+/// on the canvas is the drag's mark. It lives as long as the drag, so its
+/// release ends a connect whose drag ended off every drop target.
+#[derive(Debug)]
+struct DragMark;
+
+impl Render for DragMark {
+    fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 /// An item's element, which tests can find.
 type ItemElement = ObservedElement<Stateful<Div>>;
@@ -25,14 +62,57 @@ type ItemElement = ObservedElement<Stateful<Div>>;
 struct Scene<Id: 'static> {
     graph: EntityId,
     behavior: Rc<Behavior<Id>>,
+    focus: HashMap<Item<Id>, FocusHandle>,
+    focused: Option<Item<Id>>,
     selected: Option<Selection<Id>>,
+    connecting: Option<Connecting<Id>>,
     render_node: Rc<RenderItem<Id>>,
-    palette: Palette,
+    theme: Theme,
+}
+
+/// The theme's colours the graph draws with, read once a frame.
+#[derive(Clone, Copy)]
+struct Theme {
+    lines: Palette,
+    drop_target: Hsla,
+    background: Hsla,
+    radius: Pixels,
+}
+
+impl Theme {
+    fn read(cx: &App) -> Self {
+        let theme = cx.theme();
+        Self {
+            lines: Palette {
+                edge: theme.muted_foreground,
+                tether: theme.border,
+                danger: theme.danger,
+                selected: theme.ring,
+            },
+            drop_target: theme.drop_target,
+            background: theme.background,
+            radius: theme.radius,
+        }
+    }
+
+    /// A tint over a node that would take a connect's drop.
+    fn drop_tint<S: Styled>(self, styled: S) -> S {
+        styled
+            .bg(self.drop_target)
+            .border_1()
+            .border_color(self.lines.selected)
+    }
 }
 
 impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state.read(cx);
+        let chips = if self.render_chip.is_some() {
+            Chips::Drawn
+        } else {
+            Chips::Absent
+        };
+        let stop = state.set_tab_stop(self.selected.as_ref(), chips);
         let placement = Placement::new(
             &state.model,
             &self.layout,
@@ -41,25 +121,29 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
         );
         let inset = placement.inset();
         let model = state.model.clone();
+        let root = state.root.clone();
+        let announcement = state.live().clone();
         let labels = Rc::clone(&state.labels);
-        let theme = cx.theme();
         let scene = Scene {
             graph: self.state.entity_id(),
             behavior: Rc::new(Behavior {
+                state: self.state.clone(),
                 frame: Frame {
                     placement,
                     bounds: Cell::new(None),
                 },
+                chips,
+                stop,
                 on_select: self.on_select,
+                can_connect: self.can_connect,
+                on_connect: self.on_connect,
             }),
+            focus: state.focus.clone(),
+            focused: state.focused(window),
             selected: self.selected,
+            connecting: state.connecting().cloned(),
             render_node: self.render_node.unwrap_or_else(|| label_only(labels)),
-            palette: Palette {
-                edge: theme.muted_foreground,
-                tether: theme.border,
-                danger: theme.danger,
-                selected: theme.ring,
-            },
+            theme: Theme::read(cx),
         };
 
         let satellites: Vec<_> = model
@@ -76,12 +160,8 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
             .iter()
             .filter_map(|node| scene.node(&node.id, &node.label, self.node_size, window, cx))
             .collect();
-        div()
-            .id(("graph", scene.graph))
-            .role(Role::ListBox)
-            .when_some(self.label, StatefulInteractiveElement::aria_label)
-            .relative()
-            .size_full()
+        scene
+            .root(&root, self.label)
             .child(scene.lines(model.edges, model.satellites))
             .child(
                 div()
@@ -93,6 +173,20 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
                     .children(satellites)
                     .children(chips)
                     .children(nodes),
+            )
+            .child(
+                // A new ID each time, so the same text twice is announced
+                // twice.
+                LiveRegion::new(
+                    ElementId::NamedChild(
+                        Arc::new(("graph-announcement", scene.graph).into()),
+                        announcement.serial.to_string().into(),
+                    ),
+                    announcement.text,
+                )
+                .absolute()
+                .size_0()
+                .overflow_hidden(),
             )
     }
 }
@@ -112,31 +206,40 @@ fn label_only<Id: Eq + Hash + 'static>(
 /// An empty box at `spot` plus `offset` rems, which its child overflows
 /// evenly on every side, so the child is centred there.
 fn anchor((spot, offset): (Spot, Point<f32>)) -> Div {
-    div()
-        .absolute()
-        .size_0()
-        .flex()
-        .items_center()
-        .justify_center()
+    centring()
         .left(relative(spot.x))
         .top(relative(spot.y))
         .ml(rems(offset.x))
         .mt(rems(offset.y))
 }
 
+/// An empty absolutely placed box whose child is centred on it.
+fn centring() -> Div {
+    div()
+        .absolute()
+        .size_0()
+        .flex()
+        .items_center()
+        .justify_center()
+}
+
 impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
-    fn item_state(&self, item: &Item<Id>) -> ItemState {
+    fn item_state(&self, item: &Item<Id>, connect: Option<ConnectRole>) -> ItemState {
         ItemState {
             selected: self.selected.as_ref() == Some(&item.selection()),
+            focused: self.focused.as_ref() == Some(item),
+            connect,
         }
     }
 
-    /// The element every item is: its identity and label, shown selected
-    /// or not, which a click selects.
-    fn item(&self, item: &Item<Id>, label: SharedString, state: &ItemState) -> ItemElement {
+    /// The element every item is, centred where it sits: its identity,
+    /// focus and label, shown selected or not, which a click or Enter
+    /// activates. `None` for an item the frame doesn't place.
+    fn item(&self, item: &Item<Id>, label: SharedString, state: &ItemState) -> Option<ItemElement> {
+        let handle = self.focus.get(item)?;
         let behavior = Rc::clone(&self.behavior);
         let activated = item.clone();
-        div()
+        let element = div()
             .id(item.element_id())
             .relative()
             .flex_none()
@@ -144,20 +247,35 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
             .aria_label(label)
             .aria_selected(state.selected)
             .test_support()
-            .on_click(move |_, window, cx| behavior.activate(&activated, window, cx))
+            .track_focus(handle)
+            .on_click(move |event, window, cx| behavior.activate(&activated, event, window, cx));
+        let element = if matches!(item, Item::Node(_)) {
+            element
+        } else {
+            // Satellites and chips take no connect: a drop on one ends the
+            // drag there, rather than on the canvas under it.
+            let ending = Rc::clone(&self.behavior);
+            let graph = self.graph;
+            element.on_drop(move |drag: &ConnectDrag<Id>, _, cx| {
+                if drag.is_from(graph) {
+                    ending.drop_elsewhere(cx);
+                }
+            })
+        };
+        Some(element)
     }
 
     fn satellite(
         &self,
         satellite: &Satellite<Id>,
-        size: gpui_kit::Rems,
+        size: Rems,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Div> {
         let item = Item::Satellite(satellite.id.clone());
         let at = self.behavior.frame.placement.locate(&item)?;
-        let state = self.item_state(&item);
-        let element = self.item(&item, satellite.label.clone(), &state);
+        let state = self.item_state(&item, None);
+        let element = self.item(&item, satellite.label.clone(), &state)?;
         let content = (self.render_node)(&satellite.id, state, window, cx);
         Some(anchor(at).child(element.size(size).child(content)))
     }
@@ -171,8 +289,8 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
     ) -> Option<Div> {
         let item = Item::Edge(edge.a.clone(), edge.b.clone());
         let at = self.behavior.frame.placement.locate(&item)?;
-        let state = self.item_state(&item);
-        let element = self.item(&item, edge.label.clone(), &state);
+        let state = self.item_state(&item, None);
+        let element = self.item(&item, edge.label.clone(), &state)?;
         let content = render_chip(edge, state, window, cx);
         Some(anchor(at).child(element.child(content)))
     }
@@ -181,25 +299,121 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
         &self,
         id: &Id,
         label: &SharedString,
-        size: gpui_kit::Size<gpui_kit::Rems>,
+        size: Size<Rems>,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Div> {
         let item = Item::Node(id.clone());
         let at = self.behavior.frame.placement.locate(&item)?;
-        let state = self.item_state(&item);
+        let connect = self.connecting.as_ref().map(|connecting| {
+            if connecting.from == *id {
+                ConnectRole::Source
+            } else {
+                ConnectRole::Target(self.behavior.verdict(&connecting.from, id, cx))
+            }
+        });
+        let state = self.item_state(&item, connect);
         let element = self
-            .item(&item, label.clone(), &state)
+            .item(&item, label.clone(), &state)?
+            .group(NODE_GROUP)
             .w(size.width)
             .h(size.height);
-        let content = (self.render_node)(id, state, window, cx);
-        Some(anchor(at).child(element.child(content)))
+        let content = (self.render_node)(id, state.clone(), window, cx);
+        let element = element.child(content);
+        let element = if self.behavior.connects() {
+            self.connectable(element, id, &state)
+        } else {
+            element
+        };
+        Some(anchor(at).child(element))
     }
 
-    /// The canvas: tethers, then edges.
+    /// Makes a node's `element` a connect's source and target: a drag
+    /// starts a connect, a drop ends one, and a handle just inside its
+    /// right edge shows where the rubber band leaves.
+    fn connectable(&self, element: ItemElement, id: &Id, state: &ItemState) -> ItemElement {
+        let theme = self.theme;
+        let allowed = matches!(state.connect, Some(ConnectRole::Target(Verdict::Allow)));
+        let keyboard_target = state.focused
+            && self
+                .connecting
+                .as_ref()
+                .is_some_and(Connecting::by_keyboard);
+        let handle_shown =
+            state.selected || state.focused || state.connect == Some(ConnectRole::Source);
+        let graph = self.graph;
+        let (starting, dropping) = (Rc::clone(&self.behavior), Rc::clone(&self.behavior));
+        let weak: WeakEntity<GraphState<Id>> = self.behavior.state.downgrade();
+        let target = id.clone();
+        element
+            .on_drag(
+                ConnectDrag {
+                    from: id.clone(),
+                    graph,
+                },
+                move |drag: &ConnectDrag<Id>, _, _, cx| {
+                    starting.start_drag(&drag.from, cx);
+                    let weak = weak.clone();
+                    cx.new(|cx| {
+                        cx.on_release(move |_, cx| {
+                            let _ = weak.update(cx, GraphState::end_pointer);
+                        })
+                        .detach();
+                        DragMark
+                    })
+                },
+            )
+            .on_drop(move |drag: &ConnectDrag<Id>, window, cx| {
+                if drag.is_from(graph) {
+                    let target = ConnectTarget::Node(target.clone());
+                    dropping.land(&drag.from, &target, window, cx);
+                }
+            })
+            // Where a drop would land: under the pointer, or on the
+            // focused node of a keyboard connect.
+            .when(allowed, |element| {
+                element.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(theme.radius)
+                        .when(keyboard_target, |overlay| theme.drop_tint(overlay))
+                        .drag_over::<ConnectDrag<Id>>(move |style, _, _, _| theme.drop_tint(style)),
+                )
+            })
+            .child(
+                centring().right(HANDLE_INSET).top(relative(0.5)).child(
+                    div()
+                        .flex_none()
+                        .size(HANDLE_SIZE)
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme.lines.selected)
+                        .bg(theme.background)
+                        .when(!handle_shown, |handle| {
+                            handle
+                                .opacity(0.)
+                                .group_hover(NODE_GROUP, |style| style.opacity(1.))
+                        }),
+                ),
+            )
+    }
+
+    /// The canvas: tethers, then edges, then a connect's rubber band.
     fn lines(&self, edges: Vec<Edge<Id>>, satellites: Vec<Satellite<Id>>) -> impl IntoElement {
         let selected = self.selected.clone();
-        let palette = self.palette;
+        let band = self.connecting.as_ref().and_then(|connecting| {
+            let end = match connecting.by {
+                By::Pointer(pointer) => BandEnd::Pointer(pointer?),
+                By::Keyboard => BandEnd::Item(
+                    self.focused
+                        .clone()
+                        .filter(|item| *item != Item::Node(connecting.from.clone()))?,
+                ),
+            };
+            Some((connecting.from.clone(), end))
+        });
+        let palette = self.theme.lines;
         let (measure, painter) = (Rc::clone(&self.behavior), Rc::clone(&self.behavior));
         canvas(
             move |bounds, _, _| measure.frame.bounds.set(Some(bounds)),
@@ -224,9 +438,71 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
                         paint::edge(from, to, edge.line, ink, palette, window);
                     }
                 }
+                if let Some((from, end)) = &band {
+                    let to = match end {
+                        BandEnd::Pointer(at) => Some(*at),
+                        BandEnd::Item(item) => frame.center(item, rem),
+                    };
+                    if let (Some(from), Some(to)) = (frame.handle(from, rem), to) {
+                        paint::band(from, to, palette, window);
+                    }
+                }
             },
         )
         .absolute()
         .size_full()
     }
+
+    /// The graph's own element: its keys, and the drop target and pointer
+    /// tracking of a drag over its canvas.
+    fn root(&self, focus: &FocusHandle, label: Option<SharedString>) -> Stateful<Div> {
+        let graph = self.graph;
+        let arrow = |direction: Direction| {
+            let behavior = Rc::clone(&self.behavior);
+            move |window: &mut Window, cx: &mut App| behavior.move_focus(direction, window, cx)
+        };
+        let (left, right, up, down) = (
+            arrow(Direction::Left),
+            arrow(Direction::Right),
+            arrow(Direction::Up),
+            arrow(Direction::Down),
+        );
+        let (connect, cancel) = (Rc::clone(&self.behavior), Rc::clone(&self.behavior));
+        let (moving, dropping) = (Rc::clone(&self.behavior), Rc::clone(&self.behavior));
+        div()
+            .id(("graph", graph))
+            .key_context(CONTEXT)
+            .track_focus(focus)
+            .role(Role::ListBox)
+            .when_some(label, StatefulInteractiveElement::aria_label)
+            .relative()
+            .size_full()
+            .on_action(move |_: &FocusLeft, window, cx| left(window, cx))
+            .on_action(move |_: &FocusRight, window, cx| right(window, cx))
+            .on_action(move |_: &FocusUp, window, cx| up(window, cx))
+            .on_action(move |_: &FocusDown, window, cx| down(window, cx))
+            .on_action(move |_: &Connect, window, cx| connect.start_connect(window, cx))
+            .on_action(move |_: &Cancel, window, cx| cancel.cancel(window, cx))
+            .when(self.behavior.connects(), |root| {
+                root.on_drag_move(move |event: &DragMoveEvent<ConnectDrag<Id>>, _, cx| {
+                    if event.drag(cx).is_from(graph) {
+                        moving.drag_moved(event.event.position, cx);
+                    }
+                })
+                .on_drop(move |drag: &ConnectDrag<Id>, window, cx| {
+                    if drag.is_from(graph) {
+                        let at = ConnectTarget::Empty(window.mouse_position());
+                        dropping.land(&drag.from, &at, window, cx);
+                    }
+                })
+            })
+    }
+}
+
+/// Where a connect's rubber band ends.
+enum BandEnd<Id> {
+    /// At the pointer of a drag.
+    Pointer(Point<Pixels>),
+    /// At the focused item of a keyboard connect.
+    Item(Item<Id>),
 }
