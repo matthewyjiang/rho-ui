@@ -2,7 +2,7 @@
 title: Install
 ---
 
-Rho UI is the desktop app for [rho](https://matthewyjiang.github.io/rho/). It runs on Linux, macOS and Windows, and needs a rho daemon to talk to, on this machine or on one you reach over ssh.
+Rho UI is the desktop app for [Rho](https://matthewyjiang.github.io/rho/). It runs on Linux, macOS and Windows, and needs a Rho daemon to talk to, on this machine or on one you reach over ssh.
 
 ## Install with the script
 
@@ -41,23 +41,23 @@ $env:RHO_UI_VERSION = "0.1.0"; irm https://matthewyjiang.github.io/rho-ui/instal
 - **Linux:** x86_64 with glibc 2.39 or later (Ubuntu 24.04, Debian 13 or newer), and Wayland or X11 with a working Vulkan driver. A server without a desktop, for [`rho-ui serve`](./browser), still needs `libxcb`, `libxkbcommon` and `libxkbcommon-x11` installed, or the script finds the build doesn't run there.
 - **macOS:** Apple silicon.
 - **Windows:** x86_64.
-- **rho 3 or later**, which runs your sessions. Rho UI doesn't need it to start: on a machine without it, Rho UI's setup starts with **Install Rho**, which runs [rho's own installer](https://matthewyjiang.github.io/rho/), and then connects. Rho UI starts the daemon itself when none is running.
-- **rho 3.11 or later for files, git and `gh`.** Files and Diff in the panel, file links in the transcript, browsing folders to add a project, cloning one, leads and **No project** read a machine's files through its daemon, this machine's too; so do the sidebar's branches and project icons, and a pull request's comments, merges and pictures use its `gh` through it. With an older rho, sessions work without them, and the sidebar names projects by their folders.
-- **Or a machine you reach over ssh** that runs rho 3.1 or later. Rho UI connects to its daemon, starts it if needed, and offers to install rho there too. [Remote machines](./machines) lists what ssh and that machine need.
+- **Rho 3 or later**, which runs your sessions. Rho UI doesn't need it to start: on a machine without it, Rho UI's setup starts with **Install Rho**, which runs [Rho's own installer](https://matthewyjiang.github.io/rho/), and then connects. Rho UI starts the daemon itself when none is running.
+- **Rho 3.11 or later for files, git and `gh`.** Files and Diff in the panel, file links in the transcript, browsing folders to add a project, cloning one, leads and **No project** read a machine's files through its daemon, this machine's too; so do the sidebar's branches and project icons, and a pull request's comments, merges and pictures use its `gh` through it. With an older Rho, sessions work without them, and the sidebar names projects by their folders.
+- **Or a machine you reach over ssh** that runs Rho 3.1 or later. Rho UI connects to its daemon, starts it if needed, and offers to install Rho there too. [Remote machines](./machines) lists what ssh and that machine need.
 
 ## Update
 
-A release build checks GitHub for a newer release when it starts, then hourly, and lists it under **Updates**, in the sidebar and in **Settings → About**, with each machine's rho. Updating runs that release's install script over the running Rho UI, in the folder it's in, so it needs `curl` on Linux and macOS.
+A release build checks GitHub for a newer release when it starts, then hourly, and lists it under **Updates**, in the sidebar and in **Settings → About**, with each machine's Rho. Updating runs that release's install script over the running Rho UI, in the folder it's in, so it needs `curl` on Linux and macOS.
 
-Rho UI and rho update together: Rho UI installs everything you leave checked, each machine's rho restarts into its update once nothing would be cut short, and Rho UI restarts into its own last, 5 seconds after every install ends. **Not now** puts off the restart until you choose it. An update that fails, or a machine that doesn't come back, holds off Rho UI's restart until it's fixed, or you restart Rho UI yourself. Your sessions keep running in the daemon across the restart, but text you haven't sent is lost.
+Rho UI and Rho update together: Rho UI installs everything you leave checked, each machine's Rho restarts into its update once nothing would be cut short, and Rho UI restarts into its own last, 5 seconds after every install ends. **Not now** puts off the restart until you choose it. An update that fails, or a machine that doesn't come back, holds off Rho UI's restart until it's fixed, or you restart Rho UI yourself. Your sessions keep running in the daemon across the restart, but text you haven't sent is lost.
 
-Each Rho UI release names the rho it was built against. A machine whose rho is older is listed with Rho UI, to update together. You can leave it out, but some of Rho UI won't work there until it's updated, and its row says so. If that rho isn't out yet, Rho UI's row says which machines can't get it, and Rho UI works there as it can.
+Each Rho UI release names the Rho it was built against. A machine whose Rho is older is listed with Rho UI, to update together. You can leave it out, but some of Rho UI won't work there until it's updated, and its row says so. If that Rho isn't out yet, Rho UI's row says which machines can't get it, and Rho UI works there as it can.
 
 Running the install script again updates Rho UI too.
 
 Only a release laid out as the install script lays it out updates itself, including one you installed by hand as below: `rho-ui` (`rho-ui.exe`) on Linux and Windows, `Rho.app` on macOS. A renamed copy and a build from source never do. On macOS an update also links `rho-ui` into `~/.local/bin`, or into `RHO_UI_INSTALL_DIR` if that's set where Rho UI runs.
 
-rho updates on its own track: see [Updating rho](./settings#updating-rho).
+Rho updates on its own track: see [Updating Rho](./settings#updating-rho).
 
 ## Install a release by hand
 

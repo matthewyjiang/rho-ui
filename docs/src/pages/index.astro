@@ -35,7 +35,7 @@ const rho = 'https://matthewyjiang.github.io/rho/';
       { label: 'Install', href: 'guide/install', kind: 'primary' },
       { label: 'Get started', href: 'guide/getting-started', kind: 'ghost', icon: 'arrow' },
     ]}
-    meta={[`v${version}`, 'Linux, macOS and Windows', 'Needs rho 3 or later']}
+    meta={[`v${version}`, 'Linux, macOS and Windows', 'Needs Rho 3 or later']}
     install={installUnix}
   />
 
@@ -51,7 +51,7 @@ const rho = 'https://matthewyjiang.github.io/rho/';
   <Section title="What you get">
     <Points>
       <Point title="Sessions that outlive the window">
-        The rho daemon runs every turn. Quit Rho UI mid-turn and the work carries on; open it again and the session is
+        The Rho daemon runs every turn. Quit Rho UI mid-turn and the work carries on; open it again and the session is
         where it got to. <a href={siteHref('guide/sessions')}>Sessions</a>
       </Point>
       <Point title="Answers without leaving the keyboard">
@@ -109,7 +109,7 @@ const rho = 'https://matthewyjiang.github.io/rho/';
         { label: 'Windows', lines: ['irm https://matthewyjiang.github.io/rho-ui/install.ps1 | iex'] },
       ]}
     >
-      Linux and Windows on x86_64, macOS on Apple silicon. Rho UI needs <a href={rho}>rho</a> 3 or later to run your
+      Linux and Windows on x86_64, macOS on Apple silicon. Rho UI needs <a href={rho}>Rho</a> 3 or later to run your
       sessions, and offers to install it on a machine without it. Run the script again to update.
       <a href={siteHref('guide/install')}>Install</a> has the requirements and how to install a release by hand.
     </Install>
@@ -150,7 +150,7 @@ const rho = 'https://matthewyjiang.github.io/rho/';
           { label: 'Architecture', href: 'architecture' },
           { label: 'GitHub', href: site.repo },
           { label: 'Releases', href: `${site.repo}/releases` },
-          { label: 'rho', href: rho },
+          { label: 'Rho', href: rho },
         ],
       },
     ]}
