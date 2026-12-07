@@ -1,0 +1,331 @@
+//! An interactive node-link graph: nodes, edges between them, and
+//! satellites that sit around one node, with selection.
+//!
+//! [`GraphState`] is the retained part, an entity its owner keeps: the
+//! model. [`Graph`] draws it each frame with what the owner decides: how a
+//! node looks and what is selected.
+//!
+//! The canvas paints the lines; every node, satellite and edge chip is an
+//! element above it, with an [`ElementId`] ([`Selection::element_id`]), an
+//! accessible label and test support.
+
+mod behavior;
+mod layout;
+mod paint;
+mod render;
+mod state;
+
+use std::{collections::HashMap, fmt, hash::Hash, rc::Rc, sync::Arc};
+
+use gpui_kit::{
+    rems, AnyElement, App, ElementId, Entity, IntoElement, Point, Rems, SharedString, Size, Window,
+};
+
+use behavior::OnSelect;
+pub use state::GraphState;
+
+/// What a graph shows. Ids must be unique across nodes and satellites.
+#[derive(Debug, Clone)]
+pub struct GraphModel<Id> {
+    /// The nodes, in the order a layout places them.
+    pub nodes: Vec<Node<Id>>,
+    /// Edges between nodes, at most one between any two. An edge naming an
+    /// id that isn't a node isn't drawn.
+    pub edges: Vec<Edge<Id>>,
+    /// Small items that each sit around one node. One whose parent isn't a
+    /// node isn't drawn.
+    pub satellites: Vec<Satellite<Id>>,
+}
+
+impl<Id> Default for GraphModel<Id> {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            satellites: Vec::new(),
+        }
+    }
+}
+
+/// A node of the graph.
+#[derive(Debug, Clone)]
+pub struct Node<Id> {
+    /// Its identity, which selection and connects report.
+    pub id: Id,
+    /// What assistive technology calls it.
+    pub label: SharedString,
+}
+
+impl<Id> Node<Id> {
+    /// A node `id`, named `label` to assistive technology.
+    pub fn new(id: Id, label: impl Into<SharedString>) -> Self {
+        Self {
+            id,
+            label: label.into(),
+        }
+    }
+}
+
+/// An edge between nodes `a` and `b`: a line, and a chip at its middle when
+/// the graph draws chips ([`Graph::render_chip`]), which selects it.
+#[derive(Debug, Clone)]
+pub struct Edge<Id> {
+    /// One end.
+    pub a: Id,
+    /// The other end.
+    pub b: Id,
+    /// What assistive technology calls its chip.
+    pub label: SharedString,
+    /// Solid or dashed.
+    pub line: Line,
+    /// The line's colour, unless the edge is selected.
+    pub tone: Tone,
+}
+
+impl<Id> Edge<Id> {
+    /// A solid, muted edge between `a` and `b`, its chip named `label`.
+    pub fn new(a: Id, b: Id, label: impl Into<SharedString>) -> Self {
+        Self {
+            a,
+            b,
+            label: label.into(),
+            line: Line::Solid,
+            tone: Tone::Muted,
+        }
+    }
+
+    /// Draws the edge dashed.
+    #[must_use]
+    pub fn dashed(mut self) -> Self {
+        self.line = Line::Dashed;
+        self
+    }
+
+    /// Draws the edge in `tone`.
+    #[must_use]
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+}
+
+/// A small item that sits around one node, tethered to it by a faint line.
+#[derive(Debug, Clone)]
+pub struct Satellite<Id> {
+    /// Its identity, which selection reports as [`Selection::Node`].
+    pub id: Id,
+    /// The node it sits around.
+    pub parent: Id,
+    /// What assistive technology calls it.
+    pub label: SharedString,
+}
+
+impl<Id> Satellite<Id> {
+    /// A satellite `id` of node `parent`, named `label` to assistive
+    /// technology.
+    pub fn new(id: Id, parent: Id, label: impl Into<SharedString>) -> Self {
+        Self {
+            id,
+            parent,
+            label: label.into(),
+        }
+    }
+}
+
+/// How an edge's line is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Line {
+    /// A solid line.
+    #[default]
+    Solid,
+    /// A dashed line.
+    Dashed,
+}
+
+/// An edge's colour, from the theme. A selected edge takes the theme's ring
+/// colour whatever its tone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tone {
+    /// The theme's muted foreground.
+    #[default]
+    Muted,
+    /// The theme's danger colour, for an edge that needs attention.
+    Danger,
+}
+
+/// Where a graph puts its nodes. Satellites always sit around their node,
+/// on the side away from its edges.
+#[derive(Debug, Clone)]
+pub enum Layout<Id> {
+    /// `center` in the middle, and the other nodes evenly around it on the
+    /// largest ellipse that fits, in the model's order, starting at the
+    /// right and going clockwise.
+    Radial {
+        /// The node in the middle.
+        center: Id,
+    },
+    /// Each node at its spot: a point in the graph's area with each axis
+    /// from 0 to 1, where (0, 0) puts a node's top-left corner at the
+    /// canvas's and (1, 1) its bottom-right corner at the canvas's. A node
+    /// the map leaves out sits in the middle.
+    Fixed(HashMap<Id, Point<f32>>),
+}
+
+/// What a person selects in a graph. A satellite is selected as a
+/// [`Selection::Node`] of its id.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Selection<Id> {
+    /// A node or a satellite.
+    Node(Id),
+    /// An edge, by its ends as the model lists them.
+    Edge(Id, Id),
+}
+
+impl<Id: Clone + Into<ElementId>> Selection<Id> {
+    /// The element ID of this item's element, for tests and for anchoring
+    /// a popover to it.
+    pub fn element_id(&self) -> ElementId {
+        match self {
+            Self::Node(id) => {
+                ElementId::NamedChild(Arc::new(id.clone().into()), "graph-node".into())
+            }
+            Self::Edge(a, b) => {
+                let b: ElementId = b.clone().into();
+                ElementId::NamedChild(Arc::new(a.clone().into()), format!("graph-edge-{b}").into())
+            }
+        }
+    }
+}
+
+/// How an item is to look this frame, for the owner's renderer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemState {
+    /// The item is the selection.
+    pub selected: bool,
+}
+
+type RenderItem<Id> = dyn Fn(&Id, ItemState, &mut Window, &mut App) -> AnyElement;
+type RenderChip<Id> = dyn Fn(&Edge<Id>, ItemState, &mut Window, &mut App) -> AnyElement;
+
+/// Draws a [`GraphState`]. Build one each frame with the owner's current
+/// selection and callbacks.
+///
+/// The graph fills its parent, which sizes it. Selection is the owner's:
+/// [`Graph::on_select`] asks for a change and [`Graph::selected`] shows it.
+pub struct Graph<Id: 'static> {
+    state: Entity<GraphState<Id>>,
+    layout: Layout<Id>,
+    selected: Option<Selection<Id>>,
+    label: Option<SharedString>,
+    node_size: Size<Rems>,
+    satellite_size: Rems,
+    render_node: Option<Rc<RenderItem<Id>>>,
+    render_chip: Option<Rc<RenderChip<Id>>>,
+    on_select: Option<Rc<OnSelect<Id>>>,
+}
+
+impl<Id: fmt::Debug + 'static> fmt::Debug for Graph<Id> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Graph")
+            .field("state", &self.state)
+            .field("layout", &self.layout)
+            .field("selected", &self.selected)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A node card with a title and one status line at the default text size,
+/// 212 by 60 pixels.
+const NODE_SIZE: Size<Rems> = Size {
+    width: rems(13.25),
+    height: rems(3.75),
+};
+
+/// A satellite's diameter, 30 pixels.
+const SATELLITE_SIZE: Rems = rems(1.875);
+
+impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
+    /// Draws `state`, its nodes placed by `layout`.
+    pub fn new(state: &Entity<GraphState<Id>>, layout: Layout<Id>) -> Self {
+        Self {
+            state: state.clone(),
+            layout,
+            selected: None,
+            label: None,
+            node_size: NODE_SIZE,
+            satellite_size: SATELLITE_SIZE,
+            render_node: None,
+            render_chip: None,
+            on_select: None,
+        }
+    }
+
+    /// Shows `selection` as selected.
+    #[must_use]
+    pub fn selected(mut self, selection: Option<Selection<Id>>) -> Self {
+        self.selected = selection;
+        self
+    }
+
+    /// Names the whole graph to assistive technology.
+    #[must_use]
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Gives every node this size; 13.25 by 3.75 rems by default.
+    #[must_use]
+    pub fn node_size(mut self, size: Size<Rems>) -> Self {
+        self.node_size = size;
+        self
+    }
+
+    /// Gives every satellite this width and height; 1.875 rems by default.
+    #[must_use]
+    pub fn satellite_size(mut self, size: Rems) -> Self {
+        self.satellite_size = size;
+        self
+    }
+
+    /// Draws each node and satellite, inside an element of its size. By
+    /// default an item shows its label.
+    #[must_use]
+    pub fn render_node(
+        mut self,
+        render: impl Fn(&Id, ItemState, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.render_node = Some(Rc::new(render));
+        self
+    }
+
+    /// Draws a chip at the middle of each edge, which selects the edge.
+    /// Without it edges have no chips, and can't be selected.
+    #[must_use]
+    pub fn render_chip(
+        mut self,
+        render: impl Fn(&Edge<Id>, ItemState, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.render_chip = Some(Rc::new(render));
+        self
+    }
+
+    /// Asks the owner to select an item, which a click on it does.
+    #[must_use]
+    pub fn on_select(
+        mut self,
+        on_select: impl Fn(&Selection<Id>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_select = Some(Rc::new(on_select));
+        self
+    }
+}
+
+impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> IntoElement for Graph<Id> {
+    type Element = gpui_kit::ViewElement<Self>;
+
+    #[track_caller]
+    fn into_element(self) -> Self::Element {
+        gpui_kit::ViewElement::new(self)
+    }
+}
