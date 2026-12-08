@@ -530,7 +530,7 @@ impl Transcript {
     /// How `turn` stands to the rows of the session's tree, by what opens
     /// it.
     fn opens(&self, turn: usize, entries: &[Entry]) -> Opens {
-        match self.opener(turn, entries) {
+        match self.timeline.opener(turn, entries) {
             Some(Entry::User(message)) if self.marks.contains_key(message.id()) => Opens::Row,
             Some(Entry::Wake(_)) => Opens::Within,
             _ => Opens::Unknown,
@@ -802,7 +802,7 @@ impl Transcript {
         self.worked.resize(turns, Disclosure::Folded);
         self.clock.extend(turns.saturating_sub(known));
         for turn in known..turns {
-            let opener = self.opener(turn, entries);
+            let opener = self.timeline.opener(turn, entries);
             let steer = matches!(opener, Some(Entry::User(prompt)) if prompt.is_steer());
             if steer || matches!(opener, Some(Entry::Wake(_))) {
                 self.split(turn, cx);
@@ -1205,19 +1205,10 @@ impl Transcript {
 
     /// `turn`'s prompt, or steer.
     fn prompt<'a>(&self, turn: usize, entries: &'a [Entry]) -> Option<&'a UserMessage> {
-        match self.opener(turn, entries)? {
+        match self.timeline.opener(turn, entries)? {
             Entry::User(prompt) => Some(prompt),
             _ => None,
         }
-    }
-
-    /// The entry that opens `turn`: its prompt, steer, or wake.
-    fn opener<'a>(&self, turn: usize, entries: &'a [Entry]) -> Option<&'a Entry> {
-        let row = *self.timeline.turns().get(turn)?;
-        let Row::Message(ix) = self.timeline.rows().get(row)? else {
-            return None;
-        };
-        entries.get(*ix)
     }
 
     /// Does what a click asked for. `action` names rows, entries and turns

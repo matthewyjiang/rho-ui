@@ -1,15 +1,18 @@
 //! Which of a transcript's turns runs, and since when, for its header:
 //! "Working for 38s". Once a turn ends, its "Worked for" comes from the
-//! daemon's times ([`crate::Timeline::worked`]).
+//! daemon's times ([`crate::Timeline::worked`]). [`TurnInstant`] is the
+//! clock both run on, and a turn's waits too, such as a retry's
+//! ([`crate::Delay::Retrying`]).
 
 use std::time::Duration;
 
 use web_time::{Instant, SystemTime};
 
-/// A moment on the clock turns are timed on, which keeps counting while the
-/// device sleeps. `Instant` alone doesn't on Linux, macOS or iOS, so a turn
-/// that spans a sleep would come out short by the sleep.
-#[derive(Clone, Copy, Debug)]
+/// A moment on the clock turns and their waits are timed on, which keeps
+/// counting while the device sleeps. `Instant` alone doesn't on Linux,
+/// macOS or iOS, so a turn that spans a sleep would come out short by the
+/// sleep, and a wait long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TurnInstant {
     monotonic: Instant,
     wall: SystemTime,
@@ -44,6 +47,34 @@ impl TurnInstant {
         Self::now().saturating_duration_since(self)
     }
 
+    /// How long until it comes, as for a deadline: the shorter of what the
+    /// monotonic and the wall clock say, as only the wall clock counts a
+    /// sleep and only the monotonic one ignores the wall clock being set
+    /// back. A wall clock set forward meanwhile takes its jump off. Zero
+    /// once it has come.
+    #[must_use]
+    pub fn remaining(self) -> Duration {
+        self.remaining_from(Self::now())
+    }
+
+    /// As [`Self::remaining`], from `now`.
+    #[must_use]
+    pub(crate) fn remaining_from(self, now: Self) -> Duration {
+        let wall = self.wall.duration_since(now.wall).unwrap_or_default();
+        self.monotonic
+            .saturating_duration_since(now.monotonic)
+            .min(wall)
+    }
+
+    /// The moment `duration` after it, if the clocks reach that far.
+    #[must_use]
+    pub(crate) fn checked_add(self, duration: Duration) -> Option<Self> {
+        Some(Self {
+            monotonic: self.monotonic.checked_add(duration)?,
+            wall: self.wall.checked_add(duration)?,
+        })
+    }
+
     /// The moment `duration` before it, if the clocks reach that far back.
     #[must_use]
     pub(crate) fn checked_sub(self, duration: Duration) -> Option<Self> {
@@ -59,6 +90,14 @@ impl TurnInstant {
     #[must_use]
     pub fn monotonic(self) -> Instant {
         self.monotonic
+    }
+
+    /// Its reading on the wall clock, which counts a sleep but moves when
+    /// the clock is set: for a clock still kept on the wall, or a date to
+    /// show. To count down to it, use [`Self::remaining`].
+    #[must_use]
+    pub fn wall(self) -> SystemTime {
+        self.wall
     }
 }
 
@@ -353,6 +392,27 @@ mod tests {
             assert_eq!(
                 clock.caught_up(TurnState::Idle, began),
                 Some(TurnChange::Ended(Some(turns))),
+                "{case}"
+            );
+        }
+    }
+
+    /// A wait counts down through the time the device slept, which only
+    /// the wall clock sees; the wall clock set back costs it nothing, and
+    /// set forward takes its jump off.
+    #[test]
+    fn a_wait_counts_down_through_a_sleep_but_not_the_wall_clock_set_back() {
+        let cases = [
+            ("slept 20 s", 0, 20, 10),
+            ("wall clock set back an hour", 5, -3600, 25),
+            ("wall clock set forward an hour", 5, 3600, 0),
+        ];
+        for (case, monotonic, wall, left) in cases {
+            let set = TurnInstant::now();
+            let deadline = later(set, 30, 30);
+            assert_eq!(
+                deadline.remaining_from(later(set, monotonic, wall)),
+                Duration::from_secs(left),
                 "{case}"
             );
         }

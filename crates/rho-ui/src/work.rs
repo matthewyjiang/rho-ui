@@ -8,8 +8,6 @@
 
 use std::{borrow::Cow, cell::Cell, collections::HashMap, ops::Range, rc::Rc, time::Duration};
 
-use web_time::Instant;
-
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{TestSupportExt as _, TextSelection};
 use gpui_kit::component::{
@@ -34,7 +32,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     presentation, Delay, Entry, Lead, RetryReason, SearchLine, SessionId, Step, ToolBody, ToolCall,
-    ToolContent, ToolFact, ToolKind, ToolStatus,
+    ToolContent, ToolFact, ToolKind, ToolStatus, TurnInstant,
 };
 
 use crate::design::space;
@@ -820,7 +818,7 @@ pub(crate) enum Header {
 /// What holds a turn up, in words: "waiting for a slot", "compacting the
 /// context", "rate limited, retrying in 12s", "retrying" once the wait is
 /// over.
-fn delay_text(delay: Delay, now: Instant) -> String {
+fn delay_text(delay: Delay) -> String {
     let (reason, until) = match delay {
         Delay::Queued => return "waiting for a slot".to_owned(),
         Delay::Compacting => return "compacting the context".to_owned(),
@@ -836,7 +834,7 @@ fn delay_text(delay: Delay, now: Instant) -> String {
     };
     // Rounded up, so the count reaches 1s, not 0s, before the retry.
     let left = until
-        .map(|until| until.saturating_duration_since(now))
+        .map(TurnInstant::remaining)
         .filter(|left| !left.is_zero())
         .map(|left| Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0)));
     let retrying = match left {
@@ -864,7 +862,7 @@ pub(crate) fn turn_header(
         Header::Working { running, delay } => {
             let running = format!("Working for {}", presentation::running(running));
             let label = match delay {
-                Some(delay) => format!("{running} · {}", delay_text(delay, Instant::now())),
+                Some(delay) => format!("{running} · {}", delay_text(delay)),
                 None => running,
             };
             (label, None)

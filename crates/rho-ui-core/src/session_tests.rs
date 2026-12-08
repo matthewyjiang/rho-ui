@@ -559,7 +559,7 @@ fn a_replayed_retry_waits_out_the_rest_of_its_wait() {
     else {
         panic!("the turn waits to retry: {:?}", session.delay());
     };
-    let left = until.saturating_duration_since(Instant::now());
+    let left = until.remaining();
     assert!(
         left > Duration::from_secs(15) && left <= Duration::from_secs(20),
         "{left:?} of the wait is left"
