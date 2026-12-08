@@ -1,0 +1,655 @@
+//! The devices paired with each machine, on the Machines page: phones and
+//! other apps that reach the machine's daemon over its bridge with a token
+//! of their own. The list nests each machine's devices under its row
+//! ([`nested`]); the inspector lists them with Unpair, then the pairing the
+//! toolbar's Pair device… opened ([`pairing`]),
+//! [`SettingsView::device_sections`].
+//!
+//! While Settings is open, each connected machine's devices are read at
+//! once, then every [`IDLE`]; the machine being paired is read each second
+//! besides, as [`pairing`] says. A daemon says nothing when a device pairs,
+//! so the page polls. A slow machine holds up no other: each machine's
+//! reads run on their own, one at a time.
+
+mod pairing;
+mod qr;
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{
+    button::{Button, ButtonVariant},
+    dialog::DialogEntrance,
+    h_flex,
+    tag::Tag,
+    v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+};
+use gpui_kit::{
+    div, rems, AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, WeakEntity, Window,
+};
+use rho_ui_core::{Daemon, Device, DeviceError, PairedDevice};
+
+use self::pairing::Pairing;
+use super::rows::section;
+use super::{list, SettingsView};
+use crate::{design::space, machines::MachineId, rho_settings::RhoSettings, time};
+
+/// How often each connected machine's devices are read while Settings is
+/// open: a device's "last seen" moves about once a minute while it is
+/// connected (rho-protocol's `Device::last_seen`), so a read every half
+/// minute keeps it, and "Connected", at most that stale.
+const IDLE: Duration = Duration::from_secs(30);
+
+/// The page's devices: what is known of each connected machine's, and the
+/// pairing open.
+pub(super) struct DeviceFields {
+    machines: HashMap<MachineId, MachineDevices>,
+    /// The one pairing open, if any.
+    pairing: Option<Pairing>,
+    /// What the next machine to connect is known by, in [`MachineDevices::connection`].
+    next_connection: u64,
+    rho_settings: Entity<RhoSettings>,
+    _poll: Task<()>,
+    _connected: Subscription,
+}
+
+/// What is known of one connected machine's devices. One read runs at a
+/// time, so the reads land in the order asked: one asked while another
+/// runs follows it, as after an unpair.
+struct MachineDevices {
+    /// Which connection to the machine this is about: a read from an
+    /// earlier one is dropped.
+    connection: u64,
+    /// What the last read found; `None` until one lands.
+    read: Option<Read>,
+    /// Whether a read runs.
+    reading: bool,
+    /// Whether another read was asked for while one ran.
+    again: bool,
+    /// The device whose unpair failed last, and why, until the next.
+    unpair_failed: Option<(String, Problem)>,
+}
+
+/// What a read of a machine's devices found.
+enum Read {
+    Listed(Vec<PairedDevice>),
+    Failed(Problem),
+}
+
+impl From<Result<Vec<PairedDevice>, DeviceError>> for Read {
+    fn from(read: Result<Vec<PairedDevice>, DeviceError>) -> Self {
+        match read {
+            Ok(devices) => Self::Listed(devices),
+            Err(error) => Self::Failed(error.into()),
+        }
+    }
+}
+
+/// Why a machine listed, paired or unpaired no device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Problem {
+    /// Its Rho is from before paired devices; that stays so until it
+    /// connects again, to an updated daemon.
+    Unserved,
+    /// It has no bridge running that a device could reach, in the daemon's
+    /// words, which say what to do there.
+    NoBridge(SharedString),
+    /// Anything else, in the daemon's words.
+    Failed(SharedString),
+}
+
+impl From<DeviceError> for Problem {
+    fn from(error: DeviceError) -> Self {
+        match error {
+            DeviceError::Unserved => Self::Unserved,
+            DeviceError::NoBridge(why) => Self::NoBridge(why.into()),
+            DeviceError::Daemon(error) => Self::Failed(error.to_string().into()),
+        }
+    }
+}
+
+/// What failed, for the words that say so.
+#[derive(Clone, Copy)]
+enum Doing<'a> {
+    Read,
+    Pair,
+    Unpair(&'a str),
+}
+
+impl Problem {
+    /// What the page says of it on the machine called `label`, as `doing`
+    /// failed. [`Problem::NoBridge`]'s details go under it.
+    fn words(&self, label: &str, doing: Doing<'_>) -> String {
+        match (self, doing) {
+            (Self::Unserved, Doing::Unpair(_)) => {
+                format!("Update Rho on {label} to unpair devices.")
+            }
+            (Self::Unserved, Doing::Read | Doing::Pair) => {
+                format!("Update Rho on {label} to pair devices.")
+            }
+            (Self::NoBridge(_), _) => format!("{label} isn't listening for devices."),
+            (Self::Failed(why), Doing::Read) => format!("Couldn't read its devices: {why}"),
+            (Self::Failed(why), Doing::Pair) => format!("Couldn't pair: {why}"),
+            (Self::Failed(why), Doing::Unpair(name)) => format!("Couldn't unpair {name}: {why}"),
+        }
+    }
+}
+
+impl DeviceFields {
+    pub(super) fn new(
+        rho_settings: &Entity<RhoSettings>,
+        cx: &mut Context<'_, SettingsView>,
+    ) -> Self {
+        // A machine that connects is read at once; one gone is forgotten.
+        let connected = cx.observe(rho_settings, |this, _, cx| this.follow_connections(cx));
+        let poll = cx.spawn(async move |this, cx| loop {
+            let polled = this.update(cx, |this, cx| {
+                // The first turn fills the table with the machines already
+                // connected as Settings opens, which the observer never saw.
+                this.follow_connections(cx);
+                for machine in this.machines.devices.due() {
+                    this.read_devices(&machine, cx);
+                }
+            });
+            if polled.is_err() {
+                break;
+            }
+            cx.background_executor().timer(IDLE).await;
+        });
+        Self {
+            machines: HashMap::new(),
+            pairing: None,
+            next_connection: 0,
+            rho_settings: rho_settings.clone(),
+            _poll: poll,
+            _connected: connected,
+        }
+    }
+
+    fn daemon(&self, machine: &MachineId, cx: &App) -> Option<Daemon> {
+        self.rho_settings.read(cx).daemon(machine)
+    }
+
+    /// Each connected machine whose devices a read may change: all but
+    /// those whose Rho serves none.
+    fn due(&self) -> Vec<MachineId> {
+        self.machines
+            .iter()
+            .filter(|(_, known)| !matches!(known.read, Some(Read::Failed(Problem::Unserved))))
+            .map(|(machine, _)| machine.clone())
+            .collect()
+    }
+}
+
+impl SettingsView {
+    /// Reads each machine that connected since, and forgets each that no
+    /// longer is, with any pairing open for it.
+    fn follow_connections(&mut self, cx: &mut Context<'_, Self>) {
+        let devices = &mut self.machines.devices;
+        let connected: Vec<MachineId> = devices.rho_settings.read(cx).machines().cloned().collect();
+        let gone: Vec<MachineId> = devices
+            .machines
+            .keys()
+            .filter(|machine| !connected.contains(machine))
+            .cloned()
+            .collect();
+        for machine in &gone {
+            devices.machines.remove(machine);
+        }
+        // A pairing that failed on a machine never connected stays, to say
+        // so.
+        if devices
+            .pairing
+            .as_ref()
+            .is_some_and(|pairing| gone.contains(&pairing.machine))
+        {
+            devices.pairing = None;
+        }
+        let new: Vec<MachineId> = connected
+            .into_iter()
+            .filter(|machine| !devices.machines.contains_key(machine))
+            .collect();
+        for machine in &new {
+            devices.next_connection += 1;
+            let known = MachineDevices {
+                connection: devices.next_connection,
+                read: None,
+                reading: false,
+                again: false,
+                unpair_failed: None,
+            };
+            devices.machines.insert(machine.clone(), known);
+        }
+        for machine in &new {
+            self.read_devices(machine, cx);
+        }
+        if !gone.is_empty() {
+            cx.notify();
+        }
+    }
+
+    /// Reads `machine`'s devices, once the read running, if any, lands.
+    fn read_devices(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let daemon = self.machines.devices.daemon(machine, cx);
+        let (Some(known), Some(daemon)) = (self.machines.devices.machines.get_mut(machine), daemon)
+        else {
+            return;
+        };
+        if known.reading {
+            known.again = true;
+            return;
+        }
+        known.reading = true;
+        let (machine, connection) = (machine.clone(), known.connection);
+        cx.spawn(async move |this, cx| {
+            let read = daemon.devices().await;
+            let _ = this.update(cx, |this, cx| {
+                this.devices_read(&machine, connection, read.into(), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// A read of `machine`'s devices on `connection` found `read`. A
+    /// pairing open for it closes once a device it didn't have shows.
+    fn devices_read(
+        &mut self,
+        machine: &MachineId,
+        connection: u64,
+        read: Read,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let devices = &mut self.machines.devices;
+        let Some(known) = devices
+            .machines
+            .get_mut(machine)
+            .filter(|known| known.connection == connection)
+        else {
+            return;
+        };
+        if let (Read::Listed(listed), Some(pairing)) = (&read, &devices.pairing) {
+            if pairing.machine == *machine && pairing.redeemed(listed) {
+                devices.pairing = None;
+            }
+        }
+        known.read = Some(read);
+        known.reading = false;
+        if std::mem::take(&mut known.again) {
+            self.read_devices(machine, cx);
+        }
+        cx.notify();
+    }
+
+    /// Unpairs device `name` from `machine`, then reads its devices again.
+    /// It runs on after Settings closes: the user confirmed it. Nothing is
+    /// done on a machine gone since, whose devices no longer show.
+    fn unpair(&mut self, machine: &MachineId, name: String, cx: &mut Context<'_, Self>) {
+        let daemon = self.machines.devices.daemon(machine, cx);
+        let (Some(known), Some(daemon)) = (self.machines.devices.machines.get_mut(machine), daemon)
+        else {
+            return;
+        };
+        known.unpair_failed = None;
+        let id = machine.clone();
+        cx.spawn(async move |this, cx| {
+            let unpaired = daemon.revoke_device(&name).await;
+            let _ = this.update(cx, |this, cx| match unpaired {
+                Ok(_) => this.read_devices(&id, cx),
+                Err(error) => {
+                    if let Some(known) = this.machines.devices.machines.get_mut(&id) {
+                        known.unpair_failed = Some((name, error.into()));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What the inspector shows of `machine`'s devices, under its head:
+    /// its devices, or why there are none to show, then the pairing open
+    /// for it.
+    pub(super) fn device_sections(
+        &self,
+        machine: &MachineId,
+        cx: &mut Context<'_, Self>,
+    ) -> Vec<AnyElement> {
+        let devices = &self.machines.devices;
+        let view = cx.entity().downgrade();
+        let label = list::label(machine, cx);
+        let pairing = devices
+            .pairing
+            .as_ref()
+            .filter(|pairing| pairing.machine == *machine);
+        let known = devices.machines.get(machine);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        match known.and_then(|known| known.read.as_ref()) {
+            Some(Read::Listed(listed)) => {
+                // Unknown without a daemon: warn, as an older one would.
+                let revokes = devices
+                    .daemon(machine, cx)
+                    .is_some_and(|daemon| daemon.info().revokes_on_the_bridge());
+                rows.extend(listed.iter().map(|device| {
+                    let unpair = Unpair {
+                        machine: machine.clone(),
+                        machine_label: label.clone(),
+                        device: device.clone(),
+                        revokes,
+                    };
+                    device_row(machine, device, unpair, &view, cx)
+                }));
+            }
+            // A machine whose Rho serves no devices, or that has no bridge,
+            // says so once the user pairs a device there: most machines
+            // have none, and their devices go without saying.
+            Some(Read::Failed(problem @ Problem::Failed(_))) => {
+                let words = problem.words(&label, Doing::Read);
+                let id = SharedString::from(format!("devices-problem-{machine}"));
+                rows.push(problem_line(id, problem, words, cx));
+            }
+            Some(Read::Failed(_)) | None => {}
+        }
+        if let Some((name, problem)) = known.and_then(|known| known.unpair_failed.as_ref()) {
+            let words = problem.words(&label, Doing::Unpair(name));
+            let id = SharedString::from(format!("unpair-failed-{machine}"));
+            rows.push(problem_line(id, problem, words, cx));
+        }
+        let listed = (!rows.is_empty()).then(|| {
+            section(
+                SharedString::from(format!("machine-devices-{machine}")),
+                Some("Devices".into()),
+                rows,
+            )
+            .into_any_element()
+        });
+        let pairing = pairing.map(|pairing| pairing.section(&label, &view, cx));
+        listed.into_iter().chain(pairing).collect()
+    }
+}
+
+/// `machine`'s devices, under its row in the list: each one's name, and
+/// whether it is connected or when it was last seen. Nothing while they
+/// aren't read, or couldn't be: the inspector says why.
+pub(super) fn nested(
+    machine: &MachineId,
+    devices: &DeviceFields,
+    cx: &App,
+) -> Option<impl IntoElement> {
+    let Some(Read::Listed(listed)) = devices.machines.get(machine)?.read.as_ref() else {
+        return None;
+    };
+    if listed.is_empty() {
+        return None;
+    }
+    let now = time::now_unix();
+    let muted = cx.theme().muted_foreground;
+    Some(
+        v_flex()
+            // Under the machine's name, past its icon.
+            .pl(rems(2.75))
+            .pr_2()
+            .pb_1()
+            .gap_1()
+            .children(listed.iter().map(|paired| {
+                let device = &paired.device;
+                let seen = seen(device, now);
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "machine-device-{machine}={}",
+                        device.name
+                    )))
+                    .test_support()
+                    .aria_label(SharedString::from(format!("{}, {seen}", device.name)))
+                    .min_w_0()
+                    .gap_2()
+                    .text_sm()
+                    .child(Icon::new(icon(device)).xsmall().text_color(muted))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(div().min_w_0().truncate().child(device.name.clone()))
+                            .child(status(device, seen, cx).text_xs()),
+                    )
+            })),
+    )
+}
+
+/// Whether `device` is connected, or when it was last seen, as of `now`.
+fn seen(device: &Device, now: i64) -> String {
+    if device.connected {
+        return "Connected".to_owned();
+    }
+    let Some(at) = device.last_seen else {
+        return "Never connected".to_owned();
+    };
+    match time::relative_age(now - i64::try_from(at).unwrap_or(i64::MAX)).as_str() {
+        "now" => "Last seen just now".to_owned(),
+        age => format!("Last seen {age} ago"),
+    }
+}
+
+/// `seen`, in green while connected, with a bell where `device` takes
+/// notifications.
+fn status(device: &Device, seen: String, cx: &App) -> Div {
+    let theme = cx.theme();
+    let color = if device.connected {
+        theme.success
+    } else {
+        theme.muted_foreground
+    };
+    h_flex()
+        .min_w_0()
+        .gap_1()
+        .text_color(color)
+        .child(div().min_w_0().truncate().child(seen))
+        .children(device.push.is_some().then(|| {
+            Icon::new(Lucide::Bell)
+                .xsmall()
+                .text_color(theme.muted_foreground)
+        }))
+}
+
+/// A phone's icon for a device that said it runs a phone's OS, and a
+/// computer's for any other.
+fn icon(device: &Device) -> Lucide {
+    match device.platform.as_deref() {
+        Some("ios" | "ipados" | "android") => Lucide::Smartphone,
+        _ => Lucide::Laptop,
+    }
+}
+
+/// What Unpair needs to ask before it unpairs a device.
+#[derive(Clone)]
+struct Unpair {
+    machine: MachineId,
+    machine_label: SharedString,
+    device: PairedDevice,
+    /// Whether the machine's daemon deletes the device's token where its
+    /// bridge reads it, so the device loses access at once.
+    revokes: bool,
+}
+
+impl Unpair {
+    /// What unpairing does: the device loses access, or may keep it where
+    /// the machine's Rho is older; and this device needs pairing again.
+    fn effect(&self) -> String {
+        let (name, label) = (&self.device.device.name, &self.machine_label);
+        let who = if self.device.this_device {
+            "This device"
+        } else {
+            name.as_str()
+        };
+        let mut effect = if self.revokes {
+            format!("{who} loses access to {label} within seconds.")
+        } else {
+            format!("Rho on {label} is older: {who} may keep access until Rho there is updated.")
+        };
+        if self.device.this_device {
+            effect.push_str(" Rho UI needs a new pairing string to reach it again.");
+        }
+        effect
+    }
+}
+
+/// `paired`'s row in the inspector: its icon and name, "This device" on
+/// the one this app reaches the machine through, how it is doing, and
+/// Unpair.
+fn device_row(
+    machine: &MachineId,
+    paired: &PairedDevice,
+    unpair: Unpair,
+    view: &WeakEntity<SettingsView>,
+    cx: &App,
+) -> AnyElement {
+    let device = &paired.device;
+    let muted = cx.theme().muted_foreground;
+    let name = h_flex()
+        .min_w_0()
+        .gap_2()
+        .child(div().min_w_0().truncate().child(device.name.clone()))
+        .children(paired.this_device.then(|| {
+            Tag::secondary()
+                .small()
+                .flex_shrink_0()
+                .child("This device")
+        }));
+    let seen = seen(device, time::now_unix());
+    let view = view.clone();
+    h_flex()
+        .id(SharedString::from(format!(
+            "device-{machine}={}",
+            device.name
+        )))
+        .test_support()
+        .aria_label(SharedString::from(format!("{}, {seen}", device.name)))
+        .w_full()
+        .gap_3()
+        .child(Icon::new(icon(device)).text_color(muted))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(space::PART)
+                .child(name)
+                .child(status(device, seen, cx).text_sm()),
+        )
+        .child(
+            Button::new(SharedString::from(format!(
+                "unpair-{machine}={}",
+                device.name
+            )))
+            .outline()
+            .small()
+            .label("Unpair")
+            .accessibility_label(format!(
+                "Unpair {} from {}",
+                device.name,
+                list::spoken_label(machine, cx)
+            ))
+            .on_click(move |_, window, cx| confirm_unpair(&unpair, &view, window, cx)),
+        )
+        .into_any_element()
+}
+
+/// Asks before unpairing `unpair`'s device, saying what that does
+/// ([`Unpair::effect`]); Unpair unpairs it.
+fn confirm_unpair(
+    unpair: &Unpair,
+    view: &WeakEntity<SettingsView>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (unpair, view) = (unpair.clone(), view.clone());
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let effect = unpair.effect();
+        let (machine, name) = (unpair.machine.clone(), unpair.device.device.name.clone());
+        let view = view.clone();
+        alert
+            .entrance(DialogEntrance::Fade)
+            .icon(Icon::new(Lucide::Unlink).text_color(cx.theme().danger))
+            .title(format!("Unpair {name}?"))
+            .description(effect)
+            .confirm()
+            .ok_text("Unpair")
+            .ok_variant(ButtonVariant::Danger)
+            .on_ok(move |_, _, cx| {
+                let (machine, name) = (machine.clone(), name.clone());
+                let _ = view.update(cx, |this, cx| this.unpair(&machine, name, cx));
+                true
+            })
+    });
+}
+
+/// `problem`, said as `words`, in a line `id` names: muted for what the
+/// user can fix there, with the daemon's own words under it where the
+/// machine has no bridge; in the danger colour for a failure.
+fn problem_line(id: SharedString, problem: &Problem, words: String, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let color = match problem {
+        Problem::Unserved | Problem::NoBridge(_) => theme.muted_foreground,
+        Problem::Failed(_) => theme.danger,
+    };
+    let details = match problem {
+        Problem::NoBridge(why) => Some(why.clone()),
+        Problem::Unserved | Problem::Failed(_) => None,
+    };
+    v_flex()
+        .gap_1()
+        .text_sm()
+        .child(
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(SharedString::from(words.clone()))
+                .text_color(color)
+                .child(words),
+        )
+        .children(details.map(|why| {
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(why)
+        }))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unpair's question warns of what the brief asks: this device losing
+    /// its own way in, and an older machine that may let the device keep
+    /// access.
+    #[test]
+    fn unpairing_says_who_loses_access_and_when() {
+        let unpair = |this_device, revokes| Unpair {
+            machine: MachineId::local(),
+            machine_label: "box".into(),
+            device: PairedDevice {
+                device: Device::new("Pixel-7"),
+                this_device,
+            },
+            revokes,
+        };
+        for (this_device, revokes, effect) in [
+            (false, true, "Pixel-7 loses access to box within seconds."),
+            (
+                true,
+                true,
+                "This device loses access to box within seconds. \
+                 Rho UI needs a new pairing string to reach it again.",
+            ),
+            (
+                false,
+                false,
+                "Rho on box is older: Pixel-7 may keep access until Rho there is updated.",
+            ),
+        ] {
+            assert_eq!(unpair(this_device, revokes).effect(), effect);
+        }
+    }
+}

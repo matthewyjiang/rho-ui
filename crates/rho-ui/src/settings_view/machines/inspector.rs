@@ -1,5 +1,5 @@
-//! A machine in the inspector: who it is and how it is doing, then its
-//! settings. Every machine has a name, an icon and a clone folder; an ssh
+//! A machine in the inspector: who it is and how it is doing, its paired
+//! devices ([`super::devices`]), then its settings. Every machine has a name, an icon and a clone folder; an ssh
 //! machine has the `rho` it runs there, and a bridge machine its address,
 //! its token and its Rho ([`super::bridge`], [`super::rho`]). A remote
 //! machine ends with Remove. Each control is named for a screen reader by
@@ -40,8 +40,8 @@ enum Shown<'a> {
 }
 
 impl SettingsView {
-    /// What the inspector shows of machine `id`: who it is, then its
-    /// settings, then Remove.
+    /// What the inspector shows of machine `id`: who it is, its devices,
+    /// then its settings, then Remove.
     pub(super) fn machine_inspector(
         &self,
         id: &MachineId,
@@ -114,7 +114,11 @@ impl SettingsView {
                 )
                 .into_any_element()
         });
-        [head, settings].into_iter().chain(remove).collect()
+        std::iter::once(head)
+            .chain(self.device_sections(id, cx))
+            .chain([settings])
+            .chain(remove)
+            .collect()
     }
 }
 

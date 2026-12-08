@@ -49,6 +49,14 @@ For a bridge you run yourself, as on Windows or before Rho 3.12, paste the token
 - **What runs over it.** Sessions, and with Rho 3.11 or later there, its files, git and pull requests; with Rho 3.12 or later, its terminal too. Installing Rho still needs ssh.
 - **Updating Rho.** With Rho 3.11 or later there, **Update** on the machine's **Rho** row in **Settings → Machines** has the daemon update Rho itself, the way it was installed, then restart into it once nothing would be cut short. Before 3.11, update Rho in a terminal there once. With a Rho newer than 3.11.0 there, Rho UI offers **Update** only when the daemon finds a newer Rho out, which it looks up on GitHub from that machine. A 3.11.0 daemon can't tell, so its row always offers **Update**. If the daemon doesn't come back after the update, as when the bridge's service stopped, restart the bridge there.
 
+## Phones and other devices
+
+A phone, or another Rho UI, reaches a machine over its bridge as a **device**, with access of its own. **Pair device…** in **Settings → Machines** pairs one with the machine the page shows, this machine unless you picked another. It shows a one-time pairing string, as a QR code to scan with Rho on the phone, and as text to paste. The string works once, within 10 minutes of being made, and the new device shows under the machine as it redeems it. Closing the pairing doesn't end its code: it still works until it expires, so if someone else may have seen it, unpair whatever device redeems it.
+
+- **The machine needs its bridge running**, set up with Rho 3.12 or later there by `rho daemon bridge setup`. Where it isn't, **Pair device…** says what its daemon reported.
+- **Every device has full control of the machine**, as the bridge's own pairing string gives: it can do anything you can there.
+- **Unpair** ends the device's access within seconds, its open connections included. Unpairing the device Rho UI itself reaches the machine through cuts Rho UI off it too, until you pair it again. With an older Rho there, whose bridge may keep its devices elsewhere, an unpaired device may keep access until Rho is updated on that machine.
+
 ## Connections
 
 Rho UI keeps one ssh connection to each machine, for its daemon, reads and terminals. It stays open for 10 minutes after Rho UI last used it, so a reconnect doesn't ask your agent again. With 1Password's agent, you approve the key once.

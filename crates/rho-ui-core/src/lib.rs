@@ -190,9 +190,10 @@ pub use rho_protocol::{
     McpSeenOutcome, McpServerSeen, McpServerSource, McpTransport,
 };
 /// A device paired with a machine's bridge, as [`Daemon::devices`] lists it
-/// in [`PairedDevice`], the push service it registered with, and the
-/// pairing [`Daemon::pair_device`] mints, as rho-protocol has them.
-pub use rho_protocol::{Device, DevicePairResponse, PushEnvironment};
+/// in [`PairedDevice`], the push service it registered with, the pairing
+/// [`Daemon::pair_device`] mints, and how long its code works, as
+/// rho-protocol has them.
+pub use rho_protocol::{Device, DevicePairResponse, PushEnvironment, PAIRING_CODE_TTL_SECS};
 /// What a machine's `gh` is, and what to do to a pull request with it, as
 /// [`Host::gh_status`] answers and [`Host::act_on_pull_request`] takes,
 /// as rho-protocol has them.
