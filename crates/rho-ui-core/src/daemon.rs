@@ -69,7 +69,7 @@ use crate::{
     input::{Answer, InputId},
     link::Link,
     options::{
-        ModelChoice, ModelRef, OptionChange, SessionOptions, StartedMode, StartedSessionChange,
+        ModelChoice, OptionChange, SessionOptions, StartedMode, StartedSessionChange,
         StartedSessionDefaults,
     },
     prompt::{mebibytes, Prompt},
@@ -249,6 +249,13 @@ pub enum DaemonError {
     /// Holds the daemon's message.
     #[error("{0}")]
     Conflict(String),
+    /// A model switch's handoff didn't complete, so the session stays on
+    /// its model, with its history as it was. The handoff's compaction
+    /// says why too, as it ends ([`crate::HandoffState::Failed`]), but for
+    /// a switch refused before its handoff began. Holds the daemon's
+    /// message.
+    #[error("{0}")]
+    HandoffFailed(String),
     /// The connection is gone.
     #[error("the Rho daemon closed the connection")]
     Closed,
@@ -293,6 +300,7 @@ impl From<ClientError> for DaemonError {
                 Some(ErrorCode::SessionBusy | ErrorCode::NotSteerable) => Self::Busy(error.message),
                 Some(ErrorCode::ConfigConflict) => Self::Conflict(error.message),
                 Some(ErrorCode::DaemonStopping) => Self::Stopping(error.message),
+                Some(ErrorCode::HandoffFailed) => Self::HandoffFailed(error.message),
                 _ => Self::Refused(error.message),
             },
             ClientError::VersionMismatch(mismatch) => Self::Incompatible(mismatch),
@@ -1938,30 +1946,6 @@ impl Daemon {
         change: OptionChange,
     ) -> Result<SessionOptions, DaemonError> {
         self.configure(id, change.into_wire()).await
-    }
-
-    /// Switches session `id` to `model` on auth profile `auth` once its
-    /// `/compact` turn ends, only if that compaction shortened the
-    /// conversation; otherwise the session keeps its model. Send it once
-    /// the daemon began the `/compact` turn: the daemon checks the turn
-    /// under way, or the last one prompted. It answers once that turn
-    /// ended, with the settings then, which name `model` only if it
-    /// switched. The switch applies even if this client goes meanwhile.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the daemon rejects the model or the connection is gone.
-    pub async fn switch_model_after_compaction(
-        &self,
-        id: &SessionId,
-        model: ModelRef,
-        auth: &str,
-    ) -> Result<SessionOptions, DaemonError> {
-        let change = SessionChange::ModelAfterCompaction {
-            model: model.into_wire(),
-            auth: Some(auth.to_owned()),
-        };
-        self.configure(id, change).await
     }
 
     /// Applies `change` to what the sessions session `id` starts through

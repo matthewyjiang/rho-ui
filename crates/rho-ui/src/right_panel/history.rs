@@ -39,7 +39,7 @@ use super::message;
 use crate::design::{space, Pill as _, TOOL};
 use crate::session_view::{HistoryShown, Moves, SessionView};
 use crate::time::{now_unix, relative_age};
-use crate::transcript::{Marks, Move, MoveKind};
+use crate::transcript::{Marks, ModelLabels, Move, MoveKind};
 
 /// How far in each branch of the outline goes, about as far as the dot is
 /// wide and its gap.
@@ -299,7 +299,11 @@ impl HistorySurface {
             .prompt()
             .filter(|_| on_path)
             .map(|prompt| prompt.message.as_str().to_owned());
-        let title = if open { whole(row) } else { None }.unwrap_or_else(|| title(row));
+        let title = if open { whole(row) } else { None }.unwrap_or_else(|| {
+            let view = self.view.upgrade();
+            let labels = view.as_ref().map(|view| view.read(cx).model_labels());
+            title(row, labels.unwrap_or(ModelLabels::new(None)))
+        });
         let age = row
             .wire()
             .saved_at
@@ -523,11 +527,13 @@ fn whole(row: TreeRow<'_>) -> Option<SharedString> {
 }
 
 /// What row `row` says on its first line: its prompt's first line, or the
-/// compaction it is.
-fn title(row: TreeRow<'_>) -> SharedString {
+/// compaction or handoff it is, which names its models as `labels` does.
+fn title(row: TreeRow<'_>, labels: ModelLabels<'_>) -> SharedString {
+    if let Some((moves, _)) = row.handoff() {
+        return format!("Handed off · {}", labels.moved(&moves)).into();
+    }
     match &row.wire().content {
-        // For now, a handoff reads as the compaction it is.
-        TreeRowContent::Compaction(counts) | TreeRowContent::Handoff { counts, .. } => format!(
+        TreeRowContent::Compaction(counts) => format!(
             "Compacted context · {} → {} messages",
             counts.previous_messages, counts.current_messages
         )

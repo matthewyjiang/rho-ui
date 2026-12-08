@@ -73,6 +73,7 @@ impl DaemonError {
             | Self::Busy(_)
             | Self::Stopping(_)
             | Self::Conflict(_)
+            | Self::HandoffFailed(_)
             | Self::Closed
             | Self::Incompatible(_) => Redial::Stop,
             Self::Bridge(_) => Redial::Cut,

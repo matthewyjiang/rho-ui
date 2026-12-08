@@ -1,197 +1,211 @@
-//! Handing a session's reasoning over to another model
-//! (`session_view/handoff.rs`): the card above the composer that offers to
-//! compact on the model that wrote the reasoning blocks first.
+//! The notice a model switch's handoff leaves in the transcript
+//! (`transcript/handoff.rs`): running, done with its summary behind a
+//! disclosure, failed with Retry, and the permission mode it changed.
 
-use super::*;
+use gpui_kit::test::TestWindowExt as _;
+use rho_ui_core::{
+    fake_daemon::{NextHandoff, Script},
+    Entry, HandoffState, ModelRef, PermissionMode, RunState, Session,
+};
 
-/// The fake model that wrote the session's reasoning.
-const WRITER: (&str, &str) = ("fake", "huge");
+use super::{active_key, is_usable, is_visible, label_of, new_session_with, Harness};
 
-/// Picks model `name` in the composer's settings panel.
-fn pick_model(ui: &mut Harness, name: &str) {
-    ui.click("config-panel");
-    ui.wait_until("the panel", |window, _, _| {
-        is_visible(window, "config-reasoning-high")
-    });
-    // The list keeps the last search.
-    ui.act(|window, cx| {
-        window.press("secondary-a", cx);
-        window.press("backspace", cx);
-        window.input(name, cx);
-    });
-    let rows = ["small", "large", "huge"].map(|model| (model, row(model)));
-    ui.wait_until("only the match", |window, _, _| {
-        rows.iter()
-            .all(|&(model, row)| is_visible(window, row) == (model == name))
-    });
-    ui.act(|window, cx| window.press("enter", cx));
-    let model = ModelRef::new("fake", name);
-    ui.wait_for_session("the picked model", |session| on(session, &model));
-    // Closed before a later click, which would otherwise close it.
-    ui.wait_until("the panel to close", |window, _, _| {
-        !is_visible(window, "config-reasoning-high")
-    });
+/// The index and state of every handoff in `session`, oldest first.
+fn handoffs(session: &Session) -> Vec<(usize, HandoffState)> {
+    let entries = session.entries().iter().enumerate();
+    entries
+        .filter_map(|(ix, entry)| match entry {
+            Entry::Handoff(handoff) => Some((ix, handoff.state.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
-/// The model list's row for fake model `name`.
-fn row(name: &str) -> &'static str {
-    match name {
-        "small" => "model-fake/small",
-        "large" => "model-fake/large",
-        "huge" => "model-fake/huge",
-        other => panic!("the fake daemon has no model {other}"),
-    }
+/// An element ID for the UI test helpers, which take `'static` ones.
+fn id(text: String) -> &'static str {
+    text.leak()
 }
 
-fn on(session: &Session, model: &ModelRef) -> bool {
+/// Whether `session` runs on fake model `model`.
+fn runs_on(session: &Session, model: &str) -> bool {
     session
         .options()
-        .is_some_and(|options| options.model().current() == model)
+        .is_some_and(|options| options.model().current() == &ModelRef::new("fake", model))
 }
 
-/// Waits for the handoff's read of what the session's model can't be sent.
-fn settled(ui: &mut Harness) {
-    ui.wait_until("the handoff's read", |_, cx, app| {
-        app.active_session()
-            .is_some_and(|view| view.read(cx).handoff_settled())
+/// Switches the active session to fake model `model` from the composer's
+/// model list.
+fn pick(ui: &mut Harness, model: &'static str) {
+    ui.click("config-panel");
+    ui.click(id(format!("model-fake/{model}")));
+}
+
+/// Find opens the shut summary `summary_text` for a match in it.
+fn find_opens(ui: &mut Harness, summary_text: &'static str) {
+    ui.wait_until("the summary shut", |window, _, _| {
+        !is_visible(window, summary_text)
     });
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.wait_until("the find bar", |window, _, _| {
+        is_visible(window, "find-bar")
+    });
+    ui.act(|window, cx| window.input("Exact next step", cx));
+    ui.wait_until("the match in the summary", |window, _, _| {
+        is_visible(window, summary_text)
+    });
+    ui.act(|window, cx| window.press("escape", cx));
 }
 
-/// The active session view's handoff stage.
-fn stage(ui: &mut Harness) -> &'static str {
-    let app = ui.app.clone();
-    ui.cx.update(|cx| {
-        let view = app.read(cx).active_session().expect("a session shows");
-        view.read(cx).handoff_stage()
-    })
-}
-
-/// A session opened on a model that can't read its reasoning offers the
-/// handoff, and Switch back takes it to the model that wrote it. Picking
-/// another model offers it again: compacting on the writer first moves the
-/// session on once the compaction shortened the conversation, and keeps it
-/// on the writer when it didn't, or when stopped. The Context surface's
-/// left-out line offers the same compaction. Blocks the user chose to go
-/// without aren't offered again.
+/// A model switch hands off: the notice spins while the summary is
+/// written and the session stays on its model; once done it names the
+/// move and the context's size, and opens to the summary, as a match of
+/// Find in it does. One that fails says why in the transcript alone,
+/// keeping the model, and its Retry hands off again; only the latest
+/// failure offers it. A switch refused before its handoff began says why
+/// above the composer.
 #[test]
-fn a_model_that_cant_read_the_reasoning_offers_to_compact_on_its_writer_first() {
+fn a_model_switch_leaves_a_handoff_notice() {
     let mut ui = Harness::start("handoff", Script::default());
-    let old = SessionId::from("old");
-    let (writer, small, large) = (
-        ModelRef::new(WRITER.0, WRITER.1),
-        ModelRef::new("fake", "small"),
-        ModelRef::new("fake", "large"),
+    new_session_with(&mut ui, "report");
+    ui.wait_for_session("the reply", |session| session.state() == &RunState::Idle);
+    let key = active_key(&mut ui);
+    ui.fake().hand_off_model_changes(&key.id);
+
+    ui.fake().script_handoff(&key.id, NextHandoff::Holds);
+    pick(&mut ui, "large");
+    ui.wait_for_session("the handoff to run", |session| {
+        matches!(handoffs(session)[..], [(_, HandoffState::Running)])
+    });
+    let (first, _) = handoffs(&ui.session())[0];
+    let notice = id(format!("handoff-{first}"));
+    ui.wait_until("the running notice", |window, _, _| {
+        is_visible(window, notice)
+    });
+    assert_eq!(
+        ui.label(notice).as_deref(),
+        Some("Handing off · Small → Large")
     );
-    // Opened on fake/small, which can't read what fake/huge wrote.
-    ui.fake().reason_with(&old, WRITER);
-    ui.wait_until("saved sessions", |window, _, _| {
-        is_visible(window, "session-local-old")
-    });
-    ui.click("session-local-old");
-    ui.wait_until("the offer", |window, _, _| {
-        is_visible(window, "handoff-offer")
-    });
-    ui.click("handoff-switch-back");
-    ui.wait_for_session("the writer", |session| on(session, &writer));
-    ui.wait_until("the offer to go", |window, _, _| {
-        !is_visible(window, "handoff-offer")
-    });
-    // A turn gives the composer its context ring.
-    ui.send("figures");
-    ui.wait_for_session("the reply", |session| {
-        !session.state().is_busy() && session.usage().is_some()
-    });
+    assert!(
+        runs_on(&ui.session(), "small"),
+        "the model waits for the summary"
+    );
+    ui.shot("running");
 
-    // A switch to a model that can't read them offers it again, and so
-    // does the Context surface.
-    pick_model(&mut ui, "large");
-    ui.wait_until("the offer", |window, _, _| {
-        is_visible(window, "handoff-offer")
+    ui.fake().finish_handoff(&key.id);
+    ui.wait_for_session("the handoff to finish", |session| {
+        matches!(handoffs(session)[..], [(_, HandoffState::Done(_))]) && runs_on(session, "large")
     });
-    ui.click_into_panel("composer-usage");
-    ui.wait_until("the context's offer", |window, _, _| {
-        is_visible(window, "context-left-out") && is_usable(window, "context-compact-first")
+    let summary = id(format!("handoff-{first}-summary"));
+    let summary_text = id(format!("handoff-{first}-summary-text"));
+    ui.wait_until("the summary disclosure", |window, _, _| {
+        is_usable(window, summary)
     });
-    ui.shot("offer");
+    assert_eq!(
+        ui.label(notice).as_deref(),
+        Some("Handed off · Small → Large · 247k → 54k tokens")
+    );
+    ui.act(|window, _| {
+        assert!(!is_visible(window, summary_text), "the summary starts shut");
+    });
+    ui.shot("done");
+    ui.click(summary);
+    ui.wait_until("the summary", |window, _, _| {
+        is_visible(window, summary_text)
+    });
+    ui.shot("summary");
+    ui.click(summary);
+    find_opens(&mut ui, summary_text);
 
-    // Compacting runs on the writer, then moves the session on.
-    ui.fake().hold_compaction(&old);
-    ui.click("handoff-compact");
-    ui.wait_until("the compaction", |window, _, _| {
-        is_visible(window, "handoff-compacting") && !is_visible(window, "handoff-offer")
+    // Only a reply since the last handoff makes a switch hand off again.
+    ui.send("report");
+    ui.wait_for_session("a reply on Large", |session| {
+        session.state() == &RunState::Idle
+            && matches!(session.entries().last(), Some(Entry::Agent(_)))
+            && session.entries().len() > first + 1
     });
-    ui.wait_for_session("the compaction on the writer", |session| {
-        on(session, &writer) && session.state().is_busy()
+    ui.fake()
+        .script_handoff(&key.id, NextHandoff::Fails("rate limited".to_owned()));
+    pick(&mut ui, "huge");
+    ui.wait_for_session("the handoff to fail", |session| {
+        matches!(handoffs(session).get(1), Some((_, HandoffState::Failed(_))))
     });
-    assert_eq!(stage(&mut ui), "compacting");
-    ui.shot("compacting");
-    ui.fake().finish_compaction(&old);
-    ui.wait_for_session("the model it was on", |session| {
-        on(session, &large) && !session.state().is_busy()
+    let (failed, _) = handoffs(&ui.session())[1];
+    let notice = id(format!("handoff-{failed}"));
+    let retry = id(format!("handoff-{failed}-retry"));
+    // The composer shows the model it keeps once the refusal is in, and
+    // the notice says why, with no alert above the composer too.
+    ui.wait_until("Retry, and the refusal", |window, _, _| {
+        is_usable(window, retry)
+            && label_of(window, "config-panel").is_some_and(|label| label.starts_with("Large"))
+            && !is_visible(window, "session-error")
     });
-    ui.wait_until("what happened", |window, _, _| {
-        is_visible(window, "handoff-moved") && !is_visible(window, "handoff-compacting")
-    });
-    ui.shot("moved");
-    // Gone at the next prompt.
-    ui.send("figures");
-    ui.wait_until("the outcome to go", |window, _, _| {
-        !is_visible(window, "handoff-moved")
-    });
-    ui.wait_for_session("the reply", |session| !session.state().is_busy());
+    assert_eq!(
+        ui.label(notice).as_deref(),
+        Some("Couldn't hand off to Huge: rate limited · still on Large")
+    );
+    assert!(
+        runs_on(&ui.session(), "large"),
+        "a failed handoff keeps the model"
+    );
+    ui.shot("failed");
 
-    // A compaction that removes nothing keeps the session on the writer,
-    // from the Context surface's line as from the card.
-    ui.fake().reason_with(&old, WRITER);
-    ui.fake().compact_without_shortening(&old);
-    pick_model(&mut ui, "small");
-    ui.wait_until("the context's offer", |window, _, _| {
-        is_usable(window, "context-compact-first")
+    // A switch refused before any handoff began shows its refusal: the
+    // failure on screen is another's.
+    let unsaved = "could not switch the model: the last compaction isn't saved";
+    ui.fake()
+        .script_handoff(&key.id, NextHandoff::Refused(unsaved.to_owned()));
+    ui.click(retry);
+    ui.wait_until("the refusal", |window, _, _| {
+        is_visible(window, "session-error")
     });
-    ui.click("context-compact-first");
-    ui.wait_until("the session kept", |window, _, _| {
-        is_visible(window, "handoff-kept")
-    });
-    ui.wait_for_session("the writer", |session| {
-        on(session, &writer) && !session.state().is_busy()
-    });
-    ui.shot("kept");
+    assert_eq!(handoffs(&ui.session()).len(), 2, "no handoff began");
+    ui.shot("refused");
 
-    // Switching anyway goes without the blocks, which aren't offered
-    // again.
-    ui.click("handoff-switch-anyway");
-    ui.wait_for_session("the model it was on", |session| on(session, &small));
-    pick_model(&mut ui, "large");
-    settled(&mut ui);
-    assert_eq!(stage(&mut ui), "quiet", "the blocks are gone without");
+    ui.click(retry);
+    ui.wait_for_session("the retried handoff", |session| {
+        matches!(handoffs(session).get(2), Some((_, HandoffState::Done(_))))
+            && runs_on(session, "huge")
+    });
+    ui.wait_until("Retry gone from the older failure", |window, _, _| {
+        is_visible(window, notice) && !is_visible(window, retry)
+    });
+    assert_eq!(
+        ui.label(notice).as_deref(),
+        Some("Couldn't hand off to Huge: rate limited · still on Large"),
+        "an older failure names the model it kept then"
+    );
+}
 
-    // Stopped, the compaction keeps the writer and says nothing.
-    ui.fake().reason_with(&old, ("fake", "small"));
-    pick_model(&mut ui, "huge");
-    ui.wait_until("the offer", |window, _, _| {
-        is_visible(window, "handoff-offer")
+/// A handoff that moved the permission mode to a stricter one says so
+/// under the rule, from and to, and the session runs in the new mode.
+#[test]
+fn a_handoff_names_the_mode_it_moved_to() {
+    let mut ui = Harness::start("handoff-mode", Script::default());
+    new_session_with(&mut ui, "report");
+    ui.wait_for_session("the reply", |session| session.state() == &RunState::Idle);
+    let key = active_key(&mut ui);
+    let was = ui
+        .session()
+        .options()
+        .and_then(|options| options.permission_mode().map(rho_ui_core::Choices::current))
+        .expect("the session has a mode");
+    ui.fake().hand_off_model_changes(&key.id);
+    ui.fake()
+        .script_handoff(&key.id, NextHandoff::MovesMode(PermissionMode::Plan));
+    pick(&mut ui, "large");
+    ui.wait_for_session("the handoff to finish", |session| {
+        matches!(handoffs(session)[..], [(_, HandoffState::Done(_))])
+            && session
+                .options()
+                .and_then(|options| options.permission_mode())
+                .is_some_and(|modes| modes.current() == PermissionMode::Plan)
     });
-    ui.fake().hold_compaction(&old);
-    ui.click("handoff-compact");
-    ui.wait_for_session("the compaction on the writer", |session| {
-        on(session, &small) && session.state().is_busy()
-    });
-    ui.click("handoff-stop");
-    ui.wait_for_session("the turn to stop", |session| !session.state().is_busy());
-    ui.wait_until("the card to go", |window, _, _| {
-        !is_visible(window, "handoff-compacting")
-    });
-    assert_eq!(stage(&mut ui), "quiet");
-    assert!(on(&ui.session(), &small), "it stays on the writer");
-
-    // Closed, the card continues without the blocks, and doesn't offer
-    // them again.
-    pick_model(&mut ui, "large");
-    ui.wait_until("the offer", |window, _, _| {
-        is_visible(window, "handoff-offer")
-    });
-    ui.click("handoff-close");
-    pick_model(&mut ui, "huge");
-    settled(&mut ui);
-    assert_eq!(stage(&mut ui), "quiet", "the blocks are gone without");
+    let (ix, _) = handoffs(&ui.session())[0];
+    let mode = id(format!("handoff-{ix}-mode"));
+    ui.wait_until("the mode line", |window, _, _| is_visible(window, mode));
+    assert_eq!(
+        ui.label(mode).as_deref(),
+        Some(format!("{} → Plan", was.label()).as_str())
+    );
+    ui.shot("mode");
 }

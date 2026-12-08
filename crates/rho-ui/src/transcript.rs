@@ -22,11 +22,13 @@
 
 mod child_card;
 pub(crate) mod find;
+mod handoff;
 pub(crate) mod moves;
 mod older;
 mod outputs;
 mod viewport;
 
+pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, ModelLabels};
 pub(crate) use viewport::Viewport;
 
 use std::{
@@ -54,17 +56,18 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, rems, AnyElement, App, AppContext as _, ClipboardItem, ElementId, Entity,
+    div, px, rems, AnyElement, App, AppContext as _, ClipboardItem, ElementId, Entity, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Handoff, HandoffState, Row,
-    SessionId, Step, Timeline, ToolContent, TurnChange, TurnClock, TurnInstant, TurnState,
-    UserMessage,
+    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Handoff, HandoffState, ModelOptions,
+    ModelRef, Row, SessionId, Step, Timeline, ToolContent, TurnChange, TurnClock, TurnInstant,
+    TurnState, UserMessage,
 };
 
 use crate::design::CONTENT_WIDTH;
+use crate::session_settings::Availability;
 use crate::{
     attachments::Preview,
     figures,
@@ -246,7 +249,8 @@ pub(crate) enum Action {
     Fold { row: usize, fold: Fold },
     /// Open or fold a finished turn's working.
     Worked { turn: usize },
-    /// Open or close card `entry`'s body under its row on the rail.
+    /// Open or close card `entry`'s body under its row on the rail, or
+    /// handoff `entry`'s summary under its notice.
     Card { entry: usize },
     /// Unfold the folded cards of the run that card `entry` opens.
     Unfold { entry: usize },
@@ -267,6 +271,8 @@ pub(crate) struct Handlers {
     pub(crate) retry_older: RetryHandler,
     /// A deferred item's Retry, for every failed one.
     pub(crate) retry_outputs: OutputRetry,
+    /// The latest handoff's Retry, once it failed.
+    pub(crate) retry_handoff: HandoffRetry,
 }
 
 /// Builds the content of the scroller's item at a [`Place`]:
@@ -319,7 +325,8 @@ pub(crate) struct Transcript {
     items: Rc<RefCell<Items>>,
     /// Per row: whether a work row lists its steps.
     steps: Vec<Disclosure>,
-    /// Per entry: whether a step shows its details, or a card its body.
+    /// Per entry: whether a step shows its details, a card its body, or
+    /// a handoff its summary.
     details: Vec<Disclosure>,
     /// The runs of cards the user unfolded, by their first card's entry:
     /// one opened stays open.
@@ -381,6 +388,14 @@ pub(crate) struct Transcript {
     /// How the entries of the last [`Self::sync`] came, or `Replay` since a
     /// rebuild ([`Self::truncate`]).
     feed: Feed,
+    /// The session's models, which its handoffs name the models they move
+    /// between by ([`Self::set_handoffs`]).
+    models: Option<ModelOptions>,
+    /// The session's latest handoff, by its entry's index.
+    latest_handoff: Option<usize>,
+    /// The failed handoff that offers Retry, by its entry's index, and the
+    /// model Retry hands off to.
+    retry: Option<(usize, ModelRef)>,
 }
 
 /// How a [`Transcript::sync`]'s entries come: in a replay of the session's
@@ -428,6 +443,41 @@ impl Transcript {
             older: Older::None,
             entered: None,
             feed: Feed::Replay,
+            models: None,
+            latest_handoff: None,
+            retry: None,
+        }
+    }
+
+    /// Takes what the session's handoff notices show: its `models`, as its
+    /// options list them, which name a handoff's sides and the model it
+    /// stays on, and whether its `settings` may change, which a failed
+    /// one's Retry does. A notice whose names or
+    /// Retry change is measured again.
+    pub(crate) fn set_handoffs(
+        &mut self,
+        models: Option<&ModelOptions>,
+        settings: Availability,
+        entries: &[Entry],
+        cx: &mut App,
+    ) {
+        let retry = (settings == Availability::Enabled)
+            .then(|| handoff::retry(entries, models.map(ModelOptions::current)))
+            .flatten();
+        let latest = handoff::latest(entries).map(|(ix, _)| ix);
+        let named = self.models.as_ref() == models;
+        if named && self.retry == retry && self.latest_handoff == latest {
+            return;
+        }
+        if !named {
+            self.models = models.cloned();
+        }
+        self.latest_handoff = latest;
+        self.retry = retry;
+        for (ix, entry) in entries.iter().enumerate() {
+            if let (Entry::Handoff(_), Some(row)) = (entry, self.timeline.row_of(ix)) {
+                self.remeasure(row..row + 1, cx);
+            }
         }
     }
 
@@ -681,7 +731,7 @@ impl Transcript {
     fn scan(&self, ix: usize, entries: &[Entry], cx: &mut App) {
         let settled = self.is_settled(ix, entries);
         match entries.get(ix) {
-            Some(entry @ (Entry::User(_) | Entry::Agent(_))) if settled => {
+            Some(entry @ (Entry::User(_) | Entry::Agent(_) | Entry::Handoff(_))) if settled => {
                 let parts = markdown_parts(entry);
                 self.links
                     .update(cx, |links, cx| links.scan(ix, &parts, cx));
@@ -1467,6 +1517,7 @@ impl Transcript {
                         .collect();
                     wake_line(*entry, wake.returned(), &titles, cx)
                 }
+                Entry::Handoff(handoff) => self.render_handoff(*entry, handoff, handlers, cx),
                 Entry::Child(call) => {
                     let excerpt = self
                         .excerpts
@@ -1528,6 +1579,31 @@ impl Transcript {
 }
 
 impl Transcript {
+    /// Handoff `ix`'s notice, `handoff`.
+    fn render_handoff(
+        &self,
+        ix: usize,
+        handoff: &Handoff,
+        handlers: &Handlers,
+        cx: &App,
+    ) -> AnyElement {
+        handoff::Notice {
+            ix,
+            handoff,
+            labels: ModelLabels::new(self.models.as_ref()),
+            summary: self.text(ix, 0),
+            shows: self.details.get(ix).copied().unwrap_or(Disclosure::Folded),
+            latest: self.latest_handoff == Some(ix),
+            again: (self.retry.as_ref())
+                .filter(|(at, _)| *at == ix)
+                .map(|(_, model)| model),
+            links: &self.links,
+            act: &handlers.act,
+            retry: &handlers.retry_handoff,
+        }
+        .render(cx)
+    }
+
     /// The run of cards at `row`, placed once, then looked up until the
     /// run changes.
     fn placed(&self, row: usize, entries: &[Entry]) -> PlacedRun {
@@ -1766,10 +1842,16 @@ fn markdown_parts(entry: &Entry) -> Vec<&str> {
         Entry::Agent(message) => return parts::split(message.text()),
         Entry::User(message) => Some(message.text()).filter(|text| !text.is_empty()),
         Entry::Notice(notice) => notice.description(),
-        Entry::Thought(_)
+        // Only a handoff that completed shows its summary.
+        Entry::Handoff(Handoff {
+            moves,
+            state: HandoffState::Done(_),
+            ..
+        }) => moves.summary.as_deref(),
+        Entry::Handoff(_)
+        | Entry::Thought(_)
         | Entry::Tool(_)
         | Entry::Compaction(_)
-        | Entry::Handoff(_)
         | Entry::Surface(_)
         | Entry::Child(_)
         | Entry::Wake(_) => None,
@@ -1793,18 +1875,45 @@ fn compaction_divider(ix: usize, compaction: Compaction, cx: &App) -> AnyElement
             usage::tokens(after.tokens),
         )
     };
-    let rule = || Separator::horizontal_dashed().flex_1().min_w_4();
-    h_flex()
+    let mark = Icon::new(Lucide::FoldVertical)
+        .xsmall()
+        .flex_shrink_0()
+        .into_any_element();
+    div()
         .id(SharedString::from(format!("compaction-{ix}")))
         .test_support()
         .aria_label(label.clone())
         .w_full()
+        .child(divider(mark, label, None, cx.theme().muted_foreground))
+        .into_any_element()
+}
+
+/// A dashed rule across the transcript in `color`, with `mark`, one line
+/// of `label`, and maybe a `button` in its middle: a compaction's divider,
+/// and a handoff's.
+fn divider(mark: AnyElement, label: String, button: Option<AnyElement>, color: Hsla) -> AnyElement {
+    let text = div().min_w_0().truncate().child(label);
+    rule_line(mark, text, button, color)
+}
+
+/// A dashed rule across the transcript in `color`, with `mark`, `text`
+/// and maybe a `button` in its middle.
+fn rule_line(
+    mark: AnyElement,
+    text: impl IntoElement,
+    button: Option<AnyElement>,
+    color: Hsla,
+) -> AnyElement {
+    let rule = || Separator::horizontal_dashed().flex_1().min_w_4();
+    h_flex()
+        .w_full()
         .gap_2()
         .text_xs()
-        .text_color(cx.theme().muted_foreground)
+        .text_color(color)
         .child(rule())
-        .child(Icon::new(Lucide::FoldVertical).xsmall().flex_shrink_0())
-        .child(div().min_w_0().truncate().child(label))
+        .child(mark)
+        .child(text)
+        .children(button)
         .child(rule())
         .into_any_element()
 }
@@ -2037,16 +2146,10 @@ fn render_message(
                 .into_any_element()
         }
         Entry::Agent(message) => reply_part(ix, message.arrived(), shown, offer, cx),
-        // For now, a handoff that finished draws as the compaction it is,
-        // and a running or failed one not at all.
-        Entry::Compaction(compaction)
-        | Entry::Handoff(Handoff {
-            state: HandoffState::Done(compaction),
-            ..
-        }) => compaction_divider(ix, *compaction, cx),
+        Entry::Compaction(compaction) => compaction_divider(ix, *compaction, cx),
         // The timeline puts thoughts and tools in work rows, never message
-        // rows, and the transcript draws notices, surfaces, children and
-        // wakes itself. A running or failed handoff draws nothing yet.
+        // rows, and the transcript draws notices, handoffs, surfaces,
+        // children and wakes itself.
         Entry::Thought(_)
         | Entry::Tool(_)
         | Entry::Notice(_)

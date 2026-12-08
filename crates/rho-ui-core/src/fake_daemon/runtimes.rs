@@ -363,12 +363,8 @@ fn change_needs(engine: AgentRuntime, change: &SessionChange) -> Option<SessionC
     use SessionCapability as Needs;
     use SessionChange as Change;
     Some(match change {
-        Change::Model { model, .. } | Change::ModelAfterCompaction { model, .. }
-            if model_runtime(model) != engine =>
-        {
-            Needs::SwitchRuntime
-        }
-        Change::Model { .. } | Change::ModelAfterCompaction { .. } => Needs::SwitchModel,
+        Change::Model { model, .. } if model_runtime(model) != engine => Needs::SwitchRuntime,
+        Change::Model { .. } => Needs::SwitchModel,
         Change::Reasoning { .. } | Change::FastMode { .. } | Change::ModelCatalog => {
             Needs::ModelSettings
         }
@@ -573,10 +569,6 @@ impl State {
         let Some(engine) = self.sessions.get(id.as_str()).map(FakeSession::engine) else {
             return Ok(());
         };
-        // rho's switch back after a `/compact` belongs to its compaction too.
-        if matches!(change, SessionChange::ModelAfterCompaction { .. }) {
-            require(engine, SessionCapability::Compact)?;
-        }
         change_needs(engine, change).map_or(Ok(()), |needs| require(engine, needs))
     }
 }

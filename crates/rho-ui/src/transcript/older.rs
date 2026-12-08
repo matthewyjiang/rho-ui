@@ -88,6 +88,15 @@ impl Transcript {
         for diff in &mut self.diffs {
             diff.entry += added;
         }
+        // The latest handoff stays the latest; with none before, the page
+        // may hold one.
+        self.latest_handoff = match self.latest_handoff {
+            Some(ix) => Some(ix + added),
+            None => super::handoff::latest(entries).map(|(ix, _)| ix),
+        };
+        if let Some((ix, _)) = &mut self.retry {
+            *ix += added;
+        }
         for body in &mut self.bodies {
             let entry = body.entry + added;
             body.moved(entry, self.timeline.row_of(entry));

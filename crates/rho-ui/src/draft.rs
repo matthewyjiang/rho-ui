@@ -714,7 +714,7 @@ impl DraftView {
             }
             // A message sent meanwhile waits for another Send: the session
             // would run on settings the user didn't pick.
-            SettingsEvent::Failed(message) => {
+            SettingsEvent::Failed { message, .. } => {
                 self.error = Some(message.clone());
                 self.queued = false;
                 self.in_checkout = false;

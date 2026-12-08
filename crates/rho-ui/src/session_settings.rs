@@ -57,9 +57,9 @@ use gpui_kit::{
 };
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
-    Capability, Choices, Daemon, Engine, Kind, ModelChoice, ModelRef, OptionChange, PermissionMode,
-    Runtime, RuntimeInfo, RuntimeModels, SessionId, SessionOptions, StartedSessionChange,
-    StartedSessionDefaults, CONVERSATION_MODEL,
+    Capability, Choices, Daemon, DaemonError, Engine, Kind, ModelChoice, ModelRef, OptionChange,
+    PermissionMode, Runtime, RuntimeInfo, RuntimeModels, SessionId, SessionOptions,
+    StartedSessionChange, StartedSessionDefaults, CONVERSATION_MODEL,
 };
 
 use crate::auths::{Auths, Read};
@@ -103,8 +103,12 @@ pub(crate) enum SettingsEvent {
     /// of the choice as an event.
     Changed(SessionOptions),
     /// The daemon refused it, in these words; the controls show the old
-    /// values again.
-    Failed(String),
+    /// values again. `handoff` is a model switch it refused as a handoff,
+    /// whose failure the transcript may show too.
+    Failed {
+        message: String,
+        handoff: Option<RefusedHandoff>,
+    },
     /// In a draft, the user picked a model of another runtime: open the
     /// draft's session again on `runtime`, then switch it to `model`, or
     /// leave it on the runtime's default with `None`.
@@ -112,6 +116,14 @@ pub(crate) enum SettingsEvent {
         runtime: Runtime,
         model: Option<ModelRef>,
     },
+}
+
+/// A model switch the daemon refused with `HandoffFailed`: the handoff to
+/// `to` failed or never began, as `why` says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RefusedHandoff {
+    pub(crate) to: ModelRef,
+    pub(crate) why: String,
 }
 
 /// Whose model the panel's list picks.
@@ -788,6 +800,10 @@ impl SessionSettings {
         let daemon = self.daemon.clone();
         let session = self.session.clone();
         let name = setting_name(&change);
+        let model = match &change {
+            Change::Own(OptionChange::Model(model)) => Some(model.clone()),
+            _ => None,
+        };
         cx.spawn_in(window, async move |this, cx| {
             // A change to the sessions it starts is answered with the
             // session's own options, unchanged; what the panel shows stays
@@ -810,9 +826,17 @@ impl SessionSettings {
                         // What the daemon still has shows again.
                         this.changes.answered(Answer::Refused);
                         this.reshow(window, cx);
-                        cx.emit(SettingsEvent::Failed(format!(
-                            "Couldn't change {name}: {error}"
-                        )));
+                        let handoff = match (&error, model) {
+                            (DaemonError::HandoffFailed(why), Some(to)) => Some(RefusedHandoff {
+                                to,
+                                why: why.clone(),
+                            }),
+                            _ => None,
+                        };
+                        cx.emit(SettingsEvent::Failed {
+                            message: format!("Couldn't change {name}: {error}"),
+                            handoff,
+                        });
                     }
                 }
                 this.send_next(window, cx);

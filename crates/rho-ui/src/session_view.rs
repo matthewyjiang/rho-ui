@@ -50,7 +50,6 @@
 //! keeps each session's ended work ([`Session::ended_background`]).
 
 mod find_bar;
-mod handoff;
 mod header_menu;
 mod history;
 mod older;
@@ -89,9 +88,10 @@ use gpui_kit::{
 use rho_ui_core::{
     surface::SurfaceAction, Answer, Answered, Attached, Attachment, BackgroundId, BackgroundKind,
     BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
-    DaemonError, Delay, Entry, InputId, JobActivity, Kind, Location, Prompt, PromptKey,
-    PullRequestId, Run, RunState, Runtime, Session, SessionId, SessionUpdate, SteerId,
-    SurfaceActionError, TurnChange, TurnId, TurnInstant, TurnState, Unsteered,
+    DaemonError, Delay, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions,
+    ModelRef, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session, SessionId,
+    SessionOptions, SessionUpdate, SteerId, SurfaceActionError, TurnChange, TurnId, TurnInstant,
+    TurnState, Unsteered,
 };
 
 use self::find_bar::FindBar;
@@ -121,14 +121,14 @@ use crate::{
     rho_settings::RhoSettings,
     right_panel::{PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, NEW_SESSION, UNTITLED},
-    session_settings::{Availability, Scope, SessionSettings, SettingsEvent, Turn},
+    session_settings::{Availability, RefusedHandoff, Scope, SessionSettings, SettingsEvent, Turn},
     sidebar::SidebarView,
     sign_in::SignInSlot,
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
     transcript::{
-        find::Direction, ActionHandler, Feed, Handlers, ItemContent, Linked, LinkedPr, MoveHandler,
-        RetryHandler, Transcript,
+        find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
+        Linked, LinkedPr, ModelLabels, MoveHandler, RetryHandler, Transcript,
     },
     usage::UsageRing,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure},
@@ -354,6 +354,9 @@ pub(crate) struct SessionView {
     hint: SharedString,
     /// A request failed outside a turn, such as a settings change.
     error: Option<String>,
+    /// The model switch refused as a handoff whose error shows, with the
+    /// error, until the transcript says why ([`Self::drop_explained_error`]).
+    refused_handoff: Option<(String, RefusedHandoff)>,
     /// The surfaces the session's `ui` calls showed.
     surfaces: Surfaces,
     /// Whether the agent's todo list above the composer is open.
@@ -379,9 +382,9 @@ pub(crate) struct SessionView {
     mcp: Option<Entity<McpStatus>>,
     /// Redraws "Working for" while a turn runs.
     _tick: Task<()>,
-    /// What its model can't read of the conversation, and the handoff to
-    /// the model that wrote it; see [`handoff`].
-    handoff: handoff::Handoff,
+    /// The session's model as the view last saw it, which
+    /// [`SessionEvent::ModelChanged`] follows.
+    model: Option<ModelRef>,
     /// The session's conversation tree, and the moves along it that its
     /// messages offer; see [`history`].
     history: history::History,
@@ -496,6 +499,7 @@ impl SessionView {
             kind: Kind::Session,
             hint: Kind::Session.placeholder().into(),
             error: None,
+            refused_handoff: None,
             surfaces: Surfaces::default(),
             plan: Disclosure::default(),
             selected: None,
@@ -508,7 +512,7 @@ impl SessionView {
             title_fit,
             mcp: None,
             _tick: Self::tick(cx),
-            handoff: handoff::Handoff::default(),
+            model: None,
             history: history::History::default(),
         };
         view.sync_link_dirs(cx);
@@ -853,6 +857,11 @@ impl SessionView {
     /// Where the session's newest browser call acted on its page.
     pub(crate) fn browser_mark(&self) -> Option<rho_ui_core::BrowserMark<'_>> {
         self.session.browser_mark()
+    }
+
+    /// The names the session's models go by, as its options list them.
+    pub(crate) fn model_labels(&self) -> ModelLabels<'_> {
+        ModelLabels::new(self.session.options().map(SessionOptions::model))
     }
 
     /// The session, and the machine it is on.
@@ -1382,9 +1391,6 @@ impl SessionView {
     /// Puts `prompt` back in the composer, before anything typed or pasted
     /// since.
     fn give_back(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.handoff_unsent(&prompt) {
-            return;
-        }
         self.composer
             .update(cx, |composer, cx| composer.give_back(prompt, window, cx));
     }
@@ -1509,7 +1515,8 @@ impl SessionView {
         self.stopping
             .retain(|id| work.iter().any(|work| work.id() == id && work.can_stop()));
         self.report_live(cx);
-        self.check_handoff(cx);
+        self.follow_model(cx);
+        self.drop_explained_error();
         cx.notify();
         if matches!(self.loading, Loading::Ready) {
             if let Some(prompt) = self.opening.take() {
@@ -1519,6 +1526,49 @@ impl SessionView {
         self.send_held(window, cx);
         self.discard_when_idle(cx);
         self.read_history(window, cx);
+    }
+
+    /// Follows the session's models: tells the app when the session moved
+    /// to another, and gives the transcript's handoff notices the names
+    /// they go by and whether a failed one may offer Retry.
+    fn follow_model(&mut self, cx: &mut Context<'_, Self>) {
+        let models = self.session.options().map(SessionOptions::model);
+        let settings = self.settings_allowed();
+        (self.transcript).set_handoffs(models, settings, self.session.entries(), cx);
+        let Some(model) = models.map(ModelOptions::current) else {
+            return;
+        };
+        if self.model.as_ref() != Some(model) && self.model.replace(model.clone()).is_some() {
+            cx.emit(SessionEvent::ModelChanged);
+        }
+    }
+
+    /// Drops the error of a model switch refused as a handoff once the
+    /// transcript shows the failure that explains it: the session's latest
+    /// handoff, to the model the switch was for, failed for a reason the
+    /// refusal gives, as Rho words it. Until then, and for a switch
+    /// refused before any handoff began, the error shows. The refusal and
+    /// the handoff's end can come in either order.
+    fn drop_explained_error(&mut self) {
+        let Some((message, refused)) = &self.refused_handoff else {
+            return;
+        };
+        // Another error took its place, or it was dismissed.
+        if self.error.as_ref() != Some(message) {
+            self.refused_handoff = None;
+            return;
+        }
+        let shown = latest_handoff(self.session.entries()).is_some_and(|(_, handoff)| {
+            handoff.moves.to.model.as_ref() == Some(&refused.to)
+                && matches!(
+                    &handoff.state,
+                    HandoffState::Failed(why) if !why.is_empty() && refused.why.contains(why.as_str())
+                )
+        });
+        if shown {
+            self.error = None;
+            self.refused_handoff = None;
+        }
     }
 
     /// Tells the app when what the sidebar shows of it changed, and once a
@@ -1626,7 +1676,6 @@ impl SessionView {
         }
         self.outgoing = Some(Outgoing::Sent);
         self.error = None;
-        self.handoff_prompted();
         // A new session's attach may still be on its way, as when the first
         // message goes at once; `after_change` then takes the state for
         // history. The turn this prompt starts is the next one all the
@@ -1649,7 +1698,6 @@ impl SessionView {
                 match result {
                     Ok(turn) => {
                         this.session.turn_began(&turn);
-                        this.handoff_began(&prompt, window, cx);
                         if !this.prompted {
                             this.prompted = true;
                             cx.emit(SessionEvent::Saved);
@@ -1881,7 +1929,6 @@ impl SessionView {
         if !self.is_busy() || !self.holds() {
             return;
         }
-        self.handoff_stopping();
         // A prompt waiting for the daemon to come back hasn't run here: it
         // goes back in the composer.
         if matches!(self.outgoing, Some(Outgoing::Waiting { .. })) {
@@ -2127,15 +2174,20 @@ impl SessionView {
         }
     }
 
-    /// Shows the session's settings, changeable once the session is open,
-    /// and offers its commands and skills in the composer.
-    fn sync_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // A subagent's session takes settings once the view holds it.
-        let allowed = if matches!(self.loading, Loading::Ready) && self.holds() {
+    /// Whether the session's settings may change: once it is loaded, and a
+    /// subagent's once the view holds it.
+    fn settings_allowed(&self) -> Availability {
+        if matches!(self.loading, Loading::Ready) && self.holds() {
             Availability::Enabled
         } else {
             Availability::Disabled
-        };
+        }
+    }
+
+    /// Shows the session's settings, changeable once the session is open,
+    /// and offers its commands and skills in the composer.
+    fn sync_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let allowed = self.settings_allowed();
         let turn = if self.session.state().is_busy() {
             Turn::UnderWay
         } else {
@@ -2293,7 +2345,11 @@ impl SessionView {
                 self.error = None;
                 self.session.set_options(options.clone());
             }
-            SettingsEvent::Failed(message) => self.error = Some(message.clone()),
+            SettingsEvent::Failed { message, handoff } => {
+                self.error = Some(message.clone());
+                self.refused_handoff = handoff.clone().map(|refused| (message.clone(), refused));
+                self.drop_explained_error();
+            }
             // An open session's runtime is fixed: its picker offers no
             // other runtime's models.
             SettingsEvent::Runtime { .. } => {}
@@ -2302,7 +2358,7 @@ impl SessionView {
         // A prompt that waited for the settings goes once they're answered,
         // and back in the composer if the daemon refused one: its turn
         // would run on settings the user didn't pick.
-        if matches!(event, SettingsEvent::Failed(_)) {
+        if matches!(event, SettingsEvent::Failed { .. }) {
             self.give_back_waiting(window, cx);
         } else {
             self.send_waiting(window, cx);
@@ -2588,7 +2644,6 @@ impl SessionView {
                         .as_ref()
                         .and_then(|slot| slot.card(self.session.auth(), cx)),
                 )
-                .children(self.render_handoff(cx))
                 .when_some(self.card.as_ref(), |this, (card, _)| {
                     // At most a share of the view, so the transcript keeps a
                     // strip of what led to the request; its middle scrolls.
@@ -2800,9 +2855,18 @@ impl SessionView {
                 let _ = view.update(cx, |this, cx| this.retry_older(window, cx));
             })
         };
+        let retry_outputs: OutputRetry = {
+            let view = view.clone();
+            Rc::new(move |window, cx| {
+                let _ = view.update(cx, |this, cx| this.retry_outputs(window, cx));
+            })
+        };
         let view = view.clone();
-        let retry_outputs: OutputRetry = Rc::new(move |window, cx| {
-            let _ = view.update(cx, |this, cx| this.retry_outputs(window, cx));
+        let retry_handoff: HandoffRetry = Rc::new(move |model, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.settings
+                    .update(cx, |settings, cx| settings.choose_model(model, window, cx));
+            });
         });
         Handlers {
             act,
@@ -2810,6 +2874,7 @@ impl SessionView {
             moves,
             retry_older,
             retry_outputs,
+            retry_handoff,
         }
     }
 

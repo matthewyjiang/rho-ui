@@ -170,14 +170,7 @@
 //!   before to its after, and answers saying so, as rho does; as with
 //!   rho, a reset after the turn replays the compaction alone. The prompt
 //!   "long" reads a file, compacts the same automatically, reads it again,
-//!   and answers. [`FakeDaemon::compact_without_shortening`] makes it
-//!   remove nothing, and [`FakeDaemon::hold_compaction`] makes the next
-//!   one wait, compacting, for [`FakeDaemon::finish_compaction`].
-//! - [`FakeDaemon::reason_with`] gives a session reasoning blocks a model
-//!   wrote, which its provider-context report leaves out while it runs on
-//!   another, until a "/compact" shortens the conversation. As rho does,
-//!   `model_after_compaction` waits for the turn under way, then switches
-//!   only if the last prompted turn is a "/compact" that shortened it.
+//!   and answers.
 //! - The prompt "flaky" sets a plan of three steps, one done, one under
 //!   way and one to do, then streams half an answer that the provider
 //!   discards, and waits 30 s to retry, rate limited. The turn runs on
@@ -408,6 +401,7 @@ mod children;
 mod origins;
 pub use children::{AGENTS_SESSION, AGENTS_SESSION_TITLE};
 mod agents;
+mod compact;
 mod config;
 mod config_files;
 mod configured;
@@ -417,7 +411,6 @@ mod ended;
 pub use ended::{AWAY_PROCESS, LOST_PROCESS};
 mod forge;
 mod git;
-mod handoff;
 mod history;
 mod hold;
 mod hooks_files;
@@ -2631,8 +2624,6 @@ struct FakeSession {
     parent: Option<String>,
     /// The actions clients sent on its surfaces.
     surface_actions: Vec<SessionSurfaceActionParams>,
-    /// Its reasoning, and how its `/compact`s and `model_after_compaction` go.
-    handoff: handoff::Handoff,
     /// Whether its model changes hand off, and how.
     model_handoffs: model_handoff::ModelHandoffs,
     /// Its conversation tree, once a test set one.
@@ -2721,7 +2712,6 @@ impl FakeSession {
             fork_of: None,
             parent: None,
             surface_actions: Vec::new(),
-            handoff: handoff::Handoff::default(),
             model_handoffs: model_handoff::ModelHandoffs::default(),
             tree: tree::FakeTree::default(),
             browser: None,
@@ -3205,30 +3195,6 @@ impl FakeSession {
         });
     }
 
-    /// Runs the turn of the prompt "/compact" as rho does: the compaction,
-    /// then a reply that says again what it did, a command's answer. As
-    /// rho's, its prompt and reply are saved in no row, so once the turn
-    /// ends a reset replays the compaction alone.
-    fn compact(&mut self, turn: Turn, echo: SessionEvent) {
-        let compaction = CompactionId::new(format!("c-{}", turn.id));
-        let SessionEvent::UserMessage { message, .. } = &echo else {
-            unreachable!("a prompt's echo is its user message: {echo:?}");
-        };
-        self.unreplayed.push(message.clone());
-        self.turn = Some(turn);
-        self.state(JobState::Running);
-        self.publish(echo);
-        self.publish(SessionEvent::Compaction {
-            id: compaction.clone(),
-            status: CompactionStatus::Started {
-                trigger: Some(CompactionTrigger::Command),
-            },
-        });
-        if !self.holds_compaction(&compaction) {
-            self.finish_compact(compaction);
-        }
-    }
-
     /// Runs the turn of the prompt "long", one whose context fills: a read,
     /// an automatic compaction, another read, and an answer.
     fn long(&mut self, turn: Turn, echo: SessionEvent) {
@@ -3461,7 +3427,6 @@ impl FakeSession {
             state: self.activity(),
         });
         self.apply_held_started();
-        self.apply_held_handoffs();
         self.run_waiting_handoffs();
     }
 
