@@ -376,8 +376,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
     Ok(LaunchConfig {
         workspace,
         local: Targets {
+            rho: Some(RhoInstall::Here {
+                rho,
+                daemon: daemon.clone(),
+            }),
             daemon,
-            rho: Some(RhoInstall::Here { rho }),
         },
         remote: Rc::new(|remote: &RemoteMachine| Some(remote.targets(&Keychain::Os))),
         keychain: Keychain::Os,
@@ -780,7 +783,8 @@ mod tests {
         assert_eq!(
             launch.local.rho,
             Some(RhoInstall::Here {
-                rho: PathBuf::from("/opt/rho/bin/rho")
+                rho: PathBuf::from("/opt/rho/bin/rho"),
+                daemon: launch.local.daemon.clone(),
             })
         );
         assert_eq!(

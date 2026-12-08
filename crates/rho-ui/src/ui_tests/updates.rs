@@ -1,12 +1,17 @@
 //! The Updates entry and dialog (`updates.rs`): rho-ui's own update and
 //! each machine's Rho installed as one run, rho-ui restarting into its own
-//! last, and a failure kept to its row. Each machine's rho is a fake: a
-//! POSIX sh script, or on Windows, where only the tests whose fake rho
-//! [`write_updatable_rho`] writes run, a batch file.
+//! last, and a failure kept to its row; this machine's Rho updated through
+//! its daemon. Each machine's rho is a fake: a POSIX sh script, or on
+//! Windows, where only the tests whose fake rho [`write_updatable_rho`]
+//! writes run, a batch file. Where a test's fake rho stands for `rho
+//! update`, its daemon is from before rho 3.11 ([`older_daemon`]), which
+//! can't update rho, so rho-ui runs that.
 
 use futures::channel::mpsc::{self, UnboundedSender};
 
 use std::{cell::Cell, rc::Rc};
+
+use rho_ui_core::fake_daemon::{FakeCheck, FakeUpdate};
 
 use crate::{app_update::FakeRelease, updates::RESTART_COUNTDOWN};
 
@@ -30,6 +35,14 @@ fn offer_app_update(
         });
     });
     (outcomes, restarts)
+}
+
+/// A fake daemon from before rho 3.11, which can't update rho.
+fn older_daemon() -> FakeDaemon {
+    FakeDaemon::start(Script {
+        host: HostMethods::Missing,
+        ..Script::default()
+    })
 }
 
 /// Writes a fake rho 3.1.0 in `dir` that offers 3.2.0 as `rho update`
@@ -99,8 +112,8 @@ fn updates_install_together_and_rho_ui_restarts_last() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
     let rho = dir.path().join("rho");
     write_gated_rho(&rho);
-    let local = FakeDaemon::start(Script::default());
-    let remote = FakeDaemon::start(Script::default());
+    let local = older_daemon();
+    let remote = older_daemon();
     let DaemonTarget::Socket(remote_socket) = remote.target() else {
         panic!("a fake daemon listens on a socket");
     };
@@ -193,7 +206,7 @@ fn a_failed_update_stays_in_its_row_and_tries_again_alone() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
     let rho = write_updatable_rho(dir.path());
     std::fs::write(dir.path().join("fail"), "").expect("the failure");
-    let daemon = FakeDaemon::start(Script::default());
+    let daemon = older_daemon();
     let machines = Machines {
         rho: Some(rho),
         ..Machines::default()
@@ -333,6 +346,114 @@ fn a_rho_older_than_rho_ui_needs_goes_with_it() {
             && together.is_some_and(|together| together.short == [MachineId::local()])
     });
     ui.shot("short");
+}
+
+/// What `rho update --check` says on a Scoop install, which `rho update`
+/// can't update: it runs from Scoop's folder, and Scoop skips an app while
+/// a program runs from it.
+const SCOOP_COMMAND: &str = "scoop update; scoop update rho";
+
+/// Writes a fake rho 3.1.0 in `dir`, installed with Scoop: its check finds
+/// 3.2.0, which it says needs a terminal ([`SCOOP_COMMAND`]); `rho update`
+/// leaves a file `updated` beside it. Returns the program.
+fn write_scoop_rho(dir: &Path) -> PathBuf {
+    let rho = dir.join("rho");
+    let check = format!(
+        r#"{{"current":"3.1.0","latest":"3.2.0","update_available":true,"method":"scoop","command":"{SCOOP_COMMAND}","needs_terminal":true}}"#
+    );
+    write_program(
+        &rho,
+        &format!(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+case $1 in
+  --version) echo "rho 3.1.0" ;;
+  update)
+    if [ "$2" = --check ]; then
+      echo '{check}'
+    else
+      touch "$dir/updated"
+    fi ;;
+esac
+"#
+        ),
+    );
+    rho
+}
+
+/// Opens rho-ui on a fake daemon that finds Rho 3.2.0 out, which it
+/// installs unattended, and updates as `update` says, with this machine's
+/// Rho a Scoop install ([`write_scoop_rho`]) in `dir`. Waits for the
+/// Updates entry.
+fn open_on_scoop(name: &'static str, dir: &Path, update: FakeUpdate) -> Harness {
+    let rho = write_scoop_rho(dir);
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.answer_update_checks(FakeCheck::Latest("3.2.0".to_owned()));
+    daemon.answer_updates(update);
+    let machines = Machines {
+        rho: Some(rho),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with(name, daemon.target(), Some(daemon), machines);
+    ui.wait_until("the update offer", |window, _, _| {
+        is_visible(window, "updates-entry")
+    });
+    ui
+}
+
+/// This machine's Rho updates through its daemon, which installs
+/// unattended what `rho update` can't, as on Scoop: the daemon's check
+/// makes the offer Update rather than a command, the daemon runs the
+/// update, and rho-ui connects to the daemon it restarts into. `rho
+/// update` never runs.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn this_machines_rho_updates_through_its_daemon() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let update = FakeUpdate::installs("3.2.0", &["'rho' (3.2.0) was installed successfully!"]);
+    let mut ui = open_on_scoop("update-local-daemon", dir.path(), update);
+    let local = MachineId::local();
+    let row = UpdateItem::Rho(local.clone());
+    open_updates(&mut ui);
+    ui.wait_until("Update, not a command", move |window, cx, app| {
+        matches!(row_state(app, &row, cx), Some(RowState::Available))
+            && !is_visible(window, "copy-rho-update-local")
+    });
+    ui.shot("offered");
+    let restarts = ui.fake().restarts();
+    ui.click("updates-update");
+    ui.wait_for_daemon("the daemon's update, and its restart", |daemon| {
+        daemon.updates() == 1 && daemon.restarts() == restarts + 1
+    });
+    connected(&mut ui, &local);
+    ui.wait_until("nothing more to update", |_, cx, app| {
+        app.rho_offer(&MachineId::local(), cx).is_none()
+    });
+    assert!(!dir.path().join("updated").exists(), "rho update never ran");
+    ui.shot("updated");
+}
+
+/// An update this machine's daemon finds it can't run unattended, as while
+/// a program runs from Scoop's folder, shows the command that installs it
+/// in a terminal; `rho update` doesn't run in its place.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn an_update_this_machines_daemon_cant_run_shows_its_command() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let update = FakeUpdate::needs_terminal("3.2.0", SCOOP_COMMAND);
+    let mut ui = open_on_scoop("update-local-terminal", dir.path(), update);
+    open_updates(&mut ui);
+    ui.click("updates-update");
+    let row = UpdateItem::Rho(MachineId::local());
+    ui.wait_until("the command to run", move |window, cx, app| {
+        matches!(
+            row_state(app, &row, cx),
+            Some(RowState::InTerminal { command }) if command == SCOOP_COMMAND
+        ) && is_visible(window, "copy-rho-update-local")
+    });
+    assert_eq!(ui.fake().updates(), 1, "the daemon was asked");
+    assert!(!dir.path().join("updated").exists(), "rho update never ran");
+    ui.shot("in-terminal");
 }
 
 /// A remote daemon that refused the Rho installed there for its older

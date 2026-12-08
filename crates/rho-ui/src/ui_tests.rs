@@ -28,9 +28,9 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
-        report, write_program, Acted, Answers, FakeDaemon, HostMethods, JobLists, ProjectHooks,
-        PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED, FIVE_LEVELS,
-        KEY_AUTH, LOGIN_AUTH, OLDER_RHO, PULL_REQUEST_BODY, QUESTION_REASON,
+        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists,
+        ProjectHooks, PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED,
+        FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, PULL_REQUEST_BODY, QUESTION_REASON,
         QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS, SUBAGENT_AGENT,
         SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD, WORKFLOW_ERROR,
     },
@@ -282,7 +282,7 @@ fn fake_remote(
     bridge_stall_after: Option<Duration>,
     remote_ssh: Vec<(String, rho_ui_core::SshTarget)>,
     remote_sockets: Vec<(String, PathBuf)>,
-    rho: Option<RhoInstall>,
+    rho: Option<PathBuf>,
 ) -> crate::app::RemoteTargets {
     Rc::new(move |remote: &RemoteMachine| {
         let id = remote.id.as_str();
@@ -308,9 +308,13 @@ fn fake_remote(
                 || PathBuf::from("/nonexistent/rho.sock"),
                 |(_, socket)| socket.clone(),
             );
+        let daemon = DaemonTarget::Socket(socket);
         Some(Targets {
-            daemon: DaemonTarget::Socket(socket),
-            rho: rho.clone(),
+            rho: rho.clone().map(|rho| RhoInstall::Here {
+                rho,
+                daemon: daemon.clone(),
+            }),
+            daemon,
         })
     })
 }
@@ -395,7 +399,6 @@ impl Harness {
             rho_home,
             window,
         } = machines;
-        let rho = rho.map(|rho| RhoInstall::Here { rho });
         // Never the user's rho home, where leads would make folders.
         if let Some(daemon) = &daemon {
             let rho_home = rho_home.unwrap_or_else(|| PathBuf::from("/nonexistent/rho"));
@@ -439,7 +442,10 @@ impl Harness {
             workspace: Some(workspace.unwrap_or_else(std::env::temp_dir)),
             local: Targets {
                 daemon: target.clone(),
-                rho: rho.clone(),
+                rho: rho.clone().map(|rho| RhoInstall::Here {
+                    rho,
+                    daemon: target.clone(),
+                }),
             },
             remote: fake_remote(
                 keychain.clone(),
@@ -4433,8 +4439,9 @@ esac
     write_program(path, script);
 }
 
-/// Update, clicked with nothing open, has the daemon restart into the new
-/// rho while `rho update` still runs, as rho does once nothing would be
+/// Update, clicked with nothing open on a daemon from before rho 3.11,
+/// which can't update rho, runs `rho update`, which has the daemon restart
+/// into the new rho while it still runs, as rho does once nothing would be
 /// cut short: rho-ui expected that, and connects again by itself. Once
 /// the daemon finds a newer program waiting on work, Restart now restarts
 /// it, and rho-ui follows its open sessions again, the one on screen and
@@ -4447,6 +4454,7 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
     write_gated_rho(&rho);
     let script = Script {
         tui_job: TuiJob::Running,
+        host: HostMethods::Missing,
         ..Script::default()
     };
     let daemon = FakeDaemon::start(script);
@@ -4902,7 +4910,8 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
 }
 
 /// A daemon that refused rho-ui for its older protocol offers Rho's update,
-/// and once that ran rho-ui connects by itself, with no Retry. A daemon
+/// which it runs over the refused connection, and once it restarted onto
+/// the new Rho rho-ui connects by itself, with no Retry. A daemon
 /// that restarts into a newer protocol than rho-ui's says to update rho-ui,
 /// not that it can't be reached.
 #[test]
@@ -4917,8 +4926,9 @@ fn a_daemon_on_another_protocol_says_which_side_to_update() {
         in_progress: 0,
         clients: 0,
     };
-    // The update replaces it, as rho's daemon finds its new program.
-    daemon.speak_older_protocol(cost, &dir.path().join("updated"));
+    daemon.speak_older_protocol(cost, &dir.path().join("never"));
+    // The update replaces it with a daemon of rho-ui's protocol.
+    daemon.answer_updates(FakeUpdate::installs("3.2.0", &[]));
     let machines = Machines {
         rho: Some(rho),
         ..Machines::default()
@@ -4942,7 +4952,7 @@ fn a_daemon_on_another_protocol_says_which_side_to_update() {
     ui.shot("older");
     ui.click("update-one-local");
     connected(&mut ui, &local);
-    assert!(dir.path().join("updated").exists(), "rho update ran");
+    assert_eq!(ui.fake().updates(), 1, "the daemon updated Rho");
     close_dialogs(&mut ui);
 
     ui.click("session-local-s1");

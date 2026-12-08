@@ -109,8 +109,8 @@ pub use prompt::{
     ImageFormat, Prompt, MAX_ATTACHED_TEXT_CHARS, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 #[cfg(not(target_family = "wasm"))]
-pub use rho_install::{check_through_bridge, update_through_bridge, DaemonUpdate, UpdateProgress};
-pub use rho_install::{RhoCheck, RhoInstall, Update};
+pub use rho_install::{check_through_bridge, update_through_bridge};
+pub use rho_install::{DaemonUpdate, RhoCheck, RhoInstall, Update, UpdateProgress};
 /// What a notification card is about, which [`Notice::items`] tells, as
 /// rho-protocol has it.
 pub use rho_protocol::display::{

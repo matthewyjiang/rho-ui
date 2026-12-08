@@ -6,6 +6,10 @@
 //! and Settings › About ([`render_install`]), updates in the Updates dialog
 //! ([`crate::updates`]).
 //!
+//! This machine's daemon updates its rho, from rho 3.11, and says whether a
+//! newer one installs without a terminal ([`RhoInstall::update`],
+//! [`RhoInstall::check`]): `rho update` can't update a Scoop install.
+//!
 //! A machine reached over its daemon's WebSocket bridge has no `rho` of
 //! rho-ui's to run: its daemon checks for a newer rho
 //! ([`rho_ui_core::check_through_bridge`]) and updates rho itself
@@ -19,7 +23,6 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-#[cfg(not(target_family = "wasm"))]
 use futures::channel::mpsc;
 use futures::{future::LocalBoxFuture, stream::LocalBoxStream, FutureExt as _, StreamExt as _};
 use web_time::Instant;
@@ -33,7 +36,9 @@ use gpui_kit::{
     div, AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Styled as _, Task,
 };
-use rho_ui_core::{platform, DaemonError, PendingUpgrade, RhoCheck, RhoInstall, Update};
+use rho_ui_core::{
+    platform, DaemonError, DaemonUpdate, PendingUpgrade, RhoCheck, RhoInstall, Update,
+};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{BridgeTarget, DaemonTarget};
 
@@ -125,10 +130,6 @@ pub(crate) enum InstallsEvent {
 
 /// How a daemon's update of rho is coming along.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    target_family = "wasm",
-    expect(dead_code, reason = "a browser updates no machine through its bridge")
-)]
 pub(crate) enum Progress {
     /// The updater's newest line.
     Said(SharedString),
@@ -140,7 +141,6 @@ pub(crate) enum Progress {
     },
 }
 
-#[cfg(not(target_family = "wasm"))]
 impl From<rho_ui_core::UpdateProgress> for Progress {
     fn from(progress: rho_ui_core::UpdateProgress) -> Self {
         match progress {
@@ -168,6 +168,14 @@ impl Changed {
         moved: true,
         check: None,
     };
+
+    /// What an update through a daemon did, which it says.
+    fn by_daemon(update: &DaemonUpdate) -> Self {
+        Self {
+            moved: matches!(update, DaemonUpdate::Installed { .. }),
+            check: Some(update.check()),
+        }
+    }
 }
 
 /// Every machine's rho, apart from its daemon.
@@ -297,13 +305,13 @@ impl Installs {
             .collect()
     }
 
-    /// Whether rho-ui is updating `machine`'s rho. Its daemon restarts
-    /// before `rho update` ends: rho's update waits for a daemon with
-    /// nothing in progress to run the new program. One installed to
-    /// another path (mise) stops it instead, or from rho 3.8 replaces it,
-    /// for the next client to start. On Windows rho moves the program the
-    /// daemon runs aside to update it, from rho 3.10, and the daemon
-    /// restarts as on Unix.
+    /// Whether rho-ui is updating `machine`'s rho. Its daemon may restart
+    /// before the update ends: `rho update` waits for a daemon with nothing
+    /// in progress to run the new program. One installed to another path
+    /// (mise, Scoop) stops it instead, or from rho 3.8 replaces it, for the
+    /// next client to start. On Windows rho moves the program the daemon
+    /// runs aside to update it, from rho 3.10, and the daemon restarts as
+    /// on Unix.
     pub(crate) fn updating(&self, machine: &MachineId) -> bool {
         self.states.get(machine) == Some(&State::Changing(Change::Update))
     }
@@ -471,36 +479,30 @@ impl Installs {
         self.tasks.insert(machine.clone(), task);
     }
 
-    /// Makes `change` on `machine` with its `rho`, or, for an update over
-    /// its bridge, through its daemon, whose output shows as it comes.
+    /// Makes `change` on `machine` with its `rho`, which updates this
+    /// machine's through its daemon, or, for an update over its bridge,
+    /// through its daemon. An update's output shows as it comes.
     fn change(&mut self, machine: &MachineId, change: Change, cx: &mut Context<'_, Self>) {
-        let (run, said): (LocalBoxFuture<'static, Result<Changed, DaemonError>>, _) =
+        let (sender, said) = mpsc::unbounded();
+        let run: LocalBoxFuture<'static, Result<Changed, DaemonError>> =
             match (change, self.rho(machine, cx), self.bridge(machine, cx)) {
-                (Change::Install, Some(rho), _) => (
-                    async move { rho.install().await.map(|()| Changed::MOVED) }.boxed_local(),
-                    None,
-                ),
-                (Change::Update, Some(rho), _) => (
-                    async move { rho.update().await.map(|()| Changed::MOVED) }.boxed_local(),
-                    None,
-                ),
-                #[cfg(not(target_family = "wasm"))]
-                (Change::Update, None, Some(bridge)) => {
-                    let (sender, said) = mpsc::unbounded();
-                    let run = async move {
-                        let update = rho_ui_core::update_through_bridge(bridge, sender).await?;
-                        Ok(Changed {
-                            moved: matches!(update, rho_ui_core::DaemonUpdate::Installed { .. }),
-                            check: Some(update.check()),
-                        })
-                    };
-                    (
-                        run.boxed_local(),
-                        Some(said.map(Progress::from).boxed_local()),
-                    )
+                (Change::Install, Some(rho), _) => {
+                    async move { rho.install().await.map(|()| Changed::MOVED) }.boxed_local()
                 }
+                (Change::Update, Some(rho), _) => async move {
+                    let update = rho.update(sender).await?;
+                    Ok(update.as_ref().map_or(Changed::MOVED, Changed::by_daemon))
+                }
+                .boxed_local(),
+                #[cfg(not(target_family = "wasm"))]
+                (Change::Update, None, Some(bridge)) => async move {
+                    let update = rho_ui_core::update_through_bridge(bridge, sender).await?;
+                    Ok(Changed::by_daemon(&update))
+                }
+                .boxed_local(),
                 _ => return,
             };
+        let said = said.map(Progress::from).boxed_local();
         self.change_with(machine, change, run, said, cx);
     }
 
@@ -512,7 +514,7 @@ impl Installs {
         machine: &MachineId,
         change: Change,
         run: impl std::future::Future<Output = Result<Changed, DaemonError>> + 'static,
-        said: Option<LocalBoxStream<'static, Progress>>,
+        mut said: LocalBoxStream<'static, Progress>,
         cx: &mut Context<'_, Self>,
     ) {
         if matches!(self.states.get(machine), Some(State::Changing(_))) {
@@ -526,9 +528,6 @@ impl Installs {
             let follow = {
                 let (this, mut cx, id) = (this.clone(), cx.clone(), id.clone());
                 async move {
-                    let Some(mut said) = said else {
-                        return;
-                    };
                     while let Some(progress) = said.next().await {
                         let _ = this.update(&mut cx, |this, cx| {
                             this.progress.insert(id.clone(), progress);
@@ -553,7 +552,8 @@ impl Installs {
         cx: &mut Context<'_, Self>,
     ) {
         let run = async move { run.await.map(|()| Changed::MOVED) };
-        self.change_with(machine, Change::Install, run, None, cx);
+        let said = futures::stream::empty().boxed_local();
+        self.change_with(machine, Change::Install, run, said, cx);
     }
 
     /// `change` on `machine` ended. What is installed may have changed, so
