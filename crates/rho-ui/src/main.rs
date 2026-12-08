@@ -81,7 +81,6 @@ mod themes;
 mod time;
 mod title_bar;
 mod transcript;
-mod turn_times;
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
@@ -125,7 +124,6 @@ use crate::{
     settings::Settings,
     sidebar::SidebarState,
     store::StateDb,
-    turn_times::TurnTimes,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::{
@@ -499,7 +497,6 @@ fn init(cx: &mut App, db: &StateDb) {
     #[cfg(not(windows))]
     cx.set_app_identity("io.github.matthewyjiang.rho-ui", window_chrome::TITLE);
     Settings::default().apply(cx);
-    cx.set_global(TurnTimes::load(db));
     cx.set_global(PanelLayout::load(db));
     cx.set_global(LastCheckout::load(db));
     cx.set_global(themes::RecentThemes::load(db));

@@ -5,7 +5,7 @@
 use rho_protocol::methods::SessionHistoryResponse;
 use rho_protocol::EntryId;
 
-use super::{unix_millis, Entry, Origin, Seq, Session, SessionUpdate, Sync};
+use super::{unix_millis, Entry, Opening, Origin, Seq, Session, SessionUpdate, Sync, Wake};
 
 /// The newest saved entry a session doesn't show, as it opened with only
 /// the ones after it: the next page of its history ends with it.
@@ -81,6 +81,12 @@ impl Session {
         for update in page.events {
             older.apply_event(update);
         }
+        // The page and the entries shown may split a turn rho began itself
+        // between the results it delivered and its model output: its wake
+        // goes where they meet, so its work isn't the turn's before.
+        if let Some(wake) = older.wake_before(&self.entries) {
+            older.entries.push(Entry::Wake(wake));
+        }
         self.fetched = std::mem::take(&mut older.fetched);
         let added = older.entries.len();
         let shown = &self.entries;
@@ -95,6 +101,28 @@ impl Session {
         self.entries = older.entries;
         self.shift_entries(added);
         Some(added)
+    }
+
+    /// The wake that opens the turn `shown`, the entries after these, start
+    /// in, if they start with model output before any prompt or wake, after
+    /// results that came once the agent answered: at the end of these, or
+    /// first in `shown`, whose results then come after the wake.
+    fn wake_before(&mut self, shown: &[Entry]) -> Option<Wake> {
+        for entry in shown {
+            match entry {
+                Entry::Notice(notice) if notice.card && self.answered() => {
+                    self.unopen(notice.arrived);
+                }
+                Entry::Notice(_) => {}
+                Entry::Agent(_) | Entry::Thought(_) | Entry::Tool(_) | Entry::Compaction(_) => {
+                    return self.open(Opening::Wake, None);
+                }
+                Entry::User(_) | Entry::Wake(_) | Entry::Surface(_) | Entry::Child(_) => {
+                    return None;
+                }
+            }
+        }
+        None
     }
 
     /// Moves each index into the entries along by `added`, for entries put

@@ -22,12 +22,11 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
 
 /// Bump on any change to [`SCHEMA`]. A database of another version starts
 /// over empty: rho-ui has no release, so there is nothing to migrate.
-const SCHEMA_VERSION: i32 = 14;
+const SCHEMA_VERSION: i32 = 15;
 
 /// Every table. Each belongs to the module that reads and writes it.
 /// Tables keyed by text are `WITHOUT ROWID`, so the key is stored once
-/// rather than in the table and again in its index, which halved the file
-/// with text-keyed turn times.
+/// rather than in the table and again in its index.
 const SCHEMA: &str = "
     -- The user's projects, in the order added (rowid); see crate::projects.
     -- The path's bytes, as a path needn't be UTF-8.
@@ -44,9 +43,6 @@ const SCHEMA: &str = "
         path BLOB NOT NULL,
         PRIMARY KEY (machine, path)
     ) STRICT, WITHOUT ROWID;
-    -- How long each turn took, by a hash of its prompt's message ID, which
-    -- is the rowid; see crate::turn_times.
-    CREATE TABLE turn_times (prompt INTEGER PRIMARY KEY, ms INTEGER NOT NULL) STRICT;
     -- The last settings sync to each machine, as JSON, kept so Revert can
     -- put back what it overwrote; see crate::settings_sync.
     CREATE TABLE sync_snapshots (

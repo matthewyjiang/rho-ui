@@ -805,8 +805,12 @@ pub(crate) enum Header {
         running: Duration,
         delay: Option<Delay>,
     },
-    /// "Worked for 1m 20s". `took` is the turn's length, when this run saw
-    /// it; `fold` is whether its working shows, if it has any to fold.
+    /// "Worked for 1m 20s". `took` is how long the turn worked, by the
+    /// daemon's times ([`rho_ui_core::Timeline::worked`]), which a replay
+    /// gives to the second, so it reads in whole seconds, live or replayed.
+    /// A daemon that times no events gives none in a replay: the line
+    /// then reads "Worked", as it still folds the turn's working. `fold`
+    /// is whether its working shows, if it has any to fold.
     Worked {
         took: Option<Duration>,
         fold: Option<Disclosure>,
@@ -868,7 +872,7 @@ pub(crate) fn turn_header(
         Header::Worked {
             took: Some(took),
             fold,
-        } => (format!("Worked for {}", presentation::took(took)), fold),
+        } => (format!("Worked for {}", presentation::running(took)), fold),
         Header::Worked { took: None, fold } => ("Worked".to_owned(), fold),
     };
     line(None, label.clone().into_any_element(), None, fold, cx)

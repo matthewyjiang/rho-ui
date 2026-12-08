@@ -9,7 +9,7 @@
 //! turn, as does each turn the daemon began itself ([`Entry::Wake`]); a UI
 //! can fold a turn's working once it finishes.
 
-use std::{ops::Range, path::Path};
+use std::{ops::Range, path::Path, time::Duration};
 
 use crate::{Entry, Message, SessionId, ToolCall, ToolKind, ToolStatus};
 
@@ -181,6 +181,28 @@ impl Timeline {
             .iter()
             .rposition(|row| matches!(row, Row::Work(_)))?;
         Some(first..first + last + 1)
+    }
+
+    /// How long `turn` worked, by the daemon's clock, for its "Worked for"
+    /// line: from when it began, as its prompt or wake says, to the last
+    /// time the daemon sent of its replies, thoughts or calls. Live and
+    /// replayed alike, whoever began the turn and whichever client watched
+    /// it; a replay's times are to the second. `None` when the daemon said
+    /// no time for its start, as one from before it timed its events does
+    /// in a replay.
+    #[must_use]
+    pub fn worked(&self, turn: usize, entries: &[Entry]) -> Option<Duration> {
+        let rows = self.rows.get(self.turn_rows(turn))?;
+        let mut turn_entries = rows.iter().flat_map(|row| match row {
+            Row::Message(ix) => *ix..*ix + 1,
+            Row::Work(run) => run.clone(),
+        });
+        let began = entries.get(turn_entries.next()?)?.began()?;
+        let until = turn_entries
+            .filter_map(|ix| entries.get(ix)?.worked_until())
+            .max()
+            .unwrap_or(began);
+        Some((until - began).to_std().unwrap_or_default())
     }
 
     /// Whether `row` of `turn` folds behind the turn's "Worked for" line
@@ -411,11 +433,20 @@ mod tests {
     /// A session built from daemon events: `("tool", kind)`, `("read",
     /// path)` for a read whose location is `path`,
     /// `("session", id)` for a finished call that names session `id`,
-    /// `("thought", text)`, `("agent", text)`, `("notice", text)` or
-    /// `("user", text)`.
+    /// `("thought", text)`, `("agent", text)`, `("notice", text)`,
+    /// `("card", title)` or `("user", text)`.
     fn entries(script: &[(&str, &str)]) -> Vec<Entry> {
+        let timed: Vec<_> = script
+            .iter()
+            .map(|&(what, text)| (what, text, None))
+            .collect();
+        timed_entries(&timed)
+    }
+
+    /// [`entries`], each event at its time, in seconds, if it has one.
+    fn timed_entries(script: &[(&str, &str, Option<i64>)]) -> Vec<Entry> {
         let mut session = Session::following(SessionId::from("s"));
-        for (n, (what, text)) in script.iter().enumerate() {
+        for (n, (what, text, at)) in script.iter().enumerate() {
             let event = match *what {
                 "tool" => serde_json::json!({"type": "tool_call",
                     "id": format!("t{n}"), "title": "x", "kind": text}),
@@ -428,6 +459,8 @@ mod tests {
                 "thought" => serde_json::json!({"type": "thought_chunk",
                     "message": format!("m{n}"), "text": text}),
                 "notice" => serde_json::json!({"type": "notice", "text": text}),
+                "card" => serde_json::json!({"type": "card", "title": text,
+                    "markdown": "", "plain": "", "tone": "neutral"}),
                 "agent" => serde_json::json!({"type": "agent_message_chunk",
                     "message": format!("m{n}"), "text": text}),
                 _ => serde_json::json!({"type": "user_message",
@@ -436,13 +469,37 @@ mod tests {
             session.apply(SessionUpdate {
                 seq: rho_protocol::Seq(0),
                 event: serde_json::from_value(event).expect("the script is a valid event"),
-                at: None,
+                at: at.and_then(|secs| chrono::DateTime::from_timestamp(secs, 0)),
                 notification: None,
                 after_entry: None,
                 origin: None,
             });
         }
         session.entries().to_vec()
+    }
+
+    /// A turn works from its prompt, or the result its wake delivered, to
+    /// the model's last output, by the daemon's times: a notice or a card
+    /// after it, which may come long after and wake nothing, doesn't
+    /// stretch it or the next.
+    #[test]
+    fn a_turn_works_from_its_opening_to_its_last_output() {
+        let entries = timed_entries(&[
+            ("user", "go", Some(0)),
+            ("thought", "hmm", Some(2)),
+            ("tool", "read", Some(4)),
+            ("agent", "done", Some(9)),
+            ("notice", "settings changed", Some(600)),
+            ("card", "Queued", Some(1800)),
+            ("card", "Done", Some(3600)),
+            ("thought", "reading", Some(3605)),
+            ("agent", "ok", Some(3612)),
+        ]);
+        let mut timeline = Timeline::default();
+        let _ = timeline.sync(&entries);
+        let secs = Duration::from_secs;
+        assert_eq!(timeline.worked(0, &entries), Some(secs(9)));
+        assert_eq!(timeline.worked(1, &entries), Some(secs(12)), "the wake's");
     }
 
     #[test]
@@ -509,7 +566,7 @@ mod tests {
         ];
         let entries = entries(&script);
         let mut timeline = Timeline::default();
-        timeline.sync(&entries);
+        let _ = timeline.sync(&entries);
         // Rows: prompt, work, commentary, work, answer, prompt, reply,
         // prompt, work, prompt, work, answer, notice.
         assert_eq!(timeline.turns(), [0, 5, 7, 9]);

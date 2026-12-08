@@ -1,7 +1,6 @@
-//! When a transcript's turns ran, and how long each took, for its headers:
-//! "Working for 38s" while a turn runs, "Worked for 1m 20s" once it ends.
-//! The daemon replays a session's turns without times, so a UI keeps the
-//! times it measures and hands them back as the turns replay.
+//! Which of a transcript's turns runs, and since when, for its header:
+//! "Working for 38s". Once a turn ends, its "Worked for" comes from the
+//! daemon's times ([`crate::Timeline::worked`]).
 
 use std::time::Duration;
 
@@ -63,25 +62,16 @@ impl TurnInstant {
     }
 }
 
-/// The running turn, and how long each finished turn took. It keeps one
-/// slot per turn of a [`crate::Timeline`]; its owner keeps the two in step
-/// through [`Self::extend`], [`Self::truncate`] and [`Self::prepend`].
+/// The running turn, and when it began. It counts the turns of a
+/// [`crate::Timeline`]; its owner keeps the two in step through
+/// [`Self::extend`], [`Self::truncate`] and [`Self::prepend`].
 #[derive(Clone, Debug, Default)]
 pub struct TurnClock {
-    took: Vec<Option<Duration>>,
+    turns: usize,
     running: Option<Running>,
     /// When the turn under way at the attach began, until the session
     /// catches up ([`Self::caught_up`]).
     attach: Option<TurnInstant>,
-}
-
-/// A turn [`TurnClock`] measured as it ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Timed {
-    /// The turn, by its index among the timeline's turns.
-    pub turn: usize,
-    /// How long it took.
-    pub took: Duration,
 }
 
 /// Whether a session runs a turn, as it reads once caught up with its
@@ -104,8 +94,9 @@ pub enum TurnChange {
     /// The turn under way at the attach runs on: the newest, by its index
     /// among the timeline's turns, timed from its start.
     Resumed(usize),
-    /// The running turn ended, with its time unless it had no prompt.
-    Ended(Option<Timed>),
+    /// The running turn ended: this one, by its index among the
+    /// timeline's turns, unless its opening row never came.
+    Ended(Option<usize>),
 }
 
 /// The turn in progress.
@@ -132,17 +123,10 @@ enum Opened {
 }
 
 impl TurnClock {
-    /// How many turns it has slots for.
+    /// How many turns it counts.
     #[must_use]
     pub fn turns(&self) -> usize {
-        self.took.len()
-    }
-
-    /// How long `turn` took, if it finished while measured or was given a
-    /// saved time.
-    #[must_use]
-    pub fn took(&self, turn: usize) -> Option<Duration> {
-        self.took.get(turn).copied().flatten()
+        self.turns
     }
 
     /// The running turn, by its index among the timeline's turns.
@@ -164,26 +148,22 @@ impl TurnClock {
         self.running.is_none_or(|running| turn < running.turn)
     }
 
-    /// Adds slots for turns the timeline added at the end, with the times
-    /// saved for them, if any.
-    pub fn extend(&mut self, saved: impl IntoIterator<Item = Option<Duration>>) {
-        self.took.extend(saved);
+    /// Counts `added` turns the timeline added at the end.
+    pub fn extend(&mut self, added: usize) {
+        self.turns += added;
     }
 
-    /// Keeps the first `turns` slots, as when the timeline forgot the
+    /// Counts only the first `turns`, as when the timeline forgot the
     /// turns after them.
     pub fn truncate(&mut self, turns: usize) {
-        self.took.truncate(turns);
+        self.turns = self.turns.min(turns);
     }
 
-    /// Adds slots for turns a page of older history brought before the
-    /// first, with the times saved for them, if any. The running turn keeps
-    /// its place; one whose prompt was in older history gets the page's
-    /// newest turn once the page has any.
-    pub fn prepend(&mut self, saved: impl IntoIterator<Item = Option<Duration>>) {
-        let before = self.took.len();
-        self.took.splice(0..0, saved);
-        let added = self.took.len() - before;
+    /// Counts `added` turns a page of older history brought before the
+    /// first. The running turn keeps its place; one whose prompt was in
+    /// older history gets the page's newest turn once the page has any.
+    pub fn prepend(&mut self, added: usize) {
+        self.turns += added;
         if let Some(running) = &mut self.running {
             match running.opened {
                 Opened::Older if added > 0 => {
@@ -201,7 +181,7 @@ impl TurnClock {
     /// prompt.
     pub fn expect(&mut self, since: TurnInstant) {
         self.running = Some(Running {
-            turn: self.took.len(),
+            turn: self.turns,
             since,
             opened: Opened::Loaded,
         });
@@ -230,7 +210,7 @@ impl TurnClock {
                 self.expect(now);
                 Some(TurnChange::Began)
             }
-            (TurnState::Idle, true) => Some(TurnChange::Ended(self.end(now))),
+            (TurnState::Idle, true) => Some(TurnChange::Ended(self.end())),
             _ => None,
         }
     }
@@ -240,7 +220,7 @@ impl TurnClock {
     /// loaded rows, and is then turn 0 until [`Self::prepend`] brings its
     /// prompt.
     fn resume(&mut self, since: TurnInstant) -> usize {
-        let (newest, opened) = match self.took.len().checked_sub(1) {
+        let (newest, opened) = match self.turns.checked_sub(1) {
             Some(newest) => (newest, Opened::Loaded),
             None => (0, Opened::Older),
         };
@@ -252,7 +232,7 @@ impl TurnClock {
         newest
     }
 
-    /// Forgets the running turn without timing it, as when the session is
+    /// Forgets the running turn without ending it, as when the session is
     /// followed again and the attach says anew whether a turn runs. Returns
     /// the turn that ran.
     pub fn forget(&mut self) -> Option<usize> {
@@ -260,11 +240,11 @@ impl TurnClock {
         self.running.take().map(|running| running.turn)
     }
 
-    /// The running turn ended at `end`. Returns its time, unless no turn
-    /// ran or its prompt never arrived, which leaves no turn to time.
-    fn end(&mut self, end: TurnInstant) -> Option<Timed> {
+    /// The running turn ended. Returns it, unless no turn ran or its
+    /// prompt never arrived, which leaves no turn to end.
+    fn end(&mut self) -> Option<usize> {
         let running = self.running.take()?;
-        self.time(running, end)
+        self.ended(running)
     }
 
     /// A steer or a wake opened `turn` at `now` while another ran. The
@@ -272,25 +252,21 @@ impl TurnClock {
     /// delivered after the reply from a turn of the daemon's own, so each
     /// opens a turn of its own, as it will when the session replays: the
     /// turn it joined ends, and the running one is `turn`, timed from
-    /// `now`. Two steers the model read at once leave the first one's turn
-    /// at about 0s. A wake that opens the running turn itself joins none.
-    /// Returns the joined turn's time.
-    pub fn split(&mut self, turn: usize, now: TurnInstant) -> Option<Timed> {
+    /// `now`. A wake that opens the running turn itself joins none.
+    /// Returns the joined turn.
+    pub fn split(&mut self, turn: usize, now: TurnInstant) -> Option<usize> {
         let joined = self.running.filter(|running| running.turn < turn)?;
         self.running = Some(Running {
             turn,
             since: now,
             opened: Opened::Loaded,
         });
-        self.time(joined, now)
+        self.ended(joined)
     }
 
-    fn time(&mut self, running: Running, end: TurnInstant) -> Option<Timed> {
-        let Running { turn, since, .. } = running;
-        let slot = self.took.get_mut(turn)?;
-        let took = end.saturating_duration_since(since);
-        *slot = Some(took);
-        Some(Timed { turn, took })
+    /// `running`'s turn, if the clock counts it.
+    fn ended(&self, running: Running) -> Option<usize> {
+        (running.turn < self.turns).then_some(running.turn)
     }
 }
 
@@ -356,7 +332,7 @@ mod tests {
         for (case, between) in cases {
             let attach = TurnInstant::now();
             let mut clock = TurnClock::default();
-            clock.extend([None]);
+            clock.extend(1);
             clock.attached(Some(10 * MINUTE), attach);
             between(&mut clock, attach);
             let turns = clock.turns();
@@ -367,42 +343,36 @@ mod tests {
                 "{case}"
             );
             assert_eq!(clock.running_turn(), Some(turns), "{case}");
-            clock.extend([None]);
-            let ended = later(began, 60, 60);
+            let since = clock.running_since().expect("a turn runs");
             assert_eq!(
-                clock.caught_up(TurnState::Idle, ended),
-                Some(TurnChange::Ended(Some(Timed {
-                    turn: turns,
-                    took: MINUTE,
-                }))),
+                later(began, 60, 60).saturating_duration_since(since),
+                MINUTE,
+                "{case}"
+            );
+            clock.extend(1);
+            assert_eq!(
+                clock.caught_up(TurnState::Idle, began),
+                Some(TurnChange::Ended(Some(turns))),
                 "{case}"
             );
         }
     }
 
-    /// A turn counts the time the device slept through, which only the
-    /// wall clock sees; the wall clock set back costs it nothing.
+    /// A running turn's count takes in the time the device slept through,
+    /// which only the wall clock sees; the wall clock set back costs it
+    /// nothing.
     #[test]
-    fn a_turn_counts_a_sleep_but_not_the_wall_clock_set_back() {
+    fn a_running_count_takes_in_a_sleep_but_not_the_wall_clock_set_back() {
         let cases = [
             ("slept an hour", 5, 3600, 3600),
             ("wall clock set back an hour", 5, -3600, 5),
         ];
-        for (case, monotonic, wall, took) in cases {
+        for (case, monotonic, wall, running) in cases {
             let began = TurnInstant::now();
-            let mut clock = TurnClock::default();
+            let now = later(began, monotonic, wall);
             assert_eq!(
-                clock.caught_up(TurnState::Running, began),
-                Some(TurnChange::Began)
-            );
-            clock.extend([None]);
-            let ended = later(began, monotonic, wall);
-            assert_eq!(
-                clock.caught_up(TurnState::Idle, ended),
-                Some(TurnChange::Ended(Some(Timed {
-                    turn: 0,
-                    took: Duration::from_secs(took),
-                }))),
+                now.saturating_duration_since(began),
+                Duration::from_secs(running),
                 "{case}"
             );
         }

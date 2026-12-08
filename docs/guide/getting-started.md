@@ -39,6 +39,6 @@ To work on another machine, add it in **Settings → Machines**: see [Remote mac
 | File | Holds |
 | --- | --- |
 | `~/.config/rho-ui/settings` | Your settings: theme, scale, fonts, machines |
-| `~/.local/state/rho-ui/state.sqlite3` | What it remembers: projects, turn times, the sidebar's layout and filter. Pinned, settled and snoozed sessions are kept by each machine's Rho daemon |
+| `~/.local/state/rho-ui/state.sqlite3` | What it remembers: projects, the sidebar's layout and filter. Pinned, settled and snoozed sessions are kept by each machine's Rho daemon |
 
 Both follow `XDG_CONFIG_HOME` and `XDG_STATE_HOME` when set, on macOS too. Sessions themselves are Rho's, kept in Rho's home.

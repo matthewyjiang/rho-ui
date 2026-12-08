@@ -64,7 +64,6 @@ use crate::{
     sidebar::{SavedFilter, SidebarState},
     store::{Key, StateDb},
     title_bar::TOP_ROW_REMS,
-    turn_times::TurnTimes,
     updates::{Entry as UpdatesEntry, Item as UpdateItem, RowState},
     window_chrome::Chrome,
 };
@@ -123,6 +122,7 @@ mod themes;
 mod title_bar;
 mod tool_steps;
 mod updates;
+mod worked_for;
 
 /// Points the Vulkan loader at lavapipe before `main`, while the process has
 /// one thread and setting a variable races no one; a variable already set
@@ -3241,12 +3241,14 @@ fn open_settings_page(ui: &mut Harness, page: &str) {
     });
 }
 
-/// How long the active session's turn `turn` took, as "Worked for" shows.
+/// How long the active session's turn `turn` took, as "Worked for" shows;
+/// `None` while it runs.
 fn turn_took(ui: &mut Harness, turn: usize) -> Option<Duration> {
     let app = ui.app.clone();
     ui.cx.update(|cx| {
         let view = app.read(cx).active_session().expect("a session is open");
-        view.read(cx).transcript().took(turn)
+        let view = view.read(cx);
+        view.transcript().took(turn, view.session().entries())
     })
 }
 
@@ -3267,16 +3269,12 @@ fn finished_work_folds_and_opens_in_levels() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-old")
     });
-    // An earlier run of rho-ui timed this turn, so it shows its time.
-    let took = Duration::from_secs(80);
-    ui.cx
-        .update(|cx| cx.global_mut::<TurnTimes>().record("u0", took));
     ui.click("session-local-old");
     // Entries: reply, question, thought, read, search, command, edit, answer.
     ui.wait_until("the turn folded behind one line", |window, _, _| {
         is_visible(window, "worked-0") && !is_visible(window, "work-2")
     });
-    assert_eq!(turn_took(&mut ui, 0), Some(took), "Worked for 1m 20s");
+    assert!(turn_took(&mut ui, 0).is_some(), "Worked for its time");
     ui.shot("worked");
 
     ui.toggle_turn("worked-0");
@@ -3735,7 +3733,7 @@ fn a_step_shows_its_card_not_what_the_model_read() {
 }
 
 /// A sent prompt starts a new turn even before the daemon echoes it, so the
-/// last finished turn stays folded, and a refused prompt times no turn.
+/// last finished turn stays folded, and a refused prompt starts none.
 #[test]
 fn a_new_prompt_leaves_finished_turns_folded() {
     let script = Script {
@@ -3767,12 +3765,13 @@ fn a_new_prompt_leaves_finished_turns_folded() {
     ui.wait_for_session("the slow turn to finish", |session| {
         session.state() == &RunState::Idle
     });
-    assert_eq!(turn_took(&mut ui, 0), None, "the replayed turn has no time");
-    let slow = turn_took(&mut ui, 1).expect("the slow turn was timed here");
-    let saved = ui.cx.update(|cx| cx.global::<TurnTimes>().get("u-turn-1"));
-    assert_eq!(saved, Some(slow), "saved under its prompt for a replay");
+    assert!(
+        turn_took(&mut ui, 0).is_some(),
+        "the replayed turn has its time"
+    );
+    assert!(turn_took(&mut ui, 1).is_some(), "so does the slow turn");
 
-    // A refused prompt starts no turn, so it times none.
+    // A refused prompt starts no turn.
     ui.act(|window, cx| {
         window.input("fail", cx);
         window.press("enter", cx);
@@ -3780,7 +3779,6 @@ fn a_new_prompt_leaves_finished_turns_folded() {
     ui.wait_for_session("the refusal", |session| {
         matches!(session.state(), RunState::Failed(_))
     });
-    assert_eq!(turn_took(&mut ui, 0), None, "the refusal times no old turn");
 
     // Each turn has its own "Worked" line: opening the second opens only it.
     ui.toggle_turn("worked-1");
@@ -3807,13 +3805,11 @@ fn a_turn_started_elsewhere_is_its_own_turn_and_leaves_typing_alone() {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-old")
     });
-    let took = Duration::from_secs(80);
-    ui.cx
-        .update(|cx| cx.global_mut::<TurnTimes>().record("u0", took));
     ui.click("session-local-old");
     ui.wait_until("the replayed turn, folded", |window, _, _| {
         is_visible(window, "worked-0")
     });
+    let took = turn_took(&mut ui, 0).expect("the replayed turn has its time");
 
     ui.act(|window, cx| window.input("half a thought", cx));
     ui.send_from_elsewhere("old", "list files", Send::Prompt);
@@ -5362,18 +5358,16 @@ fn a_steer_moves_the_running_header_under_it() {
         working(window, "worked-1") && !working(window, "worked-0")
     });
     let joined = turn_took(&mut ui, 0).expect("the steered turn is timed");
-    assert!(
-        joined >= Duration::from_secs(90),
-        "the steered turn ran from its start, 90 s before the test: {joined:?}"
-    );
     assert_eq!(turn_took(&mut ui, 1), None, "the steer's turn still runs");
     ui.shot("steered");
 
     ui.click("composer-stop");
     ui.wait_for_session("the turn stopped", |session| !session.state().is_busy());
-    assert!(
-        turn_took(&mut ui, 1).is_some_and(|took| took < joined),
-        "the steer's turn is timed from the steer"
+    assert!(turn_took(&mut ui, 1).is_some(), "the steer's turn is timed");
+    assert_eq!(
+        turn_took(&mut ui, 0),
+        Some(joined),
+        "what came after the steer is the steer's turn's"
     );
 }
 

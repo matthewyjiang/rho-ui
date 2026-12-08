@@ -59,8 +59,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Row, SessionId, Step, Timed,
-    Timeline, ToolContent, TurnChange, TurnClock, TurnInstant, TurnState, UserMessage,
+    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Row, SessionId, Step, Timeline,
+    ToolContent, TurnChange, TurnClock, TurnInstant, TurnState, UserMessage,
 };
 
 use crate::design::CONTENT_WIDTH;
@@ -75,7 +75,6 @@ use crate::{
     plain,
     rail::{self, Card, Railed},
     surface_view::Surfaces,
-    turn_times::TurnTimes,
     usage,
     work::{
         self,
@@ -337,9 +336,8 @@ pub(crate) struct Transcript {
     leads: RefCell<HashMap<String, SharedString>>,
     /// Per turn: whether its folded working is open.
     worked: Vec<Disclosure>,
-    /// The running turn, and per turn how long it took, for turns rho-ui
-    /// watched. The daemon replays no turn times, so a replayed turn has
-    /// one only from [`TurnTimes`].
+    /// The running turn, and since when. A finished turn's time is the
+    /// daemon's ([`Timeline::worked`]).
     clock: TurnClock,
     /// What holds up the running turn, which its header says.
     delay: Option<Delay>,
@@ -802,13 +800,12 @@ impl Transcript {
         self.steps.resize(rows, Disclosure::Folded);
         self.details.resize(entries.len(), Disclosure::Folded);
         self.worked.resize(turns, Disclosure::Folded);
-        self.clock
-            .extend(self.saved_times(known..turns, entries, cx));
+        self.clock.extend(turns.saturating_sub(known));
         for turn in known..turns {
             let opener = self.opener(turn, entries);
             let steer = matches!(opener, Some(Entry::User(prompt)) if prompt.is_steer());
             if steer || matches!(opener, Some(Entry::Wake(_))) {
-                self.split(turn, entries, cx);
+                self.split(turn, cx);
             }
         }
         // A finished turn that grows, as history replays, folds more rows.
@@ -1161,7 +1158,7 @@ impl Transcript {
         self.clock.running_since()
     }
 
-    /// Forgets the running turn without timing it, as when the session is
+    /// Forgets the running turn without ending it, as when the session is
     /// followed again: the attach says whether a turn runs, and since
     /// when. The newest entry's paths are found now, as no end of the turn
     /// may come to find them; if it is still written, they show as written
@@ -1175,14 +1172,14 @@ impl Transcript {
         }
     }
 
-    /// The running turn finished, taking `timed` if it had a prompt, and
-    /// folds.
-    fn turn_ended(&mut self, timed: Option<Timed>, entries: &[Entry], cx: &mut App) {
+    /// The running turn finished, `turn` unless its opening row never
+    /// came, and folds.
+    fn turn_ended(&mut self, turn: Option<usize>, entries: &[Entry], cx: &mut App) {
         // The turn may have written files its messages showed before
         // they were there.
         self.pictures.update(cx, Pictures::retry);
-        if let Some(timed) = timed {
-            self.timed(timed, entries, cx);
+        if let Some(turn) = turn {
+            self.remeasure(self.timeline.turn_rows(turn), cx);
         }
         // It may have written files its messages and calls named before:
         // the paths that weren't are checked again, and the newest
@@ -1198,38 +1195,12 @@ impl Transcript {
     /// joined finishes, and the new one runs ([`TurnClock::split`]).
     ///
     /// A steer that came while the session was being attached arrives
-    /// before it caught up ([`Self::caught_up`]), so the turn it joined
-    /// goes untimed and the steer's counts from the turn's start.
-    fn split(&mut self, turn: usize, entries: &[Entry], cx: &mut App) {
-        if let Some(timed) = self.clock.split(turn, TurnInstant::now()) {
-            self.timed(timed, entries, cx);
+    /// before it caught up ([`Self::caught_up`]), so it ends no turn here:
+    /// once caught up, the steer's runs, counted from the turn's start.
+    fn split(&mut self, turn: usize, cx: &mut App) {
+        if let Some(joined) = self.clock.split(turn, TurnInstant::now()) {
+            self.remeasure(self.timeline.turn_rows(joined), cx);
         }
-    }
-
-    /// `turn` finished, taking `took`, and folds. Its time is saved for
-    /// when the session replays, under its prompt: a turn the daemon began
-    /// itself has none.
-    fn timed(&mut self, Timed { turn, took }: Timed, entries: &[Entry], cx: &mut App) {
-        if let Some(prompt) = self.prompt(turn, entries) {
-            cx.global_mut::<TurnTimes>().record(prompt.id(), took);
-        }
-        self.remeasure(self.timeline.turn_rows(turn), cx);
-    }
-
-    /// The times [`TurnTimes`] saved for `turns`, under their prompts.
-    fn saved_times(
-        &self,
-        turns: Range<usize>,
-        entries: &[Entry],
-        cx: &App,
-    ) -> Vec<Option<Duration>> {
-        let times = cx.global::<TurnTimes>();
-        turns
-            .map(|turn| {
-                self.prompt(turn, entries)
-                    .and_then(|prompt| times.get(prompt.id()))
-            })
-            .collect()
     }
 
     /// `turn`'s prompt, or steer.
@@ -1302,10 +1273,13 @@ impl Transcript {
         self.remeasure(rows, cx);
     }
 
-    /// How long `turn` took, if this view ran it.
+    /// How long `turn` worked, as its header says once it finishes.
     #[cfg(test)]
-    pub(crate) fn took(&self, turn: usize) -> Option<Duration> {
-        self.clock.took(turn)
+    pub(crate) fn took(&self, turn: usize, entries: &[Entry]) -> Option<Duration> {
+        self.clock
+            .is_finished(turn)
+            .then(|| self.timeline.worked(turn, entries))
+            .flatten()
     }
 
     /// Measures `rows` again.
@@ -1387,7 +1361,7 @@ impl Transcript {
             .when(gap_below, Styled::pb_3)
             .children(content)
             .when(opens_turn, |this| {
-                this.child(self.render_header(turn, &handlers.act, cx))
+                this.child(self.render_header(turn, entries, &handlers.act, cx))
             })
             .into_any_element()
     }
@@ -1395,7 +1369,13 @@ impl Transcript {
     /// `turn`'s header, under its opening row. It counts up while the turn
     /// runs, then folds the turn's working; a turn with no working has no
     /// header once it finishes, so the running one's folds away.
-    fn render_header(&self, turn: usize, act: &ActionHandler, cx: &App) -> AnyElement {
+    fn render_header(
+        &self,
+        turn: usize,
+        entries: &[Entry],
+        act: &ActionHandler,
+        cx: &App,
+    ) -> AnyElement {
         let finished = self.clock.is_finished(turn);
         let has_working = self.timeline.working(turn).is_some();
         let header = match self.clock.running_since() {
@@ -1404,7 +1384,7 @@ impl Transcript {
                 delay: self.delay,
             },
             _ => Header::Worked {
-                took: self.clock.took(turn),
+                took: self.timeline.worked(turn, entries),
                 fold: has_working.then_some(self.worked[turn]),
             },
         };

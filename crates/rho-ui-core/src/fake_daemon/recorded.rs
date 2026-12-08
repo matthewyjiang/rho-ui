@@ -71,8 +71,6 @@ pub struct RecordedSession {
 /// The turn a [`Recorder`] followed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordedTurn {
-    /// The ID of its prompt's message, which keys a client's turn times.
-    pub prompt: String,
     /// How long it ran, from its start to its end, in milliseconds.
     pub took_ms: u64,
 }
@@ -356,7 +354,7 @@ async fn follow_turn(
     session: &methods::SessionId,
 ) -> Result<(RecordedTurn, Vec<SessionEventEnvelope>), String> {
     let mut events = Vec::new();
-    let (mut prompt, mut began, mut ended) = (None, None, None);
+    let (mut began, mut ended) = (None, None);
     let (mut idle, mut titled) = (false, false);
     loop {
         let next = match (idle, titled) {
@@ -379,9 +377,6 @@ async fn follow_turn(
             continue;
         }
         match &envelope.params.event {
-            SessionEvent::UserMessage { message, .. } if prompt.is_none() => {
-                prompt = Some(message.as_str().to_owned());
-            }
             SessionEvent::State {
                 state: JobState::Running,
                 ..
@@ -398,10 +393,7 @@ async fn follow_turn(
         (Some(began), Some(ended)) => ended.saturating_sub(began),
         _ => return Err("the turn's start or end had no time".to_owned()),
     };
-    let turn = RecordedTurn {
-        prompt: prompt.ok_or("the turn had no prompt")?,
-        took_ms,
-    };
+    let turn = RecordedTurn { took_ms };
     Ok((turn, events))
 }
 
