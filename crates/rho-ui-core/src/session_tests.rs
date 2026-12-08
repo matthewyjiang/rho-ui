@@ -1903,6 +1903,65 @@ fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
     assert_eq!(texts(&session), shown);
 }
 
+/// A window that starts in rho's own turn, after the result card that
+/// woke it or at it, opens that turn with its wake once older history comes,
+/// as a whole replay does: its work isn't the prompt's turn before.
+#[test]
+fn older_history_wakes_the_turn_the_window_starts_in() {
+    let card = || {
+        json!({"type": "card", "title": "Done", "markdown": "", "plain": "",
+            "tone": "neutral"})
+    };
+    let reply = |id: &str| json!({"type": "agent_message_chunk", "message": id, "text": id});
+    let prompt = json!({"type": "user_message", "message": "u0",
+        "content": [{"type": "text", "text": "go"}]});
+    let cases = [
+        (
+            "the window starts after the card",
+            vec![prompt.clone(), reply("m0"), card()],
+            vec![reply("m1")],
+            ["user", "agent", "notice", "wake", "agent"],
+        ),
+        (
+            "the window starts at the card",
+            vec![prompt, reply("m0")],
+            vec![card(), reply("m1")],
+            ["user", "agent", "wake", "notice", "agent"],
+        ),
+    ];
+    for (case, paged, windowed, kinds) in cases {
+        let mut session = Session::new(SessionId::from("s1"));
+        let mut attach = attach_response(JobState::Idle, 0);
+        attach.answer.earlier = Some(EntryId::new("e0"));
+        session.attached(attach);
+        for (n, event) in windowed.into_iter().enumerate() {
+            session.apply(SessionUpdate {
+                after_entry: (n == 0).then(|| EntryId::new("e0")),
+                ..update(event)
+            });
+        }
+        let through = session
+            .earlier()
+            .cloned()
+            .expect("the window left the rest out");
+        let page = SessionHistoryResponse::new(
+            paged
+                .into_iter()
+                .map(|event| HistoryEvent::new(serde_json::from_value(event).unwrap()))
+                .collect(),
+            None,
+        );
+        assert!(
+            session
+                .prepend_history(HistoryPage::from_wire(through, page))
+                .is_some(),
+            "{case}"
+        );
+        let shown: Vec<&str> = texts(&session).into_iter().map(|(kind, _)| kind).collect();
+        assert_eq!(shown, kinds, "{case}");
+    }
+}
+
 /// What a rho that sends no times showed, replayed whole by one that does,
 /// as after it upgrades in place, takes the times the replay gives.
 #[test]

@@ -95,7 +95,7 @@ pub fn shown_deferred(tool: &ToolCall) -> impl Iterator<Item = &Deferred> {
         })
 }
 
-/// How long a turn took, as T3 Code writes it: "850ms", "4.2s", "38s",
+/// How long something took, as T3 Code writes it: "850ms", "4.2s", "38s",
 /// "1m 20s", "2h 5m".
 #[must_use]
 pub fn took(duration: Duration) -> String {
@@ -112,8 +112,9 @@ pub fn took(duration: Duration) -> String {
     hms((millis + 500) / 1_000)
 }
 
-/// How long something running has run, in whole seconds so it ticks once
-/// a second: "0s", "38s", "1m 20s". It reads as [`took`] from 10 s on.
+/// How long something ran or has run, in whole seconds, so it ticks once
+/// a second while it runs: "0s", "38s", "1m 20s". It reads as [`took`]
+/// from 10 s on.
 #[must_use]
 pub fn running(duration: Duration) -> String {
     hms(u128::from(duration.as_secs()))

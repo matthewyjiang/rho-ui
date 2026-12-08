@@ -179,17 +179,20 @@ fn a_recorded_session_replays_with_its_work() {
         open_recorded("recorded", &root, size(px(WIDE.0), px(WIDE.1)));
     let session = followed(&local);
     let turn = session.turn.as_ref().expect("its turn");
-    // rho-ui timed the turn as it ran; the recording kept the time.
-    ui.cx.update(|cx| {
-        cx.global_mut::<TurnTimes>()
-            .record(&turn.prompt, Duration::from_millis(turn.took_ms));
-    });
     ui.click(Box::leak(
         format!("session-local-{}", session.id).into_boxed_str(),
     ));
     ui.wait_for_session("the recorded turn", |session| {
         !session.is_replaying() && matches!(session.entries().last(), Some(Entry::Agent(_)))
     });
+    // "Worked for" takes the daemon's times: they agree with how long the
+    // turn ran, from its start to its end, to a second.
+    let worked = turn_took(&mut ui, 0).expect("the recorded turn's time");
+    let ran = Duration::from_millis(turn.took_ms);
+    assert!(
+        worked.abs_diff(ran) <= Duration::from_secs(1),
+        "worked for {worked:?}; the turn ran {ran:?}"
+    );
     let entries = ui.session().entries().to_vec();
     scroll_to_top(&mut ui, entries.len());
     ui.toggle_turn("worked-0");

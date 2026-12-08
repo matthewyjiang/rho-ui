@@ -68,7 +68,7 @@ A model switch applies at once. A model can't be sent the reasoning another prov
 
 ## Times
 
-Rho records when everything happened, so a conversation opened again later, or what came while Rho UI was disconnected, shows the times they happened, to the second. An older Rho records none: there, only what Rho UI saw arrive while it followed the session has a time.
+Rho records when everything happened, so a conversation opened again later, or what came while Rho UI was disconnected, shows the times they happened, to the second, and how long each turn worked. An older Rho records none: there, only what Rho UI saw arrive while it followed the session has a time.
 
 ## Cards between replies
 

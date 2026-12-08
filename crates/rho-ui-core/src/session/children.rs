@@ -6,6 +6,7 @@
 //! apart. A call that names a session there before it links to it, and
 //! starts nothing.
 
+use chrono::{DateTime, Utc};
 use rho_protocol::display::{NotificationOutcome, NotificationSubject};
 
 use super::{Entry, Notice, NoticeTone, Session, TurnOpening};
@@ -90,6 +91,10 @@ impl ChildCall {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wake {
     pub(super) returned: Vec<String>,
+    /// When the turn began, as the daemon says: when the result it
+    /// delivered came, or with none, its first model output. A replay of
+    /// saved turns marks no turn starts, so live reads the same.
+    pub(super) began: Option<DateTime<Utc>>,
 }
 
 impl Wake {
@@ -207,7 +212,7 @@ impl Session {
     /// result that comes mid-turn opens nothing.
     fn credit_return(&mut self, run: String) {
         let wake = match &mut self.opening {
-            TurnOpening::Unopened { returned } => Some(returned),
+            TurnOpening::Unopened { returned, .. } => Some(returned),
             TurnOpening::Compacting => {
                 self.entries.iter_mut().rev().find_map(|entry| match entry {
                     Entry::Wake(wake) => Some(&mut wake.returned),

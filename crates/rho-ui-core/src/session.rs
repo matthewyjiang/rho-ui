@@ -412,6 +412,8 @@ pub struct ToolCall {
     /// What a call of one of rho's browser tools did, boxed: most calls
     /// aren't.
     browser: Option<Box<BrowserStep>>,
+    /// When the daemon last sent of it.
+    updated: Option<DateTime<Utc>>,
     /// The content as the daemon sent it, while some of it is deferred and
     /// not yet fetched: a fetched item goes back in here, so a move's two
     /// diffs pair up again ([`Session::fill_output`]).
@@ -621,6 +623,8 @@ pub struct Message {
     id: String,
     text: String,
     arrived: Option<DateTime<Utc>>,
+    /// When its latest text arrived.
+    updated: Option<DateTime<Utc>>,
 }
 
 impl Message {
@@ -973,16 +977,80 @@ impl Entry {
         }
     }
 
-    fn set_arrived(&mut self, at: Option<DateTime<Utc>>) {
+    /// When the turn it opens began, as the daemon says: a prompt's or a
+    /// steer's when it arrived, a wake's when the daemon began the turn.
+    /// `None` for an entry that opens no turn.
+    pub(crate) fn began(&self) -> Option<DateTime<Utc>> {
         match self {
-            Self::User(message) => message.arrived = at,
-            Self::Agent(message) | Self::Thought(message) => message.arrived = at,
-            Self::Notice(notice) => notice.arrived = at,
-            Self::Tool(_)
-            | Self::Compaction(_)
-            | Self::Surface(_)
-            | Self::Child(_)
-            | Self::Wake(_) => {}
+            Self::User(message) => message.arrived,
+            Self::Wake(wake) => wake.began,
+            _ => None,
+        }
+    }
+
+    /// When the daemon last sent of the work it shows: a message's latest
+    /// text, a call's latest change. `None` for an entry that is no work of
+    /// the model's, such as a notice, which may come between turns.
+    pub(crate) fn worked_until(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Agent(message) | Self::Thought(message) => message.updated,
+            Self::Tool(tool) => tool.updated,
+            _ => None,
+        }
+    }
+
+    /// Every time the entry keeps of when the daemon sent it.
+    fn stamps(&self) -> Stamps {
+        match self {
+            Self::User(message) => Stamps::first(message.arrived),
+            Self::Agent(message) | Self::Thought(message) => Stamps {
+                first: message.arrived,
+                last: message.updated,
+            },
+            Self::Notice(notice) => Stamps::first(notice.arrived),
+            Self::Tool(tool) => Stamps {
+                first: None,
+                last: tool.updated,
+            },
+            Self::Wake(wake) => Stamps::first(wake.began),
+            Self::Compaction(_) | Self::Surface(_) | Self::Child(_) => Stamps::default(),
+        }
+    }
+
+    fn set_stamps(&mut self, Stamps { first, last }: Stamps) {
+        match self {
+            Self::User(message) => message.arrived = first,
+            Self::Agent(message) | Self::Thought(message) => {
+                message.arrived = first;
+                message.updated = last;
+            }
+            Self::Notice(notice) => notice.arrived = first,
+            Self::Tool(tool) => tool.updated = last,
+            Self::Wake(wake) => wake.began = first,
+            Self::Compaction(_) | Self::Surface(_) | Self::Child(_) => {}
+        }
+    }
+}
+
+/// When the daemon sent an entry: its first event, and its latest.
+#[derive(Clone, Copy, Debug, Default)]
+struct Stamps {
+    first: Option<DateTime<Utc>>,
+    last: Option<DateTime<Utc>>,
+}
+
+impl Stamps {
+    fn first(first: Option<DateTime<Utc>>) -> Self {
+        Self { first, last: None }
+    }
+
+    /// The same entry's stamps, as this client saw it and as a replay has
+    /// it: the first this client saw, maybe to the millisecond, and the
+    /// later last.
+    fn merge(self, replayed: Self) -> Self {
+        Self {
+            first: self.first.or(replayed.first),
+            last: self.last.max(replayed.last),
         }
     }
 }
@@ -1481,18 +1549,19 @@ impl Session {
     /// changed is new. A twin
     /// that has no time, as from an older daemon, which sends none, leaves
     /// the replay's; one that has, which this client may have seen arrive
-    /// to the millisecond, is kept. The first that differs keeps its twin's
-    /// time too if it is the same message, such as a reply that went on
+    /// to the millisecond, is kept, but for when the entry last changed,
+    /// the later of the two. The first that differs keeps its twin's time
+    /// too if it is the same message, such as a reply that went on
     /// streaming. Call it once the replay caught up.
     pub fn keep_arrivals(&mut self, shown: &[Entry]) -> usize {
         for (at, (entry, was)) in self.entries.iter_mut().zip(shown).enumerate() {
-            let replayed = entry.arrived();
-            entry.set_arrived(was.arrived());
+            let replayed = entry.stamps();
+            entry.set_stamps(was.stamps());
             let same = entry == was;
             if same || entry.is_same_message(was) {
-                entry.set_arrived(was.arrived().or(replayed));
+                entry.set_stamps(was.stamps().merge(replayed));
             } else {
-                entry.set_arrived(replayed);
+                entry.set_stamps(replayed);
             }
             if !same {
                 return at;
@@ -2048,7 +2117,7 @@ impl Session {
         origin: Option<Origin>,
     ) -> Option<usize> {
         let arrived = arrival.time();
-        self.open_turn(&event);
+        self.open_turn(&event, arrived);
         let missing = self.reply.observe(&event);
         if matches!(self.turn.delay, Some(Delay::Retrying { .. })) && ends_retry(&event) {
             self.turn.delay = None;
@@ -2081,7 +2150,7 @@ impl Session {
             SessionEvent::ThoughtChunk { message, text } => {
                 Some(self.append_message(message.as_str(), &text, Entry::Thought, arrived))
             }
-            SessionEvent::ToolCall(update) => Some(self.update_tool(*update)),
+            SessionEvent::ToolCall(update) => Some(self.update_tool(*update, arrived)),
             SessionEvent::Notice { text } => Some(self.push_notice(Notice::text(&text, arrived))),
             SessionEvent::Card {
                 title,
@@ -2103,7 +2172,7 @@ impl Session {
                 // work of its own: the next turn, or the rest of this one
                 // once the model reads it, which a replay can't tell apart.
                 if self.answered() {
-                    self.unopen();
+                    self.unopen(arrived);
                 }
                 // Joined to its child's card, it changes that card.
                 let joined = self.absorb_result(&mut card, body);
@@ -2115,7 +2184,7 @@ impl Session {
                 None
             }
             SessionEvent::TurnEnded { turn, outcome } => {
-                let shown = self.answer(&turn, missing, arrived);
+                let shown = self.answer(&turn, missing, arrival.live());
                 self.end_turn(outcome);
                 shown
             }
@@ -2327,9 +2396,9 @@ impl Session {
     /// Opens the unopened turn, if `event` is the first of it that
     /// [`opening`] reads: with an [`Entry::Wake`], unless it is a user
     /// message.
-    fn open_turn(&mut self, event: &SessionEvent) {
+    fn open_turn(&mut self, event: &SessionEvent, arrived: Option<DateTime<Utc>>) {
         if let Some(opening) = opening(event) {
-            if let Some(wake) = self.open(opening) {
+            if let Some(wake) = self.open(opening, arrived) {
                 self.entries.push(Entry::Wake(wake));
             }
         }
@@ -2338,30 +2407,45 @@ impl Session {
     /// Marks the next turn unopened as a turn ends: results that came in
     /// it, after its reply, opened nothing, as it ended before any output.
     fn ended_opening(&mut self) {
+        // A result that came after the reply still starts the next wake, as
+        // it does in a replay, which marks no turn ends.
+        let since = match &self.opening {
+            TurnOpening::Unopened { since, .. } => *since,
+            TurnOpening::Opened | TurnOpening::Compacting => None,
+        };
         self.opening = TurnOpening::Unopened {
             returned: Vec::new(),
+            since,
         };
     }
 
     /// Marks the next turn unopened: a turn began, or a result came after
-    /// the agent's reply. Results that came for it already stay.
-    fn unopen(&mut self) {
-        if !matches!(self.opening, TurnOpening::Unopened { .. }) {
-            self.opening = TurnOpening::Unopened {
-                returned: Vec::new(),
-            };
+    /// the agent's reply, at `at`, when the turn's wake begins: the latest
+    /// result's, as one that came long before may have woken nothing.
+    /// Results that came for it already stay.
+    fn unopen(&mut self, at: Option<DateTime<Utc>>) {
+        match &mut self.opening {
+            TurnOpening::Unopened { since, .. } => *since = at.or(*since),
+            TurnOpening::Opened | TurnOpening::Compacting => {
+                self.opening = TurnOpening::Unopened {
+                    returned: Vec::new(),
+                    since: at,
+                };
+            }
         }
     }
 
-    /// Opens the turn with `opening`. Returns the wake that opens it, if
-    /// the turn was unopened and the daemon began it.
-    fn open(&mut self, opening: Opening) -> Option<Wake> {
+    /// Opens the turn with `opening`, whose event came at `at`. Returns the
+    /// wake that opens it, if the turn was unopened and the daemon began
+    /// it.
+    fn open(&mut self, opening: Opening, at: Option<DateTime<Utc>>) -> Option<Wake> {
         let was = std::mem::replace(&mut self.opening, TurnOpening::Opened);
         let opened = matches!(was, TurnOpening::Opened);
         let wake = match was {
-            TurnOpening::Unopened { returned } if opening != Opening::Prompt => {
-                Some(Wake { returned })
-            }
+            TurnOpening::Unopened { returned, since } if opening != Opening::Prompt => Some(Wake {
+                returned,
+                began: since.or(at),
+            }),
             _ => None,
         };
         if opening == Opening::Compaction && !opened {
@@ -2458,7 +2542,10 @@ impl Session {
             if was_busy {
                 self.ended_opening();
             } else {
-                self.unopen();
+                // Not the wake's start: a replay of saved turns marks none,
+                // so a wake begins with the result it delivered, live too,
+                // to read the same.
+                self.unopen(None);
             }
         }
     }
@@ -2492,7 +2579,7 @@ impl Session {
         missing: &MissingReply,
         arrived: Option<DateTime<Utc>>,
     ) -> usize {
-        let woke = self.open(Opening::Wake).map(|wake| {
+        let woke = self.open(Opening::Wake, arrived).map(|wake| {
             self.entries.push(Entry::Wake(wake));
             self.entries.len() - 1
         });
@@ -2583,6 +2670,7 @@ impl Session {
                 id: id.to_owned(),
                 text: String::new(),
                 arrived,
+                updated: None,
             }));
             self.entries.len() - 1
         });
@@ -2601,6 +2689,7 @@ impl Session {
     ) -> usize {
         let (at, message) = self.message_mut(id, make, arrived);
         message.text.push_str(text);
+        message.updated = message.updated.max(arrived);
         at
     }
 
@@ -2622,6 +2711,7 @@ impl Session {
                 file: None,
                 browser: None,
                 unfetched: None,
+                updated: None,
             })));
             self.entries.len() - 1
         });
@@ -2631,10 +2721,11 @@ impl Session {
         }
     }
 
-    fn update_tool(&mut self, update: ToolCallUpdate) -> usize {
+    fn update_tool(&mut self, update: ToolCallUpdate, arrived: Option<DateTime<Utc>>) -> usize {
         use rho_protocol::{ToolKind as Kind, ToolStatus as Status};
 
         let (at, tool) = self.tool_mut(update.id.as_str());
+        tool.updated = tool.updated.max(arrived);
         tool.read_browser_update(&update);
         if let Some(title) = update.title {
             tool.title = title;
@@ -2773,8 +2864,13 @@ enum TurnOpening {
     /// A turn began or ended, as the session's state says, or a card came
     /// after the agent's reply, and nothing [`opening`] reads has arrived
     /// since. Its prompt opens it, or else an [`Entry::Wake`] that names
-    /// the subagent runs whose results came meanwhile, `returned`.
-    Unopened { returned: Vec<String> },
+    /// the subagent runs whose results came meanwhile, `returned`, and
+    /// began `since`: when its latest result came, which a replay of saved
+    /// turns, marking no turn starts, has too.
+    Unopened {
+        returned: Vec<String>,
+        since: Option<DateTime<Utc>>,
+    },
     /// A wake opened it with a compaction and no model output came since:
     /// a result that comes now is that wake's, as rho compacts before it
     /// delivers.
@@ -2860,6 +2956,15 @@ impl Arrival {
         match self {
             Self::Live(at) => Some(at),
             Self::Replayed(at) => at,
+        }
+    }
+
+    /// When the event happened, if it came live: a replayed turn end may
+    /// carry when the daemon loaded the session, not when the turn ended.
+    fn live(self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Live(at) => Some(at),
+            Self::Replayed(_) => None,
         }
     }
 }
