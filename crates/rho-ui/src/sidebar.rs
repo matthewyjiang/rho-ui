@@ -57,7 +57,6 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
-    tag::Tag,
     v_flex, v_virtual_list, ActiveTheme as _, Icon, IconName, InteractiveElementExt as _,
     Sizable as _, Size, StyledExt, Theme, VirtualListScrollHandle, WindowExt as _,
 };
@@ -76,7 +75,8 @@ use rho_ui_core::{
 
 use crate::{
     badge::{Badge, Mark},
-    design::{space, IconLine, OnIconLine as _, Pill as _, CHROME, FIELD, PANE_INSET, TOOL},
+    design::{space, IconLine, OnIconLine as _, CHROME, FIELD, PANE_INSET, TOOL},
+    logos,
     machines::{
         self, DaemonAction, MachineId, MachineStatus, MachineTag, Machines, Place, SessionKey,
     },
@@ -2498,7 +2498,7 @@ impl Card {
 }
 
 /// A row's title, cut with an ellipsis where the row has no room for it,
-/// then the chip naming its runtime when that isn't rho's own.
+/// then its runtime's mark when that isn't rho's own.
 fn title_line(
     element_id: &str,
     title: SharedString,
@@ -2519,26 +2519,12 @@ fn title_line(
                 .when(state.active, StyledExt::font_medium)
                 .child(title),
         )
-        .children(runtime_chip(element_id, runtime, theme))
-}
-
-/// The chip naming what runs row `element_id`'s session, kept whole; none
-/// for rho's own loop, or when the runtime is unknown.
-pub(crate) fn runtime_chip(
-    element_id: &str,
-    runtime: Option<Runtime>,
-    theme: &Theme,
-) -> Option<impl IntoElement> {
-    let runtime = runtime.and_then(Runtime::external)?;
-    Some(
-        Tag::secondary().pill(theme).flex_shrink_0().child(
-            div()
-                .id(SharedString::from(format!("{element_id}-runtime")))
-                .test_support()
-                .aria_label(format!("Runs on {}", runtime.label()))
-                .child(runtime.label()),
-        ),
-    )
+        .children(logos::runtime_mark(
+            element_id,
+            runtime,
+            Size::XSmall,
+            theme,
+        ))
 }
 
 /// The branch, when the workspace is a git repository, then the session's

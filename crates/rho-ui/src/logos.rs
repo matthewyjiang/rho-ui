@@ -3,6 +3,14 @@
 //! and the runtimes' a session runs on besides rho's own loop. Each is an
 //! asset at `logos/<file>`, drawn in the text colour.
 
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{tooltip::Tooltip, Icon, Sizable as _, Size, Theme};
+use gpui_kit::{
+    div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _,
+};
+use rho_ui_core::Runtime;
+
 /// One bundled mark: the rho provider IDs it stands for, its file in
 /// `assets/logos`, and for a runtime's, which no provider ID names, the
 /// constant its asset path is under.
@@ -43,6 +51,41 @@ pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
         .iter()
         .find(|(_, logo, _)| *logo == path)
         .map(|(_, _, bytes)| *bytes)
+}
+
+/// The mark of `runtime`; none for rho's own loop, which has no brand
+/// mark of its own.
+pub(crate) fn runtime(runtime: Runtime) -> Option<&'static str> {
+    match runtime {
+        Runtime::Rho => None,
+        Runtime::ClaudeCode => Some(CLAUDE),
+        Runtime::Antigravity => Some(ANTIGRAVITY),
+    }
+}
+
+/// The mark of what runs `element_id`'s session, `size`, muted, as
+/// `{element_id}-runtime`: an unfamiliar symbol, so the runtime's name is
+/// its accessible name and shows in a tooltip. None for rho's own loop, or
+/// when the runtime is unknown.
+pub(crate) fn runtime_mark(
+    element_id: &str,
+    runtime: Option<Runtime>,
+    size: Size,
+    theme: &Theme,
+) -> Option<impl IntoElement> {
+    let runtime = runtime.and_then(Runtime::external)?;
+    let mark = self::runtime(runtime)?;
+    let name = SharedString::from(runtime.label());
+    Some(
+        div()
+            .id(SharedString::from(format!("{element_id}-runtime")))
+            .test_support()
+            .aria_label(name.clone())
+            .flex_shrink_0()
+            .text_color(theme.muted_foreground)
+            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+            .child(Icon::empty().path(mark).with_size(size)),
+    )
 }
 
 /// The mark of rho provider `id`, if one is bundled.

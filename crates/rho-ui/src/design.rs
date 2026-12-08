@@ -58,12 +58,12 @@ pub(crate) const LIST_ROW: Rems = Rems(2.);
 pub(crate) const ROW_TITLE_LEAST: Rems = Rems(5.);
 
 /// The line a one-line row's title and marks sit on: 22 px, as tall as
-/// the sidebar's title line, and under two 20 px pills, so a mark wrapped
-/// below it shows nothing.
+/// the sidebar's title line, and under two of its marks (a 16 px line of
+/// `text_xs`, a 12 px icon), so a mark wrapped below it shows nothing.
 pub(crate) const ROW_LINE: Rems = Rems(1.375);
 
 /// A one-line row's `title`, cut to fit, then `marks` (an agent's name, a
-/// runtime's chip), on one line that takes the row's free width. The
+/// runtime's mark), on one line that takes the row's free width. The
 /// marks give way one at a time, from the last, each whole, before the
 /// title gets narrower than [`ROW_TITLE_LEAST`], and the title takes back
 /// the width they leave. Past that, with no mark left, the title gets

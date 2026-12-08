@@ -26,7 +26,7 @@ use gpui_kit::component::{
     h_flex,
     tag::Tag,
     tooltip::Tooltip,
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme,
+    ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt as _, Theme,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -39,6 +39,7 @@ use rho_ui_core::Runtime;
 
 use crate::{
     design::{pill, space, IconLine, OnIconLine as _, Pill as _, PANE_INSET, TOOL},
+    logos,
     machines::MachineTag,
     project_stack::{self, Naming, ProjectStack},
     repo,
@@ -102,11 +103,13 @@ const REPO_REMS: f32 = 1.75;
 /// rem) and its 1 px border; 34 px at a 16 px rem.
 const MACHINE_LEAST_REMS: f32 = 0.5 + 2. * pill::PAD_X.0 + 0.75 + 0.125;
 
-/// The runtime's tag after the title, whole, and the gap before it
-/// (`gap_2`): the pill's padding either side, its 1 px border, and the
-/// longest label, 11 characters ("Claude Code", "Antigravity") as long as
-/// "Workstation", measured at 68.5 px at a 16 px rem (4.28 rem).
-const RUNTIME_REMS: f32 = 0.5 + 2. * pill::PAD_X.0 + 4.3 + 0.125;
+/// The runtime's mark after the title, [`RUNTIME_MARK`] (Kit draws a small
+/// icon `size_3p5`, 0.875 rem), and the gap before it (`gap_2`).
+const RUNTIME_REMS: f32 = 0.5 + 0.875;
+
+/// The runtime's mark: Kit's small icon, 14 px, a step under the title's
+/// 16 px text, as the row marks are under their titles.
+const RUNTIME_MARK: Size = Size::Small;
 
 /// How much harder than the title the project names and the machine's
 /// label give way, each by its length: the badges stand for the names, as
@@ -412,7 +415,12 @@ impl Path {
                     .when(shown, |row| {
                         let text = div().id("title-text").on_icon_line(line);
                         row.child(keeps.apply(whole_on_hover(text, title)).test_support())
-                            .children(runtime.map(|runtime| runtime_tag(runtime, line, cx.theme())))
+                            .children(logos::runtime_mark(
+                                "title",
+                                runtime,
+                                RUNTIME_MARK,
+                                cx.theme(),
+                            ))
                             .children(machine.map(|tag| machine_tag(tag, line, cx.theme())))
                     }),
             )
@@ -644,18 +652,6 @@ fn machine_tag(
                         .child(label),
                 ),
         )
-}
-
-/// The tag after the title naming what runs the session, kept whole.
-fn runtime_tag(runtime: Runtime, line: IconLine, theme: &Theme) -> impl IntoElement {
-    Tag::secondary().pill(theme).flex_shrink_0().child(
-        div()
-            .id("title-runtime")
-            .test_support()
-            .aria_label(format!("Runs on {}", runtime.label()))
-            .on_icon_line(line)
-            .child(runtime.label()),
-    )
 }
 
 /// `text` in `line`, cut with an ellipsis where the bar has no room for

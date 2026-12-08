@@ -4,7 +4,7 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme};
+use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Size, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, relative, rems, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement,
@@ -13,10 +13,11 @@ use gpui_kit::{
 use rho_ui_core::{Child, ChildRole, Runtime};
 
 use super::{
-    runtime_chip, status, Clock, SidebarView, FOLD_REMS, GUTTER_REMS, NEST_REMS, SHELVED_PAD_REMS,
+    status, Clock, SidebarView, FOLD_REMS, GUTTER_REMS, NEST_REMS, SHELVED_PAD_REMS,
     SHELVED_ROW_REMS,
 };
 use crate::design::{self, space};
+use crate::logos;
 use crate::pr_mark::{mark_label, state_icon};
 use crate::session_list::{Fold, FoldLine, Parent, Row, SettledLine, Status};
 
@@ -236,7 +237,7 @@ pub(crate) fn ends_mark(id: &str, role: ChildRole, theme: &Theme) -> impl Styled
 
 /// What a child's row and card name after its title, as marks that give
 /// way from the last in a narrow row ([`design::title_and_marks`]): the
-/// agent it names and its runtime's chip. `id`, the row's or card's element
+/// agent it names and its runtime's mark. `id`, the row's or card's element
 /// ID, prefixes theirs.
 pub(crate) fn child_marks(
     id: &str,
@@ -257,7 +258,10 @@ pub(crate) fn child_marks(
     });
     label
         .into_iter()
-        .chain(runtime_chip(id, runtime, theme).map(IntoElement::into_any_element))
+        .chain(
+            logos::runtime_mark(id, runtime, Size::XSmall, theme)
+                .map(IntoElement::into_any_element),
+        )
         .map(|mark| {
             let muted = div().text_xs().text_color(theme.muted_foreground);
             muted.child(mark).into_any_element()
