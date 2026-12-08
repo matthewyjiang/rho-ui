@@ -118,6 +118,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
             &self.layout,
             self.node_size,
             self.satellite_size,
+            self.satellite_side,
         );
         let inset = placement.inset();
         let model = state.model.clone();

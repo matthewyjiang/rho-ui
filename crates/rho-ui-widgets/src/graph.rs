@@ -199,7 +199,8 @@ pub enum Tone {
 }
 
 /// Where a graph puts its nodes. Satellites always sit around their node,
-/// on the side away from its edges.
+/// on the side away from its edges, unless the owner picks the side
+/// ([`Graph::satellite_side`]).
 #[derive(Debug, Clone)]
 pub enum Layout<Id> {
     /// `center` in the middle, and the other nodes evenly around it on the
@@ -214,6 +215,19 @@ pub enum Layout<Id> {
     /// canvas's and (1, 1) its bottom-right corner at the canvas's. A node
     /// the map leaves out sits in the middle.
     Fixed(HashMap<Id, Point<f32>>),
+}
+
+/// A side of a node, where its satellites sit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// To its left.
+    Left,
+    /// To its right.
+    Right,
+    /// Above it.
+    Above,
+    /// Below it.
+    Below,
 }
 
 /// What a person selects in a graph. A satellite is selected as a
@@ -300,6 +314,7 @@ pub struct Graph<Id: 'static> {
     satellite_size: Rems,
     render_node: Option<Rc<RenderItem<Id>>>,
     render_chip: Option<Rc<RenderChip<Id>>>,
+    satellite_side: Option<Side>,
     on_select: Option<Rc<OnSelect<Id>>>,
     can_connect: Option<Rc<CanConnect<Id>>>,
     on_connect: Option<Rc<OnConnect<Id>>>,
@@ -337,6 +352,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
             satellite_size: SATELLITE_SIZE,
             render_node: None,
             render_chip: None,
+            satellite_side: None,
             on_select: None,
             can_connect: None,
             on_connect: None,
@@ -390,6 +406,14 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
         render: impl Fn(&Edge<Id>, ItemState, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         self.render_chip = Some(Rc::new(render));
+        self
+    }
+
+    /// Puts every node's satellites on its `side`, as an owner whose
+    /// [`Layout::Fixed`] leaves room there does.
+    #[must_use]
+    pub fn satellite_side(mut self, side: Side) -> Self {
+        self.satellite_side = Some(side);
         self
     }
 
