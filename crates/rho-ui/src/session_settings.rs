@@ -36,7 +36,6 @@ mod groups;
 mod model_list;
 mod panel;
 mod providers;
-mod segmented;
 mod started;
 
 use std::rc::Rc;

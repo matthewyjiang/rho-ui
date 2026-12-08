@@ -17,8 +17,8 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Selectable as _, Sizable as _, Size,
 };
 use gpui_kit::{
-    div, App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
+    div, rems, App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Rems, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
 use web_time::SystemTime;
 
@@ -27,6 +27,10 @@ use crate::design::space;
 use crate::machines::{Connection, MachineId, MachineStatus, Machines, Reach, RemoteMachine};
 use crate::settings::Settings;
 use crate::time;
+
+/// The list beside the inspector: wide enough for a machine's name beside
+/// its icon and "This machine", and the inspector keeps the rest.
+pub(super) const WIDTH: Rems = rems(14.);
 
 /// Every machine the settings list, `picked` shown as the one the
 /// inspector holds, each with its `devices`; picking another shows it
@@ -43,7 +47,8 @@ pub(super) fn machine_list(
         std::iter::once(MachineId::local()).chain(settings.machines.iter().map(RemoteMachine::id));
     v_flex()
         .id("machine-list")
-        .w_full()
+        .w(WIDTH)
+        .flex_shrink_0()
         .gap(space::PART)
         .children(ids.map(|id| {
             v_flex()
@@ -219,7 +224,8 @@ pub(super) fn state(machines: &Machines, id: &MachineId) -> State {
 }
 
 impl State {
-    fn words(self) -> Option<String> {
+    /// What the page says of it, if anything.
+    pub(super) fn words(self) -> Option<String> {
         Some(match self {
             Self::Link(Connection::Connected) => "Online".to_owned(),
             Self::Link(Connection::Connecting) => "Connecting".to_owned(),
@@ -246,7 +252,7 @@ impl State {
     }
 
     /// The colour of its words: muted unless something is wrong.
-    fn text_color(self, cx: &App) -> Hsla {
+    pub(super) fn text_color(self, cx: &App) -> Hsla {
         match self {
             Self::Link(Connection::Connected | Connection::Connecting | Connection::Stopped)
             | Self::NotReached => cx.theme().muted_foreground,

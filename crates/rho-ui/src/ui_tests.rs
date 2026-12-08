@@ -90,6 +90,7 @@ mod lead_order;
 mod link_menu;
 mod live;
 mod long_questions;
+mod machine_graph;
 mod machines;
 mod mcp;
 mod message_enter;

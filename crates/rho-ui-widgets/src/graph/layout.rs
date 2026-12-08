@@ -9,13 +9,13 @@
 
 use std::{
     collections::HashMap,
-    f32::consts::{FRAC_PI_3, TAU},
+    f32::consts::{FRAC_PI_3, PI, TAU},
     hash::Hash,
 };
 
 use gpui_kit::{point, rems, size, Point, Rems, Size};
 
-use super::{state::Item, GraphModel, Layout};
+use super::{state::Item, GraphModel, Layout, Side};
 
 /// A point in the graph's area, each axis from 0 to 1.
 pub(super) type Spot = Point<f32>;
@@ -51,12 +51,13 @@ pub(super) struct Placement<Id> {
 
 impl<Id: Clone + Eq + Hash> Placement<Id> {
     /// Places `model` by `layout`, with nodes of `node_size` and satellites
-    /// `satellite` across.
+    /// `satellite` across, on `side` of their node if the owner picks one.
     pub(super) fn new(
         model: &GraphModel<Id>,
         layout: &Layout<Id>,
         node_size: Size<Rems>,
         satellite: Rems,
+        side: Option<Side>,
     ) -> Self {
         let nodes = match layout {
             Layout::Radial { center } => radial(model, center),
@@ -69,7 +70,7 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
                 })
                 .collect(),
         };
-        let satellites = satellites(model, &nodes, node_size, satellite);
+        let satellites = satellites(model, &nodes, node_size, satellite, side);
         Self {
             nodes,
             satellites,
@@ -137,7 +138,8 @@ fn radial<Id: Clone + Eq>(model: &GraphModel<Id>, center: &Id) -> Vec<(Id, Spot)
         .collect()
 }
 
-/// Places each node's satellites, fanned out around one direction. A node
+/// Places each node's satellites, fanned out around one direction: toward
+/// `side`, if the owner picks one. Otherwise a node
 /// near the middle puts them on the side away from its edges, or below it
 /// without any. A node further out turns them a sixth of a turn off the
 /// way to the middle, which keeps them on the canvas and off the node's
@@ -147,6 +149,7 @@ fn satellites<Id: Clone + Eq + Hash>(
     nodes: &[(Id, Spot)],
     node_size: Size<Rems>,
     satellite: Rems,
+    side: Option<Side>,
 ) -> HashMap<Id, (Id, Point<f32>)> {
     let spots: HashMap<&Id, Spot> = nodes.iter().map(|(id, spot)| (id, *spot)).collect();
     let mut children: HashMap<&Id, Vec<&Id>> = HashMap::new();
@@ -160,7 +163,9 @@ fn satellites<Id: Clone + Eq + Hash>(
         let spot = spots[parent];
         let near_middle =
             (spot.x - MIDDLE.x).abs() <= NEAR_MIDDLE && (spot.y - MIDDLE.y).abs() <= NEAR_MIDDLE;
-        let direction = if near_middle {
+        let direction = if let Some(side) = side {
+            side.angle()
+        } else if near_middle {
             let neighbours: Vec<Spot> = model
                 .edges
                 .iter()
@@ -182,6 +187,18 @@ fn satellites<Id: Clone + Eq + Hash>(
         }
     }
     placed
+}
+
+impl Side {
+    /// The angle pointing from a node to this side, with y growing down.
+    fn angle(self) -> f32 {
+        match self {
+            Self::Right => 0.,
+            Self::Below => TAU / 4.,
+            Self::Left => PI,
+            Self::Above => -TAU / 4.,
+        }
+    }
 }
 
 /// The angle pointing from the mean of `neighbours` (or the middle, without
@@ -269,6 +286,7 @@ mod tests {
             &Layout::Radial { center: "hub" },
             compact(),
             rems(1.875),
+            None,
         );
         assert_eq!(placed.spot(&"hub"), Some(MIDDLE));
         for id in ["a", "b", "c"] {
@@ -287,7 +305,7 @@ mod tests {
     fn a_fixed_layout_puts_a_node_it_leaves_out_in_the_middle() {
         let graph = model(&["a", "b"]);
         let spots = HashMap::from([("a", point(0.25, 0.5))]);
-        let placed = Placement::new(&graph, &Layout::Fixed(spots), compact(), rems(1.875));
+        let placed = Placement::new(&graph, &Layout::Fixed(spots), compact(), rems(1.875), None);
         assert_eq!(placed.spot(&"a"), Some(point(0.25, 0.5)));
         assert_eq!(placed.spot(&"b"), Some(MIDDLE));
     }
@@ -305,7 +323,13 @@ mod tests {
         ];
         let node = compact();
         for across in [rems(1.875), rems(3.)] {
-            let placed = Placement::new(&graph, &Layout::Radial { center: "hub" }, node, across);
+            let placed = Placement::new(
+                &graph,
+                &Layout::Radial { center: "hub" },
+                node,
+                across,
+                None,
+            );
             assert!(placed.locate(&Item::Satellite("lost")).is_none());
             let radius = across.0 / 2.;
             let offsets = ["phone", "tablet"].map(|id| {
@@ -321,6 +345,33 @@ mod tests {
             assert!(
                 apart >= across.0,
                 "{across:?} satellites overlap: {apart} rems apart"
+            );
+        }
+    }
+
+    /// Satellites go on the side their owner picks, clear of their node,
+    /// wherever the layout puts it.
+    #[test]
+    fn satellites_go_on_the_side_their_owner_picks() {
+        let mut graph = model(&["hub", "east"]);
+        graph.satellites = vec![
+            Satellite::new("phone", "east", "phone"),
+            Satellite::new("tablet", "east", "tablet"),
+            Satellite::new("watch", "hub", "watch"),
+        ];
+        let node = compact();
+        let placed = Placement::new(
+            &graph,
+            &Layout::Radial { center: "hub" },
+            node,
+            rems(1.875),
+            Some(Side::Left),
+        );
+        for id in ["phone", "tablet", "watch"] {
+            let (_, offset) = placed.locate(&Item::Satellite(id)).expect("placed");
+            assert!(
+                offset.x + 1.875 / 2. <= -node.width.0 / 2.,
+                "{id} isn't clear on its node's left: {offset:?}"
             );
         }
     }

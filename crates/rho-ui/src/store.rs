@@ -102,6 +102,8 @@ pub(crate) enum Key {
     FoldedModelProviders,
     /// The runtimes whose model list sections are folded, one a line.
     FoldedModelRuntimes,
+    /// `list` or `graph`; see [`crate::settings_view::MachinesView`].
+    MachinesView,
 }
 
 impl Key {
@@ -117,6 +119,7 @@ impl Key {
             Key::ModelProviderOrder => "model-provider-order",
             Key::FoldedModelProviders => "folded-model-providers",
             Key::FoldedModelRuntimes => "folded-model-runtimes",
+            Key::MachinesView => "machines-view",
         }
     }
 }

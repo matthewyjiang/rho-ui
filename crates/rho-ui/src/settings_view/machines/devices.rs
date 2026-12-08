@@ -170,6 +170,19 @@ impl DeviceFields {
         }
     }
 
+    /// `machine`'s devices as last read: none while they aren't read, or
+    /// couldn't be.
+    pub(super) fn listed(&self, machine: &MachineId) -> &[PairedDevice] {
+        match self
+            .machines
+            .get(machine)
+            .and_then(|known| known.read.as_ref())
+        {
+            Some(Read::Listed(listed)) => listed,
+            _ => &[],
+        }
+    }
+
     fn daemon(&self, machine: &MachineId, cx: &App) -> Option<Daemon> {
         self.rho_settings.read(cx).daemon(machine)
     }
@@ -228,6 +241,7 @@ impl SettingsView {
             self.read_devices(machine, cx);
         }
         if !gone.is_empty() {
+            self.sync_graph(cx);
             cx.notify();
         }
     }
@@ -281,6 +295,7 @@ impl SettingsView {
         if std::mem::take(&mut known.again) {
             self.read_devices(machine, cx);
         }
+        self.sync_graph(cx);
         cx.notify();
     }
 
@@ -379,9 +394,7 @@ pub(super) fn nested(
     devices: &DeviceFields,
     cx: &App,
 ) -> Option<impl IntoElement> {
-    let Some(Read::Listed(listed)) = devices.machines.get(machine)?.read.as_ref() else {
-        return None;
-    };
+    let listed = devices.listed(machine);
     if listed.is_empty() {
         return None;
     }
@@ -403,7 +416,7 @@ pub(super) fn nested(
                         device.name
                     )))
                     .test_support()
-                    .aria_label(SharedString::from(format!("{}, {seen}", device.name)))
+                    .aria_label(SharedString::from(spoken(device, &seen)))
                     .min_w_0()
                     .gap_2()
                     .text_sm()
@@ -418,8 +431,14 @@ pub(super) fn nested(
     )
 }
 
+/// What assistive technology, and the graph, call `device`: its name, and
+/// whether it is connected or when it was last seen, as [`seen`] says.
+pub(super) fn spoken(device: &Device, seen: &str) -> String {
+    format!("{}, {seen}", device.name)
+}
+
 /// Whether `device` is connected, or when it was last seen, as of `now`.
-fn seen(device: &Device, now: i64) -> String {
+pub(super) fn seen(device: &Device, now: i64) -> String {
     if device.connected {
         return "Connected".to_owned();
     }
@@ -455,7 +474,7 @@ fn status(device: &Device, seen: String, cx: &App) -> Div {
 
 /// A phone's icon for a device that said it runs a phone's OS, and a
 /// computer's for any other.
-fn icon(device: &Device) -> Lucide {
+pub(super) fn icon(device: &Device) -> Lucide {
     match device.platform.as_deref() {
         Some("ios" | "ipados" | "android") => Lucide::Smartphone,
         _ => Lucide::Laptop,
@@ -525,7 +544,7 @@ fn device_row(
             device.name
         )))
         .test_support()
-        .aria_label(SharedString::from(format!("{}, {seen}", device.name)))
+        .aria_label(SharedString::from(spoken(device, &seen)))
         .w_full()
         .gap_3()
         .child(Icon::new(icon(device)).text_color(muted))

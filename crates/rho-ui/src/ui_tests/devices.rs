@@ -11,11 +11,12 @@ use rho_ui_core::{
 
 use super::*;
 
-const TOKEN: &str = "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+pub(super) const TOKEN: &str =
+    "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// Redeems `pairing`, a one-time pairing string, as a new device `name`
 /// does on the bridge it names.
-fn redeem_as(pairing: &str, name: &str) {
+pub(super) fn redeem_as(pairing: &str, name: &str) {
     let Ok(BridgePaste::Code { address, code, .. }) = BridgePaste::read(pairing) else {
         panic!("a one-time pairing string: {pairing}");
     };

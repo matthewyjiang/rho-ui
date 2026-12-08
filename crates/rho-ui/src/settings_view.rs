@@ -76,6 +76,9 @@ use crate::{
 };
 use agents::AgentsFields;
 use configured::ConfiguredFields;
+pub(crate) use machines::MachinesView;
+#[cfg(test)]
+pub(crate) use machines::{graph_element_id, GraphItem};
 use machines::{MachineFields, SyncFields};
 use providers::ProvidersFields;
 use rho::RhoFields;
@@ -126,7 +129,7 @@ pub(crate) fn open(app: AppState, window: &mut Window, cx: &mut App) {
 
 /// The dialog's size in `window`: [`VIEWPORT_SHARE`] of it, within the rem
 /// bounds above. Kit rebuilds the dialog every frame, so it follows a resize.
-fn dialog_size(window: &Window) -> Size<Pixels> {
+pub(super) fn dialog_size(window: &Window) -> Size<Pixels> {
     let rem = window.rem_size();
     let viewport = window.viewport_size();
     size(
