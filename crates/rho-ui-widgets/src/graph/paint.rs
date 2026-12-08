@@ -1,15 +1,15 @@
-//! The lines under a graph's items: edges and satellites' tethers, painted
-//! on a canvas. A canvas has no identity,
+//! The lines under a graph's items: edges, satellites' tethers and the
+//! rubber band of a connect, painted on a canvas. A canvas has no identity,
 //! focus or hit testing, so everything a person points at is an element
 //! above it.
 
-use gpui_kit::{rems, Hsla, PathBuilder, Pixels, Point, Rems, Window};
+use gpui_kit::{point, rems, Hsla, PathBuilder, Pixels, Point, Rems, Window};
 
 use super::{Line, Tone};
 
 /// An edge's width at the default text size: 1.5 pixels.
 const EDGE: Rems = rems(0.093_75);
-/// A selected edge's width: 2.5 pixels.
+/// A selected edge's width, and the rubber band's: 2.5 pixels.
 const SELECTED_EDGE: Rems = rems(0.156_25);
 /// A tether's width, fainter than any edge so it never reads as one: 1 pixel.
 const TETHER: Rems = rems(0.0625);
@@ -68,6 +68,18 @@ pub(super) fn tether(
     builder.move_to(from);
     builder.line_to(to);
     draw(builder, palette.tether, window);
+}
+
+/// Paints a connect's rubber band: a dashed curve that leaves the source's
+/// handle sideways and reaches `to` sideways.
+pub(super) fn band(from: Point<Pixels>, to: Point<Pixels>, palette: Palette, window: &mut Window) {
+    let rem = window.rem_size();
+    let mut builder = PathBuilder::stroke(SELECTED_EDGE.to_pixels(rem))
+        .dash_array(&DASH.map(|length| length.to_pixels(rem)));
+    let reach = (to.x - from.x).abs() / 2.;
+    builder.move_to(from);
+    builder.cubic_bezier_to(to, point(from.x + reach, from.y), point(to.x - reach, to.y));
+    draw(builder, palette.selected, window);
 }
 
 fn draw(builder: PathBuilder, color: Hsla, window: &mut Window) {

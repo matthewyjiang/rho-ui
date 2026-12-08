@@ -4,4 +4,11 @@
 //!
 //! - [`graph`]: an interactive node-link graph.
 
+use gpui_kit::App;
+
 pub mod graph;
+
+/// Binds the components' keys. Call it once, after `gpui_kit::init`.
+pub fn init(cx: &mut App) {
+    graph::bind_keys(cx);
+}

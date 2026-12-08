@@ -32,6 +32,13 @@ const SATELLITE_GAP: f32 = 1.0;
 /// radial layout does. Further out that side is often off the canvas.
 const NEAR_MIDDLE: f32 = 0.25;
 
+/// The diameter of a node's connect handle, 12 pixels. It sits just
+/// inside the node's right edge, so all of it starts a drag.
+pub(super) const HANDLE_SIZE: Rems = rems(0.75);
+
+/// How far the handle's centre sits in from the node's right edge.
+pub(super) const HANDLE_INSET: Rems = rems(HANDLE_SIZE.0 / 2.);
+
 /// Where everything of one model goes.
 #[derive(Debug, Clone)]
 pub(super) struct Placement<Id> {
@@ -92,6 +99,12 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
                 Some((middle, point(0., 0.)))
             }
         }
+    }
+
+    /// Where the centre of node `id`'s connect handle is.
+    pub(super) fn handle(&self, id: &Id) -> Option<(Spot, Point<f32>)> {
+        let offset = self.node_size.width.0 / 2. - HANDLE_INSET.0;
+        Some((self.spot(id)?, point(offset, 0.)))
     }
 
     /// How far the area is inset from the canvas: half a node each way.
