@@ -30,7 +30,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use web_time::{Instant, SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use rho_protocol::display::{
     NotificationId, NotificationInfo, NotificationItem, NotificationSubject, NotificationTone,
@@ -56,6 +56,7 @@ use crate::{
     streamed_reply::{MissingReply, StreamedReply},
     surface::{PlacedSurface, SurfaceRef},
     tool_card::ToolCard,
+    turn_clock::TurnInstant,
 };
 
 pub use children::{CallLink, ChildCall, ChildResult, Wake};
@@ -1115,8 +1116,12 @@ pub enum Delay {
     Retrying {
         /// Why the request goes again.
         reason: RetryReason,
-        /// When it goes, if the provider said.
-        until: Option<Instant>,
+        /// When it goes, if the provider said: [`TurnInstant::remaining`]
+        /// counts down to it, a sleep of this device included, as a
+        /// remote daemon's wait goes on through it. A daemon on this
+        /// machine sleeps too, so after a sleep its retry may come later
+        /// than the countdown says.
+        until: Option<TurnInstant>,
     },
 }
 
@@ -2973,7 +2978,7 @@ impl Arrival {
 /// clock: unknown for a replayed one that doesn't say when it was sent.
 /// A replayed one's wait is counted on the daemon's clock, so a remote
 /// machine's skew moves it, never past the whole wait.
-fn retry_at(sent: Arrival, wait_ms: u64) -> Option<Instant> {
+fn retry_at(sent: Arrival, wait_ms: u64) -> Option<TurnInstant> {
     let wait = Duration::from_millis(wait_ms);
     let left = match sent {
         Arrival::Live(_) => wait,
@@ -2982,7 +2987,7 @@ fn retry_at(sent: Arrival, wait_ms: u64) -> Option<Instant> {
             (goes - now()).to_std().unwrap_or_default().min(wait)
         }
     };
-    Instant::now().checked_add(left)
+    TurnInstant::now().checked_add(left)
 }
 
 fn retry_reason(reason: rho_protocol::RetryReason) -> RetryReason {

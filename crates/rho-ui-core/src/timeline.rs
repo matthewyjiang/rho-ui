@@ -162,6 +162,17 @@ impl Timeline {
             .checked_sub(1)
     }
 
+    /// The entry that opens `turn`, as its first row: its prompt, a steer,
+    /// or the wake of a turn rho began itself ([`Entry::Wake`]).
+    #[must_use]
+    pub fn opener<'a>(&self, turn: usize, entries: &'a [Entry]) -> Option<&'a Entry> {
+        let row = *self.turns.get(turn)?;
+        let Row::Message(ix) = self.rows.get(row)? else {
+            return None;
+        };
+        entries.get(*ix)
+    }
+
     /// The rows of `turn`, its prompt included.
     pub fn turn_rows(&self, turn: usize) -> Range<usize> {
         let end = self.turns.get(turn + 1).copied().unwrap_or(self.rows.len());
@@ -192,13 +203,14 @@ impl Timeline {
     /// in a replay.
     #[must_use]
     pub fn worked(&self, turn: usize, entries: &[Entry]) -> Option<Duration> {
+        let began = self.opener(turn, entries)?.began()?;
         let rows = self.rows.get(self.turn_rows(turn))?;
-        let mut turn_entries = rows.iter().flat_map(|row| match row {
-            Row::Message(ix) => *ix..*ix + 1,
-            Row::Work(run) => run.clone(),
-        });
-        let began = entries.get(turn_entries.next()?)?.began()?;
-        let until = turn_entries
+        let until = rows
+            .iter()
+            .flat_map(|row| match row {
+                Row::Message(ix) => *ix..*ix + 1,
+                Row::Work(run) => run.clone(),
+            })
             .filter_map(|ix| entries.get(ix)?.worked_until())
             .max()
             .unwrap_or(began);
@@ -500,6 +512,8 @@ mod tests {
         let secs = Duration::from_secs;
         assert_eq!(timeline.worked(0, &entries), Some(secs(9)));
         assert_eq!(timeline.worked(1, &entries), Some(secs(12)), "the wake's");
+        assert!(matches!(timeline.opener(0, &entries), Some(Entry::User(_))));
+        assert!(matches!(timeline.opener(1, &entries), Some(Entry::Wake(_))));
     }
 
     #[test]
