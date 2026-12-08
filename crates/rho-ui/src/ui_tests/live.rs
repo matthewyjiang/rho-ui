@@ -391,6 +391,7 @@ fn kinds(session: &Session, from: usize) -> Vec<&'static str> {
             Entry::Tool(_) => "tool",
             Entry::Notice(_) => "notice",
             Entry::Compaction(_) => "compaction",
+            Entry::Handoff(_) => "handoff",
             Entry::Surface(_) => "surface",
             Entry::Child(_) => "child",
             Entry::Wake(_) => "wake",

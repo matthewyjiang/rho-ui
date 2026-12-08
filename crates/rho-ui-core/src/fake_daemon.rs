@@ -418,6 +418,7 @@ mod host;
 mod listener;
 mod mcp;
 mod mcp_probe;
+mod model_handoff;
 mod models;
 mod plugins;
 mod poses;
@@ -468,6 +469,7 @@ pub use mcp::{
     MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
 };
 pub use mcp_probe::{Probed, PROBE_TOOLS};
+pub use model_handoff::{NextHandoff, HANDOFF_SUMMARY};
 pub use models::OLLAMA_ADDRESS;
 pub use origins::{Delivered, LEAD_CARDS};
 use plugins::FakePlugins;
@@ -485,7 +487,7 @@ use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
 pub use started::StartedRuntimes;
 use started::{HeldChange, StartedChoice};
-pub use tree::{tree_start, tree_turn, TreeChange};
+pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange};
 pub use update::{FakeCheck, FakeUpdate};
 
 /// The session [`Script::tui_job`] runs.
@@ -2583,6 +2585,8 @@ struct FakeSession {
     surface_actions: Vec<SessionSurfaceActionParams>,
     /// Its reasoning, and how its `/compact`s and `model_after_compaction` go.
     handoff: handoff::Handoff,
+    /// Whether its model changes hand off, and how.
+    model_handoffs: model_handoff::ModelHandoffs,
     /// Its conversation tree, once a test set one.
     tree: tree::FakeTree,
     /// Its browser, as its latest `browser` event said, once it has one.
@@ -2669,6 +2673,7 @@ impl FakeSession {
             parent: None,
             surface_actions: Vec::new(),
             handoff: handoff::Handoff::default(),
+            model_handoffs: model_handoff::ModelHandoffs::default(),
             tree: tree::FakeTree::default(),
             browser: None,
         }
@@ -2931,7 +2936,10 @@ impl FakeSession {
             SessionEvent::State { .. }
             | SessionEvent::TurnEnded { .. }
             | SessionEvent::Compaction {
-                status: CompactionStatus::Started { .. },
+                status:
+                    CompactionStatus::Started { .. }
+                    | CompactionStatus::Failed { .. }
+                    | CompactionStatus::Cancelled,
                 ..
             }
             | SessionEvent::ProviderRequest
@@ -2943,6 +2951,12 @@ impl FakeSession {
             {
                 Replayed::Unsaved
             }
+            // rho saves a handoff once it completes, and replays it once,
+            // with its summary.
+            SessionEvent::Handoff {
+                compaction,
+                handoff,
+            } if handoff.summary.is_none() || !self.completed(compaction) => Replayed::Unsaved,
             SessionEvent::Background { .. }
             | SessionEvent::Activity { .. }
             | SessionEvent::PullRequests { .. }
@@ -3392,6 +3406,7 @@ impl FakeSession {
         });
         self.apply_held_started();
         self.apply_held_handoffs();
+        self.run_waiting_handoffs();
     }
 
     /// Reads an image with `read_file`, whose card is text and whose

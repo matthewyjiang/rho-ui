@@ -31,7 +31,8 @@ use std::{
 };
 
 use rho_protocol::{
-    ErrorCode, MessageId, RpcError, SessionCapability, SessionEvent, StreamEvent, TreeNodeId,
+    methods::ModelRef, AgentRuntime, ContextHandoff, ErrorCode, HandoffSide, MessageId, RpcError,
+    SessionCapability, SessionEvent, StreamEvent, TreeNodeId,
 };
 
 use super::{FakeDaemon, FakeSession, State, UiSessionId};
@@ -62,6 +63,36 @@ pub fn tree_turn(id: &str, parent: &str, checkpoint: Option<&str>) -> SessionTre
             .map(|checkpoint| TurnCheckpoint::new(TreeNodeId::new(checkpoint), 1, Vec::new()))
             .into_iter()
             .collect(),
+    )
+}
+
+/// A handoff's row `id` after row `parent`, from model `from` to model
+/// `to` on rho's own loop, each a provider and model, shrinking the
+/// context as [`super::COMPACTED`] says, with [`super::HANDOFF_SUMMARY`].
+pub fn tree_handoff(
+    id: &str,
+    parent: &str,
+    from: (&str, &str),
+    to: (&str, &str),
+) -> SessionTreeRow {
+    let side = |(provider, model): (&str, &str)| {
+        HandoffSide::new(
+            AgentRuntime::Rho,
+            Some(ModelRef {
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+            }),
+        )
+    };
+    SessionTreeRow::new(
+        TreeNodeId::new(id),
+        Some(TreeNodeId::new(parent)),
+        None,
+        TreeRowContent::Handoff {
+            counts: super::COMPACTED,
+            handoff: ContextHandoff::new(side(from), side(to)).with_summary(super::HANDOFF_SUMMARY),
+        },
+        Vec::new(),
     )
 }
 

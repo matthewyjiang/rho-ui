@@ -21,6 +21,7 @@
 //! replays the whole conversation, which replaces what the session showed.
 
 mod children;
+mod handoff;
 mod history;
 mod output;
 
@@ -37,8 +38,8 @@ use rho_protocol::display::{
     NotificationUrgency, Presentation, ToolFamily,
 };
 use rho_protocol::{
-    AnswerStop, CardTone, CompactionStatus, CompactionTrigger, EntryId, JobState, MessageOrigin,
-    ReplayStart, Resolution, Seq, SessionActivity, SessionAttachAnswer,
+    AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, EntryId, JobState,
+    MessageOrigin, ReplayStart, Resolution, Seq, SessionActivity, SessionAttachAnswer,
     SessionBackgroundEndedResponse, SessionCall, SessionEvent, SessionEventEnvelope,
     SessionOptions as WireOptions, SessionPullRequests, StreamId, ToolCallUpdate, TurnErrorKind,
     TurnOutcome,
@@ -60,6 +61,7 @@ use crate::{
 };
 
 pub use children::{CallLink, ChildCall, ChildResult, Wake};
+pub use handoff::{Handoff, HandoffMove, HandoffSide, HandoffState, ModeChange};
 pub use history::{Earlier, HistoryPage};
 pub use output::{Deferred, FetchedOutput, OutputKind, OutputRef};
 
@@ -891,7 +893,7 @@ pub struct Compaction {
 }
 
 impl Compaction {
-    fn from_wire(counts: &rho_protocol::CompactionCounts) -> Self {
+    pub(crate) fn from_wire(counts: &rho_protocol::CompactionCounts) -> Self {
         Self {
             before: ContextSize {
                 messages: counts.previous_messages,
@@ -931,6 +933,11 @@ pub enum Entry {
     /// The model's context was compacted: what came before it reaches the
     /// model only as a summary.
     Compaction(Compaction),
+    /// A compaction that moves the session onto another model or runtime,
+    /// so what came before it reaches the next one only as a summary:
+    /// running, done or failed. A model change's handoff opens no turn:
+    /// rho runs it between turns, as it applies any settings change.
+    Handoff(Handoff),
     /// A surface a `ui` tool call showed, placed after the call. Its
     /// messages wait in [`Session::take_placed_surfaces`]. It draws only
     /// while the [`SurfaceStore`](crate::surface::SurfaceStore) says the
@@ -962,6 +969,7 @@ impl Entry {
             Self::Notice(notice) => notice.arrived,
             Self::Tool(_)
             | Self::Compaction(_)
+            | Self::Handoff(_)
             | Self::Surface(_)
             | Self::Child(_)
             | Self::Wake(_) => None,
@@ -1014,7 +1022,9 @@ impl Entry {
                 last: tool.updated,
             },
             Self::Wake(wake) => Stamps::first(wake.began),
-            Self::Compaction(_) | Self::Surface(_) | Self::Child(_) => Stamps::default(),
+            Self::Compaction(_) | Self::Handoff(_) | Self::Surface(_) | Self::Child(_) => {
+                Stamps::default()
+            }
         }
     }
 
@@ -1028,7 +1038,7 @@ impl Entry {
             Self::Notice(notice) => notice.arrived = first,
             Self::Tool(tool) => tool.updated = last,
             Self::Wake(wake) => wake.began = first,
-            Self::Compaction(_) | Self::Surface(_) | Self::Child(_) => {}
+            Self::Compaction(_) | Self::Handoff(_) | Self::Surface(_) | Self::Child(_) => {}
         }
     }
 }
@@ -1168,7 +1178,8 @@ pub struct Session {
     id: SessionId,
     title: Option<String>,
     /// Appended to or changed in place, so an index names one entry,
-    /// except where a discarded response leaves: see [`Self::take_removed`].
+    /// except where a discarded response or a cancelled handoff leaves:
+    /// see [`Self::take_removed`].
     entries: Vec<Entry>,
     /// The first entry changed by a removal since the last
     /// [`Self::take_removed`].
@@ -2218,7 +2229,8 @@ impl Session {
                 None
             }
             SessionEvent::SteeringDelivered { id } => self.steer_delivered(&id),
-            SessionEvent::Compaction { status, .. } => self.track_compaction(&status),
+            SessionEvent::Compaction { id, status } => self.track_compaction(&id, &status),
+            event @ SessionEvent::Handoff { .. } => self.track_handoff(event),
             event @ (SessionEvent::ProviderRequest
             | SessionEvent::ResponseDiscarded
             | SessionEvent::ProviderRetry { .. }) => {
@@ -2286,17 +2298,21 @@ impl Session {
         }
     }
 
-    /// Follows a compaction: it holds the turn up from its start to its
+    /// Follows compaction `id`: it holds the turn up from its start to its
     /// end, and one that finished is an entry, whose index this returns. A
     /// `/compact` turn's reply only says again what it did, so is left out.
-    fn track_compaction(&mut self, status: &CompactionStatus) -> Option<usize> {
+    /// A handoff's end ends its entry instead, whatever the end.
+    fn track_compaction(&mut self, id: &CompactionId, status: &CompactionStatus) -> Option<usize> {
         self.turn.delay = None;
+        if let CompactionStatus::Started { trigger } = status {
+            self.turn.delay = Some(Delay::Compacting);
+            self.turn.compacts |= *trigger == Some(CompactionTrigger::Command);
+            return None;
+        }
+        if let Some(ix) = self.handoff_of(id) {
+            return self.end_handoff(ix, status);
+        }
         match status {
-            CompactionStatus::Started { trigger } => {
-                self.turn.delay = Some(Delay::Compacting);
-                self.turn.compacts |= *trigger == Some(CompactionTrigger::Command);
-                None
-            }
             CompactionStatus::Completed { counts } => {
                 self.entries
                     .push(Entry::Compaction(Compaction::from_wire(counts)));
@@ -2323,6 +2339,7 @@ impl Session {
             Entry::User(_)
             | Entry::Notice(_)
             | Entry::Compaction(_)
+            | Entry::Handoff(_)
             | Entry::Surface(_)
             | Entry::Child(_)
             | Entry::Wake(_) => false,
@@ -2400,12 +2417,16 @@ impl Session {
 
     /// Opens the unopened turn, if `event` is the first of it that
     /// [`opening`] reads: with an [`Entry::Wake`], unless it is a user
-    /// message.
+    /// message. A handoff's end opens none: it ran between turns.
     fn open_turn(&mut self, event: &SessionEvent, arrived: Option<DateTime<Utc>>) {
-        if let Some(opening) = opening(event) {
-            if let Some(wake) = self.open(opening, arrived) {
-                self.entries.push(Entry::Wake(wake));
-            }
+        let Some(opening) = opening(event) else {
+            return;
+        };
+        if matches!(event, SessionEvent::Compaction { id, .. } if self.handoff_of(id).is_some()) {
+            return;
+        }
+        if let Some(wake) = self.open(opening, arrived) {
+            self.entries.push(Entry::Wake(wake));
         }
     }
 
@@ -2460,13 +2481,16 @@ impl Session {
     }
 
     /// Whether the agent's reply is the conversation's latest entry but for
-    /// notices and compactions: the model answered, and nothing of its own
-    /// came since. A replay shows a `/compact` turn as its compaction alone.
+    /// notices, compactions and handoffs: the model answered, and nothing
+    /// of its own came since. A replay shows a `/compact` turn as its
+    /// compaction alone.
     fn answered(&self) -> bool {
-        let latest = self
-            .entries
-            .iter()
-            .rfind(|entry| !matches!(entry, Entry::Notice(_) | Entry::Compaction(_)));
+        let latest = self.entries.iter().rfind(|entry| {
+            !matches!(
+                entry,
+                Entry::Notice(_) | Entry::Compaction(_) | Entry::Handoff(_)
+            )
+        });
         matches!(latest, Some(Entry::Agent(_)))
     }
 

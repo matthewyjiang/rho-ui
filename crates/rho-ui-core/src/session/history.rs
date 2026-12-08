@@ -113,7 +113,8 @@ impl Session {
                 Entry::Notice(notice) if notice.card && self.answered() => {
                     self.unopen(notice.arrived);
                 }
-                Entry::Notice(_) => {}
+                // A handoff ran between turns, so opens none.
+                Entry::Notice(_) | Entry::Handoff(_) => {}
                 Entry::Agent(_) | Entry::Thought(_) | Entry::Tool(_) | Entry::Compaction(_) => {
                     return self.open(Opening::Wake, None);
                 }
@@ -123,6 +124,23 @@ impl Session {
             }
         }
         None
+    }
+
+    /// Moves each index into the entries after entry `ix` back by one, for
+    /// that entry gone, and marks the entries changed from there.
+    pub(super) fn unshift_entries(&mut self, ix: usize) {
+        let mut saved = self.saved.as_mut().map(|saved| &mut saved.mark);
+        if let Some(mark) = saved.as_mut().filter(|mark| mark.entries > ix) {
+            mark.entries -= 1;
+        }
+        let indices = [
+            self.turn.attempt.as_mut(),
+            saved.and_then(|mark| mark.turn.attempt.as_mut()),
+        ];
+        for at in indices.into_iter().flatten().filter(|at| **at > ix) {
+            *at -= 1;
+        }
+        self.removed = Some(self.removed.map_or(ix, |earlier| earlier.min(ix)));
     }
 
     /// Moves each index into the entries along by `added`, for entries put

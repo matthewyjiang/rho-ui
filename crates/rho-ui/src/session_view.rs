@@ -3239,6 +3239,7 @@ fn first_prompt(session: &Session) -> Option<String> {
         | Entry::Tool(_)
         | Entry::Notice(_)
         | Entry::Compaction(_)
+        | Entry::Handoff(_)
         | Entry::Surface(_)
         | Entry::Child(_)
         | Entry::Wake(_) => None,

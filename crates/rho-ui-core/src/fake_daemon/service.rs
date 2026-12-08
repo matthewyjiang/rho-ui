@@ -822,18 +822,21 @@ impl FakeSession {
         self.state(JobState::WaitingForInput);
     }
 
+    /// Runs the session on `model` from now on. A reasoning level the
+    /// model lacks falls back to one all offer.
+    pub(super) fn switch_model(&mut self, model: rho_protocol::ModelRef) {
+        if !reasoning_levels(&model).contains(&self.settings.reasoning) {
+            self.settings.reasoning = ReasoningLevel::Medium;
+        }
+        self.settings.model = model;
+    }
+
     /// Applies `change` to the session's own settings at once, and tells
     /// clients its options.
     fn configure(&mut self, change: SessionChange) -> Result<SessionConfigureResponse, RpcError> {
         match change {
             SessionChange::PermissionMode { mode } => self.settings.mode = mode,
-            SessionChange::Model { model, .. } => {
-                // A level the new model lacks falls back to one all offer.
-                if !reasoning_levels(&model).contains(&self.settings.reasoning) {
-                    self.settings.reasoning = ReasoningLevel::Medium;
-                }
-                self.settings.model = model;
-            }
+            SessionChange::Model { model, .. } => self.switch_model(model),
             SessionChange::Reasoning { level } => self.settings.reasoning = level,
             SessionChange::FastMode { enabled } => self.settings.fast = enabled,
             // rho saves the session it adds a directory to.
@@ -1198,6 +1201,7 @@ impl Service for Fake {
             return Ok(SessionPromptResponse { turn: turn.clone() });
         }
         session.allow_prompt(&params.content)?;
+        session.refuse_prompt_in_handoff()?;
         let started = start_prompt(&mut state, &params, Prompter::Person)?;
         let engine = {
             let session = state.session(&params.session)?;
@@ -1219,6 +1223,8 @@ impl Service for Fake {
     ) -> Result<SessionCancelResponse, RpcError> {
         let mut state = self.lock();
         let session = state.session(&params.session)?;
+        // A held handoff runs between turns, so no turn runs beside it.
+        session.cancel_handoff();
         if let Some(turn) = &mut session.turn {
             let tool = turn.tool.clone();
             let request_was_ls = turn
@@ -1435,6 +1441,9 @@ impl Service for Fake {
                 }
                 SessionChange::ModelAfterCompaction { model, .. } => {
                     session.model_after_compaction(model)
+                }
+                SessionChange::Model { model, .. } if session.hands_off(&model) => {
+                    session.hand_off(model)
                 }
                 change => return session.configure(change),
             }

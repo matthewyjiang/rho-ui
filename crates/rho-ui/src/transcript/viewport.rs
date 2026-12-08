@@ -63,7 +63,11 @@ fn entry_id(entry: &Entry) -> Option<&str> {
         Entry::Agent(message) | Entry::Thought(message) => Some(message.id()),
         Entry::Tool(tool) => Some(tool.id()),
         Entry::Notice(notice) => notice.id().map(NotificationId::as_str),
-        Entry::Compaction(_) | Entry::Surface(_) | Entry::Child(_) | Entry::Wake(_) => None,
+        Entry::Compaction(_)
+        | Entry::Handoff(_)
+        | Entry::Surface(_)
+        | Entry::Child(_)
+        | Entry::Wake(_) => None,
     }
 }
 

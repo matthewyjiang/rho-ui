@@ -12,7 +12,7 @@ use crate::{
     options::{ModelChoice, ModelRef, PermissionMode},
     prompt::ImageFormat,
     tool_card::{SearchLine, ToolBody, ToolFact},
-    Row, RunEnd, Timeline,
+    Row, RunEnd, Runtime, Timeline,
 };
 
 fn update(value: serde_json::Value) -> SessionUpdate {
@@ -87,6 +87,7 @@ fn texts(session: &Session) -> Vec<(&'static str, String)> {
             Entry::Tool(t) => ("tool", t.title().to_owned()),
             Entry::Notice(n) => ("notice", n.title().to_owned()),
             Entry::Compaction(_) => ("compaction", String::new()),
+            Entry::Handoff(_) => ("handoff", String::new()),
             Entry::Surface(shown) => ("surface", shown.surface().to_owned()),
             Entry::Child(child) => ("child", child.label().to_owned()),
             Entry::Wake(_) => ("wake", String::new()),
@@ -781,6 +782,106 @@ fn a_compaction_is_a_row_and_only_a_command_drops_its_reply() {
             },
             "{name}"
         );
+    }
+}
+
+/// A handoff is one entry from its `handoff` events and its compaction,
+/// live or replayed as rho replays a saved one: running until the
+/// compaction ends, then done, with the summary the event sent again
+/// carries, or failed, and gone once cancelled. It ran between turns, so
+/// after an answered turn it opens no wake.
+#[test]
+fn a_handoff_is_one_entry_that_its_compaction_ends() {
+    let status = |status| json!({"type": "compaction", "id": "h1", "status": status});
+    let started = status(json!({"type": "started", "trigger": "handoff"}));
+    let handoff = json!({"type": "handoff", "compaction": "h1", "handoff": {
+        "from": {"runtime": "rho", "model": {"provider": "a", "model": "opus"}},
+        "to": {"runtime": "antigravity"},
+        "permission_mode_change": {"from": "auto", "to": "plan"}}});
+    let mut summarized = handoff.clone();
+    summarized["handoff"]["summary"] = json!("## Exact next step");
+    let completed = status(
+        json!({"type": "completed", "counts": {"previous_messages": 9,
+        "current_messages": 2, "previous_tokens": 900, "current_tokens": 200}}),
+    );
+    let failed = status(json!({"type": "failed", "error": "rate limited"}));
+    let cancelled = status(json!({"type": "cancelled"}));
+    let turn = [
+        json!({"type": "user_message", "message": "u1",
+            "content": [{"type": "text", "text": "go"}]}),
+        json!({"type": "agent_message_chunk", "message": "m1", "text": "done"}),
+        json!({"type": "turn_ended", "turn": "t1",
+            "outcome": {"type": "answered", "text": "done", "stop": "end_turn"}}),
+    ];
+    let moves = HandoffMove {
+        from: HandoffSide {
+            runtime: Some(Runtime::Rho),
+            model: Some(ModelRef::new("a", "opus")),
+        },
+        to: HandoffSide {
+            runtime: Some(Runtime::Antigravity),
+            model: None,
+        },
+        mode_change: Some(ModeChange {
+            from: PermissionMode::Auto,
+            to: PermissionMode::Plan,
+        }),
+        summary: None,
+    };
+    let summary = HandoffMove {
+        summary: Some("## Exact next step".to_owned()),
+        ..moves.clone()
+    };
+    let size = |messages, tokens| ContextSize { messages, tokens };
+    let done = HandoffState::Done(Compaction {
+        before: size(9, 900),
+        after: size(2, 200),
+    });
+    let shown = |session: &Session| -> Vec<(&str, Option<(HandoffMove, HandoffState)>)> {
+        let handoff = |entry: &Entry| match entry {
+            Entry::Handoff(handoff) => Some((handoff.moves.clone(), handoff.state.clone())),
+            _ => None,
+        };
+        let kinds = texts(session).into_iter().map(|(kind, _)| kind);
+        kinds.zip(session.entries().iter().map(handoff)).collect()
+    };
+    let rate_limited = HandoffState::Failed("rate limited".to_owned());
+    for (name, replayed, events, state) in [
+        (
+            "done",
+            0,
+            vec![&started, &handoff, &summarized, &completed],
+            Some(done.clone()),
+        ),
+        ("replayed", 5, vec![&summarized, &completed], Some(done)),
+        (
+            "failed",
+            0,
+            vec![&started, &handoff, &failed],
+            Some(rate_limited),
+        ),
+        ("cancelled", 0, vec![&started, &handoff, &cancelled], None),
+    ] {
+        let mut session = Session::new(SessionId::from("s1"));
+        session.attached(attach_response(JobState::Idle, replayed));
+        for event in turn.iter().chain(events) {
+            session.apply(update(event.clone()));
+            let last = shown(&session).pop().and_then(|(_, handoff)| handoff);
+            if replayed == 0 && *event == handoff {
+                assert_eq!(last, Some((moves.clone(), HandoffState::Running)), "{name}");
+            }
+        }
+        let removed = state.is_none().then_some(2);
+        let mut want = vec![("user", None), ("agent", None)];
+        want.extend(state.map(|state| {
+            let named = match state {
+                HandoffState::Done(_) => summary.clone(),
+                _ => moves.clone(),
+            };
+            ("handoff", Some((named, state)))
+        }));
+        assert_eq!(shown(&session), want, "{name}");
+        assert_eq!(session.take_removed(), removed, "{name}");
     }
 }
 

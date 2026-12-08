@@ -9,16 +9,17 @@ use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
-        tree_start, tree_turn, AgentMethods, Answers, Delivered, DeviceMethods, FakeDaemon, Pose,
-        PullRequestMethods, ReportMethod, Script, SessionLists, Started, TreeChange, TuiJob,
-        BROWSE_URL, KEY_AUTH, LOGIN_AUTH, LOGIN_URL, OTHER_KEY_AUTH, TUI_SESSION,
+        tree_start, tree_turn, AgentMethods, Answers, Delivered, DeviceMethods, FakeDaemon,
+        NextHandoff, Pose, PullRequestMethods, ReportMethod, Script, SessionLists, Started,
+        TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH, LOGIN_AUTH, LOGIN_URL,
+        OTHER_KEY_AUTH, TUI_SESSION,
     },
     surface::{Node, SurfaceStore},
     AgentError, AgentSettings, Answer, Answered, Attachment, AuthStatus, BackgroundKind,
     BackgroundStatus, BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch,
     BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
-    DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, Entry, Form, Image,
-    ImageFormat, JobActivity, LoginOutcome, ModelRef, NewSessionMark, OptionChange, Origin,
+    DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, Entry, Form, HandoffState,
+    Image, ImageFormat, JobActivity, LoginOutcome, ModelRef, NewSessionMark, OptionChange, Origin,
     PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost,
     RewoundConversation, RhoNotice, RunState, Runtime, Session, SessionCompactionReport,
     SessionContextReport, SessionHooksReport, SessionId, SessionMark, SessionProviderContextReport,
@@ -974,6 +975,116 @@ fn a_compact_turn_replays_as_its_compaction_alone() {
             "{:?}",
             replayed.entries()
         );
+    });
+}
+
+/// Prompts `session` with "move" and waits for its turn to end on its
+/// reply.
+async fn answered_turn(daemon: &Daemon, session: &mut Session, events: &mut DaemonEvents) {
+    let prompts = |s: &Session| {
+        let prompt = |entry: &&Entry| matches!(entry, Entry::User(_));
+        s.entries().iter().filter(prompt).count()
+    };
+    let asked = prompts(session) + 1;
+    daemon
+        .prompt(session.id(), &"move".into(), &PromptKey::generate())
+        .await
+        .expect("the fake takes the prompt");
+    until(events, session, |s| {
+        s.state() == &RunState::Idle
+            && matches!(s.entries().last(), Some(Entry::Agent(reply)) if reply.text() == "Moved.")
+            && prompts(s) == asked
+    })
+    .await;
+}
+
+/// The fake hands a model change off as rho answers one: a handoff that
+/// fails or is cancelled refuses the change, the session on its model; one
+/// that completes switches it, with the permission mode it moved. A client
+/// that attaches afresh once a later turn saved replays the completed
+/// handoff alone, with its summary, as rho saves no other.
+#[test]
+fn a_handoff_answers_its_change_as_it_ends_and_only_a_completed_one_replays() {
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, mut events) = connect(&fake).await;
+        let mut session = new_session(&daemon).await;
+        let id = session.id().clone();
+        fake.hand_off_model_changes(&id);
+        answered_turn(&daemon, &mut session, &mut events).await;
+        let large = ModelRef::new("fake", "large");
+        let change = || daemon.set_option(&id, OptionChange::Model(large.clone()));
+        let handoffs = |session: &Session| -> Vec<HandoffState> {
+            session
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::Handoff(handoff) => Some(handoff.state.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let runs = |s: &Session| handoffs(s).last() == Some(&HandoffState::Running);
+
+        fake.script_handoff(&id, NextHandoff::Fails("rate limited".to_owned()));
+        let failed = change().await;
+        until(&mut events, &mut session, |s| {
+            handoffs(s).len() == 1 && !runs(s)
+        })
+        .await;
+        fake.script_handoff(&id, NextHandoff::Holds);
+        let (cancelled, ()) = futures::join!(change(), async {
+            until(&mut events, &mut session, |s| {
+                handoffs(s).len() == 2 && runs(s)
+            })
+            .await;
+            daemon.cancel(&id).await.expect("the fake cancels");
+        });
+        fake.script_handoff(&id, NextHandoff::MovesMode(PermissionMode::Plan));
+        let switched = change()
+            .await
+            .expect("a handoff that moves the mode completes");
+        answered_turn(&daemon, &mut session, &mut events).await;
+
+        let (other, mut other_events) = connect(&fake).await;
+        let mut replayed = Session::new(id.clone());
+        replayed.attached(other.attach(&id, None).await.unwrap());
+        until(&mut other_events, &mut replayed, |s| !s.is_replaying()).await;
+        assert!(matches!(failed, Err(DaemonError::Refused(_))), "{failed:?}");
+        assert!(
+            matches!(cancelled, Err(DaemonError::Refused(_))),
+            "{cancelled:?}"
+        );
+        assert_eq!(
+            (
+                switched.model().current(),
+                switched.permission_mode().map(Choices::current)
+            ),
+            (&large, Some(PermissionMode::Plan))
+        );
+        assert!(
+            matches!(
+                handoffs(&session)[..],
+                [HandoffState::Failed(_), HandoffState::Done(_)]
+            ),
+            "the cancelled one went: {:?}",
+            session.entries()
+        );
+        assert!(
+            matches!(handoffs(&replayed)[..], [HandoffState::Done(_)]),
+            "{:?}",
+            replayed.entries()
+        );
+        let summaries = |session: &Session| -> Vec<Option<String>> {
+            let summary = |entry: &Entry| match entry {
+                Entry::Handoff(handoff) => Some(handoff.moves.summary.clone()),
+                _ => None,
+            };
+            session.entries().iter().filter_map(summary).collect()
+        };
+        let written = Some(HANDOFF_SUMMARY.to_owned());
+        assert_eq!(summaries(&session), [None, written.clone()]);
+        assert_eq!(summaries(&replayed), [written]);
     });
 }
 

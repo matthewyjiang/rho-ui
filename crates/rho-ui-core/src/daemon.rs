@@ -1918,7 +1918,10 @@ impl Daemon {
     /// Applies `change` to session `id`'s settings, returning all of them as
     /// they stand now. Changing one setting can move others (a new model has
     /// different reasoning levels or fast mode). While a turn runs, the daemon
-    /// applies the change, and answers, once the turn ends.
+    /// applies the change, and answers, once the turn ends. A new model for
+    /// a session with a conversation hands it off first, and answers once
+    /// the handoff ends: with an error, the session on its model, if it
+    /// failed or was cancelled.
     ///
     /// # Errors
     ///
