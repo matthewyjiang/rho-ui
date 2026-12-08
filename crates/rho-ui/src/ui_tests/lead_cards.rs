@@ -237,14 +237,19 @@ fn phone_lead() -> Lead {
 }
 
 /// The app open on a fake daemon holding `leads` and `plain`, the sidebar
-/// `rems` wide.
+/// `rems` wide, once `ready` says the daemon's reads are in.
 struct Tree {
     ui: Harness,
     _home: tempfile::TempDir,
     _projects: tempfile::TempDir,
 }
 
-fn open(name: &'static str, rems: f32, leads: &[Lead], plain: &[Plain]) -> Tree {
+fn open(
+    name: &'static str,
+    rems: f32,
+    (leads, plain): &(Vec<Lead>, Vec<Plain>),
+    ready: fn(&mut Harness) -> bool,
+) -> Tree {
     let home = tempfile::tempdir().expect("a rho home");
     let projects = tempfile::tempdir().expect("projects");
     let project = |name: &str| {
@@ -323,17 +328,20 @@ fn open(name: &'static str, rems: f32, leads: &[Lead], plain: &[Plain]) -> Tree 
         ..Machines::default()
     };
     let mut ui = Harness::open_on(name, daemon.target(), Some(daemon), machines, state);
-    // Once each daemon read is in: the jobs' questions and the PRs.
-    advance_until(&mut ui, Duration::from_secs(1), "the tree", |ui| {
-        ui.label(rollup("s-fold"))
-            .is_some_and(|label| label.starts_with("#320"))
-            && ui.label(ask("w-fold", 0)).is_some()
-    });
+    advance_until(&mut ui, Duration::from_secs(1), "the tree", ready);
     Tree {
         ui,
         _home: home,
         _projects: projects,
     }
+}
+
+/// [`busy`]'s tree is in once each daemon read is: the jobs' questions
+/// and the PRs.
+fn busy_ready(ui: &mut Harness) -> bool {
+    ui.label(rollup("s-fold"))
+        .is_some_and(|label| label.starts_with("#320"))
+        && ui.label(ask("w-fold", 0)).is_some()
 }
 
 fn row(id: &str) -> String {
@@ -365,11 +373,10 @@ impl Harness {
 /// first, and one row per workstream with its rollup; never a worker. A
 /// question a session holds isn't the person's until rho moves it to
 /// them. Finished workstreams fold into one line, and a needs-you row
-/// opens the asking session.
+/// opens the asking session. Each row lights as wide as a plain one.
 #[test]
 fn a_lead_card_shows_what_needs_you_and_its_workstreams() {
-    let (leads, plain) = busy();
-    let mut tree = open("lead-cards", WIDE_REMS, &leads, &plain);
+    let mut tree = open("lead-cards", WIDE_REMS, &busy(), busy_ready);
     let ui = &mut tree.ui;
     ui.shot("wide");
 
@@ -424,6 +431,23 @@ fn a_lead_card_shows_what_needs_you_and_its_workstreams() {
         Some("2 of 2 merged · Done")
     );
     ui.shot("done-open");
+    // Every row of a card, whatever it is, lights as wide as a plain row.
+    ui.act(|window, _| {
+        let at = |id: String| window.find(id).bounds();
+        let plain = at(row("p-scroll"));
+        for id in [
+            ask("w-fold", 0),
+            row("o-pwa"),
+            "session-local-lead-ui-done".into(),
+        ] {
+            let highlight = at(id);
+            assert_eq!(
+                (highlight.left(), highlight.right()),
+                (plain.left(), plain.right()),
+                "{highlight:?} as wide as {plain:?}"
+            );
+        }
+    });
 
     // The lead's turn ends without answering the orchestrator's question:
     // it is the person's now.
@@ -448,8 +472,7 @@ fn a_lead_card_shows_what_needs_you_and_its_workstreams() {
 /// started rows keep their PR mark; a runtime gives way first.
 #[test]
 fn a_lead_card_fits_a_narrow_sidebar() {
-    let (leads, plain) = busy();
-    let mut tree = open("lead-cards-narrow", NARROW_REMS, &leads, &plain);
+    let mut tree = open("lead-cards-narrow", NARROW_REMS, &busy(), busy_ready);
     let ui = &mut tree.ui;
     ui.fake().run_on_claude("c-jank");
     ui.click("session-local-p-scroll-fold");
@@ -493,8 +516,7 @@ fn a_lead_card_fits_a_narrow_sidebar() {
 /// the asking session.
 #[test]
 fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
-    let (leads, plain) = busy();
-    let mut tree = open("lead-panel", WIDE_REMS, &leads, &plain);
+    let mut tree = open("lead-panel", WIDE_REMS, &busy(), busy_ready);
     let ui = &mut tree.ui;
     ui.click_id(&row("o-picker"));
     ui.wait_for_session("the orchestrator", |session| {
@@ -553,12 +575,11 @@ fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
 /// leads as the user left them.
 #[test]
 fn the_leads_fold_and_stay_folded_across_runs() {
-    let (leads, plain) = busy();
     let Tree {
         mut ui,
         _home,
         _projects,
-    } = open("leads-fold", WIDE_REMS, &leads, &plain);
+    } = open("leads-fold", WIDE_REMS, &busy(), busy_ready);
     ui.shot("open");
 
     ui.click("leads-header");
@@ -598,4 +619,144 @@ fn the_leads_fold_and_stay_folded_across_runs() {
         is_visible(window, SharedString::from(row("lead-ui")))
     });
     assert_eq!(ui.state.get(Key::LeadsFold).as_deref(), Some("open"));
+}
+
+/// A lead over two orchestrators, beside a plain session. Nothing in the
+/// tree works, so the lead offers its actions on hover.
+fn two_streams() -> (Vec<Lead>, Vec<Plain>) {
+    use S::Idle;
+    let lead = Lead {
+        id: "lead-two",
+        title: "Coordinating the next releases",
+        folder: "coordinating-the-next-releases",
+        projects: &["rho", "rho-ui"],
+        state: Idle,
+        streams: vec![
+            orchestrator(
+                n("o-agents", "Build rho-ui Agents view and releases", Idle),
+                vec![n("w-list", "List agents", Idle)],
+            ),
+            orchestrator(
+                n("o-cross", "Cross-machine rho daemon sessions", Idle),
+                vec![n("w-peer", "Reach a peer daemon", Idle)],
+            ),
+        ],
+    };
+    let plain = Plain {
+        session: n("p-plain", "Tighten the transcript scroll", Idle),
+        project: "rho-ui",
+        children: Vec::new(),
+    };
+    (vec![lead], vec![plain])
+}
+
+fn two_streams_ready(ui: &mut Harness) -> bool {
+    ["o-agents", "o-cross"]
+        .iter()
+        .all(|id| ui.label(rollup(id)).is_some())
+}
+
+/// Where a lead card's rows and its neighbours sit, as drawn.
+#[derive(Debug, PartialEq)]
+struct Rhythm {
+    leads_header: Bounds<Pixels>,
+    sessions_header: Bounds<Pixels>,
+    plain: Bounds<Pixels>,
+    lead: Bounds<Pixels>,
+    lead_projects: Bounds<Pixels>,
+    /// Each workstream's highlight, title and rollup, top to bottom.
+    streams: Vec<(Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>)>,
+}
+
+impl Harness {
+    fn rhythm(&mut self, streams: &[&str]) -> Rhythm {
+        let mut rhythm = None;
+        self.act(|window, _| {
+            let at = |id: String| window.find(id).bounds();
+            let mut streams: Vec<_> = streams
+                .iter()
+                .map(|id| {
+                    (
+                        at(row(id)),
+                        at(format!("{}-title", row(id))),
+                        at(rollup(id)),
+                    )
+                })
+                .collect();
+            streams.sort_by(|a, b| f32::from(a.0.top()).total_cmp(&f32::from(b.0.top())));
+            rhythm = Some(Rhythm {
+                leads_header: at("leads-header".to_owned()),
+                sessions_header: at("sessions-header".to_owned()),
+                plain: at(row("p-plain")),
+                lead: at(row("lead-two")),
+                lead_projects: at(format!("{}-projects", row("lead-two"))),
+                streams,
+            });
+        });
+        rhythm.expect("measured")
+    }
+}
+
+/// A lead card's rows keep one rhythm: their highlights as wide as a plain
+/// session's, the same space between each, their text padded alike, and as
+/// much space over the lead as under the last row. Hovering or opening a
+/// row moves none of them.
+#[test]
+fn a_lead_cards_rows_keep_one_rhythm() {
+    let streams = ["o-agents", "o-cross"];
+    let mut tree = open("lead-rhythm", WIDE_REMS, &two_streams(), two_streams_ready);
+    let ui = &mut tree.ui;
+    ui.shot("rest");
+    let rest = ui.rhythm(&streams);
+    let Rhythm {
+        leads_header,
+        sessions_header,
+        plain,
+        lead,
+        lead_projects,
+        streams: rows,
+    } = &rest;
+    let highlights = std::iter::once(lead).chain(rows.iter().map(|(row, ..)| row));
+    for highlight in highlights.clone() {
+        assert_eq!(
+            (highlight.left(), highlight.right()),
+            (plain.left(), plain.right()),
+            "{highlight:?} as wide as {plain:?}"
+        );
+    }
+    let boxes: Vec<_> = highlights.collect();
+    let gaps: Vec<Pixels> = boxes
+        .windows(2)
+        .map(|w| w[1].top() - w[0].bottom())
+        .collect();
+    assert!(gaps.windows(2).all(|w| w[0] == w[1]), "gaps {gaps:?}");
+    let pad = lead_projects.top() - lead.top();
+    for (row, title, rollup) in rows {
+        assert_eq!(title.top() - row.top(), pad, "{title:?} in {row:?}");
+        assert_eq!(row.bottom() - rollup.bottom(), pad, "{rollup:?} in {row:?}");
+    }
+    let last = rows.last().expect("two workstreams").0;
+    assert_eq!(
+        lead.top() - leads_header.bottom(),
+        sessions_header.top() - last.bottom(),
+        "over the lead as under the last row"
+    );
+
+    ui.act(|window, cx| window.hover(row("lead-two"), cx));
+    ui.wait_until(
+        "the lead's actions in place of its status",
+        |window, _, _| is_visible(window, "settle"),
+    );
+    assert_eq!(ui.rhythm(&streams), rest, "hovering the lead");
+    ui.act(|window, cx| window.hover(row("o-cross"), cx));
+    ui.wait_until("the lead's status back", |window, _, _| {
+        !is_visible(window, "settle")
+    });
+    ui.shot("hover");
+    assert_eq!(ui.rhythm(&streams), rest, "hovering a workstream");
+    ui.click_id(&row("o-cross"));
+    ui.wait_for_session("the workstream", |session| {
+        session.id().as_str() == "o-cross"
+    });
+    assert_eq!(ui.rhythm(&streams), rest, "a workstream open");
 }

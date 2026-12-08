@@ -1240,9 +1240,12 @@ impl SidebarView {
         // With one machine, a tag says nothing.
         let tag = |row: &Row| machines.tag(&row.id.machine);
         let age_width = age_width(window);
-        self.list.items()[range]
+        let items = self.list.items();
+        let start = range.start;
+        items[range]
             .iter()
-            .map(|&item| match item {
+            .enumerate()
+            .map(|(offset, &item)| match item {
                 Item::Draft(ix) => {
                     let draft = self.list.draft_at(ix);
                     let workspace = draft.workspace.map(|ix| workspaces.get(ix));
@@ -1270,7 +1273,12 @@ impl SidebarView {
                 Item::More(which) => self.render_show_more(which, cx),
                 Item::Lead(row) => {
                     let row = self.list.row_at(row);
-                    self.render_lead(row, tag(row), clock, &view, cx)
+                    let ix = start + offset;
+                    let top = match ix.checked_sub(1).map(|above| items[above]) {
+                        Some(Item::LeadEnd) => lead_card::TopEdge::Shared,
+                        _ => lead_card::TopEdge::Own,
+                    };
+                    self.render_lead(row, tag(row), top, clock, &view, cx)
                 }
                 Item::Ask(line) => self.render_ask(line, cx),
                 Item::Stream(ix) => self.render_stream(ix, &view, cx),
@@ -1346,7 +1354,8 @@ impl SidebarView {
                 machine.map(|tag| (format!("{}-machine", row.element_id).into(), tag)),
                 theme,
             ));
-        Self::row_frame(rems(ROW_REMS), row, state, inner, view, cx).into_any_element()
+        Self::row_frame(rems(ROW_REMS), row, Indent::Family, state, inner, view, cx)
+            .into_any_element()
     }
 
     /// A draft, laid out as an active session: workspace, Draft or on
@@ -1451,14 +1460,14 @@ impl SidebarView {
         }
     }
 
-    /// What every session row shares: its slot in the list, indented under
-    /// the session that started it, the highlight, hover tracking, a click
-    /// that opens the session and the context menu. Kit has no list-item
-    /// element with a fixed height for `v_virtual_list`, so rows are laid
-    /// out by hand.
+    /// What every session row shares: its slot in the list, set in as
+    /// `indent` says, the highlight, hover tracking, a click that opens the
+    /// session and the context menu. Kit has no list-item element with a
+    /// fixed height for `v_virtual_list`, so rows are laid out by hand.
     fn row_frame<E>(
         height: Rems,
         row: &Row,
+        indent: Indent,
         state: RowState,
         inner: E,
         view: &WeakEntity<Self>,
@@ -1494,9 +1503,10 @@ impl SidebarView {
         div()
             .h(height)
             .px_2()
-            .when(matches!(row.family, Family::Started { .. }), |this| {
-                this.pl(rems(NEST_REMS))
-            })
+            .when(
+                indent == Indent::Family && matches!(row.family, Family::Started { .. }),
+                |this| this.pl(rems(NEST_REMS)),
+            )
             .py(rems(GUTTER_REMS))
             .child(inner.context_menu(move |popup, window, cx| {
                 let (view, row) = &menu;
@@ -1626,7 +1636,15 @@ impl SidebarView {
             .ml_3()
             .content(move |_, _, cx| card.render(cx));
         let view = cx.weak_entity();
-        let line = Self::row_frame(rems(SHELVED_ROW_REMS), row, state, line, &view, cx);
+        let line = Self::row_frame(
+            rems(SHELVED_ROW_REMS),
+            row,
+            Indent::Family,
+            state,
+            line,
+            &view,
+            cx,
+        );
         div()
             .w_full()
             .h(rems(SHELVED_ROW_REMS))
@@ -2415,6 +2433,16 @@ fn age_width(window: &Window) -> Pixels {
         })
         .max()
         .unwrap_or_default()
+}
+
+/// Where a row's slot sets its highlight in from the sidebar's edge.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Indent {
+    /// Under the session that started it, if one did.
+    Family,
+    /// As far as a top row's, whoever started it: a lead card's rows,
+    /// which set their content in instead.
+    Flush,
 }
 
 /// How a row is lit: open in the pane, under the pointer, or both.

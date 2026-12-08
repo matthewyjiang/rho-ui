@@ -13,7 +13,7 @@ use gpui_kit::{
 use rho_ui_core::{Child, ChildRole, Runtime};
 
 use super::{
-    status, Clock, SidebarView, FOLD_REMS, GUTTER_REMS, NEST_REMS, SHELVED_PAD_REMS,
+    status, Clock, Indent, SidebarView, FOLD_REMS, GUTTER_REMS, NEST_REMS, SHELVED_PAD_REMS,
     SHELVED_ROW_REMS,
 };
 use crate::design::{self, space};
@@ -111,7 +111,16 @@ impl SidebarView {
                         .child(right),
                 )
         };
-        Self::row_frame(rems(CHILD_ROW_REMS), row, state, inner, view, cx).into_any_element()
+        Self::row_frame(
+            rems(CHILD_ROW_REMS),
+            row,
+            Indent::Family,
+            state,
+            inner,
+            view,
+            cx,
+        )
+        .into_any_element()
     }
 
     /// "⌄ 5 agents · 1 needs you · 2 working": the line under a session
