@@ -20,6 +20,7 @@ use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use base64::Engine as _;
@@ -36,7 +37,7 @@ use rho_protocol::{
     FS_READ_INLINE_MAX_BYTES,
 };
 
-use crate::{exec, DaemonError};
+use crate::{daemon::MACHINE_DEADLINE, exec, DaemonError};
 
 mod forge;
 mod git;
@@ -175,20 +176,31 @@ struct Streamed {
 
 /// The machine `client`'s daemon runs on: from the hello's answer where
 /// the hello asked for it (rho 3.12, over a bridge), else asked with
-/// `rho/host/info` (rho 3.11).
+/// `rho/host/info` (rho 3.11), which the daemon must answer within
+/// `limit`. Every ask goes through here. Call it on the I/O runtime.
 ///
 /// # Errors
 ///
-/// Fails if the daemon refuses the call or the connection is gone.
-pub(crate) async fn machine_info(client: &Client) -> Result<HostInfo, ClientError> {
-    match client.host_info() {
-        Some(info) => Ok(info.clone()),
-        None => {
-            client
-                .request::<methods::HostInfoMethod>(&HostInfoParams::default())
-                .await
-        }
+/// Fails if the daemon refuses the call, doesn't answer within `limit`,
+/// or the connection is gone.
+pub(crate) async fn machine_info(
+    client: &Client,
+    limit: Duration,
+) -> Result<HostInfo, DaemonError> {
+    if let Some(info) = client.host_info() {
+        return Ok(info.clone());
     }
+    let params = HostInfoParams::default();
+    let asked = client.request::<methods::HostInfoMethod>(&params);
+    exec::within(limit, asked)
+        .await
+        .map_err(|_| {
+            DaemonError::Unreachable(format!(
+                "the Rho daemon didn't say which machine it runs on within {} s",
+                limit.as_secs()
+            ))
+        })?
+        .map_err(DaemonError::from)
 }
 
 /// The machine `client`'s daemon runs on, as [`machine_info`] gives it;
@@ -198,11 +210,14 @@ pub(crate) async fn machine_info(client: &Client) -> Result<HostInfo, ClientErro
 ///
 /// # Errors
 ///
-/// Fails if the daemon refuses the call or the connection is gone.
+/// As [`machine_info`].
 #[cfg(not(target_family = "wasm"))]
-pub(crate) async fn served_machine_info(client: &Client) -> Result<Option<HostInfo>, ClientError> {
+pub(crate) async fn served_machine_info(
+    client: &Client,
+    limit: Duration,
+) -> Result<Option<HostInfo>, DaemonError> {
     if client.daemon_features().contains(&DaemonFeature::Host) {
-        machine_info(client).await.map(Some)
+        machine_info(client, limit).await.map(Some)
     } else {
         Ok(None)
     }
@@ -256,16 +271,27 @@ impl Host {
     }
 
     /// What the machine is: its home, rho's home, and its login
-    /// environment (`machine_info`), at most once per connection.
+    /// environment (`machine_info`), at most once per connection. Free
+    /// where the hello's answer said it (rho 3.12, over a bridge); else
+    /// one `rho/host/info`, which the daemon must answer within a minute
+    /// (`MACHINE_DEADLINE`).
     ///
     /// # Errors
     ///
-    /// Fails if the daemon refuses the call or the connection is gone.
+    /// Fails if the daemon refuses the call, doesn't answer in time, or
+    /// the connection is gone.
     pub async fn info(&self) -> Result<Arc<HostInfo>, HostError> {
+        self.info_within(MACHINE_DEADLINE).await
+    }
+
+    /// [`Self::info`], where the daemon must answer within `limit`.
+    async fn info_within(&self, limit: Duration) -> Result<Arc<HostInfo>, HostError> {
         if let Some(info) = self.cached_info() {
             return Ok(info);
         }
-        let info = Arc::new(machine_info(&self.client).await?);
+        let client = Arc::clone(&self.client);
+        let info = exec::on_io(async move { machine_info(&client, limit).await }).await??;
+        let info = Arc::new(info);
         *self
             .info
             .lock()
@@ -614,6 +640,44 @@ mod tests {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect()
+    }
+
+    /// Where the hello didn't say the machine, asking for it fails within
+    /// its limit when the daemon never answers, saying what it waited on
+    /// and how long, rather than holding the caller forever.
+    #[test]
+    fn a_daemon_that_never_says_its_machine_fails_the_ask_within_the_limit() {
+        use std::time::Duration;
+
+        use rho_protocol::methods::HOST_INFO;
+
+        use crate::{
+            fake_bridge::FakeBridge,
+            fake_daemon::{FakeDaemon, Script},
+            BridgeTarget, Daemon, DaemonError, DaemonTarget,
+        };
+
+        const TOKEN: &str =
+            "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
+        let daemon = FakeDaemon::start(Script::default());
+        let bridge = FakeBridge::start(daemon.socket(), TOKEN);
+        bridge.as_before_3_12();
+        let target = BridgeTarget::with_token(bridge.address(), TOKEN.parse().expect("a token"));
+        smol::block_on(async {
+            let (daemon, _events) = Daemon::connect(DaemonTarget::Bridge(target))
+                .await
+                .expect("the fake daemon answers through the bridge");
+            bridge.swallow(HOST_INFO);
+            let host = daemon.host().expect("a daemon that serves host calls");
+            match host.info_within(Duration::from_secs(1)).await {
+                Err(super::HostError::Daemon(DaemonError::Unreachable(why))) => assert_eq!(
+                    why,
+                    "the Rho daemon didn't say which machine it runs on within 1 s"
+                ),
+                other => panic!("a daemon that doesn't answer, not {other:?}"),
+            }
+        });
+        assert_eq!(bridge.asked(HOST_INFO), 2, "the connect's, then the host's");
     }
 
     /// A local daemon's sessions find a program on the login PATH first,
