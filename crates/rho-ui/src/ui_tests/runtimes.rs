@@ -126,13 +126,11 @@ fn a_claude_code_model_starts_a_claude_code_session() {
     });
     shoot_settled(&mut ui, "picked");
 
-    ui.send("Plan the port of lex.rs to logos.");
-    ui.click("approval-allow-once");
-    ui.wait_for_session("the reply", |session| {
-        session.engine().runtime() == Some(Runtime::ClaudeCode)
-            && !session.state().is_busy()
-            && matches!(session.entries().last(), Some(Entry::Agent(_)))
-    });
+    send_on(
+        &mut ui,
+        Runtime::ClaudeCode,
+        "Plan the port of lex.rs to logos.",
+    );
     let session = ui.session();
     assert_eq!(
         ui.fake().engine(session.id().as_str()),
@@ -426,5 +424,89 @@ fn a_leads_draft_offers_other_runtimes_for_the_sessions_it_starts() {
     ui.click("config-scope-own");
     ui.wait_until("rho's models alone for the lead", |window, _, _| {
         is_visible(window, "model-fake/small") && !is_visible(window, "model-runtime-claude-code")
+    });
+}
+
+/// The first message of each session [`a_session_shows_its_runtimes_mark`]
+/// opens, its title: long enough that a narrow title bar cuts it.
+const LONG_PROMPT: &str = "Port the lexer and the parser from lex.rs to logos, keeping every token";
+
+/// Sends `prompt` from the draft, and waits for the session it opened to
+/// take it on `runtime`, allowing the command its turn runs. Returns the
+/// session's sidebar row.
+fn send_on(ui: &mut Harness, runtime: Runtime, prompt: &str) -> SharedString {
+    ui.send(prompt);
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the reply", |session| {
+        session.engine().runtime() == Some(runtime)
+            && !session.state().is_busy()
+            && matches!(session.entries().last(), Some(Entry::Agent(_)))
+    });
+    format!("session-local-{}", ui.session().id()).into()
+}
+
+/// A session on Claude Code or Antigravity shows the runtime's mark after
+/// its title, in the title bar and in its sidebar row, named for its
+/// runtime, which the shots show in its tooltip on hover; one on rho's own
+/// loop shows none. In a narrow title bar, the title gives way before the mark.
+#[test]
+fn a_session_shows_its_runtimes_mark() {
+    let mut ui = Harness::start("runtime-mark", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    draft_on_claude(&mut ui, "sonnet");
+    let claude_row = send_on(&mut ui, Runtime::ClaudeCode, LONG_PROMPT);
+    let claude_mark = SharedString::from(format!("{claude_row}-runtime"));
+    ui.wait_until("the marks", |window, _, _| {
+        is_visible(window, "title-runtime") && is_visible(window, claude_mark.clone())
+    });
+    ui.act(|window, cx| window.hover("title-runtime", cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("claude");
+
+    ui.open_draft();
+    ui.click("config-panel");
+    ui.wait_until("the runtimes", |window, _, _| {
+        is_visible(window, "model-runtime-antigravity")
+    });
+    ui.act(|window, cx| window.input("antigravity", cx));
+    ui.wait_until("Antigravity's models", |window, _, _| {
+        is_visible(window, "model-antigravity/gemini-4-flash")
+    });
+    ui.click("model-antigravity/gemini-4-flash");
+    wait_for_draft_on(&mut ui, Runtime::Antigravity, Some(&agy("gemini-4-flash")));
+    let agy_row = send_on(&mut ui, Runtime::Antigravity, LONG_PROMPT);
+    let agy_mark = SharedString::from(format!("{agy_row}-runtime"));
+    ui.wait_until("its marks", |window, _, _| {
+        is_visible(window, "title-runtime") && is_visible(window, agy_mark.clone())
+    });
+    ui.act(|window, cx| window.hover(agy_mark.clone(), cx));
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("antigravity");
+
+    scale_window(&mut ui, 100, (720., 600.));
+    ui.shot("narrow");
+    ui.act(|window, _| {
+        let bar = window.find("title-bar").bounds();
+        let title = window.find("title-text").bounds();
+        let mark = window.find("title-runtime").bounds();
+        assert!(title.right() <= mark.left(), "{title:?} before {mark:?}");
+        assert!(mark.right() <= bar.right(), "{mark:?} in {bar:?}");
+    });
+    scale_window(&mut ui, 100, (1200., 800.));
+
+    assert_eq!(ui.label("title-runtime").as_deref(), Some("Antigravity"));
+    assert_eq!(ui.label(agy_mark).as_deref(), Some("Antigravity"));
+    assert_eq!(ui.label(claude_mark).as_deref(), Some("Claude Code"));
+
+    ui.click("session-local-s1");
+    ui.wait_for_session("the session on rho's loop", |session| {
+        session.id().as_str() == "s1" && session.engine().runtime() == Some(Runtime::Rho)
+    });
+    ui.act(|window, _| {
+        assert!(is_visible(window, "title-text"));
+        assert!(!is_visible(window, "title-runtime"));
+        assert!(!is_visible(window, "session-local-s1-runtime"));
     });
 }

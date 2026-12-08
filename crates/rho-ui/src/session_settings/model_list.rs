@@ -648,11 +648,9 @@ const RHO_LIFT: f32 = 0.27;
 /// square, in the text colour: the letter ρ for rho's own loop, else its
 /// brand mark (Claude's for Claude Code).
 fn glyph(runtime: Runtime, size: Rems) -> AnyElement {
-    let mark = |path: &'static str| Icon::empty().path(path).size(size).into_any_element();
-    match runtime {
-        Runtime::Rho => rho_letter(size).into_any_element(),
-        Runtime::ClaudeCode => mark(logos::CLAUDE),
-        Runtime::Antigravity => mark(logos::ANTIGRAVITY),
+    match logos::runtime(runtime) {
+        Some(mark) => Icon::empty().path(mark).size(size).into_any_element(),
+        None => rho_letter(size).into_any_element(),
     }
 }
 

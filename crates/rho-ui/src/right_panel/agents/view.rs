@@ -7,6 +7,7 @@ use crate::right_panel::{message, Surface};
 use rho_ui_core::Kind;
 
 use crate::{
+    logos,
     machines::SessionKey,
     pr_mark::state_icon,
     pull_requests::PullRequests,
@@ -18,7 +19,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{AccordionTrigger, TestSupportExt as _};
 use gpui_kit::component::{
     scroll::ScrollableElement as _, v_flex, ActiveTheme as _, GlobalState, Icon, IconName,
-    Sizable as _, StyledExt as _, ThemeStyled as _,
+    Sizable as _, Size, StyledExt as _, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -124,7 +125,7 @@ impl AgentsSurface {
     fn render_agent(agent: &Agent, cx: &Context<'_, Self>) -> AnyElement {
         let row_id = SharedString::from(format!("agents-item-{}", agent.id));
         let ends = sidebar::ends_mark(&row_id, agent.child.role(), cx.theme()).into_any_element();
-        let marks = sidebar::runtime_chip(&row_id, agent.runtime, cx.theme())
+        let marks = logos::runtime_mark(&row_id, agent.runtime, Size::XSmall, cx.theme())
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
@@ -270,7 +271,7 @@ impl AgentsSurface {
     ) -> AnyElement {
         let row_id = SharedString::from(format!("agents-item-{}", session.id));
         let state = sidebar::rollup_line(&row_id, rollup, cx.theme());
-        let marks = sidebar::runtime_chip(&row_id, session.runtime, cx.theme())
+        let marks = logos::runtime_mark(&row_id, session.runtime, Size::XSmall, cx.theme())
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();

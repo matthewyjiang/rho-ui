@@ -58,7 +58,7 @@ fn a_sessions_agents_open_with_its_first_agent() {
     ui.act(|_, cx| assert_eq!(app.read(cx).panel_tabs(cx), [Surface::Agents]));
     assert_eq!(ui.label("panel-tab-agents").as_deref(), Some("Agents · 2"));
     let runtime = format!("{}-runtime", agent_row(AGENTS_SESSION));
-    ui.act(|window, _| assert!(is_visible(window, runtime), "Claude Code's chip"));
+    ui.act(|window, _| assert!(is_visible(window, runtime), "Claude Code's mark"));
     ui.shot("working");
 
     ui.fake().finish_subagent(&parent);
@@ -168,7 +168,7 @@ fn marks_give_way_only_when_narrow(ui: &mut Harness, rows: &[String]) {
     ui.act(|window, _| rows_keep_their_titles(window, &rows));
     ui.act(|window, _| {
         let w2 = format!("{}-runtime", rows[1].0);
-        assert!(is_visible(window, w2), "room for the runtime chip");
+        assert!(is_visible(window, w2), "room for the runtime's mark");
     });
     for (shot, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         ui.cx.update(|cx| {
