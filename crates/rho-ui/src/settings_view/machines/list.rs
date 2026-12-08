@@ -29,8 +29,7 @@ use crate::settings::Settings;
 use crate::time;
 
 /// The list beside the inspector: wide enough for a machine's name beside
-/// its icon and "This machine", and the inspector keeps the rest, at least
-/// [`super::CONTROL_REMS`] and room for a label.
+/// its icon and "This machine", and the inspector keeps the rest.
 pub(super) const WIDTH: Rems = rems(14.);
 
 /// Every machine the settings list, `picked` shown as the one the

@@ -35,6 +35,59 @@ pub(super) fn open_sync(ui: &mut Harness) {
     });
 }
 
+/// In the smallest window the page stays in the dialog in either view:
+/// the toolbar wraps, and the inspector goes below the view, where the
+/// graph of two machines leaves its head in sight.
+#[test]
+fn the_page_fits_the_smallest_window() {
+    let local = FakeDaemon::start(Script::default());
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("box")];
+    let mut ui = Harness::open_with(
+        "machines-smallest",
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            // `main.rs`'s smallest window.
+            window: Some(size(px(720.), px(480.))),
+            ..Machines::default()
+        },
+    );
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    let node = crate::settings_view::graph_element_id(crate::settings_view::GraphItem::Machine(
+        MachineId::from("box"),
+    ));
+    for (view, shown) in [
+        ("machines-view-list", ElementId::from("machine-row-box")),
+        ("machines-view-graph", node),
+    ] {
+        ui.click(view);
+        ui.wait_until(view, |window, _, _| is_visible(window, shown.clone()));
+        ui.settle();
+        ui.shot(view);
+        ui.act(|window, _| {
+            let dialog = window.find("settings-view").bounds();
+            for id in ["machines-add", "machine-clone-folder-local"] {
+                let bounds = window.find(id).bounds();
+                assert!(
+                    bounds.right() <= dialog.right(),
+                    "{view}: {id}, at {bounds:?}, leaves {dialog:?}"
+                );
+            }
+        });
+    }
+    ui.act(|window, _| {
+        let dialog = window.find("settings-view").bounds();
+        let head = window.find("machine-head-state-local").bounds();
+        assert!(
+            head.bottom() <= dialog.bottom(),
+            "the inspector, at {head:?}, is below the foot of {dialog:?}"
+        );
+    });
+}
+
 /// The page lists this machine first, then the others as the settings
 /// do, each saying how it is doing in the page's words. The inspector
 /// shows this machine until another row is picked, then that one; Sync

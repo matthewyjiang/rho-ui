@@ -185,6 +185,11 @@ const KEYWORDS: [&str; 23] = [
 /// What an empty clone folder means, on any machine.
 const DEFAULT_CLONE_FOLDER: &str = "$RHO_HOME/projects";
 
+/// The narrowest the inspector gets beside the view, 336 pixels: a
+/// control, 4.25 rems for its label and 0.75 between them, inside its
+/// box's 1 rem padding either side.
+const INSPECTOR_LEAST: Rems = rems(CONTROL_REMS + 7.);
+
 /// Around the view, from the dialog's top and to its bottom, 141 pixels,
 /// as measured: the page's title, a toolbar of one row, and the space
 /// between them and the dialog's edges. The graph's UI test fails when it
@@ -374,8 +379,11 @@ impl SettingsView {
             .gap_4()
             .child(self.machines_toolbar(window, cx))
             .child(
+                // Too narrow for both side by side, the inspector goes
+                // below the view.
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .items_start()
                     .gap_4()
                     .when(shown == View::Graph, |row| row.min_h(fill))
@@ -384,7 +392,7 @@ impl SettingsView {
                         v_flex()
                             .id("machine-inspector")
                             .flex_1()
-                            .min_w(rems(CONTROL_REMS))
+                            .min_w(INSPECTOR_LEAST)
                             .gap_4()
                             .children(inspector),
                     ),
