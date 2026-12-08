@@ -870,18 +870,20 @@ impl Machine {
     ///
     /// # Errors
     ///
-    /// Fails if the connection is gone.
-    async fn this_one(client: &Client) -> Result<Self, ClientError> {
+    /// Fails if the connection is gone, or the daemon doesn't say its
+    /// machine within [`MACHINE_DEADLINE`].
+    async fn this_one(client: &Client) -> Result<Self, DaemonError> {
         // Windows has no login shell, and a program the Start menu starts
         // has the user's whole PATH already.
         let login = if cfg!(windows) {
             None
         } else {
-            match crate::host::served_machine_info(client).await {
+            match crate::host::served_machine_info(client, MACHINE_DEADLINE).await {
                 Ok(info) => info,
-                // A daemon that can't say, as where a home isn't UTF-8:
+                // A daemon that can't say, as where a home isn't UTF-8,
+                // or that is stopping, which closes the connection next:
                 // this process's PATH alone, as before rho 3.11.
-                Err(ClientError::Rpc { .. }) => None,
+                Err(DaemonError::Refused(_) | DaemonError::Stopping(_)) => None,
                 Err(error) => return Err(error),
             }
         };
@@ -930,23 +932,23 @@ const _: () = {
 pub(crate) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How long rho's daemon may take to read its machine before it says it,
-/// in the answer to a hello that asked ([`Reach::Bridge`]) or to
+/// in the answer to a bridge's hello that asked, or to
 /// `rho/host/info`: its login shell's deadline, 30 s
 /// (`LOGIN_SHELL_DEADLINE`, in rho since 3.11), on the first read after
 /// it starts. A hung login profile then isn't taken for a daemon
 /// that doesn't answer.
-#[cfg(not(target_family = "wasm"))]
 const MACHINE_READ_DEADLINE: Duration = Duration::from_secs(30);
 
-/// How long the daemon behind a bridge may take to say which machine it
-/// runs on: in the answer to a hello that asks (rho 3.12), or to
-/// `rho/host/info` after the handshake, from an earlier daemon or bridge.
-/// One round trip's tripwire and the read it waits on
-/// ([`MACHINE_READ_DEADLINE`]). Against rho 3.14 through its bridge on
-/// loopback, `rho/host/info` took 0.3 ms at p99 (180 asks), and 15 ms at
-/// most when it read the login shell, first after the daemon started (20
+/// How long a daemon may take to say which machine it runs on. It bounds
+/// the bridge's hello that asks (rho 3.12) and every `rho/host/info`
+/// (`host::machine_info`): a connect's, to an earlier daemon or bridge or
+/// to this machine's, and [`crate::Host::info`]'s when the hello didn't
+/// say. One round trip's tripwire and the read it waits on
+/// ([`MACHINE_READ_DEADLINE`]). Against
+/// rho 3.14, `rho/host/info` took 0.3 ms at p99 through its bridge on
+/// loopback (180 asks) and 0.1 ms over its socket (200), and 15 ms at most
+/// when it read the login shell, first after the daemon started (20
 /// restarts).
-#[cfg(not(target_family = "wasm"))]
 pub(crate) const MACHINE_DEADLINE: Duration =
     HANDSHAKE_DEADLINE.saturating_add(MACHINE_READ_DEADLINE);
 

@@ -654,14 +654,7 @@ mod native {
         let where_ = format!("behind the bridge at {}", target.address());
         let (client, notifications, hello) =
             handshake(stream, hello, &where_, Reach::Bridge).await?;
-        let machine = exec::within(machine_limit, machine(&client, wire))
-            .await
-            .map_err(|_| {
-                DaemonError::Unreachable(format!(
-                    "the Rho daemon {where_} didn't say which machine it runs on within {} s",
-                    machine_limit.as_secs()
-                ))
-            })??;
+        let machine = machine(&client, wire, machine_limit).await?;
         Ok((client, notifications, hello, machine))
     }
 
@@ -1053,10 +1046,15 @@ mod native {
 
     /// The machine behind the bridge, as its daemon says, with `wire`: its
     /// home and login environment, from the hello's answer (rho 3.12) or
-    /// else `rho/host/info` (rho 3.11). An earlier daemon says neither, and
-    /// its sessions get the environment the bridge's own process has.
-    async fn machine(client: &Client, wire: Arc<Wire>) -> Result<Machine, DaemonError> {
-        let (environment, home) = match crate::host::served_machine_info(client).await? {
+    /// else `rho/host/info` (rho 3.11), answered within `limit`. An earlier
+    /// daemon says neither, and its sessions get the environment the
+    /// bridge's own process has.
+    async fn machine(
+        client: &Client,
+        wire: Arc<Wire>,
+        limit: Duration,
+    ) -> Result<Machine, DaemonError> {
+        let (environment, home) = match crate::host::served_machine_info(client, limit).await? {
             Some(info) => (
                 info.login_environment,
                 Some(PathBuf::from(info.home.as_str())),
@@ -1173,8 +1171,8 @@ mod native {
             let bridge = FakeBridge::start(daemon.socket(), TOKEN);
             bridge.as_before_3_12();
             bridge.swallow(HOST_INFO);
-            let address = bridge.address();
-            let target = BridgeTarget::with_token(address.clone(), TOKEN.parse().expect("a token"));
+            let target =
+                BridgeTarget::with_token(bridge.address(), TOKEN.parse().expect("a token"));
             let failed = smol::block_on(exec::on_io(async move {
                 connect_within(&target, hello(), Duration::from_secs(1))
                     .await
@@ -1184,9 +1182,7 @@ mod native {
             match failed {
                 Err(DaemonError::Unreachable(why)) => assert_eq!(
                     why,
-                    format!(
-                        "the Rho daemon behind the bridge at {address} didn't say which machine it runs on within 1 s"
-                    )
+                    "the Rho daemon didn't say which machine it runs on within 1 s"
                 ),
                 other => panic!("a daemon that doesn't answer, not {other:?}"),
             }
