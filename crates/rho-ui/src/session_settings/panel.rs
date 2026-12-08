@@ -24,10 +24,10 @@ use gpui_kit::{
 use rho_ui_core::{Choices, Kind, OptionChange, ReasoningLevel, SessionOptions};
 
 use super::model_list::ModelList;
-use super::segmented;
 use super::started::{self, Applies, Shown};
 use super::{choice_menu, Availability, Change, MenuChoice, Picking, SessionSettings};
 use crate::design::{space, CHROME};
+use crate::segmented;
 
 /// The width of the settings panel, which the list fills, when the window
 /// has room ([`content_width`]): ten rows of model names (Claude Fable 5.2,

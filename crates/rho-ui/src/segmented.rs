@@ -1,6 +1,7 @@
-//! The panel's joined groups of [`CHROME`]-sized choices, one of which is
-//! in use: its items, whose selection fades from one to the next, and
-//! whether a row of them fits.
+//! Joined groups of [`CHROME`]-sized choices, one of which is in use, as
+//! in the session settings panel and the Machines page's Graph | List: its
+//! items, whose selection fades from one to the next, and whether a row of
+//! them fits.
 //!
 //! Each group is Base's `RadioGroup` of Base `Radio`s (gpui-base 0.12.0):
 //! the group is one Tab stop, the arrow keys move the choice and Space
@@ -78,11 +79,11 @@ const HAIRLINE: Pixels = px(1.);
 const RING: Pixels = px(2.);
 
 /// The side of a Kit toggle that shows only its icon.
-pub(super) const SQUARE: Rems = METRICS.least;
+pub(crate) const SQUARE: Rems = METRICS.least;
 
 /// A row of `items` joined into one outline, a radio group named `label`
 /// to assistive technology.
-pub(super) fn group(
+pub(crate) fn group(
     id: &'static str,
     label: &'static str,
     items: impl IntoIterator<Item = Radio>,
@@ -115,7 +116,7 @@ pub(super) fn group(
 /// group takes no change. It does nothing while it is the choice. While the group's
 /// selection moves, its fill and label fade between the two
 /// ([`motion::selection`]).
-pub(super) fn item<T: PartialEq>(
+pub(crate) fn item<T: PartialEq>(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     (item, current): (T, T),
@@ -221,7 +222,7 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
 /// basis) take: each label in the theme's font with the item's padding,
 /// or the item's least width, and the outlines between them. Measured,
 /// not a constant: the font is the user's choice.
-pub(super) fn fits(
+pub(crate) fn fits(
     labels: impl IntoIterator<Item = &'static str>,
     room: Pixels,
     window: &Window,

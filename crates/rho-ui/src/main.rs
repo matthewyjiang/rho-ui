@@ -65,6 +65,7 @@ mod repo;
 mod rho_install;
 mod rho_settings;
 mod right_panel;
+mod segmented;
 #[cfg(unix)]
 mod serve;
 mod session_search;
@@ -487,6 +488,7 @@ fn open_app(
 /// things between runs in `db`.
 fn init(cx: &mut App, db: &StateDb) {
     gpui_kit::init(cx);
+    rho_ui_widgets::init(cx);
     folder_chooser::init(cx);
     right_panel::bind_pull_request_keys(cx);
     themes::install(cx);
@@ -505,6 +507,7 @@ fn init(cx: &mut App, db: &StateDb) {
     cx.set_global(themes::RecentThemes::load(db));
     cx.set_global(session_settings::ModelGroups::load(db));
     cx.set_global(settings_sync::SyncSnapshots::load(db));
+    cx.set_global(settings_view::MachinesView::load(db));
     cx.on_action(|_: &Quit, cx| cx.quit());
     // `secondary` is Cmd on macOS and Ctrl elsewhere.
     cx.bind_keys([

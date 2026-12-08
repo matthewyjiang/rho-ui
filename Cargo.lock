@@ -7800,6 +7800,7 @@ dependencies = [
  "regex",
  "resvg",
  "rho-ui-core",
+ "rho-ui-widgets",
  "rqrr",
  "rquickjs",
  "rusqlite",

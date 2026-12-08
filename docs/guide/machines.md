@@ -6,6 +6,8 @@ Add a machine in **Settings → Machines** by its SSH host, such as a `Host` in 
 
 ![Sessions from this machine and a workstation in one list](/shots/machines-listed.webp)
 
+The page shows your machines as a **List** or a **Graph**, with the devices paired with each beside it.
+
 ## Before you add one
 
 **Run `ssh HOST` once in a terminal first.** It should sign in without asking anything, because Rho UI can't ask:

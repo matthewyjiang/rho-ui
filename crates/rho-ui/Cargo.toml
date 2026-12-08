@@ -32,6 +32,8 @@ resvg = { version = "0.49", default-features = false, features = ["text", "syste
 # with Zig (see mise.toml). From git until a release with vt-1.0.1 is out.
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "483ea3d5247b214060da58ef6037a95f30ae89fb", default-features = false }
 rho-ui-core = { path = "../rho-ui-core" }
+# The Machines page's graph (`settings_view/machines/graph.rs`).
+rho-ui-widgets = { path = "../rho-ui-widgets" }
 # Shows a Windows verbatim path (`\\?\C:\...`) as its plain form (see
 # `workspaces::tilde`). Already in the lock, through rho-ui-core.
 dunce = "1"

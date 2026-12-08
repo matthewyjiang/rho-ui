@@ -1,11 +1,12 @@
-//! The Machines page. A toolbar adds a machine, pairs a device or opens
-//! settings sync. Under it, the page's view of the machines, the list in
-//! [`list`], sits beside an inspector that is always open, on what
-//! [`Inspected`] says: a machine's settings and paired devices
-//! ([`inspector`], [`devices`]), the form to add one ([`add`]), or
-//! settings sync between two machines ([`sync`]). Adding a machine
-//! connects to it at once; removing one drops its sessions from the
-//! sidebar, and they stay on the machine.
+//! The Machines page. A toolbar picks the view of the machines, and adds
+//! a machine, pairs a device or opens settings sync. Under it, that view,
+//! the list in [`list`] or the graph in [`graph`], sits beside an
+//! inspector that is always open, on what [`Inspected`] says: a machine's
+//! settings and paired devices ([`inspector`], [`devices`]), the form to
+//! add one ([`add`]), or settings sync between two machines ([`sync`]).
+//! Adding a machine connects to it at once; removing one drops its
+//! sessions from the sidebar, and they stay on the machine. Which view
+//! the page shows is remembered across runs ([`MachinesView`]).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -16,10 +17,13 @@ use gpui_kit::component::{
     setting::{SettingGroup, SettingItem, SettingPage},
     v_flex, Selectable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, Styled as _, Subscription, Window,
+    div, rems, AnyElement, App, AppContext as _, BorrowAppContext as _, ClickEvent, Context,
+    Entity, Global, InteractiveElement as _, IntoElement as _, ParentElement as _, Rems,
+    SharedString, Styled as _, Subscription, Window,
 };
+use rho_ui_widgets::graph::{GraphModel, GraphState};
 
 use self::add::AddFields;
 use self::bridge::{forget_token, BridgeFields};
@@ -28,37 +32,96 @@ use super::{update, SettingsView, CONTROL_REMS};
 use crate::{
     machines::{self, MachineId, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
     rho_settings::RhoSettings,
+    segmented,
     settings::Settings,
+    store::{Key, StateDb},
 };
 
+#[cfg(test)]
+pub(crate) use self::graph::{element_id as graph_element_id, Item as GraphItem};
 pub(super) use self::sync::SyncFields;
 
 mod add;
 mod bridge;
 mod devices;
+mod graph;
 mod inspector;
 mod list;
 mod rho;
 mod rows;
 mod sync;
 
-/// The view of the machines beside the inspector: wide enough for a
-/// machine's name beside its icon and "This machine", and the inspector
-/// keeps the rest, at least [`CONTROL_REMS`] and room for a label.
-const VIEW_REMS: f32 = 14.;
-
-/// The page's own state: what the inspector shows, this machine's name and
-/// clone folder, the machine being added, each remote machine's fields,
-/// and each machine's devices. This machine's name and clone folder apply
-/// as typed, and follow the settings when another window changes them.
+/// The page's own state: what the inspector shows, the graph's state, this
+/// machine's name and clone folder, the machine being added, each remote
+/// machine's fields, and each machine's devices. This machine's name and
+/// clone folder apply as typed, and follow the settings when another
+/// window changes them, as the view does when another window picks the
+/// other.
 pub(super) struct MachineFields {
     inspected: Inspected,
+    graph: Entity<GraphState<graph::Item>>,
     local_name: Entity<InputState>,
     local_clone_folder: Entity<InputState>,
     add: AddFields,
     remote: Vec<RemoteFields>,
     devices: DeviceFields,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
+}
+
+/// How the Machines page shows the machines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    /// A row for each, under one another.
+    List,
+    /// A node for each, with this machine in the middle.
+    Graph,
+}
+
+/// The view the Machines page shows, remembered across runs under
+/// [`Key::MachinesView`] as `list` or `graph`: the list until the user
+/// picks the graph.
+pub(crate) struct MachinesView {
+    view: View,
+    db: StateDb,
+}
+
+impl Global for MachinesView {}
+
+impl View {
+    /// What the state database keeps it as.
+    fn key(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Graph => "graph",
+        }
+    }
+}
+
+impl MachinesView {
+    /// Loads the saved view.
+    pub(crate) fn load(db: &StateDb) -> Self {
+        let saved = db.get(Key::MachinesView);
+        let view = [View::List, View::Graph]
+            .into_iter()
+            .find(|view| saved.as_deref() == Some(view.key()))
+            .unwrap_or(View::List);
+        Self {
+            view,
+            db: db.clone(),
+        }
+    }
+
+    fn get(cx: &App) -> View {
+        cx.try_global::<Self>().map_or(View::List, |this| this.view)
+    }
+
+    /// Shows `view`, and saves it.
+    fn set(view: View, cx: &mut App) {
+        cx.update_global(|this: &mut Self, _| {
+            this.view = view;
+            this.db.set(Key::MachinesView, view.key());
+        });
+    }
 }
 
 /// What the inspector shows.
@@ -93,8 +156,9 @@ enum Reached {
 
 /// What a settings search finds the page by: Kit matches its one item by
 /// these alone. The inspector's row titles, and the toolbar's tools.
-const KEYWORDS: [&str; 22] = [
+const KEYWORDS: [&str; 23] = [
     "Machines",
+    "Graph",
     "This machine",
     Field::Name.title(),
     "Icon",
@@ -120,6 +184,13 @@ const KEYWORDS: [&str; 22] = [
 
 /// What an empty clone folder means, on any machine.
 const DEFAULT_CLONE_FOLDER: &str = "$RHO_HOME/projects";
+
+/// Around the view, from the dialog's top and to its bottom, 141 pixels,
+/// as measured: the page's title, a toolbar of one row, and the space
+/// between them and the dialog's edges. The graph's UI test fails when it
+/// drifts; in a window narrow enough to wrap the toolbar, the page scrolls
+/// as far as the second row.
+const AROUND_VIEW: Rems = rems(8.8125);
 
 impl MachineFields {
     pub(super) fn new(
@@ -164,14 +235,16 @@ impl MachineFields {
             this.sync_local_clone_folder(window, cx);
             this.sync_machine_fields(window, cx);
         });
+        let view = cx.observe_global::<MachinesView>(|_, cx| cx.notify());
         Self {
             inspected: Inspected::Machine(MachineId::local()),
+            graph: cx.new(|cx| GraphState::new(GraphModel::default(), window, cx)),
             local_name,
             local_clone_folder,
             add: AddFields::new(window, cx),
             remote: Vec::new(),
             devices: DeviceFields::new(rho_settings, cx),
-            _subscriptions: [local_name_typed, local_folder_typed, machines],
+            _subscriptions: [local_name_typed, local_folder_typed, machines, view],
         }
     }
 }
@@ -210,8 +283,9 @@ impl SettingsView {
     /// Gives each remote machine its fields, drops the fields of machines
     /// that are gone, with the inspector's hold on one, and shows each
     /// bridge machine's address as the settings hold it, as after its token
-    /// row moved it.
+    /// row moved it. The graph shows the machines as the settings have them.
     pub(super) fn sync_machine_fields(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.sync_graph(cx);
         let machines = cx.global::<Settings>().machines.clone();
         let kept = |id: &MachineId| machines.iter().any(|machine| machine.id == *id);
         self.machines.remote.retain(|fields| kept(&fields.id));
@@ -243,8 +317,8 @@ impl SettingsView {
     /// keywords keep it in a search for what the inspector holds.
     pub(super) fn machines_page(cx: &mut Context<'_, Self>) -> SettingPage {
         let view = cx.entity().downgrade();
-        let shell = SettingItem::render(move |_, _, cx| {
-            view.update(cx, Self::machines_shell)
+        let shell = SettingItem::render(move |_, window, cx| {
+            view.update(cx, |this, cx| this.machines_shell(window, cx))
                 .unwrap_or_else(|_| div().into_any_element())
         })
         .keywords(KEYWORDS);
@@ -260,22 +334,36 @@ impl SettingsView {
     }
 
     /// The toolbar, then the view of the machines beside the inspector.
-    fn machines_shell(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn machines_shell(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
-        let machines = self.machine_list.read(cx);
         let inspected = self.machines.inspected.clone();
         let picked = match &inspected {
             Inspected::Machine(id) => Some(id.clone()),
             Inspected::AddMachine | Inspected::Sync => None,
         };
-        let view = list::machine_list(
-            machines,
-            picked.as_ref(),
-            &self.machines.devices,
-            &entity,
-            cx,
-        )
-        .into_any_element();
+        let shown = MachinesView::get(cx);
+        // What the graph fills beside the inspector: the dialog, less the
+        // page's title, the toolbar and the space around them.
+        let fill = rems(super::dialog_size(window).height / window.rem_size() - AROUND_VIEW.0);
+        let view = match shown {
+            View::List => list::machine_list(
+                self.machine_list.read(cx),
+                picked.as_ref(),
+                &self.machines.devices,
+                &entity,
+                cx,
+            )
+            .into_any_element(),
+            View::Graph => graph::machine_graph(
+                &self.machines.graph,
+                &self.machine_list,
+                picked.as_ref(),
+                &self.machines.devices,
+                &entity,
+                cx,
+            )
+            .into_any_element(),
+        };
         let inspector: Vec<AnyElement> = match inspected {
             Inspected::Machine(id) => self.machine_inspector(&id, cx),
             Inspected::AddMachine => vec![self.add_section(cx).into_any_element()],
@@ -284,13 +372,14 @@ impl SettingsView {
         v_flex()
             .w_full()
             .gap_4()
-            .child(self.machines_toolbar(cx))
+            .child(self.machines_toolbar(window, cx))
             .child(
                 h_flex()
                     .w_full()
                     .items_start()
                     .gap_4()
-                    .child(div().w(rems(VIEW_REMS)).flex_shrink_0().child(view))
+                    .when(shown == View::Graph, |row| row.min_h(fill))
+                    .child(view)
                     .child(
                         v_flex()
                             .id("machine-inspector")
@@ -303,10 +392,25 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// Sync settings and Add machine, each shown selected while the
-    /// inspector holds it, with Pair device… between them.
-    fn machines_toolbar(&self, cx: &mut Context<'_, Self>) -> impl gpui_kit::IntoElement {
+    /// Graph | List, then Sync settings and Add machine, each shown selected
+    /// while the inspector holds it, with Pair device… between them.
+    fn machines_toolbar(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> impl gpui_kit::IntoElement {
         let pair = Self::pair_device_tool(cx);
+        let shown = MachinesView::get(cx);
+        let views = [
+            ("machines-view-graph", "Graph", View::Graph),
+            ("machines-view-list", "List", View::List),
+        ]
+        .map(|(id, label, view)| {
+            let pick = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                MachinesView::set(view, cx);
+            };
+            segmented::item(id, label, (view, shown), Some(pick), window, cx)
+        });
         let inspected = &self.machines.inspected;
         let tool = |id: &'static str, icon: Lucide, label: &'static str, shows: Inspected| {
             let view = cx.entity().downgrade();
@@ -322,21 +426,27 @@ impl SettingsView {
         };
         h_flex()
             .w_full()
-            .justify_end()
+            .flex_wrap()
+            .justify_between()
             .gap_2()
-            .child(tool(
-                "machines-sync",
-                Lucide::RefreshCw,
-                "Sync settings",
-                Inspected::Sync,
-            ))
-            .child(pair)
-            .child(tool(
-                "machines-add",
-                Lucide::Plus,
-                "Add machine",
-                Inspected::AddMachine,
-            ))
+            .child(segmented::group("machines-view", "View", views))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(tool(
+                        "machines-sync",
+                        Lucide::RefreshCw,
+                        "Sync settings",
+                        Inspected::Sync,
+                    ))
+                    .child(pair)
+                    .child(tool(
+                        "machines-add",
+                        Lucide::Plus,
+                        "Add machine",
+                        Inspected::AddMachine,
+                    )),
+            )
     }
 }
 
