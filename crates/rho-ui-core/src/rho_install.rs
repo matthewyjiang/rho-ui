@@ -166,7 +166,7 @@ pub enum UpdateProgress {
 impl RhoInstall {
     /// Finds out whether rho is there and a newer release is out, and,
     /// here, when one is, whether it installs without a terminal, as the
-    /// daemon says when it can ([`refine`]). Asks GitHub, through rho, once,
+    /// daemon says when it can. Asks GitHub, through rho, once,
     /// and through the daemon once more then.
     ///
     /// # Errors
@@ -238,11 +238,15 @@ impl RhoInstall {
     /// the daemon, which says what it did, sending its progress to
     /// `progress`, and moves onto the new rho once nothing would be cut
     /// short; else with `rho update`, which says nothing more, and whose
-    /// daemon upgrades in place as that one would.
+    /// daemon upgrades in place as that one would. `rho update` runs here
+    /// only when no daemon listens, or it is from before rho 3.11.
     ///
     /// # Errors
     ///
-    /// Fails, with what rho printed, if it fails or can't run.
+    /// Fails, with what rho printed, if it fails or can't run; here also
+    /// with the daemon's words, or why a daemon that listens couldn't be
+    /// asked, as one that didn't answer its hello in time, or one newer
+    /// than rho-ui ([`DaemonError::Incompatible`]).
     pub async fn update(
         &self,
         progress: UnboundedSender<UpdateProgress>,

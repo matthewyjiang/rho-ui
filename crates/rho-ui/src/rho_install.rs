@@ -503,7 +503,7 @@ impl Installs {
                 _ => return,
             };
         let said = said.map(Progress::from).boxed_local();
-        self.change_with(machine, change, run, Some(said), cx);
+        self.change_with(machine, change, run, said, cx);
     }
 
     /// Makes `change` on `machine` by `run`, unless one is under way there:
@@ -514,7 +514,7 @@ impl Installs {
         machine: &MachineId,
         change: Change,
         run: impl std::future::Future<Output = Result<Changed, DaemonError>> + 'static,
-        said: Option<LocalBoxStream<'static, Progress>>,
+        mut said: LocalBoxStream<'static, Progress>,
         cx: &mut Context<'_, Self>,
     ) {
         if matches!(self.states.get(machine), Some(State::Changing(_))) {
@@ -528,9 +528,6 @@ impl Installs {
             let follow = {
                 let (this, mut cx, id) = (this.clone(), cx.clone(), id.clone());
                 async move {
-                    let Some(mut said) = said else {
-                        return;
-                    };
                     while let Some(progress) = said.next().await {
                         let _ = this.update(&mut cx, |this, cx| {
                             this.progress.insert(id.clone(), progress);
@@ -555,7 +552,8 @@ impl Installs {
         cx: &mut Context<'_, Self>,
     ) {
         let run = async move { run.await.map(|()| Changed::MOVED) };
-        self.change_with(machine, Change::Install, run, None, cx);
+        let said = futures::stream::empty().boxed_local();
+        self.change_with(machine, Change::Install, run, said, cx);
     }
 
     /// `change` on `machine` ended. What is installed may have changed, so
