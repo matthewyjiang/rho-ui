@@ -1,26 +1,27 @@
 //! An active lead's card ([`crate::session_list`]'s `lead_tree`): a raised
-//! surface that sets the lead and its tree apart from plain sessions. It
-//! holds the lead's own row, its project and title over its status; a row
-//! for each request under it that waits on the person, the question over
-//! who asks, which opens the asking session; a row for each workstream,
-//! its title over what it comes to ("2 of 4 merged · Working"); and the
-//! line over the finished ones. The list is virtual, so each item draws
-//! its own piece of the card: the top with the lead, the rest under it,
-//! and the bottom as an item of its own.
+//! band across the sidebar that sets the lead and its tree apart from
+//! plain sessions. It holds the lead's own row, its project and title over
+//! its status; a row for each request under it that waits on the person,
+//! the question over who asks, which opens the asking session; a row for
+//! each workstream, its title over what it comes to ("2 of 4 merged ·
+//! Working"); and the line over the finished ones. The list is virtual, so
+//! each item draws its own piece of the card: the top with the lead, the
+//! rest under it, and the bottom as an item of its own. Cards one after
+//! another share the hairline between them.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement as _, Styled, WeakEntity,
+    div, rems, AnyElement, Context, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    Rems, SharedString, StatefulInteractiveElement as _, Styled, WeakEntity,
 };
 
-use super::children::{nested_line, nested_slot};
+use super::children::nested_line;
 use super::{
-    project_line, status, title_line, Clock, SidebarView, FOLD_REMS, GUTTER_REMS, LINE_REMS,
-    NEST_REMS, PAD_REMS, SHELVED_PAD_REMS, TITLE_REMS,
+    project_line, status, title_line, Clock, Indent, SidebarView, FOLD_REMS, GUTTER_REMS,
+    LINE_REMS, NEST_REMS, SHELVED_PAD_REMS, TITLE_REMS,
 };
 use crate::design::space;
 use crate::machines::MachineTag;
@@ -33,26 +34,44 @@ use crate::session_list::{
 };
 use rho_ui_core::{InputRequest, PullRequestState};
 
-/// Above each card, apart from what is over it.
-const CARD_GAP_REMS: f32 = 0.5;
+/// Inside the card, above its first row and below its last.
+const CARD_PAD_REMS: f32 = space::PART.0;
 
 /// The card's last piece, under its last row.
-pub(super) const CARD_END_REMS: f32 = 0.375;
+pub(super) const CARD_END_REMS: f32 = CARD_PAD_REMS;
 
 /// The lead's own row atop its card: its projects and status, then its
-/// title, with the gap above the card.
-pub(super) const LEAD_REMS: f32 =
-    CARD_GAP_REMS + LINE_REMS + TITLE_REMS + space::PART.0 + 2. * PAD_REMS + 2. * GUTTER_REMS;
+/// title, under the card's padding.
+pub(super) const LEAD_REMS: f32 = CARD_PAD_REMS
+    + LINE_REMS
+    + TITLE_REMS
+    + space::PART.0
+    + 2. * SHELVED_PAD_REMS
+    + 2. * GUTTER_REMS;
 
 /// A needs-you or workstream row: its title over one line of small text.
 pub(super) const TWO_LINE_REMS: f32 =
     TITLE_REMS + LINE_REMS + 2. * SHELVED_PAD_REMS + 2. * GUTTER_REMS;
 
+/// How far past the lead's content a row under it sets its glyph. Its
+/// highlight stays as wide as the lead's ([`Indent::Flush`]); a started
+/// session's row sets its highlight [`NEST_REMS`] in instead, and its glyph
+/// a slot's `px_2` (0.5 rem) inside that, so the two glyphs line up.
+const UNDER: Rems = Rems(NEST_REMS - 0.5);
+
+/// Whether a card draws the hairline along its top.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TopEdge {
+    Own,
+    /// The card right over it drew it, along its bottom.
+    Shared,
+}
+
 /// Where in its card an item's piece is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Piece {
-    /// The lead's row, with the gap above the card.
-    Top,
+    /// The lead's row.
+    Top(TopEdge),
     Middle,
     Bottom,
 }
@@ -62,27 +81,30 @@ fn card_bg(theme: &Theme) -> Hsla {
     theme.group_box
 }
 
-/// `content`, `height` tall, as `piece` of a card. A hairline edges the
-/// card: a theme's grouped surface can sit a shade off the sidebar's, as
-/// the light themes' does, and the edge keeps the card apart there.
+/// `content`, `height` tall, as `piece` of a card: a band across the
+/// sidebar, so its rows' highlights line up with every other row's. A
+/// hairline edges it top and bottom: a theme's grouped surface can sit a
+/// shade off the sidebar's, as the light themes' does. The surface is
+/// drawn behind the content, so the hairlines don't move the rows.
 fn card_piece(content: impl IntoElement, height: f32, piece: Piece, theme: &Theme) -> AnyElement {
-    let radius = theme.radius_lg;
-    let card = div()
-        .size_full()
+    let surface = div()
+        .absolute()
+        .inset_0()
         .bg(card_bg(theme))
         .border_color(theme.border)
-        .border_x_1()
         .map(|this| match piece {
-            Piece::Top => this.rounded_t(radius).border_t_1(),
-            Piece::Middle => this,
-            Piece::Bottom => this.rounded_b(radius).border_b_1(),
-        })
-        .child(content);
+            Piece::Top(TopEdge::Own) => this.border_t_1(),
+            Piece::Top(TopEdge::Shared) | Piece::Middle => this,
+            Piece::Bottom => this.border_b_1(),
+        });
     div()
+        .relative()
         .h(rems(height))
-        .px_2()
-        .when(piece == Piece::Top, |this| this.pt(rems(CARD_GAP_REMS)))
-        .child(card)
+        .when(matches!(piece, Piece::Top(_)), |this| {
+            this.pt(rems(CARD_PAD_REMS))
+        })
+        .child(surface)
+        .child(content)
         .into_any_element()
 }
 
@@ -94,6 +116,7 @@ impl SidebarView {
         &self,
         row: &Row,
         machine: Option<MachineTag>,
+        top: TopEdge,
         clock: Clock,
         view: &WeakEntity<Self>,
         cx: &Context<'_, Self>,
@@ -135,12 +158,12 @@ impl SidebarView {
             .id(SharedString::from(&row.element_id))
             .test_support()
             .gap(space::PART)
-            .py(rems(PAD_REMS))
+            .py(rems(SHELVED_PAD_REMS))
             .child(project_line(&row.element_id, projects, lit, theme).child(right))
             .child(title);
-        let height = LEAD_REMS - CARD_GAP_REMS;
-        let frame = Self::row_frame(rems(height), row, state, inner, view, cx);
-        card_piece(frame, LEAD_REMS, Piece::Top, theme)
+        let height = LEAD_REMS - CARD_PAD_REMS;
+        let frame = Self::row_frame(rems(height), row, Indent::Flush, state, inner, view, cx);
+        card_piece(frame, LEAD_REMS, Piece::Top(top), theme)
     }
 
     /// A request under a lead that waits on the person: the question, then
@@ -169,15 +192,7 @@ impl SidebarView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open(&open, cx);
             }))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .h(rems(TITLE_REMS))
-                    .flex()
-                    .items_center()
-                    .text_color(theme.warning)
-                    .child(Icon::new(Lucide::CircleAlert).xsmall()),
-            )
+            .child(glyph_cell(Lucide::CircleAlert, theme.warning))
             .child(
                 v_flex()
                     .flex_1()
@@ -204,7 +219,6 @@ impl SidebarView {
         let slot = div()
             .h(rems(TWO_LINE_REMS))
             .px_2()
-            .pl(rems(NEST_REMS))
             .py(rems(GUTTER_REMS))
             .child(inner);
         let entering = match row.activity {
@@ -261,21 +275,21 @@ impl SidebarView {
             .items_start()
             .gap(space::PART)
             .py(rems(SHELVED_PAD_REMS))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .h(rems(TITLE_REMS))
-                    .flex()
-                    .items_center()
-                    .text_color(theme.muted_foreground)
-                    .child(Icon::new(glyph).xsmall()),
-            )
+            .child(glyph_cell(glyph, theme.muted_foreground))
             .child(v_flex().flex_1().min_w_0().child(title).child(rollup_line(
                 &row.element_id,
                 rollup,
                 theme,
             )));
-        let frame = Self::row_frame(rems(TWO_LINE_REMS), row, state, inner, view, cx);
+        let frame = Self::row_frame(
+            rems(TWO_LINE_REMS),
+            row,
+            Indent::Flush,
+            state,
+            inner,
+            view,
+            cx,
+        );
         // A finished one rises into place as the user opens the done line.
         let opened = self
             .done_toggled
@@ -304,18 +318,39 @@ impl SidebarView {
         let key = lead.id.clone();
         let id = SharedString::from(format!("{}-done", lead.element_id));
         let label = format!("{} done", line.count);
+        // Its chevron under the rows' glyphs: the line's own inset, its
+        // `px_2` (0.5 rem), and theirs.
         let done = nested_line(id, label.clone(), chevron, cx)
+            .pl(rems(0.5 + UNDER.0))
             .when(line.fold != Fold::Showing, |this| {
                 this.on_click(cx.listener(move |this, _, _, cx| this.toggle_settled(&key, cx)))
             })
             .child(label);
-        card_piece(nested_slot(done), FOLD_REMS, Piece::Middle, cx.theme())
+        let slot = div()
+            .h(rems(FOLD_REMS))
+            .px_2()
+            .py(rems(GUTTER_REMS))
+            .child(done);
+        card_piece(slot, FOLD_REMS, Piece::Middle, cx.theme())
     }
 
     /// The card's bottom, under its last row.
     pub(super) fn render_card_end(cx: &Context<'_, Self>) -> AnyElement {
         card_piece(div(), CARD_END_REMS, Piece::Bottom, cx.theme())
     }
+}
+
+/// What leads a row under the lead: `icon` in `color`, on its title's line,
+/// set in by [`UNDER`].
+fn glyph_cell(icon: Lucide, color: Hsla) -> Div {
+    div()
+        .flex_shrink_0()
+        .ml(UNDER)
+        .h(rems(TITLE_REMS))
+        .flex()
+        .items_center()
+        .text_color(color)
+        .child(Icon::new(icon).xsmall())
 }
 
 /// `request`'s question on one line of plain text. rho titles an approval
