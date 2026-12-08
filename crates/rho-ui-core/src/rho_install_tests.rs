@@ -113,10 +113,19 @@ fn the_check_reads_what_rho_says() {
         ),
     ];
     for (rho, want) in cases {
-        let here = smol::block_on(RhoInstall::Here { rho: rho.clone() }.check());
+        let here = RhoInstall::Here {
+            rho: rho.clone(),
+            daemon: no_daemon(),
+        };
+        let here = smol::block_on(here.check());
         assert_eq!(here.as_ref(), Ok(&want), "here, {rho:?}");
         assert_eq!(check_there(&rho), Ok(want), "the remote script, {rho:?}");
     }
+}
+
+/// A daemon socket nothing listens on.
+fn no_daemon() -> DaemonTarget {
+    DaemonTarget::Socket(PathBuf::from("/nonexistent/rho.sock"))
 }
 
 /// A machine with no program where `rho` points checks as missing, rather
@@ -132,7 +141,11 @@ fn the_check_says_a_missing_rho_is_missing() {
         Ok(RhoCheck::Missing),
         "the remote script"
     );
-    let here = smol::block_on(RhoInstall::Here { rho }.check());
+    let here = RhoInstall::Here {
+        rho,
+        daemon: no_daemon(),
+    };
+    let here = smol::block_on(here.check());
     assert_eq!(here, Ok(RhoCheck::Missing), "here");
 }
 

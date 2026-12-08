@@ -1,8 +1,10 @@
-//! Updating rho on a machine reached over its daemon's WebSocket bridge,
-//! which has no ssh to run [`super::UPDATE_SCRIPT`] over: the daemon runs
-//! rho's updater itself (`rho/daemon/update`, rho 3.11 on), and moves onto
-//! the rho it installed once it has said what it did
-//! (`rho/daemon/update/result`).
+//! Updating rho through its daemon, which runs rho's updater itself
+//! (`rho/daemon/update`, rho 3.11 on), and moves onto the rho it installed
+//! once it has said what it did (`rho/daemon/update/result`): on a machine
+//! reached over its daemon's WebSocket bridge, which has no ssh to run
+//! [`super::UPDATE_SCRIPT`] over, and on this machine, where `rho update`
+//! can't update a Scoop install: Scoop skips an app while a program runs
+//! from its folder, as that `rho update` does (rho#2386).
 //!
 //! Whether a newer rho is out there is the daemon's to say too
 //! (`rho/daemon/update/check`), which looks it up on GitHub at each ask.
@@ -13,22 +15,36 @@
 //! `Client::handshake_or_refused` takes no handshake options, so this
 //! connection asks for no zstd; it carries the updater's output alone.
 
-use std::time::Duration;
-
-use futures::channel::mpsc::UnboundedSender;
-use rho_protocol::{
-    methods, Client, ClientError, DaemonFeature, DaemonUpdateCheck, DaemonUpdateCheckParams,
-    DaemonUpdateParams, DaemonUpdateResponse, DaemonUpdateResultParams, FrameStream, Handshaken,
-    HostStreamId, HostStreamReadParams, HostStreamReadResponse, RefusedClient, RefusedConnection,
-    UpdateOutcome, UpdateRestarting, VersionFix,
+use std::{future::Future, time::Duration};
+#[cfg(local)]
+use std::{
+    io,
+    path::PathBuf,
+    pin::Pin,
+    task::{Context, Poll},
 };
 
-use super::{cant_check, CheckJson, RhoCheck, Update};
+use futures::channel::mpsc::UnboundedSender;
+#[cfg(local)]
+use rho_protocol::LocalDaemon;
+use rho_protocol::{
+    methods, Client, ClientError, DaemonFeature, DaemonUpdateCheck, DaemonUpdateCheckParams,
+    DaemonUpdateParams, DaemonUpdateResponse, DaemonUpdateResultParams, Handshaken, HostStreamId,
+    HostStreamReadParams, HostStreamReadResponse, RefusedClient, RefusedConnection, UpdateOutcome,
+    UpdateRestarting, VersionFix,
+};
+use tokio::io::{AsyncRead, AsyncWrite};
+#[cfg(local)]
+use tokio::{io::ReadBuf, sync::watch};
+
+use super::{cant_check, CheckJson, DaemonUpdate, RhoCheck, Update, UpdateProgress};
 use crate::{
     bridge, daemon, exec,
     host::{self, HostError, READ_BYTES},
     BridgeTarget, DaemonError,
 };
+#[cfg(local)]
+use crate::{platform, DaemonTarget};
 
 /// How long the update waits for a daemon that said it restarts now to
 /// close the connection, so that rho-ui then connects to the new one,
@@ -36,71 +52,6 @@ use crate::{
 /// again (the app's `RESTART_DEADLINE`). A daemon that takes longer is
 /// connected to anyway, as after any restart.
 const RESTART_CLOSE: Duration = Duration::from_secs(15);
-
-/// What updating rho through its daemon did.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DaemonUpdate {
-    /// rho `to` is installed, and the daemon moves onto it: now, or once
-    /// what is in progress there ends, as its status then says.
-    Installed {
-        /// The version installed.
-        to: String,
-    },
-    /// The newest rho runs already.
-    UpToDate {
-        /// Its version.
-        current: String,
-    },
-    /// Only a person at a terminal there can update rho, as when its
-    /// package manager asks for a password.
-    InTerminal {
-        /// The version it runs.
-        current: String,
-        /// The newest version out.
-        latest: String,
-        /// What installs it.
-        command: String,
-    },
-}
-
-impl DaemonUpdate {
-    /// What a check of rho there would find now.
-    #[must_use]
-    pub fn check(&self) -> RhoCheck {
-        let (current, update) = match self {
-            Self::Installed { to } => (to.clone(), Update::UpToDate),
-            Self::UpToDate { current } => (current.clone(), Update::UpToDate),
-            Self::InTerminal {
-                current,
-                latest,
-                command,
-            } => (
-                current.clone(),
-                Update::InTerminal {
-                    latest: latest.clone(),
-                    command: command.clone(),
-                },
-            ),
-        };
-        RhoCheck::Installed { current, update }
-    }
-}
-
-/// How an update through the daemon is coming along.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UpdateProgress {
-    /// The updater printed this line, the newest whole one.
-    Said(String),
-    /// rho `to` is installed, and the daemon, which refused rho-ui for
-    /// being older, restarts onto it once the `waiting_for` jobs, logins
-    /// and turns in progress there end: the update returns then.
-    Restarts {
-        /// The version installed.
-        to: String,
-        /// What it waits for.
-        waiting_for: u64,
-    },
-}
 
 /// Updates the rho the daemon behind `target`'s bridge runs, sending its
 /// progress to `progress` as it comes. Returns once the daemon said what
@@ -121,35 +72,47 @@ pub async fn update_through_bridge(
 ) -> Result<DaemonUpdate, DaemonError> {
     exec::on_io(async move {
         let (stream, wire) = bridge::open(&target).await?;
-        let update = tokio::select! {
-            update = update(&target, stream, &progress) => update,
+        let behind = behind(&target);
+        let ran = tokio::select! {
+            ran = update(stream, &behind, &progress) => ran,
             () = stalled(&wire) => Err(went_quiet(&target, "update")),
         };
-        // The connection stays open until the daemon closes it.
-        let (update, moves, updater) = update?;
-        let refused = matches!(updater, Updater::Refused(_));
-        let restarted = async {
+        let ran = ran?.ok_or_else(|| {
+            DaemonError::Unreachable("Rho there is too old to update from here".into())
+        })?;
+        let closed = async {
             tokio::select! {
                 () = wire.ended() => {},
                 () = stalled(&wire) => {},
             }
         };
-        match moves {
-            Moves::Now => {
-                let _ = exec::within(RESTART_CLOSE, restarted).await;
-            }
-            // A refused connection is rho-ui's one way to hear it restart.
-            Moves::Waits(waiting_for) if refused => {
-                if let DaemonUpdate::Installed { to } = &update {
-                    let to = to.clone();
-                    let _ = progress.unbounded_send(UpdateProgress::Restarts { to, waiting_for });
-                }
-                restarted.await;
-            }
-            Moves::Waits(_) | Moves::Stays => {}
-        }
-        drop(updater);
-        Ok(update)
+        Ok(ran.moved(closed, &progress).await)
+    })
+    .await?
+}
+
+/// Updates this machine's rho through `daemon`'s, at its rho home or
+/// socket, as [`update_through_bridge`] does over a bridge. `None` when
+/// none can: nothing listens there, or the daemon is from before rho 3.11.
+///
+/// # Errors
+///
+/// The daemon's words, with the end of what the updater printed, when the
+/// update failed; else why the daemon that answered couldn't be asked.
+#[cfg(local)]
+pub(super) async fn update_through_local(
+    daemon: DaemonTarget,
+    progress: UnboundedSender<UpdateProgress>,
+) -> Result<Option<DaemonUpdate>, DaemonError> {
+    exec::on_io(async move {
+        let Some((stream, socket)) = open_local(&daemon).await else {
+            return Ok(None);
+        };
+        let closed = stream.closed();
+        let Some(ran) = update(stream, &at(&socket), &progress).await? else {
+            return Ok(None);
+        };
+        Ok(Some(ran.moved(closed, &progress).await))
     })
     .await?
 }
@@ -170,36 +133,61 @@ pub async fn update_through_bridge(
 pub async fn check_through_bridge(target: BridgeTarget) -> Result<Option<RhoCheck>, DaemonError> {
     exec::on_io(async move {
         let (stream, wire) = bridge::open(&target).await?;
-        let check = async {
-            let handshaken = handshake(&target, stream).await?;
-            let current = match &handshaken {
-                Ok(Handshaken::Accepted(_, _, hello)) => Some(hello.daemon.version.clone()),
-                _ => None,
-            };
-            let Some(checker) = Updater::of(handshaken, Asks::Check)? else {
-                return Ok(current.map(|current| {
-                    let update = cant_check(&current);
-                    RhoCheck::Installed { current, update }
-                }));
-            };
-            match (checker.check().await, current) {
-                (Ok(check), _) => Ok(Some(found(check))),
-                // Its lookup failed, as one over ssh can.
-                (Err(ClientError::Rpc { error, .. }), Some(current)) => {
-                    Ok(Some(RhoCheck::Installed {
-                        current,
-                        update: Update::Unknown(error.message),
-                    }))
-                }
-                (Err(error), _) => Err(error.into()),
-            }
-        };
+        let behind = behind(&target);
         tokio::select! {
-            check = check => check,
+            check = check(stream, &behind) => check,
             () = stalled(&wire) => Err(went_quiet(&target, "check")),
         }
     })
     .await?
+}
+
+/// Asks this machine's daemon, at `daemon`'s rho home or socket, whether a
+/// newer rho is out, as [`check_through_bridge`] asks one over a bridge;
+/// `None` too when nothing listens there.
+///
+/// # Errors
+///
+/// As [`check_through_bridge`]'s, but for the bridge's.
+#[cfg(local)]
+pub(super) async fn check_through_local(
+    daemon: DaemonTarget,
+) -> Result<Option<RhoCheck>, DaemonError> {
+    exec::on_io(async move {
+        let Some((stream, socket)) = open_local(&daemon).await else {
+            return Ok(None);
+        };
+        check(stream, &at(&socket)).await
+    })
+    .await?
+}
+
+/// Asks the daemon on a connection over `stream`, which it answers from
+/// `where_` (as in "the Rho daemon at …"), whether a newer rho is out.
+async fn check<S>(stream: S, where_: &str) -> Result<Option<RhoCheck>, DaemonError>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let handshaken = handshake(stream, where_).await?;
+    let current = match &handshaken {
+        Ok(Handshaken::Accepted(_, _, hello)) => Some(hello.daemon.version.clone()),
+        _ => None,
+    };
+    let Some(checker) = Updater::of(handshaken, Asks::Check)? else {
+        return Ok(current.map(|current| {
+            let update = cant_check(&current);
+            RhoCheck::Installed { current, update }
+        }));
+    };
+    match (checker.check().await, current) {
+        (Ok(check), _) => Ok(Some(found(check))),
+        // Its lookup failed, as one over ssh can.
+        (Err(ClientError::Rpc { error, .. }), Some(current)) => Ok(Some(RhoCheck::Installed {
+            current,
+            update: Update::Unknown(error.message),
+        })),
+        (Err(error), _) => Err(error.into()),
+    }
 }
 
 /// What a check of rho finds, from the daemon's `check`, which has the
@@ -230,12 +218,47 @@ fn went_quiet(target: &BridgeTarget, what: &str) -> DaemonError {
     ))
 }
 
-/// Says hello to `target`'s daemon over `stream`, which answers in time,
-/// accepting it or refusing it.
-async fn handshake(
-    target: &BridgeTarget,
-    stream: FrameStream,
-) -> Result<Result<Handshaken, ClientError>, DaemonError> {
+/// Where the daemon behind `target`'s bridge is, in words for an error.
+fn behind(target: &BridgeTarget) -> String {
+    format!("behind the bridge at {}", target.address())
+}
+
+/// Where the daemon listening on `socket` is, in words for an error.
+#[cfg(local)]
+fn at(socket: &std::path::Path) -> String {
+    format!("at {}", socket.display())
+}
+
+/// Opens a connection of its own to the daemon `daemon` reaches on this
+/// machine, at its rho home or socket, and says where it listens. `None`
+/// when nothing does, as when no daemon runs or rho isn't installed, and
+/// for a target elsewhere; whatever else keeps it from the daemon, `rho
+/// update` does without one.
+#[cfg(local)]
+async fn open_local(
+    daemon: &DaemonTarget,
+) -> Option<(
+    Closes<impl AsyncRead + AsyncWrite + Unpin + Send + 'static>,
+    PathBuf,
+)> {
+    let socket = match daemon {
+        DaemonTarget::Home { home, .. } => LocalDaemon::new(home).endpoint().ok()??.socket,
+        DaemonTarget::Socket(socket) => socket.clone(),
+        _ => return None,
+    };
+    let stream = platform::endpoint::connect(&socket).await.ok()?;
+    Some((Closes::new(stream), socket))
+}
+
+/// Says hello to the daemon over `stream`, which answers from `where_`, in
+/// time, accepting it or refusing it.
+async fn handshake<S>(
+    stream: S,
+    where_: &str,
+) -> Result<Result<Handshaken, ClientError>, DaemonError>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
     exec::within(
         daemon::HANDSHAKE_DEADLINE,
         Client::handshake_or_refused(stream, daemon::hello()),
@@ -243,30 +266,149 @@ async fn handshake(
     .await
     .map_err(|_| {
         DaemonError::Unreachable(format!(
-            "the Rho daemon behind the bridge at {} didn't answer within {} s",
-            target.address(),
+            "the Rho daemon {where_} didn't answer within {} s",
             daemon::HANDSHAKE_DEADLINE.as_secs()
         ))
     })
 }
 
-/// Runs the update on a connection over `stream` to `target`'s daemon,
-/// sending its output to `progress`: what it did, when the daemon moves
-/// onto a rho it installed, and the connection, still open.
-async fn update(
-    target: &BridgeTarget,
-    stream: FrameStream,
+/// Runs the update on a connection over `stream` to the daemon, which
+/// answers from `where_`, sending its output to `progress`. `None` when
+/// the daemon can't update rho, as before 3.11.
+async fn update<S>(
+    stream: S,
+    where_: &str,
     progress: &UnboundedSender<UpdateProgress>,
-) -> Result<(DaemonUpdate, Moves, Updater), DaemonError> {
-    let updater =
-        Updater::of(handshake(target, stream).await?, Asks::Update)?.ok_or_else(|| {
-            DaemonError::Unreachable("Rho there is too old to update from here".into())
-        })?;
+) -> Result<Option<Ran>, DaemonError>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let Some(updater) = Updater::of(handshake(stream, where_).await?, Asks::Update)? else {
+        return Ok(None);
+    };
     let started = updater.start().await?;
     follow(&updater, &started.progress, progress).await?;
     let outcome = updater.result(started.progress).await?;
     let (update, moves) = read_outcome(outcome, started.from)?;
-    Ok((update, moves, updater))
+    Ok(Some(Ran {
+        update,
+        moves,
+        updater,
+    }))
+}
+
+/// An update the daemon ran: what it did, when the daemon moves onto a rho
+/// it installed, and the connection it ran on, still open.
+struct Ran {
+    update: DaemonUpdate,
+    moves: Moves,
+    updater: Updater,
+}
+
+impl Ran {
+    /// What the update did, once the daemon closed the connection, as
+    /// `closed` resolves, when that is how rho-ui connects to the new
+    /// daemon rather than the old: it restarts onto it now, or, having
+    /// refused rho-ui for being older, once the work it waits for ends,
+    /// which `progress` hears of.
+    async fn moved(
+        self,
+        closed: impl Future<Output = ()>,
+        progress: &UnboundedSender<UpdateProgress>,
+    ) -> DaemonUpdate {
+        let Self {
+            update,
+            moves,
+            updater,
+        } = self;
+        let refused = matches!(updater, Updater::Refused(_));
+        match moves {
+            Moves::Now => {
+                let _ = exec::within(RESTART_CLOSE, closed).await;
+            }
+            // A refused connection is rho-ui's one way to hear it restart.
+            Moves::Waits(waiting_for) if refused => {
+                if let DaemonUpdate::Installed { to } = &update {
+                    let to = to.clone();
+                    let _ = progress.unbounded_send(UpdateProgress::Restarts { to, waiting_for });
+                }
+                closed.await;
+            }
+            Moves::Waits(_) | Moves::Stays => {}
+        }
+        // The connection stays open until here.
+        drop(updater);
+        update
+    }
+}
+
+/// A stream to a daemon on this machine, which tells once the daemon
+/// closed it, as a bridge's [`bridge::Wire`] does.
+#[cfg(local)]
+struct Closes<S> {
+    stream: S,
+    closed: watch::Sender<bool>,
+}
+
+#[cfg(local)]
+impl<S> Closes<S> {
+    fn new(stream: S) -> Self {
+        Self {
+            stream,
+            closed: watch::Sender::new(false),
+        }
+    }
+
+    /// Resolves once the daemon closed the stream, it failed, or it was
+    /// dropped.
+    fn closed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut closed = self.closed.subscribe();
+        async move {
+            let _ = closed.wait_for(|closed| *closed).await;
+        }
+    }
+}
+
+#[cfg(local)]
+impl<S: AsyncRead + Unpin> AsyncRead for Closes<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let room = buf.remaining() > 0;
+        let before = buf.filled().len();
+        let read = Pin::new(&mut self.stream).poll_read(cx, buf);
+        let ended = match &read {
+            // Nothing read into room for it: the end of the stream.
+            Poll::Ready(Ok(())) => room && buf.filled().len() == before,
+            Poll::Ready(Err(_)) => true,
+            Poll::Pending => false,
+        };
+        if ended {
+            self.closed.send_replace(true);
+        }
+        read
+    }
+}
+
+#[cfg(local)]
+impl<S: AsyncWrite + Unpin> AsyncWrite for Closes<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
 }
 
 /// When the daemon moves onto the rho an update installed.

@@ -78,6 +78,15 @@ impl FakeUpdate {
         }
     }
 
+    /// Finds rho `latest` out, which only `command` in a terminal installs,
+    /// as when a program runs from a Scoop install's folder.
+    pub fn needs_terminal(latest: &str, command: &str) -> Self {
+        Self {
+            said: Vec::new(),
+            outcome: Ok(UpdateOutcome::needs_terminal(latest, command)),
+        }
+    }
+
     /// Prints `said`, then fails, saying `why`.
     pub fn fails(why: &str, said: &[&str]) -> Self {
         Self {

@@ -2,21 +2,23 @@
 //! whether a newer release is out, installing or updating it, and
 //! restarting a daemon too old to talk to. On this machine rho-ui runs
 //! `rho` itself: `rho --version` and `rho update --check --json` to check,
-//! `rho update` to update, `rho daemon restart` to restart. Installing runs
-//! rho's own installer, its `install.sh` with `sh` on Unix
-//! ([`INSTALL_SCRIPT`]) and its `install.ps1` with `powershell` on Windows.
-//! On a remote machine, which is Unix, each job is one POSIX `sh` script
-//! over ssh: [`CHECK_SCRIPT`], [`INSTALL_SCRIPT`], [`UPDATE_SCRIPT`] and
-//! [`RESTART_SCRIPT`]. A machine reached over its daemon's WebSocket bridge
-//! has no ssh: its daemon updates rho itself (`through_daemon`).
+//! `rho daemon restart` to restart. Its daemon updates rho, from rho 3.11
+//! (`through_daemon`), and says whether a newer one installs without a
+//! terminal: `rho update` runs from rho's folder, so it can't update a
+//! Scoop install, which the daemon can. With no daemon that can, rho-ui
+//! runs `rho update`. Installing runs rho's own installer, its
+//! `install.sh` with `sh` on Unix ([`INSTALL_SCRIPT`]) and its
+//! `install.ps1` with `powershell` on Windows. On a remote machine, which
+//! is Unix, each job is one POSIX `sh` script over ssh: [`CHECK_SCRIPT`],
+//! [`INSTALL_SCRIPT`], [`UPDATE_SCRIPT`] and [`RESTART_SCRIPT`]. A machine
+//! reached over its daemon's WebSocket bridge has no ssh: its daemon
+//! updates rho itself.
 
 #[cfg(not(target_family = "wasm"))]
 mod through_daemon;
 
 #[cfg(not(target_family = "wasm"))]
-pub use self::through_daemon::{
-    check_through_bridge, update_through_bridge, DaemonUpdate, UpdateProgress,
-};
+pub use self::through_daemon::{check_through_bridge, update_through_bridge};
 
 #[cfg(local)]
 use std::{
@@ -26,15 +28,16 @@ use std::{
     process::{Command, Output},
 };
 
+use futures::channel::mpsc::UnboundedSender;
 use serde::Deserialize;
 #[cfg(local)]
 use tokio::sync::oneshot;
 
-#[cfg(local)]
-use crate::platform;
 #[cfg(ssh)]
 use crate::ssh::SshTarget;
 use crate::{link::Link, server::ServerTarget, DaemonError};
+#[cfg(local)]
+use crate::{platform, DaemonTarget};
 
 /// Where a machine's `rho` program runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +48,9 @@ pub enum RhoInstall {
     Here {
         /// The program.
         rho: PathBuf,
+        /// Its daemon, which updates it, from rho 3.11: at a rho home or a
+        /// socket on this machine.
+        daemon: DaemonTarget,
     },
     /// A remote machine, running its target's `rho` over ssh.
     #[cfg(ssh)]
@@ -92,9 +98,76 @@ pub enum Update {
     Unknown(String),
 }
 
+/// What updating rho through its daemon did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DaemonUpdate {
+    /// rho `to` is installed, and the daemon moves onto it: now, or once
+    /// what is in progress there ends, as its status then says.
+    Installed {
+        /// The version installed.
+        to: String,
+    },
+    /// The newest rho runs already.
+    UpToDate {
+        /// Its version.
+        current: String,
+    },
+    /// Only a person at a terminal there can update rho, as when its
+    /// package manager asks for a password.
+    InTerminal {
+        /// The version it runs.
+        current: String,
+        /// The newest version out.
+        latest: String,
+        /// What installs it.
+        command: String,
+    },
+}
+
+impl DaemonUpdate {
+    /// What a check of rho there would find now.
+    #[must_use]
+    pub fn check(&self) -> RhoCheck {
+        let (current, update) = match self {
+            Self::Installed { to } => (to.clone(), Update::UpToDate),
+            Self::UpToDate { current } => (current.clone(), Update::UpToDate),
+            Self::InTerminal {
+                current,
+                latest,
+                command,
+            } => (
+                current.clone(),
+                Update::InTerminal {
+                    latest: latest.clone(),
+                    command: command.clone(),
+                },
+            ),
+        };
+        RhoCheck::Installed { current, update }
+    }
+}
+
+/// How an update through the daemon is coming along.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateProgress {
+    /// The updater printed this line, the newest whole one.
+    Said(String),
+    /// rho `to` is installed, and the daemon, which refused rho-ui for
+    /// being older, restarts onto it once the `waiting_for` jobs, logins
+    /// and turns in progress there end: the update returns then.
+    Restarts {
+        /// The version installed.
+        to: String,
+        /// What it waits for.
+        waiting_for: u64,
+    },
+}
+
 impl RhoInstall {
-    /// Finds out whether rho is there and a newer release is out. Asks
-    /// GitHub, through rho, once.
+    /// Finds out whether rho is there and a newer release is out, and,
+    /// here, when one is, whether it installs without a terminal, as the
+    /// daemon says when it can ([`refine`]). Asks GitHub, through rho, once,
+    /// and through the daemon once more then.
     ///
     /// # Errors
     ///
@@ -103,9 +176,12 @@ impl RhoInstall {
     pub async fn check(&self) -> Result<RhoCheck, DaemonError> {
         let checked = match self.place().await? {
             #[cfg(local)]
-            Place::Here(rho) => {
+            Place::Here(rho, daemon) => {
                 let rho = rho.to_owned();
-                on_own_thread(move || check_here(&find_rho(&rho))).await?
+                match on_own_thread(move || check_here(&find_rho(&rho))).await? {
+                    Ok(found) => Ok(refine(found, daemon).await),
+                    failed => failed,
+                }
             }
             Place::There(link, rho) => {
                 let output = link.run_script(CHECK_SCRIPT, &[rho]).await?;
@@ -126,7 +202,7 @@ impl RhoInstall {
     pub async fn install(&self) -> Result<(), DaemonError> {
         match self.place().await? {
             #[cfg(local)]
-            Place::Here(rho) => {
+            Place::Here(rho, _) => {
                 let rho = rho.to_owned();
                 on_own_thread(move || install_here(&rho)).await?
             }
@@ -141,7 +217,7 @@ impl RhoInstall {
     pub fn install_dir(&self) -> Option<std::path::PathBuf> {
         match self {
             #[cfg(local)]
-            Self::Here { rho } if rho.components().count() > 1 => {
+            Self::Here { rho, .. } if rho.components().count() > 1 => {
                 rho.parent().map(Path::to_path_buf)
             }
             #[cfg(local)]
@@ -158,21 +234,39 @@ impl RhoInstall {
         }
     }
 
-    /// Runs `rho update`, which installs the newest release the way rho was
-    /// installed. A daemon running the old program upgrades in place once
-    /// nothing would be cut short.
+    /// Installs the newest release the way rho was installed: here through
+    /// the daemon, which says what it did, sending its progress to
+    /// `progress`, and moves onto the new rho once nothing would be cut
+    /// short; else with `rho update`, which says nothing more, and whose
+    /// daemon upgrades in place as that one would.
     ///
     /// # Errors
     ///
     /// Fails, with what rho printed, if it fails or can't run.
-    pub async fn update(&self) -> Result<(), DaemonError> {
+    pub async fn update(
+        &self,
+        progress: UnboundedSender<UpdateProgress>,
+    ) -> Result<Option<DaemonUpdate>, DaemonError> {
         match self.place().await? {
             #[cfg(local)]
-            Place::Here(rho) => {
+            Place::Here(rho, daemon) => {
+                let daemon = daemon.clone();
+                if let Some(update) = through_daemon::update_through_local(daemon, progress).await?
+                {
+                    return Ok(Some(update));
+                }
                 let rho = rho.to_owned();
-                on_own_thread(move || update_here(&find_rho(&rho))).await?
+                on_own_thread(move || update_here(&find_rho(&rho)))
+                    .await?
+                    .map(|()| None)
             }
-            Place::There(link, rho) => link.run_long_script(UPDATE_SCRIPT, &[rho]).await.map(drop),
+            Place::There(link, rho) => {
+                // Its output isn't followed.
+                drop(progress);
+                link.run_long_script(UPDATE_SCRIPT, &[rho])
+                    .await
+                    .map(|_| None)
+            }
         }
     }
 
@@ -189,7 +283,7 @@ impl RhoInstall {
     pub async fn restart_daemon(&self) -> Result<(), DaemonError> {
         match self.place().await? {
             #[cfg(local)]
-            Place::Here(rho) => {
+            Place::Here(rho, _) => {
                 let rho = find_rho(rho);
                 on_own_thread(move || {
                     run(platform::background_command(&rho).args(["daemon", "restart"]))
@@ -213,7 +307,7 @@ impl RhoInstall {
     async fn place(&self) -> Result<Place<'_>, DaemonError> {
         Ok(match self {
             #[cfg(local)]
-            Self::Here { rho } => Place::Here(rho),
+            Self::Here { rho, daemon } => Place::Here(rho, daemon),
             #[cfg(ssh)]
             Self::Ssh(target) => Place::There(Link::Ssh(target.link().await?), target.rho()),
             Self::Server(target) => Place::There(Link::Server(target.link()), target.rho()),
@@ -223,9 +317,9 @@ impl RhoInstall {
 
 /// Where a [`RhoInstall`]'s `rho` runs.
 enum Place<'a> {
-    /// This machine, running this program.
+    /// This machine, running this program, and its daemon.
     #[cfg(local)]
-    Here(&'a Path),
+    Here(&'a Path, &'a DaemonTarget),
     /// Another machine, running this program there.
     There(Link, &'a str),
 }
@@ -473,6 +567,30 @@ impl CheckJson {
 /// `rho/daemon/update/check`.
 fn cant_check(current: &str) -> Update {
     Update::Unknown(format!("rho {current} can't check for updates"))
+}
+
+/// What a check here found, `found`, with how a newer rho it found
+/// installs as `daemon` says, when it tells: the daemon runs the update, and
+/// may install unattended what `rho update` can't, as a Scoop install
+/// (rho#2386). Otherwise `rho update --check`'s word stands: no daemon runs,
+/// it can't check, or its lookup failed.
+#[cfg(local)]
+async fn refine(found: RhoCheck, daemon: &DaemonTarget) -> RhoCheck {
+    let RhoCheck::Installed {
+        current,
+        update: update @ (Update::Available { .. } | Update::InTerminal { .. }),
+    } = found
+    else {
+        return found;
+    };
+    let update = match through_daemon::check_through_local(daemon.clone()).await {
+        Ok(Some(RhoCheck::Installed {
+            update: told @ (Update::UpToDate | Update::Available { .. } | Update::InTerminal { .. }),
+            ..
+        })) => told,
+        _ => update,
+    };
+    RhoCheck::Installed { current, update }
 }
 
 /// Reads [`CHECK_SCRIPT`]'s output.
