@@ -8,7 +8,11 @@
 //! winning, and give a row of their own to a session no daemon rho-ui
 //! reaches lists, as one on a machine asleep or seen only through a link.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use super::{Activity, Family, FamilyMarks, Parent, Row, SessionList, Shelf, UNTITLED};
 use crate::{Child, DaemonId, Kind, MachineId, SessionAddress, SessionKey};
@@ -49,8 +53,9 @@ pub struct Heard {
     pub detached_since: Option<i64>,
     /// Only the starting machine lists it: rho-ui doesn't reach the
     /// session's own machine, or that one hasn't listed it. Its row is that
-    /// listing alone, and offers no move, as no daemon rho-ui reaches keeps
-    /// its mark.
+    /// listing alone, unsaved ([`Row::saved`]), so it offers no move, and
+    /// what follows a session's own row passes it by
+    /// ([`SessionList::own_row`]).
     pub only: bool,
 }
 
@@ -120,8 +125,11 @@ impl SessionList {
     }
 
     /// Lays each listed remote session ([`Self::set_remote`]) over its own
-    /// machine's row, which rho-ui follows live and which wins, or gives it
-    /// a row of what its starter heard, newest among the saved rows.
+    /// machine's row, which rho-ui follows live and which wins, under its
+    /// starter if that row names none, or gives it a row of what its
+    /// starter heard, newest among the saved rows: idle, as what a machine
+    /// rho-ui doesn't reach was last heard doing may be long over. Two
+    /// machines that are one daemon list it twice; it gets one row.
     pub(super) fn merge_remote(&mut self) {
         self.rows.retain(|row| !row.only_heard());
         for row in &mut self.rows {
@@ -134,15 +142,24 @@ impl SessionList {
             .map(|(ix, row)| (row.id.clone(), ix))
             .collect();
         let mut only = Vec::new();
+        let mut placed = HashSet::new();
         for remote in self.remote.values().flatten() {
             let id = self.key(&remote.address);
+            if !placed.insert(id.clone()) {
+                continue;
+            }
             let mut heard = Heard {
                 machine: Arc::clone(&remote.machine),
                 detached_since: remote.detached_since,
                 only: false,
             };
             if let Some(&ix) = rowed.get(&id) {
-                self.rows[ix].heard = Some(heard);
+                let row = &mut self.rows[ix];
+                row.heard = Some(heard);
+                row.parent.get_or_insert_with(|| Parent {
+                    id: remote.parent.clone(),
+                    child: Child::started(None),
+                });
                 continue;
             }
             heard.only = true;
@@ -292,6 +309,10 @@ mod tests {
         list.set_daemon(&workstation(), Some(&daemon(1)));
         list.set_saved(&workstation(), vec![lead()]);
         list.set_remote(&workstation(), vec![heard_worker(None)]);
+        // The workstation's daemon reached as a second machine too, as
+        // `local` and `ssh localhost` are, lists the worker again.
+        let again = MachineId::remote("loopback");
+        list.set_remote(&again, vec![heard_worker(None)]);
         list.toggle_fold(&on(&workstation(), "lead"));
         rebuild(&mut list, 30);
         assert_eq!(shown(&list), ["Mesh links", "⌄ 1 agents", "  Swift build"]);

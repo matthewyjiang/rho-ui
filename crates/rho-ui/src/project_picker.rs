@@ -56,7 +56,7 @@ use gpui_kit::component::{
     spinner::Spinner,
     tag::Tag,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Side, Sizable as _,
-    WindowExt as _,
+    Size, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -75,7 +75,7 @@ use crate::{
     folder_chooser,
     folders::{self, PathStyle, Typed},
     machine_icon::MachineIcon,
-    machines::{KnownDaemons, MachineId, MachineStatus, Machines, Place, Presence},
+    machines::{self, KnownDaemons, MachineId, Machines, Place, Presence},
     projects::Projects,
     repo,
     session_list::contains_ignore_case,
@@ -389,14 +389,9 @@ impl ProjectPicker {
         }
         let current = list.machine().clone();
         let workspaces = list.workspaces.read(cx);
-        // A machine not connected can't open the draft's session.
         let choices: Vec<MachineChoice> = machines
             .iter()
             .map(|machine| {
-                let ready = matches!(
-                    machines.status(&machine.id),
-                    Some(MachineStatus::Ready { .. })
-                );
                 let picks = list.lead().and_then(|picks| {
                     let there = picks.land_on(&machine.id, workspaces, &list.known);
                     lead::picks_note(there.here().len(), there.total())
@@ -406,7 +401,6 @@ impl ProjectPicker {
                     id: machine.id.clone(),
                     label: machine.label.clone(),
                     icon: machine.icon,
-                    ready,
                     picks,
                     presence: machines.presence(&machine.id, daemon.as_ref()),
                 }
@@ -423,15 +417,18 @@ impl ProjectPicker {
                 .accessibility_label("Machine")
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
-                    // An item's icon takes the check's place on the left.
+                    // An item's machine icon takes the check's place on
+                    // the left.
                     let menu = menu.check_side(Side::Right);
                     choices.iter().fold(menu, |menu, choice| {
                         let (view, machine) = (view.clone(), choice.id.clone());
                         let item = machine_item(choice);
+                        // A machine rho-ui doesn't reach can't open the
+                        // draft's session.
+                        let reached = choice.presence == Presence::Online;
                         menu.item(
-                            item.icon(Icon::new(choice.icon))
-                                .checked(choice.id == current)
-                                .disabled(!choice.ready && choice.id != current)
+                            item.checked(choice.id == current)
+                                .disabled(!reached && choice.id != current)
                                 .on_click(move |_, _, cx| {
                                     let _ = view.update(cx, |picker, cx| {
                                         picker.choose_machine(machine.clone(), cx);
@@ -809,17 +806,17 @@ struct MachineChoice {
     id: MachineId,
     label: SharedString,
     icon: MachineIcon,
-    ready: bool,
     /// In a lead's draft, what it says of the picks the machine holds, if
     /// it holds any.
     picks: Option<SharedString>,
     presence: Presence,
 }
 
-/// A machine's menu item: its label, then at the right, in a lead's draft,
-/// what it says of the picks it holds, then whether it is there: "This
-/// machine" for this one, or asleep or unreachable since when, after the
-/// mark of either, a moon or a dot. It is named by its label, and UI tests
+/// A machine's menu item: its icon, with the dot that says whether it is
+/// there as the Machines page's does, and its label, then at the right, in
+/// a lead's draft, what it says of the picks it holds, then "This machine"
+/// for this one, or asleep, after a moon, or unreachable since when. It is
+/// named by its label, and UI tests
 /// find it by its element ID, `machine-<id>`, too, and what it says of
 /// being there by `machine-<id>-presence`.
 fn machine_item(choice: &MachineChoice) -> PopupMenuItem {
@@ -828,32 +825,24 @@ fn machine_item(choice: &MachineChoice) -> PopupMenuItem {
     let label = choice.label.clone();
     let name = label.clone();
     let picks = choice.picks.clone();
-    let presence = choice.presence;
+    let (icon, presence) = (choice.icon, choice.presence);
     let says: Option<SharedString> = match presence {
         Presence::Online if choice.id.is_local() => Some("This machine".into()),
         _ => presence.words().map(Into::into),
     };
     PopupMenuItem::element(move |_, cx| {
+        let color = presence.color(cx);
         let theme = cx.theme();
-        let mark = match presence {
-            Presence::Asleep(_) => Icon::new(gpui_kit::assets::IconName::Moon)
-                .with_size(pill::ICON)
-                .text_color(theme.muted_foreground)
-                .into_any_element(),
-            _ => div()
-                .size(rems(0.375))
-                .rounded_full()
-                .bg(presence.color(cx))
-                .into_any_element(),
-        };
+        let asleep = matches!(presence, Presence::Asleep(_));
         h_flex()
             .id(id.clone())
             .test_support()
             .aria_label(label.clone())
             .w_full()
-            .gap_4()
-            .justify_between()
+            .gap_2()
+            .child(icon.with_status(Size::Small, color))
             .child(label.clone())
+            .child(div().flex_1().min_w_4())
             .child(
                 h_flex()
                     .gap_2()
@@ -866,7 +855,7 @@ fn machine_item(choice: &MachineChoice) -> PopupMenuItem {
                             .test_support()
                             .aria_label(says.clone().unwrap_or_default())
                             .gap_1()
-                            .child(mark)
+                            .when(asleep, |this| this.child(machines::moon(theme)))
                             .children(says.clone()),
                     ),
             )

@@ -996,9 +996,11 @@ impl SidebarView {
     }
 
     /// Asks the app to open listed session `id`, as a click on its row
-    /// does, and says whether it is listed: one that isn't can't open.
+    /// does, and says whether it is listed: one that isn't can't open, nor
+    /// one only another machine's daemon lists, which no daemon rho-ui
+    /// reaches has.
     pub(crate) fn open(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) -> bool {
-        let Some(row) = self.list.row(id) else {
+        let Some(row) = self.list.row(id).filter(|row| !row.only_heard()) else {
             return false;
         };
         if let Some(parent) = row.subagent_of() {
@@ -1552,6 +1554,18 @@ impl SidebarView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open(&open_id, cx);
             }));
+        // A row only another machine's daemon lists offers nothing: no
+        // daemon rho-ui reaches has its session.
+        let inner = if row.only_heard() {
+            inner.cursor_default().into_any_element()
+        } else {
+            inner
+                .context_menu(move |popup, window, cx| {
+                    let (view, row) = &menu;
+                    row_menu(popup, view, row, window, cx)
+                })
+                .into_any_element()
+        };
         div()
             .h(height)
             .px_2()
@@ -1560,10 +1574,7 @@ impl SidebarView {
                 |this| this.pl(rems(NEST_REMS)),
             )
             .py(rems(GUTTER_REMS))
-            .child(inner.context_menu(move |popup, window, cx| {
-                let (view, row) = &menu;
-                row_menu(popup, view, row, window, cx)
-            }))
+            .child(inner)
     }
 
     /// The moves a one-line row offers, Settle and Restore, as buttons with
@@ -2628,36 +2639,20 @@ fn branch_line(
         })
         .children(pr)
         .child(div().flex_1())
-        .when_some(
-            machine,
-            |this,
-             (
-                id,
-                MachineTag {
-                    label,
-                    icon,
-                    asleep,
-                },
-            )| {
-                let spoken = if asleep {
-                    SharedString::from(format!("{label}, asleep"))
-                } else {
-                    label.clone()
-                };
-                this.child(Icon::new(icon).xsmall().flex_shrink_0())
-                    .child(
-                        div()
-                            .id(id)
-                            .test_support()
-                            .aria_label(spoken)
-                            .flex_shrink_0()
-                            .max_w(rems(MACHINE_LABEL_REMS))
-                            .truncate()
-                            .child(label),
-                    )
-                    .when(asleep, |this| this.child(elsewhere::moon(theme)))
-            },
-        )
+        .when_some(machine, |this, (id, tag)| {
+            this.child(Icon::new(tag.icon).xsmall().flex_shrink_0())
+                .child(
+                    div()
+                        .id(id)
+                        .test_support()
+                        .aria_label(tag.spoken())
+                        .flex_shrink_0()
+                        .max_w(rems(MACHINE_LABEL_REMS))
+                        .truncate()
+                        .child(tag.label),
+                )
+                .when(tag.asleep, |this| this.child(machines::moon(theme)))
+        })
 }
 
 /// "Working 24m", "Needs you 9m", "Asking" and `asked`, the title of the

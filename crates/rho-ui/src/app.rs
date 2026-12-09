@@ -50,7 +50,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
-    DaemonEvent, DaemonEvents, DaemonTarget, Detached, Job, Jobs, Kind, NewSessionMark,
+    DaemonEvent, DaemonEvents, DaemonId, DaemonTarget, Detached, Job, Jobs, Kind, NewSessionMark,
     PendingUpgrade, Prompt, Runtime, Session, SessionId, Start, LEAD_AGENT,
 };
 
@@ -677,6 +677,13 @@ impl RhoApp {
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.remove_machine(&gone.machine, cx));
         }
+        // The daemons of machines gone from the settings, this run or
+        // before it, are no longer theirs.
+        for (machine, _) in KnownDaemons::all(cx) {
+            if !wanted.iter().any(|wanted| wanted.id == machine) {
+                self.set_daemon(&machine, None, cx);
+            }
+        }
         self.machines.update(cx, |machines, cx| {
             machines.set(wanted);
             cx.notify();
@@ -688,6 +695,21 @@ impl RhoApp {
             self.connect(&machine, window, cx);
         }
         cx.notify();
+    }
+
+    /// Records that `machine` runs `daemon`, as its hello named it, or
+    /// (`None`) that it names none or is gone: kept across runs for the
+    /// machine's presence, and in the sidebar's list, which folds the
+    /// sessions other machines' sessions started under them by address.
+    fn set_daemon(
+        &self,
+        machine: &MachineId,
+        daemon: Option<&DaemonId>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        KnownDaemons::set(machine, daemon, cx);
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_daemon(machine, daemon, cx));
     }
 
     fn connection(&self, machine: &MachineId) -> Option<&Connection> {
@@ -917,13 +939,8 @@ impl RhoApp {
         });
         // Which daemon it is, so the sessions other machines name by
         // address are this machine's.
-        if let Some(identity) = info.identity() {
-            KnownDaemons::set(machine, &identity.id, cx);
-        }
         let daemon_id = info.identity().map(|identity| identity.id.clone());
-        self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.set_daemon(machine, daemon_id.as_ref(), cx);
-        });
+        self.set_daemon(machine, daemon_id.as_ref(), cx);
         let jobs_task = Self::follow_jobs(machine, daemon, cx);
         let links_task = Self::follow_links(machine, daemon, cx);
         if let Some(connection) = self.connection_mut(machine) {

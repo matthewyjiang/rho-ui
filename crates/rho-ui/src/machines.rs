@@ -28,7 +28,7 @@ use crate::{forge::CliPaths, machine_icon::MachineIcon};
 pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 
 mod presence;
-pub(crate) use presence::{KnownDaemons, Presence};
+pub(crate) use presence::{moon, KnownDaemons, Presence};
 
 /// Why `id` can't name a remote machine in the settings file.
 pub(crate) fn id_problem(id: &str) -> Option<&'static str> {
@@ -585,6 +585,18 @@ pub(crate) struct MachineTag {
     pub(crate) asleep: bool,
 }
 
+impl MachineTag {
+    /// What assistive technology reads of it: its label, with ", asleep"
+    /// while the machine is.
+    pub(crate) fn spoken(&self) -> SharedString {
+        if self.asleep {
+            format!("{}, asleep", self.label).into()
+        } else {
+            self.label.clone()
+        }
+    }
+}
+
 /// Every machine rho-ui connects to, this one first, with how each
 /// connection is doing: the one record of them the views read.
 #[derive(Debug, Default)]
@@ -684,10 +696,24 @@ impl Machines {
         self.list.iter_mut().find(|entry| entry.machine.id == *id)
     }
 
-    /// What `id` is called; its ID once it is gone from the settings.
+    /// What `id` is called; its ID once it is gone from the settings and
+    /// no link names it ([`Self::name`]).
     pub(crate) fn label(&self, id: &MachineId) -> SharedString {
-        self.get(id)
-            .map_or_else(|| id.as_str().into(), |machine| machine.label.clone())
+        self.name(id).unwrap_or_else(|| id.as_str().into())
+    }
+
+    /// What `id` is called, as the settings name it, or for a machine seen
+    /// through a link ([`MachineId::linked`]), as a connected machine's link
+    /// to it does.
+    pub(crate) fn name(&self, id: &MachineId) -> Option<SharedString> {
+        if let Some(machine) = self.get(id) {
+            return Some(machine.label.clone());
+        }
+        let daemon = id.linked_daemon()?;
+        let mut links = self.links.values().flatten();
+        links
+            .find(|link| link.machine == daemon)
+            .map(|link| link.name.clone().into())
     }
 
     /// What shows beside `id`'s label; its default once it is gone from

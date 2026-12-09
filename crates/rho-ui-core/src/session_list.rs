@@ -813,11 +813,7 @@ impl SessionList {
             Some(known) => *known = open,
             None => self.live.push(open),
         }
-        if let Some(ix) = self
-            .rows
-            .iter()
-            .position(|row| row.id == live.id && !row.only_heard())
-        {
+        if let Some(ix) = self.own_row(&live.id) {
             let row = &mut self.rows[ix];
             if live.title.is_some() {
                 row.title = live.title;
@@ -984,15 +980,9 @@ impl SessionList {
             (job.id.clone(), clock)
         }));
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
-        let rowed: HashMap<SessionKey, usize> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| !row.only_heard())
-            .map(|(ix, row)| (row.id.clone(), ix))
-            .collect();
         for job in jobs {
-            if let Some(&ix) = rowed.get(&job.id) {
+            // Looked up each time: a row inserted below moves the rest.
+            if let Some(ix) = self.own_row(&job.id) {
                 // Only its job titles a session the saved list lacks and no
                 // view here follows, as a subagent's: once it names one.
                 let row = &mut self.rows[ix];
@@ -1520,6 +1510,15 @@ impl SessionList {
         self.rows.iter().find(|row| row.id == *id)
     }
 
+    /// Where session `id`'s own row is, which its daemon's listings, live
+    /// session and job update: not a row only another machine's daemon
+    /// lists ([`Heard::only`]), which the next rebuild replaces.
+    fn own_row(&self, id: &SessionKey) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| row.id == *id && !row.only_heard())
+    }
+
     /// Every listed session, whatever the search and the filter show: all
     /// but the subagents it hides ([`Family::Hidden`]), which nothing
     /// counts, notifies of or asks pull requests for.
@@ -1928,6 +1927,32 @@ mod tests {
             updated: 0,
             asks: Vec::new(),
         }
+    }
+
+    /// A job new to the list takes a row ahead of the rest, and a job named
+    /// later in the same listing still titles its own row, not the one
+    /// that moved into its place.
+    #[test]
+    fn a_new_jobs_row_moves_no_title_onto_another() {
+        let now = Instant::now();
+        let mut list = SessionList::default();
+        let untitled = JobSession {
+            title: None,
+            ..job("b", JobActivity::Working, None)
+        };
+        list.set_jobs(&here(), vec![untitled], now, 0);
+        list.set_jobs(
+            &here(),
+            vec![
+                job("a", JobActivity::Working, None),
+                job("b", JobActivity::Working, None),
+            ],
+            now,
+            0,
+        );
+        let title = |text: &str| list.row(&id(text)).map(Row::title);
+        assert_eq!(title("a").as_deref(), Some("job a"));
+        assert_eq!(title("b").as_deref(), Some("job b"));
     }
 
     /// A turn another client runs makes its long quiet session active, and

@@ -10,12 +10,14 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Local};
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{App, BorrowAppContext as _, Global, Hsla};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
+use gpui_kit::{App, BorrowAppContext as _, Global, Hsla, Styled as _};
 use rho_ui_core::{DaemonId, LinkState, MachineLink};
 use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::{Connection, MachineId, MachineStatus, Machines};
+use crate::design::pill;
 use crate::store::{Key, StateDb};
 use crate::time;
 
@@ -66,16 +68,20 @@ impl KnownDaemons {
         })
     }
 
-    /// Records that `machine`'s hello named `daemon`, and saves it.
-    pub(crate) fn set(machine: &MachineId, daemon: &DaemonId, cx: &mut App) {
+    /// Records that `machine`'s hello named `daemon`, or (`None`) named
+    /// none or the machine is gone, and saves it.
+    pub(crate) fn set(machine: &MachineId, daemon: Option<&DaemonId>, cx: &mut App) {
         if cx.try_global::<Self>().is_none() {
             return;
         }
         cx.update_global(|this: &mut Self, _| {
-            if this.by_machine.get(machine) == Some(daemon) {
+            if this.by_machine.get(machine) == daemon {
                 return;
             }
-            this.by_machine.insert(machine.clone(), daemon.clone());
+            match daemon {
+                Some(daemon) => this.by_machine.insert(machine.clone(), daemon.clone()),
+                None => this.by_machine.remove(machine),
+            };
             let text: Vec<String> = this
                 .by_machine
                 .iter()
@@ -89,8 +95,8 @@ impl KnownDaemons {
 /// Whether a machine is there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Presence {
-    /// rho-ui reaches it, or, for a machine seen through a link, a machine
-    /// linked with it does.
+    /// rho-ui reaches it, or, for a machine seen through a link
+    /// ([`MachineId::linked`]), a machine linked with it does.
     Online,
     /// It said it was going to sleep, or its daemon was stopping, at this
     /// time, as a machine linked with it says, and has been quiet since.
@@ -131,6 +137,13 @@ impl Presence {
     }
 }
 
+/// The moon that says a machine is asleep, after its name.
+pub(crate) fn moon(theme: &Theme) -> Icon {
+    Icon::new(IconName::Moon)
+        .with_size(pill::ICON)
+        .text_color(theme.muted_foreground)
+}
+
 /// The time `seconds` after the Unix epoch.
 fn at(seconds: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds)
@@ -150,7 +163,9 @@ impl Machines {
     /// Whether machine `id`, whose daemon is `daemon` if rho-ui knows it, is
     /// there. A machine rho-ui reaches is [`Presence::Online`]; else what a
     /// connected machine's link to it says, the latest time first, then
-    /// rho-ui's own link, then its connection.
+    /// rho-ui's own link, then its connection. Another machine reaching it
+    /// makes only a machine seen through a link online: one rho-ui dials
+    /// itself and can't reach is down however others reach it.
     pub(crate) fn presence(&self, id: &MachineId, daemon: Option<&DaemonId>) -> Presence {
         let status = self.status(id);
         if matches!(status, Some(MachineStatus::Ready { .. })) {
@@ -177,9 +192,10 @@ impl Machines {
             .collect();
         // One machine that reaches it is enough; else the latest word.
         if heard.contains(&Presence::Online) {
-            return Presence::Online;
-        }
-        if let Some(latest) = heard.into_iter().max_by_key(|&presence| since(presence)) {
+            if id.linked_daemon().is_some() {
+                return Presence::Online;
+            }
+        } else if let Some(latest) = heard.into_iter().max_by_key(|&presence| since(presence)) {
             return latest;
         }
         match self.outage(id) {
@@ -194,5 +210,85 @@ fn since(presence: Presence) -> SystemTime {
     match presence {
         Presence::Asleep(at) | Presence::UnreachableSince(at) => at,
         Presence::Online | Presence::Down(_) => UNIX_EPOCH,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_ui_core::AwayReason;
+
+    use gpui_kit::SharedString;
+
+    use super::super::{Keychain, Machine, MachineIcon, RemoteMachine, Serves};
+    use super::*;
+
+    fn machine(name: &str) -> Machine {
+        let remote = RemoteMachine::new(name);
+        let targets = remote.targets(&Keychain::Os);
+        Machine {
+            id: remote.id(),
+            label: name.into(),
+            icon: MachineIcon::Server,
+            target: targets.daemon,
+            rho: targets.rho,
+            clone_folder: SharedString::default(),
+        }
+    }
+
+    /// The workstation, which rho-ui reaches, says of the mac, whose daemon
+    /// is `mac`, that their link is in `state`.
+    fn reported(mac: &DaemonId, state: LinkState) -> Machines {
+        let mut machines = Machines::default();
+        machines.set(vec![machine("workstation"), machine("mac")]);
+        let workstation = MachineId::remote("workstation");
+        machines.set_status(
+            &workstation,
+            MachineStatus::Ready {
+                version: "3.16.0".into(),
+                pid: 7,
+                another_build: false,
+                serves: Serves::Host,
+                updates_rho: true,
+            },
+        );
+        let mac_link = MachineLink {
+            machine: mac.clone(),
+            name: "mac".to_owned(),
+            state,
+        };
+        machines.set_links(&workstation, vec![mac_link]);
+        machines
+    }
+
+    /// Another machine reaching the mac says nothing of whether rho-ui can
+    /// start a session there; its saying the mac is asleep says why rho-ui
+    /// can't. A machine seen only through the link is there while the link
+    /// is up.
+    #[test]
+    fn a_link_explains_a_machine_rho_ui_cant_reach_but_doesnt_reach_it() {
+        let daemon = DaemonId::new("00000000-0000-4000-8000-000000000002").expect("a UUID");
+        let mac = MachineId::remote("mac");
+        let online = LinkState::Online {
+            since: 1,
+            rtt_ms: None,
+        };
+        let machines = reported(&daemon, online);
+        assert!(matches!(
+            machines.presence(&mac, Some(&daemon)),
+            Presence::Down(_)
+        ));
+        let seen = MachineId::linked(&daemon);
+        assert_eq!(machines.presence(&seen, Some(&daemon)), Presence::Online);
+        assert_eq!(machines.label(&seen), "mac");
+
+        let asleep = LinkState::Asleep {
+            since: 60,
+            reason: AwayReason::Sleep,
+        };
+        let machines = reported(&daemon, asleep);
+        assert_eq!(
+            machines.presence(&mac, Some(&daemon)),
+            Presence::Asleep(at(60))
+        );
     }
 }

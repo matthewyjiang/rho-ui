@@ -178,7 +178,8 @@ fn an_asleep_machine_is_dimmed_in_the_picker_and_mooned_on_its_worker() {
 
 /// The two machines were unlinked: this machine's daemon hears no more of
 /// the worker, which its pill says. rho-ui doesn't reach the mac, so the
-/// pill names it as this machine's daemon does.
+/// pill names it as the link does, and its row opens nothing, as no daemon
+/// rho-ui reaches has the session.
 #[test]
 fn a_detached_worker_says_so_on_a_machine_rho_ui_doesnt_reach() {
     let since = ago(60);
@@ -194,11 +195,16 @@ fn a_detached_worker_says_so_on_a_machine_rho_ui_doesnt_reach() {
         is_visible(window, "session-local-s1-fold")
     });
     ui.click("session-local-s1-fold");
-    let element = SharedString::from(format!(
-        "session-{}-worker-machine",
-        MachineId::linked(&mac())
-    ));
+    let row: &'static str =
+        Box::leak(format!("session-{}-worker", MachineId::linked(&mac())).into_boxed_str());
+    let pill = SharedString::from(format!("{row}-machine"));
     ui.wait_until("the worker, detached", move |window, _, _| {
-        label_of(window, element.clone()).as_deref() == Some("on mac, detached")
+        label_of(window, pill.clone()).as_deref() == Some("on mac, detached")
     });
+
+    ui.click(row);
+    ui.frame();
+    let app = ui.app.clone();
+    let opened = ui.cx.update(|cx| app.read(cx).active_session().is_some());
+    assert!(!opened, "no daemon rho-ui reaches has the session");
 }

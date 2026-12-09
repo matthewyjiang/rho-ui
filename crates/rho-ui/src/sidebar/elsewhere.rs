@@ -4,9 +4,8 @@
 //! its moon, "unreachable", or "detached" once the two machines were
 //! unlinked.
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, Theme};
+use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _,
@@ -14,15 +13,8 @@ use gpui_kit::{
 
 use super::SidebarView;
 use crate::design::{pill, Pill as _};
-use crate::machines::{KnownDaemons, MachineId, MachineTag, Machines, Presence};
+use crate::machines::{moon, KnownDaemons, MachineId, MachineTag, Machines, Presence};
 use crate::session_list::Row;
-
-/// The moon that says a machine is asleep, after its name.
-pub(super) fn moon(theme: &Theme) -> Icon {
-    Icon::new(Lucide::Moon)
-        .with_size(pill::ICON)
-        .text_color(theme.muted_foreground)
-}
 
 /// Whether machine `id` is there, as its mark says.
 pub(super) fn presence(machines: &Machines, id: &MachineId, cx: &App) -> Presence {
@@ -41,8 +33,9 @@ impl SidebarView {
     /// "on mac": the pill on `row` when its session runs on another machine
     /// than the session that started it, with the machine's icon, then how
     /// it is away, if it is: a moon, "unreachable", or "detached" once the
-    /// starting machine hears no more of it. A machine rho-ui doesn't reach
-    /// is named as the starting machine names it.
+    /// starting machine hears no more of it. A machine neither the settings
+    /// nor a link names, as once the two were unlinked, is named as the
+    /// starting machine last heard.
     pub(super) fn machine_pill(&self, row: &Row, cx: &App) -> Option<AnyElement> {
         let parent = row.parent.as_ref()?;
         let machine = &row.id.machine;
@@ -51,10 +44,10 @@ impl SidebarView {
         }
         let theme = cx.theme();
         let machines = self.machines.read(cx);
-        let label: SharedString = match (machine.linked_daemon(), &row.heard) {
-            (Some(_), Some(heard)) => heard.machine.as_ref().into(),
-            _ => machines.label(machine),
-        };
+        let label = machines
+            .name(machine)
+            .or_else(|| Some(row.heard.as_ref()?.machine.as_ref().into()))
+            .unwrap_or_else(|| machine.as_str().into());
         let presence = presence(machines, machine, cx);
         let detached = row
             .heard
