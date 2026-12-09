@@ -34,6 +34,22 @@ It needs the desktop's `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries
 
 Rho loads them only when the environment Rho UI gives that machine's sessions sets the matching variable to `1`: `RHO_TRUST_PROJECT_HOOKS`, `RHO_TRUST_PROJECT_PLUGINS` or `RHO_TRUST_PROJECT_AGENTS`. Restart Rho UI after setting them. See [Trusting a project](./project-trust).
 
+## Linking says to update Rho
+
+Both machines need a Rho that can link (see [Rho versions](./versions)). Update the machine the message names, from **Updates** or with `rho update` there. See [Updating Rho](./update-rho).
+
+## Linking says a machine can't listen
+
+Linking turns on each machine's bridge on its Tailscale or NetBird address. Connect the machine to one, free port 8766 if another program holds it, or set the bridge up yourself with `rho daemon bridge setup --http <address>`. See [Linked machines](./linked-machines).
+
+## A linked machine shows unreachable
+
+It went quiet without saying it would sleep: its daemon or bridge stopped, it lost power, or the network between the two is down. Check that its bridge runs, and that `rho machines` there lists this machine. See [Online, asleep and unreachable](./machine-states).
+
+## Two machines won't link again
+
+One still lists the other, as unlinked by it. Unlink it on that machine too. See [Linked machines](./linked-machines#unlinking).
+
 ## Theme edits stopped showing
 
 A dotfile tool that makes the `themes` folder anew stops Rho UI watching it. Restart Rho UI.
