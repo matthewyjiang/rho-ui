@@ -81,7 +81,7 @@ What fills the session's context window, and where automatic compaction starts.
 
 - **It needs Rho 3.6 or newer** on the session's machine; an older one says to update Rho.
 - **It reads between turns.** Rho reports on a session only while no turn runs, so the tab reads when it opens, when a turn ends, when the session's model changes, and when you click the context ring. During a turn it keeps the numbers it read before.
-- **Left out** means the conversation holds blocks another provider's model wrote, which the session's model can't be sent: its requests leave them out. It offers to compact on the model that wrote them, as the card above the composer does (see [Switching models](./turns#switching-models)).
+- **Left out** means the conversation holds blocks another provider's model wrote, which the session's model can't be sent: its requests leave them out. It offers to compact on the model that wrote them, as the card above the composer does (see [Switching models](./switching-models)).
 
 ## Hooks
 
@@ -92,13 +92,3 @@ The hooks the session runs, what each one runs, and their latest runs. Settings 
 - **An edited hooks file doesn't apply by itself.** The session keeps running the hooks it loaded, and the tab marks those the file added (**Not loaded**) and dropped (**Dropped on reload**) until you reload. A reload during a turn is refused; reload once it ends.
 - **Rho refuses a reload** while a hooks file doesn't validate, keeping the hooks the session ran, and when the file adds a blocking hook to a session that started without one, or an observing hook to one without those: such a hook loads once the session is opened again.
 - **Project hooks need trust.** Rho skips a project's `.rho/hooks.toml` unless `RHO_TRUST_PROJECT_HOOKS=1` is set where the session's machine gets its environment.
-
-## History
-
-The session's conversation as a tree: each prompt down the current path, and the branches you left, each under the turn it split from. Open a row for what you can do from it: the moves its message offers in the transcript (see [Going back](./turns#going-back)), or, off the current path, switching to that branch.
-
-- **It needs Rho 3.9 or newer** on the session's machine; an older one says to update Rho.
-- **It reads between turns**: when the session is opened, when a turn ends, and after each move. The moves wait while a turn runs.
-- **Switching to a branch continues from its newest turn**, not from the row you opened, and, like the other moves, changes no files.
-- **A row counts the file changes Rho checkpointed** in its turn, and in the turns that carried it on, such as one that delivered background results: a file changed in two of them counts twice. Its "also ran" names the tools whose effects a rewind can't undo. Rewinding goes back past every later turn too (see [Going back](./turns#going-back)).
-- **A row shows the start of its prompt**: Rho keeps a row's first 200 characters.

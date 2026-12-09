@@ -1,0 +1,12 @@
+---
+title: Images, diagrams and forms
+---
+
+Rho UI draws these in a reply:
+
+- **Images by path**, as in `![The loss curve](out/loss.png)`, draw in place. Rho UI reads them from the session's machine, relative to the session's folder. It draws PNG, JPEG, GIF and WebP up to 32 MiB and 4096 px a side, and doesn't fetch web links.
+- **` ```mermaid ` blocks draw as diagrams.** A diagram that takes over 1 s or 64 MiB to draw stays as code.
+- **`$$ ... $$` and `$ ... $` draw as formulas.**
+- **Forms from Rho's `ui` tool.** The tool can put a form or a small panel in the transcript. A button sends what you entered to the agent, which reads it at its next step. A form draws images only from `data:` URLs, and its other links open in your browser.
+
+A long reply is drawn in parts of about 2,000 characters, so <kbd>Ctrl</kbd>+<kbd>A</kbd> selects the part you clicked in, not the whole reply.
