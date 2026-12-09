@@ -27,7 +27,11 @@
 </ul>
 <!-- After the links, so they exist when it looks for the anchor's. -->
 <script>
-const link = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+let id = '';
+try {
+  id = decodeURIComponent(location.hash.slice(1));
+} catch {}
+const link = id && document.getElementById(id);
 location.replace(link ? link.href : 'steering');
 </script>
 </body>

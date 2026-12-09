@@ -4,7 +4,7 @@ title: MCP server keys
 
 An MCP server whose config reads a key from Rho's credential store, through `env_from_secret` or `headers_from_secret`, doesn't start until the key is stored. A session with such a server shows a plug mark by its context ring, and the mark's list asks for the key.
 
-Keys live on the session's machine, in Rho's credential store there: the OS keyring, or `~/.rho/credentials/secrets.json` when that machine's `behavior.credential_store` says so. Rho UI never keeps them. One stored key serves every session on that machine. On the machine itself, `rho mcp secret set` and `rho mcp secret delete` change or remove one.
+Keys live on the session's machine, in Rho's credential store there: the OS keyring, or `~/.rho/credentials/secrets.json` when that machine's `behavior.credential_store` says so. Rho UI never keeps them. One stored key serves every session on that machine once that session's servers reload. On the machine itself, `rho mcp secret set` and `rho mcp secret delete` change or remove one.
 
 ## When the agent asks for a key
 
@@ -18,4 +18,4 @@ The agent can ask you for a key one of Rho's MCP servers reads.
 
 ## When a key applies
 
-Saving a key reloads the session's servers so the server starts with it. Rho reloads only between turns, so a save made during a turn waits for it to end. **Reload servers** in the mark's list also picks up edits to `config.toml` and keys stored with `rho mcp secret set`. Servers that would start the same way keep running, and the rest restart.
+Saving a key reloads the session's servers so the server starts with it. Rho reloads only between turns, so a save made during a turn waits for it to end. **Reload servers** in the mark's list also picks up edits to `config.toml` and keys stored elsewhere, from another session or with `rho mcp secret set`. Servers that would start the same way keep running, and the rest restart.

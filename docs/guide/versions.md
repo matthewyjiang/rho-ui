@@ -9,14 +9,14 @@ Rho UI works with Rho 3 or later on each machine. Where a machine's Rho is too o
 | 3.1 | Sessions on a machine reached over ssh. |
 | 3.4 | Pull requests in the panel. |
 | 3.5 | Side chats. |
-| 3.6 | The Context view. Reading pull requests finds `gh` among mise's shims as well as on `PATH` and through your login shell. |
+| 3.6 | The Context view. Search across every session. Reading pull requests finds `gh` among mise's shims as well as on `PATH` and through your login shell. |
 | 3.7 | A step that acts on another session links to it. |
 | 3.8 | The Hooks view. Reconnecting by itself after every daemon restart. An older daemon waits for **Retry** unless Rho UI knew of the restart. |
 | 3.9 | Edit, retry, branches, **History** and [rewind](./rewind). The agent asking you for [MCP server keys](./mcp-keys). A session that isn't open here reads Waiting, not Done, while its background processes run. **Restart** and **Stop** say how many other clients they disconnect. Restarting a busy remote daemon into a newer Rho installed there. |
-| 3.10 | The agent's browser, in a Rho built with the browser feature. Subagents listed under their session. A child session started past the agent budget waits for a slot instead of failing. Updating Rho on Windows without a terminal. |
+| 3.10 | The agent's browser, in a Rho built with the browser feature. Subagents listed under their session. A child session started past the agent budget waits for a slot instead of failing. Updating Rho on Windows without a terminal, except Cargo and mise installs. Rho UI's first-run setup, since from 3.10 Rho has no model until you choose one. |
 | 3.11 | A message with attachments [steers](./steering) a running turn. Files, Diff and file links. Browsing folders to add a project, and cloning one. Leads and **No project**. Branches and project icons in the sidebar. Pull request comments, merges and pictures. The daemon updating Rho itself. Compressed traffic from the daemon. A bridge that carries files, git and pull requests. The agent's browser laid out at the panel's size while you drive it. |
-| 3.12 | The terminal. `rho daemon bridge setup` and one-time pairing strings. Paired devices. A bridge that carries the terminal. |
-| 3.13 | An orchestrator counts as done once it reports done with all its pull requests merged. |
+| 3.12 | The terminal. `rho daemon bridge setup` and one-time pairing strings. Paired devices. A bridge that carries the terminal. **Update** on a machine shows only when a newer Rho is out. |
+| 3.13 | An orchestrator counts as done once it reports done with all its pull requests merged. A message from another session, or one Rho wrote, shows apart from yours. |
 | 3.14 | Done status. Background work that ended while Rho UI was closed. |
 | 3.16 | A Scoop install on Windows updates without a terminal. |
 

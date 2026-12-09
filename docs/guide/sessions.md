@@ -35,7 +35,7 @@ The sessions a session starts with the `sessions` tool fold under it in the side
 
 In the parent's transcript, each has a card after the call that started it, the same for both kinds, and a subagent's result joins its card rather than arriving apart. The card shows the result's first paragraph; the whole of it is in the subagent's session, which is where find searches it. A session gets a card only from the call that started it, not from later calls that prompt or wait on it.
 
-A message another session sent, as a worker does to its lead, shows among the cards rather than as one of yours. So does one Rho wrote itself, as when it continues a turn a restart cut short. Neither can be edited, but you can rewind to before it.
+A message another session sent, as a worker does to its lead, shows as a card between replies rather than as a message of yours. So does one Rho wrote itself, as when it continues a turn a restart cut short. Neither can be edited, but you can rewind to before it.
 
 A subagent's session is read-only while its run is under way. Once a run on Rho's own loop ends, you can follow it up there. Until you send a message, the parent can still follow it up itself. Once you send one, the session is yours: its questions come to you, and the parent can't follow it up while it's on your screen. A message you send while the parent is following it up goes back in the box once the parent's run ends. A subagent on Claude Code or Antigravity can't be continued.
 

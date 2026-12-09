@@ -2,10 +2,10 @@
 title: Edit, retry and branches
 ---
 
-A session's conversation is a tree. Editing a message, asking it again, or continuing from an earlier reply starts a new branch and keeps the old one. A message you asked more than once lets you switch between its versions. **History** shows the whole tree, with the branches you left.
+A session's conversation is a tree. Editing a message, asking it again, or continuing from an earlier reply starts a new branch and keeps the old one. A message you asked more than once lets you switch between its versions. The session's **History** view shows the whole tree, a row per prompt, with the branches you left.
 
 **These moves change no files.** Your files stay as the later turns left them. To put files back as well, [rewind](./rewind).
 
 - Editing puts back the message's text, not its attachments.
 - Switching to a branch continues from that branch's newest turn, not from the row you opened.
-- The moves wait while a turn runs.
+- Messages don't offer these moves while a turn runs.

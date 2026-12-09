@@ -4,7 +4,7 @@ title: Find and search
 
 ## Find in a session
 
-<kbd>Ctrl</kbd>+<kbd>F</kbd> searches the open session's messages, notices, tool lines and the folded working of finished turns, ignoring case. A match inside a fold opens it.
+<kbd>Ctrl</kbd>+<kbd>F</kbd> searches the open session's messages, notices, tool lines and the folded working of finished turns, ignoring case. A match inside a fold opens it, and the fold stays open after you close the bar.
 
 - It doesn't search diffs, forms, images or other sessions.
 - In a long session, Find first loads the turns you haven't scrolled to, so it reports no match only once it has reached the first turn.
