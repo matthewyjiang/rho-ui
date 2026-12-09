@@ -9,6 +9,8 @@ use rho_protocol::{
     SessionTreeResponse, SessionTreeRow, TreeNodeId, TreePrompt, TreeRowContent, TurnCheckpoint,
 };
 
+use crate::{Compaction, HandoffMove};
+
 /// A session's tree with each row's place in it. [`TreeRow`]s borrow it, so a
 /// row of one read can't be asked about in another.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -221,9 +223,21 @@ impl<'tree> TreeRow<'tree> {
     }
 
     /// Whether it is a turn: a prompt and what followed it, not the
-    /// session's start or a compaction.
+    /// session's start, a compaction or a handoff.
     pub fn is_turn(&self) -> bool {
         matches!(self.node().row.content, TreeRowContent::Turn(_))
+    }
+
+    /// What its handoff moved the session between, and the context's size
+    /// before and after it, if it is a handoff.
+    pub fn handoff(&self) -> Option<(HandoffMove, Compaction)> {
+        match &self.node().row.content {
+            TreeRowContent::Handoff { counts, handoff } => Some((
+                HandoffMove::from_wire(handoff),
+                Compaction::from_wire(counts),
+            )),
+            _ => None,
+        }
     }
 
     /// The prompt its turn started with, if it is a turn that has one.

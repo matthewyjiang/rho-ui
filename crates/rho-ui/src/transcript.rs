@@ -59,8 +59,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Row, SessionId, Step, Timeline,
-    ToolContent, TurnChange, TurnClock, TurnInstant, TurnState, UserMessage,
+    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Handoff, HandoffState, Row,
+    SessionId, Step, Timeline, ToolContent, TurnChange, TurnClock, TurnInstant, TurnState,
+    UserMessage,
 };
 
 use crate::design::CONTENT_WIDTH;
@@ -1768,6 +1769,7 @@ fn markdown_parts(entry: &Entry) -> Vec<&str> {
         Entry::Thought(_)
         | Entry::Tool(_)
         | Entry::Compaction(_)
+        | Entry::Handoff(_)
         | Entry::Surface(_)
         | Entry::Child(_)
         | Entry::Wake(_) => None,
@@ -2035,13 +2037,20 @@ fn render_message(
                 .into_any_element()
         }
         Entry::Agent(message) => reply_part(ix, message.arrived(), shown, offer, cx),
-        Entry::Compaction(compaction) => compaction_divider(ix, *compaction, cx),
-        // The timeline puts these in work rows, never message rows, and
-        // the transcript draws notices, surfaces, children and wakes
-        // itself.
+        // For now, a handoff that finished draws as the compaction it is,
+        // and a running or failed one not at all.
+        Entry::Compaction(compaction)
+        | Entry::Handoff(Handoff {
+            state: HandoffState::Done(compaction),
+            ..
+        }) => compaction_divider(ix, *compaction, cx),
+        // The timeline puts thoughts and tools in work rows, never message
+        // rows, and the transcript draws notices, surfaces, children and
+        // wakes itself. A running or failed handoff draws nothing yet.
         Entry::Thought(_)
         | Entry::Tool(_)
         | Entry::Notice(_)
+        | Entry::Handoff(_)
         | Entry::Surface(_)
         | Entry::Child(_)
         | Entry::Wake(_) => div().into_any_element(),

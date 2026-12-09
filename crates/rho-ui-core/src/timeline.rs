@@ -1,13 +1,13 @@
 //! A transcript's rows and turns. A user message, a reply, a notice, a
-//! compaction, a surface or a child's card is a row of its own, but for a
-//! result its child's card shows, which has none, and which work goes on
-//! across; each run of
-//! tool calls and thoughts between them is one work row, which a UI draws
-//! as a single line that expands. A surface's row comes right after the
-//! work row its `ui` call ends, and lies within its turn's working: a UI
-//! that folds the working keeps the surface showing. Each prompt starts a
-//! turn, as does each turn the daemon began itself ([`Entry::Wake`]); a UI
-//! can fold a turn's working once it finishes.
+//! compaction, a handoff, a surface or a child's card is a row of its own,
+//! but for a result its child's card shows, which has none, and which work
+//! goes on across; each run of tool calls and thoughts between them is one
+//! work row, which a UI draws as a single line that expands. A surface's
+//! row comes right after the work row its `ui` call ends, and lies within
+//! its turn's working: a UI that folds the working keeps the surface
+//! showing. Each prompt starts a turn, as does each turn the daemon began
+//! itself ([`Entry::Wake`]); a UI can fold a turn's working once it
+//! finishes.
 
 use std::{ops::Range, path::Path, time::Duration};
 
@@ -32,6 +32,7 @@ impl Entry {
             | Entry::Agent(_)
             | Entry::Notice(_)
             | Entry::Compaction(_)
+            | Entry::Handoff(_)
             | Entry::Surface(_)
             | Entry::Child(_)
             | Entry::Wake(_) => None,
@@ -42,8 +43,8 @@ impl Entry {
 /// One transcript row: entry indices into the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
-    /// A user message, a reply, a notice, a compaction, a surface, a
-    /// child's card, or a turn's wake.
+    /// A user message, a reply, a notice, a compaction, a handoff, a
+    /// surface, a child's card, or a turn's wake.
     Message(usize),
     /// Consecutive tool calls and thoughts, with any result between them
     /// that its child's card shows, which has no row.
@@ -219,10 +220,10 @@ impl Timeline {
 
     /// Whether `row` of `turn` folds behind the turn's "Worked for" line
     /// once the turn ends: it lies in the turn's [`Self::working`]. A
-    /// compaction stays out, as the model sees what came before it only as
-    /// a summary, which matters after the turn too; so does a child's card,
-    /// as the child goes on after the turn, and a surface, which stays
-    /// usable.
+    /// compaction or a handoff stays out, as the model sees what came
+    /// before it only as a summary, which matters after the turn too; so
+    /// does a child's card, as the child goes on after the turn, and a
+    /// surface, which stays usable.
     #[must_use]
     pub fn folds_in_working(&self, turn: usize, row: usize, entries: &[Entry]) -> bool {
         let stays = matches!(
@@ -230,7 +231,12 @@ impl Timeline {
             Some(Row::Message(entry))
                 if matches!(
                     entries.get(*entry),
-                    Some(Entry::Compaction(_) | Entry::Child(_) | Entry::Surface(_))
+                    Some(
+                        Entry::Compaction(_)
+                            | Entry::Handoff(_)
+                            | Entry::Child(_)
+                            | Entry::Surface(_)
+                    )
                 )
         );
         self.working(turn).is_some_and(|rows| rows.contains(&row)) && !stays

@@ -715,9 +715,10 @@ impl std::fmt::Debug for DaemonEvents {
     }
 }
 
-/// What [`DaemonEvents::recv`] waited for.
+/// What [`DaemonEvents::recv`] waited for. A notification is boxed: it is
+/// far larger than the other waits.
 enum Next {
-    Notification(Option<DaemonNotification>),
+    Notification(Option<Box<DaemonNotification>>),
     /// The link stalled after this long quiet, or (`None`) flows again.
     Stalled(Option<Duration>),
     /// The link is gone; the notifications say the rest.
@@ -732,16 +733,18 @@ impl DaemonEvents {
                 // Both waits are cancel-safe: whichever loses keeps its
                 // message for the next call.
                 Some(stalls) => tokio::select! {
-                    notification = self.notifications.recv() => Next::Notification(notification),
+                    notification = self.notifications.recv() => {
+                        Next::Notification(notification.map(Box::new))
+                    }
                     changed = stalls.changed() => match changed {
                         Ok(()) => Next::Stalled(*stalls.borrow_and_update()),
                         Err(_) => Next::LinkGone,
                     },
                 },
-                None => Next::Notification(self.notifications.recv().await),
+                None => Next::Notification(self.notifications.recv().await.map(Box::new)),
             };
             let notification = match next {
-                Next::Notification(Some(notification)) => notification,
+                Next::Notification(Some(notification)) => *notification,
                 Next::Notification(None) => {
                     self.job_changes.close_channel();
                     self.browser_watches.close();
@@ -1181,15 +1184,19 @@ impl PromptKey {
 /// surfaces a session's `ui` tool shows (`surface.rs`), so it also asks for
 /// `surfaces: drawn`: a session it opens has the tool, and every attach
 /// counts it among the clients a waiting `ui` call can be answered in.
-/// The input card masks a secret an MCP server reads, so it asks for
-/// `secret_asks: shown` too: a session it opens may ask the user for one.
-/// An attach leaves that as the session's opener set it.
+/// It asks for `secret_asks: shown`, which only a Rho before 3.16 reads:
+/// there an MCP server's secret ask shows in the masked input card. Rho
+/// 3.16's `request_secret` replaced those asks, and rho-ui doesn't draw its
+/// ask yet, so it leaves `session_secret_asks` unsupported: a session it
+/// opens on Rho 3.16 can't ask for a secret. An attach leaves both as the
+/// session's opener set them.
 fn session_setup() -> rho_protocol::SessionSetup {
     rho_protocol::SessionSetup {
         idle_wake: IdleWake::Turn,
         sign_in: SignIn::Later,
         surfaces: rho_protocol::Surfaces::Drawn,
         secret_asks: rho_protocol::SecretAsks::Shown,
+        session_secret_asks: rho_protocol::SecretAsks::Unsupported,
         ..Default::default()
     }
 }
@@ -1918,7 +1925,10 @@ impl Daemon {
     /// Applies `change` to session `id`'s settings, returning all of them as
     /// they stand now. Changing one setting can move others (a new model has
     /// different reasoning levels or fast mode). While a turn runs, the daemon
-    /// applies the change, and answers, once the turn ends.
+    /// applies the change, and answers, once the turn ends. A new model for
+    /// a session with a reply since its first turn or its last handoff
+    /// hands it off first, and answers once the handoff ends: with an
+    /// error, the session on its model, if it failed or was cancelled.
     ///
     /// # Errors
     ///

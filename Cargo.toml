@@ -59,7 +59,9 @@ rust-version = "1.100"
 # (`rho/session/background/ended`, the `ended_background` feature).
 # 1.15 lists the agents a session loads and changes their model overrides
 # and the user's agent files (`rho/agents/*`), for Settings → Agents.
-rho-protocol = "1.15.0"
+# 1.16 hands a session off to another model as a summary
+# (`SessionEvent::Handoff`, `TreeRowContent::Handoff`).
+rho-protocol = "1.16.0"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.12.0", features = ["syntect"] }
 
