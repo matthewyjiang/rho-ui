@@ -626,17 +626,25 @@ fn folder_field(
     )
 }
 
-/// What a link's head says: its two machines, then how it is doing.
+/// What a link's head says: its two machines, then how it is doing, each
+/// state once: the chip's words and "Up since …" while it is up, "Asleep
+/// since …" or "Unreachable since …" while the far machine is away, else
+/// the chip's words alone.
 fn head(link: &Linked, mesh: &Mesh, labels: &[SharedString; 2], cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let since = match link.state() {
-        LinkState::Online { since, .. } => Some(format!("Up since {}", clock(*since))),
-        _ => link.presence().and_then(Presence::words),
+    let state = match link.state() {
+        LinkState::Online { since, .. } => {
+            format!(
+                "{} · Up since {}",
+                chip_words(link, mesh, cx),
+                clock(*since)
+            )
+        }
+        _ => link
+            .presence()
+            .and_then(Presence::words)
+            .unwrap_or_else(|| chip_words(link, mesh, cx)),
     };
-    let state = std::iter::once(chip_words(link, mesh, cx))
-        .chain(since)
-        .collect::<Vec<_>>()
-        .join(" · ");
     let names = h_flex()
         .gap_2()
         .text_lg()

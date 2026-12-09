@@ -680,6 +680,12 @@ fn a_machine_whose_rho_stopped_is_unreachable_not_asleep() {
             "the link's head: {head:?}"
         );
         assert_eq!(
+            head.as_deref()
+                .map(|says| says.matches("Unreachable").count()),
+            Some(1),
+            "the head says unreachable once: {head:?}"
+        );
+        assert_eq!(
             window.find("grant-kept-mac").label(),
             Some("Kept on mac. Change it once Rho UI reaches mac.")
         );
