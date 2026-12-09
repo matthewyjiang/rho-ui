@@ -28,6 +28,13 @@ const TITLE: &str = "Deploy the KUKA policy through the XR trajectory pipeline";
 /// (`TITLE_LEAST_CHARS` in `title_bar.rs`).
 const TITLE_KEEPS: f32 = 20.;
 
+/// The least the bar holds such a title to, in px at a 16 px rem: those
+/// characters at their average width and the ellipsis (`CHAR_REMS` and
+/// `ELLIPSIS_REMS` in `title_bar.rs`), less a pixel for rounding. A font
+/// wider than that average, as Windows' is (548 px for the title whole,
+/// where Linux's is 436), fits fewer characters in it.
+const TITLE_LEAST: f32 = (TITLE_KEEPS * 0.48 + 1.) * 16. - 1.;
+
 /// The least the project names take, in px at a 16 px rem: their stub of 4
 /// characters and the ellipsis (`STUB_CHARS`, `CHAR_REMS` and
 /// `ELLIPSIS_REMS` in `title_bar.rs`), with a pixel for rounding.
@@ -64,8 +71,6 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
     let names_whole = width(&mut ui, "title-project-names");
     let title_whole = width(&mut ui, "title-text");
     let pill_whole = width(&mut ui, "title-pr");
-    let chars = f32::from(u8::try_from(TITLE.chars().count()).expect("a short title"));
-    let title_least = title_whole * TITLE_KEEPS / chars;
     for (window_width, name, step) in WIDTHS {
         resize(&mut ui, window_width);
         if step == Step::Bare {
@@ -94,8 +99,8 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
             "{name}: the names ({names} of {names_whole}) give way at least twice as hard as the title ({title} of {title_whole})"
         );
         assert!(
-            title >= title_least,
-            "{name}: the title keeps {TITLE_KEEPS} characters, {title_least} px: {title}"
+            title >= TITLE_LEAST,
+            "{name}: the title keeps about {TITLE_KEEPS} characters, {TITLE_LEAST} px: {title}"
         );
         if step == Step::Compact {
             // The pill has its eye.
