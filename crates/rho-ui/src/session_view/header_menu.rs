@@ -68,17 +68,20 @@ impl SessionView {
 
     /// What `surface`'s item says, or `None` while the session has none
     /// of it: Agents only once the sidebar lists a child of the session,
-    /// and Background work only while some runs or ended without the model
-    /// given its result yet, saying how many run.
+    /// and Background work only while the session has some, running or
+    /// ended (so ended work's details stay in reach), counting what runs.
     fn menu_label(&self, surface: Surface) -> Option<SharedString> {
         match surface {
             Surface::Agents if !self.has_children => None,
             Surface::Background => {
-                let mut work = listed_background(self.session.background()).peekable();
-                work.peek()?;
-                let running = work
+                // What the surface lists: the work that runs, and what
+                // ended, which holds all that stopped running.
+                let running = listed_background(self.session.background())
                     .filter(|work| work.status() == BackgroundStatus::Running)
                     .count();
+                if running == 0 {
+                    listed_background(self.session.ended_background()).next()?;
+                }
                 Some(match running {
                     0 => surface.label().into(),
                     n => format!("{} · {n} running", surface.label()).into(),

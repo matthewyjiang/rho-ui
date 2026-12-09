@@ -9,7 +9,8 @@ use super::*;
 /// followed nothing shows that work once it attaches, newest first: a
 /// process that ran as the daemon stopped as ended, how unknown. A daemon
 /// that no longer keeps older ended work says so under the list, in the
-/// title bar's ended work and the panel's Background tab.
+/// title bar's ended work and the panel's Background tab, which the ⋯ menu
+/// offers while the session has ended work, nothing running.
 #[test]
 fn work_that_ended_while_away_shows_once_the_session_attaches() {
     let mut ui = Harness::start("ended-away", Script::default());
@@ -53,29 +54,19 @@ fn work_that_ended_while_away_shows_once_the_session_attaches() {
     ui.shot("history");
     ui.act(|window, cx| window.press("escape", cx));
 
-    // Work the model has had the result of leaves Background work out of
-    // the ⋯ menu; a workflow brings it back, and the panel's tab shows the
-    // ended work too.
+    // With nothing running, the ⋯ menu still offers Background work, with
+    // no count, and it opens the ended work in the panel.
+    ui.toggle_panel_key();
     ui.click("session-menu");
     ui.wait_until("the ⋯ menu", |window, _, _| {
         !menu_labels(window).is_empty()
     });
+    ui.shot("menu");
     ui.act(|window, _| {
         let labels = menu_labels(window);
-        assert!(
-            !labels
-                .iter()
-                .any(|label| label.starts_with("Background work")),
-            "{labels:?}"
-        );
+        assert!(labels.contains(&"Background work".to_owned()), "{labels:?}");
     });
-    ui.act(|window, cx| window.press("escape", cx));
-    ui.fake().start_workflow(&s1);
-    ui.wait_until("the workflow", |window, _, _| {
-        is_visible(window, "background-0")
-    });
-    ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Background work · 1 running");
+    click_menu_item(&mut ui, "Background work");
     ui.wait_until("the panel's ended work", |window, _, _| {
         is_visible(window, "panel-ended-1") && is_visible(window, "panel-ended-dropped")
     });
