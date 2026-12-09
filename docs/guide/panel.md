@@ -73,7 +73,7 @@ The GitHub pull request for the session's branch, and any you link to the sessio
 - **Link** follows other PRs too. Paste a URL, `owner/name#N`, or a number in the session's repository. Links are kept by the session's Rho, so they follow the session to any Rho UI. The PRs the session's agent links or watches are linked too, marked **watched** while the agent waits on them.
 - **One tab holds all of a session's PRs.** It opens on the branch's PR, or the one linked last when the branch has none, and stays on the PR you're reading until you switch or unlink it, even as the agent links more. The menu on the PR's name switches between them. Closing the tab only closes it. **Unlink** is the only thing that unlinks a PR, and it ends the agent's watch on it.
 - **Marks elsewhere can lag.** Away from its tab, Rho reads a PR every 5 minutes, so the PR mark on a session's sidebar row and title bar can trail GitHub by that long.
-- **A watched PR keeps its session going.** While the agent watches a PR, Rho wakes the session when the PR changes: its row says **Watching** where it would say Done, and the title bar's mark says **watched**, or shows an eye where the pane is narrow. See [Sessions](./sessions#pinned-snoozed-and-settled).
+- **A watched PR keeps its session going.** While the agent watches a PR, Rho wakes the session when the PR changes: its row says **Watching** where it would say Done, and the title bar's mark says **watched**, or shows an eye where the pane is narrow. See [Done, Waiting and Watching](./session-status).
 
 ## Context
 

@@ -30,7 +30,7 @@ mkdir -p ~/.local/bin && ln -s "$(command -v rho)" ~/.local/bin/rho
 
 ## Your first session
 
-Press <kbd>Ctrl</kbd>+<kbd>N</kbd> (<kbd>Cmd</kbd>+<kbd>N</kbd> on macOS) and pick a project. The folders in `$RHO_HOME/projects` are listed already; add any other folder you work in, or pick **No project** for work that belongs to none. Then type what you want done. [Sessions](./sessions) covers projects, worktrees and attachments; [Steering a turn](./steering) and [Background work](./background-work) cover what happens while a turn runs.
+Press <kbd>Ctrl</kbd>+<kbd>N</kbd> (<kbd>Cmd</kbd>+<kbd>N</kbd> on macOS) and pick a project. The folders in `$RHO_HOME/projects` are listed already; add any other folder you work in, or pick **No project** for work that belongs to none. Then type what you want done. [Projects](./projects), [Worktrees](./worktrees) and [Attachments](./attachments) cover what a session starts with; [Steering a turn](./steering) and [Background work](./background-work) cover what happens while a turn runs.
 
 To work on another machine, add it in **Settings → Machines**: see [Remote machines](./machines).
 

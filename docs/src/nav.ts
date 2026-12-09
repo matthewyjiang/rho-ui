@@ -10,14 +10,20 @@ export const sidebar = [
     ],
   },
   {
-    label: 'Use Rho UI',
+    label: 'Sessions',
     collapsed: true,
     items: [
-      { label: 'Sessions', slug: 'guide/sessions' },
+      { label: 'How sessions run', slug: 'guide/sessions' },
+      { label: 'Active, snoozed and settled', slug: 'guide/session-list' },
+      { label: 'Done, Waiting and Watching', slug: 'guide/session-status' },
+      { label: 'Notifications', slug: 'guide/notifications' },
+      { label: 'Projects', slug: 'guide/projects' },
+      { label: 'No project', slug: 'guide/no-project' },
+      { label: 'Worktrees', slug: 'guide/worktrees' },
+      { label: 'Attachments', slug: 'guide/attachments' },
+      { label: 'Commands and skills', slug: 'guide/commands' },
+      { label: 'Claude Code and Antigravity', slug: 'guide/runtimes' },
       { label: 'Switching models', slug: 'guide/switching-models' },
-      { label: 'The right panel', slug: 'guide/panel' },
-      { label: 'Remote machines', slug: 'guide/machines' },
-      { label: 'In a browser', slug: 'guide/browser' },
     ],
   },
   {
@@ -32,6 +38,15 @@ export const sidebar = [
       { label: 'Images, diagrams and forms', slug: 'guide/replies' },
       { label: 'Find and search', slug: 'guide/find' },
       { label: 'Long sessions', slug: 'guide/long-sessions' },
+    ],
+  },
+  {
+    label: 'Use Rho UI',
+    collapsed: true,
+    items: [
+      { label: 'The right panel', slug: 'guide/panel' },
+      { label: 'Remote machines', slug: 'guide/machines' },
+      { label: 'In a browser', slug: 'guide/browser' },
     ],
   },
   {
