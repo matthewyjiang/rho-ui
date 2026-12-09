@@ -7,7 +7,7 @@ use gpui_kit::{App, Entity, ScrollHandle, SharedString, Subscription, WeakEntity
 use super::{
     agents::AgentsSurface, brief::BriefSurface, browser::BrowserSurface, context::ContextSurface,
     diff::DiffSurface, files::FilesSurface, history::HistorySurface, hooks::HooksSurface,
-    pull_request::PullRequestSurface, tab_mark::TabSpots, terminal::TerminalTab, Surface,
+    pull_request::PullRequestSurface, tab_mark::TabSpots, terminal::TerminalTab, Home, Surface,
 };
 use rho_ui_core::Kind;
 
@@ -150,7 +150,7 @@ pub(super) struct TabSet {
     next_terminal: u32,
     /// The number the next side chat's tab gets.
     next_side_chat: u32,
-    /// The session's own kind: a lead alone offers [`Surface::LEAD`], and
+    /// The session's own kind: a lead alone lists its own ([`Surface::home`]), and
     /// Agents and Brief open as a lead's is decided. `None` until its agent is known,
     /// which may be after the set is made; decided once, so tabs the user
     /// closed stay closed.
@@ -198,25 +198,26 @@ impl TabSet {
         self.tabs.iter().position(|tab| tab.key() == key)
     }
 
-    /// The session's kind as its view knows it now, for [`Self::kind`]:
-    /// `None` while its agent isn't known. A lead's subagent or side chat
-    /// is no lead itself ([`SessionView::kind`]).
+    /// The session's kind as its view knows it now, for [`Self::kind`]
+    /// ([`SessionView::own_kind`]).
     pub(super) fn known_kind(&self, cx: &App) -> Option<Kind> {
-        let view = self.view.upgrade()?;
-        let view = view.read(cx);
-        if view.parent().is_some() {
-            Some(Kind::Session)
-        } else {
-            view.agent_kind()
-        }
+        self.view.upgrade()?.read(cx).own_kind()
     }
 
-    /// The surfaces + and the list offer, each with why the session can't
-    /// show it right now if it can't ([`Self::unavailable_now`]): those that
-    /// open many, and those without a tab; Side chat while the session can
-    /// start one ([`SessionView::side_chat_refusal`]); [`Surface::LEAD`]
-    /// for a lead alone; none whose capability the session's runtime lacks
-    /// ([`Self::lacks`]).
+    /// The kind the panel lists surfaces for: the session's own once
+    /// decided, else a plain session's.
+    pub(super) fn panel_kind(&self) -> Kind {
+        self.kind.unwrap_or(Kind::Session)
+    }
+
+    /// The surfaces + and the list offer, in [`Surface::ALL`]'s order, each
+    /// with why the session can't show it right now if it can't
+    /// ([`Self::unavailable_now`]): a lead's own for a lead, then the work
+    /// surfaces ([`Surface::home`]); those that open many, and those
+    /// without a tab; Side chat while the session can start one
+    /// ([`SessionView::side_chat_refusal`]); none whose capability the
+    /// session's runtime lacks ([`SessionView::lacks`]). The session
+    /// header's ⋯ menu opens the rest ([`Surface::in_menu`]).
     pub(super) fn openable(
         &self,
         workspaces: &Workspaces,
@@ -226,10 +227,10 @@ impl TabSet {
             .view
             .upgrade()
             .is_some_and(|view| view.read(cx).side_chat_refusal().is_none());
-        let lead = self.kind == Some(Kind::Lead);
+        let kind = self.panel_kind();
         Surface::ALL
             .into_iter()
-            .filter(|surface| lead || !Surface::LEAD.contains(surface))
+            .filter(|surface| matches!(surface.home(kind), Some(Home::Lead | Home::Work)))
             .filter(|surface| self.lacks(*surface, cx).is_none())
             .filter(|surface| match surface {
                 Surface::SideChat => side_chats,
@@ -275,10 +276,10 @@ impl TabSet {
         None
     }
 
-    /// Why the session's runtime can't serve `surface` ([`Surface::needs`]).
+    /// Why the session's runtime can't serve `surface`
+    /// ([`SessionView::lacks`]).
     fn lacks(&self, surface: Surface, cx: &App) -> Option<SharedString> {
-        let view = self.view.upgrade()?;
-        view.read(cx).unavailable(surface.needs()?)
+        self.view.upgrade()?.read(cx).lacks(surface)
     }
 
     /// The key a new tab of `surface` gets.

@@ -20,7 +20,9 @@
 //! time the browser runs ([`RightPanel::offer_browser`]). Hooks shows the hooks
 //! the session runs and reloads them. History shows the session's
 //! conversation tree, and moves along it. With none open, the panel lists the
-//! surfaces to open; + in the header opens a menu of the rest. Each
+//! work surfaces (Files, Browser, Changes, Terminal, Side chat), under a
+//! lead's own Agents and Brief, and + in the header offers those not open;
+//! the title bar's ⋯ menu opens the rest ([`Surface::in_menu`]). Each
 //! session has its own tabs ([`TabSet`]): switching sessions switches
 //! tabs, and a session's first time on screen it has none, but a lead's
 //! has Agents and Brief, Agents showing. Any other session's Agents opens
@@ -59,6 +61,7 @@ use gpui_kit::component::{
     list::ListItem,
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
+    separator::Separator,
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName,
     InteractiveElementExt as _, Selectable as _, Sizable as _, Size,
@@ -161,25 +164,51 @@ pub(crate) enum Surface {
 }
 
 impl Surface {
-    /// Every surface, in the order the panel lists them: Agents and a
-    /// lead's own first.
+    /// Every surface, in the order the panel and the ⋯ menu list them: a
+    /// lead's own, then the work surfaces, then the menu's.
     const ALL: [Surface; 12] = [
         Surface::Agents,
         Surface::Brief,
         Surface::Files,
-        Surface::Terminal,
         Surface::Browser,
-        Surface::SideChat,
         Surface::Diff,
+        Surface::Terminal,
+        Surface::SideChat,
         Surface::PullRequest,
         Surface::Background,
         Surface::Context,
-        Surface::Hooks,
         Surface::History,
+        Surface::Hooks,
     ];
 
-    /// A lead's own surfaces, which no other session offers.
-    const LEAD: [Surface; 1] = [Surface::Brief];
+    /// Where a session of `kind` offers the surface: `None` where it has
+    /// none, as Brief for any session but a lead.
+    fn home(self, kind: Kind) -> Option<Home> {
+        let lead = kind == Kind::Lead;
+        match self {
+            Surface::Agents if lead => Some(Home::Lead),
+            Surface::Brief => lead.then_some(Home::Lead),
+            Surface::Files
+            | Surface::Browser
+            | Surface::Diff
+            | Surface::Terminal
+            | Surface::SideChat => Some(Home::Work),
+            Surface::Agents
+            | Surface::PullRequest
+            | Surface::Background
+            | Surface::Context
+            | Surface::History
+            | Surface::Hooks => Some(Home::Menu),
+        }
+    }
+
+    /// The surfaces the title bar's ⋯ menu opens for a session of
+    /// `kind` ([`Home::Menu`]).
+    pub(crate) fn in_menu(kind: Kind) -> impl Iterator<Item = Surface> {
+        Self::ALL
+            .into_iter()
+            .filter(move |surface| surface.home(kind) == Some(Home::Menu))
+    }
 
     /// The surface's part of its elements' IDs.
     fn id(self) -> &'static str {
@@ -199,10 +228,10 @@ impl Surface {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Surface::Background => "Background work",
-            Surface::Diff => "Diff",
+            Surface::Diff => "Changes",
             Surface::Files => "Files",
             Surface::PullRequest => "Pull request",
             Surface::Terminal => "Terminal",
@@ -216,11 +245,11 @@ impl Surface {
         }
     }
 
-    fn icon(self) -> Lucide {
+    pub(crate) fn icon(self) -> Lucide {
         match self {
             Surface::Background => Lucide::ListChecks,
             Surface::Diff => Lucide::FileDiff,
-            Surface::Files => Lucide::FolderTree,
+            Surface::Files => Lucide::Folder,
             Surface::PullRequest => Lucide::GitPullRequest,
             Surface::Terminal => Lucide::SquareTerminal,
             Surface::Browser => Lucide::Globe,
@@ -244,7 +273,7 @@ impl Surface {
     /// one whose runtime can't is left out of + and the surface list
     /// ([`TabSet::openable`]) and refused if asked for directly
     /// ([`TabSet::refused`]).
-    fn needs(self) -> Option<Capability> {
+    pub(crate) fn needs(self) -> Option<Capability> {
         match self {
             Surface::SideChat => Some(Capability::SideChat),
             Surface::History => Some(Capability::Rewind),
@@ -260,6 +289,17 @@ impl Surface {
             | Surface::Brief => None,
         }
     }
+}
+
+/// Where a session offers a surface ([`Surface::home`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Home {
+    /// A lead's own, listed in the panel above the work surfaces.
+    Lead,
+    /// Listed in the panel, and offered by + while it has no tab.
+    Work,
+    /// Opened from the title bar's ⋯ menu.
+    Menu,
 }
 
 /// A shortcut for terminal tabs and splits, after Ghostty's, and the action
@@ -288,12 +328,12 @@ pub(crate) enum PanelRequest {
     BrowserTab(String),
     /// A page, in a new tab of the session's browser, from a link.
     Page(String),
-    /// The output of the background process a row opened.
-    Background,
-    /// The session's context, from the context ring in its composer.
-    Context,
     /// A file of the session's folder or added directories, from a link.
     File(Located),
+    /// A surface: from the title bar's ⋯ menu; Background for the
+    /// output of the process a row opened; Context from the context ring
+    /// in the composer, which reads it again if it was open.
+    Surface(Surface),
 }
 
 /// Whether a surface is on screen.
@@ -1036,9 +1076,11 @@ impl RightPanel {
                 let url = url.clone();
                 self.in_browser(window, cx, |browser, cx| browser.open_page(url, cx));
             }
-            PanelRequest::Background => self.show_background(window, cx),
-            PanelRequest::Context => self.show_context(window, cx),
             PanelRequest::File(located) => self.show_file(located, window, cx),
+            PanelRequest::Surface(Surface::Context) => self.show_context(window, cx),
+            &PanelRequest::Surface(surface) => {
+                self.open(surface, window, cx);
+            }
         }
     }
 
@@ -1057,15 +1099,6 @@ impl RightPanel {
             browser.clone().update(cx, act);
         }
         self.show(key, cx);
-    }
-
-    /// Shows the Background surface of the session on screen, opening its
-    /// tab if it wasn't, as a background process's row asks to show the
-    /// process's output there.
-    fn show_background(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
-        if let Some(key) = self.tab_for(Surface::Background, window, cx) {
-            self.show(key, cx);
-        }
     }
 
     /// Shows the Context surface of the session on screen, as its
@@ -1508,8 +1541,12 @@ impl RightPanel {
         mut menu: PopupMenu,
         view: &WeakEntity<Self>,
         openable: &[(Surface, Option<SharedString>)],
+        kind: Kind,
     ) -> PopupMenu {
-        for (surface, refused) in openable {
+        for (ix, (surface, refused)) in openable.iter().enumerate() {
+            if starts_work(openable, ix, kind) {
+                menu = menu.separator();
+            }
             let (surface, view) = (*surface, view.clone());
             menu = menu.item(
                 PopupMenuItem::new(surface.label())
@@ -1652,6 +1689,7 @@ impl RightPanel {
         }
         let cx = &*cx;
         let openable = set.map_or_default(|set| set.openable(self.workspaces.read(cx), cx));
+        let kind = set.map_or(Kind::Session, TabSet::panel_kind);
         let offers_more = set.is_some_and(|set| set.active.is_some()) && !openable.is_empty();
         // Greyed when it offers nothing it can open, as at the terminals'
         // limit with every other surface open, saying why.
@@ -1700,7 +1738,7 @@ impl RightPanel {
                             .disabled(refused.is_some())
                             .tooltip(refused.unwrap_or_else(|| "Open a surface".into()))
                             .dropdown_menu(move |menu, _, _| {
-                                Self::surface_menu(menu, &menu_view, &openable)
+                                Self::surface_menu(menu, &menu_view, &openable, kind)
                             })
                     }))
                     .child(
@@ -1718,11 +1756,18 @@ impl RightPanel {
             })
     }
 
-    /// The surfaces `set` can open, centered.
+    /// The surfaces `set` can open, centered: a lead's own over the work
+    /// surfaces.
     fn render_list(&self, set: &TabSet, cx: &Context<'_, Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let row = |id: SharedString, icon: Lucide, label: &'static str| {
-            ListItem::new(id)
+        let openable = set.openable(self.workspaces.read(cx), cx);
+        let mut rows = Vec::new();
+        for (ix, &(surface, ref refused)) in openable.iter().enumerate() {
+            if starts_work(&openable, ix, set.panel_kind()) {
+                rows.push(Separator::horizontal().my_1().into_any_element());
+            }
+            let label = surface.label();
+            let row = ListItem::new(SharedString::from(format!("open-surface-{}", surface.id())))
                 .accessibility_label(label)
                 .px_2()
                 .py_1()
@@ -1731,30 +1776,21 @@ impl RightPanel {
                 .child(
                     h_flex()
                         .gap(space::SIBLING)
-                        .child(Icon::new(icon).small().flex_shrink_0())
+                        .child(Icon::new(surface.icon()).small().flex_shrink_0())
                         .child(div().flex_1().min_w_0().truncate().child(label)),
-                )
-        };
-        let open =
-            set.openable(self.workspaces.read(cx), cx)
-                .into_iter()
-                .map(|(surface, refused)| {
-                    let row = row(
-                        format!("open-surface-{}", surface.id()).into(),
-                        surface.icon(),
-                        surface.label(),
-                    );
-                    match refused {
-                        Some(why) => row
-                            .disabled(true)
-                            .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)),
-                        None => row.on_click(cx.listener(move |this, _, window, cx| {
-                            this.change_tabs(window, cx, |this, window, cx| {
-                                this.open(surface, window, cx)
-                            });
-                        })),
-                    }
-                });
+                );
+            let row = match refused.clone() {
+                Some(why) => row
+                    .disabled(true)
+                    .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)),
+                None => row.on_click(cx.listener(move |this, _, window, cx| {
+                    this.change_tabs(window, cx, |this, window, cx| {
+                        this.open(surface, window, cx)
+                    });
+                })),
+            };
+            rows.push(row.into_any_element());
+        }
         v_flex()
             .id("panel-surface-list")
             .test_support()
@@ -1762,7 +1798,7 @@ impl RightPanel {
             .items_center()
             .justify_center()
             .px_4()
-            .child(v_flex().w_full().max_w(rems(18.)).gap_0p5().children(open))
+            .child(v_flex().w_full().max_w(rems(18.)).gap_0p5().children(rows))
     }
 
     /// What `tab`'s surface shows of `set`'s session.
@@ -1786,6 +1822,13 @@ impl RightPanel {
             Tab::SideChat { view, .. } => view.clone().into_any_element(),
         }
     }
+}
+
+/// Whether the work surfaces start at `ix` of `openable`, a session of
+/// `kind`'s, after a lead's own, where a line parts the two.
+fn starts_work(openable: &[(Surface, Option<SharedString>)], ix: usize, kind: Kind) -> bool {
+    let lead = |ix: usize| openable[ix].0.home(kind) == Some(Home::Lead);
+    ix > 0 && lead(ix - 1) && !lead(ix)
 }
 
 /// The daemon `view` follows its session on now, and the session: one view

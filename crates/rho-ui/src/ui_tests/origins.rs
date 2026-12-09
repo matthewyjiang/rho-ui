@@ -11,7 +11,7 @@ use rho_ui_core::{
     Entry, Origin, RhoNotice, RunState, Session, SessionId,
 };
 
-use super::{click_label, is_visible, Harness};
+use super::{is_visible, open_from_menu, Harness};
 use crate::transcript::moves::{Move, MoveKind};
 
 const PR_READY: &str =
@@ -214,8 +214,7 @@ fn several_in_a_row(ui: &mut Harness) {
 /// would go out as the person's own.
 fn no_edit_from_history(ui: &mut Harness, pr: &str) {
     ui.toggle_panel_key();
-    ui.click("panel-surfaces");
-    click_label(ui, "History");
+    open_from_menu(ui, "History");
     let row: &'static str = format!("history-row-{pr}").leak();
     ui.wait_until("the message's row", |window, _, _| is_visible(window, row));
     ui.click(row);

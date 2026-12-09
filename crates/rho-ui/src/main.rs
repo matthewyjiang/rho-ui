@@ -201,7 +201,6 @@ gpui_kit::assets::icon_assets!(
         MessageCircleQuestionMark,
         SkipForward,
         FileDiff,
-        FolderTree,
         FolderPlus,
         Columns2,
         Rows2,

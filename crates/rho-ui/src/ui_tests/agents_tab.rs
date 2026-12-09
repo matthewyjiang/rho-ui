@@ -68,8 +68,7 @@ fn a_sessions_agents_open_with_its_first_agent() {
     });
     ui.shot("finished");
 
-    ui.click("panel-surfaces");
-    click_label(&mut ui, "Background work");
+    open_from_menu(&mut ui, "Background work");
     let ended = ui.session().ended_background().to_vec();
     assert!(
         ended

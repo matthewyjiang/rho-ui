@@ -201,7 +201,7 @@ fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
     let path = || file.absolute.clone();
     let mut entries = vec![item(
         "Open in Files panel",
-        Lucide::FolderTree,
+        Lucide::Folder,
         PanelRequest::File(file.located.clone()),
     )];
     if desktop::OPENS_FILES {
