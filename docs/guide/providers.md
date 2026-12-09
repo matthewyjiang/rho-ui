@@ -1,0 +1,20 @@
+---
+title: Providers and sign-in
+---
+
+Sign-ins belong to each machine's Rho, and reach its sessions at once.
+
+- **Keys from the environment**, such as `ANTHROPIC_API_KEY`, count as signed in but can't be changed or signed out in Rho UI.
+- **Account logins on a remote machine** use a device code, which works from any browser, where the provider offers one.
+- **Sign-ins made in a terminal** show the next time Settings opens.
+- **A sign-out made elsewhere** shows only once a turn fails because of it. A session whose model isn't signed in still opens, and a message sent before you sign in fails, saying why.
+- **In first-run setup, a server you run**, such as Ollama, is set up by its address, and its API key if it takes one. Rho UI writes the address to that machine's `config.toml` (`[providers.ollama]`) before it asks the server for its models, so it stays there even if the server didn't answer.
+- **A provider that takes neither a sign-in nor an address** isn't offered in first-run setup. Choose its model in Rho's terminal UI.
+
+## Model lists
+
+Model lists are fetched from each provider when you sign in, so a model released later doesn't show anywhere until you refresh them, from **Models** in Settings or from a model search that finds nothing. A refresh uses the sign-ins of the machine it runs on and also reloads the models.dev catalog of model names and limits. When a provider's fetch fails, Rho keeps the list it had.
+
+## The credential store
+
+Rho keeps sign-ins in the OS keyring or in a file in Rho's home, and Settings can switch between them. A daemon started over ssh often can't reach the Secret Service on Linux, so a remote machine may need the file store. `RHO_CREDENTIAL_STORE` in Rho's environment overrides the choice.

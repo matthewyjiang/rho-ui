@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "docs:dev": "astro dev --root docs",
-    "docs:build": "astro build --root docs && node docs/check-urls.mjs",
+    "docs:build": "astro build --root docs && node docs/check-urls.mjs && node docs/check-guide.mjs",
     "docs:preview": "astro preview --root docs"
   },
   "devDependencies": {

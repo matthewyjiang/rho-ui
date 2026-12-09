@@ -5,8 +5,12 @@ export const sidebar = [
   {
     label: 'Start',
     items: [
-      { label: 'Install', slug: 'guide/install' },
       { label: 'Getting started', slug: 'guide/getting-started' },
+      { label: 'Install', slug: 'guide/install' },
+      { label: 'Install by hand', slug: 'guide/install-by-hand' },
+      { label: 'Requirements', slug: 'guide/requirements' },
+      { label: 'Updating Rho UI', slug: 'guide/update-rho-ui' },
+      { label: 'Updating Rho', slug: 'guide/update-rho' },
     ],
   },
   {
@@ -76,12 +80,25 @@ export const sidebar = [
     ],
   },
   {
-    label: 'Reference',
+    label: 'Settings',
     collapsed: true,
     items: [
       { label: 'Settings', slug: 'guide/settings' },
+      { label: 'Appearance', slug: 'guide/appearance' },
+      { label: 'Custom themes', slug: 'guide/custom-themes' },
+      { label: 'Providers and sign-in', slug: 'guide/providers' },
+      { label: 'GitHub and gh', slug: 'guide/github' },
+      { label: 'The daemon', slug: 'guide/daemon' },
+    ],
+  },
+  {
+    label: 'Reference',
+    collapsed: true,
+    items: [
       { label: 'Keyboard shortcuts', slug: 'guide/keys' },
       { label: 'Rho versions', slug: 'guide/versions' },
+      { label: 'Where things are kept', slug: 'guide/files' },
+      { label: 'Troubleshooting', slug: 'guide/troubleshooting' },
     ],
   },
   {

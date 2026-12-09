@@ -1,0 +1,13 @@
+---
+title: Updating Rho UI
+---
+
+A release build checks GitHub for a newer release when it starts, then hourly, and lists it under **Updates**, in the sidebar and in **Settings → About**, with each machine's Rho. Updating runs that release's install script over the running Rho UI, in the folder it's in, so it needs `curl` on Linux and macOS. Running the install script again updates Rho UI too.
+
+- **Rho UI and Rho update together.** Rho UI installs everything you leave checked. Each machine's Rho restarts into its update once nothing would be cut short, and Rho UI restarts into its own last, 5 seconds after every install ends.
+- **Text you haven't sent is lost** in the restart. Your sessions keep running in the daemon.
+- **Not now** puts off the restart until you choose it. An update that fails, or a machine that doesn't come back, holds off Rho UI's restart until it's fixed, or you restart Rho UI yourself.
+- **A machine whose Rho is older** than the one this release was built against is listed with Rho UI, to update together. You can leave it out, but some of Rho UI won't work there until it's updated, and its row says so. If that Rho isn't out yet, Rho UI's row says which machines can't get it.
+- **Only a release laid out as the install script lays it out updates itself**, including one you [installed by hand](./install-by-hand): `rho-ui` (`rho-ui.exe`) on Linux and Windows, `Rho.app` on macOS. A renamed copy and a build from source never do. On macOS an update also links `rho-ui` into `~/.local/bin`, or into `RHO_UI_INSTALL_DIR` if that's set where Rho UI runs.
+
+Rho updates on its own track: see [Updating Rho](./update-rho).

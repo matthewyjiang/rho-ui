@@ -20,7 +20,7 @@ Rho UI has its own ssh client, the same on every OS. It follows your ssh config 
 
 ## What the machine needs
 
-- **Rho 3.1 or later**, whose `rho daemon status --json` names its socket. Rho UI offers to install Rho where it's missing. Its files, git and `gh` need Rho 3.11 (see [Requirements](./install#requirements)).
+- **Rho 3.1 or later**, whose `rho daemon status --json` names its socket. Rho UI offers to install Rho where it's missing. Its files, git and `gh` need Rho 3.11 (see [Requirements](./requirements)).
 - **Unix socket forwarding in sshd.** `AllowStreamLocalForwarding no` or `DisableForwarding yes` in `sshd_config` blocks Rho UI.
 - **A login shell that takes `-l -c`.** bash, zsh, fish and sh do; csh and tcsh may not.
 - **Lingering under systemd.** Where `KillUserProcesses=yes`, the daemon dies with Rho UI's ssh connection. Run `loginctl enable-linger` there.
