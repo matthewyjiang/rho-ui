@@ -2,7 +2,7 @@
 title: Switching models
 ---
 
-A model or permission change made while a turn runs applies when the turn ends. A session's runtime never changes. It stays on Claude Code, Antigravity or Rho's own loop for its whole life (see [Claude Code and Antigravity](./sessions#claude-code-and-antigravity)).
+A model or permission change made while a turn runs applies when the turn ends. A session's runtime never changes. It stays on Claude Code, Antigravity or Rho's own loop for its whole life (see [Claude Code and Antigravity](./runtimes)).
 
 ## Reasoning another provider wrote
 

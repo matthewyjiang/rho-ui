@@ -1,0 +1,9 @@
+---
+title: Commands and skills
+---
+
+Type `/` at the start of a message, or `$` anywhere, to complete the session's commands and skills: Rho's own commands, prompt templates, MCP prompts, workflows and agents.
+
+- **Commands Rho's terminal UI runs itself**, such as `/model`, aren't offered. Use the composer's footer instead. `/side` and `/btw` still work and start a [side chat](./panel#side-chat).
+- **To run a new session as one of the workspace's agents**, start its first message with `/agent:<name>` and the task.
+- **An MCP prompt** runs as `/mcp:<server>:<name>`, followed by its arguments: everything after the command for a prompt of one argument, else `name=value` words. When its server suggests values for an argument, <kbd>Tab</kbd> takes a suggestion, and <kbd>Enter</kbd> takes one only once you've moved the highlight, so a value you typed yourself sends as it is.

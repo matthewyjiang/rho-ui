@@ -57,10 +57,6 @@ Sign-ins belong to each machine's Rho, and reach its sessions at once.
 - **Model lists** are fetched from each provider when you sign in, so a model released later doesn't show anywhere until you refresh them, from **Models** here or from a model search that finds nothing. A refresh uses the sign-ins of the machine it runs on and also reloads the models.dev catalog of model names and limits. When a provider's fetch fails, Rho keeps the list it had.
 - **The credential store** is the OS keyring or a file in Rho's home, and the page can switch it. A daemon started over ssh often can't reach the Secret Service on Linux, so a remote machine may need the file store. `RHO_CREDENTIAL_STORE` in Rho's environment overrides the choice, and the page then shows the store without a picker.
 
-## Worktrees
-
-**Remove** prunes the worktrees Rho added for sessions, as `rho worktrees prune` does. A worktree can be removed once it is clean, merged into its checkout's current `HEAD`, and its session is idle. Branches are kept.
-
 ## Rho
 
 Rho's own settings, as each machine's daemon describes them, so settings a newer Rho adds show up without a new Rho UI. Depending on the setting, a change applies at once, from the next turn, or to new sessions only; a setting that waits for Rho to restart says so. While `config.toml` doesn't load, Rho keeps the last values that did, and the page shows why. If `config.toml` changed elsewhere since the page read it, Rho refuses the write and the page shows the settings as they are now.
@@ -86,6 +82,7 @@ What each machine's Rho sets up for its sessions: its MCP servers, from `config.
 - **Open sessions keep the hooks they loaded** until they reload their hooks; a change applies to sessions started after it.
 - **An invalid hooks file** stops every hook, the other file's too, until it's fixed. A file that doesn't parse can't be read hook by hook: fix your own with *Edit file…*, which saves only text Rho would load, and a project's in the project.
 - **Running a hook to try it isn't available yet**: Rho has no way to run one outside a session.
+- **A failing MCP server shows by the context ring.** When one of the session's MCP servers needs a key, fails to start, times out, has an invalid config, or is still connecting, a plug mark shows next to the context ring, and its list gives each server's error. Rho UI checks again while servers start and after each turn.
 - **A Rho too old** to list them says so; update Rho on that machine.
 
 ## Plugins
