@@ -93,6 +93,7 @@ mod link_menu;
 mod live;
 mod long_questions;
 mod machine_graph;
+mod machine_links;
 mod machines;
 mod mcp;
 mod message_enter;
@@ -10423,9 +10424,7 @@ fn a_machine_added_in_settings_lists_its_sessions() {
 
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
-    ui.wait_until("the Machines page", |window, _, _| {
-        is_visible(window, "machine-clone-folder-local")
-    });
+    machines::inspect_machine(&mut ui, "local");
     // This machine's clone folder applies as typed, trimmed, and empty
     // means the default, which the field then shows.
     click_label(&mut ui, "Clone folder on local");

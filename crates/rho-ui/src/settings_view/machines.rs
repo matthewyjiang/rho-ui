@@ -1,44 +1,56 @@
-//! The Machines page. A toolbar picks the view of the machines, and adds
-//! a machine, pairs a device or opens settings sync. Under it, that view,
-//! the list in [`list`] or the graph in [`graph`], sits beside an
-//! inspector that is always open, on what [`Inspected`] says: a machine's
-//! settings and paired devices ([`inspector`], [`devices`]), the form to
-//! add one ([`add`]), or settings sync between two machines ([`sync`]).
-//! Adding a machine connects to it at once; removing one drops its
-//! sessions from the sidebar, and they stay on the machine. Which view
-//! the page shows is remembered across runs ([`MachinesView`]).
+//! The Machines page. A toolbar picks the view of the machines, and links
+//! two, adds a machine, pairs a device or opens settings sync. Under it,
+//! that view, the list in [`list`] or the graph in [`graph`], fills the
+//! page until something is selected; then an inspector opens beside the
+//! list, or below the graph, which keeps its size, on what [`Inspected`]
+//! says: a machine's settings and paired devices
+//! ([`inspector`], [`devices`]), a link between two machines and what each
+//! may do on the other ([`link_inspector`]), the form to add one ([`add`]),
+//! or settings sync between two machines ([`sync`]). Adding a machine
+//! connects to it at once; removing one drops its sessions from the
+//! sidebar, and they stay on the machine. Which view the page shows is
+//! remembered across runs ([`MachinesView`]); the graph shows once a
+//! machine's Rho links machines.
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::{ObservedElement, TestSupportExt as _};
 use gpui_kit::component::{
-    button::Button,
+    button::{Button, ButtonVariants as _},
     group_box::GroupBoxVariant,
     h_flex,
     input::{InputEvent, InputState},
+    scroll::ScrollableElement as _,
     setting::{SettingGroup, SettingItem, SettingPage},
-    v_flex, Selectable as _,
+    v_flex, Selectable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, AppContext as _, BorrowAppContext as _, ClickEvent, Context,
-    Entity, Global, InteractiveElement as _, IntoElement as _, ParentElement as _, Rems,
-    SharedString, Styled as _, Subscription, Window,
+    div, point, rems, size, AnyElement, App, AppContext as _, BorrowAppContext as _, ClickEvent,
+    Context, Div, Entity, Global, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Pixels, Rems, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_widgets::graph::{GraphModel, GraphState};
 
 use self::add::AddFields;
 use self::bridge::{forget_token, BridgeFields};
 use self::devices::DeviceFields;
+use self::link_inspector::GrantPickers;
+use self::links::LinkFields;
 use super::{update, SettingsView, CONTROL_REMS};
 use crate::{
-    machines::{self, MachineId, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
+    machines::{self, MachineId, Machines, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
     rho_settings::RhoSettings,
     segmented,
     settings::Settings,
+    sidebar::SidebarView,
     store::{Key, StateDb},
 };
 
 #[cfg(test)]
-pub(crate) use self::graph::{element_id as graph_element_id, Item as GraphItem};
+pub(crate) use self::graph::{
+    element_id as graph_element_id, link_element_id as graph_link_element_id, Item as GraphItem,
+};
 pub(super) use self::sync::SyncFields;
 
 mod add;
@@ -46,25 +58,38 @@ mod bridge;
 mod devices;
 mod graph;
 mod inspector;
+mod link_dialog;
+mod link_inspector;
+mod links;
 mod list;
+mod rename;
 mod rho;
 mod rows;
+mod spread;
 mod sync;
 
 /// The page's own state: what the inspector shows, the graph's state, this
 /// machine's name and clone folder, the machine being added, each remote
-/// machine's fields, and each machine's devices. This machine's name and
+/// machine's fields, each machine's devices and links, and the link
+/// inspector's pickers. This machine's name and
 /// clone folder apply as typed, and follow the settings when another
 /// window changes them, as the view does when another window picks the
 /// other.
 pub(super) struct MachineFields {
-    inspected: Inspected,
+    inspected: Option<Inspected>,
     graph: Entity<GraphState<graph::Item>>,
     local_name: Entity<InputState>,
     local_clone_folder: Entity<InputState>,
     add: AddFields,
     remote: Vec<RemoteFields>,
     devices: DeviceFields,
+    links: LinkFields,
+    pickers: GrantPickers,
+    /// The graph's view, with the inspector below it.
+    view_scroll: ScrollHandle,
+    /// Whether the graph's view scrolls to the inspector, or back to the
+    /// top, as it is next drawn: once what the inspector shows changes.
+    reveal: bool,
     _subscriptions: [Subscription; 4],
 }
 
@@ -77,11 +102,11 @@ enum View {
     Graph,
 }
 
-/// The view the Machines page shows, remembered across runs under
-/// [`Key::MachinesView`] as `list` or `graph`: the list until the user
-/// picks the graph.
+/// The view the Machines page shows, under [`Key::MachinesView`] as `list`
+/// or `graph` once the user picks one. Until then, the graph once a
+/// machine's Rho links machines; the list always while none does.
 pub(crate) struct MachinesView {
-    view: View,
+    picked: Option<View>,
     db: StateDb,
 }
 
@@ -101,35 +126,44 @@ impl MachinesView {
     /// Loads the saved view.
     pub(crate) fn load(db: &StateDb) -> Self {
         let saved = db.get(Key::MachinesView);
-        let view = [View::List, View::Graph]
+        let picked = [View::List, View::Graph]
             .into_iter()
-            .find(|view| saved.as_deref() == Some(view.key()))
-            .unwrap_or(View::List);
+            .find(|view| saved.as_deref() == Some(view.key()));
         Self {
-            view,
+            picked,
             db: db.clone(),
         }
     }
 
-    fn get(cx: &App) -> View {
-        cx.try_global::<Self>().map_or(View::List, |this| this.view)
+    /// The view shown: the list alone until a machine's Rho in `links`
+    /// links machines, then the one picked, the graph by default.
+    fn get(links: &LinkFields, cx: &App) -> View {
+        if !links.any_links_machines(cx) {
+            return View::List;
+        }
+        cx.try_global::<Self>()
+            .and_then(|this| this.picked)
+            .unwrap_or(View::Graph)
     }
 
     /// Shows `view`, and saves it.
     fn set(view: View, cx: &mut App) {
         cx.update_global(|this: &mut Self, _| {
-            this.view = view;
+            this.picked = Some(view);
             this.db.set(Key::MachinesView, view.key());
         });
     }
 }
 
-/// What the inspector shows.
+/// What the inspector shows, once something is selected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Inspected {
-    /// A machine's settings: this machine's until the user picks another,
-    /// and again once the one picked leaves the settings.
+    /// A machine's settings, until it leaves them.
     Machine(MachineId),
+    /// A machine linked with one in Rho UI, which Rho UI doesn't have.
+    Peer(rho_ui_core::DaemonId),
+    /// The link between two machines, by its ends in the graph's order.
+    Link([graph::Item; 2]),
     /// The form to add a machine.
     AddMachine,
     /// Settings sync between two machines.
@@ -156,9 +190,13 @@ enum Reached {
 
 /// What a settings search finds the page by: Kit matches its one item by
 /// these alone. The inspector's row titles, and the toolbar's tools.
-const KEYWORDS: [&str; 23] = [
+const KEYWORDS: [&str; 27] = [
     "Machines",
     "Graph",
+    "Link",
+    "Unlink",
+    "Most permissive mode",
+    "Folders",
     "This machine",
     Field::Name.title(),
     "Icon",
@@ -190,16 +228,57 @@ const DEFAULT_CLONE_FOLDER: &str = "$RHO_HOME/projects";
 /// box's 1 rem padding either side.
 const INSPECTOR_LEAST: Rems = rems(CONTROL_REMS + 7.);
 
+/// Beside the view, between the dialog's sides, 224 pixels, as measured:
+/// the page list and the page's padding either side. The graph's UI test
+/// fails when it drifts.
+const BESIDE_VIEW: Rems = rems(14.);
+
 /// Around the view, from the dialog's top and to its bottom, 141 pixels,
 /// as measured: the page's title, a toolbar of one row, and the space
 /// between them and the dialog's edges. The graph's UI test fails when it
-/// drifts; in a window narrow enough to wrap the toolbar, the page scrolls
-/// as far as the second row.
+/// drifts.
 const AROUND_VIEW: Rems = rems(8.8125);
+
+/// How much of the inspector below the graph shows once something is
+/// selected, 112 pixels: its head, 88 pixels for a link's as measured
+/// in the UI tests' shots, and some of what follows.
+const INSPECTOR_IN_SIGHT: Rems = rems(7.);
+
+/// The toolbar with its tools' labels, 604 pixels as measured: Graph and
+/// List, 97, the 8 between, and the tools, 499. Narrower, the tools show
+/// their icons alone.
+const TOOLBAR_LABELLED: Rems = rems(37.75);
+
+/// The inspector's top down to the line under its title, 49 pixels as
+/// the UI tests draw a link's and a machine's: showing that much shows
+/// the title row.
+const TITLE_ROW: Rems = rems(3.0625);
+
+/// How far below the view's top the selection stays, where it can, as
+/// the view scrolls to the inspector: 8 pixels.
+const SELECTED_MARGIN: Rems = rems(0.5);
+
+/// How far the graph's view scrolls down to bring the inspector into
+/// sight below a graph `graph` tall in a view `view` tall, 1 rem below
+/// it. First, always, far enough to show the inspector's title row
+/// ([`TITLE_ROW`]), so selecting visibly does something. Then no further
+/// than keeps the top of the selection, `selected` from the graph's top,
+/// [`SELECTED_MARGIN`] below the view's top. Then up to the inspector's
+/// top [`INSPECTOR_IN_SIGHT`] above the view's foot. Whatever is below
+/// the top shows once the title row does, as the view's foot is then
+/// below the graph's, so only the selection's top matters.
+fn revealed(graph: Rems, view: Rems, selected: Option<Rems>) -> Rems {
+    let shown = |inspector: Rems| (graph.0 + 1. + inspector.0 - view.0).max(0.);
+    let wanted = shown(INSPECTOR_IN_SIGHT);
+    let kept = selected.map_or(wanted, |top| wanted.min(top.0 - SELECTED_MARGIN.0));
+    rems(kept.max(shown(TITLE_ROW)))
+}
 
 impl MachineFields {
     pub(super) fn new(
         rho_settings: &Entity<RhoSettings>,
+        machine_list: &Entity<Machines>,
+        sidebar: &Entity<SidebarView>,
         window: &mut Window,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
@@ -242,23 +321,30 @@ impl MachineFields {
         });
         let view = cx.observe_global::<MachinesView>(|_, cx| cx.notify());
         Self {
-            inspected: Inspected::Machine(MachineId::local()),
+            inspected: None,
             graph: cx.new(|cx| GraphState::new(GraphModel::default(), window, cx)),
             local_name,
             local_clone_folder,
             add: AddFields::new(window, cx),
             remote: Vec::new(),
             devices: DeviceFields::new(rho_settings, cx),
+            links: LinkFields::new(rho_settings, machine_list, sidebar, cx),
+            pickers: GrantPickers::new(window, cx),
+            view_scroll: ScrollHandle::new(),
+            reveal: false,
             _subscriptions: [local_name_typed, local_folder_typed, machines, view],
         }
     }
 }
 
 impl SettingsView {
-    /// Shows `inspected` in the inspector.
-    fn inspect(&mut self, inspected: Inspected, cx: &mut Context<'_, Self>) {
+    /// Shows `inspected` in the inspector; `None` closes it. Below the
+    /// graph, the view scrolls to the inspector, or back to the top once
+    /// it closes.
+    fn inspect(&mut self, inspected: Option<Inspected>, cx: &mut Context<'_, Self>) {
         if self.machines.inspected != inspected {
             self.machines.inspected = inspected;
+            self.machines.reveal = true;
             cx.notify();
         }
     }
@@ -287,16 +373,17 @@ impl SettingsView {
 
     /// Gives each remote machine its fields, drops the fields of machines
     /// that are gone, with the inspector's hold on one, and shows each
-    /// bridge machine's address as the settings hold it, as after its token
-    /// row moved it. The graph shows the machines as the settings have them.
+    /// machine's name, as after a rename, and each bridge machine's address,
+    /// as after its token row moved it, as the settings hold them. The graph
+    /// shows the machines as the settings have them.
     pub(super) fn sync_machine_fields(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.sync_graph(cx);
         let machines = cx.global::<Settings>().machines.clone();
         let kept = |id: &MachineId| machines.iter().any(|machine| machine.id == *id);
         self.machines.remote.retain(|fields| kept(&fields.id));
-        if matches!(&self.machines.inspected, Inspected::Machine(id) if !id.is_local() && !kept(id))
+        if matches!(&self.machines.inspected, Some(Inspected::Machine(id)) if !id.is_local() && !kept(id))
         {
-            self.machines.inspected = Inspected::Machine(MachineId::local());
+            self.inspect(None, cx);
         }
         for machine in machines {
             if let Some(fields) = self
@@ -305,6 +392,11 @@ impl SettingsView {
                 .iter()
                 .find(|fields| fields.id == machine.id)
             {
+                fields.name.update(cx, |input, cx| {
+                    if input.value().trim() != machine.label {
+                        input.set_value(machine.label.clone(), window, cx);
+                    }
+                });
                 if let (Reached::Bridge(bridge), Reach::Bridge { address, .. }) =
                     (&fields.reached, &machine.reach)
                 {
@@ -338,77 +430,136 @@ impl SettingsView {
             )
     }
 
-    /// The toolbar, then the view of the machines beside the inspector.
+    /// The toolbar, then the view of the machines, with the inspector
+    /// once something is selected: beside the list, or below it where
+    /// that is too narrow; below the graph, which keeps the size it has
+    /// with nothing selected, scrolled so the inspector comes into sight
+    /// ([`revealed`]). Beside the graph it would squeeze it.
     fn machines_shell(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
         let inspected = self.machines.inspected.clone();
-        let picked = match &inspected {
-            Inspected::Machine(id) => Some(id.clone()),
-            Inspected::AddMachine | Inspected::Sync => None,
-        };
-        let shown = MachinesView::get(cx);
-        // What the graph fills beside the inspector: the dialog, less the
-        // page's title, the toolbar and the space around them.
-        let fill = rems(super::dialog_size(window).height / window.rem_size() - AROUND_VIEW.0);
+        if let Some(Inspected::Link(ends)) = &inspected {
+            self.sync_grant_pickers(ends, window, cx);
+        }
+        let shown = MachinesView::get(&self.machines.links, cx);
+        let rem = window.rem_size();
+        let dialog = super::dialog_size(window, cx);
+        // What the graph fills: the dialog, less the page's title, the
+        // toolbar and the space around them, and beside the page list.
+        let fill = rems(dialog.height / rem - AROUND_VIEW.0);
+        let across = rems(dialog.width / rem - BESIDE_VIEW.0);
+        let inspector = inspected
+            .clone()
+            .map(|inspected| self.inspector(inspected, &entity, cx));
         let view = match shown {
-            View::List => list::machine_list(
-                self.machine_list.read(cx),
-                picked.as_ref(),
-                &self.machines.devices,
-                &entity,
-                cx,
-            )
-            .into_any_element(),
-            View::Graph => graph::machine_graph(
-                &self.machines.graph,
-                &self.machine_list,
-                picked.as_ref(),
-                &self.machines.devices,
-                &entity,
-                cx,
-            )
-            .into_any_element(),
-        };
-        let inspector: Vec<AnyElement> = match inspected {
-            Inspected::Machine(id) => self.machine_inspector(&id, cx),
-            Inspected::AddMachine => vec![self.add_section(cx).into_any_element()],
-            Inspected::Sync => self.sync_sections(cx),
-        };
-        v_flex()
-            .w_full()
-            .gap_4()
-            .child(self.machines_toolbar(window, cx))
-            .child(
+            View::List => {
+                let list = list::machine_list(
+                    self.machine_list.read(cx),
+                    inspected.as_ref(),
+                    &self.machines.devices,
+                    &entity,
+                    cx,
+                );
                 // Too narrow for both side by side, the inspector goes
-                // below the view.
+                // below the list.
                 h_flex()
                     .w_full()
                     .flex_wrap()
                     .items_start()
                     .gap_4()
-                    .when(shown == View::Graph, |row| row.min_h(fill))
-                    .child(view)
-                    .child(
-                        v_flex()
-                            .id("machine-inspector")
-                            .flex_1()
-                            .min_w(INSPECTOR_LEAST)
-                            .gap_4()
-                            .children(inspector),
-                    ),
-            )
+                    .child(list)
+                    .children(inspector.map(|inspector| inspector.flex_1().min_w(INSPECTOR_LEAST)))
+                    .into_any_element()
+            }
+            View::Graph => {
+                let drawn =
+                    graph::machine_graph(self, inspected.as_ref(), size(across, fill), &entity, cx);
+                let scroll = &self.machines.view_scroll;
+                // A selection made in the list waits for the graph.
+                if std::mem::take(&mut self.machines.reveal) {
+                    let down = if inspector.is_some() {
+                        revealed(drawn.height, fill, drawn.selected)
+                    } else {
+                        rems(0.)
+                    };
+                    scroll.set_offset(point(Pixels::ZERO, -(down.0 * rem)));
+                }
+                v_flex()
+                    .id("machine-graph-view")
+                    .test_support()
+                    .w_full()
+                    .h(fill)
+                    .gap_4()
+                    .track_scroll(scroll)
+                    .overflow_y_scroll()
+                    .child(drawn.element)
+                    .children(inspector.map(|inspector| inspector.w_full().flex_shrink_0()))
+                    .vertical_scrollbar(scroll)
+                    .into_any_element()
+            }
+        };
+        v_flex()
+            .w_full()
+            .gap_4()
+            .child(self.machines_toolbar(across, window, cx))
+            .child(view)
             .into_any_element()
     }
 
-    /// Graph | List, then Sync settings and Add machine, each shown selected
-    /// while the inspector holds it, with Pair device… between them.
+    /// The inspector on what `inspected` says, with its close button.
+    fn inspector(
+        &mut self,
+        inspected: Inspected,
+        entity: &WeakEntity<Self>,
+        cx: &mut Context<'_, Self>,
+    ) -> ObservedElement<Stateful<Div>> {
+        let sections = match inspected {
+            Inspected::Machine(id) => self.machine_inspector(&id, cx),
+            Inspected::Peer(id) => self.peer_inspector(&id, cx),
+            Inspected::Link(ends) => self.link_inspector(&ends, cx),
+            Inspected::AddMachine => vec![self.add_section(cx).into_any_element()],
+            Inspected::Sync => self.sync_sections(cx),
+        };
+        let entity = entity.clone();
+        let close = Button::new("machine-inspector-close")
+            .ghost()
+            .small()
+            .icon(Lucide::X)
+            .accessibility_label("Close")
+            .on_click(move |_, _, cx| {
+                let _ = entity.update(cx, |this, cx| this.inspect(None, cx));
+            });
+        v_flex()
+            .id("machine-inspector")
+            .test_support()
+            .relative()
+            .gap_4()
+            .children(sections)
+            .child(div().absolute().top_2().right_2().child(close))
+    }
+
+    /// Graph | List, while a machine's Rho links machines, then Link…,
+    /// Sync settings and Add machine, each shown selected while the
+    /// inspector holds it, with Pair device… between them: one row
+    /// `across` wide, the tools' labels in tooltips where it is narrower
+    /// than [`TOOLBAR_LABELLED`].
     fn machines_toolbar(
         &self,
+        across: Rems,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl gpui_kit::IntoElement {
-        let pair = Self::pair_device_tool(cx);
-        let shown = MachinesView::get(cx);
+        let narrow = across.0 < TOOLBAR_LABELLED.0;
+        let labelled = move |button: Button, label: &'static str| {
+            if narrow {
+                button.tooltip(label).accessibility_label(label)
+            } else {
+                button.label(label)
+            }
+        };
+        let pair = labelled(Self::pair_device_tool(cx), "Pair device…");
+        let links = self.machines.links.any_links_machines(cx);
+        let shown = MachinesView::get(&self.machines.links, cx);
         let views = [
             ("machines-view-graph", "Graph", View::Graph),
             ("machines-view-list", "List", View::List),
@@ -419,28 +570,40 @@ impl SettingsView {
             };
             segmented::item(id, label, (view, shown), Some(pick), window, cx)
         });
-        let inspected = &self.machines.inspected;
+        let inspected = self.machines.inspected.as_ref();
         let tool = |id: &'static str, icon: Lucide, label: &'static str, shows: Inspected| {
             let view = cx.entity().downgrade();
-            Button::new(id)
-                .outline()
-                .icon(icon)
-                .label(label)
-                .selected(*inspected == shows)
-                .toggled(*inspected == shows)
+            let on = inspected == Some(&shows);
+            labelled(Button::new(id).outline().icon(icon), label)
+                .selected(on)
+                .toggled(on)
                 .on_click(move |_, _, cx| {
-                    let _ = view.update(cx, |this, cx| this.inspect(shows.clone(), cx));
+                    let _ = view.update(cx, |this, cx| this.inspect(Some(shows.clone()), cx));
                 })
         };
+        let link = links.then(|| {
+            let view = cx.entity().downgrade();
+            labelled(
+                Button::new("machines-link").outline().icon(Lucide::Link),
+                "Link…",
+            )
+            .on_click(move |_, window, cx| {
+                link_dialog::open(&view, None, None, window, cx);
+            })
+        });
         h_flex()
+            .id("machines-toolbar")
+            .test_support()
             .w_full()
-            .flex_wrap()
             .justify_between()
             .gap_2()
-            .child(segmented::group("machines-view", "View", views))
+            .child(div().when(links, |slot| {
+                slot.child(segmented::group("machines-view", "View", views))
+            }))
             .child(
                 h_flex()
                     .gap_2()
+                    .children(link)
                     .child(tool(
                         "machines-sync",
                         Lucide::RefreshCw,
@@ -670,5 +833,52 @@ fn remove_machine(id: &MachineId, cx: &mut App) {
     });
     if bridge {
         forget_token(id, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The graph's views, as tall as the graph in them, in the UI tests'
+    /// windows: the smallest, 720 by 480 pixels; the default, 1200 by
+    /// 800; and the widest, 1366 by 1000.
+    const SMALLEST: Rems = rems(15.1875);
+    const DEFAULT: Rems = rems(28.6875);
+    const WIDEST: Rems = rems(38.0625);
+
+    /// Nothing selected in the graph, or the selection low enough to stay
+    /// in sight: 1 + 7 rems, the inspector's top 7 rems above the foot.
+    #[test]
+    fn the_view_scrolls_the_inspector_into_sight() {
+        for view in [SMALLEST, DEFAULT, WIDEST] {
+            assert_eq!(revealed(view, view, None).0, 8.);
+            assert_eq!(revealed(view, view, Some(rems(9.))).0, 8.);
+        }
+    }
+
+    /// A selection above where that would scroll to stays half a rem below
+    /// the view's top, as long as the inspector's title row shows.
+    #[test]
+    fn the_view_keeps_the_selection_in_sight() {
+        for view in [SMALLEST, DEFAULT, WIDEST] {
+            assert_eq!(revealed(view, view, Some(rems(6.))).0, 5.5);
+        }
+        // A graph taller than its view, as many machines can need.
+        assert_eq!(revealed(rems(31.), DEFAULT, Some(rems(9.))).0, 8.5);
+    }
+
+    /// A selection too near the top still scrolls the title row into
+    /// sight: 1 + 3.0625 rems, cutting the selection's top. The smallest
+    /// window's pair, its upper card 3.375 rems down (54 pixels, as the UI
+    /// tests draw it), loses 0.6875 rems (11 pixels) of it; a card 1 rem
+    /// down loses 3.0625 rems.
+    #[test]
+    fn the_title_row_always_comes_into_sight() {
+        assert_eq!(revealed(SMALLEST, SMALLEST, Some(rems(3.375))).0, 4.0625);
+        for view in [SMALLEST, DEFAULT, WIDEST] {
+            assert_eq!(revealed(view, view, Some(rems(1.))).0, 4.0625);
+        }
+        assert_eq!(revealed(rems(31.), DEFAULT, Some(rems(1.))).0, 6.375);
     }
 }

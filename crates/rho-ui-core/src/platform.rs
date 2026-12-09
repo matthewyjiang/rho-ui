@@ -274,6 +274,8 @@ mod imp {
 /// machine.
 #[cfg(local)]
 pub(crate) mod endpoint {
+    #[cfg(windows)]
+    use std::time::{Duration, Instant};
     use std::{
         io,
         path::{Path, PathBuf},
@@ -352,21 +354,48 @@ pub(crate) mod endpoint {
         UnixStream::connect(path).await
     }
 
-    /// Connects to the named pipe at `path`. Runs on the I/O runtime. A
-    /// pipe can't close one direction alone, so the client's shutdown
-    /// closes it whole, as rho's own client does; else a dropped client
-    /// and the daemon would each wait for the other.
+    /// Connects to the named pipe at `path`, waiting while every instance
+    /// is taken, as when two clients open it at once. Runs on the I/O
+    /// runtime. A pipe can't close one direction alone, so the client's
+    /// shutdown closes it whole, as rho's own client does; else a dropped
+    /// client and the daemon would each wait for the other.
+    ///
+    /// The wait copies rho-protocol's for a rho home's pipe
+    /// (`local_daemon_pipe::open`), which it doesn't offer for a path:
+    /// delete this one when it does.
     ///
     /// # Errors
     ///
-    /// Fails if nothing listens there.
+    /// Fails if nothing listens there, or every instance stays taken for
+    /// `PIPE_BUSY_TIMEOUT`.
     #[cfg(windows)]
-    #[expect(
-        clippy::unused_async,
-        reason = "the same signature as on Unix, where connecting awaits"
-    )]
     pub(crate) async fn connect(path: &Path) -> io::Result<CloseOnShutdown<NamedPipeClient>> {
-        ClientOptions::new().open(path).map(CloseOnShutdown::new)
+        // `ERROR_PIPE_BUSY` in winerror.h.
+        const ERROR_PIPE_BUSY: i32 = 231;
+        // rho-protocol's: the server makes the next instance as soon as one
+        // is taken, so the wait is a task wake-up; measured there at 324 ms
+        // at most with 256 clients at once on 16 loaded cores.
+        const PIPE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+        // Each attempt is one `CreateFile` on a local pipe.
+        const PIPE_BUSY_POLL_INTERVAL: Duration = Duration::from_millis(5);
+        let started = Instant::now();
+        loop {
+            match ClientOptions::new().open(path) {
+                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {}
+                opened => return opened.map(CloseOnShutdown::new),
+            }
+            let elapsed = started.elapsed();
+            if elapsed >= PIPE_BUSY_TIMEOUT {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "every instance of {} stayed taken for PIPE_BUSY_TIMEOUT ({PIPE_BUSY_TIMEOUT:?}; waited {elapsed:?})",
+                        path.display()
+                    ),
+                ));
+            }
+            tokio::time::sleep(PIPE_BUSY_POLL_INTERVAL).await;
+        }
     }
 }
 

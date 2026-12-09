@@ -8,7 +8,6 @@
 //! reaches no bridge machine, so [`Machines`] leaves it out, and the page
 //! still edits it. [`Machines`] says how each is doing.
 
-use chrono::{DateTime, Local};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -16,28 +15,29 @@ use gpui_kit::component::{
     tag::Tag,
     v_flex, ActiveTheme as _, Selectable as _, Sizable as _, Size,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, App, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     Rems, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
-use web_time::SystemTime;
 
 use super::{devices, devices::DeviceFields, Inspected, SettingsView};
 use crate::design::space;
-use crate::machines::{Connection, MachineId, MachineStatus, Machines, Reach, RemoteMachine};
+use crate::machines::{
+    Connection, KnownDaemons, MachineId, MachineStatus, Machines, Presence, Reach, RemoteMachine,
+};
 use crate::settings::Settings;
-use crate::time;
 
 /// The list beside the inspector: wide enough for a machine's name beside
 /// its icon and "This machine", and the inspector keeps the rest.
 pub(super) const WIDTH: Rems = rems(14.);
 
-/// Every machine the settings list, `picked` shown as the one the
-/// inspector holds, each with its `devices`; picking another shows it
-/// there.
+/// Every machine the settings list, each with its `devices`, the machine
+/// `inspected` shown selected; picking another shows it in the inspector.
+/// It fills the page until the inspector opens beside it.
 pub(super) fn machine_list(
     machines: &Machines,
-    picked: Option<&MachineId>,
+    inspected: Option<&Inspected>,
     devices: &DeviceFields,
     view: &WeakEntity<SettingsView>,
     cx: &App,
@@ -45,10 +45,19 @@ pub(super) fn machine_list(
     let settings = cx.global::<Settings>();
     let ids =
         std::iter::once(MachineId::local()).chain(settings.machines.iter().map(RemoteMachine::id));
+    let picked = match inspected {
+        Some(Inspected::Machine(id)) => Some(id),
+        _ => None,
+    };
     v_flex()
         .id("machine-list")
-        .w(WIDTH)
-        .flex_shrink_0()
+        .map(|list| {
+            if inspected.is_some() {
+                list.w(WIDTH).flex_shrink_0()
+            } else {
+                list.w_full()
+            }
+        })
         .gap(space::PART)
         .children(ids.map(|id| {
             v_flex()
@@ -111,7 +120,7 @@ fn row(
                 .child(
                     cx.global::<Settings>()
                         .icon(id)
-                        .with_status(Size::Medium, state(machines, id).color(cx)),
+                        .with_status(Size::Medium, state(machines, id, cx).color(cx)),
                 )
                 .child(
                     v_flex()
@@ -124,7 +133,7 @@ fn row(
         )
         .on_click(move |_, _, cx| {
             let _ = view.update(cx, |this, cx| {
-                this.inspect(Inspected::Machine(picked.clone()), cx);
+                this.inspect(Some(Inspected::Machine(picked.clone())), cx);
             });
         })
 }
@@ -161,7 +170,7 @@ pub(super) fn state_line(
     kind: &str,
     cx: &App,
 ) -> impl IntoElement {
-    let state = state(machines, id);
+    let state = state(machines, id, cx);
     let words = state.words();
     let over = match cx
         .global::<Settings>()
@@ -200,53 +209,49 @@ pub(super) fn state_line(
         .children(rest.map(|rest| div().min_w_0().truncate().child(rest)))
 }
 
-/// How a machine is doing, in the words the Machines page says it in.
+/// How a machine is doing, in the words the Machines page says it in: its
+/// presence, as the sidebar, the picker and the footer say it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum State {
-    /// As its connection is doing.
-    Link(Connection),
-    /// Its ssh link went quiet at this time, while rho-ui dials it again.
-    UnreachableSince(SystemTime),
+    Is(Presence),
     /// The app doesn't reach it, as a browser reaches no bridge machine:
     /// nothing to say.
     NotReached,
 }
 
 /// How machine `id` is doing, as `machines` knows it.
-pub(super) fn state(machines: &Machines, id: &MachineId) -> State {
+pub(super) fn state(machines: &Machines, id: &MachineId, cx: &App) -> State {
     if machines.get(id).is_none() {
         return State::NotReached;
     }
-    match machines.outage(id) {
-        Some(outage) => State::UnreachableSince(outage.since()),
-        None => State::Link(Connection::of(machines.status(id))),
-    }
+    State::Is(machines.presence(id, KnownDaemons::of(id, cx).as_ref()))
 }
 
 impl State {
+    /// Whether Rho UI reaches it.
+    pub(super) fn online(self) -> bool {
+        self == Self::Is(Presence::Online)
+    }
+
     /// What the page says of it, if anything.
     pub(super) fn words(self) -> Option<String> {
-        Some(match self {
-            Self::Link(Connection::Connected) => "Online".to_owned(),
-            Self::Link(Connection::Connecting) => "Connecting".to_owned(),
-            Self::Link(Connection::Stopped) => "Stopped".to_owned(),
-            Self::Link(Connection::Outdated) => "Needs update".to_owned(),
-            Self::Link(Connection::Unreachable) => "Unreachable".to_owned(),
-            Self::UnreachableSince(at) => {
-                // Today's time, or an earlier day's date, as after a sleep.
-                let since = DateTime::from_timestamp(time::unix(at), 0)
-                    .map_or_else(String::new, |at| time::day(at, Local::now()));
-                format!("Unreachable since {since}")
-            }
-            Self::NotReached => return None,
+        let Self::Is(presence) = self else {
+            return None;
+        };
+        Some(match presence {
+            Presence::Online | Presence::Down(Connection::Connected) => "Online".to_owned(),
+            Presence::Asleep(_) | Presence::UnreachableSince(_) => presence.words()?,
+            Presence::Down(Connection::Connecting) => "Connecting".to_owned(),
+            Presence::Down(Connection::Stopped) => "Stopped".to_owned(),
+            Presence::Down(Connection::Outdated) => "Needs update".to_owned(),
+            Presence::Down(Connection::Unreachable) => "Unreachable".to_owned(),
         })
     }
 
     /// The colour of the dot on the machine's icon.
     pub(super) fn color(self, cx: &App) -> Hsla {
         match self {
-            Self::Link(connection) => connection.color(cx),
-            Self::UnreachableSince(_) => cx.theme().warning,
+            Self::Is(presence) => presence.color(cx),
             Self::NotReached => cx.theme().muted_foreground,
         }
     }
@@ -254,10 +259,18 @@ impl State {
     /// The colour of its words: muted unless something is wrong.
     pub(super) fn text_color(self, cx: &App) -> Hsla {
         match self {
-            Self::Link(Connection::Connected | Connection::Connecting | Connection::Stopped)
+            Self::Is(
+                Presence::Online
+                | Presence::Asleep(_)
+                | Presence::Down(
+                    Connection::Connected | Connection::Connecting | Connection::Stopped,
+                ),
+            )
             | Self::NotReached => cx.theme().muted_foreground,
-            Self::Link(Connection::Outdated | Connection::Unreachable)
-            | Self::UnreachableSince(_) => self.color(cx),
+            Self::Is(
+                Presence::UnreachableSince(_)
+                | Presence::Down(Connection::Outdated | Connection::Unreachable),
+            ) => self.color(cx),
         }
     }
 }

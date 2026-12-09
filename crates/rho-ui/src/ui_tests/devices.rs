@@ -38,6 +38,7 @@ fn open_machines(name: &'static str, local: FakeDaemon) -> Harness {
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
+    super::machines::inspect_machine(&mut ui, "local");
     ui
 }
 

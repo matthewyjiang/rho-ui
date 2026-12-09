@@ -138,7 +138,7 @@ impl SettingsView {
             .add
             .host
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.inspect(Inspected::Machine(id), cx);
+        self.inspect(Some(Inspected::Machine(id)), cx);
     }
 
     /// A token alone pasted for a bridge brings the address field, with
@@ -208,8 +208,8 @@ impl SettingsView {
                         input.update(cx, |input, cx| input.set_value("", window, cx));
                     }
                     // Unless the user went on to something else meanwhile.
-                    if this.machines.inspected == Inspected::AddMachine {
-                        this.inspect(Inspected::Machine(id), cx);
+                    if this.machines.inspected == Some(Inspected::AddMachine) {
+                        this.inspect(Some(Inspected::Machine(id)), cx);
                     }
                 }
                 cx.notify();

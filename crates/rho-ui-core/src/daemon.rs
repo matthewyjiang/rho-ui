@@ -118,7 +118,10 @@ pub use marks::SessionMark;
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
 pub use mcp_probe::McpProbeError;
 pub use mcp_servers::{LeftSecret, McpEditError, McpSave, SecretStep};
-pub use mesh::MachineLink;
+pub use mesh::{
+    link_machines, Folders, Grant, LinkError, LinkPath, LinkSide, ListenRefusal, MachineLink,
+    MeshError,
+};
 pub use plugins::{Enablement, IfExists, PluginError};
 pub use pull_requests::PullRequestError;
 pub use reports::{Report, ReportError};
@@ -425,7 +428,7 @@ impl DaemonInfo {
     /// Whether it links with other machines' daemons (`mesh`, rho 3.16 on),
     /// and so lists them ([`Daemon::links`]) and the sessions its own
     /// started on them.
-    pub(crate) fn links_machines(&self) -> bool {
+    pub fn links_machines(&self) -> bool {
         self.features.contains(&DaemonFeature::Mesh)
     }
 

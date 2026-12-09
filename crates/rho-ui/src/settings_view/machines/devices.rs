@@ -31,7 +31,7 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Task, WeakEntity, Window,
 };
-use rho_ui_core::{Daemon, Device, DeviceError, PairedDevice};
+use rho_ui_core::{Daemon, Device, DeviceError, DeviceKind, PairedDevice};
 
 use self::pairing::Pairing;
 use super::rows::section;
@@ -83,7 +83,14 @@ enum Read {
 impl From<Result<Vec<PairedDevice>, DeviceError>> for Read {
     fn from(read: Result<Vec<PairedDevice>, DeviceError>) -> Self {
         match read {
-            Ok(devices) => Self::Listed(devices),
+            // A linked machine's token is a device too; the graph draws it
+            // as the link instead.
+            Ok(devices) => Self::Listed(
+                devices
+                    .into_iter()
+                    .filter(|paired| paired.device.kind != Some(DeviceKind::Peer))
+                    .collect(),
+            ),
             Err(error) => Self::Failed(error.into()),
         }
     }

@@ -66,11 +66,12 @@ pub use child::{Child, ChildRole};
 pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
 pub use connection::{Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT};
 pub use daemon::{
-    AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch,
-    BrowserWatched, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo,
-    DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt, ExcerptRole, FeedWait,
-    HistoryError, HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, Location,
-    MachineLink, McpEditError, McpProbeError, McpSave, OutputError, PairedDevice, PendingUpgrade,
+    link_machines, AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing,
+    BrowserWatch, BrowserWatched, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
+    DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt,
+    ExcerptRole, FeedWait, Folders, Grant, HistoryError, HookEditError, HooksFileRead, IfExists,
+    JobFeed, LeftSecret, LinkError, LinkPath, LinkSide, ListenRefusal, Location, MachineLink,
+    McpEditError, McpProbeError, McpSave, MeshError, OutputError, PairedDevice, PendingUpgrade,
     PluginError, PromptKey, PullRequestError, Report, ReportError, ReportedWorktree,
     ResourceAttachment, RestartCost, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId,
     SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError,
@@ -200,7 +201,9 @@ pub use rho_protocol::{
 /// in [`PairedDevice`], the push service it registered with, the pairing
 /// [`Daemon::pair_device`] mints, and how long its code works, as
 /// rho-protocol has them.
-pub use rho_protocol::{Device, DevicePairResponse, PushEnvironment, PAIRING_CODE_TTL_SECS};
+pub use rho_protocol::{
+    Device, DeviceKind, DevicePairResponse, PushEnvironment, PAIRING_CODE_TTL_SECS,
+};
 /// What a machine's `gh` is, and what to do to a pull request with it, as
 /// [`Host::gh_status`] answers and [`Host::act_on_pull_request`] takes,
 /// as rho-protocol has them.
