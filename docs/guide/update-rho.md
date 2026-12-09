@@ -2,7 +2,7 @@
 title: Updating Rho
 ---
 
-Rho UI checks each machine for a newer Rho when it connects, at most once an hour, because GitHub allows 60 unauthenticated requests an hour. A daemon that updates itself looks for a newer Rho from its own machine. **Updates**, in the sidebar and in **Settings → About**, updates Rho on each machine you leave checked, the way it was installed.
+Rho UI checks each machine for a newer Rho when it connects, at most once an hour, because GitHub allows 60 unauthenticated requests an hour. **Updates**, in the sidebar and in **Settings → About**, updates Rho on each machine you leave checked, the way it was installed.
 
 - **On this computer, the daemon runs the update when it can.** Otherwise, and always over ssh, Rho UI runs `rho update`.
 - **Over a bridge, the daemon updates itself.** **Update** on the machine's **Rho** row in **Settings → Machines** runs it. A bridge machine whose Rho is too old for that (see [Rho versions](./versions)) needs `rho update` in a terminal there once. If the daemon doesn't come back, as when the bridge's service stopped, restart the bridge there.

@@ -32,7 +32,7 @@ It needs the desktop's `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries
 
 ## A project's hooks, plugins or agents don't load
 
-Rho loads them only when the environment Rho UI gives that machine's sessions sets `RHO_TRUST_PROJECT_HOOKS`, `RHO_TRUST_PROJECT_PLUGINS` or `RHO_TRUST_PROJECT_AGENTS` to `1`. Restart Rho UI after setting them. See [Trusting a project](./project-trust).
+Rho loads them only when the environment Rho UI gives that machine's sessions sets the matching variable to `1`: `RHO_TRUST_PROJECT_HOOKS`, `RHO_TRUST_PROJECT_PLUGINS` or `RHO_TRUST_PROJECT_AGENTS`. Restart Rho UI after setting them. See [Trusting a project](./project-trust).
 
 ## Theme edits stopped showing
 

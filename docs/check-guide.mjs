@@ -35,7 +35,7 @@ const pages = new Map(
 const errors = [];
 for (const [name, count] of pages) {
   if (NOT_YET_SPLIT.has(name)) {
-    if (count <= LIMIT) errors.push(`guide/${name} is within ${LIMIT} words: remove it from NOT_YET_SPLIT`);
+    if (count <= LIMIT) errors.push(`guide/${name} has ${count} words, within ${LIMIT}: remove it from NOT_YET_SPLIT`);
   } else if (count > LIMIT) {
     errors.push(`guide/${name} has ${count} words; the limit is ${LIMIT} (check-guide.mjs): split it`);
   }
