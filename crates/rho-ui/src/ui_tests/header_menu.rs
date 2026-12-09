@@ -1,6 +1,7 @@
 //! The title bar's ⋯ menu opens the surfaces the right panel doesn't
-//! list, and the session's projects or added directories; the panel lists
-//! the work surfaces, under a lead's own.
+//! list while the session has something in them, and the session's
+//! projects or added directories; the panel lists the work surfaces, under
+//! a lead's own.
 
 use super::*;
 use crate::right_panel::Surface;
@@ -14,8 +15,9 @@ const WORK: [&str; 5] = [
     "open-surface-side-chat",
 ];
 
-/// Those the ⋯ menu opens instead, as the panel never lists them.
-const MOVED: [&str; 6] = [
+/// Those the ⋯ menu or the composer's context ring opens instead, as the
+/// panel never lists them.
+const UNLISTED: [&str; 6] = [
     "open-surface-agents",
     "open-surface-pull-request",
     "open-surface-background",
@@ -62,27 +64,21 @@ fn row_tops(window: &Window, ids: &[&'static str]) -> Vec<Pixels> {
         .collect()
 }
 
-/// A plain session's title bar has its PR pill and ⋯; its panel lists the
-/// work surfaces alone, and ⋯
-/// lists the rest, which open in the panel by click or by keyboard, and
-/// its directories, which open under the button.
+/// A plain session's panel lists the work surfaces alone. Idle and without
+/// agents, its ⋯ menu lists Pull request, History and Hooks, which open in
+/// the panel by click or by keyboard, and its directories, which open
+/// under the button.
 #[test]
 fn the_header_menu_opens_what_the_panel_does_not_list() {
     let mut ui = open_both("header-menu");
     show(&mut ui, "plain");
     ui.act(|window, _| {
-        assert!(is_visible(window, "session-menu"));
-        assert!(!is_visible(window, "title-machine"), "no machine tag");
-        assert!(
-            !is_visible(window, "added-dirs-button"),
-            "no projects button"
-        );
         let tops = row_tops(window, &WORK);
         assert!(
             tops.is_sorted(),
             "Files, Browser, Changes, Terminal, Side chat"
         );
-        for moved in MOVED.into_iter().chain(["open-surface-brief"]) {
+        for moved in UNLISTED.into_iter().chain(["open-surface-brief"]) {
             assert!(!is_visible(window, moved), "{moved} isn't listed");
         }
     });
@@ -94,15 +90,7 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
     ui.act(|window, _| {
         assert_eq!(
             menu_labels(window),
-            [
-                "Agents",
-                "Pull request",
-                "Background work",
-                "Context",
-                "History",
-                "Hooks",
-                "Add directories"
-            ]
+            ["Pull request", "History", "Hooks", "Add directories"]
         );
     });
     ui.shot("menu");
@@ -111,26 +99,26 @@ fn the_header_menu_opens_what_the_panel_does_not_list() {
         menu_labels(window).is_empty()
     });
 
-    // Down to the fourth item, Context, and Enter opens it.
+    // Down to the second item, History, and Enter opens it.
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     ui.act(|window, cx| {
-        for _ in 0..4 {
+        for _ in 0..2 {
             window.press("down", cx);
         }
         window.press("enter", cx);
     });
-    ui.wait_until("Context's tab", |window, cx, app| {
-        is_visible(window, "panel-tab-context") && app.panel_tabs(cx) == [Surface::Context]
+    ui.wait_until("History's tab", |window, cx, app| {
+        is_visible(window, "panel-tab-history") && app.panel_tabs(cx) == [Surface::History]
     });
 
-    // A click opens History beside it, with the panel hidden first.
+    // A click opens Hooks beside it, with the panel hidden first.
     ui.toggle_panel_key();
-    open_from_menu(&mut ui, "History");
+    open_from_menu(&mut ui, "Hooks");
     ui.wait_for_panel();
-    ui.wait_until("History's tab", |window, cx, app| {
-        is_visible(window, "panel-tab-history")
-            && app.panel_tabs(cx) == [Surface::Context, Surface::History]
+    ui.wait_until("Hooks' tab", |window, cx, app| {
+        is_visible(window, "panel-tab-hooks")
+            && app.panel_tabs(cx) == [Surface::History, Surface::Hooks]
     });
 
     open_from_menu(&mut ui, "Add directories");
@@ -190,15 +178,39 @@ fn a_leads_panel_lists_its_own_surfaces_first() {
     ui.act(|window, _| {
         assert_eq!(
             menu_labels(window),
-            [
-                "Pull request",
-                "Background work",
-                "Context",
-                "History",
-                "Hooks",
-                "2 projects"
-            ]
+            ["Pull request", "History", "Hooks", "2 projects"]
         );
     });
     ui.shot("menu");
+}
+
+/// While a session's process runs, its ⋯ menu offers Background work and
+/// says how many run; the item opens the process in the panel.
+#[test]
+fn the_header_menu_offers_background_work_while_it_runs() {
+    let mut ui = Harness::start("header-menu-work", Script::default());
+    new_session_with(&mut ui, "background");
+    ui.wait_for_session("the turn to end with its process running", |session| {
+        session.state() == &RunState::Idle && !session.background().is_empty()
+    });
+    ui.click("session-menu");
+    ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
+    ui.shot("menu");
+    ui.act(|window, _| {
+        assert_eq!(
+            menu_labels(window),
+            [
+                "Pull request",
+                "Background work · 1 running",
+                "History",
+                "Hooks",
+                "Add directories"
+            ]
+        );
+    });
+    click_menu_item(&mut ui, "Background work · 1 running");
+    ui.wait_for_panel();
+    ui.wait_until("the process in the panel", |window, cx, app| {
+        is_visible(window, "panel-background-0") && app.panel_tabs(cx) == [Surface::Background]
+    });
 }

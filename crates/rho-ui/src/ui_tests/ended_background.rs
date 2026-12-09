@@ -53,8 +53,13 @@ fn work_that_ended_while_away_shows_once_the_session_attaches() {
     ui.shot("history");
     ui.act(|window, cx| window.press("escape", cx));
 
+    // The panel's Background tab, which the ⋯ menu offers while work runs.
+    ui.fake().start_workflow(&s1);
+    ui.wait_until("the workflow", |window, _, _| {
+        is_visible(window, "background-0")
+    });
     ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Background work");
+    open_from_menu(&mut ui, "Background work · 1 running");
     ui.wait_until("the panel's ended work", |window, _, _| {
         is_visible(window, "panel-ended-1") && is_visible(window, "panel-ended-dropped")
     });

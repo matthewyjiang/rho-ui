@@ -181,13 +181,15 @@ impl Surface {
         Surface::Hooks,
     ];
 
-    /// Where a session of `kind` offers the surface: `None` where it has
-    /// none, as Brief for any session but a lead.
+    /// Where a session of `kind` offers the surface: `None` where neither
+    /// the panel nor the ⋯ menu does, as Brief for any session but a lead,
+    /// and Context, which the composer's context ring opens.
     fn home(self, kind: Kind) -> Option<Home> {
         let lead = kind == Kind::Lead;
         match self {
             Surface::Agents if lead => Some(Home::Lead),
             Surface::Brief => lead.then_some(Home::Lead),
+            Surface::Context => None,
             Surface::Files
             | Surface::Browser
             | Surface::Diff
@@ -196,7 +198,6 @@ impl Surface {
             Surface::Agents
             | Surface::PullRequest
             | Surface::Background
-            | Surface::Context
             | Surface::History
             | Surface::Hooks => Some(Home::Menu),
         }
@@ -298,7 +299,8 @@ enum Home {
     Lead,
     /// Listed in the panel, and offered by + while it has no tab.
     Work,
-    /// Opened from the title bar's ⋯ menu.
+    /// Opened from the title bar's ⋯ menu, while the session has any of
+    /// it to show ([`crate::session_view::SessionView`]'s menu).
     Menu,
 }
 
