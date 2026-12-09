@@ -41,6 +41,20 @@ export const sidebar = [
     ],
   },
   {
+    label: 'Agents and leads',
+    collapsed: true,
+    items: [
+      { label: 'Child sessions and subagents', slug: 'guide/child-sessions' },
+      { label: 'Subagents', slug: 'guide/subagents' },
+      { label: 'Questions from child sessions', slug: 'guide/child-session-questions' },
+      { label: 'Child session settings', slug: 'guide/child-session-settings' },
+      { label: 'Families in the session list', slug: 'guide/session-families' },
+      { label: 'Leads', slug: 'guide/leads' },
+      { label: "A lead's projects", slug: 'guide/lead-projects' },
+      { label: 'Workstreams', slug: 'guide/workstreams' },
+    ],
+  },
+  {
     label: 'Use Rho UI',
     collapsed: true,
     items: [

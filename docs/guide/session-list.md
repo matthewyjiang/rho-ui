@@ -9,4 +9,4 @@ Each machine's Rho daemon keeps whether a session is pinned, snoozed or settled,
 - **A merged pull request settles its session.** Rho settles a session itself when the last of the pull requests linked to it merges, whether its agent watched it or not. It leaves the session alone when you pinned it, it is still snoozed, or you restored it since the merge. A session with another linked pull request that hasn't merged stays where it is.
 - **The active list is an inbox.** Pinned sessions stay on top. Under them come the sessions that need you, then the Done ones, then the idle ones, and last those working, waiting on their own background work, or watching a pull request. A session sinks when you send it a prompt and rises when its turn ends.
 
-A session and the sessions it started move as one family: see [A session's agents](./sessions#a-session-s-agents).
+A session and the sessions it started move as one family: see [Families in the session list](./session-families).

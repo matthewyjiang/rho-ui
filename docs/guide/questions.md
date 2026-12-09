@@ -9,4 +9,4 @@ When the agent asks a question with fallback answers, it goes on with them after
 - Setting `timeout_seconds = 0` under `[questionnaire]` in Rho's `config.toml` turns the timeout off.
 - The countdown runs on this computer's clock, so a remote machine whose clock is off shifts it.
 
-A question from a session that another session started may go to that session first. See [A session's agents](./sessions#a-session-s-agents).
+A question from a session that another session started may go to that session first. See [Questions from child sessions](./child-session-questions).
