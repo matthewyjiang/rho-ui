@@ -1,0 +1,12 @@
+---
+title: Families in the session list
+---
+
+A session and the sessions it started form a family, which moves as one in the sidebar. It sits on its starter's shelf, and is active while any session in it is busy.
+
+- **Mark the starter, not the children.** Pin, snooze and settle the starter. It offers none of these, nor Delete, while any session in the family is busy.
+- **A child can be settled on its own**, while the family is active and the child isn't busy. A child settled or snoozed on its own, by you, by a merged pull request or by a week of quiet, leaves the fold for the **settled** line at the fold's end. Restore brings it back, as do new activity and the end of its snooze. Search still finds it, and while it's open it shows in the fold.
+- **Marking the family leaves a child's own mark alone.** A child settled on its own reads as settled while the family is, and Restore brings the family back whole. Pinning a snoozed family brings it back as Restore does.
+- **Pinning a settled family brings back only the starter**, as does new activity in the starter, since Rho UI can't tell the children settled with the family from those Rho settled when their pull requests merged.
+- **Filters go by session, counts by family.** The project and machine filter applies to each session on its own. A starter outside the filter, or one a search doesn't match, still shows, with its fold open, when sessions under it do. The filter's counts count a family once.
+- **The fold remembers until you quit.** It opens by itself when you open one of its sessions, and stays as you leave it until Rho UI quits.

@@ -1,0 +1,10 @@
+---
+title: Subagents
+---
+
+A subagent's session belongs to the session that ran it. It shows only in the parent's **Agents** list, and goes when Rho no longer lists its run.
+
+- **It counts as part of the parent.** A working subagent keeps its parent's family active. One that asks you something ranks the family as if the parent asked: the question counts in the window title, notifies like any session's, and shows under **Needs you** in the parent's **Agents**.
+- **It's read-only while its run is under way.** Only the subagent writes to it, and its questions go to the parent.
+- **You can follow one up once its run ends**, if it ran on Rho's own loop. A subagent on Claude Code or Antigravity can't be continued.
+- **Sending a message takes it over.** Until you send one, the parent can still follow the subagent up itself. Once you do, its questions come to you, and the parent can't follow it up while it's on your screen. A message you send while the parent is following it up goes back in the box once the parent's run ends, to send then.
