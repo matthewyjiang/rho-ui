@@ -1148,6 +1148,19 @@ fn labels(window: &Window) -> Vec<String> {
         .collect()
 }
 
+/// Saves the window in each theme as `<step>-dark` and `<step>-light`,
+/// and leaves it dark.
+fn shots(ui: &mut Harness, step: &str) {
+    for (appearance, name) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
+        ui.cx.update(|cx| {
+            let mut settings = cx.global::<Settings>().clone();
+            settings.appearance = appearance;
+            settings.apply(cx);
+        });
+        ui.shot(&format!("{step}-{name}"));
+    }
+}
+
 fn is_visible(window: &Window, id: impl Into<ElementId>) -> bool {
     window.try_find(id).is_some_and(|element| element.visible())
 }

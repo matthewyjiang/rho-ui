@@ -85,7 +85,7 @@ pub use host::{
 };
 pub use input::{
     Answer, ChoiceKind, Form, Holder, InputChoice, InputId, InputRequest, Question, QuestionChoice,
-    Questions, Suggestion, SuggestionStyle, TextBox, Timeout,
+    Questions, SecretRefusal, SecretTarget, Suggestion, SuggestionStyle, TextBox, Timeout,
 };
 pub use jobs::{Job, JobActivity, Jobs, QueueBudget, QueuePlace, Run, RunEnd, RunStatus, Runs};
 #[cfg(keychain)]

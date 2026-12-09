@@ -38,6 +38,7 @@ export const sidebar = [
       { label: 'Edit, retry and branches', slug: 'guide/branches' },
       { label: 'Rewind', slug: 'guide/rewind' },
       { label: 'Questions with a timeout', slug: 'guide/questions' },
+      { label: 'Secrets the agent asks for', slug: 'guide/secrets' },
       { label: 'Background work', slug: 'guide/background-work' },
       { label: 'Images, diagrams and forms', slug: 'guide/replies' },
       { label: 'Find and search', slug: 'guide/find' },

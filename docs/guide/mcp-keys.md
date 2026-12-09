@@ -12,13 +12,9 @@ Each environment variable or header value you type for a server in Settings goes
 
 ## When the agent asks for a key
 
-The agent can ask you for a key one of Rho's MCP servers reads.
+The agent asks you for the key as a [secret for the session's commands](./secrets), then stores it with `rho mcp secret set`. The request names the variable, not the server, and the server gets the key wherever its config points. The agent may have written that config, so check the server's command or URL in Settings before its servers reload. In Auto mode nobody approves the store in between.
 
-- **Check where it goes.** The request names the command Rho starts with the key, or the URL Rho sends it to as a header. The agent may have written that server's config itself.
-- **The agent never sees it.** The value doesn't reach the agent, the conversation, or other windows.
-- **Only you can answer, and it never times out.** <kbd>Escape</kbd> in the request declines it. It doesn't stop the turn.
-- **A refused value is gone.** If the daemon refuses it, type it again. Rho UI doesn't keep a copy.
-- **If the request closes while you type**, as when another window answers it, your keys go nowhere rather than into the message box, so the rest of the key can't reach the agent. Click the message box to type again.
+An [older Rho](./versions) asks instead for a key one of its servers reads, and stores it itself. That request names the command Rho starts with the key, or the URL Rho sends it to as a header. Check it before you type: the agent may have written that server's config itself.
 
 ## When a key applies
 

@@ -1,14 +1,16 @@
 //! The card pinned above a session's composer while a turn waits for a
 //! person: permission to run a tool, approval of a plan, questions, or a
-//! secret an MCP server reads.
+//! secret for the session's commands or an MCP server.
 //!
 //! An approval or a plan approval is a row of buttons, with a text box for
 //! what some of them carry: a denial's reason, a plan approval's feedback.
 //! Questions are GPUI Kit's questionnaire, one question at a time, beside
 //! Decline, under why the agent asks, if it says. A secret is the sign-in
-//! screen's masked key box, with Save (Enter) and Decline (Esc); the box
-//! empties as the value goes, and stays empty if the daemon refuses it, so
-//! the secret never lingers in the card.
+//! screen's masked key box, with Give (Save for an MCP server's) on Enter
+//! and Decline on Esc. A value the daemon would refuse, as blank or too
+//! short, stays in the box, saying why under it. Otherwise the box empties
+//! as the value goes, and stays empty if the daemon refuses it, so the
+//! secret never lingers in the card.
 //!
 //! Between its header and its answers, which stay put, the card's middle
 //! (why the agent asks, a plan, the question that shows) scrolls once the
@@ -61,12 +63,12 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::{
-    Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, Questions, Suggestion,
-    Timeout,
+    Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, Questions,
+    SecretRefusal, SecretTarget, Suggestion, Timeout,
 };
 
 use crate::{
-    design::{space, Pill as _, TOOL},
+    design::{problem_line, space, Pill as _, TOOL},
     sign_in, StopTurn,
 };
 
@@ -133,11 +135,16 @@ enum Body {
         reason: Option<Entity<TextViewState>>,
     },
     Secret {
+        /// The variable or header it is given as.
+        name: String,
+        target: SecretTarget,
         /// The masked box the user types the secret in.
         value: Entity<InputState>,
         decline: InputChoice,
         /// Why the agent asks, parsed once as Markdown.
         reason: Option<Entity<TextViewState>>,
+        /// Why the last Enter sent nothing, until the user types.
+        refused: Option<SecretRefusal>,
     },
     Unsupported,
 }
@@ -253,23 +260,27 @@ impl InputCard {
                 name,
                 reason,
                 decline,
+                target,
             } => {
                 let value = sign_in::key_box(name.clone(), window, cx);
                 subscriptions.push(cx.subscribe_in(
                     &value,
                     window,
-                    |this: &mut Self, _, event: &InputEvent, window, cx| {
-                        if let InputEvent::PressEnter { .. } = event {
-                            this.save_secret(window, cx);
-                        }
+                    |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                        InputEvent::PressEnter { .. } => this.save_secret(window, cx),
+                        InputEvent::Change => this.clear_refusal(cx),
+                        _ => {}
                     },
                 ));
                 Body::Secret {
+                    name: name.clone(),
+                    target: *target,
                     value,
                     decline: decline.clone(),
                     reason: reason
                         .as_deref()
                         .map(|reason| cx.new(|cx| TextViewState::markdown(reason, cx))),
+                    refused: None,
                 }
             }
             Form::Unsupported => Body::Unsupported,
@@ -413,21 +424,42 @@ impl InputCard {
         self.send(answer, cx);
     }
 
-    /// Saves the secret typed in the box, unless it is blank or an answer
-    /// is on its way. The box empties first, so the value lives on only in
-    /// the answer on its way to the daemon.
+    /// Gives the secret typed in the box, unless an answer is on its way,
+    /// or the daemon would refuse it, which the card then says. The box
+    /// empties first, so the value lives on only in the answer on its way
+    /// to the daemon.
     fn save_secret(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Body::Secret { value, .. } = &self.body else {
+        let Body::Secret {
+            target,
+            value,
+            refused,
+            ..
+        } = &mut self.body
+        else {
             return;
         };
         if self.sending {
             return;
         }
-        let Some(answer) = Answer::secret(&value.read(cx).value()) else {
-            return;
+        let answer = match target.answer(&value.read(cx).value()) {
+            Ok(answer) => answer,
+            Err(refusal) => {
+                *refused = Some(refusal);
+                cx.notify();
+                return;
+            }
         };
         value.update(cx, |value, cx| value.set_value("", window, cx));
         self.send(answer, cx);
+    }
+
+    /// The user typed in the secret's box: what they type next may be sent.
+    fn clear_refusal(&mut self, cx: &mut Context<'_, Self>) {
+        if let Body::Secret { refused, .. } = &mut self.body {
+            if refused.take().is_some() {
+                cx.notify();
+            }
+        }
     }
 
     /// Declines the secret, as Esc in its card does: Esc would otherwise
@@ -1009,11 +1041,24 @@ impl Render for InputCard {
                     });
                 (None, Some(row.into_any_element()))
             }
-            Body::Secret { value, decline, .. } => {
+            Body::Secret {
+                name,
+                target,
+                value,
+                decline,
+                refused,
+                ..
+            } => {
+                // The daemon stores an MCP server's secret; the session's
+                // commands are given theirs for the turn.
+                let label = match target {
+                    SecretTarget::McpServer => "Save",
+                    SecretTarget::Session => "Give",
+                };
                 let save = Button::new("secret-save")
                     .with_size(TOOL)
                     .primary()
-                    .label("Save")
+                    .label(label)
                     .disabled(self.sending)
                     .on_click(cx.listener(|this, _, window, cx| this.save_secret(window, cx)));
                 let decline = self.buttons(std::slice::from_ref(decline), Emphasis::None, cx);
@@ -1029,7 +1074,11 @@ impl Render for InputCard {
                     )
                     .child(save)
                     .children(decline);
-                (None, Some(row.into_any_element()))
+                let refusal = refused.map(|refusal| {
+                    problem_line("secret-refusal", refusal.message(name).into(), cx)
+                });
+                let answer = v_flex().gap(space::PART).child(row).children(refusal);
+                (None, Some(answer.into_any_element()))
             }
             Body::Unsupported => (None, None),
         };

@@ -1184,19 +1184,18 @@ impl PromptKey {
 /// surfaces a session's `ui` tool shows (`surface.rs`), so it also asks for
 /// `surfaces: drawn`: a session it opens has the tool, and every attach
 /// counts it among the clients a waiting `ui` call can be answered in.
-/// It asks for `secret_asks: shown`, which only a Rho before 3.16 reads:
-/// there an MCP server's secret ask shows in the masked input card. Rho
-/// 3.16's `request_secret` replaced those asks, and rho-ui doesn't draw its
-/// ask yet, so it leaves `session_secret_asks` unsupported: a session it
-/// opens on Rho 3.16 can't ask for a secret. An attach leaves both as the
-/// session's opener set them.
+/// The input card masks a secret, so it asks for `session_secret_asks:
+/// shown`: a session it opens may ask the user for one for its commands.
+/// It asks for `secret_asks: shown` too, which only a Rho before 3.16
+/// reads: there the agent asks for an MCP server's secret instead. An
+/// attach leaves both as the session's opener set them.
 fn session_setup() -> rho_protocol::SessionSetup {
     rho_protocol::SessionSetup {
         idle_wake: IdleWake::Turn,
         sign_in: SignIn::Later,
         surfaces: rho_protocol::Surfaces::Drawn,
         secret_asks: rho_protocol::SecretAsks::Shown,
-        session_secret_asks: rho_protocol::SecretAsks::Unsupported,
+        session_secret_asks: rho_protocol::SecretAsks::Shown,
         ..Default::default()
     }
 }

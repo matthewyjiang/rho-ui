@@ -12,10 +12,14 @@
 //! The scale follows Kit's design guide ("Spatial grammar"); the pixels in
 //! the comments are at the default 16 px rem.
 
-use gpui_kit::component::{button::ButtonCustomVariant, ActiveTheme as _, Size, Theme};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{
+    button::ButtonCustomVariant, h_flex, ActiveTheme as _, Icon, Sizable as _, Size, Theme,
+};
 use gpui_kit::{
-    div, font, AnyElement, App, Div, IntoElement, ParentElement as _, Pixels, Rems,
-    StyleRefinement, Styled, Window,
+    div, font, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Rems, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
 };
 
 /// Space by the relationship it expresses.
@@ -123,6 +127,21 @@ pub(crate) fn ghost_on_secondary(cx: &App) -> ButtonCustomVariant {
     ButtonCustomVariant::new(cx)
         .hover(foreground.alpha(0.08))
         .active(foreground.alpha(0.12))
+}
+
+/// The line under a field saying why what it holds won't do, in the
+/// danger color, as element `id`, which assistive technology and UI tests
+/// read `text` from: a settings dialog's field, a secret's box.
+pub(crate) fn problem_line(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .test_support()
+        .aria_label(text.clone())
+        .gap(space::PART)
+        .text_xs()
+        .text_color(cx.theme().danger)
+        .child(Icon::new(IconName::CircleAlert).xsmall())
+        .child(text)
 }
 
 /// A round button that floats over what scrolls under it: the

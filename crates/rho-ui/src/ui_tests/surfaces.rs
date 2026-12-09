@@ -7,21 +7,7 @@ use rho_ui_core::{fake_daemon::surface::REFUSED_EVENT, surface::Target};
 use serde_json::json;
 
 use super::*;
-use crate::settings::Appearance;
 use crate::surface_view::{element_id, Part};
-
-/// Saves the window in each theme as `<step>-dark` and `<step>-light`,
-/// and leaves it dark.
-fn shots(ui: &mut Harness, step: &str) {
-    for (appearance, name) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
-        ui.cx.update(|cx| {
-            let mut settings = cx.global::<Settings>().clone();
-            settings.appearance = appearance;
-            settings.apply(cx);
-        });
-        ui.shot(&format!("{step}-{name}"));
-    }
-}
 
 /// The ID of what draws the component `component` of `surface`.
 fn control(surface: &str, component: &str) -> SharedString {

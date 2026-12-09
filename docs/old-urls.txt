@@ -136,3 +136,5 @@
 /rho-ui/guide/file-links.html
 /rho-ui/guide/pull-requests
 /rho-ui/guide/pull-requests.html
+/rho-ui/guide/secrets
+/rho-ui/guide/secrets.html
