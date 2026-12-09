@@ -4,6 +4,7 @@ title: How sessions run
 
 Sessions belong to the Rho daemon on their machine, not to Rho UI. Rho UI lists them, shows them, and sends what you type.
 
+<!-- Old section anchors of this page, here and in the list below, kept so old links land near what they meant: keep them. -->
 <a id="things-to-know"></a>
 
 - **Sessions outlive the window.** Close Rho UI mid-turn and the turn carries on. The daemon keeps running too: stop it with `rho daemon stop`, or from [Settings → About](./settings#the-daemon).
@@ -12,8 +13,6 @@ Sessions belong to the Rho daemon on their machine, not to Rho UI. Rho UI lists 
 - **Drafts last for this run.** A draft you leave with something typed waits in the sidebar until Rho UI quits.
 
 ## More about sessions
-
-<!-- Each id below is an old section anchor of this page, kept so old links land near what they meant: keep them. -->
 
 - <a id="pinned-snoozed-and-settled" href="./session-list">Active, snoozed and settled</a>
 - <a href="./session-status">Done, Waiting and Watching</a>
