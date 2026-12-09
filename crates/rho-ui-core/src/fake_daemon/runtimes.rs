@@ -57,6 +57,9 @@ pub enum Antigravity {
     /// offered them, and a session opens on it.
     #[default]
     Installed,
+    /// Installed, before any session has run: `rho/runtime/list` lists none
+    /// until one does.
+    Unlisted,
     /// Antigravity is unavailable, lists no models, and a session on it
     /// doesn't open.
     Missing,
@@ -215,6 +218,9 @@ fn runtime_list(antigravity: Antigravity, claude_missing: Option<&str>) -> Runti
             Some(ANTIGRAVITY_UNAVAILABLE.to_owned()),
             RuntimeModels::Unlisted,
         ),
+        Antigravity::Unlisted => {
+            RuntimeInfo::new(AgentRuntime::Antigravity, None, RuntimeModels::Unlisted)
+        }
         Antigravity::Installed => {
             let models = ANTIGRAVITY_MODELS
                 .iter()

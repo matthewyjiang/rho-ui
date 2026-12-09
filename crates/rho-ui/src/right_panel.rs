@@ -241,7 +241,8 @@ impl Surface {
     }
 
     /// What the session's runtime must do for the surface to show anything:
-    /// one whose runtime can't is listed greyed out with the daemon's reason
+    /// one whose runtime can't is left out of + and the surface list
+    /// ([`TabSet::openable`]) and refused if asked for directly
     /// ([`TabSet::refused`]).
     fn needs(self) -> Option<Capability> {
         match self {
