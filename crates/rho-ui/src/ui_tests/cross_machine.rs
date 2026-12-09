@@ -110,33 +110,72 @@ fn a_worker_on_another_machine_folds_under_its_lead_as_one_row() {
     ui.shot("folded");
 }
 
-/// The mac is asleep, as this machine's link to it says: rho-ui can't
-/// reach it, so the picker dims it, saying since when, and the worker the
-/// lead started there folds under the lead as this machine heard of it,
-/// its pill with a moon.
-#[test]
-fn an_asleep_machine_is_dimmed_in_the_picker_and_mooned_on_its_worker() {
-    let asleep = LinkState::Asleep {
+/// The mac's link, asleep for ten minutes.
+fn asleep() -> LinkState {
+    LinkState::Asleep {
         since: ago(600),
         reason: AwayReason::Sleep,
-    };
-    let local = this_machine(asleep, None);
-    let state = StateDb::in_memory();
-    // The mac named its daemon the last time rho-ui reached it.
-    state.set(Key::MachineDaemons, &format!("mac\t{}", mac()));
+    }
+}
+
+/// Ten minutes ago, as a machine's presence says it.
+fn ten_minutes_ago() -> String {
+    let since = chrono::DateTime::from_timestamp(time::now_unix() - 600, 0).expect("a time");
+    time::day(since, chrono::Local::now())
+}
+
+/// Opens the app on this machine and the mac, whose link from this
+/// machine is in `state` and whose own socket no daemon answers. The mac
+/// named its daemon the last time rho-ui reached it.
+fn open_with_the_mac_away(name: &'static str, state: LinkState) -> Harness {
+    let local = this_machine(state, None);
+    let db = StateDb::in_memory();
+    db.set(Key::MachineDaemons, &format!("mac\t{}", mac()));
     let mut settings = Settings::default();
-    // No daemon answers at the mac's socket.
     settings.machines = vec![RemoteMachine::new("mac")];
-    let mut ui = Harness::open_on(
-        "cross-machine-asleep",
+    Harness::open_on(
+        name,
         local.target(),
         Some(local),
         Machines {
             settings,
             ..Machines::default()
         },
-        state,
-    );
+        db,
+    )
+}
+
+/// rho-ui can't reach the mac. While this machine's link says it is
+/// asleep, the footer says so, quietly, with Retry, as nothing is wrong;
+/// while it says the mac is unreachable, the footer's error stays.
+#[test]
+fn an_asleep_machine_is_no_error_in_the_footer() {
+    let mut ui = open_with_the_mac_away("cross-machine-asleep-footer", asleep());
+    let says = format!("mac is asleep since {}", ten_minutes_ago());
+    ui.wait_until("the mac asleep, with Retry", |window, _, _| {
+        label_of(window, "machine-asleep-mac").as_deref() == Some(says.as_str())
+            && is_visible(window, "retry-mac")
+            && !is_visible(window, "unreachable-mac")
+    });
+    ui.shot("footer");
+    drop(ui);
+
+    let unreachable = LinkState::Unreachable { since: ago(600) };
+    let mut ui = open_with_the_mac_away("cross-machine-unreachable-footer", unreachable);
+    ui.wait_until("the error, with Retry", |window, _, _| {
+        is_visible(window, "unreachable-mac")
+            && is_visible(window, "retry-mac")
+            && !is_visible(window, "machine-asleep-mac")
+    });
+}
+
+/// The mac is asleep, as this machine's link to it says: rho-ui can't
+/// reach it, so the picker dims it, saying since when, and the worker the
+/// lead started there folds under the lead as this machine heard of it,
+/// its pill with a moon.
+#[test]
+fn an_asleep_machine_is_dimmed_in_the_picker_and_mooned_on_its_worker() {
+    let mut ui = open_with_the_mac_away("cross-machine-asleep", asleep());
     ui.wait_until("the lead's fold", |window, _, _| {
         is_visible(window, "session-local-s1-fold")
     });
@@ -153,8 +192,7 @@ fn an_asleep_machine_is_dimmed_in_the_picker_and_mooned_on_its_worker() {
 
     ui.click("new-session");
     ui.click("project-machine");
-    let since = chrono::DateTime::from_timestamp(time::now_unix() - 600, 0).expect("a time");
-    let expected = format!("Asleep since {}", time::day(since, chrono::Local::now()));
+    let expected = format!("Asleep since {}", ten_minutes_ago());
     ui.wait_until("the mac, asleep since when", |window, _, _| {
         label_of(window, "machine-mac-presence").as_deref() == Some(expected.as_str())
     });

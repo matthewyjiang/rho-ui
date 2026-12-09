@@ -47,7 +47,7 @@ impl SidebarView {
         let label = machines
             .name(machine)
             .or_else(|| Some(row.heard.as_ref()?.machine.as_ref().into()))
-            .unwrap_or_else(|| machine.as_str().into());
+            .unwrap_or_else(|| machines.label(machine));
         let presence = presence(machines, machine, cx);
         let detached = row
             .heard

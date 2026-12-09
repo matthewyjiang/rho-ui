@@ -71,24 +71,35 @@ impl KnownDaemons {
     /// Records that `machine`'s hello named `daemon`, or (`None`) named
     /// none or the machine is gone, and saves it.
     pub(crate) fn set(machine: &MachineId, daemon: Option<&DaemonId>, cx: &mut App) {
-        if cx.try_global::<Self>().is_none() {
+        if cx.try_global::<Self>().is_some() {
+            cx.update_global(|this: &mut Self, _| this.record(machine, daemon));
+        }
+    }
+
+    /// [`Self::set`]'s record. A daemon is one machine's: the one whose
+    /// hello named it last, as the session list keys it, so a machine
+    /// reached at a new address, or the same daemon reached as a second
+    /// machine, leaves no stale entry behind.
+    fn record(&mut self, machine: &MachineId, daemon: Option<&DaemonId>) {
+        let before = self.by_machine.clone();
+        match daemon {
+            Some(daemon) => {
+                self.by_machine.retain(|_, known| known != daemon);
+                self.by_machine.insert(machine.clone(), daemon.clone());
+            }
+            None => {
+                self.by_machine.remove(machine);
+            }
+        }
+        if self.by_machine == before {
             return;
         }
-        cx.update_global(|this: &mut Self, _| {
-            if this.by_machine.get(machine) == daemon {
-                return;
-            }
-            match daemon {
-                Some(daemon) => this.by_machine.insert(machine.clone(), daemon.clone()),
-                None => this.by_machine.remove(machine),
-            };
-            let text: Vec<String> = this
-                .by_machine
-                .iter()
-                .map(|(machine, daemon)| format!("{machine}\t{daemon}"))
-                .collect();
-            this.db.set(Key::MachineDaemons, &text.join("\n"));
-        });
+        let text: Vec<String> = self
+            .by_machine
+            .iter()
+            .map(|(machine, daemon)| format!("{machine}\t{daemon}"))
+            .collect();
+        self.db.set(Key::MachineDaemons, &text.join("\n"));
     }
 }
 
@@ -114,13 +125,9 @@ impl Presence {
     /// "Unreachable since 00:40", with an earlier day's date for a time
     /// before today; nothing while it is there or no time is known.
     pub(crate) fn words(self) -> Option<String> {
-        let since = |at: SystemTime| {
-            DateTime::from_timestamp(time::unix(at), 0)
-                .map_or_else(String::new, |at| time::day(at, Local::now()))
-        };
         match self {
-            Self::Asleep(at) => Some(format!("Asleep since {}", since(at))),
-            Self::UnreachableSince(at) => Some(format!("Unreachable since {}", since(at))),
+            Self::Asleep(at) => Some(format!("Asleep since {}", since_words(at))),
+            Self::UnreachableSince(at) => Some(format!("Unreachable since {}", since_words(at))),
             Self::Online | Self::Down(_) => None,
         }
     }
@@ -135,6 +142,13 @@ impl Presence {
             Self::Down(connection) => connection.color(cx),
         }
     }
+}
+
+/// When `at` was, as a machine's presence says it: "01:12", with an
+/// earlier day's date for a time before today.
+pub(crate) fn since_words(at: SystemTime) -> String {
+    DateTime::from_timestamp(time::unix(at), 0)
+        .map_or_else(String::new, |at| time::day(at, Local::now()))
 }
 
 /// The moon that says a machine is asleep, after its name.
@@ -273,6 +287,12 @@ mod tests {
             rtt_ms: None,
         };
         let machines = reported(&daemon, online);
+        let unknown = DaemonId::new("00000000-0000-4000-8000-000000000009").expect("a UUID");
+        assert_eq!(
+            machines.label(&MachineId::linked(&unknown)),
+            "another machine",
+            "a daemon's ID is no name"
+        );
         assert!(matches!(
             machines.presence(&mac, Some(&daemon)),
             Presence::Down(_)
@@ -290,5 +310,21 @@ mod tests {
             machines.presence(&mac, Some(&daemon)),
             Presence::Asleep(at(60))
         );
+    }
+
+    /// A daemon is the machine's whose hello named it last: the same daemon
+    /// reached as a second machine takes it from the first, which keeps
+    /// nothing stale to fold sessions under, as the session list keys it.
+    #[test]
+    fn a_daemon_is_one_machines() {
+        let db = StateDb::in_memory();
+        let mut known = KnownDaemons::load(&db);
+        let daemon = DaemonId::new("00000000-0000-4000-8000-000000000002").expect("a UUID");
+        let (mac, loopback) = (MachineId::remote("mac"), MachineId::remote("loopback"));
+        known.record(&mac, Some(&daemon));
+        known.record(&loopback, Some(&daemon));
+        let reloaded = KnownDaemons::load(&db);
+        assert_eq!(reloaded.by_machine.get(&loopback), Some(&daemon));
+        assert_eq!(reloaded.by_machine.get(&mac), None);
     }
 }

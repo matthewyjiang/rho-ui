@@ -42,7 +42,7 @@
 
 use std::{collections::HashMap, iter, ops::Range, path::PathBuf, rc::Rc, time::Duration};
 
-use web_time::Instant;
+use web_time::{Instant, SystemTime};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -79,7 +79,7 @@ use crate::{
     logos,
     machines::{
         self, DaemonAction, KnownDaemons, MachineId, MachineStatus, MachineTag, Machines, Place,
-        SessionKey,
+        Presence, SessionKey,
     },
     motion::{Heading, Openness, Pace},
     pr_mark::{mark_label, pr_mark},
@@ -1956,18 +1956,9 @@ impl SidebarView {
         muted: Hsla,
     ) -> Option<AnyElement> {
         let ask = |id: &str, label: &'static str, icon: Lucide, action: DaemonAction| {
-            let entity = self.machines.clone();
-            Button::new(SharedString::from(format!("{id}-{machine}")))
-                .outline()
-                .xsmall()
-                .icon(icon)
-                .label(label)
-                .on_click(move |_, _, cx| machines::ask(&entity, action.clone(), cx))
+            self.daemon_button(machine, (id, label, icon), action)
         };
-        let retry = || {
-            let action = DaemonAction::Connect(machine.clone());
-            ask("retry", "Retry", Lucide::RotateCw, action)
-        };
+        let retry = || self.retry_button(machine);
         let restart = || {
             let action = DaemonAction::Restart(machine.clone());
             ask("restart-daemon", "Restart…", Lucide::RotateCw, action)
@@ -2039,6 +2030,61 @@ impl SidebarView {
         Some(shown)
     }
 
+    /// The button asking for `action` on `machine`'s daemon, with element
+    /// ID `{id}-{machine}`, `label` and `icon`.
+    fn daemon_button(
+        &self,
+        machine: &MachineId,
+        (id, label, icon): (&str, &'static str, Lucide),
+        action: DaemonAction,
+    ) -> Button {
+        let entity = self.machines.clone();
+        Button::new(SharedString::from(format!("{id}-{machine}")))
+            .outline()
+            .xsmall()
+            .icon(icon)
+            .label(label)
+            .on_click(move |_, _, cx| machines::ask(&entity, action.clone(), cx))
+    }
+
+    /// Retry, which connects to `machine` again.
+    fn retry_button(&self, machine: &MachineId) -> Button {
+        let action = DaemonAction::Connect(machine.clone());
+        self.daemon_button(machine, ("retry", "Retry", Lucide::RotateCw), action)
+    }
+
+    /// "mac is asleep since 01:12", with Retry: in place of the error of a
+    /// machine rho-ui can't reach that a machine linked with it says went
+    /// to sleep at `at` ([`Presence::Asleep`]). Not an error: the machine
+    /// is where it should be, and wakes.
+    fn render_asleep(
+        &self,
+        machine: &MachineId,
+        label: &str,
+        at: SystemTime,
+        theme: &Theme,
+    ) -> AnyElement {
+        let text = format!("{label} is asleep since {}", machines::since_words(at));
+        h_flex()
+            .px(PANE_INSET)
+            .gap(space::SIBLING)
+            .justify_between()
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("machine-asleep-{machine}")))
+                    .test_support()
+                    .aria_label(text.clone())
+                    .min_w_0()
+                    .gap(space::PART)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(machines::moon(theme))
+                    .child(div().min_w_0().truncate().child(text)),
+            )
+            .child(self.retry_button(machine).flex_shrink_0())
+            .into_any_element()
+    }
+
     /// What isn't right with each machine, then why any remote machine's
     /// repositories couldn't be read, then what each rho needs, then
     /// Settings and the local rho's version.
@@ -2079,7 +2125,12 @@ impl SidebarView {
                         ..
                     }
                 );
-            if let Some(outage) = machines.outage(machine) {
+            let unreachable = machines.outage(machine).is_some()
+                || matches!(status, MachineStatus::Failed(_) | MachineStatus::Refused(_));
+            let presence = elsewhere::presence(machines, machine, cx);
+            if let (true, Presence::Asleep(at)) = (unreachable, presence) {
+                troubles.push(self.render_asleep(machine, &label, at, theme));
+            } else if let Some(outage) = machines.outage(machine) {
                 let line = outage.line(&label, cx.background_executor().now());
                 troubles.push(connecting_line(machine, line, muted));
             } else if !offers_install && !unwarned {
