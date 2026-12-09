@@ -10,9 +10,9 @@
 //! panel is hidden, the toggle that shows it.
 //!
 //! Short of room, the bar's text gives way first, each part cut with an
-//! ellipsis and whole in a tooltip, the project names and the machine's
-//! label harder than the title, which keeps about 20 characters. Narrower
-//! still, its parts give way in steps (see [`fit`]): the chips go compact,
+//! ellipsis and whole in a tooltip, the project names harder than the
+//! title, which keeps about 20 characters. Narrower
+//! still, its parts give way in steps (see [`fit`]): the PR pill goes compact,
 //! then the title gives up its least, then the path goes.
 //!
 //! Kit's `Breadcrumb` separates its items with chevrons and gives UI tests
@@ -24,9 +24,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    tag::Tag,
     tooltip::Tooltip,
-    ActiveTheme as _, Icon, IconName, Sizable as _, Size, StyledExt as _, Theme,
+    ActiveTheme as _, IconName, Sizable as _, Size, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -38,9 +37,8 @@ use gpui_kit::{
 use rho_ui_core::Runtime;
 
 use crate::{
-    design::{pill, space, IconLine, OnIconLine as _, Pill as _, PANE_INSET, TOOL},
+    design::{space, IconLine, OnIconLine as _, PANE_INSET, TOOL},
     logos,
-    machines::MachineTag,
     project_stack::{self, Naming, ProjectStack},
     repo,
     right_panel::{self, PanelLayout},
@@ -70,7 +68,7 @@ const BADGE_REMS: f32 = 1.375;
 const PARENT_CHARS: usize = 32;
 
 /// The characters of a long title the bar keeps before it gives up a
-/// part; the chips go compact first.
+/// part; the PR pill goes compact first.
 const TITLE_LEAST_CHARS: usize = 20;
 
 /// The characters of a stub: the least of the project names, and what is
@@ -98,11 +96,6 @@ const SLASH_REMS: f32 = 2.;
 /// px) and the gap before it (`gap_1`).
 const REPO_REMS: f32 = 1.75;
 
-/// The machine tag at its least, its icon alone, and the gap before it
-/// (`gap_2`): the pill's padding either side, Kit's extra-small icon (0.75
-/// rem) and its 1 px border; 34 px at a 16 px rem.
-const MACHINE_LEAST_REMS: f32 = 0.5 + 2. * pill::PAD_X.0 + 0.75 + 0.125;
-
 /// The runtime's mark after the title, [`RUNTIME_MARK`] (Kit draws a small
 /// icon `size_3p5`, 0.875 rem), and the gap before it (`gap_2`).
 const RUNTIME_REMS: f32 = 0.5 + 0.875;
@@ -111,9 +104,8 @@ const RUNTIME_REMS: f32 = 0.5 + 0.875;
 /// 16 px text, as the row marks are under their titles.
 const RUNTIME_MARK: Size = Size::Small;
 
-/// How much harder than the title the project names and the machine's
-/// label give way, each by its length: the badges stand for the names, as
-/// the tag's icon does for the label, each whole in a tooltip.
+/// How much harder than the title the project names give way, by their
+/// length: the badges stand for the names, whole in a tooltip.
 const GIVES_WAY_HARDER: f32 = 4.;
 
 /// Shows what a step links to.
@@ -135,7 +127,7 @@ pub(crate) struct TitleBar {
 }
 
 /// The bar's left part: the projects, the steps above the title, and the
-/// title with its machine.
+/// title.
 struct Path {
     /// The projects' badges and names; `None` while the pane names none,
     /// as a lead's before it has any.
@@ -148,9 +140,6 @@ struct Path {
     /// shows.
     parents: Vec<(SharedString, Go)>,
     title: SharedString,
-    /// The machine the session runs on, after the title, when it isn't
-    /// this one.
-    machine: Option<MachineTag>,
     /// What runs the session, after the title, when it isn't rho's own
     /// loop.
     runtime: Option<Runtime>,
@@ -185,7 +174,6 @@ impl TitleBar {
                 on_project: None,
                 parents: Vec::new(),
                 title: title.into(),
-                machine: None,
                 runtime: None,
             },
             mark: None,
@@ -209,12 +197,6 @@ impl TitleBar {
         go: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.path.parents.push((label.into(), Box::new(go)));
-        self
-    }
-
-    /// Names the machine the session runs on after the title.
-    pub(crate) fn machine(mut self, machine: Option<MachineTag>) -> Self {
-        self.path.machine = machine;
         self
     }
 
@@ -297,7 +279,7 @@ impl RenderOnce for TitleBar {
 impl Path {
     /// The least the path takes at `step`: its projects' badges, the stub
     /// of their names and the repository button, a slash after each step,
-    /// the title as `step` keeps it, and the machine's icon.
+    /// the title as `step` keeps it, and the runtime's mark.
     fn least(&self, step: Step) -> Rems {
         if !step.shows_path() {
             return Rems(0.);
@@ -310,11 +292,10 @@ impl Path {
         Rems(project + parents + self.title_least(step).0)
     }
 
-    /// The least of the title and the machine's tag after it, at `step`.
+    /// The least of the title and the runtime's mark after it, at `step`.
     fn title_least(&self, step: Step) -> Rems {
-        let machine = self.machine.as_ref().map_or(0., |_| MACHINE_LEAST_REMS);
         let runtime = self.runtime.map_or(0., |_| RUNTIME_REMS);
-        Rems(title_keeps(&self.title, step).width().0 + machine + runtime)
+        Rems(title_keeps(&self.title, step).width().0 + runtime)
     }
 
     /// The path, taking the bar's room up to the mark: only the room, to
@@ -335,7 +316,6 @@ impl Path {
             on_project,
             parents,
             title,
-            machine,
             runtime,
         } = self;
         let theme = cx.theme();
@@ -398,7 +378,7 @@ impl Path {
             // Takes the bar's room up to the controls, so all of it moves
             // the window where the app draws the title bar. Short of room,
             // it gives way after the project names, down to what `step`
-            // keeps of the title and the machine's icon.
+            // keeps of the title.
             .child(
                 div()
                     .id("session-title")
@@ -421,7 +401,6 @@ impl Path {
                                 RUNTIME_MARK,
                                 cx.theme(),
                             ))
-                            .children(machine.map(|tag| machine_tag(tag, line, cx.theme())))
                     }),
             )
     }
@@ -614,44 +593,6 @@ fn project_step(project: Project, go: Option<Go>, line: IconLine, cx: &App) -> A
             .into_any_element(),
         None => step.into_any_element(),
     }
-}
-
-/// The most the machine's label takes after the title, so the title keeps
-/// the bar: about 25 characters, an ssh host such as
-/// `me@node0.example.edu` with room to spare, at 0.39 rem a character in
-/// the pill's text (measured: "Workstation", 68.5 px at a 16 px rem).
-const MACHINE_LABEL_REMS: f32 = 10.;
-
-/// The tag after the title naming the session's machine, by icon and label.
-fn machine_tag(
-    MachineTag { label, icon }: MachineTag,
-    line: IconLine,
-    theme: &Theme,
-) -> impl IntoElement {
-    gives_way_harder(Tag::secondary().pill(theme))
-        .min_w(rems(MACHINE_LEAST_REMS - 0.5))
-        .overflow_hidden()
-        .child(
-            h_flex()
-                .id("title-machine")
-                .test_support()
-                .min_w_0()
-                .aria_label(format!("On {label}"))
-                .tooltip({
-                    let whole = SharedString::from(format!("On {label}"));
-                    move |window, cx| Tooltip::new(whole.clone()).build(window, cx)
-                })
-                .gap(pill::GAP)
-                .child(Icon::new(icon).with_size(pill::ICON).flex_shrink_0())
-                .child(
-                    div()
-                        .min_w_0()
-                        .max_w(rems(MACHINE_LABEL_REMS))
-                        .truncate()
-                        .on_icon_line(line)
-                        .child(label),
-                ),
-        )
 }
 
 /// `text` in `line`, cut with an ellipsis where the bar has no room for

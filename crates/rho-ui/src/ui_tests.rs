@@ -83,6 +83,7 @@ mod endings;
 mod filter;
 mod folder_chooser;
 mod handoff;
+mod header_menu;
 mod history;
 mod lead_cards;
 mod lead_draft;
@@ -2839,10 +2840,11 @@ fn a_leads_panel_shows_its_agents_and_brief() {
         session.id().as_str() == "w1"
     });
     ui.wait_until(
-        "its panel, offering Agents but no brief",
+        "its panel, offering neither Agents nor Brief",
         |window, cx, app| {
             app.panel_tabs(cx).is_empty()
-                && is_visible(window, "open-surface-agents")
+                && is_visible(window, "open-surface-files")
+                && !is_visible(window, "open-surface-agents")
                 && !is_visible(window, "open-surface-brief")
         },
     );
@@ -3025,6 +3027,25 @@ fn click_label(ui: &mut Harness, label: &str) {
         window.pointer_down(center, MouseButton::Left, cx);
         window.pointer_up(center, MouseButton::Left, cx);
     });
+}
+
+/// The labels of the open menu's items, top to bottom.
+fn menu_labels(window: &Window) -> Vec<String> {
+    let mut items = window.find_all_by_role(gpui_kit::Role::MenuItem);
+    items.sort_by(|a, b| {
+        let (a, b) = (a.bounds().top(), b.bounds().top());
+        a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    items
+        .into_iter()
+        .filter_map(|item| item.label().map(str::to_owned))
+        .collect()
+}
+
+/// Opens the title bar's ⋯ menu and picks its item `label`.
+fn open_from_menu(ui: &mut Harness, label: &str) {
+    ui.click("session-menu");
+    click_menu_item(ui, label);
 }
 
 /// Clicks the open menu's item labelled `label`, as [`click_label`] does,
@@ -5671,8 +5692,8 @@ fn a_projects_title_bar_links_its_repository() {
     ui.shot("hover");
 }
 
-/// The title bar lists the directories a session reaches besides its
-/// workspace, and adds one: a path the daemon refuses says why and stays
+/// The title bar's ⋯ menu lists the directories a session reaches
+/// besides its workspace, and adds one: a path the daemon refuses says why and stays
 /// in the box to fix, and one it takes is listed, as the session has it.
 /// One of the user's projects is added with a click.
 #[test]
@@ -5692,7 +5713,7 @@ fn a_session_adds_a_directory_from_its_title_bar() {
     });
     ui.click("session-local-s1");
     ui.wait_for_daemon("s1 attached", |daemon| daemon.followers("s1") == 1);
-    ui.click("added-dirs-button");
+    open_from_menu(&mut ui, "Add directories");
     let missing = dir.path().join("missing");
     ui.act(|window, cx| {
         window.input(&missing.to_string_lossy(), cx);
@@ -6356,7 +6377,7 @@ fn the_right_panel_opens_a_surface_that_follows_the_session() {
     assert_eq!(ui.state.get(Key::RightPanel).as_deref(), Some("shown"));
     ui.shot("list");
 
-    ui.click("open-surface-background");
+    open_from_menu(&mut ui, "Background work");
     ui.act(|window, _| {
         assert!(
             is_visible(window, "panel-tab-background"),
@@ -6583,12 +6604,12 @@ fn the_right_panels_tabs_open_from_a_menu_move_and_close() {
         session.title() == Some("first")
     });
     ui.toggle_panel_key();
-    ui.click("open-surface-background");
+    open_from_menu(&mut ui, "Background work");
 
     // + opens a menu over the open surface, not the list in its place.
     ui.click("panel-surfaces");
     ui.shot("menu");
-    click_label(&mut ui, "Diff");
+    click_label(&mut ui, "Changes");
     ui.act(|window, _| {
         assert!(is_visible(window, "panel-tab-diff"), "Diff opens as a tab");
         assert!(!is_visible(window, "panel-surface-list"));
@@ -6809,7 +6830,7 @@ fn open_pr_surface_with(
 ) -> (Harness, SessionKey) {
     let (mut ui, key) = open_pr_session(name, gh, open);
     ui.toggle_panel_key();
-    ui.click("open-surface-pull-request");
+    open_from_menu(&mut ui, "Pull request");
     ui.wait_until("the PR and its checks", |window, _, _| {
         is_visible(window, "pull-request-check-1")
     });
@@ -7278,7 +7299,7 @@ fn a_branch_without_a_pr_shows_the_pr_linked_last() {
     });
 
     ui.toggle_panel_key();
-    ui.click("open-surface-pull-request");
+    open_from_menu(&mut ui, "Pull request");
     ui.wait_until("the PR linked last", |window, _, _| {
         shows_pr(window, "New widgets")
     });
@@ -7371,7 +7392,7 @@ fn sessions_on_one_branch_each_watch_their_pr() {
     let second = active_key(&mut ui);
     assert_ne!(first, second);
     ui.fake().open_pull_request(&second.id, &serve_pictures());
-    ui.click("open-surface-pull-request");
+    open_from_menu(&mut ui, "Pull request");
     ui.wait_until("the second session's PR", |window, _, _| {
         is_visible(window, "pull-request-check-1")
     });
@@ -7532,7 +7553,7 @@ fn an_older_daemon_serves_no_pull_requests() {
     ui.click("session-local-old");
     ui.wait_for_session("old", |_| true);
     ui.toggle_panel_key();
-    ui.click("open-surface-pull-request");
+    open_from_menu(&mut ui, "Pull request");
     ui.wait_until("the advice to update rho", |window, _, _| {
         is_visible(window, "pull-request-unserved")
     });
@@ -8420,7 +8441,7 @@ fn the_hooks_surface_shows_and_reloads_the_sessions_hooks() {
     approve_turn(&mut ui);
     let key = active_key(&mut ui);
     ui.toggle_panel_key();
-    ui.click("open-surface-hooks");
+    open_from_menu(&mut ui, "Hooks");
     let original = [
         ("user:notify", Active),
         ("project:fmt", Active),
@@ -8566,7 +8587,7 @@ fn the_hooks_tab_reads_again_once_the_session_is_loaded() {
     approve_turn(&mut ui);
     let key = active_key(&mut ui);
     ui.toggle_panel_key();
-    ui.click("open-surface-hooks");
+    open_from_menu(&mut ui, "Hooks");
     ui.wait_until("the hooks", |_, cx, app| {
         ReportTab::Hooks
             .read(app, cx)
@@ -8880,7 +8901,7 @@ fn a_workflows_agent_runs_nest_under_it_with_why_one_failed() {
     // The next listing of the jobs, on the app's clock.
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.toggle_panel_key();
-    ui.click("open-surface-background");
+    open_from_menu(&mut ui, "Background work");
     ui.wait_until("the workflow's agent runs", |window, _, _| {
         is_visible(window, "panel-background-0-run-0")
             && is_visible(window, "panel-background-0-run-1")
@@ -10214,11 +10235,6 @@ fn machines_list_side_by_side() {
         let view = ui.app.read(cx).active_session().expect("a session is open");
         assert_eq!(view.read(cx).key().machine, there);
     });
-    assert_eq!(
-        ui.label("title-machine").as_deref(),
-        Some("On Workstation"),
-        "its title bar says where it runs"
-    );
     ui.shot("remote-session");
 
     // A new session from there starts there, and moves to the
@@ -10262,18 +10278,12 @@ fn machines_list_side_by_side() {
     choose_this_machine(&mut ui);
 }
 
-/// Opens this machine's session, whose title bar needs no word on where
-/// it runs.
+/// Opens this machine's session.
 fn open_a_local_session(ui: &mut Harness) {
     ui.click("session-local-s1");
     ui.wait_until("this machine's session open", |window, _, _| {
         is_visible(window, "session-title")
     });
-    assert_eq!(
-        ui.label("title-machine"),
-        None,
-        "a local session has no tag"
-    );
 }
 
 /// Waits for the project list of a draft on the workstation: `app` once,

@@ -54,7 +54,7 @@ fn work_that_ended_while_away_shows_once_the_session_attaches() {
     ui.act(|window, cx| window.press("escape", cx));
 
     ui.toggle_panel_key();
-    ui.click("open-surface-background");
+    open_from_menu(&mut ui, "Background work");
     ui.wait_until("the panel's ended work", |window, _, _| {
         is_visible(window, "panel-ended-1") && is_visible(window, "panel-ended-dropped")
     });

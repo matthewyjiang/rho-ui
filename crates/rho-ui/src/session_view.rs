@@ -51,6 +51,7 @@
 
 mod find_bar;
 mod handoff;
+mod header_menu;
 mod history;
 mod older;
 mod outputs;
@@ -118,7 +119,7 @@ use crate::{
     pull_requests::PullRequests,
     rail,
     rho_settings::RhoSettings,
-    right_panel::{PanelRequest, Visibility},
+    right_panel::{PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, NEW_SESSION, UNTITLED},
     session_settings::{Availability, Scope, SessionSettings, SettingsEvent, Turn},
     sidebar::SidebarView,
@@ -433,7 +434,7 @@ impl SessionView {
             )
         });
         let title_fit = cx.new(|_| TitleFit::new());
-        let added_dirs = Self::listed_dirs(&daemon, &session, &workspace, &title_fit, window, cx);
+        let added_dirs = Self::listed_dirs(&daemon, &session, &workspace, window, cx);
         let processes = cx.new(|_| Processes::new(daemon.clone(), session.id().clone()));
         let mut subscriptions =
             vec![
@@ -519,17 +520,15 @@ impl SessionView {
     }
 
     /// The session's added directories, listed only until
-    /// [`Self::with_projects`] lets the user add, their button following
-    /// the title bar's `fit`.
+    /// [`Self::with_projects`] lets the user add.
     fn listed_dirs(
         daemon: &Daemon,
         session: &Session,
         workspace: &WorkspaceRef,
-        fit: &Entity<TitleFit>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<AddedDirs> {
-        let dirs = AddedDirs::of_session(
+        AddedDirs::of_session(
             daemon,
             session,
             workspace,
@@ -537,9 +536,7 @@ impl SessionView {
             Kind::Session,
             window,
             cx,
-        );
-        dirs.update(cx, |dirs, _| dirs.set_title_fit(fit.clone()));
-        dirs
+        )
     }
 
     /// Redraws every [`TICK`] while a turn runs, for "Working for", or the
@@ -659,8 +656,6 @@ impl SessionView {
             window,
             cx,
         );
-        let fit = self.title_fit.clone();
-        added_dirs.update(cx, |dirs, _| dirs.set_title_fit(fit));
         Self {
             added_dirs,
             title_bar: TitleBarSources {
@@ -952,6 +947,23 @@ impl SessionView {
     /// then, which [`Self::kind`] takes for a plain session.
     pub(crate) fn agent_kind(&self) -> Option<Kind> {
         self.session.agent().map(Kind::of)
+    }
+
+    /// What the session itself runs as, for what its panel and ⋯ menu
+    /// offer: a lead's subagent or side chat is no lead itself, unlike
+    /// [`Self::kind`]. `None` while its agent isn't known.
+    pub(crate) fn own_kind(&self) -> Option<Kind> {
+        if self.parent().is_some() {
+            Some(Kind::Session)
+        } else {
+            self.agent_kind()
+        }
+    }
+
+    /// Why the session's runtime can't serve `surface`
+    /// ([`Surface::needs`]); `None` when it can.
+    pub(crate) fn lacks(&self, surface: Surface) -> Option<SharedString> {
+        self.unavailable(surface.needs()?)
     }
 
     /// A lead's, if it is a lead or a view above it is: a lead's subagent
@@ -2628,7 +2640,7 @@ impl SessionView {
         let view = cx.entity().downgrade();
         Some(ring.on_click(move |_, cx| {
             let _ = view.update(cx, |_, cx| {
-                cx.emit(SessionEvent::Panel(PanelRequest::Context));
+                cx.emit(SessionEvent::Panel(PanelRequest::Surface(Surface::Context)));
             });
         }))
     }
@@ -2824,7 +2836,9 @@ impl SessionView {
                 Opens::Output(id) => {
                     this.processes
                         .update(cx, |processes, cx| processes.follow(id, cx));
-                    cx.emit(SessionEvent::Panel(PanelRequest::Background));
+                    cx.emit(SessionEvent::Panel(PanelRequest::Surface(
+                        Surface::Background,
+                    )));
                 }
             });
         })
@@ -2855,7 +2869,7 @@ impl SessionView {
         let (prs, _) = self.prs.as_ref()?;
         let mark = prs.read(cx).mark(&self.key())?;
         let id = mark.pr.id.clone();
-        let watched = if self.title_fit.read(cx).step().compacts_chips() {
+        let watched = if self.title_fit.read(cx).step().compacts_pill() {
             Watched::Eye
         } else {
             Watched::Words
@@ -2871,7 +2885,7 @@ impl SessionView {
 
     /// The project, which starts a new session in it, the sessions above
     /// this one, each a link to it, and this one's title, with its pull
-    /// request, added directories and ended background work at the right.
+    /// request, ended background work and ⋯ menu at the right.
     fn render_title_bar(&self, cx: &mut Context<'_, Self>) -> TitleBar {
         let mut above = Vec::new();
         let mut next = self.parent();
@@ -2879,9 +2893,7 @@ impl SessionView {
             next = view.read(cx).parent();
             above.push(view);
         }
-        let tag = self.machines.read(cx).remote_tag(&self.key().machine);
         let mut bar = TitleBar::new(&self.projects(cx), self.title())
-            .machine(tag)
             .runtime(self.session.engine().external());
         let this = cx.entity().downgrade();
         if !self.in_no_project(cx) {
@@ -2904,8 +2916,11 @@ impl SessionView {
             &self.sources(cx),
             Self::open_handler(cx.entity().downgrade()),
         );
-        let mut tools: Vec<AnyElement> = vec![self.added_dirs.clone().into_any_element()];
-        tools.extend(ended.map(IntoElement::into_any_element));
+        let mut tools: Vec<AnyElement> = ended
+            .map(IntoElement::into_any_element)
+            .into_iter()
+            .collect();
+        tools.push(self.render_header_menu(cx));
         bar.mark(self.render_pr_mark(cx).map(IntoElement::into_any_element))
             .tools(tools)
             .fit(self.title_fit.clone())

@@ -41,16 +41,16 @@ A side chat asks something aside without changing the session. Start one with `/
 
 - **It's a fork.** It starts from the session's conversation as Rho last saved it, so a turn still under way isn't in it, and works in the same folder as the same agent on the same model. Nothing in it goes back to the session.
 - **It asks before it acts.** It opens in Supervised mode, or Plan if the session is in Plan, and Rho tells its model it's a side chat that should leave the workspace alone. Change its mode in its footer if you want it to edit.
-- **Closing its tab deletes it**, stopping its turn and background work first. The panel's Files and Diff tabs reload when the session's turn ends, not a side chat's. Side chats don't come back after Rho UI quits: Rho keeps them, unlisted, until you delete their session, which deletes them too.
+- **Closing its tab deletes it**, stopping its turn and background work first. The panel's Files and Changes tabs reload when the session's turn ends, not a side chat's. Side chats don't come back after Rho UI quits: Rho keeps them, unlisted, until you delete their session, which deletes them too.
 - **A session forks once its first message is sent.** A side chat can't start another, and neither can a subagent's session. It needs Rho 3.5 or newer; an older Rho refuses.
 
-## Files and Diff
+## Files and Changes
 
-Both read the session's folder on its machine when the turn ends and on **Refresh**, not while the agent works. In a git repository they show what git sees: tracked files, and untracked files `.gitignore` doesn't exclude. Diff compares against `HEAD`, staged or not.
+Both read the session's folder on its machine when the turn ends and on **Refresh**, not while the agent works. In a git repository they show what git sees: tracked files, and untracked files `.gitignore` doesn't exclude. Changes compares against `HEAD`, staged or not.
 
 Both need Rho 3.11 or later on the session's machine, and so do file links; with an older Rho, they say so.
 
-Both have limits: Files won't open a file over 2 MiB or a binary one, and lists at most 8 MiB of paths. Diff shows at most 8 MiB of changes.
+Both have limits: Files won't open a file over 2 MiB or a binary one, and lists at most 8 MiB of paths. Changes shows at most 8 MiB of them.
 
 **File paths in the transcript open in Files.** A path in a message or a tool call links to its file only if it's a file inside the session's folder or one of its added directories (a lead's projects), checked on the session's machine; other paths, folders, and anything in a code block stay plain text. A relative path is looked up in the session's folder first, then in each added directory in the order they were added, and links to the first file it finds. A reply's paths are checked once it's finished, so they turn into links a moment after it ends. `path:42` opens at line 42. Files lists only the session's folder, so a file in an added directory, or one `.gitignore` excludes, still opens, but the tree has no row to select.
 

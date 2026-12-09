@@ -96,7 +96,7 @@ fn the_keyboard_leaves_a_panel_surface_for_the_composer() {
 
     into_comment_box(&mut ui);
     ui.click("panel-surfaces");
-    click_label(&mut ui, "Diff");
+    click_label(&mut ui, "Changes");
     ui.act(|window, _| assert!(is_visible(window, "panel-tab-diff")));
     types_in_composer(&mut ui, "after switching");
 

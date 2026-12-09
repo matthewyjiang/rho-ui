@@ -14,7 +14,7 @@ use rho_ui_core::{
     Entry, RunState, SessionId, TreeNodeId, TreeRowContent,
 };
 
-use super::{bounds, is_usable, is_visible, message_enter, Harness, Send};
+use super::{bounds, is_usable, is_visible, message_enter, open_from_menu, Harness, Send};
 
 /// Opens the saved session "old", which replays two turns, prompts `u0`
 /// and `u1`, with the tree `rows` and its conversation at `current`, and
@@ -213,7 +213,7 @@ fn open_edit_history() -> Harness {
     });
     ui.load_whole_history();
     ui.toggle_panel_key();
-    ui.click("open-surface-history");
+    open_from_menu(&mut ui, "History");
     ui.click("history-row-u2");
     ui
 }
@@ -503,7 +503,7 @@ fn the_history_tab_lists_the_tree_and_moves_along_it() {
     ];
     let (mut ui, _) = open_with_tree("session-tree-history", rows, "u1");
     ui.toggle_panel_key();
-    ui.click("open-surface-history");
+    open_from_menu(&mut ui, "History");
     ui.wait_until("the outline", |window, _, _| {
         is_visible(window, "history-row-u1")
     });

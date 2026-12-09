@@ -1,7 +1,8 @@
-//! The directories a session's tools reach besides its workspace, behind a
-//! button in the title bar. The button counts them and opens their list,
-//! with the user's projects not reached yet (see [`Projects`]) and a box
-//! for any other: an absolute or `~/` path, by the rules of the machine.
+//! The directories a session's tools reach besides its workspace, behind
+//! an item of the title bar's ⋯ menu. The item counts them and opens
+//! their list under the menu's button, with the user's projects not
+//! reached yet (see [`Projects`]) and a box for any other: an absolute or
+//! `~/` path, by the rules of the machine.
 //!
 //! Each add goes to the daemon, which saves it with the session and sends
 //! every client that follows it the session's options, which hold the
@@ -17,7 +18,6 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -26,24 +26,23 @@ use gpui_kit::component::{
     list::ListItem,
     popover::Popover,
     scroll::ScrollableElement as _,
-    v_flex, ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Selectable, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{Daemon, Kind, Session, SessionId};
 
 use crate::{
-    design::{space, CHROME, FIELD},
+    design::{space, FIELD},
     folders::{PathStyle, Typed},
     machines::{MachineId, Place},
     project_picker::{project_row, ROW_REMS},
     project_stack::session_projects,
     projects::Projects,
-    title_bar::TitleFit,
     workspaces::{Workspace, WorkspaceRef, Workspaces},
 };
 
@@ -97,10 +96,11 @@ pub(crate) struct AddedDirs {
     /// Why the session's runtime can't reach another directory, as the
     /// daemon says: the list shows it in place of the form.
     refused: Option<SharedString>,
-    /// The title bar the button sits in, whose step says whether a lead's
-    /// button counts its projects. The view the bar is in redraws this as
-    /// the step changes.
-    title_fit: Option<Entity<TitleFit>>,
+    /// Whether the ⋯ menu's item asked for the list since it was last
+    /// drawn ([`Self::show`]). The popover keeps whether it is open itself,
+    /// so it closes on Escape or a click outside, and comes back closed
+    /// after the title bar wasn't drawn.
+    show_asked: bool,
 }
 
 /// The projects and the box that add a directory.
@@ -210,17 +210,41 @@ impl AddedDirs {
             kind,
             form,
             refused: None,
-            title_fit: None,
+            show_asked: false,
         };
         this.reindex(cx);
         this.refresh_offer(cx);
         this
     }
 
-    /// Sits in the title bar `fit` measures: a lead's button counts its
-    /// projects once the bar is short of room.
-    pub(crate) fn set_title_fit(&mut self, fit: Entity<TitleFit>) {
-        self.title_fit = Some(fit);
+    /// What the title bar's ⋯ menu calls them: "2 projects" for a
+    /// lead, "2 directories" for a session; `None` for a view that lists
+    /// none and can't add one, which has nothing to show.
+    pub(crate) fn menu_label(&self) -> Option<String> {
+        if !self.shows() {
+            return None;
+        }
+        let count = self.dirs.len();
+        Some(match (self.kind, count) {
+            (Kind::Session, 0) => "Add directories".to_owned(),
+            (Kind::Session, 1) => "1 directory".to_owned(),
+            (Kind::Session, n) => format!("{n} directories"),
+            (Kind::Lead, 0) => "Add projects".to_owned(),
+            (Kind::Lead, 1) => "1 project".to_owned(),
+            (Kind::Lead, n) => format!("{n} projects"),
+        })
+    }
+
+    /// Whether there is anything to show: a view that only lists them,
+    /// with none, has nothing.
+    fn shows(&self) -> bool {
+        self.form.is_some() || !self.dirs.is_empty()
+    }
+
+    /// Shows the list, as the ⋯ menu's item asks.
+    pub(crate) fn show(&mut self, cx: &mut Context<'_, Self>) {
+        self.show_asked = true;
+        cx.notify();
     }
 
     /// The projects the session works in, by [`session_projects`], with
@@ -502,18 +526,6 @@ fn empty_text(_: Kind) -> &'static str {
     "None yet."
 }
 
-/// What the button reads with `count` listed, by its folder icon: for a
-/// session, their count, and nothing with none; for a lead, its projects.
-fn button_label(kind: Kind, count: usize) -> Option<String> {
-    match (kind, count) {
-        (Kind::Session, 0) => None,
-        (Kind::Session, n) => Some(n.to_string()),
-        (Kind::Lead, 0) => Some("Add projects".to_owned()),
-        (Kind::Lead, 1) => Some("1 project".to_owned()),
-        (Kind::Lead, n) => Some(format!("{n} projects")),
-    }
-}
-
 /// A part of the popover: a small heading over `body`.
 fn section(heading: &'static str, body: impl IntoElement, cx: &App) -> impl IntoElement {
     v_flex()
@@ -583,46 +595,41 @@ fn to_offer<'a>(
         .collect()
 }
 
+/// The point the list hangs from: the ⋯ button's bottom right corner,
+/// where the title bar places this view. Kit's Popover takes only a
+/// selectable trigger, and this one is never clicked: the menu opens it.
+#[derive(IntoElement)]
+struct HangPoint;
+
+impl Selectable for HangPoint {
+    fn selected(self, _: bool) -> Self {
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        false
+    }
+}
+
+impl RenderOnce for HangPoint {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+    }
+}
+
 impl Render for AddedDirs {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        // A view that only lists them, with none, has nothing to show.
-        if self.form.is_none() && self.dirs.is_empty() {
-            // Hidden, so a row's gap doesn't count it.
-            return div().hidden().into_any_element();
+        if !self.shows() {
+            return div().into_any_element();
         }
         let this = cx.entity().downgrade();
         let focus = self.form.as_ref().map(|form| form.input.focus_handle(cx));
-        let counted = self
-            .title_fit
-            .as_ref()
-            .is_some_and(|fit| fit.read(cx).step().compacts_chips());
-        let count = self.dirs.len();
-        let button = Button::new("added-dirs-button")
-            .ghost()
-            .with_size(CHROME)
-            .icon(Lucide::FolderPlus);
-        let button = match (self.kind, button_label(self.kind, count)) {
-            // Named for what its count counts, which its tooltip says.
-            (Kind::Session, label) => button
-                .accessibility_label(match count {
-                    0 => heading(Kind::Session).to_owned(),
-                    n => format!("{n} {}", heading(Kind::Session).to_lowercase()),
-                })
-                .tooltip(heading(Kind::Session))
-                .when_some(label, Button::label),
-            // A lead's label says what it holds, unless the bar left it
-            // only the count, as a session's shows: then its tooltip and
-            // its name say it.
-            (Kind::Lead, Some(said)) if counted => button
-                .when_some(button_label(Kind::Session, count), Button::label)
-                .accessibility_label(said.clone())
-                .tooltip(said),
-            (Kind::Lead, label) => button.when_some(label, Button::label),
-        };
+        let asked = std::mem::take(&mut self.show_asked);
         Popover::new("added-dirs")
             .anchor(Anchor::TopRight)
+            .when(asked, |popover| popover.open(true))
             .when_some(focus, |popover, focus| popover.track_focus(&focus))
-            .trigger(button)
+            .trigger(HangPoint)
             .content(move |_, _, cx| Self::render_content(&this, cx))
             .into_any_element()
     }

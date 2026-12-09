@@ -139,7 +139,7 @@ fn a_leads_draft_checks_its_projects_in_its_list() {
     ui.shot("projects");
     badges_fan_apart(&mut ui);
 
-    ui.click("added-dirs-button");
+    open_from_menu(&mut ui, "2 projects");
     ui.wait_until("the popover lists them", |window, _, _| {
         is_visible(window, "added-dir-1")
     });
