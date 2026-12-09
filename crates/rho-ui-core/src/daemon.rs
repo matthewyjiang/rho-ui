@@ -716,6 +716,10 @@ impl std::fmt::Debug for DaemonEvents {
 }
 
 /// What [`DaemonEvents::recv`] waited for.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value per wait, matched at once: boxing would allocate per notification"
+)]
 enum Next {
     Notification(Option<DaemonNotification>),
     /// The link stalled after this long quiet, or (`None`) flows again.
@@ -1183,13 +1187,17 @@ impl PromptKey {
 /// counts it among the clients a waiting `ui` call can be answered in.
 /// The input card masks a secret an MCP server reads, so it asks for
 /// `secret_asks: shown` too: a session it opens may ask the user for one.
-/// An attach leaves that as the session's opener set it.
+/// It doesn't draw a session secret's ask yet, so it leaves
+/// `session_secret_asks` unsupported: the session's agent then has no
+/// `request_secret` tool. An attach leaves both as the session's opener
+/// set them.
 fn session_setup() -> rho_protocol::SessionSetup {
     rho_protocol::SessionSetup {
         idle_wake: IdleWake::Turn,
         sign_in: SignIn::Later,
         surfaces: rho_protocol::Surfaces::Drawn,
         secret_asks: rho_protocol::SecretAsks::Shown,
+        session_secret_asks: rho_protocol::SecretAsks::Unsupported,
         ..Default::default()
     }
 }

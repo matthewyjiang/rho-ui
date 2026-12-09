@@ -1905,6 +1905,7 @@ impl FakeDaemon {
             state,
             workspace: cwd.clone(),
             parent: Some(JobId::new(parent)),
+            parent_address: None,
             grant: None,
             grant_limit: None,
             session: None,

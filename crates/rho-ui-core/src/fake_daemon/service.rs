@@ -2228,6 +2228,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
             .parent
             .as_ref()
             .map(|p| JobId::new(format!("job-{p}"))),
+        parent_address: None,
         grant: None,
         grant_limit: None,
         session: Some(SessionId::new(id.as_str())),
