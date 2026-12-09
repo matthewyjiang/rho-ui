@@ -6,6 +6,10 @@ An MCP server whose config reads a key from Rho's credential store, through `env
 
 Keys live on the session's machine, in Rho's credential store there: the OS keyring, or `~/.rho/credentials/secrets.json` when that machine's `behavior.credential_store` says so. Rho UI never keeps them. One stored key serves every session on that machine once that session's servers reload. On the machine itself, `rho mcp secret set` and `rho mcp secret delete` change or remove one.
 
+## Keys typed in Settings
+
+Each environment variable or header value you type for a server in Settings goes to that machine's credential store, and the server's entry names it in `env_from_secret` or `headers_from_secret`. Values never land in `config.toml`. A value written into `config.toml` by hand stays as it is until you type over it, which moves it to the store. **From env** reads a variable of the environment Rho runs in there instead. Removing a server deletes the values stored for it.
+
 ## When the agent asks for a key
 
 The agent can ask you for a key one of Rho's MCP servers reads.

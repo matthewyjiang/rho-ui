@@ -90,3 +90,13 @@
 /rho-ui/guide/lead-projects.html
 /rho-ui/guide/workstreams
 /rho-ui/guide/workstreams.html
+/rho-ui/guide/mcp-servers
+/rho-ui/guide/mcp-servers.html
+/rho-ui/guide/hooks
+/rho-ui/guide/hooks.html
+/rho-ui/guide/plugins
+/rho-ui/guide/plugins.html
+/rho-ui/guide/agent-definitions
+/rho-ui/guide/agent-definitions.html
+/rho-ui/guide/project-trust
+/rho-ui/guide/project-trust.html
