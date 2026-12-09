@@ -9,7 +9,18 @@ Sessions belong to the Rho daemon on their machine, not to Rho UI. Rho UI lists 
 - **Sessions you leave are let go.** Once a session you left has nothing under way, Rho UI stops following it, so the daemon can unload it and Rho's terminal UI can open it. Switching back shows it as you left it, scroll position and typed text included, while Rho UI catches up with the daemon. You can send once it has. A `ui` panel above where you were is rebuilt, which can move the scroll.
 - **Drafts last for this run.** A draft you leave with something typed waits in the sidebar until Rho UI quits.
 
-See [Active, snoozed and settled](./session-list) for how the sidebar sorts them.
+## More about sessions
+
+- <a id="pinned-snoozed-and-settled" href="./session-list">Active, snoozed and settled</a>
+- <a href="./session-status">Done, Waiting and Watching</a>
+- <a id="notifications" href="./notifications">Notifications</a>
+- <a id="projects" href="./projects">Projects</a><a id="sessions-in-several-projects"></a>
+- <a id="no-project" href="./no-project">No project</a>
+- <a id="worktrees" href="./worktrees">Worktrees</a>
+- <a id="attachments" href="./attachments">Attachments</a>
+- <a id="commands-skills-and-agents" href="./commands">Commands and skills</a>
+- <a id="claude-code-and-antigravity" href="./runtimes">Claude Code and Antigravity</a>
+- <a id="things-to-know" href="./switching-models">Switching models</a>
 
 ## A session's agents
 
