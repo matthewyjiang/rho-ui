@@ -24,8 +24,8 @@ use super::{
     LINE_REMS, NEST_REMS, SHELVED_PAD_REMS, TITLE_REMS,
 };
 use crate::design::space;
-use crate::machines::MachineTag;
 use crate::machines::SessionKey;
+use crate::machines::{self, MachineTag};
 use crate::motion;
 use crate::pr_mark::state_shown;
 use crate::pull_requests::PullRequests;
@@ -138,18 +138,19 @@ impl SidebarView {
                 state,
                 theme,
             )
-            .when_some(machine, |this, MachineTag { label, icon }| {
+            .when_some(machine, |this, tag: MachineTag| {
                 this.child(div().flex_1()).child(
                     h_flex()
                         .id(SharedString::from(format!("{}-machine", row.element_id)))
                         .test_support()
-                        .aria_label(label.clone())
+                        .aria_label(tag.spoken())
                         .flex_shrink_0()
                         .gap_1()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(Icon::new(icon).xsmall())
-                        .child(label),
+                        .child(Icon::new(tag.icon).xsmall())
+                        .child(tag.label)
+                        .when(tag.asleep, |this| this.child(machines::moon(theme))),
                 )
             })
             .into_any_element()
@@ -280,7 +281,8 @@ impl SidebarView {
                 &row.element_id,
                 rollup,
                 theme,
-            )));
+            )))
+            .children(self.machine_pill(row, cx));
         let frame = Self::row_frame(
             rems(TWO_LINE_REMS),
             row,

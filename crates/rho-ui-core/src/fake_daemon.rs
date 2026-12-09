@@ -418,6 +418,7 @@ mod host;
 mod listener;
 mod mcp;
 mod mcp_probe;
+mod mesh;
 mod model_handoff;
 mod models;
 mod plugins;
@@ -2622,6 +2623,9 @@ struct FakeSession {
     /// The session that started it through session control
     /// ([`FakeDaemon::start_session`]).
     parent: Option<String>,
+    /// The session of another machine that started it
+    /// ([`FakeDaemon::start_from`]).
+    parent_address: Option<rho_protocol::SessionAddress>,
     /// The actions clients sent on its surfaces.
     surface_actions: Vec<SessionSurfaceActionParams>,
     /// Whether its model changes hand off, and how.
@@ -2711,6 +2715,7 @@ impl FakeSession {
             subagent: false,
             fork_of: None,
             parent: None,
+            parent_address: None,
             surface_actions: Vec::new(),
             model_handoffs: model_handoff::ModelHandoffs::default(),
             tree: tree::FakeTree::default(),
@@ -4069,6 +4074,9 @@ struct State {
     agents: agents::FakeAgents,
     /// The devices paired with its machine's bridge.
     devices: devices::FakeDevices,
+    /// Which machine it is, and what it knows of the others it is linked
+    /// with.
+    mesh: mesh::FakeMesh,
     /// Restart as the next prompt arrives; see
     /// [`FakeDaemon::restart_at_next_prompt`].
     restart_at_prompt: bool,
@@ -4262,6 +4270,7 @@ impl State {
             plugins: FakePlugins::new(&script),
             agents: agents::FakeAgents::new(&script),
             devices: devices::FakeDevices::new(script.devices, script.host),
+            mesh: mesh::FakeMesh::default(),
             restart_at_prompt: false,
             version: match script.host {
                 HostMethods::Served | HostMethods::ShellAlone => "9.9.9",

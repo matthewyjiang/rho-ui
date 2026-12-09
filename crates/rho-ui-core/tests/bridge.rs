@@ -65,7 +65,8 @@ fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
         .expect("the fake daemon answers through the bridge");
         let sessions = within("a session list", daemon.list_sessions())
             .await
-            .expect("a session list");
+            .expect("a session list")
+            .sessions;
         assert!(!sessions.is_empty(), "the fake daemon's saved sessions");
         let offered = !rho_protocol::HandshakeOptions::compressed()
             .compression

@@ -14,7 +14,7 @@ use std::{
 
 use rho_protocol::{
     BackgroundItem, Budget, JobId, JobKind, JobState, JobSummary, ListedSessionBackground,
-    SessionId as WireSessionId, SessionSeen,
+    SessionAddress, SessionId as WireSessionId, SessionSeen,
 };
 
 use crate::{
@@ -183,6 +183,7 @@ pub struct Job {
     activity: JobActivity,
     turn_elapsed: Option<Duration>,
     parent: Option<SessionId>,
+    parent_address: Option<SessionAddress>,
     runtime: Option<Runtime>,
     updated: i64,
     person_requests: Vec<InputRequest>,
@@ -226,6 +227,12 @@ impl Job {
         self.parent.as_ref()
     }
 
+    /// The session of another machine that started this one through
+    /// session control (rho 3.16 on); [`Self::parent`] is then `None`.
+    pub fn parent_address(&self) -> Option<&SessionAddress> {
+        self.parent_address.as_ref()
+    }
+
     /// What runs its turns, when the daemon says (rho 3.10).
     pub fn runtime(&self) -> Option<Runtime> {
         self.runtime
@@ -254,6 +261,7 @@ impl Job {
             && self.title == other.title
             && self.activity == other.activity
             && self.parent == other.parent
+            && self.parent_address == other.parent_address
             && self.runtime == other.runtime
             && self.updated == other.updated
             && self.person_requests == other.person_requests
@@ -327,6 +335,7 @@ impl Job {
             title: title_of(job),
             activity,
             parent,
+            parent_address: job.parent_address.clone(),
             runtime: job
                 .child
                 .as_ref()

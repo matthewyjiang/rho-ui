@@ -29,12 +29,13 @@ use std::{
 use web_time::Instant;
 
 use crate::{
-    Child, InputRequest, JobActivity, Kind, MachineId, Place, QueuePlace, RunEnd, Runtime,
-    SessionKey, SessionMark, SessionSeen,
+    Child, DaemonId, InputRequest, JobActivity, Kind, MachineId, Place, QueuePlace, RunEnd,
+    Runtime, SessionAddress, SessionKey, SessionMark, SessionSeen,
 };
 
 mod family;
 mod lead_tree;
+mod remote;
 mod seen;
 pub mod shelf;
 
@@ -43,6 +44,7 @@ use family::{Families, OnScreen};
 pub use lead_tree::{
     AskLine, DoneLine, LeadTree, Phase, PrState, Progress, Rollup, Stream, StreamKind,
 };
+pub use remote::{Heard, RemoteSession};
 use seen::Seen;
 use shelf::Shelf;
 
@@ -115,6 +117,9 @@ pub struct SavedSession {
     pub added: Vec<usize>,
     /// The session that started it, as the daemon's list says.
     pub parent: Option<SessionKey>,
+    /// The session of another machine that started it, as the daemon's
+    /// list says; `parent` is then `None`.
+    pub parent_address: Option<SessionAddress>,
     /// By the agent the daemon's list says it runs as; a plain session's
     /// when it doesn't say.
     pub kind: Kind,
@@ -173,6 +178,9 @@ pub struct JobSession {
     pub workspace: usize,
     /// The session that started it, as the daemon's jobs say.
     pub parent: Option<SessionKey>,
+    /// The session of another machine that started it, as the daemon's
+    /// jobs say; `parent` is then `None`.
+    pub parent_address: Option<SessionAddress>,
     /// What runs its turns, from a daemon that says (rho 3.10).
     pub runtime: Option<Runtime>,
     /// When its state last changed, in Unix seconds, which dates a row the
@@ -248,6 +256,7 @@ impl DraftRow {
 struct JobClock {
     activity: Activity,
     parent: Option<SessionKey>,
+    parent_address: Option<SessionAddress>,
     runtime: Option<Runtime>,
     asks: Vec<InputRequest>,
 }
@@ -325,6 +334,13 @@ pub struct Row {
     /// Its open requests that wait on the person, oldest first, as its job
     /// says.
     pub asks: Vec<InputRequest>,
+    /// The session of another machine that started it, as its own
+    /// machine's daemon says, which [`Self::parent`] names on the machine
+    /// rho-ui knows that daemon as.
+    parent_address: Option<SessionAddress>,
+    /// What the starting machine's daemon says of it, for a session another
+    /// machine's started. As of the last rebuild.
+    pub heard: Option<Heard>,
 }
 
 /// The session a row's session folds under, and what it is to that one:
@@ -339,6 +355,42 @@ pub struct Parent {
 }
 
 impl Row {
+    /// The row of a session only its `job` lists, under `parent`: idle
+    /// until [`SessionList::set_jobs`] reads its activity.
+    fn of_job(job: JobSession, parent: Option<Parent>) -> Self {
+        Self {
+            element_id: format!("session-{}", job.id).into(),
+            parent_address: job.parent_address,
+            heard: None,
+            asks: job.asks,
+            id: job.id,
+            title: job.title,
+            placeholder: UNTITLED,
+            cwd: job.cwd,
+            workspace: job.workspace,
+            added: Vec::new(),
+            updated: job.updated,
+            activity: Activity::Idle,
+            mark: None,
+            shelf: Shelf::Active,
+            saved: false,
+            pinned: None,
+            done: false,
+            watching: false,
+            parent,
+            family: Family::Top(FamilyMarks::default()),
+            apart: None,
+            kind: Kind::Session,
+            runtime: job.runtime,
+        }
+    }
+
+    /// Whether only the daemon of the machine that started it lists it
+    /// ([`Heard::only`]).
+    pub fn only_heard(&self) -> bool {
+        self.heard.as_ref().is_some_and(|heard| heard.only)
+    }
+
     /// The session that started it.
     pub fn parent_id(&self) -> Option<&SessionKey> {
         self.parent.as_ref().map(|parent| &parent.id)
@@ -607,6 +659,12 @@ pub struct SessionList {
     /// The active leads' workstreams that [`Item::Stream`] points at, as of
     /// the last rebuild.
     streams: Vec<Stream>,
+    /// The machine of each daemon rho-ui reaches, by the id its hello
+    /// named ([`Self::set_daemon`]).
+    daemons: HashMap<DaemonId, MachineId>,
+    /// The sessions each machine's sessions started on other machines, as
+    /// its daemon last listed them ([`Self::set_remote`]).
+    remote: HashMap<MachineId, Vec<RemoteSession>>,
 }
 
 /// What an open session's view last said of it, and its added directories'
@@ -696,10 +754,17 @@ impl SessionList {
         for session in saved {
             let open = self.live.iter().find(|open| open.live.id == session.id);
             let live = open.map(|open| &open.live);
-            let parent = self.parent(&session.id, session.parent, session.agent.as_deref());
+            let parent = self.parent(
+                &session.id,
+                session.parent,
+                session.parent_address.as_ref(),
+                session.agent.as_deref(),
+            );
             let asks = self.job_asks(&session.id);
             self.rows.push(Row {
                 asks,
+                parent_address: session.parent_address,
+                heard: None,
                 kind: live.and_then(|live| live.kind).unwrap_or(session.kind),
                 runtime: live.and_then(|live| live.runtime).or(session.runtime),
                 element_id: format!("session-{}", session.id).into(),
@@ -748,7 +813,7 @@ impl SessionList {
             Some(known) => *known = open,
             None => self.live.push(open),
         }
-        if let Some(ix) = self.rows.iter().position(|row| row.id == live.id) {
+        if let Some(ix) = self.own_row(&live.id) {
             let row = &mut self.rows[ix];
             if live.title.is_some() {
                 row.title = live.title;
@@ -771,7 +836,9 @@ impl SessionList {
                 0,
                 Row {
                     element_id: format!("session-{}", live.id).into(),
-                    parent: self.parent(&live.id, None, None),
+                    parent: self.parent(&live.id, None, None, None),
+                    parent_address: None,
+                    heard: None,
                     asks: self.job_asks(&live.id),
                     family: Family::Top(FamilyMarks::default()),
                     apart: None,
@@ -824,13 +891,15 @@ impl SessionList {
     }
 
     /// The session that started session `id`, `listed` by the saved list
-    /// or else as its job says, and what `id` is to it: what its job says,
-    /// else a session that one started, running as `agent` when the saved
-    /// list says.
+    /// or else as its job says, else on another machine, as the saved list
+    /// (`address`) or else its job says, and what `id` is to it: what its
+    /// job says, else a session that one started, running as `agent` when
+    /// the saved list says.
     fn parent(
         &self,
         id: &SessionKey,
         listed: Option<SessionKey>,
+        address: Option<&SessionAddress>,
         agent: Option<&str>,
     ) -> Option<Parent> {
         let child = self
@@ -838,7 +907,11 @@ impl SessionList {
             .get(id)
             .cloned()
             .unwrap_or_else(|| Child::started(agent));
-        let id = listed.or_else(|| self.jobs.get(id)?.parent.clone())?;
+        let job = self.jobs.get(id);
+        let address = address.or_else(|| job?.parent_address.as_ref());
+        let id = listed
+            .or_else(|| job?.parent.clone())
+            .or_else(|| Some(self.key(address?)))?;
         Some(Parent { id, child })
     }
 
@@ -900,20 +973,16 @@ impl SessionList {
             let clock = JobClock {
                 activity: began(job),
                 parent: job.parent.clone(),
+                parent_address: job.parent_address.clone(),
                 runtime: job.runtime,
                 asks: job.asks.clone(),
             };
             (job.id.clone(), clock)
         }));
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
-        let rowed: HashMap<SessionKey, usize> = self
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(ix, row)| (row.id.clone(), ix))
-            .collect();
         for job in jobs {
-            if let Some(&ix) = rowed.get(&job.id) {
+            // Looked up each time: a row inserted below moves the rest.
+            if let Some(ix) = self.own_row(&job.id) {
                 // Only its job titles a session the saved list lacks and no
                 // view here follows, as a subagent's: once it names one.
                 let row = &mut self.rows[ix];
@@ -922,33 +991,8 @@ impl SessionList {
                 }
                 continue;
             }
-            let parent = self.parent(&job.id, None, None);
-            self.rows.insert(
-                0,
-                Row {
-                    element_id: format!("session-{}", job.id).into(),
-                    asks: job.asks,
-                    id: job.id,
-                    title: job.title,
-                    placeholder: UNTITLED,
-                    cwd: job.cwd,
-                    workspace: job.workspace,
-                    added: Vec::new(),
-                    updated: job.updated,
-                    activity: Activity::Idle,
-                    mark: None,
-                    shelf: Shelf::Active,
-                    saved: false,
-                    pinned: None,
-                    done: false,
-                    watching: false,
-                    parent,
-                    family: Family::Top(FamilyMarks::default()),
-                    apart: None,
-                    kind: Kind::Session,
-                    runtime: job.runtime,
-                },
-            );
+            let parent = self.parent(&job.id, None, None, None);
+            self.rows.insert(0, Row::of_job(job, parent));
         }
         for ix in 0..self.rows.len() {
             let row = &self.rows[ix];
@@ -956,7 +1000,7 @@ impl SessionList {
             let parent = match (&row.parent, job) {
                 // The saved list of a rho from before parents, or one that
                 // hasn't listed the session yet, may not say.
-                (None, _) => self.parent(&row.id, None, None),
+                (None, _) => self.parent(&row.id, None, row.parent_address.as_ref(), None),
                 // Its job says more of it than the saved list does.
                 (Some(parent), _) => Some(Parent {
                     id: parent.id.clone(),
@@ -1090,6 +1134,8 @@ impl SessionList {
     /// Drops every session of `machine`, gone from the settings.
     pub fn remove_machine(&mut self, machine: &MachineId) {
         self.clear_live(machine);
+        self.remote.remove(machine);
+        self.daemons.retain(|_, known| known != machine);
         self.seen.remove_machine(machine);
         self.rows.retain(|row| row.id.machine != *machine);
     }
@@ -1177,6 +1223,7 @@ impl SessionList {
         watching: &HashSet<SessionKey>,
         named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
     ) {
+        self.merge_remote();
         let families = Families::of(&self.rows);
         self.keep_folds(&families);
         self.shelve(&families, now, watching);
@@ -1463,6 +1510,15 @@ impl SessionList {
         self.rows.iter().find(|row| row.id == *id)
     }
 
+    /// Where session `id`'s own row is, which its daemon's listings, live
+    /// session and job update: not a row only another machine's daemon
+    /// lists ([`Heard::only`]), which the next rebuild replaces.
+    fn own_row(&self, id: &SessionKey) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| row.id == *id && !row.only_heard())
+    }
+
     /// Every listed session, whatever the search and the filter show: all
     /// but the subagents it hides ([`Family::Hidden`]), which nothing
     /// counts, notifies of or asks pull requests for.
@@ -1738,6 +1794,7 @@ mod tests {
             workspace: 0,
             added: Vec::new(),
             parent: None,
+            parent_address: None,
             kind: Kind::Session,
             runtime: None,
         }
@@ -1865,10 +1922,37 @@ mod tests {
             turn_elapsed: elapsed.map(Duration::from_secs),
             workspace: 0,
             parent: None,
+            parent_address: None,
             runtime: None,
             updated: 0,
             asks: Vec::new(),
         }
+    }
+
+    /// A job new to the list takes a row ahead of the rest, and a job named
+    /// later in the same listing still titles its own row, not the one
+    /// that moved into its place.
+    #[test]
+    fn a_new_jobs_row_moves_no_title_onto_another() {
+        let now = Instant::now();
+        let mut list = SessionList::default();
+        let untitled = JobSession {
+            title: None,
+            ..job("b", JobActivity::Working, None)
+        };
+        list.set_jobs(&here(), vec![untitled], now, 0);
+        list.set_jobs(
+            &here(),
+            vec![
+                job("a", JobActivity::Working, None),
+                job("b", JobActivity::Working, None),
+            ],
+            now,
+            0,
+        );
+        let title = |text: &str| list.row(&id(text)).map(Row::title);
+        assert_eq!(title("a").as_deref(), Some("job a"));
+        assert_eq!(title("b").as_deref(), Some("job b"));
     }
 
     /// A turn another client runs makes its long quiet session active, and
@@ -2366,6 +2450,7 @@ mod tests {
             workspace: 1,
             added: Vec::new(),
             parent: None,
+            parent_address: None,
             kind: Kind::Session,
             runtime: None,
             agent: None,

@@ -14,7 +14,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     list::{ListItem, ListState},
-    menu::PopupMenuItem,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -410,35 +409,6 @@ pub(super) fn picks_note(held: usize, picked: usize) -> Option<SharedString> {
         (0, _) => Some("none of your picks".into()),
         (held, picked) => Some(format!("{held} of {picked} picks there").into()),
     }
-}
-
-/// A lead's draft's machine menu item: its `label`, then `note`, if any,
-/// of the picks it holds. Kit's menu names an element item for no one,
-/// so UI tests find it by its element ID, `machine-<id>`.
-pub(super) fn machine_item(
-    id: &MachineId,
-    label: SharedString,
-    note: Option<SharedString>,
-) -> PopupMenuItem {
-    let id = SharedString::from(format!("machine-{id}"));
-    PopupMenuItem::element(move |_, cx| {
-        h_flex()
-            .id(id.clone())
-            .test_support()
-            .aria_label(label.clone())
-            .w_full()
-            .gap_4()
-            .justify_between()
-            .child(label.clone())
-            .when_some(note.clone(), |item, note| {
-                item.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(note),
-                )
-            })
-    })
 }
 
 impl ProjectList {

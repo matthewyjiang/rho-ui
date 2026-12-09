@@ -307,6 +307,10 @@ impl HostService for Fake {
         self
     }
 
+    fn mesh(&self) -> &impl rho_protocol::MeshService {
+        self
+    }
+
     async fn update(
         &self,
         caller: Caller,

@@ -244,7 +244,8 @@ pub(super) fn detailed(
         Some(session.agent.clone()),
         session.parent.as_deref().map(SessionId::new),
         session.mark.clone(),
-    );
+    )
+    .with_parent_address(session.parent_address.clone());
     match runtimes {
         RuntimeMethods::Listed => row.on_engine(session.engine()),
         RuntimeMethods::Absent => row,
@@ -1036,6 +1037,10 @@ impl Service for Fake {
         self.lock().hellos += 1;
     }
 
+    fn identity(&self) -> Option<rho_protocol::DaemonIdentity> {
+        self.lock().mesh.identity.clone()
+    }
+
     fn skewed(&self, _: &ClientInfo, _: &BuildId) -> RestartCost {
         self.lock().skew.unwrap_or(RestartCost {
             in_progress: 0,
@@ -1100,6 +1105,9 @@ impl Service for Fake {
         }
         features.insert(DaemonFeature::MessageOrigins);
         features.insert(DaemonFeature::SessionSeen);
+        if state.mesh.identity.is_some() {
+            features.insert(DaemonFeature::Mesh);
+        }
         if state.ended_work == super::ended::EndedWork::Kept {
             features.insert(DaemonFeature::EndedBackground);
         }
@@ -1744,12 +1752,19 @@ impl Service for Fake {
             }
             refuse(&mut state.failed_session_lists, SESSIONS_UNREAD)?;
             let runtimes = state.runtimes;
+            // The sessions started on linked machines come on the first
+            // page alone.
+            let remote = match params.cursor {
+                None => state.mesh.remote.clone(),
+                Some(_) => Vec::new(),
+            };
             let answer = state.saved_page(params.cursor.as_deref()).map(|page| {
                 let sessions = page
                     .sessions
                     .iter()
                     .map(|(id, session)| detailed(id, session, runtimes));
                 SessionListDetailedResponse::new(sessions.collect(), page.next_cursor)
+                    .with_remote(remote)
             });
             (
                 answer,
@@ -2261,7 +2276,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
             .parent
             .as_ref()
             .map(|p| JobId::new(format!("job-{p}"))),
-        parent_address: None,
+        parent_address: session.parent_address.clone(),
         grant: None,
         grant_limit: None,
         session: Some(SessionId::new(id.as_str())),

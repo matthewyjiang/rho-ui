@@ -5,7 +5,7 @@
 //! the sidebar lists the sessions of all of them side by side, each
 //! labelled with its machine.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 #[cfg(not(target_family = "wasm"))]
 use futures::future::{BoxFuture, FutureExt as _, Shared};
@@ -17,7 +17,7 @@ use gpui_kit::{AppContext as _, Task};
 use rho_ui_core::ServerTarget;
 use rho_ui_core::{
     presentation, BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonTarget, LocalNetwork,
-    RestartCost, RhoInstall,
+    MachineLink, RestartCost, RhoInstall,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget};
@@ -26,6 +26,9 @@ use web_time::{Instant, SystemTime};
 use crate::{forge::CliPaths, machine_icon::MachineIcon};
 
 pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
+
+mod presence;
+pub(crate) use presence::{moon, KnownDaemons, Presence};
 
 /// Why `id` can't name a remote machine in the settings file.
 pub(crate) fn id_problem(id: &str) -> Option<&'static str> {
@@ -572,11 +575,26 @@ impl Entry {
     }
 }
 
-/// A machine as named beside something on it: its label, after its icon.
+/// A machine as named beside something on it: its label, after its icon,
+/// and a moon after it while the machine is asleep, which only the sidebar
+/// says ([`Presence::Asleep`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MachineTag {
     pub(crate) label: SharedString,
     pub(crate) icon: MachineIcon,
+    pub(crate) asleep: bool,
+}
+
+impl MachineTag {
+    /// What assistive technology reads of it: its label, with ", asleep"
+    /// while the machine is.
+    pub(crate) fn spoken(&self) -> SharedString {
+        if self.asleep {
+            format!("{}, asleep", self.label).into()
+        } else {
+            self.label.clone()
+        }
+    }
 }
 
 /// Every machine rho-ui connects to, this one first, with how each
@@ -584,6 +602,9 @@ pub(crate) struct MachineTag {
 #[derive(Debug, Default)]
 pub(crate) struct Machines {
     list: Vec<Entry>,
+    /// What each connected machine's daemon says of the machines linked
+    /// with it ([`Self::set_links`]).
+    links: HashMap<MachineId, Vec<MachineLink>>,
 }
 
 impl EventEmitter<DaemonAction> for Machines {}
@@ -658,6 +679,9 @@ impl Machines {
                 },
             )
             .collect();
+        let list = &self.list;
+        self.links
+            .retain(|id, _| list.iter().any(|entry| entry.machine.id == *id));
     }
 
     pub(crate) fn get(&self, id: &MachineId) -> Option<&Machine> {
@@ -672,10 +696,24 @@ impl Machines {
         self.list.iter_mut().find(|entry| entry.machine.id == *id)
     }
 
-    /// What `id` is called; its ID once it is gone from the settings.
+    /// What `id` is called; its ID once it is gone from the settings and
+    /// no link names it ([`Self::name`]).
     pub(crate) fn label(&self, id: &MachineId) -> SharedString {
-        self.get(id)
-            .map_or_else(|| id.as_str().into(), |machine| machine.label.clone())
+        self.name(id).unwrap_or_else(|| id.as_str().into())
+    }
+
+    /// What `id` is called, as the settings name it, or for a machine seen
+    /// through a link ([`MachineId::linked`]), as a connected machine's link
+    /// to it does.
+    pub(crate) fn name(&self, id: &MachineId) -> Option<SharedString> {
+        if let Some(machine) = self.get(id) {
+            return Some(machine.label.clone());
+        }
+        let daemon = id.linked_daemon()?;
+        let mut links = self.links.values().flatten();
+        links
+            .find(|link| link.machine == daemon)
+            .map(|link| link.name.clone().into())
     }
 
     /// What shows beside `id`'s label; its default once it is gone from
@@ -724,6 +762,7 @@ impl Machines {
         self.several().then(|| MachineTag {
             label: self.label(id),
             icon: self.icon(id),
+            asleep: false,
         })
     }
 
@@ -733,6 +772,7 @@ impl Machines {
         (!id.is_local()).then(|| MachineTag {
             label: self.label(id),
             icon: self.icon(id),
+            asleep: false,
         })
     }
 
