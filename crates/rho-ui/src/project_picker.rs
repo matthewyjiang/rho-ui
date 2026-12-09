@@ -42,6 +42,7 @@ mod lead;
 
 use std::{collections::HashSet, path::Path};
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     group_box::{GroupBox, GroupBoxVariants as _},
@@ -74,7 +75,7 @@ use crate::{
     folder_chooser,
     folders::{self, PathStyle, Typed},
     machine_icon::MachineIcon,
-    machines::{MachineId, MachineStatus, Machines, Place},
+    machines::{KnownDaemons, MachineId, MachineStatus, Machines, Place, Presence},
     projects::Projects,
     repo,
     session_list::contains_ignore_case,
@@ -375,7 +376,10 @@ impl ProjectPicker {
     }
 
     /// With more than one machine, the button naming the machine the
-    /// session runs on, with a menu to choose another. In a lead's draft,
+    /// session runs on, with a menu to choose another. Each machine has the
+    /// mark of whether it is there, and one asleep or unreachable says
+    /// since when, dimmed: rho-ui starts a session through the machine's
+    /// own daemon, so it can't on one it can't reach. In a lead's draft,
     /// each machine says how many of the picks it holds.
     fn render_machine(&self, cx: &mut Context<'_, Self>) -> Option<impl IntoElement> {
         let list = self.list.read(cx).delegate();
@@ -393,19 +397,18 @@ impl ProjectPicker {
                     machines.status(&machine.id),
                     Some(MachineStatus::Ready { .. })
                 );
-                let item = match list.lead() {
-                    None => MachineItem::Session,
-                    Some(picks) => {
-                        let there = picks.land_on(&machine.id, workspaces, &list.known);
-                        MachineItem::Lead(lead::picks_note(there.here().len(), there.total()))
-                    }
-                };
+                let picks = list.lead().and_then(|picks| {
+                    let there = picks.land_on(&machine.id, workspaces, &list.known);
+                    lead::picks_note(there.here().len(), there.total())
+                });
+                let daemon = KnownDaemons::of(&machine.id, cx);
                 MachineChoice {
                     id: machine.id.clone(),
                     label: machine.label.clone(),
                     icon: machine.icon,
                     ready,
-                    item,
+                    picks,
+                    presence: machines.presence(&machine.id, daemon.as_ref()),
                 }
             })
             .collect();
@@ -424,12 +427,7 @@ impl ProjectPicker {
                     let menu = menu.check_side(Side::Right);
                     choices.iter().fold(menu, |menu, choice| {
                         let (view, machine) = (view.clone(), choice.id.clone());
-                        let item = match &choice.item {
-                            MachineItem::Session => PopupMenuItem::new(choice.label.clone()),
-                            MachineItem::Lead(note) => {
-                                lead::machine_item(&choice.id, choice.label.clone(), note.clone())
-                            }
-                        };
+                        let item = machine_item(choice);
                         menu.item(
                             item.icon(Icon::new(choice.icon))
                                 .checked(choice.id == current)
@@ -812,16 +810,68 @@ struct MachineChoice {
     label: SharedString,
     icon: MachineIcon,
     ready: bool,
-    item: MachineItem,
+    /// In a lead's draft, what it says of the picks the machine holds, if
+    /// it holds any.
+    picks: Option<SharedString>,
+    presence: Presence,
 }
 
-/// How a machine's menu item draws.
-enum MachineItem {
-    /// A session's draft's: the machine's label.
-    Session,
-    /// A lead's draft's: with what it says of the picks the machine holds,
-    /// if there are any.
-    Lead(Option<SharedString>),
+/// A machine's menu item: its label, then at the right, in a lead's draft,
+/// what it says of the picks it holds, then whether it is there: "This
+/// machine" for this one, or asleep or unreachable since when, after the
+/// mark of either, a moon or a dot. It is named by its label, and UI tests
+/// find it by its element ID, `machine-<id>`, too, and what it says of
+/// being there by `machine-<id>-presence`.
+fn machine_item(choice: &MachineChoice) -> PopupMenuItem {
+    let id = SharedString::from(format!("machine-{}", choice.id));
+    let presence_id = SharedString::from(format!("machine-{}-presence", choice.id));
+    let label = choice.label.clone();
+    let name = label.clone();
+    let picks = choice.picks.clone();
+    let presence = choice.presence;
+    let says: Option<SharedString> = match presence {
+        Presence::Online if choice.id.is_local() => Some("This machine".into()),
+        _ => presence.words().map(Into::into),
+    };
+    PopupMenuItem::element(move |_, cx| {
+        let theme = cx.theme();
+        let mark = match presence {
+            Presence::Asleep(_) => Icon::new(gpui_kit::assets::IconName::Moon)
+                .with_size(pill::ICON)
+                .text_color(theme.muted_foreground)
+                .into_any_element(),
+            _ => div()
+                .size(rems(0.375))
+                .rounded_full()
+                .bg(presence.color(cx))
+                .into_any_element(),
+        };
+        h_flex()
+            .id(id.clone())
+            .test_support()
+            .aria_label(label.clone())
+            .w_full()
+            .gap_4()
+            .justify_between()
+            .child(label.clone())
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .children(picks.clone())
+                    .child(
+                        h_flex()
+                            .id(presence_id.clone())
+                            .test_support()
+                            .aria_label(says.clone().unwrap_or_default())
+                            .gap_1()
+                            .child(mark)
+                            .children(says.clone()),
+                    ),
+            )
+    })
+    .accessibility_label(name)
 }
 
 #[cfg(test)]

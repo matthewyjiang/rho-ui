@@ -138,20 +138,34 @@ impl SidebarView {
                 state,
                 theme,
             )
-            .when_some(machine, |this, MachineTag { label, icon }| {
-                this.child(div().flex_1()).child(
-                    h_flex()
-                        .id(SharedString::from(format!("{}-machine", row.element_id)))
-                        .test_support()
-                        .aria_label(label.clone())
-                        .flex_shrink_0()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::new(icon).xsmall())
-                        .child(label),
-                )
-            })
+            .when_some(
+                machine,
+                |this,
+                 MachineTag {
+                     label,
+                     icon,
+                     asleep,
+                 }| {
+                    let spoken = if asleep {
+                        SharedString::from(format!("{label}, asleep"))
+                    } else {
+                        label.clone()
+                    };
+                    this.child(div().flex_1()).child(
+                        h_flex()
+                            .id(SharedString::from(format!("{}-machine", row.element_id)))
+                            .test_support()
+                            .aria_label(spoken)
+                            .flex_shrink_0()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::new(icon).xsmall())
+                            .child(label)
+                            .when(asleep, |this| this.child(super::elsewhere::moon(theme))),
+                    )
+                },
+            )
             .into_any_element()
         });
         let inner = v_flex()
@@ -280,7 +294,8 @@ impl SidebarView {
                 &row.element_id,
                 rollup,
                 theme,
-            )));
+            )))
+            .children(self.machine_pill(row, cx));
         let frame = Self::row_frame(
             rems(TWO_LINE_REMS),
             row,

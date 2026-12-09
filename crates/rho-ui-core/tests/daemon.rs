@@ -912,7 +912,7 @@ fn a_session_saved_during_a_paged_list_stays_listed() {
         fake.pose("old", Pose::Working);
         fake.finish("old");
         fake.release(Answers::SessionLists);
-        let sessions = listing.await.unwrap();
+        let sessions = listing.await.unwrap().sessions;
         let ids: Vec<_> = sessions.iter().map(|s| s.id().as_str()).collect();
         assert_eq!(ids, ["old", "new", "s1"]);
     });
@@ -923,7 +923,7 @@ fn list_follows_the_cursor_and_attach_replays_the_conversation() {
     let fake = FakeDaemon::start(Script::default());
     block_on(async {
         let (daemon, mut events) = connect(&fake).await;
-        let sessions = daemon.list_sessions().await.unwrap();
+        let sessions = daemon.list_sessions().await.unwrap().sessions;
         let ids: Vec<_> = sessions.iter().map(|s| s.id().as_str()).collect();
         assert_eq!(ids, ["s1", "old"]);
         assert_eq!(sessions[0].title(), Some("first"));
@@ -937,7 +937,7 @@ fn list_follows_the_cursor_and_attach_replays_the_conversation() {
             .await
             .unwrap();
         until(&mut events, &mut new, |s| !s.inputs().is_empty()).await;
-        let sessions = daemon.list_sessions().await.unwrap();
+        let sessions = daemon.list_sessions().await.unwrap().sessions;
         let ids: Vec<_> = sessions.iter().map(|s| s.id().as_str()).collect();
         assert_eq!(ids, ["new-1", "s1", "old"]);
 
@@ -1151,7 +1151,7 @@ fn the_session_list_names_the_session_that_started_each() {
     fake.start_session("s1", "w2", "Test the parser", Started::Working);
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
-        let sessions = daemon.list_sessions().await.unwrap();
+        let sessions = daemon.list_sessions().await.unwrap().sessions;
         let parents: Vec<_> = sessions
             .iter()
             .map(|s| (s.id().as_str(), s.parent().map(SessionId::as_str)))
@@ -1184,7 +1184,7 @@ fn the_session_list_names_the_session_that_started_each() {
     block_on(async {
         let (daemon, _events) = connect(&older).await;
         for _ in 0..2 {
-            let sessions = daemon.list_sessions().await.unwrap();
+            let sessions = daemon.list_sessions().await.unwrap().sessions;
             let parents: Vec<_> = sessions
                 .iter()
                 .map(|s| (s.id().as_str(), s.parent()))
@@ -1193,6 +1193,77 @@ fn the_session_list_names_the_session_that_started_each() {
         }
     });
     assert_eq!(older.detailed_lists(), 1);
+}
+
+/// A daemon of rho 3.16 names itself, and names a session another
+/// machine's session started by that one's address, in the list and in its
+/// job. Its list's first page carries the sessions its own started on
+/// linked machines, however many pages follow, and it lists those machines
+/// with how each link is doing. One from before names none of it.
+#[test]
+fn a_linked_machines_daemon_names_itself_and_sessions_by_address() {
+    let workstation = rho_ui_core::DaemonId::new("00000000-0000-4000-8000-000000000001").unwrap();
+    let mac = rho_ui_core::DaemonId::new("00000000-0000-4000-8000-000000000002").unwrap();
+    let lead =
+        rho_ui_core::SessionAddress::new(workstation.clone(), rho_protocol::SessionId::new("lead"));
+    let fake = FakeDaemon::start(Script::default());
+    fake.set_identity(rho_ui_core::DaemonIdentity::new(mac.clone(), "mac"));
+    fake.start_from(
+        (&workstation, "lead"),
+        "worker",
+        "Build the Swift app",
+        Started::Working,
+    );
+    let there = rho_ui_core::DaemonIdentity::new(workstation.clone(), "workstation");
+    fake.hear_of(&there, ("far", "s1"), "Run the tests", 7, None);
+    let asleep = rho_ui_core::LinkState::Asleep {
+        since: 9,
+        reason: rho_ui_core::AwayReason::Sleep,
+    };
+    fake.set_links(vec![(there, asleep.clone())]);
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        assert_eq!(
+            daemon.info().identity().map(|identity| &identity.id),
+            Some(&mac)
+        );
+        let listing = daemon.list_sessions().await.unwrap();
+        assert_eq!(listing.sessions.len(), 3, "two pages");
+        let worker = &listing.sessions[0];
+        assert_eq!(worker.id().as_str(), "worker");
+        assert_eq!(
+            (worker.parent(), worker.parent_address()),
+            (None, Some(&lead))
+        );
+        let [heard] = listing.remote.as_slice() else {
+            panic!("one session heard of: {:?}", listing.remote)
+        };
+        assert_eq!(heard.address.machine, workstation);
+        assert_eq!(
+            (heard.address.session.as_str(), heard.parent.as_str()),
+            ("far", "s1")
+        );
+        assert_eq!(heard.title.as_deref(), Some("Run the tests"));
+
+        let jobs = daemon.jobs().await.unwrap().active;
+        let [job] = jobs.as_slice() else {
+            panic!("one job runs: {jobs:?}")
+        };
+        assert_eq!(job.parent_address(), Some(&lead));
+
+        let links = daemon.links().await.unwrap();
+        let [link] = links.as_slice() else {
+            panic!("one link: {links:?}")
+        };
+        assert_eq!((&link.machine, link.state.clone()), (&workstation, asleep));
+    });
+
+    let older = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, _events) = connect(&older).await;
+        assert_eq!(daemon.info().identity(), None);
+        assert!(daemon.links().await.unwrap().is_empty(), "not asked");
+    });
 }
 
 /// A mark one client saves is listed with the session, and a client
@@ -1212,7 +1283,7 @@ fn a_mark_is_listed_and_reaches_the_sessions_followers() {
             .mark_session(&s1, NewSessionMark::Done)
             .await
             .unwrap();
-        let listed = daemon.list_sessions().await.unwrap();
+        let listed = daemon.list_sessions().await.unwrap().sessions;
         let mark = listed
             .iter()
             .find(|listed| *listed.id() == s1)

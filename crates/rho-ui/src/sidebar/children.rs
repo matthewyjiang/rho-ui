@@ -96,6 +96,7 @@ impl SidebarView {
             let asking = !state.hovered && row.status() == Some(Status::Asking);
             inner
                 .child(design::title_and_marks(title, marks))
+                .children(self.machine_pill(row, cx))
                 .children(pr)
                 .child(
                     div()

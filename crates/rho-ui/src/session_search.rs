@@ -394,7 +394,7 @@ fn meta_line(project: Option<String>, tag: Option<MachineTag>, age: String) -> D
     h_flex()
         .gap_1()
         .when_some(project, |line, project| line.child(project).child(dot()))
-        .when_some(tag, |line, MachineTag { label, icon }| {
+        .when_some(tag, |line, MachineTag { label, icon, .. }| {
             line.child(Icon::new(icon).xsmall())
                 .child(label)
                 .child(dot())

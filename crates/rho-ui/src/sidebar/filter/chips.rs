@@ -108,14 +108,16 @@ fn project_chip(project: &ProjectChoice, view: &WeakEntity<SidebarView>, cx: &Ap
             .min_w_0()
             .gap(pill::GAP)
             .child(div().min_w_0().truncate().child(project.name.clone()))
-            .children((project.machine.clone()).map(|MachineTag { label, icon }| {
-                h_flex()
-                    .min_w_0()
-                    .gap(pill::GAP)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(Icon::new(icon).with_size(pill::ICON).flex_shrink_0())
-                    .child(div().min_w_0().truncate().child(label))
-            }))
+            .children(
+                (project.machine.clone()).map(|MachineTag { label, icon, .. }| {
+                    h_flex()
+                        .min_w_0()
+                        .gap(pill::GAP)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Icon::new(icon).with_size(pill::ICON).flex_shrink_0())
+                        .child(div().min_w_0().truncate().child(label))
+                }),
+            )
             .into_any_element(),
         Button::new(project.element_id(Part::Chip))
             .accessibility_label(format!("Stop keeping to {}", project.name))

@@ -36,17 +36,17 @@ use futures::channel::mpsc;
 use rho_protocol::{
     methods, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo, ConfigGetParams,
     ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams, ConfigSetParams,
-    ConfigWriter, DaemonFeature, DaemonNotification, DeleteWork, DetachReason, ErrorCode,
-    FrameError, HandshakeOptions, HelloResponse, IdempotencyKey, IdleWake, JobChangedParams,
-    LoginId, LoginOutcome, LoginPrompt, ModelListParams, Notifications, ReplayWindow,
-    RestartParams, SessionAnswerParams, SessionAttachParams, SessionAttachQuery,
-    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundStopParams,
-    SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
-    SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
-    SessionNewQuery, SessionObserveParams, SessionObserveQuery, SessionPromptParams,
-    SessionRenameParams, SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams,
-    SessionUnsteerParams, SettingChange, SignIn, StatusParams, StopParams, TurnOutcome,
-    UnsteerOutcome,
+    ConfigWriter, DaemonFeature, DaemonIdentity, DaemonNotification, DeleteWork, DetachReason,
+    ErrorCode, FrameError, HandshakeOptions, HelloResponse, IdempotencyKey, IdleWake,
+    JobChangedParams, LoginId, LoginOutcome, LoginPrompt, ModelListParams, Notifications,
+    RemoteSessionSummary, ReplayWindow, RestartParams, SessionAddress, SessionAnswerParams,
+    SessionAttachParams, SessionAttachQuery, SessionBackgroundEndedParams,
+    SessionBackgroundEndedResponse, SessionBackgroundStopParams, SessionCancelParams,
+    SessionChange, SessionConfigureParams, SessionDeleteParams, SessionDetachParams,
+    SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams, SessionNewQuery,
+    SessionObserveParams, SessionObserveQuery, SessionPromptParams, SessionRenameParams,
+    SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams, SessionUnsteerParams,
+    SettingChange, SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -92,6 +92,7 @@ mod marks;
 mod mcp;
 mod mcp_probe;
 mod mcp_servers;
+mod mesh;
 mod models;
 mod plugins;
 mod processes;
@@ -117,6 +118,7 @@ pub use marks::SessionMark;
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
 pub use mcp_probe::McpProbeError;
 pub use mcp_servers::{LeftSecret, McpEditError, McpSave, SecretStep};
+pub use mesh::MachineLink;
 pub use plugins::{Enablement, IfExists, PluginError};
 pub use pull_requests::PullRequestError;
 pub use reports::{Report, ReportError};
@@ -375,6 +377,9 @@ pub struct DaemonInfo {
     home: Option<PathBuf>,
     /// What it does that an earlier daemon may not, as its hello named.
     features: BTreeSet<DaemonFeature>,
+    /// Which daemon it is, as its hello named it; `None` from a rho before
+    /// 3.16, which names none.
+    identity: Option<DaemonIdentity>,
 }
 
 impl DaemonInfo {
@@ -401,6 +406,19 @@ impl DaemonInfo {
     /// no `HOME`, for a daemon on this machine.
     pub fn home(&self) -> Option<&Path> {
         self.home.as_deref()
+    }
+
+    /// Which daemon it is: its id, which outlasts restarts, upgrades and
+    /// renames, and its machine's name. `None` from a rho before 3.16.
+    pub fn identity(&self) -> Option<&DaemonIdentity> {
+        self.identity.as_ref()
+    }
+
+    /// Whether it links with other machines' daemons (`mesh`, rho 3.16 on),
+    /// and so lists them ([`Daemon::links`]) and the sessions its own
+    /// started on them.
+    pub(crate) fn links_machines(&self) -> bool {
+        self.features.contains(&DaemonFeature::Mesh)
     }
 
     /// Whether the daemon says how it ends before it closes a connection
@@ -471,6 +489,17 @@ impl DaemonInfo {
 /// by id. Its sessions are leads.
 pub const LEAD_AGENT: &str = "lead";
 
+/// What [`Daemon::list_sessions`] lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionListing {
+    /// The saved sessions, newest first.
+    pub sessions: Vec<SessionSummary>,
+    /// The sessions its sessions started on linked machines, as the daemon
+    /// last heard of them, whether or not those machines are reachable.
+    /// Empty from a rho before 3.16.
+    pub remote: Vec<RemoteSessionSummary>,
+}
+
 /// A saved session, as [`Daemon::list_sessions`] lists it: from
 /// `rho/session/list_detailed`, or from `rho/session/list` on a rho from
 /// before it.
@@ -483,6 +512,7 @@ pub struct SessionSummary {
     updated_at: u64,
     agent: Option<String>,
     parent: Option<SessionId>,
+    parent_address: Option<SessionAddress>,
     mark: Option<SessionMark>,
     runtime: Option<Runtime>,
 }
@@ -498,6 +528,7 @@ impl SessionSummary {
             updated_at: session.updated_at,
             agent: None,
             parent: None,
+            parent_address: None,
             mark: None,
             runtime: None,
         }
@@ -508,6 +539,7 @@ impl SessionSummary {
         Self {
             agent: session.agent,
             parent: session.parent.map(SessionId::from),
+            parent_address: session.parent_address,
             mark: session.mark.as_ref().and_then(SessionMark::from_wire),
             runtime: session.engine.and_then(Runtime::from_wire),
             ..Self::from_wire(session.summary)
@@ -554,6 +586,13 @@ impl SessionSummary {
     /// none. `None` from a rho that doesn't say.
     pub fn parent(&self) -> Option<&SessionId> {
         self.parent.as_ref()
+    }
+
+    /// The session of another machine that started this one through
+    /// session control, while the daemon's job for it says; [`Self::parent`]
+    /// is then `None`. `None` from a rho before 3.16.
+    pub fn parent_address(&self) -> Option<&SessionAddress> {
+        self.parent_address.as_ref()
     }
 
     /// How the user marked the session, as its daemon keeps it; `None`
@@ -1096,6 +1135,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         pid: hello.daemon.pid,
         skew: hello.skew.map(|skew| skew.restart),
         home: machine.home,
+        identity: client.daemon_identity().cloned(),
     };
     let (sender, changes) = mpsc::unbounded();
     let stalls = machine.link.as_ref().and_then(Link::stalls);
@@ -1292,21 +1332,22 @@ impl Daemon {
     }
 
     /// Saved sessions in every workspace, newest first, each with the agent
-    /// it runs as, the session that started it and its mark. A rho from
-    /// before `rho/session/list_detailed` (`MethodNotFound`), as on a
-    /// machine not updated yet, lists them with none of those, and isn't
-    /// asked for it again on this connection.
+    /// it runs as, the session that started it and its mark, and the
+    /// sessions they started on linked machines. A rho from before
+    /// `rho/session/list_detailed` (`MethodNotFound`), as on a machine not
+    /// updated yet, lists them with none of those, and isn't asked for it
+    /// again on this connection.
     ///
     /// # Errors
     ///
     /// Fails if the daemon rejects the request or the connection is gone.
-    pub async fn list_sessions(&self) -> Result<Vec<SessionSummary>, DaemonError> {
+    pub async fn list_sessions(&self) -> Result<SessionListing, DaemonError> {
         if !self.plain_lists.load(Ordering::Relaxed) {
             let detailed = self
                 .list_pages::<methods::SessionListDetailed>(|page| {
                     let sessions = page.sessions.into_iter();
                     let sessions = sessions.map(SessionSummary::from_detailed).collect();
-                    (sessions, page.next_cursor)
+                    (sessions, page.remote, page.next_cursor)
                 })
                 .await;
             match detailed {
@@ -1316,26 +1357,32 @@ impl Daemon {
                 listed => return listed.map_err(DaemonError::from),
             }
         }
-        let sessions = self
+        let listing = self
             .list_pages::<methods::SessionList>(|page| {
                 let sessions = page.sessions.into_iter();
                 let sessions = sessions.map(SessionSummary::from_wire).collect();
-                (sessions, page.next_cursor)
+                (sessions, Vec::new(), page.next_cursor)
             })
             .await?;
-        Ok(sessions)
+        Ok(listing)
     }
 
     /// Every page of the session list method `M`, from the first, each read
-    /// by `read` into its sessions and the next page's cursor; newest
-    /// first, each session once. A session saved while the pages are read
-    /// moves ahead of the cursor, onto the first page, so no later page
-    /// lists it: with more than one page, the first is read again, and its
-    /// rows win.
+    /// by `read` into its sessions, the remote sessions it lists (on the
+    /// first page alone) and the next page's cursor; newest first, each
+    /// session once. A session saved while the pages are read moves ahead
+    /// of the cursor, onto the first page, so no later page lists it: with
+    /// more than one page, the first is read again, and its rows win.
     async fn list_pages<M>(
         &self,
-        read: impl Fn(M::Result) -> (Vec<SessionSummary>, Option<String>),
-    ) -> Result<Vec<SessionSummary>, ClientError>
+        read: impl Fn(
+            M::Result,
+        ) -> (
+            Vec<SessionSummary>,
+            Vec<RemoteSessionSummary>,
+            Option<String>,
+        ),
+    ) -> Result<SessionListing, ClientError>
     where
         M: methods::Method<Params = SessionListParams>,
     {
@@ -1347,16 +1394,16 @@ impl Daemon {
             };
             Ok::<_, ClientError>(read(self.client.request::<M>(&params).await?))
         };
-        let (mut sessions, mut next) = page(None).await?;
+        let (mut sessions, remote, mut next) = page(None).await?;
         if next.is_none() {
-            return Ok(sessions);
+            return Ok(SessionListing { sessions, remote });
         }
         while let Some(cursor) = next {
-            let (more, after) = page(Some(cursor)).await?;
+            let (more, _, after) = page(Some(cursor)).await?;
             sessions.extend(more);
             next = after;
         }
-        let (first, _) = page(None).await?;
+        let (first, remote, _) = page(None).await?;
         let mut listed = HashSet::new();
         let mut sessions: Vec<_> = first
             .into_iter()
@@ -1364,7 +1411,7 @@ impl Daemon {
             .filter(|session| listed.insert(session.id.clone()))
             .collect();
         sessions.sort_by_key(|session| Reverse(session.updated_at));
-        Ok(sessions)
+        Ok(SessionListing { sessions, remote })
     }
 
     /// What the daemon is doing now: what stopping or restarting it would

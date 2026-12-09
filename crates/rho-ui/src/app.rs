@@ -58,6 +58,7 @@ mod attention;
 mod daemon_control;
 mod jobs;
 mod link;
+mod links;
 mod opening;
 mod side_chat;
 
@@ -74,8 +75,8 @@ use crate::{
     forge::Forges,
     kinetic::Kinetic,
     machines::{
-        DaemonAction, Listing, Machine, MachineId, MachineStatus, Machines, Place, Serves,
-        SessionKey, Targets,
+        DaemonAction, KnownDaemons, Listing, Machine, MachineId, MachineStatus, Machines, Place,
+        Serves, SessionKey, Targets,
     },
     motion::{self, Anchor, Pace},
     no_project::Root,
@@ -215,6 +216,9 @@ struct Connection {
     redial: Option<Task<()>>,
     /// Follows the daemon's jobs while connected; see [`jobs`].
     jobs_task: Task<()>,
+    /// Reads what the daemon says of the machines linked with it while
+    /// connected; see [`links`].
+    links_task: Task<()>,
     /// The jobs as last listed, to tell when they change; `None` until
     /// the connection's first listing, which always reaches the sidebar.
     jobs: Option<Vec<Job>>,
@@ -363,6 +367,7 @@ impl Connection {
             task: Task::ready(()),
             redial: None,
             jobs_task: Task::ready(()),
+            links_task: Task::ready(()),
             jobs: None,
             children: HashMap::new(),
             sessions_task: Task::ready(()),
@@ -846,6 +851,7 @@ impl RhoApp {
         connection.ending = Ending::Unexpected;
         connection.redial = None;
         connection.jobs_task = Task::ready(());
+        connection.links_task = Task::ready(());
         connection.jobs = None;
         connection.daemon = None;
         Some(epoch)
@@ -909,9 +915,20 @@ impl RhoApp {
         self.installs.update(cx, |installs, cx| {
             installs.check(machine, Some(info.version()), cx);
         });
+        // Which daemon it is, so the sessions other machines name by
+        // address are this machine's.
+        if let Some(identity) = info.identity() {
+            KnownDaemons::set(machine, &identity.id, cx);
+        }
+        let daemon_id = info.identity().map(|identity| identity.id.clone());
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_daemon(machine, daemon_id.as_ref(), cx);
+        });
         let jobs_task = Self::follow_jobs(machine, daemon, cx);
+        let links_task = Self::follow_links(machine, daemon, cx);
         if let Some(connection) = self.connection_mut(machine) {
             connection.jobs_task = jobs_task;
+            connection.links_task = links_task;
         }
         self.refresh_sessions(machine, cx);
         // Drafts asked for a session while this machine connected.
@@ -1624,9 +1641,9 @@ impl RhoApp {
             let result = daemon.list_sessions().await;
             let _ = this.update(cx, |this, cx| {
                 let error = match result {
-                    Ok(sessions) => {
+                    Ok(listing) => {
                         this.sidebar
-                            .update(cx, |sidebar, cx| sidebar.set_saved(&id, sessions, cx));
+                            .update(cx, |sidebar, cx| sidebar.set_saved(&id, listing, cx));
                         None
                     }
                     // The event pump reports the connection's end.
@@ -2378,31 +2395,52 @@ impl RhoApp {
     }
 
     /// Saves each of `marks`, a session's mark, for sessions of one family,
-    /// in their daemon, one after another, then lists the machine's
-    /// sessions again: the list holds each mark as the daemon stamped it,
-    /// or, from the first the daemon refused on, the one the session had,
-    /// and the user is told why. A list still being read goes unanswered,
-    /// as it would put back the marks the sidebar shows these sessions
-    /// without. Not connected, the user is told, and the sidebar keeps the
-    /// marks it had.
+    /// in their daemons, a family whose sessions run on several machines in
+    /// each, one after another, then lists each machine's sessions again:
+    /// the list holds each mark as the daemon stamped it, or, from the first
+    /// the daemon refused on, the one the session had, and the user is told
+    /// why. A list still being read goes unanswered, as it would put back
+    /// the marks the sidebar shows these sessions without. A machine not
+    /// connected, the user is told, and the sidebar keeps the marks it had.
     fn mark_sessions(
         &mut self,
         marks: Vec<(SessionKey, NewSessionMark)>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(machine) = marks.first().map(|(id, _)| id.machine.clone()) else {
-            return;
-        };
+        let mut by_machine: Vec<(MachineId, Vec<(SessionKey, NewSessionMark)>)> = Vec::new();
+        for (id, mark) in marks {
+            match by_machine
+                .iter_mut()
+                .find(|(machine, _)| *machine == id.machine)
+            {
+                Some((_, marks)) => marks.push((id, mark)),
+                None => by_machine.push((id.machine.clone(), vec![(id, mark)])),
+            }
+        }
+        for (machine, marks) in by_machine {
+            self.mark_on(&machine, marks, window, cx);
+        }
+    }
+
+    /// [`Self::mark_sessions`]' marks of sessions on `machine`.
+    fn mark_on(
+        &mut self,
+        machine: &MachineId,
+        marks: Vec<(SessionKey, NewSessionMark)>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         // A pin moves it too: to the top of the list, or back off it.
         let title = "Couldn't move the session";
-        let Some(daemon) = self.daemon(&machine).cloned() else {
-            self.not_connected(&machine, title, window, cx);
+        let Some(daemon) = self.daemon(machine).cloned() else {
+            self.not_connected(machine, title, window, cx);
             return;
         };
-        if let Some(connection) = self.connection_mut(&machine) {
+        if let Some(connection) = self.connection_mut(machine) {
             connection.sessions_task = Task::ready(());
         }
+        let machine = machine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let mut result = Ok(());
             for (id, mark) in marks {
@@ -3169,6 +3207,15 @@ impl RhoApp {
         workspaces
             .find(&[place])
             .and_then(|ix| workspaces.get(ix).icon.clone())
+    }
+    /// Every session the sidebar lists, with the session it folds under,
+    /// for UI tests.
+    pub(crate) fn listed_sessions(&self, cx: &App) -> Vec<(SessionKey, Option<SessionKey>)> {
+        self.sidebar
+            .read(cx)
+            .listed()
+            .map(|row| (row.id.clone(), row.parent_id().cloned()))
+            .collect()
     }
     /// `machine`'s home directory, as its daemon said, for UI tests.
     pub(crate) fn workspaces_home(&self, machine: &MachineId, cx: &App) -> Option<PathBuf> {

@@ -104,6 +104,9 @@ pub(crate) enum Key {
     FoldedModelRuntimes,
     /// `list` or `graph`; see [`crate::settings_view::MachinesView`].
     MachinesView,
+    /// The daemon each machine's hello last named, a line per machine; see
+    /// [`crate::machines::KnownDaemons`].
+    MachineDaemons,
 }
 
 impl Key {
@@ -120,6 +123,7 @@ impl Key {
             Key::FoldedModelProviders => "folded-model-providers",
             Key::FoldedModelRuntimes => "folded-model-runtimes",
             Key::MachinesView => "machines-view",
+            Key::MachineDaemons => "machine-daemons",
         }
     }
 }

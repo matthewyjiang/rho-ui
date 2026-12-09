@@ -70,11 +70,11 @@ pub use daemon::{
     BrowserWatched, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo,
     DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt, ExcerptRole, FeedWait,
     HistoryError, HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, Location,
-    McpEditError, McpProbeError, McpSave, OutputError, PairedDevice, PendingUpgrade, PluginError,
-    PromptKey, PullRequestError, Report, ReportError, ReportedWorktree, ResourceAttachment,
-    RestartCost, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionMark,
-    SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix,
-    VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    MachineLink, McpEditError, McpProbeError, McpSave, OutputError, PairedDevice, PendingUpgrade,
+    PluginError, PromptKey, PullRequestError, Report, ReportError, ReportedWorktree,
+    ResourceAttachment, RestartCost, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId,
+    SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError,
+    Unsteered, VersionFix, VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
@@ -157,6 +157,14 @@ pub use rho_protocol::{
     AuthKind, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus, LoginId,
     LoginOutcome, LoginPrompt, ProviderEntry, SignInMethod, StoreSelectedBy, UncheckedKey,
     UncheckedReason,
+};
+/// Which daemon a machine runs ([`DaemonInfo::identity`]), how a session
+/// anywhere in the machines a person linked is named, a session another
+/// machine's sessions started there ([`SessionListing::remote`]), and how
+/// a link between two machines is doing ([`MachineLink::state`]), as
+/// rho-protocol has them.
+pub use rho_protocol::{
+    AwayReason, DaemonId, DaemonIdentity, LinkState, RemoteSessionSummary, SessionAddress,
 };
 /// A session's pull requests, as [`Daemon::list_pull_requests`] and its
 /// siblings answer and [`SessionUpdate::pull_requests`] carries them, as

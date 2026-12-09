@@ -3,7 +3,7 @@
 
 use std::{fmt, path::PathBuf, sync::Arc};
 
-use crate::SessionId;
+use crate::{DaemonId, SessionId};
 
 /// Names a machine in the settings and the state database: [`LOCAL`] for
 /// this one, else the ID the settings give a remote machine, which stays
@@ -13,6 +13,9 @@ pub struct MachineId(Arc<str>);
 
 /// The ID of this machine. No remote machine may use it.
 pub const LOCAL: &str = "local";
+
+/// What a [`MachineId::linked`] begins with.
+const LINKED: &str = "daemon=";
 
 impl MachineId {
     /// This machine.
@@ -57,6 +60,19 @@ impl MachineId {
     /// The ID as the settings write it.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// A machine rho-ui doesn't reach, seen through a link from one it
+    /// does: its daemon `daemon`'s. `=` keeps it apart from every machine
+    /// of the settings, whose IDs can't hold one.
+    pub fn linked(daemon: &DaemonId) -> Self {
+        Self(format!("{LINKED}{daemon}").into())
+    }
+
+    /// The daemon of a machine rho-ui sees through a link
+    /// ([`Self::linked`]); `None` for one it reaches.
+    pub fn linked_daemon(&self) -> Option<DaemonId> {
+        DaemonId::new(self.0.strip_prefix(LINKED)?).ok()
     }
 
     /// Whether this is the machine rho-ui runs on, whose files it can read

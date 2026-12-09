@@ -65,7 +65,11 @@ fn a_daemon_over_ssh_runs_sessions_in_the_machines_login_environment() {
             [home.as_os_str().as_bytes(), b"it's", b"a b\xff", b"", b""]
         );
 
-        let sessions = daemon.list_sessions().await.expect("a session list");
+        let sessions = daemon
+            .list_sessions()
+            .await
+            .expect("a session list")
+            .sessions;
         let titles: Vec<_> = sessions.iter().map(|session| session.title()).collect();
         assert_eq!(titles, [Some("first"), None]);
 
