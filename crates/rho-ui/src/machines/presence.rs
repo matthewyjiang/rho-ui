@@ -139,9 +139,10 @@ impl Presence {
         }
     }
 
-    /// What the picker says of it, after its name: "Asleep since 01:12",
-    /// "Unreachable since 00:40", with an earlier day's date for a time
-    /// before today; nothing while it is there or no time is known.
+    /// How long it has been away, as the picker, the Machines page and a
+    /// link's details say it: "Asleep since 01:12", "Unreachable since
+    /// 00:40", with an earlier day's date for a time before today; nothing
+    /// while it is there or no time is known.
     pub(crate) fn words(self) -> Option<String> {
         match self {
             Self::Asleep(at) => Some(format!("Asleep since {}", time::day_of(at))),

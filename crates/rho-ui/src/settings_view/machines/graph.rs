@@ -202,11 +202,11 @@ pub(super) fn chip_words(link: &Linked, mesh: &Mesh, cx: &App) -> String {
         LinkState::Connecting => "Connecting".to_owned(),
         LinkState::NeedsUpdate { .. } => "Needs update".to_owned(),
         LinkState::Unlinked { .. } => format!("Unlinked by {}", far()),
-        _ => match link.presence() {
-            Some(Presence::Asleep(_)) => format!("Waits for {}", far()),
-            Some(Presence::UnreachableSince(_)) => "Unreachable".to_owned(),
-            _ => "Unknown".to_owned(),
-        },
+        _ if link.asleep() => format!("Waits for {}", far()),
+        _ if matches!(link.presence(), Some(Presence::UnreachableSince(_))) => {
+            "Unreachable".to_owned()
+        }
+        _ => "Unknown".to_owned(),
     }
 }
 
@@ -214,8 +214,10 @@ pub(super) fn chip_words(link: &Linked, mesh: &Mesh, cx: &App) -> String {
 #[derive(Clone, Debug)]
 enum Linkable {
     Ready,
-    /// Rho UI doesn't reach it now.
-    Away,
+    /// It is asleep, as a machine linked with it says.
+    Asleep,
+    /// Rho UI doesn't reach it now, and it isn't asleep.
+    Unreached,
     /// Its Rho can't link machines.
     TooOld,
     /// Rho UI doesn't have it.
@@ -238,10 +240,12 @@ impl Rules {
             .map(|id| {
                 let linkable = if view.machines.links.links_machines(id, cx) {
                     Linkable::Ready
-                } else if list::state(machines, id, cx).online() {
-                    Linkable::TooOld
                 } else {
-                    Linkable::Away
+                    match list::state(machines, id, cx) {
+                        list::State::Is(Presence::Online) => Linkable::TooOld,
+                        list::State::Is(Presence::Asleep(_)) => Linkable::Asleep,
+                        _ => Linkable::Unreached,
+                    }
                 };
                 (Item::Machine(id.clone()), (linkable, list::label(id, cx)))
             })
@@ -269,14 +273,16 @@ impl Rules {
         if let Some((linkable, name)) = self.linkable.get(from) {
             match linkable {
                 Linkable::Ready => {}
-                Linkable::Away => return refuse(format!("Link when {name} is awake")),
+                Linkable::Asleep => return refuse(format!("Link when {name} is awake")),
+                Linkable::Unreached => return refuse(format!("Link once Rho UI reaches {name}")),
                 Linkable::TooOld => return refuse(format!("Update Rho on {name} first")),
                 Linkable::NotInRhoUi => return refuse(format!("Add {name} to Rho UI first")),
             }
         }
         match self.linkable.get(to) {
             Some((Linkable::Ready, _)) => Verdict::Allow,
-            Some((Linkable::Away, name)) => refuse(format!("Link when {name} is awake")),
+            Some((Linkable::Asleep, name)) => refuse(format!("Link when {name} is awake")),
+            Some((Linkable::Unreached, name)) => refuse(format!("Link once Rho UI reaches {name}")),
             Some((Linkable::TooOld, _)) => refuse("Update Rho there first".to_owned()),
             Some((Linkable::NotInRhoUi, name)) => refuse(format!("Add {name} to Rho UI first")),
             None => refuse(String::new()),

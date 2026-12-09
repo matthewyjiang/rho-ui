@@ -562,11 +562,11 @@ fn a_drop_that_cant_link_opens_nothing() {
     });
 }
 
-/// Opens the Machines page, named `name`, on this machine and the mac,
-/// which Rho UI doesn't reach and whose link from this machine says it
-/// went away for `reason`, two hours ago. Rho UI knows the mac by the
-/// daemon it last answered as. The daemons go with the harness: each
-/// stops when it drops.
+/// Opens the Machines page, whose shots are named `name`, on this machine
+/// and the mac, which Rho UI doesn't reach and whose link from this
+/// machine says it went away for `reason`, two hours ago. Rho UI knows the
+/// mac by the daemon it last answered as. The daemons go with the harness:
+/// each stops when it drops.
 fn open_with_the_mac_away(name: &'static str, reason: AwayReason) -> (Harness, [FakeDaemon; 2]) {
     let mac = FakeDaemon::start(linking());
     let local_daemon = FakeDaemon::start(linking());
