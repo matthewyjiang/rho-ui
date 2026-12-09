@@ -696,10 +696,14 @@ impl Machines {
         self.list.iter_mut().find(|entry| entry.machine.id == *id)
     }
 
-    /// What `id` is called; its ID once it is gone from the settings and
-    /// no link names it ([`Self::name`]).
+    /// What `id` is called ([`Self::name`]); once neither the settings
+    /// nor a link names it, its ID, or "another machine" for one seen
+    /// through a link, whose ID is no name.
     pub(crate) fn label(&self, id: &MachineId) -> SharedString {
-        self.name(id).unwrap_or_else(|| id.as_str().into())
+        self.name(id).unwrap_or_else(|| match id.linked_daemon() {
+            Some(_) => "another machine".into(),
+            None => id.as_str().into(),
+        })
     }
 
     /// What `id` is called, as the settings name it, or for a machine seen

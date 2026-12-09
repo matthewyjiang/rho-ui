@@ -42,7 +42,7 @@
 
 use std::{collections::HashMap, iter, ops::Range, path::PathBuf, rc::Rc, time::Duration};
 
-use web_time::Instant;
+use web_time::{Instant, SystemTime};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -79,7 +79,7 @@ use crate::{
     logos,
     machines::{
         self, DaemonAction, KnownDaemons, MachineId, MachineStatus, MachineTag, Machines, Place,
-        SessionKey,
+        Presence, SessionKey,
     },
     motion::{Heading, Openness, Pace},
     pr_mark::{mark_label, pr_mark},
@@ -1955,22 +1955,16 @@ impl SidebarView {
         restart_runs: Option<&str>,
         muted: Hsla,
     ) -> Option<AnyElement> {
-        let ask = |id: &str, label: &'static str, icon: Lucide, action: DaemonAction| {
-            let entity = self.machines.clone();
-            Button::new(SharedString::from(format!("{id}-{machine}")))
-                .outline()
-                .xsmall()
-                .icon(icon)
-                .label(label)
-                .on_click(move |_, _, cx| machines::ask(&entity, action.clone(), cx))
-        };
-        let retry = || {
-            let action = DaemonAction::Connect(machine.clone());
-            ask("retry", "Retry", Lucide::RotateCw, action)
-        };
+        let retry = || self.retry_button(machine);
         let restart = || {
             let action = DaemonAction::Restart(machine.clone());
-            ask("restart-daemon", "Restart…", Lucide::RotateCw, action)
+            self.daemon_button(
+                machine,
+                "restart-daemon",
+                "Restart…",
+                Lucide::RotateCw,
+                action,
+            )
         };
         let alert_with = |kind: &str, alert, buttons| machine_alert(kind, machine, alert, buttons);
         // An error under `title`, saying `why`.
@@ -2026,7 +2020,8 @@ impl SidebarView {
                         .child(format!("Rho{on} is stopped")),
                 )
                 .child(
-                    ask(
+                    self.daemon_button(
+                        machine,
                         "start-daemon",
                         "Start",
                         Lucide::Play,
@@ -2037,6 +2032,98 @@ impl SidebarView {
                 .into_any_element(),
         };
         Some(shown)
+    }
+
+    /// The button asking for `action` on `machine`'s daemon, with element
+    /// ID `{id}-{machine}`, `label` and `icon`.
+    fn daemon_button(
+        &self,
+        machine: &MachineId,
+        id: &str,
+        label: &'static str,
+        icon: Lucide,
+        action: DaemonAction,
+    ) -> Button {
+        let entity = self.machines.clone();
+        Button::new(SharedString::from(format!("{id}-{machine}")))
+            .outline()
+            .xsmall()
+            .icon(icon)
+            .label(label)
+            .on_click(move |_, _, cx| machines::ask(&entity, action.clone(), cx))
+    }
+
+    /// Retry, which connects to `machine` again.
+    fn retry_button(&self, machine: &MachineId) -> Button {
+        let action = DaemonAction::Connect(machine.clone());
+        self.daemon_button(machine, "retry", "Retry", Lucide::RotateCw, action)
+    }
+
+    /// "mac is asleep since 01:12", with Retry: in place of the error of a
+    /// machine rho-ui can't reach that a machine linked with it says went
+    /// to sleep at `at` ([`Presence::Asleep`]). Not an error: the machine
+    /// is where it should be, and wakes.
+    fn render_asleep(
+        &self,
+        machine: &MachineId,
+        label: &str,
+        at: SystemTime,
+        muted: Hsla,
+    ) -> AnyElement {
+        let text = format!("{label} is asleep since {}", time::day_of(at));
+        let id = format!("machine-asleep-{machine}");
+        let retry = self.retry_button(machine);
+        quiet_line(id, Lucide::Moon, text, Some(retry), muted)
+    }
+
+    /// How `machine`'s connection is doing, `status`, in the footer, when
+    /// something isn't right: that it is asleep, as a machine linked with
+    /// it says, where rho-ui can't reach it; else its link's outage; else
+    /// [`Self::render_status`]'s line. `named` is as there.
+    fn render_connection(
+        &self,
+        machine: &MachineId,
+        named: (&str, &str),
+        status: &MachineStatus,
+        muted: Hsla,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let machines = self.machines.read(cx);
+        let installs = self.installs.read(cx);
+        let offers_install = installs
+            .offer(machine, cx)
+            .is_some_and(|offer| offer.installs());
+        // Without rho there is nothing to reach: its offer says so.
+        let unwarned = !cx.global::<Settings>().warn_other_builds
+            && matches!(
+                status,
+                MachineStatus::Ready {
+                    another_build: true,
+                    ..
+                }
+            );
+        let outage = machines.outage(machine);
+        // Where rho-ui couldn't get through: its link is down, or it
+        // couldn't connect. Not a refusal, which is the user's to fix
+        // however the machine is.
+        let cant_reach = outage.is_some() || matches!(status, MachineStatus::Failed(_));
+        match (elsewhere::presence(machines, machine, cx), outage) {
+            (Presence::Asleep(at), _) if cant_reach => {
+                Some(self.render_asleep(machine, named.0, at, muted))
+            }
+            (_, Some(outage)) => {
+                let line = outage.line(named.0, cx.background_executor().now());
+                Some(connecting_line(machine, line, muted))
+            }
+            _ if !offers_install && !unwarned => {
+                let restart_runs = match status {
+                    MachineStatus::Ready { version, .. } => installs.restart_runs(machine, version),
+                    _ => None,
+                };
+                self.render_status(machine, named, status, restart_runs, muted)
+            }
+            _ => None,
+        }
     }
 
     /// What isn't right with each machine, then why any remote machine's
@@ -2051,8 +2138,6 @@ impl SidebarView {
             Some(MachineStatus::Ready { version, .. }) => Some(format!("Rho {version}")),
             _ => None,
         };
-        let installs = self.installs.read(cx);
-        let warn_other_builds = cx.global::<Settings>().warn_other_builds;
         let offers = self.render_offers(cx);
         let mut troubles: Vec<AnyElement> = Vec::new();
         for (machine, status, refused) in machines.troubles() {
@@ -2067,29 +2152,8 @@ impl SidebarView {
                     error.clone(),
                 ));
             }
-            let offers_install = installs
-                .offer(machine, cx)
-                .is_some_and(|offer| offer.installs());
-            // Without rho there is nothing to reach: its offer says so.
-            let unwarned = !warn_other_builds
-                && matches!(
-                    status,
-                    MachineStatus::Ready {
-                        another_build: true,
-                        ..
-                    }
-                );
-            if let Some(outage) = machines.outage(machine) {
-                let line = outage.line(&label, cx.background_executor().now());
-                troubles.push(connecting_line(machine, line, muted));
-            } else if !offers_install && !unwarned {
-                let named = (label.as_ref(), on.as_str());
-                let restart_runs = match status {
-                    MachineStatus::Ready { version, .. } => installs.restart_runs(machine, version),
-                    _ => None,
-                };
-                troubles.extend(self.render_status(machine, named, status, restart_runs, muted));
-            }
+            let named = (label.as_ref(), on.as_str());
+            troubles.extend(self.render_connection(machine, named, status, muted, cx));
         }
         let workspaces = self.workspaces.read(cx);
         for machine in machines.iter() {
@@ -2181,22 +2245,42 @@ fn skew_note(version: &str, restart_runs: Option<&str>) -> String {
     }
 }
 
-/// A small error in the footer, with element ID `id`.
 /// The footer's muted line for `machine` while it connects, saying `text`.
 fn connecting_line(machine: &MachineId, text: String, muted: Hsla) -> AnyElement {
+    let id = format!("machine-connecting-{machine}");
+    quiet_line(id, Lucide::CircleDashed, text, None, muted)
+}
+
+/// A footer line that isn't an error: `icon`, then `text`, muted, as
+/// element `id`, with `button` at its end, if any.
+fn quiet_line(
+    id: String,
+    icon: Lucide,
+    text: String,
+    button: Option<Button>,
+    muted: Hsla,
+) -> AnyElement {
     h_flex()
-        .id(SharedString::from(format!("machine-connecting-{machine}")))
-        .test_support()
-        .aria_label(text.clone())
         .px(PANE_INSET)
-        .gap(space::PART)
-        .text_xs()
-        .text_color(muted)
-        .child(Icon::new(Lucide::CircleDashed).xsmall().flex_shrink_0())
-        .child(div().min_w_0().truncate().child(text))
+        .gap(space::SIBLING)
+        .justify_between()
+        .child(
+            h_flex()
+                .id(SharedString::from(id))
+                .test_support()
+                .aria_label(text.clone())
+                .min_w_0()
+                .gap(space::PART)
+                .text_xs()
+                .text_color(muted)
+                .child(Icon::new(icon).xsmall().flex_shrink_0())
+                .child(div().min_w_0().truncate().child(text)),
+        )
+        .children(button.map(Styled::flex_shrink_0))
         .into_any_element()
 }
 
+/// A small error in the footer, with element ID `id`.
 fn footer_alert(id: String, title: String, why: SharedString) -> AnyElement {
     let id = SharedString::from(id);
     div()

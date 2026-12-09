@@ -30,6 +30,11 @@ pub(crate) fn day(at: DateTime<Utc>, now: DateTime<Local>) -> String {
     at.format(format).to_string()
 }
 
+/// The day `at` was, here, as of now, as [`day`] says it.
+pub(crate) fn day_of(at: SystemTime) -> String {
+    DateTime::from_timestamp(unix(at), 0).map_or_else(String::new, |at| day(at, Local::now()))
+}
+
 /// Seconds since the Unix epoch, or 0 if the clock is before it.
 pub(crate) fn now_unix() -> i64 {
     unix(SystemTime::now())
