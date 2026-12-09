@@ -120,7 +120,7 @@ fn asleep(since: u64) -> LinkState {
 
 /// `since`, in Unix seconds, as a machine's presence says it.
 fn day_of(since: u64) -> String {
-    time::day_of(web_time::UNIX_EPOCH + std::time::Duration::from_secs(since))
+    time::day_of(web_time::UNIX_EPOCH + web_time::Duration::from_secs(since))
 }
 
 /// Opens the app on this machine and the mac, whose link from this
@@ -146,8 +146,7 @@ fn open_with_the_mac_away(name: &'static str, state: LinkState) -> Harness {
 
 /// rho-ui can't reach the mac. While this machine's link says it is
 /// asleep, the footer says so, quietly, with Retry, as nothing is wrong;
-/// while it says the mac is unreachable, or its daemon stopping, the
-/// footer's error stays.
+/// while it says the mac is unreachable, the footer's error stays.
 #[test]
 fn an_asleep_machine_is_no_error_in_the_footer() {
     let since = ago(600);
@@ -161,25 +160,13 @@ fn an_asleep_machine_is_no_error_in_the_footer() {
     ui.shot("footer");
     drop(ui);
 
-    // A daemon that stopped won't wake on its own, as an asleep one will.
-    let stopping = LinkState::Asleep {
-        since,
-        reason: AwayReason::Stopping,
-    };
-    for (name, state) in [
-        (
-            "cross-machine-unreachable-footer",
-            LinkState::Unreachable { since },
-        ),
-        ("cross-machine-stopping-footer", stopping),
-    ] {
-        let mut ui = open_with_the_mac_away(name, state);
-        ui.wait_until("the error, with Retry", |window, _, _| {
-            is_visible(window, "unreachable-mac")
-                && is_visible(window, "retry-mac")
-                && !is_visible(window, "machine-asleep-mac")
-        });
-    }
+    let unreachable = LinkState::Unreachable { since };
+    let mut ui = open_with_the_mac_away("cross-machine-unreachable-footer", unreachable);
+    ui.wait_until("the error, with Retry", |window, _, _| {
+        is_visible(window, "unreachable-mac")
+            && is_visible(window, "retry-mac")
+            && !is_visible(window, "machine-asleep-mac")
+    });
 }
 
 /// The mac is asleep, as this machine's link to it says: rho-ui can't

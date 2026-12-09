@@ -307,6 +307,17 @@ mod tests {
             machines.presence(&mac, Some(&daemon)),
             Presence::Asleep(at(60))
         );
+
+        // A daemon that stopped won't wake on its own.
+        let stopping = LinkState::Asleep {
+            since: 60,
+            reason: AwayReason::Stopping,
+        };
+        let machines = reported(&daemon, stopping);
+        assert_eq!(
+            machines.presence(&mac, Some(&daemon)),
+            Presence::UnreachableSince(at(60))
+        );
     }
 
     /// A daemon is the machine's whose hello named it last: the same daemon

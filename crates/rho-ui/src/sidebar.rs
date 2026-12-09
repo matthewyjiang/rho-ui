@@ -2245,7 +2245,6 @@ fn skew_note(version: &str, restart_runs: Option<&str>) -> String {
     }
 }
 
-/// A small error in the footer, with element ID `id`.
 /// The footer's muted line for `machine` while it connects, saying `text`.
 fn connecting_line(machine: &MachineId, text: String, muted: Hsla) -> AnyElement {
     let id = format!("machine-connecting-{machine}");
@@ -2281,6 +2280,7 @@ fn quiet_line(
         .into_any_element()
 }
 
+/// A small error in the footer, with element ID `id`.
 fn footer_alert(id: String, title: String, why: SharedString) -> AnyElement {
     let id = SharedString::from(id);
     div()
