@@ -84,6 +84,8 @@ After an update, the daemon keeps running the old Rho until nothing would be cut
 
 ## More settings
 
+<!-- Each id below is an old section anchor of this page, kept so old links land near what they meant: keep them. -->
+
 - <a id="mcp-hooks" href="./mcp-servers">MCP servers</a> and <a href="./hooks">hooks</a>
 - <a id="plugins" href="./plugins">Plugins</a>
 - <a id="agents" href="./agent-definitions">Agent definitions</a>
