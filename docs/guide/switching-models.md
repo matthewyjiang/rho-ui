@@ -4,12 +4,11 @@ title: Switching models
 
 A model or permission change made while a turn runs applies when the turn ends. A session's runtime never changes. It stays on Claude Code, Antigravity or Rho's own loop for its whole life (see [Claude Code and Antigravity](./runtimes)).
 
-## Reasoning another provider wrote
+## Handoffs
 
-A model can't be sent the reasoning another provider's model wrote. After a switch to such a model, or when you open a session whose model can't read its reasoning, the session's requests leave those blocks out, and a card above the composer says how many.
+Switching a Rho session that has a conversation to another model hands the conversation off: Rho has a model write a summary of it, and the new model starts from that summary, not the full history. The transcript stays as it was. A change that keeps the model, such as its reasoning level or fast mode, keeps the full history.
 
-To keep what the blocks held, compact on the model that wrote them first. Rho UI moves the session back to that model and runs `/compact` there, so the summary carries the reasoning, then Rho moves the session to the model you picked.
-
-- **Rho moves it only if the compaction shortened the conversation.** A compaction that removes nothing, fails or that you stop leaves the session on the model that wrote the reasoning.
-- **The move happens in Rho**, so it finishes even if you close Rho UI.
-- **Blocks in the turns the compaction keeps are still left out.** The card doesn't offer again for them, but the panel's Context tab still counts them.
+- **The new model reads only the summary.** Earlier turns' tool output and reasoning reach it only as far as the summary carries them.
+- **The session stays on its model until the summary is written.** A summary can take half a minute. If no summary can be written, the switch doesn't happen and the session keeps its model and history.
+- **Claude Code and Antigravity sessions** keep their own conversation when their model changes: no summary is written.
+- **A turn can hand off by itself.** When the session's model can't read reasoning another provider's model wrote, as in a session from an older Rho, Rho hands off to it before the turn's first request. If that fails, the prompt isn't sent.

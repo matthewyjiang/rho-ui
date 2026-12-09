@@ -8385,8 +8385,6 @@ fn the_context_ring_opens_what_fills_the_context() {
         session.state() == &RunState::Idle && session.usage().is_some()
     });
     let key = active_key(&mut ui);
-    ui.fake().leave_out_native_context(&key.id);
-
     ui.click_into_panel("composer-usage");
     ui.wait_until("the context", |window, cx, app| {
         matches!(app.context_read(cx), Some((None, Some(_), _)))
@@ -8395,11 +8393,8 @@ fn the_context_ring_opens_what_fills_the_context() {
     ui.act(|window, cx| {
         assert!(PanelLayout::get(cx), "the panel shows");
         assert!(is_visible(window, "panel-tab-context"));
-        // What the fake reports: a threshold, a compaction, and two blocks
-        // another model wrote.
-        for line in ["context-compacted", "context-left-out"] {
-            assert!(is_visible(window, line), "{line} shows");
-        }
+        // What the fake reports: a threshold and a compaction.
+        assert!(is_visible(window, "context-compacted"));
         assert!(
             !is_visible(window, "context-part-system-prompt-0"),
             "a source's parts show once it opens"
@@ -8653,7 +8648,7 @@ impl ReportTab {
     /// The reports one read asks for at once.
     fn reports_per_read(self) -> usize {
         match self {
-            ReportTab::Context => 3,
+            ReportTab::Context => 2,
             ReportTab::Hooks => 1,
         }
     }

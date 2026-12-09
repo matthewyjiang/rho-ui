@@ -5,8 +5,6 @@
 //! As rho's daemon, it reads a report between turns only, refusing one
 //! while a turn runs (`SessionBusy`), and only of a session it has loaded:
 //! here, one some client follows (`SessionNotLoaded` otherwise).
-//! [`FakeDaemon::leave_out_native_context`] makes a session's model unable
-//! to take some of its conversation, as after a switch of provider.
 //! A test can hold its answers ([`super::Answers::Reports`]), as a busy
 //! daemon's.
 //!
@@ -16,7 +14,7 @@
 //! (`rho/session/hooks/reload`), as rho's do.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     path::{Path, PathBuf},
 };
 
@@ -26,11 +24,10 @@ use rho_protocol::methods::{
     CompactionTier, CompletedCompactions, ContextBasis, ContextMessageKind, ContextMessagePart,
     ContextPromptPart, ContextToolResultPart, ContextToolSchemaPart, HookActivityRecord,
     HookContract, HookEvent, HookOutcome, HookStatus, HookTools, HooksReloadOutcome,
-    InvalidHooksFile, PromptSourceKind, ProviderContextBlockId, SessionCompactionReport,
-    SessionContextReport, SessionHooksReloadParams, SessionHooksReloadResponse, SessionHooksReport,
-    SessionProviderContextReport, SessionReport, SessionReportData, SessionReportParams,
-    SessionReportResponse, SkippedHooksFile, SummaryRequestPath, ToolSchemaOrigin,
-    SESSION_HOOKS_RELOAD, SESSION_REPORT,
+    InvalidHooksFile, PromptSourceKind, SessionCompactionReport, SessionContextReport,
+    SessionHooksReloadParams, SessionHooksReloadResponse, SessionHooksReport, SessionReport,
+    SessionReportData, SessionReportParams, SessionReportResponse, SkippedHooksFile,
+    SummaryRequestPath, ToolSchemaOrigin, SESSION_HOOKS_RELOAD, SESSION_REPORT,
 };
 use rho_protocol::{ErrorCode, ModelRef, RpcError, SessionEvent};
 
@@ -39,7 +36,7 @@ use super::{FakeDaemon, FakeSession, State, UiSessionId};
 /// Whether the fake daemon serves `rho/session/report`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ReportMethod {
-    /// It serves the four reports.
+    /// It serves the context, hooks and compaction reports.
     #[default]
     Served,
     /// As a daemon from before typed reports: it answers `MethodNotFound`.
@@ -56,8 +53,6 @@ const EVENT_TOKENS: u64 = 1_200;
 #[derive(Debug)]
 pub(super) struct FakeReports {
     method: ReportMethod,
-    /// Sessions whose model can't take some of their conversation.
-    native_left_out: BTreeSet<String>,
     /// Each session's hooks, by its id, once a test changed its files;
     /// any other has [`FakeHooks::default`].
     hooks: HashMap<String, FakeHooks>,
@@ -69,7 +64,6 @@ impl FakeReports {
     pub(super) fn new(method: ReportMethod) -> Self {
         Self {
             method,
-            native_left_out: BTreeSet::new(),
             hooks: HashMap::new(),
             hook_reloads: 0,
         }
@@ -133,10 +127,6 @@ impl State {
                 format!("unknown method {SESSION_REPORT}"),
             ));
         }
-        let left_out = self
-            .reports
-            .native_left_out
-            .contains(params.session.as_str());
         let hook_files = self
             .reports
             .hooks
@@ -150,13 +140,6 @@ impl State {
             SessionReport::Hooks => SessionReportData::Hooks(hooks(session, hook_files)),
             SessionReport::Compaction => {
                 SessionReportData::Compaction(Box::new(compaction(session)))
-            }
-            SessionReport::ProviderContext => {
-                let writer = left_out.then(|| model("openai", "gpt-5"));
-                let report = session
-                    .handoff_report()
-                    .unwrap_or_else(|| provider_context(writer));
-                SessionReportData::ProviderContext(report)
             }
             _ => {
                 return Err(RpcError::new(
@@ -235,16 +218,6 @@ impl FakeDaemon {
     /// How many reloads have loaded a session's hooks again.
     pub fn hook_reloads(&self) -> usize {
         self.service.lock().reports.hook_reloads
-    }
-
-    /// Makes `session`'s model unable to take two blocks of its
-    /// conversation, which another provider's model wrote.
-    pub fn leave_out_native_context(&self, session: &UiSessionId) {
-        let mut state = self.service.lock();
-        state
-            .reports
-            .native_left_out
-            .insert(session.as_str().to_owned());
     }
 }
 
@@ -548,30 +521,6 @@ fn compaction(session: &FakeSession) -> SessionCompactionReport {
             skipped: Some(CompactionSkipReason::BelowThreshold),
             extent: CompactionExtent::History,
         }),
-    }
-}
-
-/// The provider context report, with two reasoning blocks `writer` wrote
-/// left out if it is another model's.
-fn provider_context(writer: Option<ModelRef>) -> SessionProviderContextReport {
-    let left_out = writer.is_some();
-    let (omitted_blocks, omitted_kinds, omitted_block_ids) = if left_out {
-        (
-            2,
-            vec!["reasoning".to_owned()],
-            vec![ProviderContextBlockId(7), ProviderContextBlockId(9)],
-        )
-    } else {
-        (0, Vec::new(), Vec::new())
-    };
-    SessionProviderContextReport {
-        target: model("anthropic", "claude-sonnet-4-5"),
-        omitted_blocks,
-        omitted_kinds,
-        omitted_block_ids,
-        source: writer,
-        can_compact: left_out,
-        source_selectable: left_out,
     }
 }
 

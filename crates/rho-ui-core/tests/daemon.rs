@@ -22,10 +22,9 @@ use rho_ui_core::{
     Image, ImageFormat, JobActivity, LoginOutcome, ModelRef, NewSessionMark, OptionChange, Origin,
     PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost,
     RewoundConversation, RhoNotice, RunState, Runtime, Session, SessionCompactionReport,
-    SessionContextReport, SessionHooksReport, SessionId, SessionMark, SessionProviderContextReport,
-    SessionSummary, StartedMode, StartedSessionChange, StartedSessionDefaults, SurfaceActionError,
-    ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict,
-    MAX_PROMPT_ATTACHMENT_BYTES,
+    SessionContextReport, SessionHooksReport, SessionId, SessionMark, SessionSummary, StartedMode,
+    StartedSessionChange, StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError,
+    TreeNodeId, Unsteered, VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use smol::block_on;
 
@@ -862,10 +861,6 @@ fn reports_come_between_turns_and_refusals_read_as_what_they_are() {
         assert!(hooks.is_ok(), "{hooks:?}");
         let compaction = daemon.session_report::<SessionCompactionReport>(id).await;
         assert!(compaction.is_ok(), "{compaction:?}");
-        let native = daemon
-            .session_report::<SessionProviderContextReport>(id)
-            .await;
-        assert!(native.is_ok(), "{native:?}");
 
         // A rho before 3.8 reloads the session's hooks to report them, so
         // it isn't asked; it reports the rest.
@@ -1056,9 +1051,12 @@ fn a_handoff_answers_its_change_as_it_ends_and_only_a_completed_one_replays() {
         let mut replayed = Session::new(id.clone());
         replayed.attached(other.attach(&id, None).await.unwrap());
         until(&mut other_events, &mut replayed, |s| !s.is_replaying()).await;
-        assert!(matches!(failed, Err(DaemonError::Refused(_))), "{failed:?}");
         assert!(
-            matches!(cancelled, Err(DaemonError::Refused(_))),
+            matches!(failed, Err(DaemonError::HandoffFailed(_))),
+            "{failed:?}"
+        );
+        assert!(
+            matches!(cancelled, Err(DaemonError::HandoffFailed(_))),
             "{cancelled:?}"
         );
         assert_eq!(

@@ -288,7 +288,6 @@ pub(super) fn start_prompt(
     }
     session.saved = true;
     session.updated_at = date;
-    session.prompted_for_handoff();
     if prompt == "busy" && !session.refused_busy {
         session.refused_busy = true;
         run_own_turn(session, turn);
@@ -1269,7 +1268,6 @@ impl Service for Fake {
             if request_was_ls {
                 session.cancelled(&tool);
             }
-            session.cancel_compaction();
             session.end_turn(TurnOutcome::Cancelled, JobState::Cancelled);
         }
         Ok(SessionCancelResponse {})
@@ -1476,9 +1474,6 @@ impl Service for Fake {
                 }
                 SessionChange::StartedSessionRuntime { runtime, model } => {
                     session.change_started(StartedChange::Model { runtime, model })
-                }
-                SessionChange::ModelAfterCompaction { model, .. } => {
-                    session.model_after_compaction(model)
                 }
                 SessionChange::Model { model, .. } if session.hands_off(&model) => {
                     session.hand_off(model)

@@ -6,8 +6,8 @@
 //! turn or its last handoff; the fake does once a test asks with
 //! [`FakeDaemon::hand_off_model_changes`], so other tests keep their plain
 //! switch. [`FakeDaemon::script_handoff`] says how the next one goes: it
-//! fails, holds until [`FakeDaemon::finish_handoff`] or a cancel, or moves
-//! the permission mode.
+//! fails, is refused before it starts, holds until
+//! [`FakeDaemon::finish_handoff`] or a cancel, or moves the permission mode.
 //!
 //! As every change does, one sent while a turn runs waits for the turn to
 //! end; once one of several completes, the rest find no reply since and
@@ -44,6 +44,9 @@ pub const HANDOFF_SUMMARY: &str = "## Original request\nMove `src/old.rs` to `sr
 pub enum NextHandoff {
     /// It fails as this says, leaving the session on its model.
     Fails(String),
+    /// It is refused as this says before it starts, as rho refuses one
+    /// while a compaction isn't saved: no compaction or `handoff` event.
+    Refused(String),
     /// It starts, then waits for [`FakeDaemon::finish_handoff`], or for a
     /// cancel of the session, which cancels it.
     Holds,
@@ -143,9 +146,14 @@ impl FakeSession {
             self.model_handoffs.held.is_none(),
             "the fake daemon hands off once at a time: finish or cancel the held handoff first"
         );
+        let next = self.model_handoffs.next.take();
+        if let Some(NextHandoff::Refused(why)) = next {
+            // The client may have gone.
+            let _ = answer.send(Err(RpcError::new(ErrorCode::HandoffFailed, why)));
+            return;
+        }
         self.model_handoffs.started += 1;
         let compaction = CompactionId::new(format!("h-{}", self.model_handoffs.started));
-        let next = self.model_handoffs.next.take();
         let mut handoff = ContextHandoff::new(
             HandoffSide::new(self.engine(), Some(self.settings.model.clone())),
             HandoffSide::new(self.engine(), Some(to)),
@@ -185,6 +193,7 @@ impl FakeSession {
                     answer,
                 });
             }
+            Some(NextHandoff::Refused(_)) => unreachable!("a refused handoff never starts"),
             Some(NextHandoff::MovesMode(_)) | None => {
                 let _ = answer.send(Ok(self.complete_handoff(compaction, &handoff)));
             }

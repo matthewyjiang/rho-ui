@@ -890,6 +890,13 @@ impl Transcript {
                     opened = opened.start.min(run.start)..opened.end.max(run.end);
                 }
             }
+            // A handoff: its summary opens for a match there.
+            Some(Row::Message(_))
+                if matches!(field, Field::Part(_))
+                    && matches!(entries.get(at.entry), Some(Entry::Handoff(_))) =>
+            {
+                open(self.details.get_mut(at.entry));
+            }
             Some(Row::Message(_)) | None => {}
         }
         // Its row grows to hold the current match, and the last one's

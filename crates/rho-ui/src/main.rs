@@ -236,6 +236,8 @@ gpui_kit::assets::icon_assets!(
         Bell,
         // The right panel's Context surface.
         Gauge,
+        // The transcript's handoff notice.
+        ArrowRightLeft,
         // Settings → Plugins.
         Puzzle,
         // The Updates entry and dialog (`updates.rs`).

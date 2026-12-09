@@ -3,11 +3,14 @@
 //! fresh for a new session on the same runtime and project.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{button::Button, h_flex, ActiveTheme as _, Icon, Sizable as _};
-use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{button::Button, h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::{
+    div, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _,
+};
 use rho_ui_core::{RunState, Runtime};
 
-use super::handoff::Card;
 use super::{SessionEvent, SessionView};
 use crate::design::{space, TOOL};
 
@@ -37,22 +40,42 @@ impl SessionView {
                 }))
         });
         let name = runtime.map_or("Its runtime", Runtime::label);
-        let card = Card {
-            id: "not-restored",
-            mark: Icon::new(Lucide::TriangleAlert)
-                .small()
-                .flex_shrink_0()
-                .text_color(cx.theme().warning)
-                .into_any_element(),
-            title: format!("{name} couldn't restore this conversation"),
-            what: (!why.is_empty()).then(|| why.to_owned()),
-            border: cx.theme().warning,
-            close: None,
-            actions: h_flex()
-                .gap(space::SIBLING)
-                .children(fresh)
-                .into_any_element(),
-        };
-        Some(card.render(cx))
+        let theme = cx.theme();
+        let card = v_flex()
+            .id("not-restored")
+            .test_support()
+            .w_full()
+            .gap(space::SIBLING)
+            .p_3()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.warning)
+            .bg(theme.secondary)
+            .child(
+                h_flex()
+                    .gap(space::SIBLING)
+                    .min_w_0()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(
+                        Icon::new(Lucide::TriangleAlert)
+                            .small()
+                            .flex_shrink_0()
+                            .text_color(theme.warning),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(format!("{name} couldn't restore this conversation")),
+                    ),
+            )
+            .children((!why.is_empty()).then(|| {
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(why.to_owned()))
+            }))
+            .child(h_flex().gap(space::SIBLING).children(fresh));
+        Some(card.into_any_element())
     }
 }

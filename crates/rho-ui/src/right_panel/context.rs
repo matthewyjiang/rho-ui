@@ -15,28 +15,25 @@ use std::time::Duration;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    accordion::Accordion, button::Button, h_flex, hover_card::HoverCard, progress::Progress,
-    scroll::ScrollableElement as _, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    accordion::Accordion, h_flex, hover_card::HoverCard, progress::Progress,
+    scroll::ScrollableElement as _, v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, px, relative, rems, Anchor, AnyElement, App, Context, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, WeakEntity, Window,
+    div, px, relative, Anchor, AnyElement, App, Context, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
 };
 use rho_ui_core::{
     presentation, ContextMessageKind, Daemon, PromptSourceKind, ReportError,
-    SessionCompactionReport, SessionContextReport, SessionId, SessionProviderContextReport,
-    ToolSchemaOrigin,
+    SessionCompactionReport, SessionContextReport, SessionId, ToolSchemaOrigin,
 };
 
 use super::report_read::{Placeholder, ReportRead};
-use crate::design::{space, TOOL};
-use crate::session_view::SessionView;
+use crate::design::space;
 use crate::{usage::tokens, workspaces::tilde};
 
 /// The reports the surface draws, as one read found them.
 struct Reports {
     context: SessionContextReport,
-    native: SessionProviderContextReport,
     compaction: SessionCompactionReport,
     /// The home folder of the session's machine, so paths show with `~`.
     home: Option<PathBuf>,
@@ -45,14 +42,12 @@ struct Reports {
 impl Reports {
     /// Reads `session`'s reports at once; the daemon answers them in turn.
     async fn read(daemon: Daemon, session: SessionId) -> Result<Self, ReportError> {
-        let (context, native, compaction) = futures::try_join!(
-            daemon.session_report(&session),
+        let (context, compaction) = futures::try_join!(
             daemon.session_report(&session),
             daemon.session_report(&session),
         )?;
         Ok(Self {
             context,
-            native,
             compaction,
             home: daemon.info().home().map(PathBuf::from),
         })
@@ -166,9 +161,6 @@ pub(super) struct ContextSurface {
     reads: ReportRead<Reports>,
     /// The sources whose parts show.
     open: Vec<Source>,
-    /// The view of the session read, which compacts on the model that
-    /// wrote what the left-out line counts.
-    view: WeakEntity<SessionView>,
 }
 
 impl ContextSurface {
@@ -176,20 +168,17 @@ impl ContextSurface {
         Self {
             reads: ReportRead::new(),
             open: Vec::new(),
-            view: WeakEntity::new_invalid(),
         }
     }
 
     /// Reads `session`'s reports from `daemon`, keeping what shows until
-    /// the read lands; `view` shows the session.
+    /// the read lands.
     pub(super) fn reload(
         &mut self,
         daemon: Daemon,
         session: SessionId,
-        view: WeakEntity<SessionView>,
         cx: &mut Context<'_, Self>,
     ) {
-        self.view = view;
         let read = Reports::read(daemon, session);
         self.reads
             .start(read, |this: &mut Self| &mut this.reads, cx);
@@ -303,8 +292,6 @@ impl Render for ContextSurface {
                 v_flex()
                     .gap(space::PART)
                     .child(render_fill(reports, cx))
-                    .children(left_out(&reports.native, cx))
-                    .children(compact_first(&reports.native, &self.view, cx))
                     .children(compacted(&reports.compaction, cx)),
             )
             .child(self.render_sources(reports, cx));
@@ -423,59 +410,6 @@ pub(super) fn status_line(
                 .children(details.clone())
         })
         .into_any_element()
-}
-
-/// What of the conversation the model can't be sent, when there is any.
-fn left_out(native: &SessionProviderContextReport, cx: &App) -> Option<AnyElement> {
-    let count = native.omitted_blocks;
-    if count == 0 {
-        return None;
-    }
-    let kind = match native.omitted_kinds.as_slice() {
-        [kind] => format!("{kind} "),
-        _ => String::new(),
-    };
-    let noun = if count == 1 { "block" } else { "blocks" };
-    let text = match &native.source {
-        Some(source) => format!(
-            "{count} {kind}{noun} left out: written by {}/{}",
-            source.provider, source.model
-        ),
-        None => format!("{count} {kind}{noun} left out"),
-    };
-    Some(status_line(
-        "context-left-out",
-        Lucide::TriangleAlert,
-        text,
-        cx.theme().warning,
-        None,
-    ))
-}
-
-/// The left-out line's offer to compact on the model that wrote what it
-/// counts, then switch back, when the session may switch to that model and
-/// compacting would summarize the conversation.
-fn compact_first(
-    native: &SessionProviderContextReport,
-    view: &WeakEntity<SessionView>,
-    cx: &App,
-) -> Option<AnyElement> {
-    let session = view.upgrade()?;
-    let session = session.read(cx);
-    let writer = session.writer_to_compact_on(native)?;
-    let (native, view) = (native.clone(), view.clone());
-    let button = Button::new("context-compact-first")
-        .outline()
-        .with_size(TOOL)
-        .icon(Lucide::FoldVertical)
-        .label(format!("Compact on {writer} first"))
-        .disabled(!session.can_compact_on_writer())
-        .on_click(move |_, window, cx| {
-            let _ = view.update(cx, |view, cx| view.compact_on_writer(&native, window, cx));
-        });
-    // Under the line's text: past its xsmall mark (0.75 rem) and PART gap
-    // (0.25 rem), as `status_line` lays them out.
-    Some(h_flex().pl(rems(1.)).child(button).into_any_element())
 }
 
 /// How often the session has compacted, once it has, and the latest

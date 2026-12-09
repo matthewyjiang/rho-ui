@@ -1,13 +1,13 @@
 //! A session's reports, as its daemon reads them between turns: what fills
-//! its context window, its hooks, its compactions, and the provider-native
-//! context its model can't be sent (`rho/session/report`). Reading one
+//! its context window, its hooks, and its compactions
+//! (`rho/session/report`). Reading one
 //! changes nothing; [`Daemon::reload_hooks`] loads the session's hooks
 //! files again (`rho/session/hooks/reload`).
 
 use rho_protocol::methods::{
     self, HooksReloadOutcome, SessionCompactionReport, SessionContextReport,
-    SessionHooksReloadParams, SessionHooksReport, SessionProviderContextReport, SessionReport,
-    SessionReportData, SessionReportParams,
+    SessionHooksReloadParams, SessionHooksReport, SessionReport, SessionReportData,
+    SessionReportParams,
 };
 use rho_protocol::{ClientError, ErrorCode};
 
@@ -54,7 +54,6 @@ mod private {
     impl Sealed for super::SessionContextReport {}
     impl Sealed for super::SessionHooksReport {}
     impl Sealed for super::SessionCompactionReport {}
-    impl Sealed for super::SessionProviderContextReport {}
 }
 
 impl Report for SessionContextReport {
@@ -88,17 +87,6 @@ impl Report for SessionCompactionReport {
     fn from_data(data: SessionReportData) -> Option<Self> {
         match data {
             SessionReportData::Compaction(report) => Some(*report),
-            _ => None,
-        }
-    }
-}
-
-impl Report for SessionProviderContextReport {
-    const KIND: SessionReport = SessionReport::ProviderContext;
-
-    fn from_data(data: SessionReportData) -> Option<Self> {
-        match data {
-            SessionReportData::ProviderContext(report) => Some(report),
             _ => None,
         }
     }

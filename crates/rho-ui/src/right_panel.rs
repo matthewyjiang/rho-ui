@@ -1842,8 +1842,7 @@ fn followed(view: &WeakEntity<SessionView>, cx: &App) -> Option<(Daemon, Session
 /// Has `context` read the reports of the session `view` shows.
 fn read_context(view: &WeakEntity<SessionView>, context: &Entity<ContextSurface>, cx: &mut App) {
     if let Some((daemon, session)) = followed(view, cx) {
-        let view = view.clone();
-        context.update(cx, |context, cx| context.reload(daemon, session, view, cx));
+        context.update(cx, |context, cx| context.reload(daemon, session, cx));
     }
 }
 

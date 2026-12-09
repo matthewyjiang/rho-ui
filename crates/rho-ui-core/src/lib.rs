@@ -135,8 +135,7 @@ pub use rho_protocol::methods::{
 pub use rho_protocol::methods::{
     ContextBasis, ContextMessageKind, ContextMessagePart, ContextPromptPart, ContextToolResultPart,
     ContextToolSchemaPart, HookActivityRecord, HookOutcome, PromptSourceKind,
-    SessionCompactionReport, SessionContextReport, SessionHooksReport,
-    SessionProviderContextReport, ToolSchemaOrigin,
+    SessionCompactionReport, SessionContextReport, SessionHooksReport, ToolSchemaOrigin,
 };
 /// The mark [`Daemon::mark_session`] sets, as rho-protocol has it.
 pub use rho_protocol::NewSessionMark;
