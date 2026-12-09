@@ -15,6 +15,25 @@ fn agent_row(id: &str) -> String {
     format!("agents-item-local-{id}")
 }
 
+/// The labels of the session's ⋯ menu, which it opens and closes.
+fn header_menu(ui: &mut Harness) -> Vec<String> {
+    ui.click("session-menu");
+    ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
+    let labels = ui
+        .cx
+        .update_window(ui.window, |_, window, _| menu_labels(window))
+        .expect("window is open");
+    ui.act(|window, cx| window.press("escape", cx));
+    labels
+}
+
+/// Whether `labels` offer Background work, counted or not.
+fn offers_background(labels: &[String]) -> bool {
+    labels
+        .iter()
+        .any(|label| label.starts_with("Background work"))
+}
+
 /// Waits until each of `ids` shows, advancing the app's clock a second at a
 /// time, as the daemon's jobs are polled each second.
 fn wait_for_rows(ui: &mut Harness, what: &str, ids: &[String]) {
@@ -63,19 +82,9 @@ fn a_sessions_agents_open_with_its_first_agent() {
     ui.shot("working");
     // Its ⋯ menu offers Agents now, and its running subagent isn't
     // background work there.
-    ui.click("session-menu");
-    ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
-    ui.act(|window, _| {
-        let labels = menu_labels(window);
-        assert!(labels.iter().any(|label| label == "Agents"), "{labels:?}");
-        assert!(
-            !labels
-                .iter()
-                .any(|label| label.starts_with("Background work")),
-            "{labels:?}"
-        );
-    });
-    ui.act(|window, cx| window.press("escape", cx));
+    let labels = header_menu(&mut ui);
+    assert!(labels.iter().any(|label| label == "Agents"), "{labels:?}");
+    assert!(!offers_background(&labels), "{labels:?}");
 
     ui.fake().finish_subagent(&parent);
     ui.wait_for_label("agents-finished", "Finished · 1");
@@ -83,6 +92,9 @@ fn a_sessions_agents_open_with_its_first_agent() {
         assert!(!is_visible(window, agent_row("sub-1")), "folded away");
     });
     ui.shot("finished");
+    // Nor is it once ended.
+    let labels = header_menu(&mut ui);
+    assert!(!offers_background(&labels), "{labels:?}");
 
     // A workflow brings Background work to the menu; the ended subagent
     // stays out of its tab.
