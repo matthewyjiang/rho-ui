@@ -15,7 +15,7 @@ In **Settings → Machines**, **Link…** picks two machines, or drag one machin
 ![What each machine may do, before linking](/shots/machines-link-preview.webp)
 
 - **Both machines must be in Rho UI and connected**, with a Rho that can link (see [Rho versions](./versions)). Until a connected machine's Rho can, the page is a list, without the graph or **Link…**.
-- **Linking turns on each machine's bridge** on its Tailscale or NetBird address, as a service that survives reboots, unless it already listens. A machine with neither can't link until you connect it to one, or set its bridge up with `rho daemon bridge setup --http <address>`.
+- **Linking turns on each machine's bridge** on its Tailscale or NetBird address, unless it already listens. A machine with neither can't link until you connect it to one, or set its bridge up with `rho daemon bridge setup --http <address>`.
 - **Keep bridges on a network only your machines reach**, such as your tailnet: a machine trusts the bridge it dials to say which machine it is.
 - **Two machines link once.** While either still lists the other, linking again is refused.
 
@@ -27,7 +27,7 @@ The graph also shows machines linked with yours that aren't in Rho UI, read-only
 
 ## Renaming
 
-**Rename…** renames a machine in its own Rho and in Rho UI. Agents name a linked machine as `rho machines` lists it.
+**Rename…** renames a machine in its own Rho and in Rho UI. Machines already linked with it, and their agents, keep its old name.
 
 ## Unlinking
 
@@ -35,4 +35,4 @@ The graph also shows machines linked with yours that aren't in Rho UI, read-only
 
 ![Unlinking asks first](/shots/machines-unlink.webp)
 
-When the two aren't connected, as while one sleeps, the other learns of it once they reconnect, and shows the link as unlinked by this machine. Unlink it there too before linking them again.
+When the two aren't connected, as while one sleeps, the other learns of it once they reconnect, and shows the link as unlinked by the machine that unlinked it. Unlink it there too before linking them again.

@@ -5,8 +5,8 @@ title: Sessions on other machines
 Once two machines are [linked](./linked-machines), an agent on either can start and drive sessions on the other with Rho's `sessions` tool, within [what that machine allows](./machine-access). Ask in plain words, such as "run the macOS tests on mac".
 
 - **`machine` names the other machine** as `rho machines` lists it on the agent's machine, and the workspace is a folder there. The session comes back as `mac:<id>`, which every other action takes; a bare id is on the agent's own machine. Listing with `"*"` lists every machine's sessions.
-- **A machine whose link is down refuses at once**, saying why. Nothing waits for it to come back.
-- **It counts as a child session**, against the starting machine's [agent budget](./child-session-settings). Two sessions that didn't start each other may prompt each other in reply 20 times by default, across machines too, until a person prompts one of them.
+- **A call to a machine whose link is down fails at once**, saying why. Nothing waits for it to come back.
+- **It counts as a child session** toward its starter's 64 running sessions and how deep sessions nest. Its turns wait in the other machine's [agent budget](./child-session-settings). Two sessions that didn't start each other may prompt each other in reply 20 times by default, across machines too, until a person prompts one of them.
 
 ## In the session list
 
@@ -16,7 +16,6 @@ The session folds under its starter, as a [child session](./child-sessions) does
 
 - **Add the machine to Rho UI to open its sessions.** Without it, the starter's machine still lists each such session as last heard of, so the family stays whole, but Rho UI can't open it, and what it shows may be long over.
 - **One session, one row**, even when Rho UI reaches both machines.
-- **The link counts them**: how many sessions each machine started on the other, with a way to open the newest.
 
 ## Hearing back
 

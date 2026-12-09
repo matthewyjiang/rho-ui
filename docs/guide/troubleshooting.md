@@ -40,7 +40,11 @@ Both machines need a Rho that can link (see [Rho versions](./versions)). Update 
 
 ## Linking says a machine can't listen
 
-Linking turns on each machine's bridge on its Tailscale or NetBird address. Connect the machine to one, free port 8766 if another program holds it, or set the bridge up yourself with `rho daemon bridge setup --http <address>`. See [Linked machines](./linked-machines).
+Linking turns on each machine's bridge on its Tailscale or NetBird address, and the message under it says what stopped it. Connect the machine to one, free port 8766 if another program holds it, or set the bridge up yourself with `rho daemon bridge setup --http <address>`; a bridge set up by Rho before 3.12 needs setup run again. See [Linked machines](./linked-machines).
+
+## Linking says one machine couldn't reach the other
+
+Linked machines reach each other's bridge, on port 8766 by default. If your Tailscale or NetBird network limits which ports its peers reach, allow TCP to that port between the two machines.
 
 ## A linked machine shows unreachable
 

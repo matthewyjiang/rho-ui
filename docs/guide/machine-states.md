@@ -7,7 +7,7 @@ Two [linked machines](./linked-machines) keep a connection up between them, and 
 - **Online**, with the last round trip. On Tailscale or NetBird, **Relayed** means through one of its servers, which is slower than **Direct**.
 - **Connecting**, until they first connect after a start or a link.
 - **Asleep since …**, from when it said it was going to sleep, as Rho does on Linux and macOS.
-- **Unreachable since …**, when it went quiet without saying so: its daemon or bridge stopped, it lost power, or the network is down. That shows within about 90 seconds.
+- **Unreachable since …**, when its Rho stopped, or it went quiet: its bridge stopped, it lost power, or the network is down. That shows within about 90 seconds.
 - **Needs update**, when its Rho is too old to keep a link.
 - **Unlinked by …**, when it unlinked this machine while they were apart.
 
