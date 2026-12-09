@@ -18,6 +18,7 @@ Rho UI works with Rho 3 or later. Where a machine's Rho is too old for something
 | 3.12 | The terminal. `rho daemon bridge setup` and one-time pairing strings. Paired devices. A bridge that carries the terminal. **Update** on a machine shows only when a newer Rho is out. A question a child session's starter leaves unanswered passes up to the session the starter reports to. |
 | 3.13 | An orchestrator counts as done once it reports done with all its pull requests merged. A message from another session, or one Rho wrote, shows apart from yours. |
 | 3.14 | Done status. Background work that ended while Rho UI was closed. |
+| 3.15 | **Settings → Agents**. |
 | 3.16 | A Scoop install on Windows updates without a terminal. |
 
 Sessions a session started fold under it in the sidebar only with the Rho this Rho UI release was built against, or newer. **Updates** lists a machine whose Rho is older than that.

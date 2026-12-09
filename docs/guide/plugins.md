@@ -2,7 +2,7 @@
 title: Plugins
 ---
 
-Agent plugins bring sessions skills, MCP servers and agent files. Each machine's Rho has your plugins, in `~/.agents/plugins`, and each project's, in its `.agents/plugins`. A project's plugins load only for sessions in that project, and only once it's [trusted](./project-trust).
+Agent plugins bring sessions skills, MCP servers and agent files. Each machine's Rho has your plugins, in `~/.agents/plugins`, and each project's, in its `.agents/plugins`. A project's plugins load only for sessions in that project, and only once project plugins are [trusted](./project-trust) on that machine. Settings shows the plugins of [one project at a time](./project-trust#which-project-settings-shows).
 
 - **New sessions only.** Adding, enabling, updating or removing a plugin changes what sessions opened afterwards load. Open sessions keep what they loaded.
 - **Same name.** A trusted project's plugin takes the place of yours of the same name in sessions there.
