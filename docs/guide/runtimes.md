@@ -6,6 +6,6 @@ A session can run on Claude Code or Antigravity instead of Rho's own loop. The m
 
 - **The runtime is fixed once the session opens.** An open session's picker lists only its own runtime's models. To use another, start a new session.
 - **Antigravity's model list can be out of date.** It holds the models Antigravity offered the last time Rho opened a session on it, and before its first session only its default. Refreshing the model lists asks it again.
-- **Claude Code keeps the conversation.** Rho can't rewind, fork or compact it, and it has no side chats, History, Context or Hooks. It takes text only, with no attachments, and reaches only the directories it opened with. Reasoning and fast mode are the runtime's to set. A message sent while a turn runs waits for the turn to end.
+- **Claude Code keeps the conversation.** Rho can't rewind, fork or compact it, and the session has no side chats, History, Context or Hooks. It takes text only, with no attachments, and reaches only the directories it opened with. Reasoning and fast mode are the runtime's to set. A message sent while a turn runs waits for the turn to end.
 - **Its copy of the conversation can go.** Claude Code keeps it on the machine the session ran on. Once it is gone, cleaned up or on another machine, the session takes no more turns. Its transcript stays to read, and **Start fresh** opens a new session on the same runtime.
 - **A local daemon finds these programs on your login shell's `PATH`**, even when Rho UI opens from the Dock or an app menu.
