@@ -62,9 +62,21 @@ export const sidebar = [
     label: 'Use Rho UI',
     collapsed: true,
     items: [
-      { label: 'The right panel', slug: 'guide/panel' },
       { label: 'Remote machines', slug: 'guide/machines' },
       { label: 'In a browser', slug: 'guide/browser' },
+    ],
+  },
+  {
+    label: 'Tools in a session',
+    collapsed: true,
+    items: [
+      { label: 'Terminal', slug: 'guide/terminal' },
+      { label: "The agent's browser", slug: 'guide/agent-browser' },
+      { label: 'Taking over the browser', slug: 'guide/browser-takeover' },
+      { label: 'Side chats', slug: 'guide/side-chats' },
+      { label: 'Files and changes', slug: 'guide/files-and-diffs' },
+      { label: 'File links', slug: 'guide/file-links' },
+      { label: 'Pull requests', slug: 'guide/pull-requests' },
     ],
   },
   {

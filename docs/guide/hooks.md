@@ -10,4 +10,11 @@ Hooks run programs at points in a session, such as before a tool runs. Each mach
 - **A hook keeps its name and its file.** To rename or move one, add it again and remove the old one.
 - **A hook that runs before a tool can stop it.** Rho waits for these hooks before the tool runs, and one that fails or runs out of time denies the tool call.
 - **An invalid hooks file stops every hook**, the other file's too, until it's fixed. A file that doesn't parse can't be edited hook by hook. Fix your own with **Edit file…**, which saves only text Rho would load, and a project's in the project.
-- **Open sessions keep the hooks they loaded** until they reload their hooks. A change applies to sessions started after it.
+
+## When a change applies
+
+An edited hooks file doesn't apply to open sessions by itself. Each keeps running the hooks it loaded until you reload its hooks, and a session started after the change gets the new file. A session's Hooks view shows its hooks and their latest runs, and marks those the file added (**Not loaded**) and dropped (**Dropped on reload**) until you reload.
+
+- **A reload during a turn is refused.** Reload once it ends.
+- **Rho refuses a reload while a hooks file doesn't validate**, and the session keeps the hooks it ran.
+- **A new kind of hook waits for the next open.** A blocking hook added to a session that started without one, or an observing hook added to one without those, loads once the session is opened again.

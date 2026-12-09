@@ -12,7 +12,7 @@ import { join } from 'node:path';
 const LIMIT = 500;
 // Pages still waiting for their split. The check fails once one is gone or
 // within the limit, so the PR that splits it drops it from here.
-const NOT_YET_SPLIT = new Set(['machines.md', 'panel.md']);
+const NOT_YET_SPLIT = new Set(['machines.md']);
 
 const guide = join(import.meta.dirname, 'guide');
 

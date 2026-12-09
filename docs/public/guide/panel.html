@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- "The right panel" (guide/panel) was split into these pages. Each link's
+     id is the old section's anchor, so /guide/panel#pull-request goes to the
+     page that section became; check-urls verifies every link. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The right panel has moved</title>
+<meta name="robots" content="noindex">
+<noscript><meta http-equiv="refresh" content="0; url=terminal"></noscript>
+</head>
+<body>
+<p>This page was split into:</p>
+<ul>
+<li><a id="terminal" href="terminal">Terminal</a></li>
+<li><a id="browser" href="agent-browser">The agent's browser</a></li>
+<li><a id="side-chat" href="side-chats">Side chats</a></li>
+<li><a id="agents" href="child-sessions">Child sessions and subagents</a></li>
+<li><a id="files-and-diff" href="files-and-diffs">Files and changes</a></li>
+<li><a id="pull-request" href="pull-requests">Pull requests</a></li>
+<li><a id="context" href="switching-models">Switching models</a></li>
+<li><a id="hooks" href="hooks">Hooks</a></li>
+<li><a id="history" href="branches">Edit, retry and branches</a></li>
+</ul>
+<!-- After the links, so they exist when it looks for the anchor's. -->
+<script>
+let id = '';
+try {
+  id = decodeURIComponent(location.hash.slice(1));
+} catch {}
+const link = id && document.getElementById(id);
+location.replace(link ? link.href : 'terminal');
+</script>
+</body>
+</html>

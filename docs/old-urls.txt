@@ -122,3 +122,17 @@
 /rho-ui/guide/files.html
 /rho-ui/guide/troubleshooting
 /rho-ui/guide/troubleshooting.html
+/rho-ui/guide/terminal
+/rho-ui/guide/terminal.html
+/rho-ui/guide/agent-browser
+/rho-ui/guide/agent-browser.html
+/rho-ui/guide/browser-takeover
+/rho-ui/guide/browser-takeover.html
+/rho-ui/guide/side-chats
+/rho-ui/guide/side-chats.html
+/rho-ui/guide/files-and-diffs
+/rho-ui/guide/files-and-diffs.html
+/rho-ui/guide/file-links
+/rho-ui/guide/file-links.html
+/rho-ui/guide/pull-requests
+/rho-ui/guide/pull-requests.html
