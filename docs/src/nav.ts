@@ -60,10 +60,14 @@ export const sidebar = [
     ],
   },
   {
-    label: 'Use Rho UI',
+    label: 'Machines',
     collapsed: true,
     items: [
       { label: 'Remote machines', slug: 'guide/machines' },
+      { label: 'Linked machines', slug: 'guide/linked-machines' },
+      { label: 'What a linked machine may do', slug: 'guide/machine-access' },
+      { label: 'Sessions on other machines', slug: 'guide/sessions-on-other-machines' },
+      { label: 'Online, asleep and unreachable', slug: 'guide/machine-states' },
       { label: 'In a browser', slug: 'guide/browser' },
     ],
   },

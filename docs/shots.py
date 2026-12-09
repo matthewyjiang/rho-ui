@@ -19,6 +19,13 @@ from PIL import Image
 # The WebP each screenshot becomes.
 SHOTS = {
     "recorded-machines": "machines-listed",
+    "machine-graph-2-nothing-selected": "machines-graph",
+    "machine-graph-2-list": "machines-list",
+    "machine-link-preview": "machines-link-preview",
+    "machine-link-linked": "machines-link",
+    "machine-link-unlink": "machines-unlink",
+    "machine-link-asleep-asleep": "machines-asleep",
+    "cross-machine-family-folded": "sessions-on-mac",
     "pull-request-pr": "pull-request-pr",
     "recorded-session": "work-steps",
 }

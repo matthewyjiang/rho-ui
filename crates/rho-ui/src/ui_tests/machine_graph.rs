@@ -202,6 +202,12 @@ fn few_machines_take_their_slots() {
     });
     ui.settle();
     ui.shot("nothing-selected");
+    ui.click("machines-view-list");
+    ui.wait_until("the list", |window, _, _| {
+        is_visible(window, "machine-row-mac")
+    });
+    ui.settle();
+    ui.shot("list");
     drop(ui);
 
     // Four: mac linked, vps's Rho too old, lab-gpu-1 unlinked.
