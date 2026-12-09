@@ -53,14 +53,14 @@ use rho_protocol::{
     SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
     SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
     SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionSearchParams,
-    SessionSearchResponse, SessionSeenParams, SessionSeenResponse, SessionSteerQuery,
-    SessionSteerResponse, SessionSurfaceActionParams, SessionSurfaceActionResponse,
-    SessionWorktree, SettingsService, SignIn, StreamEvent, Subscription, SyncCompareParams,
-    SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse, SyncExportParams,
-    SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse, SyncRecipientParams,
-    SyncRecipientResponse, SyncRevertParams, SyncRevertResponse, SyncStatusParams,
-    SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus, TurnOutcome, UnsteerOutcome,
-    WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
+    SessionSearchResponse, SessionSecretAsk, SessionSeenParams, SessionSeenResponse,
+    SessionSteerQuery, SessionSteerResponse, SessionSurfaceActionParams,
+    SessionSurfaceActionResponse, SessionWorktree, SettingsService, SignIn, StreamEvent,
+    Subscription, SyncCompareParams, SyncCompareResponse, SyncDiscardParams, SyncDiscardResponse,
+    SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
+    SyncRecipientParams, SyncRecipientResponse, SyncRevertParams, SyncRevertResponse,
+    SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus, TurnOutcome,
+    UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
 };
 
 use rho_protocol::{methods::CONVERSATION_MODEL, ProviderListParams, ProviderListResponse};
@@ -606,10 +606,12 @@ fn reply(answer: &InputAnswer) -> String {
 /// "questions long", and one whose clock waits, as if
 /// behind an older request, for "questions queued"; a plan approval; or,
 /// for "secret", where the session's opener shows `secret_asks`,
-/// [`super::SECRET_NAME`] of MCP server [`super::SECRET_SERVER`].
+/// [`super::SECRET_NAME`] of MCP server [`super::SECRET_SERVER`]; or, for
+/// "session secret", where it shows `session_secret_asks`,
+/// [`super::SESSION_SECRET_NAME`] for the session's commands.
 fn other_ask(
     prompt: &str,
-    secret_asks: rho_protocol::SecretAsks,
+    secret_asks: super::SecretAsksShown,
 ) -> Option<(Ask, Option<InputTimeout>)> {
     let questions = |reason: Option<&str>| {
         Ask::Question(QuestionAsk {
@@ -651,7 +653,7 @@ fn other_ask(
             }),
             None,
         )),
-        "secret" if secret_asks == rho_protocol::SecretAsks::Shown => Some((
+        "secret" if secret_asks.mcp => Some((
             Ask::Secret(SecretAsk {
                 server: super::SECRET_SERVER.to_owned(),
                 name: super::SECRET_NAME.to_owned(),
@@ -660,6 +662,13 @@ fn other_ask(
                     url: "https://api.githubcopilot.com/mcp/".to_owned(),
                 },
             }),
+            None,
+        )),
+        "session secret" if secret_asks.session => Some((
+            Ask::SessionSecret(SessionSecretAsk::new(
+                super::SESSION_SECRET_NAME,
+                Some("Exa API key, to store for the exa MCP server".to_owned()),
+            )),
             None,
         )),
         _ => None,
@@ -698,20 +707,36 @@ fn lang_timeout() -> InputTimeout {
     }
 }
 
-/// Why rho would refuse `answer` to `ask`: a secret takes only a value that
-/// isn't empty, or a decline, and only a secret ask takes a secret. The
-/// fake also refuses the value "refuse", so a test can make an answer fail.
-fn refusal(ask: &Ask, answer: &InputAnswer) -> Option<&'static str> {
+/// Why rho would refuse `answer` to `ask`: only a secret ask takes a
+/// secret, and it takes nothing else but a decline.
+fn refusal(ask: &Ask, answer: &InputAnswer) -> Option<String> {
     match (ask, answer) {
-        (Ask::Secret(_), InputAnswer::Secret { value }) if value.expose().is_empty() => {
-            Some("a secret must not be empty")
+        (Ask::Secret(_) | Ask::SessionSecret(_), InputAnswer::Secret { value }) => {
+            secret_refusal(ask, value.expose())
         }
-        (Ask::Secret(_), InputAnswer::Secret { value }) if value.expose() == "refuse" => {
-            Some("the fake daemon refuses this secret")
+        (Ask::Secret(_) | Ask::SessionSecret(_), InputAnswer::Decline) => None,
+        (Ask::Secret(_) | Ask::SessionSecret(_), _) => {
+            Some("a secret takes a value or a decline".to_owned())
         }
-        (Ask::Secret(_), InputAnswer::Secret { .. } | InputAnswer::Decline) => None,
-        (Ask::Secret(_), _) => Some("a secret takes a value or a decline"),
-        (_, InputAnswer::Secret { .. }) => Some("only a secret ask takes a secret"),
+        (_, InputAnswer::Secret { .. }) => Some("only a secret ask takes a secret".to_owned()),
+        _ => None,
+    }
+}
+
+/// Why rho would refuse `value` for secret ask `ask`: it is empty, or, for
+/// the session's commands, shorter than rho's `MIN_SECRET_CHARS`, 8. The
+/// fake also refuses "refuse" for an MCP server, so a test can make an
+/// answer fail.
+fn secret_refusal(ask: &Ask, value: &str) -> Option<String> {
+    let chars = value.chars().count();
+    match ask {
+        _ if chars == 0 => Some("a secret must not be empty".to_owned()),
+        Ask::Secret(_) if value == "refuse" => {
+            Some("the fake daemon refuses this secret".to_owned())
+        }
+        Ask::SessionSecret(_) if chars < 8 => Some(format!(
+            "a secret must be at least 8 characters; this one has {chars}"
+        )),
         _ => None,
     }
 }
@@ -955,6 +980,7 @@ fn open_session(
             format!("sign in to {KEY_AUTH} first"),
         ));
     }
+    let secret_asks = super::SecretAsksShown::of(&params.setup);
     let settings = Settings::opened_with(params.setup.additional_directories)?;
     state.new_sessions += 1;
     state.new_session_environment = Some(params.environment.clone());
@@ -977,7 +1003,7 @@ fn open_session(
     let mut session = FakeSession::new(&cwd.to_string_lossy(), None, 0);
     session.saved = false;
     session.settings = settings;
-    session.secret_asks = params.setup.secret_asks;
+    session.secret_asks = secret_asks;
     session.worktree.clone_from(&worktree);
     if let Some(agent) = params.agent {
         session.agent = agent;
@@ -1346,10 +1372,19 @@ impl Service for Fake {
         let (tool, turn_id) = (turn.tool.clone(), turn.id.clone());
         let answered = (&request, Resolution::Answered, &params.answer);
         session.go_on(answered, &tool, &turn_id);
-        // The daemon stores a secret itself, as `rho/mcp/secret/set` does.
-        if let (Ask::Secret(ask), InputAnswer::Secret { value }) = (&request.ask, &params.answer) {
-            let slot = (ask.server.clone(), ask.name.clone());
-            state.asked_secrets.insert(slot, value.expose().to_owned());
+        // The daemon stores an MCP server's secret itself, as
+        // `rho/mcp/secret/set` does, and gives the session's commands one
+        // of their own.
+        match (&request.ask, &params.answer) {
+            (Ask::Secret(ask), InputAnswer::Secret { value }) => {
+                let slot = (ask.server.clone(), ask.name.clone());
+                state.asked_secrets.insert(slot, value.expose().to_owned());
+            }
+            (Ask::SessionSecret(ask), InputAnswer::Secret { value }) => {
+                let value = value.expose().to_owned();
+                session.secrets.insert(ask.name.clone(), value);
+            }
+            _ => {}
         }
         Ok(SessionAnswerResponse {})
     }

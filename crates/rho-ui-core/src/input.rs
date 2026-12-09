@@ -11,9 +11,11 @@
 //!   ([`crate::Daemon::hold`]). A timed question queued behind an older
 //!   request has no deadline yet: its clock starts once it is the session's
 //!   oldest open request.
-//! - A secret is a value an MCP server reads, such as an API key, typed
-//!   masked and saved with [`Answer::secret`], or declined. The daemon
-//!   stores it; the agent never sees it. It never times out.
+//! - A secret is a value, such as an API key, typed masked and given with
+//!   [`SecretTarget::answer`], or declined. It goes to the session's
+//!   commands as an environment variable until the turn that asked ends,
+//!   or, from a daemon before rho 3.16, to an MCP server, which the daemon
+//!   stores it for. The agent never sees it. It never times out.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -21,7 +23,7 @@ use web_time::{SystemTime, UNIX_EPOCH};
 
 use rho_protocol::{
     Ask, DefaultStyle, InputAnswer, InputAsker, InputTimeout, Operation, PermissionMode,
-    QuestionAsk, SecretAsk, SecretDestination, SecretValue, Selection,
+    QuestionAsk, SecretAsk, SecretDestination, SecretValue, Selection, SessionSecretAsk,
 };
 
 use crate::{daemon::SessionId, options::mode_label};
@@ -73,7 +75,7 @@ pub enum ChoiceKind {
 
 /// An answer to send with [`crate::Daemon::answer`]: a choice's, with
 /// [`InputChoice::answer`], a questionnaire's, with [`Answer::questions`],
-/// or a secret's, with [`Answer::secret`]. Its `Debug` shows a secret as
+/// or a secret's, with [`SecretTarget::answer`]. Its `Debug` shows a secret as
 /// `[redacted]` ([`SecretValue`]'s), so logging one leaks nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer(pub(crate) InputAnswer);
@@ -87,14 +89,79 @@ impl Answer {
 
     /// Answers a [`Form::Secret`] with `value`, trimmed, as a pasted key
     /// often ends in a space; `None` when that leaves nothing, which the
-    /// daemon refuses.
+    /// daemon refuses. It checks only that, not a session secret's
+    /// minimum, which the daemon then refuses: [`SecretTarget::answer`]
+    /// checks both. rho-mobile answers with it: delete it once it calls
+    /// that instead.
     pub fn secret(value: &str) -> Option<Self> {
-        let value = value.trim();
-        (!value.is_empty()).then(|| {
-            Self(InputAnswer::Secret {
+        SecretTarget::McpServer.answer(value).ok()
+    }
+}
+
+/// What gets a [`Form::Secret`]'s value, which decides what it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretTarget {
+    /// An MCP server reads it, and the daemon stores it for the server.
+    /// Only a daemon before rho 3.16 asks for one.
+    McpServer,
+    /// The session's commands get it as an environment variable until
+    /// the turn that asked ends.
+    Session,
+}
+
+impl SecretTarget {
+    /// The fewest characters a value takes, once trimmed. rho masks a
+    /// session secret wherever tool output shows it, so it refuses one
+    /// shorter than its `MIN_SECRET_CHARS`, 8, which would mask ordinary
+    /// words. rho-protocol doesn't carry the number yet, so a change to it
+    /// in rho needs one here.
+    fn min_chars(self) -> usize {
+        match self {
+            Self::McpServer => 1,
+            Self::Session => 8,
+        }
+    }
+
+    /// Answers with `typed`, trimmed, as a pasted key often ends in a
+    /// space.
+    ///
+    /// # Errors
+    ///
+    /// Why the daemon would refuse it: it is blank, or shorter than its
+    /// target takes ([`SecretRefusal::Short`]).
+    pub fn answer(self, typed: &str) -> Result<Answer, SecretRefusal> {
+        let value = typed.trim();
+        match value.chars().count() {
+            0 => Err(SecretRefusal::Blank),
+            chars if chars < self.min_chars() => Err(SecretRefusal::Short {
+                min: self.min_chars(),
+            }),
+            _ => Ok(Answer(InputAnswer::Secret {
                 value: SecretValue::new(value),
-            })
-        })
+            })),
+        }
+    }
+}
+
+/// Why a typed secret isn't sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretRefusal {
+    /// Nothing but spaces.
+    Blank,
+    /// Fewer characters than its target takes.
+    Short {
+        /// The fewest it takes.
+        min: usize,
+    },
+}
+
+impl SecretRefusal {
+    /// What to tell the user about the value for secret `name`.
+    pub fn message(self, name: &str) -> String {
+        match self {
+            Self::Blank => format!("{name} must not be empty"),
+            Self::Short { min } => format!("{name} must be at least {min} characters"),
+        }
     }
 }
 
@@ -176,17 +243,19 @@ pub enum Form {
     },
     /// A questionnaire.
     Questions(Questions),
-    /// A secret an MCP server reads as `name`, typed in a masked box and
-    /// saved with [`Answer::secret`], or declined. The request's title
-    /// names the server, and its description what receives the secret.
-    /// Only a person answers it, and it never times out.
+    /// A secret, typed in a masked box and given with
+    /// [`SecretTarget::answer`], or declined. The request's title names
+    /// what gets it, and its description what can see it. Only a person
+    /// answers it, and it never times out.
     Secret {
-        /// The environment variable or header the server reads it as.
+        /// The environment variable or header it is given as.
         name: String,
         /// Why the agent asks, as Markdown, if it said.
         reason: Option<String>,
         /// Turns it down.
         decline: InputChoice,
+        /// What gets it.
+        target: SecretTarget,
     },
     /// Nothing this app can answer: answer it in rho's terminal UI.
     Unsupported,
@@ -528,20 +597,8 @@ impl InputRequest {
                 )
             }
             Ask::Question(ask) => questions(ask, request.timeout),
-            Ask::Secret(SecretAsk {
-                server,
-                name,
-                reason,
-                destination,
-            }) => (
-                format!("Secret {name} for {server}"),
-                Some(secret_destination(&name, &destination)),
-                Form::Secret {
-                    name,
-                    reason: reason.filter(|reason| !reason.trim().is_empty()),
-                    decline: decline(),
-                },
-            ),
+            Ask::Secret(ask) => mcp_secret(ask),
+            Ask::SessionSecret(ask) => session_secret(ask),
             // A kind a newer daemon added: nothing here can answer it.
             _ => (
                 "Rho is waiting for an answer this app can't show".to_owned(),
@@ -558,6 +615,47 @@ impl InputRequest {
             holder,
         }
     }
+}
+
+/// The title, description and form of a secret an MCP server reads: the
+/// description says what receives it.
+fn mcp_secret(ask: SecretAsk) -> (String, Option<String>, Form) {
+    let SecretAsk {
+        server,
+        name,
+        reason,
+        destination,
+    } = ask;
+    (
+        format!("Secret {name} for {server}"),
+        Some(secret_destination(&name, &destination)),
+        Form::Secret {
+            name,
+            reason: reason.filter(|reason| !reason.trim().is_empty()),
+            decline: decline(),
+            target: SecretTarget::McpServer,
+        },
+    )
+}
+
+/// The title, description and form of a secret for the session's
+/// commands: the description says what can use it, as rho's terminal UI
+/// does.
+fn session_secret(ask: SessionSecretAsk) -> (String, Option<String>, Form) {
+    let SessionSecretAsk { name, reason, .. } = ask;
+    (
+        format!("Secret {name} for this session"),
+        Some(format!(
+            "Commands this session runs get it as ${name} until this turn ends; \
+             the agent sees only the name"
+        )),
+        Form::Secret {
+            name,
+            reason: reason.filter(|reason| !reason.trim().is_empty()),
+            decline: decline(),
+            target: SecretTarget::Session,
+        },
+    )
 }
 
 /// A question request's title, detail and form. Answers name questions by
@@ -936,23 +1034,28 @@ mod tests {
     }
 
     /// A secret goes out trimmed, never blank, and never prints, so logging
-    /// an answer leaks nothing.
+    /// an answer leaks nothing. A session secret also takes rho's minimum,
+    /// counted after the trim.
     #[test]
-    fn a_secret_answer_is_trimmed_refuses_blank_and_never_prints() {
-        for (typed, sent) in [
-            ("sk-123", Some("sk-123")),
-            ("  sk-123\t", Some("sk-123")),
-            ("   ", None),
-            ("", None),
+    fn a_secret_answer_is_trimmed_takes_its_minimum_and_never_prints() {
+        use SecretTarget::{McpServer, Session};
+        let short = Err(SecretRefusal::Short { min: 8 });
+        for (target, typed, sent) in [
+            (McpServer, "sk-123", Ok("sk-123")),
+            (McpServer, "  sk-123\t", Ok("sk-123")),
+            (McpServer, "   ", Err(SecretRefusal::Blank)),
+            (Session, "", Err(SecretRefusal::Blank)),
+            (Session, " sk-1234 ", short),
+            (Session, "sk-12345", Ok("sk-12345")),
         ] {
-            let answer = Answer::secret(typed);
+            let answer = target.answer(typed);
             let expected = sent.map(|value| {
                 Answer(InputAnswer::Secret {
                     value: SecretValue::new(value),
                 })
             });
-            assert_eq!(answer, expected, "{typed:?}");
-            if let (Some(answer), Some(value)) = (answer, sent) {
+            assert_eq!(answer, expected, "{target:?} {typed:?}");
+            if let (Ok(answer), Ok(value)) = (answer, sent) {
                 assert!(!format!("{answer:?}").contains(value), "{answer:?}");
             }
         }

@@ -10,14 +10,14 @@ use gpui_kit::component::{
     button::ButtonVariant,
     dialog::DialogEntrance,
     form::Field,
-    h_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     div, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
-use crate::design::space;
+use crate::design::problem_line;
 
 /// Whether the user tried to save (or, in the MCP dialog, to test), after
 /// which a field left empty says so too.
@@ -67,16 +67,7 @@ pub(super) fn lined(field: Field, problem: Option<String>, id: &'static str) -> 
     };
     let text = SharedString::from(problem);
     field.description_fn(move |_: &mut Window, cx: &mut App| -> AnyElement {
-        h_flex()
-            .id(id)
-            .test_support()
-            .aria_label(text.clone())
-            .gap(space::PART)
-            .text_xs()
-            .text_color(cx.theme().danger)
-            .child(Icon::new(Lucide::CircleAlert).xsmall())
-            .child(text.clone())
-            .into_any_element()
+        problem_line(id, text.clone(), cx).into_any_element()
     })
 }
 

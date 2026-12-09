@@ -90,10 +90,17 @@
 //!   asks [`long_questions`], too tall for the card at a large UI scale.
 //! - The prompt "secret", in a session its opener set up with
 //!   `secret_asks: shown`, asks for [`SECRET_NAME`] of MCP server
-//!   [`SECRET_SERVER`], then answers "you gave the secret" or "you
-//!   declined". It refuses an empty value, as rho does, and "refuse";
-//!   [`FakeDaemon::asked_secret`] reads what it stored. In any other
-//!   session it asks to run `ls`, as any other prompt does.
+//!   [`SECRET_SERVER`], as only a rho before 3.16 does, then answers "you
+//!   gave the secret" or "you declined". It refuses an empty value, as rho
+//!   does, and "refuse"; [`FakeDaemon::asked_secret`] reads what it
+//!   stored. In any other session it asks to run `ls`, as any other prompt
+//!   does.
+//! - The prompt "session secret", in a session its opener set up with
+//!   `session_secret_asks: shown`, asks for [`SESSION_SECRET_NAME`] for
+//!   the session's commands, and answers as "secret" does. It refuses a
+//!   value shorter than rho's 8 characters, as rho does;
+//!   [`FakeDaemon::session_secret`] reads what the session got. In any
+//!   other session it asks to run `ls`.
 //! - The session's commands include `/agent:worker`, which only
 //!   orchestration tools list.
 //! - The prompt "pictures" reads an image, whose call carries it, and
@@ -611,12 +618,17 @@ pub fn long_questions() -> Vec<Question> {
     ]
 }
 
-/// The MCP server whose secret the prompt "secret" asks the user for.
+/// The MCP server whose secret the prompt "secret" asks the user for, as
+/// a rho before 3.16 asks.
 pub const SECRET_SERVER: &str = "github";
 
 /// The variable [`SECRET_SERVER`] reads the secret the prompt "secret" asks
 /// for as.
 pub const SECRET_NAME: &str = "GITHUB_TOKEN";
+
+/// The variable the prompt "session secret" asks for, for the session's
+/// commands.
+pub const SESSION_SECRET_NAME: &str = "EXA_KEY";
 
 /// Why the agent asks [`questions`], for the prompt "questions why": one
 /// line of Markdown.
@@ -1121,6 +1133,19 @@ impl FakeDaemon {
         let state = self.service.lock();
         let slot = (server.to_owned(), name.to_owned());
         state.asked_secrets.get(&slot).cloned()
+    }
+
+    /// The last value the person gave session `id` as `name`, in answer to
+    /// a session secret ask. rho gives it to the session's commands only
+    /// until the turn ends; the fake keeps it for tests to read.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the daemon has no session `id`.
+    pub fn session_secret(&self, id: &str, name: &str) -> Option<String> {
+        let state = self.service.lock();
+        let session = state.sessions.get(id).expect("the session is open");
+        session.secrets.get(name).cloned()
     }
 
     /// Declines session `id`'s open request as another client would, and
@@ -2498,6 +2523,25 @@ impl Turn {
     }
 }
 
+/// Which secret asks a session's opener shows, as its setup says.
+#[derive(Clone, Copy, Debug, Default)]
+struct SecretAsksShown {
+    /// For an MCP server: [`rho_protocol::Ask::Secret`].
+    mcp: bool,
+    /// For the session's commands: [`rho_protocol::Ask::SessionSecret`].
+    session: bool,
+}
+
+impl SecretAsksShown {
+    fn of(setup: &rho_protocol::SessionSetup) -> Self {
+        let shown = rho_protocol::SecretAsks::Shown;
+        Self {
+            mcp: setup.secret_asks == shown,
+            session: setup.session_secret_asks == shown,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct FakeSession {
     cwd: PathBuf,
@@ -2512,9 +2556,12 @@ struct FakeSession {
     /// The id of the agent it runs as, which a reset replay starts with.
     agent: String,
     settings: Settings,
-    /// Whether its opener shows secret asks: rho gives the agent its
-    /// `mcp_request_secret` tool only when it does.
-    secret_asks: rho_protocol::SecretAsks,
+    /// Which secret asks its opener shows: rho gives the agent its
+    /// `request_secret` tool (before 3.16, `mcp_request_secret`) only
+    /// where it does.
+    secret_asks: SecretAsksShown,
+    /// The secrets the person gave it, by name, kept past the turn.
+    secrets: BTreeMap<String, String>,
     /// What a client chose for the sessions it starts, kept apart from its
     /// own settings.
     started: StartedChoice,
@@ -2643,7 +2690,8 @@ impl FakeSession {
             saved: true,
             agent: "default".to_owned(),
             settings: Settings::new(),
-            secret_asks: rho_protocol::SecretAsks::Unsupported,
+            secret_asks: SecretAsksShown::default(),
+            secrets: BTreeMap::new(),
             started: StartedChoice::Chosen(StartedSessionDefaults::default()),
             held_started: Vec::new(),
             state: JobState::Idle,
