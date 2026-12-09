@@ -2,7 +2,7 @@
 title: File links
 ---
 
-A path in a message or a tool call links to its file when it's a file inside the session's folder or one of its added directories, checked on the session's machine. Other paths, folders, and anything in a code block stay plain text. A link opens the file in Files.
+A path in a message or a tool call links to its file when it's a file inside the session's folder or one of its added directories, such as a lead's projects, checked on the session's machine. Other paths, folders, and anything in a code block stay plain text. A link opens the file in Files.
 
 - **A relative path** is looked up in the session's folder first, then in each added directory in the order they were added, and links to the first file it finds.
 - **A reply's paths are checked once it's finished**, so they turn into links a moment after it ends.

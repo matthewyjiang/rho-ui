@@ -74,7 +74,7 @@ export const sidebar = [
       { label: "The agent's browser", slug: 'guide/agent-browser' },
       { label: 'Taking over the browser', slug: 'guide/browser-takeover' },
       { label: 'Side chats', slug: 'guide/side-chats' },
-      { label: 'Files and changes', slug: 'guide/files-and-diffs' },
+      { label: 'Files and changes', slug: 'guide/files-and-changes' },
       { label: 'File links', slug: 'guide/file-links' },
       { label: 'Pull requests', slug: 'guide/pull-requests' },
     ],

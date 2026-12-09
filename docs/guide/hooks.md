@@ -13,8 +13,8 @@ Hooks run programs at points in a session, such as before a tool runs. Each mach
 
 ## When a change applies
 
-An edited hooks file doesn't apply to open sessions by itself. Each keeps running the hooks it loaded until you reload its hooks, and a session started after the change gets the new file. A session's Hooks view shows its hooks and their latest runs, and marks those the file added (**Not loaded**) and dropped (**Dropped on reload**) until you reload.
+An edited hooks file doesn't apply to open sessions by itself. Each keeps running the hooks it loaded until you reload its hooks, and a session started after the change gets the new file. A session's Hooks view shows its hooks and their latest runs, and marks those the file added (**Not loaded**) and dropped (**Dropped on reload**) until you reload. It reads between turns, so during one it shows the runs it read before.
 
 - **A reload during a turn is refused.** Reload once it ends.
 - **Rho refuses a reload while a hooks file doesn't validate**, and the session keeps the hooks it ran.
-- **A new kind of hook waits for the next open.** A blocking hook added to a session that started without one, or an observing hook added to one without those, loads once the session is opened again.
+- **A new kind of hook needs the session reopened.** If the file adds a blocking hook to a session that started without one, or an observing hook to one without those, Rho refuses the whole reload. The session keeps the hooks it ran until it's opened again.
