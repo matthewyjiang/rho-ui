@@ -5,15 +5,15 @@
 //! rho hands off a model change of a session with a reply since its first
 //! turn or its last handoff; the fake does once a test asks with
 //! [`FakeDaemon::hand_off_model_changes`], so other tests keep their plain
-//! switch. [`FakeDaemon::script_handoff`]
-//! says how the next one goes: it fails, holds until
-//! [`FakeDaemon::finish_handoff`] or a cancel, or moves the permission mode.
+//! switch. [`FakeDaemon::script_handoff`] says how the next one goes: it
+//! fails, holds until [`FakeDaemon::finish_handoff`] or a cancel, or moves
+//! the permission mode.
 //!
 //! As every change does, one sent while a turn runs waits for the turn to
-//! end; of several, only the first finds a reply to hand off, and the rest
-//! switch plainly. The configure that asked answers once the handoff ends: with the
-//! session's options once it completed, else with an error, the session
-//! on its model as it was. rho queues a prompt sent while a handoff runs;
+//! end; once one of several completes, the rest find no reply since and
+//! switch plainly. The configure that asked answers once the handoff ends:
+//! with the session's options once it completed, else with an error, the
+//! session on its model as it was. rho queues a prompt sent while a handoff runs;
 //! the fake refuses it, so a test can't build an order rho never sends.
 //! As rho's, a handoff's `handoff` event comes as it starts and again,
 //! with [`HANDOFF_SUMMARY`], right before it completes. Like rho, it saves
@@ -24,7 +24,7 @@
 use rho_protocol::{
     methods::ModelRef, CompactionId, CompactionStatus, CompactionTrigger, ContextHandoff,
     ErrorCode, HandoffSide, PermissionMode as WireMode, PermissionModeChange, RpcError,
-    SessionConfigureResponse, SessionEvent,
+    SessionChange, SessionConfigureResponse, SessionEvent,
 };
 use tokio::sync::oneshot;
 
@@ -109,17 +109,20 @@ impl FakeSession {
             if self.hands_off(&to) {
                 self.run_handoff(to, answer);
             } else {
-                if to != self.settings.model {
-                    self.switch_model(to);
-                    self.publish(SessionEvent::OptionsChanged {
-                        options: Box::new(self.settings.options()),
-                    });
-                }
-                let _ = answer.send(Ok(SessionConfigureResponse {
-                    options: self.settings.options(),
-                }));
+                let change = SessionChange::Model {
+                    model: to,
+                    auth: None,
+                    setup: false,
+                };
+                let _ = answer.send(self.configure(change));
             }
         }
+    }
+
+    /// Forgets where its last handoff left its events, for a branch whose
+    /// history it swapped in.
+    pub(super) fn forget_handoffs(&mut self) {
+        self.model_handoffs.handed_off_at = 0;
     }
 
     /// Refuses a prompt while a handoff holds, which rho would queue.
@@ -214,12 +217,8 @@ impl FakeSession {
         self.publish(SessionEvent::OptionsChanged {
             options: Box::new(options.clone()),
         });
-        // rho saves the conversation the handoff left, which marks the next
-        // event, as a turn's save does.
-        let saved = self.save();
-        if !self.subagent {
-            self.mark_next = saved;
-        }
+        // rho saves the conversation the handoff left.
+        self.save_and_mark();
         self.model_handoffs.handed_off_at = self.history.len();
         SessionConfigureResponse { options }
     }

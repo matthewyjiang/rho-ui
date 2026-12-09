@@ -3008,6 +3008,16 @@ impl FakeSession {
         self.saves.last().copied().map(saved_entry)
     }
 
+    /// Saves every event so far, and marks the next event published with
+    /// the newest saved entry, as rho marks the first event after a save;
+    /// a subagent's stream marks none.
+    fn save_and_mark(&mut self) {
+        let saved = self.save();
+        if !self.subagent {
+            self.mark_next = saved;
+        }
+    }
+
     /// Saves `mark` in place of the session's own, and tells its followers
     /// if that changed it, as rho does.
     fn remark(&mut self, mark: Option<rho_protocol::SessionMark>) {
@@ -3385,10 +3395,7 @@ impl FakeSession {
         let Some(turn) = self.turn.take() else {
             return;
         };
-        let saved = self.save();
-        if !self.subagent {
-            self.mark_next = saved;
-        }
+        self.save_and_mark();
         let listed = self.background.len();
         self.background.retain(|work| work.status.is_running());
         if self.background.len() != listed {

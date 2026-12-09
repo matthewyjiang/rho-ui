@@ -833,7 +833,10 @@ impl FakeSession {
 
     /// Applies `change` to the session's own settings at once, and tells
     /// clients its options.
-    fn configure(&mut self, change: SessionChange) -> Result<SessionConfigureResponse, RpcError> {
+    pub(super) fn configure(
+        &mut self,
+        change: SessionChange,
+    ) -> Result<SessionConfigureResponse, RpcError> {
         match change {
             SessionChange::PermissionMode { mode } => self.settings.mode = mode,
             SessionChange::Model { model, .. } => self.switch_model(model),

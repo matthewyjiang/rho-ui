@@ -202,6 +202,7 @@ impl FakeSession {
             // Another branch's saves, which the load saves again.
             self.saves.clear();
             self.saved_events = 0;
+            self.forget_handoffs();
             self.reload();
         }
         self.tree.current = Some(node);
