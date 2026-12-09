@@ -1511,6 +1511,11 @@ impl SessionList {
             .filter(move |row| row.parent_id() == Some(parent))
     }
 
+    /// Whether `parent` has a child row ([`Self::children_of`]).
+    pub fn has_children(&self, parent: &SessionKey) -> bool {
+        self.children_of(parent).next().is_some()
+    }
+
     /// How many sessions wait for a person and how many are working,
     /// whatever the search shows.
     pub fn busy(&self) -> Busy {

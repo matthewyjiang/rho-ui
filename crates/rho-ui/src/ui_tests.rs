@@ -8333,6 +8333,25 @@ fn emoji_draw_in_color_in_the_terminal() {
     }
 }
 
+/// Before the daemon reports usage, as while a new session's first turn
+/// waits on an approval, an empty ring stands in, and opens the context:
+/// the ring is the only way to it.
+#[test]
+fn the_context_ring_opens_the_context_before_any_usage() {
+    let mut ui = Harness::start("context-unreported", Script::default());
+    new_session_with(&mut ui, "list files");
+    ui.wait_until("the approval card", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    assert!(ui.session().usage().is_none(), "no usage reported yet");
+    ui.shot("ring");
+    ui.click_into_panel("composer-usage");
+    ui.wait_until("the Context tab", |window, cx, app| {
+        is_visible(window, "panel-tab-context") && app.panel_tabs(cx) == [Surface::Context]
+    });
+    ui.shot("context");
+}
+
 /// The composer's context ring opens the session's context in the right
 /// panel: how full it is, where it compacts, what it left out, and what
 /// fills it, a source opening to its parts. The daemon reads it between

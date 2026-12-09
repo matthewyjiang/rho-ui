@@ -1,7 +1,7 @@
 //! The title bar's ⋯ menu: the surfaces the right panel doesn't list
-//! for the session ([`Surface::in_menu`]) while it has something in them,
-//! and below them its projects or added directories, whose list
-//! ([`AddedDirs`]) opens under the button.
+//! for the session ([`Surface::in_menu`]), Agents and Background work only
+//! while it has some, and below them its projects or added directories,
+//! whose list ([`AddedDirs`]) opens under the button.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -14,9 +14,9 @@ use gpui_kit::{
     SharedString, Styled as _, WeakEntity, Window,
 };
 
-use rho_ui_core::{BackgroundKind, BackgroundStatus, Kind};
+use rho_ui_core::{BackgroundStatus, Kind};
 
-use super::{SessionEvent, SessionView};
+use super::{listed_background, SessionEvent, SessionView};
 use crate::{
     added_dirs::AddedDirs,
     design::CHROME,
@@ -27,7 +27,7 @@ impl SessionView {
     /// The ⋯ button at the header's right, the menu it opens, and the
     /// added directories' list, which hangs from its corner.
     pub(super) fn render_header_menu(&self, cx: &Context<'_, Self>) -> AnyElement {
-        let surfaces = self.menu_surfaces(cx);
+        let surfaces = self.menu_surfaces();
         let dirs = self
             .added_dirs
             .read(cx)
@@ -56,54 +56,36 @@ impl SessionView {
             .into_any_element()
     }
 
-    /// The menu's surfaces, each with what its item says: those the
-    /// session's runtime serves, but Agents only once the session has
-    /// children, as the sidebar lists them, and Background work only
-    /// while a process or workflow runs or ended without the model given
-    /// its result yet, saying how many run. Its subagents count as
-    /// agents, not background work, as in the panel.
-    fn menu_surfaces(&self, cx: &App) -> Vec<(Surface, SharedString)> {
+    /// The menu's surfaces that the session's runtime serves, each with
+    /// what its item says ([`Self::menu_label`]).
+    fn menu_surfaces(&self) -> Vec<(Surface, SharedString)> {
         let kind = self.own_kind().unwrap_or(Kind::Session);
-        let background: Vec<_> = self
-            .session
-            .background()
-            .iter()
-            .filter(|work| work.kind() != BackgroundKind::Subagent)
-            .collect();
-        let running = background
-            .iter()
-            .filter(|work| work.status() == BackgroundStatus::Running)
-            .count();
         Surface::in_menu(kind)
             .filter(|&surface| self.lacks(surface).is_none())
-            .filter(|&surface| match surface {
-                Surface::Agents => self.has_children(cx),
-                Surface::Background => !background.is_empty(),
-                _ => true,
-            })
-            .map(|surface| {
-                let label = match surface {
-                    Surface::Background if running > 0 => {
-                        format!("{} · {running} running", surface.label()).into()
-                    }
-                    _ => surface.label().into(),
-                };
-                (surface, label)
-            })
+            .filter_map(|surface| Some((surface, self.menu_label(surface)?)))
             .collect()
     }
 
-    /// Whether the sidebar lists a child of the session: a subagent it
-    /// runs or a session it started.
-    fn has_children(&self, cx: &App) -> bool {
-        self.session_list.as_ref().is_some_and(|(sidebar, _)| {
-            sidebar
-                .read(cx)
-                .list()
-                .children_of(&self.key())
-                .next()
-                .is_some()
-        })
+    /// What `surface`'s item says, or `None` while the session has none
+    /// of it: Agents only once the sidebar lists a child of the session,
+    /// and Background work only while some runs or ended without the model
+    /// given its result yet, saying how many run.
+    fn menu_label(&self, surface: Surface) -> Option<SharedString> {
+        match surface {
+            Surface::Agents if !self.has_children => None,
+            Surface::Background => {
+                let mut work = listed_background(self.session.background()).peekable();
+                work.peek()?;
+                let running = work
+                    .filter(|work| work.status() == BackgroundStatus::Running)
+                    .count();
+                Some(match running {
+                    0 => surface.label().into(),
+                    n => format!("{} · {n} running", surface.label()).into(),
+                })
+            }
+            _ => Some(surface.label().into()),
+        }
     }
 }
 

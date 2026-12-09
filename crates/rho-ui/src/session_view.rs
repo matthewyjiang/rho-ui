@@ -311,6 +311,9 @@ pub(crate) struct SessionView {
     /// doing, and a subagent's session its own runtime, kept up to date as
     /// it changes; see [`Self::with_session_list`].
     session_list: Option<(Entity<SidebarView>, Subscription)>,
+    /// Whether the sidebar lists a child of the session, which the ⋯ menu
+    /// offers Agents for; see [`Self::sync_children`].
+    has_children: bool,
     /// The oldest open request, while there is one, and its events.
     card: Option<(Entity<InputCard>, Subscription)>,
     /// How tall the view was drawn last, which caps the card's height.
@@ -477,6 +480,7 @@ impl SessionView {
             prs: None,
             machines: machines.clone(),
             session_list: None,
+            has_children: false,
             card: None,
             height: Pixels::ZERO,
             outgoing: None,
@@ -751,11 +755,27 @@ impl SessionView {
         let sync = cx.observe(&sidebar, |this, _, cx| {
             this.sync_sessions(cx);
             this.sync_runtime(cx);
+            this.sync_children(cx);
         });
         self.session_list = Some((sidebar, sync));
         self.sync_sessions(cx);
         self.sync_runtime(cx);
+        self.sync_children(cx);
         self
+    }
+
+    /// Notes whether the sidebar lists a child of the session, redrawing
+    /// only when that changed: the view is cached, and the sidebar's
+    /// redraws don't redraw it.
+    fn sync_children(&mut self, cx: &mut Context<'_, Self>) {
+        let Some((sidebar, _)) = &self.session_list else {
+            return;
+        };
+        let has = sidebar.read(cx).list().has_children(&self.key());
+        if has != self.has_children {
+            self.has_children = has;
+            cx.notify();
+        }
     }
 
     /// Tells the transcript what the sessions its steps and children's
@@ -2607,7 +2627,7 @@ impl SessionView {
                     .leading(SessionSettings::render_mode(&self.settings, cx))
                     .trailing(SessionSettings::render_panel_button(&self.settings, cx))
                     .status(self.mcp.clone())
-                    .usage(self.usage_ring(cx)),
+                    .usage(Some(self.usage_ring(cx))),
                 ),
         )
     }
@@ -2629,20 +2649,21 @@ impl SessionView {
     }
 
     /// How full the context is, for the composer's footer, which opens the
-    /// session's context in the right panel. A side chat's opens nothing:
-    /// the panel it sits in shows the session it forks.
-    fn usage_ring(&self, cx: &Context<'_, Self>) -> Option<UsageRing> {
-        let ring = UsageRing::new(self.session.usage()?.clone());
+    /// session's context in the right panel: the only way to open it. A
+    /// side chat's opens nothing: the panel it sits in shows the session it
+    /// forks.
+    fn usage_ring(&self, cx: &Context<'_, Self>) -> UsageRing {
+        let ring = UsageRing::new(self.session.usage().cloned());
         // A runtime that reports no context has no Context surface to open.
         if self.is_side() || self.unavailable(Capability::ContextReports).is_some() {
-            return Some(ring);
+            return ring;
         }
         let view = cx.entity().downgrade();
-        Some(ring.on_click(move |_, cx| {
+        ring.on_click(move |_, cx| {
             let _ = view.update(cx, |_, cx| {
                 cx.emit(SessionEvent::Panel(PanelRequest::Surface(Surface::Context)));
             });
-        }))
+        })
     }
 
     /// The steers the turn has taken that the model has not read yet,
@@ -2717,10 +2738,7 @@ impl SessionView {
         let this = view.read(cx);
         let back = view.downgrade();
         let no_subagents = |work: &[BackgroundWork]| -> Vec<BackgroundWork> {
-            work.iter()
-                .filter(|work| work.kind() != BackgroundKind::Subagent)
-                .cloned()
-                .collect()
+            listed_background(work).cloned().collect()
         };
         let surface = BackgroundSurface::new(
             &no_subagents(this.session.background()),
@@ -3158,6 +3176,13 @@ fn first_change(shown: &[Entry], differs: usize) -> usize {
         .iter()
         .position(|entry| matches!(entry, Entry::Surface(_)))
         .unwrap_or(differs)
+}
+
+/// The work of `work` that the panel's Background surface lists: the
+/// session's processes and workflows. Its subagents show in Agents.
+fn listed_background(work: &[BackgroundWork]) -> impl Iterator<Item = &BackgroundWork> {
+    work.iter()
+        .filter(|work| work.kind() != BackgroundKind::Subagent)
 }
 
 /// A held or steered message on one line: its text, and what is attached

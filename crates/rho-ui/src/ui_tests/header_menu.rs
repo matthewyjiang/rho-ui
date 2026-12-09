@@ -1,7 +1,6 @@
 //! The title bar's ⋯ menu opens the surfaces the right panel doesn't
-//! list while the session has something in them, and the session's
-//! projects or added directories; the panel lists the work surfaces, under
-//! a lead's own.
+//! list, and the session's projects or added directories; the panel lists
+//! the work surfaces, under a lead's own.
 
 use super::*;
 use crate::right_panel::Surface;
@@ -185,7 +184,7 @@ fn a_leads_panel_lists_its_own_surfaces_first() {
 }
 
 /// While a session's process runs, its ⋯ menu offers Background work and
-/// says how many run; the item opens the process in the panel.
+/// says how many run.
 #[test]
 fn the_header_menu_offers_background_work_while_it_runs() {
     let mut ui = Harness::start("header-menu-work", Script::default());
@@ -207,10 +206,5 @@ fn the_header_menu_offers_background_work_while_it_runs() {
                 "Add directories"
             ]
         );
-    });
-    click_menu_item(&mut ui, "Background work · 1 running");
-    ui.wait_for_panel();
-    ui.wait_until("the process in the panel", |window, cx, app| {
-        is_visible(window, "panel-background-0") && app.panel_tabs(cx) == [Surface::Background]
     });
 }

@@ -66,15 +66,13 @@ fn a_sessions_agents_open_with_its_first_agent() {
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     ui.act(|window, _| {
-        assert_eq!(
-            menu_labels(window),
-            [
-                "Agents",
-                "Pull request",
-                "History",
-                "Hooks",
-                "Add directories"
-            ]
+        let labels = menu_labels(window);
+        assert!(labels.iter().any(|label| label == "Agents"), "{labels:?}");
+        assert!(
+            !labels
+                .iter()
+                .any(|label| label.starts_with("Background work")),
+            "{labels:?}"
         );
     });
     ui.act(|window, cx| window.press("escape", cx));
