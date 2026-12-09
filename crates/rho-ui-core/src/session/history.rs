@@ -140,7 +140,7 @@ impl Session {
         for at in indices.into_iter().flatten().filter(|at| **at > ix) {
             *at -= 1;
         }
-        self.removed = Some(self.removed.map_or(ix, |earlier| earlier.min(ix)));
+        self.mark_removed(ix);
     }
 
     /// Moves each index into the entries along by `added`, for entries put

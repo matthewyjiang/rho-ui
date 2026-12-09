@@ -61,7 +61,7 @@ use crate::{
 };
 
 pub use children::{CallLink, ChildCall, ChildResult, Wake};
-pub use handoff::{Handoff, HandoffMove, HandoffSide, HandoffState, ModeChange};
+pub use handoff::{Handoff, HandoffMove, HandoffSide, HandoffState, PermissionModeChange};
 pub use history::{Earlier, HistoryPage};
 pub use output::{Deferred, FetchedOutput, OutputKind, OutputRef};
 
@@ -1536,7 +1536,7 @@ impl Session {
         let shown = std::mem::take(&mut self.entries);
         self.entries = shown[..kept.min(shown.len())].to_vec();
         if kept < shown.len() {
-            self.removed = Some(self.removed.map_or(kept, |earlier| earlier.min(kept)));
+            self.mark_removed(kept);
         }
         self.turn = turn;
         self.reply = reply;
@@ -1739,6 +1739,11 @@ impl Session {
     /// drops what it built from there on and builds it again.
     pub fn take_removed(&mut self) -> Option<usize> {
         self.removed.take()
+    }
+
+    /// Notes that entry `ix` on went or changed, for [`Self::take_removed`].
+    fn mark_removed(&mut self, ix: usize) {
+        self.removed = Some(self.removed.map_or(ix, |earlier| earlier.min(ix)));
     }
 
     /// The surfaces placed since the last call, in order, with the
@@ -2354,7 +2359,7 @@ impl Session {
             ix += 1;
             keep
         });
-        self.removed = Some(self.removed.map_or(first, |earlier| earlier.min(first)));
+        self.mark_removed(first);
     }
 
     /// Follows the session's open requests: one opened, closed, held, which

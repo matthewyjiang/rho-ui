@@ -2037,8 +2037,8 @@ fn render_message(
                 .into_any_element()
         }
         Entry::Agent(message) => reply_part(ix, message.arrived(), shown, offer, cx),
-        // Until the handoff notice draws a handoff, one that finished shows
-        // as the compaction it is, and a running or failed one not at all.
+        // For now, a handoff that finished draws as the compaction it is,
+        // and a running or failed one not at all.
         Entry::Compaction(compaction)
         | Entry::Handoff(Handoff {
             state: HandoffState::Done(compaction),

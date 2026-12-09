@@ -2,22 +2,24 @@
 //! change of a started session's model is a compaction (trigger `handoff`)
 //! and, under its id, a `handoff` event naming the move, then the switch.
 //!
-//! rho hands off every model change of a session with a conversation; the
-//! fake does once a test asks with [`FakeDaemon::hand_off_model_changes`],
-//! so other tests keep their plain switch. [`FakeDaemon::script_handoff`]
+//! rho hands off a model change of a session with a reply since its first
+//! turn or its last handoff; the fake does once a test asks with
+//! [`FakeDaemon::hand_off_model_changes`], so other tests keep their plain
+//! switch. [`FakeDaemon::script_handoff`]
 //! says how the next one goes: it fails, holds until
 //! [`FakeDaemon::finish_handoff`] or a cancel, or moves the permission mode.
 //!
 //! As every change does, one sent while a turn runs waits for the turn to
-//! end. The configure that asked answers once the handoff ends: with the
+//! end; of several, only the first finds a reply to hand off, and the rest
+//! switch plainly. The configure that asked answers once the handoff ends: with the
 //! session's options once it completed, else with an error, the session
 //! on its model as it was. rho queues a prompt sent while a handoff runs;
 //! the fake refuses it, so a test can't build an order rho never sends.
 //! As rho's, a handoff's `handoff` event comes as it starts and again,
-//! with [`HANDOFF_SUMMARY`], right before it completes. Like rho, a reset
-//! replays a handoff that completed, as its `handoff` events and its
-//! compaction's end, and one that failed or was cancelled only until the
-//! session next saves.
+//! with [`HANDOFF_SUMMARY`], right before it completes. Like rho, it saves
+//! the session once a handoff completes, so a reset replays the handoff as
+//! its summarized `handoff` event and its compaction's end, and one that
+//! failed or was cancelled only until the session next saves.
 
 use rho_protocol::{
     methods::ModelRef, CompactionId, CompactionStatus, CompactionTrigger, ContextHandoff,
@@ -59,6 +61,9 @@ pub(super) struct ModelHandoffs {
     next: Option<NextHandoff>,
     /// How many it started, which names each one's compaction.
     started: u64,
+    /// How many events the session had when its last handoff completed: a
+    /// change hands off only with a reply after them.
+    handed_off_at: usize,
     held: Option<Held>,
     /// Model changes sent while a turn ran, waiting for its end, oldest
     /// first, with the answers they wait on.
@@ -75,11 +80,13 @@ struct Held {
 
 impl FakeSession {
     /// Whether changing its model to `model` hands off: it hands off model
-    /// changes, `model` is another model, and it has a conversation.
+    /// changes, `model` is another model, and a reply came since its first
+    /// turn or its last handoff.
     pub(super) fn hands_off(&self, model: &ModelRef) -> bool {
-        self.model_handoffs.on
-            && *model != self.settings.model
-            && self.first_user_message().is_some()
+        let replied = self.history[self.model_handoffs.handed_off_at..]
+            .iter()
+            .any(|sent| matches!(sent.event, SessionEvent::AgentMessageChunk { .. }));
+        self.model_handoffs.on && *model != self.settings.model && replied
     }
 
     /// Hands the session off to `to` now, or once the turn under way ends;
@@ -102,6 +109,12 @@ impl FakeSession {
             if self.hands_off(&to) {
                 self.run_handoff(to, answer);
             } else {
+                if to != self.settings.model {
+                    self.switch_model(to);
+                    self.publish(SessionEvent::OptionsChanged {
+                        options: Box::new(self.settings.options()),
+                    });
+                }
                 let _ = answer.send(Ok(SessionConfigureResponse {
                     options: self.settings.options(),
                 }));
@@ -201,6 +214,13 @@ impl FakeSession {
         self.publish(SessionEvent::OptionsChanged {
             options: Box::new(options.clone()),
         });
+        // rho saves the conversation the handoff left, which marks the next
+        // event, as a turn's save does.
+        let saved = self.save();
+        if !self.subagent {
+            self.mark_next = saved;
+        }
+        self.model_handoffs.handed_off_at = self.history.len();
         SessionConfigureResponse { options }
     }
 

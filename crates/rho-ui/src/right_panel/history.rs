@@ -526,8 +526,7 @@ fn whole(row: TreeRow<'_>) -> Option<SharedString> {
 /// compaction it is.
 fn title(row: TreeRow<'_>) -> SharedString {
     match &row.wire().content {
-        // Until the handoff notice names a handoff's move, it reads as the
-        // compaction it is.
+        // For now, a handoff reads as the compaction it is.
         TreeRowContent::Compaction(counts) | TreeRowContent::Handoff { counts, .. } => format!(
             "Compacted context · {} → {} messages",
             counts.previous_messages, counts.current_messages

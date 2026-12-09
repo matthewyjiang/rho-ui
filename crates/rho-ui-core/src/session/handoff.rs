@@ -30,7 +30,7 @@ pub struct HandoffMove {
     /// How the permission mode moved because `to`'s runtime can't run the
     /// session's: rho moves it only ever to a stricter one. `None` when it
     /// stayed, or when either mode is one this rho-ui doesn't know.
-    pub mode_change: Option<ModeChange>,
+    pub mode_change: Option<PermissionModeChange>,
     /// The summary `to` starts from, in Markdown, once it is written: a
     /// running handoff has none, nor one from a daemon that predates it.
     pub summary: Option<String>,
@@ -42,7 +42,7 @@ impl HandoffMove {
             from: HandoffSide::from_wire(&handoff.from),
             to: HandoffSide::from_wire(&handoff.to),
             mode_change: handoff.permission_mode_change.and_then(|change| {
-                Some(ModeChange {
+                Some(PermissionModeChange {
                     from: PermissionMode::from_wire(change.from)?,
                     to: PermissionMode::from_wire(change.to)?,
                 })
@@ -74,7 +74,7 @@ impl HandoffSide {
 /// The permission mode a handoff moved the session from, and the stricter
 /// one it moved it to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ModeChange {
+pub struct PermissionModeChange {
     /// The session's mode, which `to`'s runtime can't run.
     pub from: PermissionMode,
     /// The closest stricter mode it can.
@@ -93,8 +93,9 @@ pub struct Handoff {
     compaction: CompactionId,
 }
 
-/// How far a [`Handoff`] got. One that was cancelled leaves no entry: the
-/// session stays as it was, as after any cancelled compaction.
+/// How far a [`Handoff`] got. One that was cancelled, or ended as a newer
+/// daemon says, leaves no entry: the session stays as it was, as after any
+/// cancelled compaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HandoffState {
     /// The summary is being written. The session still runs on `from`.
@@ -156,13 +157,13 @@ impl Session {
         let state = match status {
             Status::Completed { counts } => HandoffState::Done(Compaction::from_wire(counts)),
             Status::Failed { error } => HandoffState::Failed(error.clone()),
-            Status::Cancelled => {
+            // Every status but `started` ends it; one a newer daemon sends
+            // leaves the session as it was, as a cancel does.
+            _ => {
                 self.entries.remove(ix);
                 self.unshift_entries(ix);
                 return None;
             }
-            // A status a newer daemon sends.
-            _ => return Some(ix),
         };
         if let Entry::Handoff(handoff) = &mut self.entries[ix] {
             handoff.state = state;

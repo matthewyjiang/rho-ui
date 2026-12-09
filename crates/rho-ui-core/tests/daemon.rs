@@ -1000,7 +1000,8 @@ async fn answered_turn(daemon: &Daemon, session: &mut Session, events: &mut Daem
 
 /// The fake hands a model change off as rho answers one: a handoff that
 /// fails or is cancelled refuses the change, the session on its model; one
-/// that completes switches it, with the permission mode it moved. A client
+/// that completes switches it, with the permission mode it moved, and a
+/// change with no reply since then switches plainly. A client
 /// that attaches afresh once a later turn saved replays the completed
 /// handoff alone, with its summary, as rho saves no other.
 #[test]
@@ -1044,6 +1045,11 @@ fn a_handoff_answers_its_change_as_it_ends_and_only_a_completed_one_replays() {
         let switched = change()
             .await
             .expect("a handoff that moves the mode completes");
+        let huge = ModelRef::new("fake", "huge");
+        let plain = daemon
+            .set_option(&id, OptionChange::Model(huge.clone()))
+            .await
+            .expect("a change with no reply since the handoff switches plainly");
         answered_turn(&daemon, &mut session, &mut events).await;
 
         let (other, mut other_events) = connect(&fake).await;
@@ -1062,6 +1068,7 @@ fn a_handoff_answers_its_change_as_it_ends_and_only_a_completed_one_replays() {
             ),
             (&large, Some(PermissionMode::Plan))
         );
+        assert_eq!(plain.model().current(), &huge);
         assert!(
             matches!(
                 handoffs(&session)[..],

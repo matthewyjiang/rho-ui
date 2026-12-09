@@ -822,7 +822,7 @@ fn a_handoff_is_one_entry_that_its_compaction_ends() {
             runtime: Some(Runtime::Antigravity),
             model: None,
         },
-        mode_change: Some(ModeChange {
+        mode_change: Some(PermissionModeChange {
             from: PermissionMode::Auto,
             to: PermissionMode::Plan,
         }),
