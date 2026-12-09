@@ -2,7 +2,7 @@
 title: Rho versions
 ---
 
-Rho UI works with Rho 3 or later. Where a machine's Rho is too old for something, Rho UI leaves it out there or says to update Rho. The table lists what each release adds. To update, see [Updating Rho](./settings#updating-rho).
+Rho UI works with Rho 3 or later. Where a machine's Rho is too old for something, Rho UI leaves it out there or says to update Rho. The table lists what each release adds. To update, see [Updating Rho](./update-rho).
 
 | Rho | What it adds in Rho UI |
 | --- | --- |

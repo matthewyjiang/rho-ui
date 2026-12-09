@@ -23,7 +23,8 @@ jobs:
           cache: npm
       - run: npm ci
       # Builds with Astro, then checks that every old URL and public file
-      # still resolves in docs/dist (docs/check-urls.mjs).
+      # still resolves in docs/dist (docs/check-urls.mjs) and that no guide
+      # page passes 500 words (docs/check-guide.mjs).
       - run: npm run docs:build
       - if: github.event_name != 'pull_request'
         uses: actions/configure-pages@v6
