@@ -151,7 +151,8 @@ fn model(mesh: &Mesh, devices: &DeviceFields, cx: &App) -> GraphModel<Item> {
             let edge = Edge::new(a.clone(), b.clone(), spoken);
             match link.state() {
                 LinkState::Online { .. } => edge,
-                LinkState::Connecting | LinkState::Asleep { .. } => edge.dashed(),
+                LinkState::Connecting => edge.dashed(),
+                _ if link.asleep() => edge.dashed(),
                 _ => edge.dashed().tone(Tone::Danger),
             }
         })
@@ -199,11 +200,13 @@ pub(super) fn chip_words(link: &Linked, mesh: &Mesh, cx: &App) -> String {
             }
         }
         LinkState::Connecting => "Connecting".to_owned(),
-        LinkState::Asleep { .. } => format!("Waits for {}", far()),
-        LinkState::Unreachable { .. } => "Unreachable".to_owned(),
         LinkState::NeedsUpdate { .. } => "Needs update".to_owned(),
         LinkState::Unlinked { .. } => format!("Unlinked by {}", far()),
-        _ => "Unknown".to_owned(),
+        _ => match link.presence() {
+            Some(Presence::Asleep(_)) => format!("Waits for {}", far()),
+            Some(Presence::UnreachableSince(_)) => "Unreachable".to_owned(),
+            _ => "Unknown".to_owned(),
+        },
     }
 }
 
@@ -520,9 +523,10 @@ fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyEleme
         Kept::Here { grant, .. } | Kept::Newer(grant) => grant.sessions,
         Kept::Reported(grant) => grant.is_none_or(|grant| grant.sessions),
     };
-    let icon = match link.state() {
-        LinkState::Asleep { .. } => Lucide::Moon,
-        _ => match (sessions(0), sessions(1)) {
+    let icon = if link.asleep() {
+        Lucide::Moon
+    } else {
+        match (sessions(0), sessions(1)) {
             // What end 1 keeps says what end 0 may do there, so end 0
             // drives end 1 alone: the arrow points from 0 to 1.
             (false, true) => Lucide::ArrowRight,
@@ -530,7 +534,7 @@ fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyEleme
             (true, true) => Lucide::ArrowLeftRight,
             // Each may only see the other's sessions.
             (false, false) => Lucide::Eye,
-        },
+        }
     };
     let color = match (state.selected, edge.tone) {
         (true, _) => theme.ring,

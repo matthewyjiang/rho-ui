@@ -39,7 +39,7 @@ use super::list;
 use super::rows::{section, Row};
 use super::SettingsView;
 use crate::design::space;
-use crate::machines::MachineId;
+use crate::machines::{MachineId, Presence};
 use crate::settings::Settings;
 
 /// The retained parts of the link inspector: each editable column's mode
@@ -419,9 +419,13 @@ impl SettingsView {
                 grant,
                 format!("Kept on {keeper_label}. Add it to Rho UI to change it."),
             ),
-            (Kept::Reported(grant), _) => read_only(
+            (Kept::Reported(grant), _) if link.asleep() => read_only(
                 grant,
                 format!("Kept on {keeper_label}. Change it when {keeper_label} is awake."),
+            ),
+            (Kept::Reported(grant), _) => read_only(
+                grant,
+                format!("Kept on {keeper_label}. Change it once Rho UI reaches {keeper_label}."),
             ),
         };
         v_flex()
@@ -627,9 +631,7 @@ fn head(link: &Linked, mesh: &Mesh, labels: &[SharedString; 2], cx: &App) -> Any
     let theme = cx.theme();
     let since = match link.state() {
         LinkState::Online { since, .. } => Some(format!("Up since {}", clock(*since))),
-        LinkState::Asleep { since, .. } => Some(format!("Asleep since {}", clock(*since))),
-        LinkState::Unreachable { since } => Some(format!("Unreachable since {}", clock(*since))),
-        _ => None,
+        _ => link.presence().and_then(Presence::words),
     };
     let state = std::iter::once(chip_words(link, mesh, cx))
         .chain(since)
