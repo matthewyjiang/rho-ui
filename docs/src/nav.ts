@@ -66,7 +66,14 @@ export const sidebar = [
   {
     label: 'MCP, hooks and plugins',
     collapsed: true,
-    items: [{ label: 'MCP server keys', slug: 'guide/mcp-keys' }],
+    items: [
+      { label: 'MCP servers', slug: 'guide/mcp-servers' },
+      { label: 'MCP server keys', slug: 'guide/mcp-keys' },
+      { label: 'Hooks', slug: 'guide/hooks' },
+      { label: 'Plugins', slug: 'guide/plugins' },
+      { label: 'Agent definitions', slug: 'guide/agent-definitions' },
+      { label: 'Trusting a project', slug: 'guide/project-trust' },
+    ],
   },
   {
     label: 'Reference',
