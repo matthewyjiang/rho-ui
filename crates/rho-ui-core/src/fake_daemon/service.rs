@@ -80,7 +80,7 @@ use super::{
     hold::{self, Answers},
     host::HostMethods,
     reasoning_levels, report,
-    runtimes::{self, RuntimeMethods},
+    runtimes::{self, Antigravity, RuntimeMethods},
     shell_card, shell_output,
     started::{StartedChange, StartedRuntimes},
     steers, surface, Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists,
@@ -1199,11 +1199,17 @@ impl Service for Fake {
         }
         session.allow_prompt(&params.content)?;
         let started = start_prompt(&mut state, &params, Prompter::Person)?;
-        let session = state.session(&params.session)?;
-        session.prompts += 1;
-        session.last_prompt = params
-            .idempotency_key
-            .map(|key| (key, started.turn.clone()));
+        let engine = {
+            let session = state.session(&params.session)?;
+            session.prompts += 1;
+            session.last_prompt = params
+                .idempotency_key
+                .map(|key| (key, started.turn.clone()));
+            session.engine()
+        };
+        if engine == AgentRuntime::Antigravity && state.antigravity == Antigravity::Unlisted {
+            state.antigravity = Antigravity::Installed;
+        }
         Ok(started)
     }
 

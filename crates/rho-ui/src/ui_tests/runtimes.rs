@@ -80,7 +80,7 @@ fn a_claude_code_model_starts_a_claude_code_session() {
             .all(|header| is_visible(window, header))
             && is_visible(window, "model-fake/small")
     });
-    assert_eq!(ui.fake().runtime_lists(), 1);
+    assert!(ui.fake().runtime_lists() <= 2);
     // A second provider's models group under its name, as the machine's
     // setup lists it.
     ui.fake()
@@ -215,6 +215,69 @@ fn an_antigravity_model_starts_an_antigravity_session() {
     shoot_settled(&mut ui, "open");
     ui.click("model-antigravity/claude-sonnet-5");
     wait_for_draft_on(&mut ui, Runtime::Antigravity, Some(&agy("claude-sonnet-5")));
+}
+
+/// Before any Antigravity session has run, the picker offers Antigravity's
+/// default alone; once a turn runs and records agy's models, reopening the
+/// picker on that same session lists them without switching sessions.
+#[test]
+fn antigravity_models_appear_after_its_first_turn() {
+    let script = Script {
+        antigravity: Antigravity::Unlisted,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("runtime-antigravity-first-turn", script);
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.open_draft();
+    ui.click("config-panel");
+    ui.wait_until("Antigravity's default", |window, _, _| {
+        is_visible(window, "model-runtime-antigravity")
+    });
+    ui.act(|window, cx| window.input("antigravity", cx));
+    ui.wait_until("default alone", |window, _, _| {
+        is_visible(window, "model-antigravity-default")
+            && !is_visible(window, "model-antigravity/gemini-4-flash")
+    });
+
+    ui.click("model-antigravity-default");
+    wait_for_draft_on(&mut ui, Runtime::Antigravity, Some(&agy("default")));
+
+    // Running a turn lets the daemon record agy's models; this same
+    // session's picker then lists them.
+    send_on(&mut ui, Runtime::Antigravity, "Hello");
+    ui.click("config-panel");
+    ui.wait_until("Antigravity's models after the turn", |window, _, _| {
+        is_visible(window, "model-antigravity/gemini-4-flash")
+            && is_visible(window, "model-antigravity/claude-sonnet-5")
+    });
+    shoot_settled(&mut ui, "listed");
+
+    ui.click("model-antigravity/gemini-4-flash");
+    let flash = agy("gemini-4-flash");
+    ui.wait_for_session("Gemini 4 Flash", |session| {
+        session
+            .options()
+            .is_some_and(|options| options.model().current() == &flash)
+    });
+
+    // Surfaces the runtime can't serve aren't offered in the panel.
+    ui.toggle_panel_key();
+    ui.wait_until("the panel's surface list", |window, _, _| {
+        is_visible(window, "open-surface-files")
+    });
+    ui.act(|window, _| {
+        for hidden in [
+            "open-surface-side-chat",
+            "open-surface-context",
+            "open-surface-hooks",
+            "open-surface-history",
+        ] {
+            assert!(!is_visible(window, hidden), "{hidden} should be hidden");
+        }
+    });
+    ui.shot("panel");
 }
 
 /// A Claude Code session whose own copy of the conversation is gone takes

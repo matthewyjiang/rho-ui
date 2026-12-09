@@ -53,7 +53,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
     Focusable as _, IntoElement, KeyDownEvent, ParentElement as _, SharedString, StyleRefinement,
-    Styled as _, Subscription, WeakEntity, Window,
+    Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
@@ -124,11 +124,15 @@ enum Picking {
 }
 
 /// What the daemon said of its runtimes.
+#[derive(PartialEq, Eq)]
 enum RuntimeList {
     /// It hasn't answered yet.
     Listing,
-    /// It lists none: a daemon before rho 3.10, or one whose list failed.
+    /// A daemon before rho 3.10: lists no runtimes.
     Unsupported,
+    /// No list yet, after a failed read or a reconnect; retry when the
+    /// panel opens.
+    Unasked,
     Listed(Listed),
 }
 
@@ -157,6 +161,8 @@ pub(crate) struct SessionSettings {
     scope: Scope,
     /// The runtimes the daemon listed, with rho's own models.
     runtimes: RuntimeList,
+    /// The latest `rho/runtime/list` request in flight, if any.
+    runtimes_task: Option<Task<()>>,
     /// Whose model the list picks; the panel opens on the session's own.
     picking: Picking,
     /// Where `Default` for the sessions it starts is read.
@@ -218,6 +224,7 @@ impl ProviderSource {
 }
 
 /// What the daemon listed for a picker grouped by runtime.
+#[derive(PartialEq, Eq)]
 struct Listed {
     runtimes: Vec<RuntimeInfo>,
     /// rho's own models, for a session on another runtime.
@@ -255,6 +262,7 @@ impl SessionSettings {
             models: None,
             scope,
             runtimes: RuntimeList::Listing,
+            runtimes_task: None,
             picking: Picking::Own,
             config: None,
             providers: None,
@@ -277,32 +285,50 @@ impl SessionSettings {
     /// Asks the daemon for its runtimes and rho's own models, for a picker
     /// grouped by runtime. A daemon before rho 3.10 lists none, and the
     /// picker keeps the session's own models alone; a first list that
-    /// fails does too, and a later one keeps the runtimes listed before.
-    /// A lead lists them for the sessions it starts alone.
+    /// fails does too until the panel opens again, and a later one keeps
+    /// the runtimes listed before. A lead lists them for the sessions it
+    /// starts alone.
     fn list_runtimes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        enum Fetched {
+            Listed(Vec<RuntimeInfo>, Option<Vec<ModelChoice>>),
+            Unsupported,
+            Failed,
+        }
         let daemon = self.daemon.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let listed = match daemon.list_runtimes().await {
+        self.runtimes_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let fetched = match daemon.list_runtimes().await {
                 // Without rho's models, rho's group lists the session's own
-                // on rho, and none beside a session on another runtime.
-                Ok(Some(runtimes)) => Some(Listed {
-                    runtimes,
-                    rho_models: daemon.list_models().await.unwrap_or_default(),
-                }),
-                Ok(None) | Err(_) => None,
+                // on rho, and keeps any models listed before beside another
+                // runtime.
+                Ok(Some(runtimes)) => Fetched::Listed(runtimes, daemon.list_models().await.ok()),
+                Ok(None) => Fetched::Unsupported,
+                Err(_) => Fetched::Failed,
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                match listed {
-                    Some(listed) => this.runtimes = RuntimeList::Listed(listed),
-                    None if matches!(this.runtimes, RuntimeList::Listing) => {
-                        this.runtimes = RuntimeList::Unsupported;
+                this.runtimes_task = None;
+                let next = match fetched {
+                    Fetched::Listed(runtimes, rho_models) => {
+                        let rho_models = rho_models.unwrap_or_else(|| match &this.runtimes {
+                            RuntimeList::Listed(prev) => prev.rho_models.clone(),
+                            _ => Vec::new(),
+                        });
+                        Some(RuntimeList::Listed(Listed {
+                            runtimes,
+                            rho_models,
+                        }))
                     }
-                    None => {}
+                    Fetched::Unsupported => Some(RuntimeList::Unsupported),
+                    Fetched::Failed if this.runtimes == RuntimeList::Listing => {
+                        Some(RuntimeList::Unasked)
+                    }
+                    Fetched::Failed => None,
+                };
+                if let Some(next) = next.filter(|next| *next != this.runtimes) {
+                    this.runtimes = next;
+                    this.show_catalog(window, cx);
                 }
-                this.show_catalog(window, cx);
             });
-        })
-        .detach();
+        }));
     }
 
     /// Names `Default` for the sessions this one starts after the model
@@ -411,7 +437,7 @@ impl SessionSettings {
                 .runtimes
                 .iter()
                 .find(|info| info.runtime() == runtime),
-            RuntimeList::Listing | RuntimeList::Unsupported => None,
+            RuntimeList::Listing | RuntimeList::Unsupported | RuntimeList::Unasked => None,
         }
     }
 
@@ -480,7 +506,7 @@ impl SessionSettings {
         let model = self.shown.as_ref()?.model();
         let runtimes = match &self.runtimes {
             RuntimeList::Listing => Listing::Loading,
-            RuntimeList::Unsupported => Listing::None,
+            RuntimeList::Unsupported | RuntimeList::Unasked => Listing::None,
             RuntimeList::Listed(listed) => Listing::Listed(Runtimes {
                 listed: listed.runtimes.clone(),
                 rho_models: listed.rho_models.clone(),
@@ -604,6 +630,10 @@ impl SessionSettings {
     /// machine connected again.
     pub(crate) fn set_daemon(&mut self, daemon: Daemon) {
         self.daemon = daemon;
+        self.runtimes_task = None;
+        if self.runtimes == RuntimeList::Unsupported {
+            self.runtimes = RuntimeList::Unasked;
+        }
     }
 
     /// Says whether the owner lets the user change settings; the list takes
@@ -791,12 +821,17 @@ impl SessionSettings {
         .detach();
     }
 
-    /// Opens the panel, on the session's own model.
+    /// Opens the panel, on the session's own model. Reads the runtimes
+    /// again in the background, as Antigravity's models can arrive after a
+    /// session opens or another refreshes them.
     fn open_panel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.open {
             return;
         }
         self.open = true;
+        if self.runtimes != RuntimeList::Unsupported && self.runtimes_task.is_none() {
+            self.list_runtimes(window, cx);
+        }
         if self.picking != Picking::Own {
             self.set_picking(Picking::Own, window, cx);
             self.focus_search(window, cx);

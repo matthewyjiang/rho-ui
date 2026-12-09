@@ -212,10 +212,11 @@ impl TabSet {
     }
 
     /// The surfaces + and the list offer, each with why the session can't
-    /// show it if it can't ([`Self::refused`]): those that
+    /// show it right now if it can't ([`Self::unavailable_now`]): those that
     /// open many, and those without a tab; Side chat while the session can
-    /// start one ([`SessionView::side_chat_refusal`]) or its runtime says
-    /// why not; [`Surface::LEAD`] for a lead alone.
+    /// start one ([`SessionView::side_chat_refusal`]); [`Surface::LEAD`]
+    /// for a lead alone; none whose capability the session's runtime lacks
+    /// ([`Self::lacks`]).
     pub(super) fn openable(
         &self,
         workspaces: &Workspaces,
@@ -229,23 +230,36 @@ impl TabSet {
         Surface::ALL
             .into_iter()
             .filter(|surface| lead || !Surface::LEAD.contains(surface))
-            .map(|surface| (surface, self.refused(surface, workspaces, cx)))
-            .filter(|(surface, refused)| match surface {
-                Surface::SideChat => side_chats || refused.is_some(),
+            .filter(|surface| self.lacks(*surface, cx).is_none())
+            .filter(|surface| match surface {
+                Surface::SideChat => side_chats,
                 &surface => {
                     surface.opens_many()
                         || !self.tabs.iter().any(|tab| tab.key().surface == surface)
                 }
             })
+            .map(|surface| (surface, self.unavailable_now(surface, workspaces, cx)))
             .collect()
     }
 
-    /// Why the session can't show `surface`: its machine runs as many
-    /// terminals as rho-ui allows ([`rho_ui_core::Shells::refusal`]), its
-    /// daemon has no browser ([`rho_ui_core::DaemonInfo::has_browser`]),
-    /// or its runtime can't, as the daemon says ([`Surface::needs`]);
-    /// `None` when it can.
+    /// Why the session can't show `surface`: a temporary or daemon limit
+    /// ([`Self::unavailable_now`]), or a capability its runtime lacks
+    /// ([`Self::lacks`]); `None` when it can.
     pub(super) fn refused(
+        &self,
+        surface: Surface,
+        workspaces: &Workspaces,
+        cx: &App,
+    ) -> Option<SharedString> {
+        self.unavailable_now(surface, workspaces, cx)
+            .or_else(|| self.lacks(surface, cx))
+    }
+
+    /// Why `surface` can't open right now even though the runtime supports
+    /// it: its machine runs as many terminals as rho-ui allows
+    /// ([`rho_ui_core::Shells::refusal`]), or its daemon has no browser
+    /// ([`rho_ui_core::DaemonInfo::has_browser`]).
+    fn unavailable_now(
         &self,
         surface: Surface,
         workspaces: &Workspaces,
@@ -255,11 +269,16 @@ impl TabSet {
             return workspaces.terminal_refusal(&self.place.machine);
         }
         let view = self.view.upgrade()?;
-        let view = view.read(cx);
-        if surface == Surface::Browser && !view.daemon().info().has_browser() {
+        if surface == Surface::Browser && !view.read(cx).daemon().info().has_browser() {
             return Some(NO_BROWSER.into());
         }
-        view.unavailable(surface.needs()?)
+        None
+    }
+
+    /// Why the session's runtime can't serve `surface` ([`Surface::needs`]).
+    fn lacks(&self, surface: Surface, cx: &App) -> Option<SharedString> {
+        let view = self.view.upgrade()?;
+        view.read(cx).unavailable(surface.needs()?)
     }
 
     /// The key a new tab of `surface` gets.
