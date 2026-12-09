@@ -28,23 +28,18 @@ impl RhoApp {
     ) -> Task<()> {
         let (daemon, machine) = (daemon.clone(), machine.clone());
         cx.spawn(async move |this, cx| loop {
-            match daemon.links().await {
-                Ok(links) => {
-                    let set = this.update(cx, |this, cx| {
-                        this.machines.update(cx, |machines, cx| {
-                            if machines.set_links(&machine, links) {
-                                cx.notify();
-                            }
-                        });
-                    });
-                    if set.is_err() {
-                        return;
-                    }
-                }
-                // The event pump reports the connection's end.
-                Err(DaemonError::Closed) => return,
-                // The last word stands until a read answers.
-                Err(_) => {}
+            let read = this.update(cx, |this, cx| {
+                this.machines.update(cx, |machines, cx| {
+                    machines.read_links(&machine, &daemon, cx)
+                })
+            });
+            let Ok(read) = read else {
+                return;
+            };
+            // The event pump reports the connection's end; else the last
+            // word stands until a read answers.
+            if let Ok(Err(DaemonError::Closed)) = read.await {
+                return;
             }
             cx.background_executor().timer(LINKS_POLL).await;
         })

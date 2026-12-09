@@ -266,6 +266,9 @@ mod tests {
             machine: mac.clone(),
             name: "mac".to_owned(),
             state,
+            path: None,
+            may_here: rho_ui_core::Grant::default(),
+            may_there: None,
         };
         machines.set_links(&workstation, vec![mac_link]);
         machines

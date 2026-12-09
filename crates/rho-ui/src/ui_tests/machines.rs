@@ -35,64 +35,112 @@ pub(super) fn open_sync(ui: &mut Harness) {
     });
 }
 
-/// In the smallest window the page stays in the dialog in either view:
-/// the toolbar wraps, and the inspector goes below the view, where the
-/// graph of two machines leaves its head in sight.
+/// In the smallest window the page stays in the dialog in either view.
+/// The toolbar is one row, its tools' labels in tooltips. Selecting a
+/// link leaves the graph as it was and scrolls the inspector's title row
+/// into sight, the link's upper card cut where both don't fit; the rest
+/// of the inspector, down to Unlink, scrolls into sight.
 #[test]
 fn the_page_fits_the_smallest_window() {
-    let local = FakeDaemon::start(Script::default());
-    let mut settings = Settings::default();
-    settings.machines = vec![RemoteMachine::new("box")];
-    let mut ui = Harness::open_with(
+    use super::machine_graph::{assert_revealed, Revealed};
+    use super::machine_links::{chip, linking, node, open_machines};
+    use gpui_kit::{point, ScrollDelta};
+    let local = FakeDaemon::start(linking());
+    let remote = FakeDaemon::start(linking());
+    local.link_with(&remote);
+    let mut ui = open_machines(
         "machines-smallest",
-        local.target(),
-        Some(local),
-        Machines {
-            settings,
-            // `main.rs`'s smallest window.
-            window: Some(size(px(720.), px(480.))),
-            ..Machines::default()
-        },
+        &local,
+        &[("box", Some(&remote))],
+        // `main.rs`'s smallest window.
+        size(px(720.), px(480.)),
+        StateDb::in_memory(),
     );
-    open_settings(&mut ui);
-    open_settings_page(&mut ui, "Machines");
-    let node = crate::settings_view::graph_element_id(crate::settings_view::GraphItem::Machine(
-        MachineId::from("box"),
-    ));
-    for (view, shown) in [
-        ("machines-view-list", ElementId::from("machine-row-box")),
-        ("machines-view-graph", node),
-    ] {
-        ui.click(view);
-        ui.wait_until(view, |window, _, _| is_visible(window, shown.clone()));
-        ui.settle();
-        ui.shot(view);
-        ui.act(|window, _| {
-            let dialog = window.find("settings-view").bounds();
-            for id in ["machines-add", "machine-clone-folder-local"] {
-                let bounds = window.find(id).bounds();
-                assert!(
-                    bounds.right() <= dialog.right(),
-                    "{view}: {id}, at {bounds:?}, leaves {dialog:?}"
-                );
-            }
-        });
-    }
-    ui.act(|window, _| {
+    // Inside the dialog across, and, `down`, above its foot.
+    let in_dialog = |window: &Window, id: ElementId, down: bool| {
         let dialog = window.find("settings-view").bounds();
-        let head = window.find("machine-head-state-local").bounds();
-        assert!(
-            head.bottom() <= dialog.bottom(),
-            "the inspector, at {head:?}, is below the foot of {dialog:?}"
-        );
+        let bounds = window.find(id).bounds();
+        bounds.right() <= dialog.right() && (!down || bounds.bottom() <= dialog.bottom())
+    };
+    ui.wait_until("the link", |window, _, _| {
+        is_visible(window, chip("local", "box"))
+    });
+    ui.settle();
+    ui.shot("nothing-selected");
+    let tools = [
+        "machines-view-graph",
+        "machines-view-list",
+        "machines-link",
+        "machines-sync",
+        "machines-pair",
+        "machines-add",
+    ];
+    ui.act(|window, _| {
+        let row = window.find("machines-view-graph").bounds();
+        for id in tools {
+            let tool = window.find(id).bounds();
+            assert_eq!(tool.top(), row.top(), "{id}, at {tool:?}, on another row");
+            assert!(in_dialog(window, id.into(), true), "{id} leaves the dialog");
+        }
+        assert_eq!(window.find("machines-add").label(), Some("Add machine"));
+    });
+    let box_at = |window: &Window| {
+        let graph = window.find("machine-graph").bounds();
+        let card = window.find(node("box")).bounds();
+        (
+            graph.size,
+            card.left() - graph.left(),
+            card.top() - graph.top(),
+        )
+    };
+    let mut unselected = None;
+    ui.act(|window, _| unselected = Some(box_at(window)));
+    let unselected = unselected.expect("measured");
+
+    ui.act(|window, cx| window.click(chip("local", "box"), cx));
+    ui.wait_until("the link in the inspector", |window, _, _| {
+        window.try_find("link-state").is_some()
+    });
+    ui.settle();
+    ui.act(|window, _| {
+        assert_eq!(box_at(window), unselected, "the graph as it was");
+        let span = [node("local"), node("box"), chip("local", "box")];
+        assert_revealed(window, &span, "link-state", Revealed::TitleRow);
+    });
+    ui.shot("link-selected");
+    let down = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
+    ui.act(|window, cx| window.scroll("machine-graph-view", down, cx));
+    ui.wait_until("Unlink in sight", |window, _, _| {
+        is_usable(window, "mesh-unlink") && in_dialog(window, "mesh-unlink".into(), true)
+    });
+    ui.settle();
+    ui.shot("link-selected-scrolled");
+
+    ui.click("machines-view-list");
+    ui.wait_until("the list", |window, _, _| {
+        is_visible(window, "machine-row-local")
+    });
+    ui.click("machine-row-local");
+    // Below the list, maybe past the dialog's foot.
+    ui.wait_until("this machine in the inspector", |window, _, _| {
+        window.try_find("machine-clone-folder-local").is_some()
+    });
+    ui.settle();
+    ui.shot("machines-view-list");
+    ui.act(|window, _| {
+        for id in ["machine-row-box", "machine-clone-folder-local"] {
+            assert!(
+                in_dialog(window, id.into(), false),
+                "{id} leaves the dialog"
+            );
+        }
     });
 }
 
 /// The page lists this machine first, then the others as the settings
 /// do, each saying how it is doing in the page's words. The inspector
-/// shows this machine until another row is picked, then that one; Sync
-/// settings and Add machine take it over from the toolbar, and removing
-/// the machine shown brings this machine back.
+/// opens on the row picked; Sync settings and Add machine take it over
+/// from the toolbar, and removing the machine shown closes it.
 #[test]
 fn the_list_picks_the_machine_the_inspector_shows() {
     let local = FakeDaemon::start(Script::default());
@@ -133,11 +181,17 @@ fn the_list_picks_the_machine_the_inspector_shows() {
             tops.is_sorted(),
             "this machine first, then the settings' order: {tops:?}"
         );
-        assert_eq!(window.find("machine-row-local").checked(), Some(true));
+        assert_eq!(window.find("machine-row-local").checked(), Some(false));
         assert!(
-            is_visible(window, "machine-name-local"),
-            "this machine by default"
+            !is_visible(window, "machine-inspector"),
+            "nothing until a row is picked"
         );
+    });
+    ui.shot("nothing");
+
+    inspect_machine(&mut ui, "local");
+    ui.act(|window, _| {
+        assert_eq!(window.find("machine-row-local").checked(), Some(true));
         assert!(!is_visible(window, "machine-name-box"));
         assert!(
             !is_visible(window, "remove-machine-local"),
@@ -178,8 +232,8 @@ fn the_list_picks_the_machine_the_inspector_shows() {
 
     inspect_machine(&mut ui, "box");
     ui.click("remove-machine-box");
-    ui.wait_until("box gone, and this machine shown", |window, _, _| {
-        !is_visible(window, "machine-row-box") && is_visible(window, "machine-name-local")
+    ui.wait_until("box gone, and the inspector closed", |window, _, _| {
+        !is_visible(window, "machine-row-box") && !is_visible(window, "machine-inspector")
     });
     ui.cx.update(|cx| {
         let ids: Vec<String> = cx
@@ -215,9 +269,7 @@ fn each_machines_fields_are_named_after_it() {
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
-    ui.wait_until("this machine's fields", |window, _, _| {
-        is_visible(window, "machine-name-local")
-    });
+    inspect_machine(&mut ui, "local");
     ui.act(|window, _| {
         assert_named(
             window,

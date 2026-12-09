@@ -70,6 +70,36 @@ impl SessionList {
             .unwrap_or_else(|| MachineId::linked(daemon))
     }
 
+    /// The listed sessions on daemon `on`'s machine that sessions on daemon
+    /// `from`'s started, newest first, one row each: one that opens before
+    /// one only heard of. `resolve` says which daemon each machine rho-ui
+    /// reaches is; one seen through a link is its own. A session two
+    /// entries of one machine both list, as one added over ssh and over its
+    /// bridge, counts once.
+    pub fn started_on(
+        &self,
+        from: &DaemonId,
+        on: &DaemonId,
+        resolve: impl Fn(&MachineId) -> Option<DaemonId>,
+    ) -> Vec<&Row> {
+        let daemon_of = |machine: &MachineId| machine.linked_daemon().or_else(|| resolve(machine));
+        let mut started: Vec<&Row> = self
+            .rows()
+            .filter(|row| daemon_of(&row.id.machine).as_ref() == Some(on))
+            .filter(|row| {
+                row.parent
+                    .as_ref()
+                    .is_some_and(|parent| daemon_of(&parent.id.machine).as_ref() == Some(from))
+            })
+            .collect();
+        // One row per session: one that opens before one only heard of.
+        started.sort_by_key(|row| (row.only_heard(), Reverse(row.updated)));
+        let mut seen = HashSet::new();
+        started.retain(|row| seen.insert(&row.id.id));
+        started.sort_by_key(|row| Reverse(row.updated));
+        started
+    }
+
     /// The session `address` names, on the machine rho-ui knows its daemon
     /// as.
     pub(super) fn key(&self, address: &SessionAddress) -> SessionKey {
@@ -302,6 +332,75 @@ mod tests {
         list.remove_machine(&workstation());
         rebuild(&mut list, 30);
         assert_eq!(shown(&list), ["Build the Swift app"]);
+    }
+
+    /// The sessions one machine's started on another are found by daemon,
+    /// in that direction only, and once though the machine is added twice.
+    #[test]
+    fn the_sessions_one_machine_started_on_another() {
+        let mut list = SessionList::default();
+        list.set_daemon(&workstation(), Some(&daemon(1)));
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        list.set_saved(&workstation(), vec![lead()]);
+        list.set_saved(&mac(), vec![worker()]);
+        let again = MachineId::remote("mac-bridge");
+        let worker_again = SavedSession {
+            id: on(&again, "worker"),
+            ..worker()
+        };
+        // Only the entry the list keeps no daemon for lists this one.
+        let tester = SavedSession {
+            id: on(&again, "tester"),
+            updated: 25,
+            ..worker()
+        };
+        list.set_saved(&again, vec![worker_again, tester]);
+        rebuild(&mut list, 30);
+        let daemon_of = |machine: &MachineId| {
+            Some(if *machine == workstation() {
+                daemon(1)
+            } else {
+                daemon(2)
+            })
+        };
+        let started = list.started_on(&daemon(1), &daemon(2), daemon_of);
+        let ids: Vec<&str> = started.iter().map(|row| row.id.id.as_str()).collect();
+        assert_eq!(ids, ["tester", "worker"], "each once, through either entry");
+        assert!(
+            list.started_on(&daemon(2), &daemon(1), daemon_of)
+                .is_empty(),
+            "the mac started none"
+        );
+    }
+
+    /// Of two rows of one session, the one that opens is kept, though the
+    /// other, only heard of, is newer.
+    #[test]
+    fn a_session_started_elsewhere_keeps_the_row_that_opens() {
+        let mut list = SessionList::default();
+        list.set_daemon(&workstation(), Some(&daemon(1)));
+        list.set_saved(&workstation(), vec![lead()]);
+        list.set_saved(&mac(), vec![worker()]);
+        // The mac's daemon is known by its other entry, which doesn't list
+        // the worker: what the workstation heard is a row of its own.
+        let again = MachineId::remote("mac-bridge");
+        list.set_daemon(&again, Some(&daemon(2)));
+        let heard = RemoteSession {
+            updated: 40,
+            ..heard_worker(None)
+        };
+        list.set_remote(&workstation(), vec![heard]);
+        rebuild(&mut list, 50);
+        let resolve = |machine: &MachineId| {
+            Some(if *machine == workstation() {
+                daemon(1)
+            } else {
+                daemon(2)
+            })
+        };
+        let started = list.started_on(&daemon(1), &daemon(2), resolve);
+        let ids: Vec<SessionKey> = started.iter().map(|row| row.id.clone()).collect();
+        assert_eq!(ids, [on(&mac(), "worker")]);
     }
 
     /// The lead's daemon lists its worker on the mac while rho-ui can't

@@ -271,14 +271,13 @@ async fn mint(daemon: &Daemon) -> Result<(SharedString, qr::Modules, Vec<String>
 }
 
 impl SettingsView {
-    /// The toolbar's Pair device…, which pairs a device with the machine
-    /// the inspector shows.
-    pub(in super::super) fn pair_device_tool(cx: &mut Context<'_, Self>) -> impl IntoElement {
+    /// The toolbar's Pair device…, unlabelled, which pairs a device with
+    /// the machine the inspector shows.
+    pub(in super::super) fn pair_device_tool(cx: &mut Context<'_, Self>) -> Button {
         let view = cx.entity().downgrade();
         Button::new("machines-pair")
             .outline()
             .icon(Lucide::Smartphone)
-            .label("Pair device…")
             .on_click(move |_, _, cx| {
                 let _ = view.update(cx, Self::pair_shown_machine);
             })
@@ -288,10 +287,10 @@ impl SettingsView {
     /// machine, with a pairing for it, unless one still works there.
     fn pair_shown_machine(&mut self, cx: &mut Context<'_, Self>) {
         let machine = match &self.machines.inspected {
-            Inspected::Machine(id) => id.clone(),
-            Inspected::AddMachine | Inspected::Sync => MachineId::local(),
+            Some(Inspected::Machine(id)) => id.clone(),
+            _ => MachineId::local(),
         };
-        self.inspect(Inspected::Machine(machine.clone()), cx);
+        self.inspect(Some(Inspected::Machine(machine.clone())), cx);
         let now = (cx.background_executor().now(), SystemTime::now());
         let working = self
             .machines

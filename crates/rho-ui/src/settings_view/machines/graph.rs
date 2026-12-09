@@ -1,84 +1,70 @@
-//! The Machines page's graph, the other view of the machines beside the
-//! list: every machine the settings list is a node, with its icon, its
-//! name and how it is doing, as its row in the list says it, and the
-//! devices paired with it are its satellite. Selecting a machine, or its
-//! devices, shows the machine in the inspector, as picking its row does,
-//! so the two views share one selection. Machines aren't linked to each
-//! other yet, so the graph has no edges.
+//! The Machines page's graph, the default view once a machine's Rho links
+//! machines: every machine the settings list is a node, with its icon, its
+//! name and how it is doing, and the devices paired with it are its
+//! satellite. Each link between two machines is an edge, with a chip that
+//! says how it is doing and selects it ([`super::links`]); a machine linked
+//! with one in Rho UI that Rho UI doesn't have is a node of its own,
+//! outlined. The machines stand where [`spread`] puts them.
 //!
-//! The graph is a column beside the inspector, too narrow for a ring of
-//! cards around this machine: a card each side of it would cover it. So
-//! the cards stand in one column, this machine's first, each machine's
-//! devices on its left ([`place`]).
+//! Selecting a machine, or its devices, shows the machine in the
+//! inspector, as picking its row does, so the two views share one
+//! selection; selecting a link shows its grants. Dragging from one machine
+//! to another links them, after the Link dialog shows what the link will
+//! allow ([`super::link_dialog`]); a drop on a machine already linked
+//! shows that link, and one on empty canvas opens the dialog with the
+//! other machine still to pick.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    badge::Badge, h_flex, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, Sizable as _,
-    Size as IconSize,
+    badge::Badge, h_flex, scroll::ScrollableElement as _, tag::Tag, tooltip::Tooltip, v_flex,
+    ActiveTheme as _, Icon, Sizable as _, Size as IconSize,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, point, rems, AnyElement, App, ElementId, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Point, Rems, SharedString, Size,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity,
+    div, rems, size, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Rems, SharedString, Size, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window,
 };
-use rho_ui_core::PairedDevice;
+use rho_ui_core::{DaemonId, LinkPath, LinkState, PairedDevice};
 use rho_ui_widgets::graph::{
-    Graph, GraphModel, GraphState, ItemState, Layout, Node, Satellite, Selection, Side,
+    ConnectRole, ConnectTarget, Edge, Graph, GraphModel, ItemState, Layout, Node, Satellite,
+    Selection, Tone, Verdict,
 };
 
 use super::devices::{self, DeviceFields};
+use super::links::{machine_ids, Kept, Linked, Mesh};
 use super::list::{self, State};
-use super::{Inspected, SettingsView};
-use crate::machines::{Connection, MachineId, Machines, RemoteMachine};
+use super::spread::{spread, Spread};
+use super::{link_dialog, Inspected, SettingsView};
+use crate::machines::{MachineId, Machines, Presence};
 use crate::settings::Settings;
 use crate::time;
-
-/// A machine's card: its icon, and its name over how it is doing, 160 by
-/// 44 pixels, what the graph has beside room for its devices. The longest
-/// state, "Unreachable since 12:34", may not fit: its whole shows on hover.
-const CARD: Size<Rems> = Size {
-    width: rems(WIDTH.0 - DEVICE_ROOM.0),
-    height: rems(2.75),
-};
-
-/// The graph's width inside its padding. Its box is as wide as the list,
-/// so the inspector beside it stays put when the view changes.
-const WIDTH: Rems = rems(list::WIDTH.0 - 2. * PADDING.0);
-
-/// Room for a card's devices beside it: the graph widget's 1 rem between
-/// a node and its satellites, a satellite's default 1.875 rems across, and
-/// a little to spare.
-const DEVICE_ROOM: Rems = rems(3.);
-
-/// Between one card and the next, 16 pixels: ten machines, 600 pixels in
-/// all, fit beside the inspector in a 1000 pixel tall window.
-const APART: Rems = rems(1.);
 
 /// Between the graph's edge and the cards.
 const PADDING: Rems = rems(0.5);
 
-/// An item of the graph: a machine, or the devices paired with it. Its
-/// element ID is `machine-node-{machine}`, with `=devices` after it for
-/// the devices, inside the graph's own naming ([`Selection::element_id`]).
-/// `=` keeps them apart, as no host has one.
+/// How far a machine's devices reach out from its card, 46 pixels: the
+/// graph widget's 30-pixel satellite and the 16 pixels between it and
+/// the card.
+const SATELLITE_ROOM: Rems = rems(2.875);
+
+/// An item of the graph: a machine in Rho UI, the devices paired with one,
+/// or a machine linked with one that Rho UI doesn't have. Its element ID is
+/// `machine-node-{machine}`, with `=devices` after it for the devices, or
+/// `machine-peer-{daemon id}`, inside the graph's own naming
+/// ([`Selection::element_id`]). `=` keeps them apart, as no host has one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Item {
     /// A machine's card.
     Machine(MachineId),
     /// The devices paired with the machine, as one satellite.
     Devices(MachineId),
-}
-
-impl Item {
-    /// The machine the item is, or whose devices it is.
-    fn machine(&self) -> &MachineId {
-        match self {
-            Self::Machine(machine) | Self::Devices(machine) => machine,
-        }
-    }
+    /// A machine linked with one in Rho UI, which Rho UI doesn't have.
+    Peer(DaemonId),
 }
 
 impl From<Item> for ElementId {
@@ -86,6 +72,7 @@ impl From<Item> for ElementId {
         let name = match item {
             Item::Machine(machine) => format!("machine-node-{machine}"),
             Item::Devices(machine) => format!("machine-node-{machine}=devices"),
+            Item::Peer(daemon) => format!("machine-peer-{daemon}"),
         };
         Self::Name(name.into())
     }
@@ -97,26 +84,32 @@ pub(crate) fn element_id(item: Item) -> ElementId {
     Selection::Node(item).element_id()
 }
 
+/// The element ID of the chip of the link between `a` and `b`, in the
+/// graph's order, which tests find it by.
+#[cfg(test)]
+pub(crate) fn link_element_id(a: Item, b: Item) -> ElementId {
+    Selection::Edge(a, b).element_id()
+}
+
 impl SettingsView {
-    /// Shows the machines the settings list now in the graph, with the
-    /// devices last read of each, as after a machine came, went or was
-    /// renamed, or a read of its devices landed.
+    /// Shows the machines the settings list now in the graph, with their
+    /// links and the devices last read of each, as after a machine came,
+    /// went or was renamed, or a read of its links or devices landed.
     pub(super) fn sync_graph(&self, cx: &mut App) {
-        let model = model(&self.machines.devices, cx);
+        let mesh = self.mesh(cx);
+        let model = model(&mesh, &self.machines.devices, cx);
         self.machines
             .graph
             .update(cx, |state, cx| state.set_model(model, cx));
     }
 }
 
-/// A node for every machine the settings list, this machine first, each
-/// named as its row is to assistive technology, and a satellite for the
-/// devices last read of each that has any.
-fn model(devices: &DeviceFields, cx: &App) -> GraphModel<Item> {
-    let settings = cx.global::<Settings>();
-    let machines: Vec<MachineId> = std::iter::once(MachineId::local())
-        .chain(settings.machines.iter().map(RemoteMachine::id))
-        .collect();
+/// A node for every machine the settings list, this machine first, then
+/// one for each machine linked with them that Rho UI doesn't have; an
+/// edge for each link; and a satellite for the devices last read of each
+/// machine that has any.
+fn model(mesh: &Mesh, devices: &DeviceFields, cx: &App) -> GraphModel<Item> {
+    let machines = machine_ids(cx);
     let now = time::now_unix();
     let satellites = machines
         .iter()
@@ -140,97 +133,583 @@ fn model(devices: &DeviceFields, cx: &App) -> GraphModel<Item> {
             let label = list::spoken_label(&id, cx);
             Node::new(Item::Machine(id), label)
         })
+        .chain(
+            (mesh.peers.iter()).map(|(id, name)| Node::new(Item::Peer(id.clone()), name.clone())),
+        )
+        .collect();
+    let edges = mesh
+        .links
+        .iter()
+        .map(|link| {
+            let [a, b] = &link.ends;
+            let spoken = format!(
+                "{} and {}: {}",
+                item_label(a, mesh, cx),
+                item_label(b, mesh, cx),
+                chip_words(link, mesh, cx)
+            );
+            let edge = Edge::new(a.clone(), b.clone(), spoken);
+            match link.state() {
+                LinkState::Online { .. } => edge,
+                LinkState::Connecting | LinkState::Asleep { .. } => edge.dashed(),
+                _ => edge.dashed().tone(Tone::Danger),
+            }
+        })
         .collect();
     GraphModel {
         nodes,
-        edges: Vec::new(),
+        edges,
         satellites,
     }
 }
 
-/// The graph's column, as tall as what it stands beside: the graph of
-/// `state` in its middle, `picked` shown as the
-/// machine the inspector holds; selecting another, or its devices, shows
-/// the machine there. `machines` says how each is doing, and `devices`
-/// what each device is.
-pub(super) fn machine_graph(
-    state: &Entity<GraphState<Item>>,
-    machines: &Entity<Machines>,
-    picked: Option<&MachineId>,
-    devices: &DeviceFields,
+/// What the page calls `item`'s machine.
+pub(super) fn item_label(item: &Item, mesh: &Mesh, cx: &App) -> SharedString {
+    match item {
+        Item::Machine(id) | Item::Devices(id) => list::label(id, cx),
+        Item::Peer(daemon) => mesh.peers.iter().find(|(id, _)| id == daemon).map_or_else(
+            || daemon.to_string().into(),
+            |(_, name)| name.clone().into(),
+        ),
+    }
+}
+
+/// What a link's chip says: how it crosses the network and how far apart
+/// its ends are while it is up, else why it is down.
+pub(super) fn chip_words(link: &Linked, mesh: &Mesh, cx: &App) -> String {
+    // The end the state is about: the one Rho UI doesn't reach, as the
+    // other reports it.
+    let far = || {
+        let reached = link.reached_index().unwrap_or(0);
+        item_label(&link.ends[1 - reached], mesh, cx)
+    };
+    match link.state() {
+        LinkState::Online { rtt_ms, .. } => {
+            let path = match link.reached().and_then(|half| half.link.path) {
+                Some(LinkPath::Direct) => Some("Direct"),
+                Some(LinkPath::Relayed) => Some("Relayed"),
+                _ => None,
+            };
+            let rtt = rtt_ms.map(|ms| format!("{ms} ms"));
+            match (path, rtt) {
+                (Some(path), Some(rtt)) => format!("{path} · {rtt}"),
+                (Some(path), None) => path.to_owned(),
+                (None, Some(rtt)) => rtt,
+                (None, None) => "Online".to_owned(),
+            }
+        }
+        LinkState::Connecting => "Connecting".to_owned(),
+        LinkState::Asleep { .. } => format!("Waits for {}", far()),
+        LinkState::Unreachable { .. } => "Unreachable".to_owned(),
+        LinkState::NeedsUpdate { .. } => "Needs update".to_owned(),
+        LinkState::Unlinked { .. } => format!("Unlinked by {}", far()),
+        _ => "Unknown".to_owned(),
+    }
+}
+
+/// Whether a machine can take a link now, as a drag's target or source.
+#[derive(Clone, Debug)]
+enum Linkable {
+    Ready,
+    /// Rho UI doesn't reach it now.
+    Away,
+    /// Its Rho can't link machines.
+    TooOld,
+    /// Rho UI doesn't have it.
+    NotInRhoUi,
+}
+
+/// What a drag between machines may do, read once a frame.
+struct Rules {
+    mesh: Mesh,
+    linkable: HashMap<Item, (Linkable, SharedString)>,
+}
+
+impl Rules {
+    /// The rules for the page's machines, `ids`, and the machines `mesh`
+    /// knows of that the page doesn't.
+    fn new(view: &SettingsView, ids: &[MachineId], mesh: Mesh, cx: &App) -> Self {
+        let machines = view.machine_list.read(cx);
+        let linkable = ids
+            .iter()
+            .map(|id| {
+                let linkable = if view.machines.links.links_machines(id, cx) {
+                    Linkable::Ready
+                } else if list::state(machines, id, cx).online() {
+                    Linkable::TooOld
+                } else {
+                    Linkable::Away
+                };
+                (Item::Machine(id.clone()), (linkable, list::label(id, cx)))
+            })
+            .chain(mesh.peers.iter().map(|(id, name)| {
+                (
+                    Item::Peer(id.clone()),
+                    (Linkable::NotInRhoUi, name.clone().into()),
+                )
+            }))
+            .collect();
+        Self { mesh, linkable }
+    }
+
+    fn verdict(&self, from: &Item, to: &Item) -> Verdict {
+        if self.mesh.between(from, to).is_some() {
+            return Verdict::Allow;
+        }
+        let refuse = |words: String| Verdict::Refuse(words.into());
+        // One machine added twice, as over ssh and its bridge.
+        if let (Item::Machine(a), Item::Machine(b)) = (from, to) {
+            if self.mesh.same_machine(a, b) {
+                return refuse("Same machine".to_owned());
+            }
+        }
+        if let Some((linkable, name)) = self.linkable.get(from) {
+            match linkable {
+                Linkable::Ready => {}
+                Linkable::Away => return refuse(format!("Link when {name} is awake")),
+                Linkable::TooOld => return refuse(format!("Update Rho on {name} first")),
+                Linkable::NotInRhoUi => return refuse(format!("Add {name} to Rho UI first")),
+            }
+        }
+        match self.linkable.get(to) {
+            Some((Linkable::Ready, _)) => Verdict::Allow,
+            Some((Linkable::Away, name)) => refuse(format!("Link when {name} is awake")),
+            Some((Linkable::TooOld, _)) => refuse("Update Rho there first".to_owned()),
+            Some((Linkable::NotInRhoUi, name)) => refuse(format!("Add {name} to Rho UI first")),
+            None => refuse(String::new()),
+        }
+    }
+}
+
+/// A drag from `from` dropped on `target`: on a machine it links with,
+/// that link is selected; on another machine, or on the empty canvas to
+/// pick one, the Link dialog opens.
+fn connect(
+    rules: &Rules,
     view: &WeakEntity<SettingsView>,
+    from: &Item,
+    target: &ConnectTarget<Item>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Item::Machine(from_machine) = from else {
+        return;
+    };
+    // Selecting a link needs neither end awake.
+    if let ConnectTarget::Node(to) = target {
+        if let Some(link) = rules.mesh.between(from, to) {
+            let ends = link.ends.clone();
+            let _ = view.update(cx, |this, cx| {
+                this.inspect(Some(Inspected::Link(ends)), cx);
+            });
+            return;
+        }
+    }
+    // A machine that can't link opens nothing, even onto the empty canvas.
+    if !matches!(rules.linkable.get(from), Some((Linkable::Ready, _))) {
+        return;
+    }
+    let to = match target {
+        ConnectTarget::Node(to) => match to {
+            Item::Machine(to) => Some(to.clone()),
+            Item::Devices(_) | Item::Peer(_) => return,
+        },
+        ConnectTarget::Empty(_) => None,
+    };
+    link_dialog::open(view, Some(from_machine.clone()), to, window, cx);
+}
+
+/// Where `this` machine and the `others` go in `room`, inside its
+/// padding: see [`spread`]. A graph as short as its cards allow is
+/// `devices_room` taller.
+fn place(
+    this: &Item,
+    others: &[Item],
+    mesh: &Mesh,
+    room: Size<Rems>,
+    devices_room: Rems,
+) -> Spread<Item> {
+    let inner = |length: Rems| rems((length - PADDING * 2.).0.max(0.));
+    let spread_in = |height: Rems| {
+        spread(
+            this,
+            others,
+            // As the edges are drawn: a duplicate's card has none.
+            |a, b| mesh.links.iter().any(|link| link.joins(a, b)),
+            size(inner(room.width), height),
+        )
+    };
+    let least = spread_in(rems(0.)).canvas.height.0 + devices_room.0;
+    spread_in(rems(inner(room.height).0.max(least)))
+}
+
+/// The graph's box drawn, how tall it is, and how far down it what is
+/// selected starts.
+pub(super) struct Drawn {
+    pub(super) element: AnyElement,
+    pub(super) height: Rems,
+    pub(super) selected: Option<Rems>,
+}
+
+/// How far down the graph's box, with `placed`'s cards in it, `selection`
+/// starts: a machine's card, or above it its devices, which can go round
+/// it, where `has_devices`; a link, both its cards, as its chip sits
+/// between them, at the midpoint of their centres. The graph widget puts
+/// a card's top `spot` of the way down what its height leaves.
+fn selected_top(
+    placed: &Spread<Item>,
+    selection: &Selection<Item>,
+    has_devices: impl Fn(&Item) -> bool,
+) -> Option<Rems> {
+    let card_top = |item: &Item| {
+        let spot = placed.spots.get(item)?;
+        Some(PADDING.0 + spot.y * (placed.canvas.height.0 - placed.card.height.0))
+    };
+    let top = match selection {
+        Selection::Node(item) if has_devices(item) => card_top(item)? - SATELLITE_ROOM.0,
+        Selection::Node(item) => card_top(item)?,
+        Selection::Edge(a, b) => card_top(a)?.min(card_top(b)?),
+    };
+    Some(rems(top))
+}
+
+/// The graph's box in `room`, or as much more as its layout needs,
+/// scrolling across where that is wider: the graph of the page's machines
+/// in it, `selected` shown selected. Selecting a machine, its devices or
+/// a link shows it in the inspector; dragging from a machine links it.
+pub(super) fn machine_graph(
+    view: &SettingsView,
+    selected: Option<&Inspected>,
+    room: Size<Rems>,
+    entity: &WeakEntity<SettingsView>,
     cx: &App,
-) -> impl IntoElement {
-    let nodes = &state.read(cx).model().nodes;
-    let (places, height) = place(nodes.len().saturating_sub(1));
-    let spots: HashMap<Item, Point<f32>> = nodes
+) -> Drawn {
+    let state = &view.machines.graph;
+    let machines_entity = view.machine_list.clone();
+    let devices = &view.machines.devices;
+    let mesh = view.mesh(cx);
+    let ids = machine_ids(cx);
+    let this = Item::Machine(MachineId::local());
+    let mut others: Vec<Item> = ids
         .iter()
-        .map(|node| node.id.clone())
-        .zip(places)
+        .skip(1)
+        .map(|id| Item::Machine(id.clone()))
+        .chain(mesh.peers.iter().map(|(id, _)| Item::Peer(id.clone())))
         .collect();
-    let listed: HashMap<MachineId, Vec<PairedDevice>> = nodes
+    others.sort_by_key(|item| item_label(item, &mesh, cx).to_lowercase());
+    // Devices go round their machine's card, above or below it too.
+    let devices_room = if ids.iter().any(|id| !devices.listed(id).is_empty()) {
+        SATELLITE_ROOM * 2.
+    } else {
+        rems(0.)
+    };
+    let placed = place(&this, &others, &mesh, room, devices_room);
+    let canvas = size(
+        placed.canvas.width + PADDING * 2.,
+        placed.canvas.height + PADDING * 2.,
+    );
+    let any_mesh = view.machines.links.any_links_machines(cx);
+    let rules = Rc::new(Rules::new(view, &ids, mesh.clone(), cx));
+    let listed: HashMap<MachineId, Vec<PairedDevice>> = ids
         .iter()
-        .map(|node| {
-            let machine = node.id.machine();
-            (machine.clone(), devices.listed(machine).to_vec())
-        })
+        .map(|machine| (machine.clone(), devices.listed(machine).to_vec()))
         .collect();
-    let (machines, view) = (machines.clone(), view.clone());
-    let graph = Graph::new(state, Layout::Fixed(spots))
+    let selection = selected.and_then(|inspected| match inspected {
+        Inspected::Machine(id) => Some(Selection::Node(Item::Machine(id.clone()))),
+        Inspected::Peer(id) => Some(Selection::Node(Item::Peer(id.clone()))),
+        Inspected::Link([a, b]) => mesh
+            .between(a, b)
+            .map(|link| Selection::Edge(link.ends[0].clone(), link.ends[1].clone())),
+        Inspected::AddMachine | Inspected::Sync => None,
+    });
+    let has_devices = |item: &Item| match item {
+        Item::Machine(id) => !devices.listed(id).is_empty(),
+        Item::Devices(_) | Item::Peer(_) => false,
+    };
+    let selected_at = selection
+        .as_ref()
+        .and_then(|selection| selected_top(&placed, selection, has_devices));
+    let (render_rules, chip_mesh, connect_rules) =
+        (Rc::clone(&rules), Rc::new(mesh), Rc::clone(&rules));
+    let (select_view, connect_view) = (entity.clone(), entity.clone());
+    let graph = Graph::new(state, Layout::Fixed(placed.spots))
         .aria_label("Machines")
-        .node_size(CARD)
-        .selected(picked.map(|id| Selection::Node(Item::Machine(id.clone()))))
-        .satellite_side(Side::Left)
+        .node_size(placed.card)
+        .selected(selection)
         .render_node(move |item, state, _, cx| match item {
-            Item::Machine(id) => card(id, &state, machines.read(cx), cx),
+            Item::Machine(id) => {
+                let card = Card {
+                    id,
+                    item: &state,
+                    rules: &render_rules,
+                    any_mesh,
+                };
+                card.render(machines_entity.read(cx), cx)
+            }
+            Item::Peer(_) => peer_card(item, &state, &render_rules, cx),
             Item::Devices(id) => {
                 let paired = listed.get(id).map_or(&[][..], Vec::as_slice);
                 satellite(item, paired, cx)
             }
         })
+        .render_chip(move |edge, state, _, cx| chip(edge, &state, &chip_mesh, cx))
+        .can_connect(move |from, to, _| rules.verdict(from, to))
+        .on_connect(move |from, target, window, cx| {
+            connect(&connect_rules, &connect_view, from, target, window, cx);
+        })
         .on_select(move |selection, _, cx| {
-            if let Selection::Node(item) = selection {
-                let id = item.machine().clone();
-                let _ = view.update(cx, |this, cx| this.inspect(Inspected::Machine(id), cx));
-            }
+            let inspected = match selection {
+                Selection::Node(Item::Machine(id) | Item::Devices(id)) => {
+                    Inspected::Machine(id.clone())
+                }
+                Selection::Node(Item::Peer(id)) => Inspected::Peer(id.clone()),
+                Selection::Edge(a, b) => Inspected::Link([a.clone(), b.clone()]),
+            };
+            let _ = select_view.update(cx, |this, cx| this.inspect(Some(inspected), cx));
         });
-    v_flex()
+    Drawn {
+        element: framed(graph, canvas, room, cx),
+        height: canvas.height,
+        selected: selected_at,
+    }
+}
+
+/// The graph's box, `canvas` big, padding included, in `room`: scrolling
+/// across where it is wider.
+fn framed(graph: Graph<Item>, canvas: Size<Rems>, room: Size<Rems>, cx: &App) -> AnyElement {
+    let across = canvas.width.0 > room.width.0;
+    let column = v_flex()
         .id("machine-graph")
         .test_support()
-        .w(list::WIDTH)
+        .map(|column| {
+            if across {
+                column.w(canvas.width)
+            } else {
+                column.w_full()
+            }
+        })
+        .h(canvas.height)
         .flex_shrink_0()
-        .self_stretch()
-        .justify_center()
         .p(PADDING)
         .rounded(cx.theme().radius)
         .bg(cx.theme().tokens.group_box)
-        .child(div().w_full().h(height).child(graph))
-}
-
-/// Where this machine and each of `others` other machines go, top to
-/// bottom, and how tall that makes the graph: one column on the right,
-/// clear of the devices on the left, this machine first, the cards
-/// [`APART`].
-fn place(others: usize) -> (Vec<Point<f32>>, Rems) {
-    if others == 0 {
-        return (vec![point(1., 0.5)], CARD.height);
+        .child(div().size_full().child(graph));
+    if across {
+        h_flex()
+            .id("machine-graph-across")
+            .w_full()
+            .flex_shrink_0()
+            .overflow_x_scrollbar()
+            .child(column)
+            .into_any_element()
+    } else {
+        column.into_any_element()
     }
-    let spots = (0..=others)
-        .map(|row| point(1., count(row) / count(others)))
-        .collect();
-    let height = CARD.height.0 * count(others + 1) + APART.0 * count(others);
-    (spots, rems(height))
 }
 
-/// A count of machines as a float, far below where `f32` loses whole
-/// numbers.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "counts of machines on screen, far below 2^24"
-)]
-fn count(things: usize) -> f32 {
-    things as f32
+/// A link's chip: which ways it lets sessions be driven, and
+/// [`chip_words`]; in the ring colour while selected, the danger colour
+/// while it needs attention.
+fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let Some(link) = mesh.between(&edge.a, &edge.b) else {
+        return div().into_any_element();
+    };
+    let words = chip_words(link, mesh, cx);
+    let sessions = |index| match link.kept(index) {
+        Kept::Here { grant, .. } | Kept::Newer(grant) => grant.sessions,
+        Kept::Reported(grant) => grant.is_none_or(|grant| grant.sessions),
+    };
+    let icon = match link.state() {
+        LinkState::Asleep { .. } => Lucide::Moon,
+        _ => match (sessions(0), sessions(1)) {
+            // What end 1 keeps says what end 0 may do there, so end 0
+            // drives end 1 alone: the arrow points from 0 to 1.
+            (false, true) => Lucide::ArrowRight,
+            (true, false) => Lucide::ArrowLeft,
+            (true, true) => Lucide::ArrowLeftRight,
+            // Each may only see the other's sessions.
+            (false, false) => Lucide::Eye,
+        },
+    };
+    let color = match (state.selected, edge.tone) {
+        (true, _) => theme.ring,
+        (false, Tone::Danger) => theme.danger,
+        (false, _) => theme.muted_foreground,
+    };
+    let border = if state.selected || state.focused {
+        theme.ring
+    } else {
+        theme.border
+    };
+    Tag::custom(theme.background, color, border)
+        .small()
+        .cursor_pointer()
+        .child(
+            h_flex()
+                .gap_1()
+                .child(Icon::new(icon).xsmall())
+                .child(words),
+        )
+        .into_any_element()
+}
+
+/// A machine's card.
+struct Card<'a> {
+    id: &'a MachineId,
+    item: &'a ItemState,
+    rules: &'a Rules,
+    /// Whether a machine's Rho links machines, so one whose can't is
+    /// worth saying so of.
+    any_mesh: bool,
+}
+
+impl Card<'_> {
+    /// The card: the machine's icon, marked as its row marks it, and its
+    /// name over how it is doing. During a drag, a machine that can't take
+    /// the link says why instead, and one already linked says so.
+    fn render(self, machines: &Machines, cx: &App) -> AnyElement {
+        let Self {
+            id,
+            item,
+            rules,
+            any_mesh,
+        } = self;
+        let theme = cx.theme();
+        let state = list::state(machines, id, cx);
+        let this = Item::Machine(id.clone());
+        let asleep = matches!(state, State::Is(Presence::Asleep(_)));
+        let linkable = rules.linkable.get(&this).map(|(linkable, _)| linkable);
+        let (words, color): (Option<SharedString>, Hsla) = match &item.connect {
+            Some(ConnectRole::Target(Verdict::Refuse(why))) => {
+                (Some(why.clone()), theme.muted_foreground)
+            }
+            _ if state.online() && matches!(linkable, Some(Linkable::TooOld)) && any_mesh => {
+                (Some("Update Rho to link".into()), theme.warning)
+            }
+            _ if state.online() && id.is_local() => {
+                (Some("This machine".into()), state.text_color(cx))
+            }
+            _ => (state.words().map(Into::into), state.text_color(cx)),
+        };
+        let dimmed = matches!(item.connect, Some(ConnectRole::Target(Verdict::Refuse(_))));
+        let icon = cx.global::<Settings>().icon(id);
+        let mark = if asleep {
+            Badge::new()
+                .icon(Lucide::Moon)
+                .color(theme.muted_foreground)
+                .child(Icon::new(icon).with_size(IconSize::Medium))
+                .into_any_element()
+        } else {
+            icon.with_status(IconSize::Medium, state.color(cx))
+                .into_any_element()
+        };
+        frame(item, Border::Solid, cx)
+            .when(dimmed, |card| card.opacity(0.5))
+            .child(mark)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(asleep, |name| name.text_color(theme.muted_foreground))
+                            .child(list::label(id, cx)),
+                    )
+                    .children(words.map(|words| status(id.as_str(), words, color))),
+            )
+            .into_any_element()
+    }
+}
+
+/// A card's status line, `words` in `color`, whose whole shows on hover.
+fn status(id: &str, words: SharedString, color: Hsla) -> impl IntoElement {
+    let tip = words.clone();
+    div()
+        .id(SharedString::from(format!("machine-node-state-{id}")))
+        .test_support()
+        .aria_label(words.clone())
+        .truncate()
+        .text_xs()
+        .text_color(color)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(words)
+}
+
+/// How a card's border is drawn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Border {
+    Solid,
+    /// For a machine Rho UI doesn't have.
+    Dashed,
+}
+
+/// The box every card is: bordered, in the ring colour while selected or
+/// focused, `border` drawn so.
+fn frame(item: &ItemState, border_style: Border, cx: &App) -> gpui_kit::Div {
+    let dashed = border_style == Border::Dashed;
+    let theme = cx.theme();
+    let border = if item.selected || item.focused {
+        theme.ring
+    } else {
+        theme.border
+    };
+    h_flex()
+        .size_full()
+        .px_2()
+        .gap_2()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(border)
+        .when(dashed, gpui_kit::Styled::border_dashed)
+        .when(!dashed, |card| card.bg(theme.background))
+        .when(item.selected, |card| card.bg(theme.secondary))
+        .when(!item.selected, |card| {
+            card.hover(|style| style.bg(theme.secondary_hover))
+        })
+        .cursor_pointer()
+}
+
+/// The card of a machine linked with one in Rho UI, which Rho UI doesn't
+/// have: its name, said so, outlined.
+fn peer_card(item: &Item, state: &ItemState, rules: &Rules, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let name = rules
+        .linkable
+        .get(item)
+        .map_or_else(SharedString::default, |(_, name)| name.clone());
+    let Item::Peer(daemon) = item else {
+        return div().into_any_element();
+    };
+    frame(state, Border::Dashed, cx)
+        .child(Icon::new(Lucide::Server).text_color(theme.muted_foreground))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name),
+                )
+                .child(status(
+                    &format!("peer-{daemon}"),
+                    "Not in Rho UI".into(),
+                    theme.muted_foreground,
+                )),
+        )
+        .into_any_element()
+}
+
+/// `since`, a Unix time, as the page says a time: today's time, or an
+/// earlier day's date.
+pub(super) fn clock(since: u64) -> String {
+    time::day_of(web_time::UNIX_EPOCH + web_time::Duration::from_secs(since))
 }
 
 /// The satellite `item` of a machine's `paired` devices: the device's
@@ -278,65 +757,5 @@ fn satellite(item: &Item, paired: &[PairedDevice], cx: &App) -> AnyElement {
         .cursor_pointer()
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .child(mark)
-        .into_any_element()
-}
-
-/// Machine `id`'s card: its icon, marked as its row marks it, and its name
-/// over how it is doing, if the page knows. This machine says so while it
-/// is online, which its mark says too: the card has no room for both.
-fn card(id: &MachineId, item: &ItemState, machines: &Machines, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let state = list::state(machines, id);
-    let words: Option<SharedString> = match state {
-        State::Link(Connection::Connected) if id.is_local() => Some("This machine".into()),
-        _ => state.words().map(Into::into),
-    };
-    let border = if item.selected || item.focused {
-        theme.ring
-    } else {
-        theme.border
-    };
-    h_flex()
-        .size_full()
-        .px_2()
-        .gap_2()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
-        .bg(theme.background)
-        .when(item.selected, |card| card.bg(theme.secondary))
-        .when(!item.selected, |card| {
-            card.hover(|style| style.bg(theme.secondary_hover))
-        })
-        .cursor_pointer()
-        .child(
-            cx.global::<Settings>()
-                .icon(id)
-                .with_status(IconSize::Medium, state.color(cx)),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(list::label(id, cx)),
-                )
-                .children(words.map(|words| {
-                    let tip = words.clone();
-                    div()
-                        .id(SharedString::from(format!("machine-node-state-{id}")))
-                        .test_support()
-                        .aria_label(words.clone())
-                        .truncate()
-                        .text_xs()
-                        .text_color(state.text_color(cx))
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .child(words)
-                })),
-        )
         .into_any_element()
 }

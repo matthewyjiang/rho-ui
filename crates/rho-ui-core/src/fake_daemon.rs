@@ -350,6 +350,9 @@
 //!   as `fake_daemon/devices.rs` says, and refuse each as
 //!   `BridgeNotSetUp` until one is. With [`Script::devices`]
 //!   [`DeviceMethods::Missing`] each answers `MethodNotFound`.
+//! - `rho/mesh/*` link this daemon's machine with another fake daemon's,
+//!   as `fake_daemon/mesh.rs` says, once [`Script::mesh`] is
+//!   [`MeshMethods::Served`].
 //! - [`FakeDaemon::replaying`] serves sessions a real rho daemon sent, as
 //!   [`Recorder`] recorded them, in place of the sessions above, and
 //!   reports that daemon's version (`fake_daemon/recorded.rs`).
@@ -470,6 +473,7 @@ pub use mcp::{
     MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
 };
 pub use mcp_probe::{Probed, PROBE_TOOLS};
+pub use mesh::MeshMethods;
 pub use model_handoff::{NextHandoff, HANDOFF_SUMMARY};
 pub use models::OLLAMA_ADDRESS;
 pub use origins::{Delivered, LEAD_CARDS};
@@ -779,6 +783,8 @@ pub struct Script {
     /// Whether the daemon lists agents and edits their files, or is from
     /// before that.
     pub agents: AgentMethods,
+    /// Whether the daemon links machines, or is from before that.
+    pub mesh: MeshMethods,
 }
 
 /// Whether "old" ends with a turn of big tool output.
@@ -4270,7 +4276,7 @@ impl State {
             plugins: FakePlugins::new(&script),
             agents: agents::FakeAgents::new(&script),
             devices: devices::FakeDevices::new(script.devices, script.host),
-            mesh: mesh::FakeMesh::default(),
+            mesh: mesh::FakeMesh::new(script.mesh),
             restart_at_prompt: false,
             version: match script.host {
                 HostMethods::Served | HostMethods::ShellAlone => "9.9.9",

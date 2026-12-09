@@ -1037,10 +1037,6 @@ impl Service for Fake {
         self.lock().hellos += 1;
     }
 
-    fn identity(&self) -> Option<rho_protocol::DaemonIdentity> {
-        self.lock().mesh.identity.clone()
-    }
-
     fn skewed(&self, _: &ClientInfo, _: &BuildId) -> RestartCost {
         self.lock().skew.unwrap_or(RestartCost {
             in_progress: 0,
@@ -1105,9 +1101,6 @@ impl Service for Fake {
         }
         features.insert(DaemonFeature::MessageOrigins);
         features.insert(DaemonFeature::SessionSeen);
-        if state.mesh.identity.is_some() {
-            features.insert(DaemonFeature::Mesh);
-        }
         if state.ended_work == super::ended::EndedWork::Kept {
             features.insert(DaemonFeature::EndedBackground);
         }
@@ -1135,7 +1128,14 @@ impl Service for Fake {
             features.insert(DaemonFeature::Devices);
             features.insert(DaemonFeature::DevicesInBridgeStore);
         }
+        if state.mesh.identity().is_some() {
+            features.insert(DaemonFeature::Mesh);
+        }
         features
+    }
+
+    fn identity(&self) -> Option<rho_protocol::DaemonIdentity> {
+        self.lock().mesh.identity()
     }
 
     fn host(&self) -> &impl rho_protocol::HostService {

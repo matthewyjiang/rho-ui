@@ -78,7 +78,7 @@ use agents::AgentsFields;
 use configured::ConfiguredFields;
 pub(crate) use machines::MachinesView;
 #[cfg(test)]
-pub(crate) use machines::{graph_element_id, GraphItem};
+pub(crate) use machines::{graph_element_id, graph_link_element_id, GraphItem};
 use machines::{MachineFields, SyncFields};
 use providers::ProvidersFields;
 use rho::RhoFields;
@@ -116,24 +116,29 @@ pub(crate) fn open(app: AppState, window: &mut Window, cx: &mut App) {
     }
     app.installs.update(cx, Installs::check_bridges);
     let view = cx.new(|cx| SettingsView::new(app, window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let view = view.clone();
         dialog
             .entrance(DialogEntrance::Fade)
             .centered()
-            .w(dialog_size(window).width)
+            .w(dialog_size(window, cx).width)
             .p_0()
             .content(move |content, _, _| content.min_h_0().child(view.clone()))
     });
 }
 
 /// The dialog's size in `window`: [`VIEWPORT_SHARE`] of it, within the rem
-/// bounds above. Kit rebuilds the dialog every frame, so it follows a resize.
-pub(super) fn dialog_size(window: &Window) -> Size<Pixels> {
+/// bounds above, and no wider than Kit's dialog lets it be, the window's
+/// frame less the dialog's margin on each side. Kit rebuilds the dialog
+/// every frame, so it follows a resize.
+pub(super) fn dialog_size(window: &Window, cx: &App) -> Size<Pixels> {
     let rem = window.rem_size();
     let viewport = window.viewport_size();
+    let frame = gpui_kit::component::window_paddings(window);
+    let room = viewport.width - frame.left - frame.right - cx.theme().spacing_tokens().lg * 2.;
+    let width = (viewport.width * VIEWPORT_SHARE).clamp(rem * MIN_WIDTH_REMS, rem * MAX_WIDTH_REMS);
     size(
-        (viewport.width * VIEWPORT_SHARE).clamp(rem * MIN_WIDTH_REMS, rem * MAX_WIDTH_REMS),
+        width.min(room.max(Pixels::ZERO)),
         (viewport.height * VIEWPORT_SHARE).max(rem * MIN_HEIGHT_REMS),
     )
 }
@@ -293,7 +298,7 @@ impl SettingsView {
             ui_font,
             code_font,
             agents,
-            machines: MachineFields::new(&rho_settings, window, cx),
+            machines: MachineFields::new(&rho_settings, &machines, &sidebar, window, cx),
             configured: ConfiguredFields::new(
                 &machines,
                 configured,
@@ -790,7 +795,7 @@ impl Render for SettingsView {
         div()
             .id("settings-view")
             .test_support()
-            .h(dialog_size(window).height)
+            .h(dialog_size(window, cx).height)
             .min_h_0()
             .child(
                 SettingsPanel::new("settings")

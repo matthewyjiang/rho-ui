@@ -10,28 +10,94 @@ use rho_ui_core::{
     fake_daemon::{
         surface::{FORM_SURFACE, REFUSED_EVENT},
         tree_start, tree_turn, AgentMethods, Answers, Delivered, DeviceMethods, FakeDaemon,
-        NextHandoff, Pose, PullRequestMethods, ReportMethod, Script, SessionLists, Started,
-        TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH, LOGIN_AUTH, LOGIN_URL,
+        MeshMethods, NextHandoff, Pose, PullRequestMethods, ReportMethod, Script, SessionLists,
+        Started, TreeChange, TuiJob, BROWSE_URL, HANDOFF_SUMMARY, KEY_AUTH, LOGIN_AUTH, LOGIN_URL,
         OTHER_KEY_AUTH, TUI_SESSION,
     },
+    link_machines,
     surface::{Node, SurfaceStore},
     AgentError, AgentSettings, Answer, Answered, Attachment, AuthStatus, BackgroundKind,
     BackgroundStatus, BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch,
     BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
-    DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, Entry, Form, HandoffState,
-    Image, ImageFormat, JobActivity, LoginOutcome, ModelRef, NewSessionMark, OptionChange, Origin,
-    PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId, ReportError, RestartCost,
-    RewoundConversation, RhoNotice, RunState, Runtime, Session, SessionCompactionReport,
-    SessionContextReport, SessionHooksReport, SessionId, SessionMark, SessionSummary, StartedMode,
-    StartedSessionChange, StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError,
-    TreeNodeId, Unsteered, VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
+    DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, Entry, Form, Grant,
+    HandoffState, Image, ImageFormat, JobActivity, LinkSide, LoginOutcome, MeshError, ModelRef,
+    NewSessionMark, OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError,
+    PullRequestId, ReportError, RestartCost, RewoundConversation, RhoNotice, RunState, Runtime,
+    Session, SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId,
+    SessionMark, SessionSummary, StartedMode, StartedSessionChange, StartedSessionDefaults,
+    SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict,
+    MAX_PROMPT_ATTACHMENT_BYTES,
 };
+use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
 
 async fn connect(fake: &FakeDaemon) -> (Daemon, DaemonEvents) {
     Daemon::connect(fake.target())
         .await
         .expect("the fake daemon answers the handshake")
+}
+
+/// Two machines linked already aren't linked again, nor one machine with
+/// itself, which would give a new link's grant: whatever the page last
+/// read of them.
+#[test]
+fn linking_linked_machines_again_keeps_their_grants() {
+    let linking = || Script {
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    };
+    let (workstation, mac) = (FakeDaemon::start(linking()), FakeDaemon::start(linking()));
+    workstation.link_with(&mac);
+    block_on(async {
+        let (from, _from_events) = connect(&workstation).await;
+        let (to, _to_events) = connect(&mac).await;
+        let narrow = Grant {
+            sessions: false,
+            ..Grant::default()
+        };
+        let peer = to.links().await.expect("mac lists its links")[0]
+            .name
+            .clone();
+        to.set_grant(&peer, &narrow).await.expect("mac keeps it");
+        let again = link_machines(&from, &to).await.expect_err("linked already");
+        assert_eq!(
+            (again.side, again.error),
+            (LinkSide::To, MeshError::AlreadyLinked)
+        );
+        assert_eq!(mac.grant_to(&workstation), Some(narrow));
+        let (again_to, _events) = connect(&mac).await;
+        let itself = link_machines(&to, &again_to)
+            .await
+            .expect_err("one machine");
+        assert_eq!(itself.error, MeshError::SameMachine);
+    });
+}
+
+/// A link one machine still keeps after the other unlinked it, as while
+/// they were apart, counts: linking again would reset what it allows.
+#[test]
+fn a_half_kept_link_counts_as_linked() {
+    let linking = || Script {
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    };
+    let (workstation, mac) = (FakeDaemon::start(linking()), FakeDaemon::start(linking()));
+    let mac_is = DaemonIdentity::new(mac.daemon_id(), mac.machine_name());
+    let online = LinkState::Online {
+        since: 0,
+        rtt_ms: None,
+    };
+    workstation.set_links(vec![(mac_is, online)]);
+    block_on(async {
+        let (from, _from_events) = connect(&workstation).await;
+        let (to, _to_events) = connect(&mac).await;
+        let again = link_machines(&from, &to).await.expect_err("half linked");
+        assert_eq!(
+            (again.side, again.error),
+            (LinkSide::From, MeshError::AlreadyLinked)
+        );
+        assert_eq!(mac.grant_to(&workstation), None, "nothing linked");
+    });
 }
 
 /// The next event, failing the test instead of hanging.

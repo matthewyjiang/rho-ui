@@ -27,6 +27,7 @@ use crate::{forge::CliPaths, machine_icon::MachineIcon};
 
 pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 
+mod links;
 mod presence;
 pub(crate) use presence::{moon, KnownDaemons, Presence};
 
@@ -605,6 +606,9 @@ pub(crate) struct Machines {
     /// What each connected machine's daemon says of the machines linked
     /// with it ([`Self::set_links`]).
     links: HashMap<MachineId, Vec<MachineLink>>,
+    /// The reads of each machine's links running ([`Self::read_links`]),
+    /// and the grant changes asked of it ([`Self::set_grant`]).
+    work: HashMap<MachineId, links::LinkWork>,
 }
 
 impl EventEmitter<DaemonAction> for Machines {}
@@ -680,8 +684,9 @@ impl Machines {
             )
             .collect();
         let list = &self.list;
-        self.links
-            .retain(|id, _| list.iter().any(|entry| entry.machine.id == *id));
+        let kept = |id: &MachineId| list.iter().any(|entry| entry.machine.id == *id);
+        self.links.retain(|id, _| kept(id));
+        self.work.retain(|id, _| kept(id));
     }
 
     pub(crate) fn get(&self, id: &MachineId) -> Option<&Machine> {

@@ -49,7 +49,7 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
-        let head = head(id, machines, cx);
+        let head = head(id, machines, self.machine_menu(id, cx), cx);
         let shown = if id.is_local() {
             Shown::Local
         } else {
@@ -123,15 +123,16 @@ impl SettingsView {
 }
 
 /// Machine `id`'s icon and name, with how it is doing and how it is
-/// reached under them, as its row in the list says.
-fn head(id: &MachineId, machines: &Machines, cx: &App) -> AnyElement {
+/// reached under them, as its row in the list says it, then its `menu`.
+fn head(id: &MachineId, machines: &Machines, menu: Option<AnyElement>, cx: &App) -> AnyElement {
     let who = h_flex()
         .w_full()
+        .pr_8()
         .gap_3()
         .child(
             cx.global::<Settings>()
                 .icon(id)
-                .with_status(Size::Large, list::state(machines, id).color(cx)),
+                .with_status(Size::Large, list::state(machines, id, cx).color(cx)),
         )
         .child(
             v_flex()
@@ -146,7 +147,8 @@ fn head(id: &MachineId, machines: &Machines, cx: &App) -> AnyElement {
                         .child(list::label(id, cx)),
                 )
                 .child(list::state_line(id, machines, "machine-head-state", cx)),
-        );
+        )
+        .children(menu.map(|menu| div().ml_auto().child(menu)));
     section(
         SharedString::from(format!("machine-head-{id}")),
         None,
