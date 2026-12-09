@@ -1,0 +1,34 @@
+<!doctype html>
+<!-- "Working with a turn" (guide/turns) was split into these pages. Each
+     link's id is the old section's anchor, so /guide/turns#going-back goes
+     to the page that section became; check-urls verifies every link. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Working with a turn has moved</title>
+<meta name="robots" content="noindex">
+<noscript><meta http-equiv="refresh" content="0; url=steering"></noscript>
+</head>
+<body>
+<p>This page was split into:</p>
+<ul>
+<li><a id="steering" href="steering">Steering a turn</a></li>
+<li><a id="going-back" href="branches">Edit, retry and branches</a></li>
+<li><a id="questions-with-a-deadline" href="questions">Questions with a timeout</a></li>
+<li><a id="secrets-for-mcp-servers" href="mcp-keys">MCP server keys</a></li>
+<li><a id="background-work" href="background-work">Background work</a></li>
+<li><a id="other-sessions" href="sessions#a-session-s-agents">A session's agents</a></li>
+<li><a id="signing-in" href="settings#providers">Providers</a></li>
+<li><a id="switching-models" href="switching-models">Switching models</a></li>
+<li><a id="replies" href="replies">Images, diagrams and forms</a></li>
+<li><a id="times" href="replies">Images, diagrams and forms</a></li>
+<li><a id="cards-between-replies" href="sessions#a-session-s-agents">A session's agents</a></li>
+<li><a id="forms" href="replies">Images, diagrams and forms</a></li>
+</ul>
+<!-- After the links, so they exist when it looks for the anchor's. -->
+<script>
+const link = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+location.replace(link ? link.href : 'steering');
+</script>
+</body>
+</html>

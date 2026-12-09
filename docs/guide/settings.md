@@ -53,6 +53,7 @@ Sign-ins belong to each machine's Rho, and reach its sessions at once.
 - **Keys from the environment**, such as `ANTHROPIC_API_KEY`, count as signed in but can't be changed or signed out here. The page names the variable.
 - **Account logins on a remote machine** use a device code, which works from any browser, where the provider offers one.
 - **Sign-ins made in a terminal** show the next time the page opens.
+- **A sign-out made elsewhere** shows only once a turn fails because of it. A session whose model isn't signed in still opens, and a message sent before you sign in fails, saying why.
 - **Model lists** are fetched from each provider when you sign in, so a model released later doesn't show anywhere until you refresh them, from **Models** here or from a model search that finds nothing. A refresh uses the sign-ins of the machine it runs on and also reloads the models.dev catalog of model names and limits. When a provider's fetch fails, Rho keeps the list it had.
 - **The credential store** is the OS keyring or a file in Rho's home, and the page can switch it. A daemon started over ssh often can't reach the Secret Service on Linux, so a remote machine may need the file store. `RHO_CREDENTIAL_STORE` in Rho's environment overrides the choice, and the page then shows the store without a picker.
 
