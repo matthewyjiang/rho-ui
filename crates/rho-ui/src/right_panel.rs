@@ -15,14 +15,14 @@
 //! sessions it started, and a lead's pull requests below them. Brief is a
 //! lead's alone ([`rho_ui_core::Kind`]): its `brief.md`. Context shows how full the session's
 //! context window is and what fills it, and opens from the context ring in
-//! its composer too ([`RightPanel::show_context`]). Browser shows the
+//! its composer ([`RightPanel::show_context`]). Browser shows the
 //! session's browser as its agent drives it, and opens by itself the first
 //! time the browser runs ([`RightPanel::offer_browser`]). Hooks shows the hooks
 //! the session runs and reloads them. History shows the session's
 //! conversation tree, and moves along it. With none open, the panel lists the
 //! work surfaces (Files, Browser, Changes, Terminal, Side chat), under a
 //! lead's own Agents and Brief, and + in the header offers those not open;
-//! the title bar's ⋯ menu opens the rest ([`Surface::in_menu`]). Each
+//! the title bar's ⋯ menu opens the rest but Context ([`Surface::in_menu`]). Each
 //! session has its own tabs ([`TabSet`]): switching sessions switches
 //! tabs, and a session's first time on screen it has none, but a lead's
 //! has Agents and Brief, Agents showing. Any other session's Agents opens
@@ -165,7 +165,7 @@ pub(crate) enum Surface {
 
 impl Surface {
     /// Every surface, in the order the panel and the ⋯ menu list them: a
-    /// lead's own, then the work surfaces, then the menu's.
+    /// lead's own, then the work surfaces, then the rest.
     const ALL: [Surface; 12] = [
         Surface::Agents,
         Surface::Brief,
@@ -181,13 +181,15 @@ impl Surface {
         Surface::Hooks,
     ];
 
-    /// Where a session of `kind` offers the surface: `None` where it has
-    /// none, as Brief for any session but a lead.
+    /// Where a session of `kind` offers the surface: `None` where neither
+    /// the panel nor the ⋯ menu does, as Brief for any session but a lead,
+    /// and Context, which the composer's context ring opens.
     fn home(self, kind: Kind) -> Option<Home> {
         let lead = kind == Kind::Lead;
         match self {
             Surface::Agents if lead => Some(Home::Lead),
             Surface::Brief => lead.then_some(Home::Lead),
+            Surface::Context => None,
             Surface::Files
             | Surface::Browser
             | Surface::Diff
@@ -196,14 +198,13 @@ impl Surface {
             Surface::Agents
             | Surface::PullRequest
             | Surface::Background
-            | Surface::Context
             | Surface::History
             | Surface::Hooks => Some(Home::Menu),
         }
     }
 
-    /// The surfaces the title bar's ⋯ menu opens for a session of
-    /// `kind` ([`Home::Menu`]).
+    /// The surfaces the title bar's ⋯ menu may open for a session of
+    /// `kind` ([`Home::Menu`]), as far as the session has them.
     pub(crate) fn in_menu(kind: Kind) -> impl Iterator<Item = Surface> {
         Self::ALL
             .into_iter()
@@ -860,9 +861,7 @@ impl RightPanel {
             .iter()
             .filter(|(_, set)| !set.agents_offered)
             .map(|(key, set)| (key, set.kind.unwrap_or(Kind::Session)))
-            .filter(|(key, kind)| {
-                *kind == Kind::Lead || sidebar.list().children_of(key).next().is_some()
-            })
+            .filter(|(key, kind)| *kind == Kind::Lead || sidebar.list().has_children(key))
             .map(|(key, kind)| (key.clone(), kind))
             .collect();
         if due.is_empty() {

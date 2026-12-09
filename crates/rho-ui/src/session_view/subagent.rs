@@ -340,6 +340,6 @@ impl SessionView {
                         .child("Message it once its run ends"),
                 )
             })
-            .children(self.usage_ring(cx))
+            .child(self.usage_ring(cx))
     }
 }

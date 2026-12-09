@@ -29,10 +29,11 @@ fn wait_for_rows(ui: &mut Harness, what: &str, ids: &[String]) {
 
 /// A session that isn't a lead opens Agents by itself with its first agent,
 /// counting them in its tab: a subagent and a session it started on Claude
-/// Code, each with what it runs in. A subagent whose run ends folds away
-/// behind "Finished · 1", and leaves the panel's Background tab, which
-/// keeps only processes and workflows. Once the user closes Agents, it
-/// stays closed.
+/// Code, each with what it runs in, and its ⋯ menu offers Agents, but not
+/// Background work for a subagent. A subagent whose run ends folds away
+/// behind "Finished · 1", and stays out of the panel's Background tab,
+/// which keeps only processes and workflows. Once the user closes Agents,
+/// it stays closed.
 #[test]
 fn a_sessions_agents_open_with_its_first_agent() {
     let mut ui = Harness::start("agents-tab", Script::default());
@@ -60,6 +61,21 @@ fn a_sessions_agents_open_with_its_first_agent() {
     let runtime = format!("{}-runtime", agent_row(AGENTS_SESSION));
     ui.act(|window, _| assert!(is_visible(window, runtime), "Claude Code's mark"));
     ui.shot("working");
+    // Its ⋯ menu offers Agents now, and its running subagent isn't
+    // background work there.
+    ui.click("session-menu");
+    ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
+    ui.act(|window, _| {
+        let labels = menu_labels(window);
+        assert!(labels.iter().any(|label| label == "Agents"), "{labels:?}");
+        assert!(
+            !labels
+                .iter()
+                .any(|label| label.starts_with("Background work")),
+            "{labels:?}"
+        );
+    });
+    ui.act(|window, cx| window.press("escape", cx));
 
     ui.fake().finish_subagent(&parent);
     ui.wait_for_label("agents-finished", "Finished · 1");
@@ -68,7 +84,13 @@ fn a_sessions_agents_open_with_its_first_agent() {
     });
     ui.shot("finished");
 
-    open_from_menu(&mut ui, "Background work");
+    // A workflow brings Background work to the menu; the ended subagent
+    // stays out of its tab.
+    ui.fake().start_workflow(&parent);
+    ui.wait_until("the workflow", |window, _, _| {
+        is_visible(window, "background-0")
+    });
+    open_from_menu(&mut ui, "Background work · 1 running");
     let ended = ui.session().ended_background().to_vec();
     assert!(
         ended

@@ -7,9 +7,10 @@ use gpui_kit::{Bounds, Pixels};
 
 use super::*;
 
-/// The elements that may change: the reasoning levels, and the model
-/// button that names the level.
-const CHANGING: [&str; 2] = ["config-reasoning", "config-panel"];
+/// The elements that may change: the reasoning levels, the model button
+/// that names the level, and the context ring beside it, which moves as
+/// the button's label changes width.
+const CHANGING: [&str; 3] = ["config-reasoning", "config-panel", "composer-usage"];
 
 /// What is on screen: every element shown but those in [`CHANGING`], by
 /// its path, with what it says of itself; and the box each of those fills

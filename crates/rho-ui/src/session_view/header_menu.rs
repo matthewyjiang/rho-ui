@@ -1,6 +1,7 @@
 //! The title bar's ⋯ menu: the surfaces the right panel doesn't list
-//! for the session ([`Surface::in_menu`]), and below them its projects or
-//! added directories, whose list ([`AddedDirs`]) opens under the button.
+//! for the session ([`Surface::in_menu`]), Agents and Background work only
+//! while it has some, and below them its projects or added directories,
+//! whose list ([`AddedDirs`]) opens under the button.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -10,12 +11,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, Anchor, AnyElement, App, ClickEvent, Context, IntoElement, ParentElement as _,
-    Styled as _, WeakEntity, Window,
+    SharedString, Styled as _, WeakEntity, Window,
 };
 
-use rho_ui_core::Kind;
+use rho_ui_core::{BackgroundStatus, Kind};
 
-use super::{SessionEvent, SessionView};
+use super::{listed_background, SessionEvent, SessionView};
 use crate::{
     added_dirs::AddedDirs,
     design::CHROME,
@@ -26,10 +27,7 @@ impl SessionView {
     /// The ⋯ button at the header's right, the menu it opens, and the
     /// added directories' list, which hangs from its corner.
     pub(super) fn render_header_menu(&self, cx: &Context<'_, Self>) -> AnyElement {
-        let kind = self.own_kind().unwrap_or(Kind::Session);
-        let surfaces: Vec<Surface> = Surface::in_menu(kind)
-            .filter(|&surface| self.lacks(surface).is_none())
-            .collect();
+        let surfaces = self.menu_surfaces();
         let dirs = self
             .added_dirs
             .read(cx)
@@ -57,6 +55,38 @@ impl SessionView {
             )
             .into_any_element()
     }
+
+    /// The menu's surfaces that the session's runtime serves, each with
+    /// what its item says ([`Self::menu_label`]).
+    fn menu_surfaces(&self) -> Vec<(Surface, SharedString)> {
+        let kind = self.own_kind().unwrap_or(Kind::Session);
+        Surface::in_menu(kind)
+            .filter(|&surface| self.lacks(surface).is_none())
+            .filter_map(|surface| Some((surface, self.menu_label(surface)?)))
+            .collect()
+    }
+
+    /// What `surface`'s item says, or `None` while the session has none
+    /// of it: Agents only once the sidebar lists a child of the session,
+    /// and Background work only while some runs or ended without the model
+    /// given its result yet, saying how many run.
+    fn menu_label(&self, surface: Surface) -> Option<SharedString> {
+        match surface {
+            Surface::Agents if !self.has_children => None,
+            Surface::Background => {
+                let mut work = listed_background(self.session.background()).peekable();
+                work.peek()?;
+                let running = work
+                    .filter(|work| work.status() == BackgroundStatus::Running)
+                    .count();
+                Some(match running {
+                    0 => surface.label().into(),
+                    n => format!("{} · {n} running", surface.label()).into(),
+                })
+            }
+            _ => Some(surface.label().into()),
+        }
+    }
 }
 
 /// The menu's items: `surfaces`, each opening in the right panel, then
@@ -64,13 +94,13 @@ impl SessionView {
 fn menu_items(
     mut menu: PopupMenu,
     view: &WeakEntity<SessionView>,
-    surfaces: &[Surface],
+    surfaces: &[(Surface, SharedString)],
     dirs: Option<(String, WeakEntity<AddedDirs>)>,
 ) -> PopupMenu {
-    for &surface in surfaces {
-        let view = view.clone();
+    for (surface, label) in surfaces {
+        let (surface, view) = (*surface, view.clone());
         menu = menu.item(
-            PopupMenuItem::new(surface.label())
+            PopupMenuItem::new(label.clone())
                 .icon(Icon::new(surface.icon()))
                 .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                     let request = PanelRequest::Surface(surface);

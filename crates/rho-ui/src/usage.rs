@@ -3,7 +3,8 @@
 //! the session has cost. When the daemon knows no window size there is no
 //! ring to fill, so the cost shows as text instead. A click on either opens
 //! the session's context in the right panel, if the view gives it
-//! somewhere to open it.
+//! somewhere to open it, and while there is neither, as before the first
+//! report, an empty ring stands in, as the only way to open it.
 
 use std::rc::Rc;
 
@@ -25,15 +26,15 @@ use rho_ui_core::Usage;
 /// What a click on the ring does.
 type OnClick = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The daemon's last usage report, drawn for the footer.
+/// The daemon's last usage report, if it sent one, drawn for the footer.
 #[derive(IntoElement)]
 pub(crate) struct UsageRing {
-    usage: Usage,
+    usage: Option<Usage>,
     on_click: Option<OnClick>,
 }
 
 impl UsageRing {
-    pub(crate) fn new(usage: Usage) -> Self {
+    pub(crate) fn new(usage: Option<Usage>) -> Self {
         Self {
             usage,
             on_click: None,
@@ -49,13 +50,15 @@ impl UsageRing {
     /// The share of the context window in use, in whole percent, when the
     /// window's size is known.
     fn percent(&self) -> Option<u64> {
-        let size = self.usage.size().filter(|size| *size > 0)?;
-        Some(self.usage.used().saturating_mul(100) / size)
+        let usage = self.usage.as_ref()?;
+        let size = usage.size().filter(|size| *size > 0)?;
+        Some(usage.used().saturating_mul(100) / size)
     }
 
     /// "$0.01", when the daemon reports a cost.
     fn cost(&self) -> Option<String> {
-        self.usage.cost_usd().map(|cost| format!("${cost:.2}"))
+        let cost = self.usage.as_ref()?.cost_usd()?;
+        Some(format!("${cost:.2}"))
     }
 
     /// The card the ring opens on hover.
@@ -90,13 +93,23 @@ impl RenderOnce for UsageRing {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let cost = self.cost();
-        let Some(percent) = self.percent() else {
-            let Some(cost) = cost else {
-                // Hidden so a flex row with a gap reserves nothing for it.
-                return div().hidden().into_any_element();
-            };
-            let text = div().text_xs().text_color(muted).child(cost.clone());
-            return trigger(self.on_click, cost, text.into_any_element(), cx);
+        let ring = |value: u16| {
+            ProgressCircle::new("usage-ring")
+                .value(f32::from(value))
+                .color(muted)
+                .size_4()
+                .into_any_element()
+        };
+        let (Some(percent), Some(usage)) = (self.percent(), self.usage.clone()) else {
+            if let Some(cost) = cost {
+                let text = div().text_xs().text_color(muted).child(cost.clone());
+                return trigger(self.on_click, cost, text.into_any_element(), cx);
+            }
+            if self.on_click.is_some() {
+                return trigger(self.on_click, "Context".to_owned(), ring(0), cx);
+            }
+            // Hidden so a flex row with a gap reserves nothing for it.
+            return div().hidden().into_any_element();
         };
         let label = match &cost {
             Some(cost) => format!("Context {percent}% · {cost}"),
@@ -105,12 +118,7 @@ impl RenderOnce for UsageRing {
         // Past 100% the model has overrun its window; the ring can only
         // show it full.
         let shown = u16::try_from(percent.min(100)).unwrap_or(100);
-        let ring = ProgressCircle::new("usage-ring")
-            .value(f32::from(shown))
-            .color(muted)
-            .size_4();
-        let ring = trigger(self.on_click, label, ring.into_any_element(), cx);
-        let usage = self.usage;
+        let ring = trigger(self.on_click, label, ring(shown), cx);
         HoverCard::new("usage-card")
             .anchor(Anchor::BottomRight)
             .mb_1()

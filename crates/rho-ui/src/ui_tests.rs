@@ -6377,7 +6377,7 @@ fn the_right_panel_opens_a_surface_that_follows_the_session() {
     assert_eq!(ui.state.get(Key::RightPanel).as_deref(), Some("shown"));
     ui.shot("list");
 
-    open_from_menu(&mut ui, "Background work");
+    open_from_menu(&mut ui, "Background work · 1 running");
     ui.act(|window, _| {
         assert!(
             is_visible(window, "panel-tab-background"),
@@ -6604,7 +6604,7 @@ fn the_right_panels_tabs_open_from_a_menu_move_and_close() {
         session.title() == Some("first")
     });
     ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Background work");
+    open_from_menu(&mut ui, "History");
 
     // + opens a menu over the open surface, not the list in its place.
     ui.click("panel-surfaces");
@@ -6618,35 +6618,35 @@ fn the_right_panels_tabs_open_from_a_menu_move_and_close() {
             "Terminal is left to add"
         );
     });
-    // Dragging Diff onto Background work puts it first.
+    // Dragging Diff onto History puts it first.
     let (from, to) = ui
         .cx
         .update_window(ui.window, |_, window, _| {
             let from = bounds(window, "panel-tab-diff").expect("the Diff tab");
-            let to = bounds(window, "panel-tab-background").expect("the Background tab");
+            let to = bounds(window, "panel-tab-history").expect("the History tab");
             (from.center(), to.center())
         })
         .expect("window is open");
     ui.act(|window, cx| window.drag(from, to, cx));
     ui.wait_until("Diff moved first", |_, cx, app| {
-        app.panel_tabs(cx) == [Surface::Diff, Surface::Background]
+        app.panel_tabs(cx) == [Surface::Diff, Surface::History]
     });
     ui.shot("reordered");
     ui.act(|window, cx| window.hover("panel-tab-diff", cx));
     ui.click("close-panel-tab-diff");
     ui.act(|window, _| assert!(!is_visible(window, "panel-tab-diff")));
 
-    // Background work slid under the pointer; move it off the tabs.
+    // History slid under the pointer; move it off the tabs.
     ui.act(|window, cx| window.hover("toggle-right-panel", cx));
     ui.act(|window, _| {
         assert!(
-            !is_visible(window, "close-panel-tab-background"),
+            !is_visible(window, "close-panel-tab-history"),
             "× waits for a hover"
         );
     });
-    ui.act(|window, cx| window.hover("panel-tab-background", cx));
+    ui.act(|window, cx| window.hover("panel-tab-history", cx));
     ui.shot("hover-tab");
-    ui.click("close-panel-tab-background");
+    ui.click("close-panel-tab-history");
     ui.act(|window, _| assert!(is_visible(window, "panel-surface-list")));
 }
 
@@ -8333,6 +8333,25 @@ fn emoji_draw_in_color_in_the_terminal() {
     }
 }
 
+/// Before the daemon reports usage, as while a new session's first turn
+/// waits on an approval, an empty ring stands in, and opens the context:
+/// the ring is the only way to it.
+#[test]
+fn the_context_ring_opens_the_context_before_any_usage() {
+    let mut ui = Harness::start("context-unreported", Script::default());
+    new_session_with(&mut ui, "list files");
+    ui.wait_until("the approval card", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    assert!(ui.session().usage().is_none(), "no usage reported yet");
+    ui.shot("ring");
+    ui.click_into_panel("composer-usage");
+    ui.wait_until("the Context tab", |window, cx, app| {
+        is_visible(window, "panel-tab-context") && app.panel_tabs(cx) == [Surface::Context]
+    });
+    ui.shot("context");
+}
+
 /// The composer's context ring opens the session's context in the right
 /// panel: how full it is, where it compacts, what it left out, and what
 /// fills it, a source opening to its parts. The daemon reads it between
@@ -8901,7 +8920,7 @@ fn a_workflows_agent_runs_nest_under_it_with_why_one_failed() {
     // The next listing of the jobs, on the app's clock.
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Background work");
+    open_from_menu(&mut ui, "Background work · 1 running");
     ui.wait_until("the workflow's agent runs", |window, _, _| {
         is_visible(window, "panel-background-0-run-0")
             && is_visible(window, "panel-background-0-run-1")

@@ -53,8 +53,29 @@ fn work_that_ended_while_away_shows_once_the_session_attaches() {
     ui.shot("history");
     ui.act(|window, cx| window.press("escape", cx));
 
+    // Work the model has had the result of leaves Background work out of
+    // the ⋯ menu; a workflow brings it back, and the panel's tab shows the
+    // ended work too.
+    ui.click("session-menu");
+    ui.wait_until("the ⋯ menu", |window, _, _| {
+        !menu_labels(window).is_empty()
+    });
+    ui.act(|window, _| {
+        let labels = menu_labels(window);
+        assert!(
+            !labels
+                .iter()
+                .any(|label| label.starts_with("Background work")),
+            "{labels:?}"
+        );
+    });
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.fake().start_workflow(&s1);
+    ui.wait_until("the workflow", |window, _, _| {
+        is_visible(window, "background-0")
+    });
     ui.toggle_panel_key();
-    open_from_menu(&mut ui, "Background work");
+    open_from_menu(&mut ui, "Background work · 1 running");
     ui.wait_until("the panel's ended work", |window, _, _| {
         is_visible(window, "panel-ended-1") && is_visible(window, "panel-ended-dropped")
     });
