@@ -9,6 +9,7 @@
 //! reaches lists, as one on a machine asleep or seen only through a link.
 
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
@@ -129,7 +130,8 @@ impl SessionList {
     /// starter if that row names none, or gives it a row of what its
     /// starter heard, newest among the saved rows: idle, as what a machine
     /// rho-ui doesn't reach was last heard doing may be long over. Two
-    /// machines that are one daemon list it twice; it gets one row.
+    /// machines that are one daemon list it twice; it gets one row, as the
+    /// latest heard.
     pub(super) fn merge_remote(&mut self) {
         self.rows.retain(|row| !row.only_heard());
         for row in &mut self.rows {
@@ -143,7 +145,10 @@ impl SessionList {
             .collect();
         let mut only = Vec::new();
         let mut placed = HashSet::new();
-        for remote in self.remote.values().flatten() {
+        // The latest heard first, which wins where two list it.
+        let mut remotes: Vec<&RemoteSession> = self.remote.values().flatten().collect();
+        remotes.sort_by_key(|remote| Reverse(remote.updated));
+        for remote in remotes {
             let id = self.key(&remote.address);
             if !placed.insert(id.clone()) {
                 continue;
