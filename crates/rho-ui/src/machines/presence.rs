@@ -9,11 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Local};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::{App, BorrowAppContext as _, Global, Hsla, Styled as _};
-use rho_ui_core::{DaemonId, LinkState, MachineLink};
+use rho_ui_core::{AwayReason, DaemonId, LinkState, MachineLink};
 use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::{Connection, MachineId, MachineStatus, Machines};
@@ -109,8 +108,8 @@ pub(crate) enum Presence {
     /// rho-ui reaches it, or, for a machine seen through a link
     /// ([`MachineId::linked`]), a machine linked with it does.
     Online,
-    /// It said it was going to sleep, or its daemon was stopping, at this
-    /// time, as a machine linked with it says, and has been quiet since.
+    /// It said it was going to sleep at this time, as a machine linked with
+    /// it says, and has been quiet since.
     Asleep(SystemTime),
     /// Quiet since this time, as rho-ui's own link to it or a machine
     /// linked with it says.
@@ -126,8 +125,8 @@ impl Presence {
     /// before today; nothing while it is there or no time is known.
     pub(crate) fn words(self) -> Option<String> {
         match self {
-            Self::Asleep(at) => Some(format!("Asleep since {}", since_words(at))),
-            Self::UnreachableSince(at) => Some(format!("Unreachable since {}", since_words(at))),
+            Self::Asleep(at) => Some(format!("Asleep since {}", time::day_of(at))),
+            Self::UnreachableSince(at) => Some(format!("Unreachable since {}", time::day_of(at))),
             Self::Online | Self::Down(_) => None,
         }
     }
@@ -142,13 +141,6 @@ impl Presence {
             Self::Down(connection) => connection.color(cx),
         }
     }
-}
-
-/// When `at` was, as a machine's presence says it: "01:12", with an
-/// earlier day's date for a time before today.
-pub(crate) fn since_words(at: SystemTime) -> String {
-    DateTime::from_timestamp(time::unix(at), 0)
-        .map_or_else(String::new, |at| time::day(at, Local::now()))
 }
 
 /// The moon that says a machine is asleep, after its name.
@@ -199,8 +191,15 @@ impl Machines {
         let heard: Vec<Presence> = said
             .filter_map(|state| match *state {
                 LinkState::Online { .. } => Some(Presence::Online),
-                LinkState::Asleep { since, .. } => Some(Presence::Asleep(at(since))),
-                LinkState::Unreachable { since } => Some(Presence::UnreachableSince(at(since))),
+                LinkState::Asleep {
+                    since,
+                    reason: AwayReason::Sleep,
+                } => Some(Presence::Asleep(at(since))),
+                // A daemon that stopped, or went away saying no more, is
+                // no machine asleep: it won't wake on its own.
+                LinkState::Asleep { since, .. } | LinkState::Unreachable { since } => {
+                    Some(Presence::UnreachableSince(at(since)))
+                }
                 _ => None,
             })
             .collect();
@@ -229,8 +228,6 @@ fn since(presence: Presence) -> SystemTime {
 
 #[cfg(test)]
 mod tests {
-    use rho_ui_core::AwayReason;
-
     use gpui_kit::SharedString;
 
     use super::super::{Keychain, Machine, MachineIcon, RemoteMachine, Serves};

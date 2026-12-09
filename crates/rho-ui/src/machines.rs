@@ -28,7 +28,7 @@ use crate::{forge::CliPaths, machine_icon::MachineIcon};
 pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 
 mod presence;
-pub(crate) use presence::{moon, since_words, KnownDaemons, Presence};
+pub(crate) use presence::{moon, KnownDaemons, Presence};
 
 /// Why `id` can't name a remote machine in the settings file.
 pub(crate) fn id_problem(id: &str) -> Option<&'static str> {

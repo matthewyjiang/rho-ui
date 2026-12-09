@@ -110,18 +110,17 @@ fn a_worker_on_another_machine_folds_under_its_lead_as_one_row() {
     ui.shot("folded");
 }
 
-/// The mac's link, asleep for ten minutes.
-fn asleep() -> LinkState {
+/// The mac's link, asleep since `since`, in Unix seconds.
+fn asleep(since: u64) -> LinkState {
     LinkState::Asleep {
-        since: ago(600),
+        since,
         reason: AwayReason::Sleep,
     }
 }
 
-/// Ten minutes ago, as a machine's presence says it.
-fn ten_minutes_ago() -> String {
-    let since = chrono::DateTime::from_timestamp(time::now_unix() - 600, 0).expect("a time");
-    time::day(since, chrono::Local::now())
+/// `since`, in Unix seconds, as a machine's presence says it.
+fn day_of(since: u64) -> String {
+    time::day_of(web_time::UNIX_EPOCH + std::time::Duration::from_secs(since))
 }
 
 /// Opens the app on this machine and the mac, whose link from this
@@ -147,11 +146,13 @@ fn open_with_the_mac_away(name: &'static str, state: LinkState) -> Harness {
 
 /// rho-ui can't reach the mac. While this machine's link says it is
 /// asleep, the footer says so, quietly, with Retry, as nothing is wrong;
-/// while it says the mac is unreachable, the footer's error stays.
+/// while it says the mac is unreachable, or its daemon stopping, the
+/// footer's error stays.
 #[test]
 fn an_asleep_machine_is_no_error_in_the_footer() {
-    let mut ui = open_with_the_mac_away("cross-machine-asleep-footer", asleep());
-    let says = format!("mac is asleep since {}", ten_minutes_ago());
+    let since = ago(600);
+    let mut ui = open_with_the_mac_away("cross-machine-asleep-footer", asleep(since));
+    let says = format!("mac is asleep since {}", day_of(since));
     ui.wait_until("the mac asleep, with Retry", |window, _, _| {
         label_of(window, "machine-asleep-mac").as_deref() == Some(says.as_str())
             && is_visible(window, "retry-mac")
@@ -160,13 +161,25 @@ fn an_asleep_machine_is_no_error_in_the_footer() {
     ui.shot("footer");
     drop(ui);
 
-    let unreachable = LinkState::Unreachable { since: ago(600) };
-    let mut ui = open_with_the_mac_away("cross-machine-unreachable-footer", unreachable);
-    ui.wait_until("the error, with Retry", |window, _, _| {
-        is_visible(window, "unreachable-mac")
-            && is_visible(window, "retry-mac")
-            && !is_visible(window, "machine-asleep-mac")
-    });
+    // A daemon that stopped won't wake on its own, as an asleep one will.
+    let stopping = LinkState::Asleep {
+        since,
+        reason: AwayReason::Stopping,
+    };
+    for (name, state) in [
+        (
+            "cross-machine-unreachable-footer",
+            LinkState::Unreachable { since },
+        ),
+        ("cross-machine-stopping-footer", stopping),
+    ] {
+        let mut ui = open_with_the_mac_away(name, state);
+        ui.wait_until("the error, with Retry", |window, _, _| {
+            is_visible(window, "unreachable-mac")
+                && is_visible(window, "retry-mac")
+                && !is_visible(window, "machine-asleep-mac")
+        });
+    }
 }
 
 /// The mac is asleep, as this machine's link to it says: rho-ui can't
@@ -175,7 +188,8 @@ fn an_asleep_machine_is_no_error_in_the_footer() {
 /// its pill with a moon.
 #[test]
 fn an_asleep_machine_is_dimmed_in_the_picker_and_mooned_on_its_worker() {
-    let mut ui = open_with_the_mac_away("cross-machine-asleep", asleep());
+    let since = ago(600);
+    let mut ui = open_with_the_mac_away("cross-machine-asleep", asleep(since));
     ui.wait_until("the lead's fold", |window, _, _| {
         is_visible(window, "session-local-s1-fold")
     });
@@ -192,7 +206,7 @@ fn an_asleep_machine_is_dimmed_in_the_picker_and_mooned_on_its_worker() {
 
     ui.click("new-session");
     ui.click("project-machine");
-    let expected = format!("Asleep since {}", ten_minutes_ago());
+    let expected = format!("Asleep since {}", day_of(since));
     ui.wait_until("the mac, asleep since when", |window, _, _| {
         label_of(window, "machine-mac-presence").as_deref() == Some(expected.as_str())
     });
