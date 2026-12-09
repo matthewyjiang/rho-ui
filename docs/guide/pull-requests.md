@@ -20,6 +20,6 @@ A session shows the GitHub pull request for its branch, and any you link to it.
 
 ## Pictures
 
-- **Profile pictures and images come from the session's machine.** Its Rho fetches each from where GitHub serves it. Images on the PR's own host, such as a private repository's uploads, are fetched signed in with that machine's `gh`. For a profile picture that needs a sign-in, initials show.
+- **Profile pictures and images come from the session's machine.** Its Rho fetches each from where GitHub serves it. Images on the PR's own host, such as a private repository's uploads, are fetched signed in with the `gh` Rho UI is set to use there. For a profile picture that needs a sign-in, initials show.
 - **Only some images load**, since the session's machine may sit in a private network and anyone who comments can link an image. Those are https links on the PR's host and GitHub's own image hosts: PNG, JPEG, GIF or WebP, up to 10 MiB each, 32 images and 1 GiB decoded a PR, an animated GIF keeping every frame. Others show as a link to open in the browser.
 - **Refresh**, or a click on one, asks again for the ones that didn't load.
