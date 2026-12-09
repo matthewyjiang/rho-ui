@@ -2,7 +2,7 @@
 title: Families in the session list
 ---
 
-A session and the sessions it started form a family, which moves as one in the sidebar. It sits on its starter's shelf, and is active while any session in it is busy.
+A session and the sessions under it form a family, which moves as one in the sidebar. It sits on its starter's shelf, and is active while any session in it is busy.
 
 - **Mark the starter, not the children.** Pin, snooze and settle the starter. It offers none of these, nor Delete, while any session in the family is busy.
 - **A child can only be settled on its own**, while the family is active and the child isn't busy.
