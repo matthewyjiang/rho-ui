@@ -120,9 +120,29 @@ pub(crate) enum Presence {
 }
 
 impl Presence {
-    /// What the picker says of it, after its name: "Asleep since 01:12",
-    /// "Unreachable since 00:40", with an earlier day's date for a time
-    /// before today; nothing while it is there or no time is known.
+    /// What a link in `state` says of the machine at its far end, if it
+    /// says it is there or away. Every surface that shows a link's machine
+    /// reads it from here, so none calls a stopped machine asleep.
+    pub(crate) fn of_link(state: &LinkState) -> Option<Self> {
+        match *state {
+            LinkState::Online { .. } => Some(Self::Online),
+            LinkState::Asleep {
+                since,
+                reason: AwayReason::Sleep,
+            } => Some(Self::Asleep(at(since))),
+            // A daemon that stopped, or went away saying no more, is no
+            // machine asleep: it won't wake on its own.
+            LinkState::Asleep { since, .. } | LinkState::Unreachable { since } => {
+                Some(Self::UnreachableSince(at(since)))
+            }
+            _ => None,
+        }
+    }
+
+    /// How long it has been away, as the picker, the Machines page and a
+    /// link's details say it: "Asleep since 01:12", "Unreachable since
+    /// 00:40", with an earlier day's date for a time before today; nothing
+    /// while it is there or no time is known.
     pub(crate) fn words(self) -> Option<String> {
         match self {
             Self::Asleep(at) => Some(format!("Asleep since {}", time::day_of(at))),
@@ -188,21 +208,7 @@ impl Machines {
                 .filter(move |link| link.machine == *daemon)
                 .map(|link| &link.state)
         });
-        let heard: Vec<Presence> = said
-            .filter_map(|state| match *state {
-                LinkState::Online { .. } => Some(Presence::Online),
-                LinkState::Asleep {
-                    since,
-                    reason: AwayReason::Sleep,
-                } => Some(Presence::Asleep(at(since))),
-                // A daemon that stopped, or went away saying no more, is
-                // no machine asleep: it won't wake on its own.
-                LinkState::Asleep { since, .. } | LinkState::Unreachable { since } => {
-                    Some(Presence::UnreachableSince(at(since)))
-                }
-                _ => None,
-            })
-            .collect();
+        let heard: Vec<Presence> = said.filter_map(Presence::of_link).collect();
         // One machine that reaches it is enough; else the latest word.
         if heard.contains(&Presence::Online) {
             if id.linked_daemon().is_some() {

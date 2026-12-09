@@ -151,7 +151,8 @@ fn model(mesh: &Mesh, devices: &DeviceFields, cx: &App) -> GraphModel<Item> {
             let edge = Edge::new(a.clone(), b.clone(), spoken);
             match link.state() {
                 LinkState::Online { .. } => edge,
-                LinkState::Connecting | LinkState::Asleep { .. } => edge.dashed(),
+                LinkState::Connecting => edge.dashed(),
+                _ if link.asleep() => edge.dashed(),
                 _ => edge.dashed().tone(Tone::Danger),
             }
         })
@@ -199,10 +200,12 @@ pub(super) fn chip_words(link: &Linked, mesh: &Mesh, cx: &App) -> String {
             }
         }
         LinkState::Connecting => "Connecting".to_owned(),
-        LinkState::Asleep { .. } => format!("Waits for {}", far()),
-        LinkState::Unreachable { .. } => "Unreachable".to_owned(),
         LinkState::NeedsUpdate { .. } => "Needs update".to_owned(),
         LinkState::Unlinked { .. } => format!("Unlinked by {}", far()),
+        _ if link.asleep() => format!("Waits for {}", far()),
+        _ if matches!(link.presence(), Some(Presence::UnreachableSince(_))) => {
+            "Unreachable".to_owned()
+        }
         _ => "Unknown".to_owned(),
     }
 }
@@ -211,8 +214,10 @@ pub(super) fn chip_words(link: &Linked, mesh: &Mesh, cx: &App) -> String {
 #[derive(Clone, Debug)]
 enum Linkable {
     Ready,
-    /// Rho UI doesn't reach it now.
-    Away,
+    /// It is asleep, as a machine linked with it says.
+    Asleep,
+    /// Rho UI doesn't reach it now, and it isn't asleep.
+    Unreached,
     /// Its Rho can't link machines.
     TooOld,
     /// Rho UI doesn't have it.
@@ -235,10 +240,12 @@ impl Rules {
             .map(|id| {
                 let linkable = if view.machines.links.links_machines(id, cx) {
                     Linkable::Ready
-                } else if list::state(machines, id, cx).online() {
-                    Linkable::TooOld
                 } else {
-                    Linkable::Away
+                    match list::state(machines, id, cx) {
+                        list::State::Is(Presence::Online) => Linkable::TooOld,
+                        list::State::Is(Presence::Asleep(_)) => Linkable::Asleep,
+                        _ => Linkable::Unreached,
+                    }
                 };
                 (Item::Machine(id.clone()), (linkable, list::label(id, cx)))
             })
@@ -266,14 +273,16 @@ impl Rules {
         if let Some((linkable, name)) = self.linkable.get(from) {
             match linkable {
                 Linkable::Ready => {}
-                Linkable::Away => return refuse(format!("Link when {name} is awake")),
+                Linkable::Asleep => return refuse(format!("Link when {name} is awake")),
+                Linkable::Unreached => return refuse(format!("Link once Rho UI reaches {name}")),
                 Linkable::TooOld => return refuse(format!("Update Rho on {name} first")),
                 Linkable::NotInRhoUi => return refuse(format!("Add {name} to Rho UI first")),
             }
         }
         match self.linkable.get(to) {
             Some((Linkable::Ready, _)) => Verdict::Allow,
-            Some((Linkable::Away, name)) => refuse(format!("Link when {name} is awake")),
+            Some((Linkable::Asleep, name)) => refuse(format!("Link when {name} is awake")),
+            Some((Linkable::Unreached, name)) => refuse(format!("Link once Rho UI reaches {name}")),
             Some((Linkable::TooOld, _)) => refuse("Update Rho there first".to_owned()),
             Some((Linkable::NotInRhoUi, name)) => refuse(format!("Add {name} to Rho UI first")),
             None => refuse(String::new()),
@@ -520,9 +529,10 @@ fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyEleme
         Kept::Here { grant, .. } | Kept::Newer(grant) => grant.sessions,
         Kept::Reported(grant) => grant.is_none_or(|grant| grant.sessions),
     };
-    let icon = match link.state() {
-        LinkState::Asleep { .. } => Lucide::Moon,
-        _ => match (sessions(0), sessions(1)) {
+    let icon = if link.asleep() {
+        Lucide::Moon
+    } else {
+        match (sessions(0), sessions(1)) {
             // What end 1 keeps says what end 0 may do there, so end 0
             // drives end 1 alone: the arrow points from 0 to 1.
             (false, true) => Lucide::ArrowRight,
@@ -530,7 +540,7 @@ fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyEleme
             (true, true) => Lucide::ArrowLeftRight,
             // Each may only see the other's sessions.
             (false, false) => Lucide::Eye,
-        },
+        }
     };
     let color = match (state.selected, edge.tone) {
         (true, _) => theme.ring,

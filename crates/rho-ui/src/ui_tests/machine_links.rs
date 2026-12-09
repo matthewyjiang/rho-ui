@@ -562,23 +562,24 @@ fn a_drop_that_cant_link_opens_nothing() {
     });
 }
 
-/// A link to a machine Rho UI doesn't reach shows it asleep, as the
-/// machine Rho UI does reach says, known by the daemon it last answered
-/// as. Its grant there is read-only, as last reported.
-#[test]
-fn a_grant_kept_on_a_sleeping_machine_is_read_only() {
+/// Opens the Machines page, whose shots are named `name`, on this machine
+/// and the mac, which Rho UI doesn't reach and whose link from this
+/// machine says it went away for `reason`, two hours ago. Rho UI knows the
+/// mac by the daemon it last answered as. The daemons go with the harness:
+/// each stops when it drops.
+fn open_with_the_mac_away(name: &'static str, reason: AwayReason) -> (Harness, [FakeDaemon; 2]) {
     let mac = FakeDaemon::start(linking());
     let local_daemon = FakeDaemon::start(linking());
     local_daemon.link_with(&mac);
-    let asleep = LinkState::Asleep {
+    let away = LinkState::Asleep {
         since: two_hours_ago(),
-        reason: AwayReason::Sleep,
+        reason,
     };
-    local_daemon.set_link(&mac, &asleep, None);
+    local_daemon.set_link(&mac, &away, None);
     let state = StateDb::in_memory();
     state.set(Key::MachineDaemons, &format!("mac\t{}", mac.daemon_id()));
     let mut ui = open_machines(
-        "machine-link-asleep",
+        name,
         &local_daemon,
         &[("mac", None)],
         size(px(1366.), px(1000.)),
@@ -587,28 +588,54 @@ fn a_grant_kept_on_a_sleeping_machine_is_read_only() {
     ui.wait_until("the link to mac", |window, _, _| {
         is_visible(window, chip("local", "mac"))
     });
+    (ui, [local_daemon, mac])
+}
+
+/// What machine `id`'s node says of it.
+fn node_says(ui: &mut Harness, id: &str) -> Option<String> {
+    let mut says = None;
     ui.act(|window, _| {
-        let says = window
-            .find(SharedString::from("machine-node-state-mac"))
-            .label()
-            .map(str::to_owned);
-        assert!(
-            says.as_deref()
-                .is_some_and(|says| says.starts_with("Asleep since")),
-            "mac is asleep, not unreachable: {says:?}"
-        );
+        says = window
+            .try_find(SharedString::from(format!("machine-node-state-{id}")))
+            .and_then(|state| state.label().map(str::to_owned));
+    });
+    says
+}
+
+/// Opens the link between this machine and the mac in the inspector.
+fn inspect_the_link_to_mac(ui: &mut Harness) {
+    ui.act(|window, cx| window.click(chip("local", "mac"), cx));
+    to_details(ui);
+    ui.wait_until("the link's grants", |window, _, _| {
+        is_visible(window, "grant-kept-mac")
+    });
+}
+
+/// A link to a machine Rho UI doesn't reach shows it asleep, as the
+/// machine Rho UI does reach says. Its grant there is read-only, as last
+/// reported.
+#[test]
+fn a_grant_kept_on_a_sleeping_machine_is_read_only() {
+    let (mut ui, _daemons) = open_with_the_mac_away("machine-link-asleep", AwayReason::Sleep);
+    let says = node_says(&mut ui, "mac");
+    assert!(
+        says.as_deref()
+            .is_some_and(|says| says.starts_with("Asleep since")),
+        "mac is asleep, not unreachable: {says:?}"
+    );
+    ui.act(|window, _| {
         assert_eq!(
             window.find(chip("local", "mac")).label(),
             Some("workstation and mac: Waits for mac"),
             "named as Rho UI names it"
         );
     });
-    ui.act(|window, cx| window.click(chip("local", "mac"), cx));
-    to_details(&mut ui);
-    ui.wait_until("the link's grants", |window, _, _| {
-        is_visible(window, "grant-kept-mac")
-    });
+    inspect_the_link_to_mac(&mut ui);
     ui.act(|window, _| {
+        assert!(window
+            .find("link-state")
+            .label()
+            .is_some_and(|says| says.contains("Asleep since")));
         assert_eq!(
             window.find("grant-kept-mac").label(),
             Some("Kept on mac. Change it when mac is awake.")
@@ -624,6 +651,47 @@ fn a_grant_kept_on_a_sleeping_machine_is_read_only() {
     });
     ui.settle();
     ui.shot("asleep");
+}
+
+/// A machine whose Rho stopped won't wake by itself: its node, its link's
+/// chip and the link's details all call it unreachable, as the sidebar
+/// does, never asleep.
+#[test]
+fn a_machine_whose_rho_stopped_is_unreachable_not_asleep() {
+    let (mut ui, _daemons) = open_with_the_mac_away("machine-link-stopped", AwayReason::Stopping);
+    let says = node_says(&mut ui, "mac");
+    assert!(
+        says.as_deref()
+            .is_some_and(|says| says.starts_with("Unreachable since")),
+        "mac is unreachable: {says:?}"
+    );
+    ui.act(|window, _| {
+        assert_eq!(
+            window.find(chip("local", "mac")).label(),
+            Some("workstation and mac: Unreachable")
+        );
+    });
+    inspect_the_link_to_mac(&mut ui);
+    ui.act(|window, _| {
+        let head = window.find("link-state").label().map(str::to_owned);
+        assert!(
+            head.as_deref()
+                .is_some_and(|says| says.contains("Unreachable since") && !says.contains("Asleep")),
+            "the link's head: {head:?}"
+        );
+        assert_eq!(
+            head.as_deref()
+                .map(|says| says.matches("Unreachable").count()),
+            Some(1),
+            "the head says unreachable once: {head:?}"
+        );
+        assert_eq!(
+            window.find("grant-kept-mac").label(),
+            Some("Kept on mac. Change it once Rho UI reaches mac.")
+        );
+    });
+    ui.settle();
+    ui.shot("stopped");
 }
 
 /// Rename… in a machine's menu renames it in its Rho, and in Rho UI, where

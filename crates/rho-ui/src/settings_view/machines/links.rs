@@ -20,7 +20,7 @@ use rho_ui_core::{Daemon, DaemonId, Grant, LinkState, MachineLink, PermissionMod
 use super::graph::Item;
 use super::SettingsView;
 use crate::{
-    machines::{KnownDaemons, MachineId, Machines, RemoteMachine},
+    machines::{KnownDaemons, MachineId, Machines, Presence, RemoteMachine},
     rho_settings::RhoSettings,
     settings::Settings,
     sidebar::SidebarView,
@@ -89,6 +89,18 @@ impl Linked {
     pub(super) fn state(&self) -> &LinkState {
         self.reached()
             .map_or(&LinkState::Unknown, |half| &half.link.state)
+    }
+
+    /// What the link says of the machine at its far end, as every other
+    /// surface reads it ([`Presence::of_link`]).
+    pub(super) fn presence(&self) -> Option<Presence> {
+        Presence::of_link(self.state())
+    }
+
+    /// Whether the machine at its far end is asleep, which a stopped one
+    /// isn't.
+    pub(super) fn asleep(&self) -> bool {
+        matches!(self.presence(), Some(Presence::Asleep(_)))
     }
 
     /// The half Rho UI reaches, if any, for unlinking.

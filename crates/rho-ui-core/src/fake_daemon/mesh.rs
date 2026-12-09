@@ -385,26 +385,11 @@ impl MeshService for Fake {
                 "a name can't be blank",
             ));
         }
-        let (identity, peers) = {
-            let mut machine = lock(&machine);
-            machine.identity = DaemonIdentity::new(machine.identity.id.clone(), name);
-            let peers: Vec<_> = machine
-                .links
-                .iter()
-                .map(|kept| Weak::clone(&kept.peer))
-                .collect();
-            (machine.identity.clone(), peers)
-        };
-        for peer in peers.iter().filter_map(Weak::upgrade) {
-            if let Some(kept) = lock(&peer)
-                .links
-                .iter_mut()
-                .find(|kept| kept.identity.id == identity.id)
-            {
-                kept.identity = identity.clone();
-            }
-        }
-        Ok(MeshRenameResponse::new(identity))
+        // As rho 3.16 does, the machines linked with it keep the name it
+        // gave itself when they linked.
+        let mut machine = lock(&machine);
+        machine.identity = DaemonIdentity::new(machine.identity.id.clone(), name);
+        Ok(MeshRenameResponse::new(machine.identity.clone()))
     }
 }
 

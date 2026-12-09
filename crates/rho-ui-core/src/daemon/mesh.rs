@@ -217,8 +217,9 @@ impl Daemon {
         Ok(Grant::from_wire(set.grant))
     }
 
-    /// Renames this machine `name`, as linked machines name it from then
-    /// on, and answers the name kept.
+    /// Renames this machine `name`, and answers the name kept. Machines
+    /// linked with it already keep the name they know it by; those it
+    /// links with later get the new one.
     ///
     /// # Errors
     ///

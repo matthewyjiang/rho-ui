@@ -1,6 +1,7 @@
 //! Renaming a machine, from the overflow menu of its head in the
-//! inspector: its Rho takes the new name, which the machines linked with
-//! it then call it by (`rho/mesh/rename`), and Rho UI names it so too.
+//! inspector: its Rho takes the new name (`rho/mesh/rename`), and Rho UI
+//! names it so too. Machines already linked with it keep the name they
+//! know it by, as rho does.
 
 use super::{list, set_label, set_local_label, SettingsView};
 use crate::machines::MachineId;
