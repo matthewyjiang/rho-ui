@@ -7,6 +7,6 @@ title: The daemon
 - **Restart cuts running turns short.** They carry on afterwards, but background processes stop.
 - **Stop sticks.** Rho UI won't start that daemon again by itself until you press **Start** or Rho UI restarts.
 - **Both disconnect every other client** of that daemon, such as Rho's terminal UI or another Rho UI. Before you confirm, they say how many.
-- **A daemon too old for Rho UI** refuses to connect. **Updates** offers to update Rho there, or to restart the daemon into the newer Rho installed there. With an older Rho on a remote machine whose daemon is busy, Rho UI can only show Rho's message with **Retry**.
+- **A daemon too old for Rho UI** refuses to connect. **Updates** offers to update Rho there, or to restart the daemon into the newer Rho installed there. Restarting a busy remote daemon needs a newer Rho installed there (see [Rho versions](./versions)); otherwise Rho UI can only show Rho's message with **Retry**.
 - **A daemon newer than Rho UI** refuses to connect too, and **Updates** says to update Rho UI.
 - **A daemon of another build**, such as one built from source, speaks the same protocol, but some requests may fail. The sidebar warns until you close the warning or turn off **Warn about other builds** in About.

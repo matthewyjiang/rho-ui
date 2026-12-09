@@ -21,7 +21,7 @@ Your own themes are files in the `themes` folder beside the settings file: `~/.c
 
 - **A theme without `highlight`** and without `extends` gets Rho UI's own syntax colors for its mode.
 - **Fonts, sizes, radii and shadows** in a theme file are left out. Rho UI's settings choose those.
-- **A file that doesn't read**, such as one saved mid-edit, keeps its themes as they were when it last read, and Appearance says why and where. A file that hasn't read since Rho UI started offers no themes, and a setting that names one of them shows Rho UI's own theme until it does. Keys Kit wouldn't use, such as a misspelt color, are skipped.
+- **A file that doesn't read**, such as one saved mid-edit, keeps its themes as they were when it last read, and Appearance says why and where. A file that hasn't read since Rho UI started offers no themes, and a setting that names one of them shows Rho UI's own theme until it does. Keys Kit wouldn't use, such as a misspelt color, are listed under the file and otherwise skipped.
 - **A folder made anew**, as some dotfile tools do, isn't watched any more. Restart Rho UI to see its changes.
 - **Other tools can write themes there too.** With [Dux Shell](https://github.com/duxlabs-dev/dux-shell), the [rho-ui-dux](https://github.com/matthewyjiang/rho-ui-dux) plugin keeps **Dux Dark** and **Dux Light** in step with your wallpaper's palette.
 - **In the browser** (`rho-ui serve`), the themes come from the folder on the server's machine, read when the page opens. Reload the page to see edits.

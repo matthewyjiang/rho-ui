@@ -4,7 +4,7 @@ title: Troubleshooting
 
 ## Rho UI can't find `rho`
 
-Opened from the Finder or a Linux app menu, Rho UI doesn't get your shell's `PATH`. Link `rho` into `~/.local/bin` (see [Run](./getting-started#run)), or pass `--rho PROGRAM`.
+Opened from the Finder or a Linux app menu, Rho UI doesn't get your shell's `PATH`. Link `rho` into `~/.local/bin` (see [Run](./getting-started#run)).
 
 ## A machine won't connect over ssh
 
@@ -32,7 +32,7 @@ It needs the desktop's `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries
 
 ## A project's hooks, plugins or agents don't load
 
-Rho loads them only when project trust is on for that machine. See [Trusting a project](./project-trust).
+Rho loads them only when the environment Rho UI gives that machine's sessions sets `RHO_TRUST_PROJECT_HOOKS`, `RHO_TRUST_PROJECT_PLUGINS` or `RHO_TRUST_PROJECT_AGENTS` to `1`. Restart Rho UI after setting them. See [Trusting a project](./project-trust).
 
 ## Theme edits stopped showing
 

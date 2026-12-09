@@ -29,6 +29,7 @@ Until Rho has a model, Rho UI sets it up: it installs Rho if it isn't there, the
 
 ## Your first session
 
-Press <kbd>Ctrl</kbd>+<kbd>N</kbd> (<kbd>Cmd</kbd>+<kbd>N</kbd> on macOS) and pick a project. The folders in `$RHO_HOME/projects` are listed already. Add any other folder you work in, or pick [No project](./no-project). Then type what you want done.
+Press <kbd>Ctrl</kbd>+<kbd>N</kbd> (<kbd>Cmd</kbd>+<kbd>N</kbd> on macOS) and pick a project. The folders in `$RHO_HOME/projects` are listed already. Add any other folder you work in, or pick [No project](./no-project) for work that belongs to none. Then type what you want done. [Projects](./projects), [Worktrees](./worktrees) and [Attachments](./attachments) cover what a session starts with, and [Steering a turn](./steering) and [Background work](./background-work) what happens while it runs.
 
-To work on another machine, add it in **Settings → Machines**: see [Remote machines](./machines). Rho UI's own files are listed in <a id="where-rho-ui-keeps-things" href="./files">Where things are kept</a>.
+To work on another machine, add it in **Settings → Machines**: see [Remote machines](./machines). <!-- The id below is an old section anchor of this page: keep it. -->
+Rho UI's own files are listed in <a id="where-rho-ui-keeps-things" href="./files">Where things are kept</a>.

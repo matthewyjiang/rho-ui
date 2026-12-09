@@ -26,7 +26,7 @@ The script installs the [latest release](https://github.com/matthewyjiang/rho-ui
 - **Linux:** glibc 2.39 or later (Ubuntu 24.04, Debian 13 or newer), and Wayland or X11 with a working Vulkan driver.
 - **Updating:** Rho UI offers **Update** when a release is out. Running the script again updates it too.
 
-[Install](https://matthewyjiang.github.io/rho-ui/guide/install) has where each OS's install goes, how to install a release by hand (none of the builds is signed yet), and what to do on other platforms.
+[Install](https://matthewyjiang.github.io/rho-ui/guide/install) has where each OS's install goes and what to do on other platforms, and [Install by hand](https://matthewyjiang.github.io/rho-ui/guide/install-by-hand) how to install a release yourself (none of the builds is signed yet).
 
 ## Docs
 

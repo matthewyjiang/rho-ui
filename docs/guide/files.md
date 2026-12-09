@@ -23,6 +23,6 @@ Sessions are Rho's, kept in Rho's home, `~/.rho` unless `RHO_HOME` says otherwis
 | Credential file, when Rho uses one | `~/.rho/credentials/secrets.json` |
 | Your hooks | `~/.rho/hooks.toml`; a project's in its `.rho/hooks.toml` |
 | Your plugins | `~/.agents/plugins`; a project's in its `.agents/plugins` |
-| Clone folder for projects | `$RHO_HOME/projects`, unless set in **Settings → Machines** |
+| Clone folder for projects | `~/.rho/projects`, unless set in **Settings → Machines** |
 | A lead's folder | `~/.rho/leads/<name>/` |
 | A **No project** session's folder | `~/.rho/scratch/<name>/` |

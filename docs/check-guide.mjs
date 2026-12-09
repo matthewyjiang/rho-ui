@@ -1,37 +1,48 @@
 // Fails the docs build when a guide page grows past one concept's worth.
 //
-// A guide page covers one concept (AGENTS.md). Counted as words of prose,
-// with frontmatter, code blocks and HTML tags left out, the split pages
-// ran 77 to 476 words when this check came in (mcp-servers the longest).
-// 500 leaves room to grow a little. Past it, split the page rather than
-// raise the limit.
+// A guide page covers one concept (AGENTS.md). Counted as the words a
+// reader reads, the split pages ran 76 to 476 words when this check came
+// in (versions the longest). 500 leaves room to grow a little. Past it,
+// split the page rather than raise the limit.
 //
 // Run by `npm run docs:build` after check-urls.mjs.
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const LIMIT = 500;
-// Pages still waiting for their split. Remove each one as its PR splits it.
+// Pages still waiting for their split. The check fails once one is gone or
+// within the limit, so the PR that splits it drops it from here.
 const NOT_YET_SPLIT = new Set(['machines.md', 'panel.md']);
 
 const guide = join(import.meta.dirname, 'guide');
 
-// The words a reader reads: no frontmatter, fenced code, HTML tags or
-// Markdown table rules.
-export function words(markdown) {
+// The words a reader reads: no frontmatter, code blocks (indented ones in
+// lists too), link targets, HTML tags or Markdown table rules.
+function words(markdown) {
   const prose = markdown
     .replace(/^---\n[\s\S]*?\n---\n/, '')
-    .replace(/^```[\s\S]*?^```/gm, '')
-    .replace(/<[^>]+>/g, ' ');
+    .replace(/^ *(```|~~~)[\s\S]*?^ *\1/gm, '')
+    .replace(/\]\([^)\s]*\)/g, ']')
+    .replace(/<[^>\n]+>/g, ' ');
   return prose.match(/[\p{L}\p{N}]+(?:['’.-][\p{L}\p{N}]+)*/gu)?.length ?? 0;
 }
 
-const over = readdirSync(guide)
-  .filter((name) => name.endsWith('.md') && !NOT_YET_SPLIT.has(name))
-  .map((name) => ({ name, count: words(readFileSync(join(guide, name), 'utf8')) }))
-  .filter(({ count }) => count > LIMIT);
-for (const { name, count } of over) {
-  console.error(`guide/${name} has ${count} words; the limit is ${LIMIT} (check-guide.mjs): split it`);
+const pages = new Map(
+  readdirSync(guide)
+    .filter((name) => name.endsWith('.md'))
+    .map((name) => [name, words(readFileSync(join(guide, name), 'utf8'))]),
+);
+const errors = [];
+for (const [name, count] of pages) {
+  if (NOT_YET_SPLIT.has(name)) {
+    if (count <= LIMIT) errors.push(`guide/${name} is within ${LIMIT} words: remove it from NOT_YET_SPLIT`);
+  } else if (count > LIMIT) {
+    errors.push(`guide/${name} has ${count} words; the limit is ${LIMIT} (check-guide.mjs): split it`);
+  }
 }
-if (over.length) process.exit(1);
+for (const name of NOT_YET_SPLIT) {
+  if (!pages.has(name)) errors.push(`guide/${name} is gone: remove it from NOT_YET_SPLIT`);
+}
+for (const error of errors) console.error(error);
+if (errors.length) process.exit(1);
 console.log(`check-guide: every guide page is within ${LIMIT} words`);

@@ -36,6 +36,7 @@ curl -fsSL https://matthewyjiang.github.io/rho-ui/install.sh | RHO_UI_VERSION=0.
 $env:RHO_UI_VERSION = "0.1.0"; irm https://matthewyjiang.github.io/rho-ui/install.ps1 | iex
 ```
 
+<!-- The ids below are this page's old section anchors: keep them. -->
 To install a release without the script, see <a id="install-a-release-by-hand" href="./install-by-hand">Install by hand</a>. For what it runs on, see <a id="requirements" href="./requirements">Requirements</a>, and for updates, <a id="update" href="./update-rho-ui">Updating Rho UI</a>.
 
 <!-- scripts/install.sh and install.ps1 link to #from-source: keep the id. -->
@@ -51,4 +52,4 @@ mise install   # or install the Rust and Zig versions in mise.toml yourself
 cargo install --path crates/rho-ui
 ```
 
-That build has no web app inside it for [`rho-ui serve`](./browser). For one that does, run `cargo xtask dist` instead, which leaves it in `target/release/rho-ui`; on macOS it needs Homebrew's `llvm` (`brew install llvm`). To add it to a Linux app menu, follow [Install by hand](./install-by-hand#linux) from the checkout's `assets/` folder, with `BIN` set to where your build is, such as `~/.cargo/bin/rho-ui`. A build from source doesn't update itself: pull and build again.
+That build has no web app inside it for [`rho-ui serve`](./browser). For one that does, run `cargo xtask dist` instead, which leaves it in `target/release/rho-ui`; on macOS it needs Homebrew's `llvm` (`brew install llvm`). To add it to a Linux app menu, run the desktop-entry steps under [Install by hand](./install-by-hand#linux) from the checkout's `assets/` folder, with `BIN` set to where your build is, such as `~/.cargo/bin/rho-ui`. A build from source doesn't update itself: pull and build again.

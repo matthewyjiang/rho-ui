@@ -2,7 +2,7 @@
 title: Install by hand
 ---
 
-None of the builds is signed yet, so each OS asks once whether to trust one downloaded from a browser. Download your OS's build from the [releases page](https://github.com/matthewyjiang/rho-ui/releases). The [install script](./install) skips these steps, since a download made with `curl` isn't quarantined.
+None of the builds is signed yet, so each OS asks once whether to trust one downloaded from a browser. Download your OS's build from the [releases page](https://github.com/matthewyjiang/rho-ui/releases).
 
 A release laid out as below still [updates itself](./update-rho-ui).
 
@@ -32,6 +32,8 @@ Unzip it and move `Rho.app` to Applications. The first time you open it, macOS s
 ```bash
 xattr -dr com.apple.quarantine /Applications/Rho.app
 ```
+
+The [install script](./install) skips this step: a download made with `curl` isn't quarantined.
 
 ## Windows
 
