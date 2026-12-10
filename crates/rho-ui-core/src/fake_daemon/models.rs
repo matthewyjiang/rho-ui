@@ -9,7 +9,9 @@
 //! `fake`'s list adds to every loaded session's models and to
 //! `rho/model/list`, or makes a fetch fail
 //! ([`FakeDaemon::answer_model_refresh`]). A session that loads after the
-//! refresh lists the fake's first models alone.
+//! refresh lists the fake's first models alone. A full refresh also asks
+//! agy for Antigravity's models, which `rho/runtime/list` then lists,
+//! unless agy fails the probe ([`super::runtimes::Antigravity::ProbeFails`]).
 
 use std::sync::Arc;
 
@@ -18,7 +20,7 @@ use rho_protocol::{
     ModelRefreshOutcome, ModelRefreshResponse, ModelRefreshTarget, RpcError, SessionEvent,
 };
 
-use super::{model_choices, FakeDaemon, State, KEY_AUTH, LOGIN_AUTH};
+use super::{model_choices, runtimes::Antigravity, FakeDaemon, State, KEY_AUTH, LOGIN_AUTH};
 
 /// Where the fake's local Ollama server answers, as rho's default address
 /// for it.
@@ -151,6 +153,10 @@ impl State {
         });
         if fetched {
             self.add_released();
+        }
+        // agy's probe answers nothing here: one that fails is only logged.
+        if self.antigravity == Antigravity::Unlisted {
+            self.antigravity = Antigravity::Installed;
         }
         ModelRefreshResponse {
             lists,

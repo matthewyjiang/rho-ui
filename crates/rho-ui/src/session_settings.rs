@@ -82,8 +82,8 @@ use changes::{Answer, Changes, Push};
 pub(crate) use groups::ModelGroups;
 pub(crate) use model_list::Scope;
 use model_list::{
-    set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Runtimes, SearchRefresh,
-    StartedRuntimes, Target,
+    awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
+    SearchRefresh, StartedRuntimes, Target,
 };
 use panel::{render_panel, Panel, Room, PANEL_INSET};
 use providers::ProviderNames;
@@ -196,6 +196,9 @@ pub(crate) struct SessionSettings {
     listed_names: Rc<[ModelChoice]>,
     /// The latest `rho/runtime/list` request in flight, if any.
     runtimes_task: Option<Task<()>>,
+    /// Asking for the models of the runtimes that list none yet, since the
+    /// panel last opened.
+    asked_models: ModelAsk,
     /// Whose model the list picks; the panel opens on the session's own.
     picking: Picking,
     /// Where `Default` for the sessions it starts is read.
@@ -256,6 +259,38 @@ impl ProviderSource {
     }
 }
 
+/// How far this session's picker has got asking the daemon for
+/// Antigravity's models ([`SessionSettings::ask_models`]): once per
+/// connection, never twice at once. A refresh of the model lists asks too.
+enum ModelAsk {
+    /// Not on this connection.
+    Unasked,
+    /// Under way, until its task ends or drops.
+    Asking { _task: Task<()> },
+    /// Asked on this connection; if they are still unlisted, they couldn't
+    /// be.
+    Asked,
+}
+
+/// What `rho/runtime/list` and `rho/model/list` answered.
+enum Fetched {
+    /// The runtimes, and rho's own models unless their read failed.
+    Listed(Vec<RuntimeInfo>, Option<Vec<ModelChoice>>),
+    /// A daemon before rho 3.10.
+    Unsupported,
+    Failed,
+}
+
+impl Fetched {
+    async fn read(daemon: &Daemon) -> Self {
+        match daemon.list_runtimes().await {
+            Ok(Some(runtimes)) => Self::Listed(runtimes, daemon.list_models().await.ok()),
+            Ok(None) => Self::Unsupported,
+            Err(_) => Self::Failed,
+        }
+    }
+}
+
 /// What the daemon listed for a picker grouped by runtime.
 #[derive(PartialEq, Eq)]
 struct Listed {
@@ -297,6 +332,7 @@ impl SessionSettings {
             runtimes: RuntimeList::Listing,
             listed_names: Rc::from([]),
             runtimes_task: None,
+            asked_models: ModelAsk::Unasked,
             picking: Picking::Own,
             config: None,
             providers: None,
@@ -323,49 +359,82 @@ impl SessionSettings {
     /// the runtimes listed before. A lead lists them for the sessions it
     /// starts alone.
     fn list_runtimes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        enum Fetched {
-            Listed(Vec<RuntimeInfo>, Option<Vec<ModelChoice>>),
-            Unsupported,
-            Failed,
-        }
         let daemon = self.daemon.clone();
         self.runtimes_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let fetched = match daemon.list_runtimes().await {
-                // Without rho's models, rho's group lists the session's own
-                // on rho, and keeps any models listed before beside another
-                // runtime.
-                Ok(Some(runtimes)) => Fetched::Listed(runtimes, daemon.list_models().await.ok()),
-                Ok(None) => Fetched::Unsupported,
-                Err(_) => Fetched::Failed,
-            };
+            let fetched = Fetched::read(&daemon).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.runtimes_task = None;
-                let next = match fetched {
-                    Fetched::Listed(runtimes, rho_models) => {
-                        let rho_models = rho_models.unwrap_or_else(|| match &this.runtimes {
-                            RuntimeList::Listed(prev) => prev.rho_models.clone(),
-                            _ => Vec::new(),
-                        });
-                        Some(RuntimeList::Listed(Listed {
-                            runtimes,
-                            rho_models,
-                        }))
-                    }
-                    Fetched::Unsupported => Some(RuntimeList::Unsupported),
-                    Fetched::Failed if this.runtimes == RuntimeList::Listing => {
-                        Some(RuntimeList::Unasked)
-                    }
-                    Fetched::Failed => None,
-                };
-                if let Some(next) = next.filter(|next| *next != this.runtimes) {
-                    this.runtimes = next;
-                    this.listed_names = (this.listed_choices())
-                        .map(|(_, choice)| choice.clone())
-                        .collect();
-                    this.show_catalog(window, cx);
-                }
+                this.show_runtimes(fetched, window, cx);
+                this.ask_models(window, cx);
             });
         }));
+    }
+
+    /// Shows the runtimes as `fetched` lists them.
+    fn show_runtimes(&mut self, fetched: Fetched, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let next = match fetched {
+            // Without rho's models, rho's group lists the session's own on
+            // rho, and keeps any models listed before beside another
+            // runtime.
+            Fetched::Listed(runtimes, rho_models) => {
+                let rho_models = rho_models.unwrap_or_else(|| match &self.runtimes {
+                    RuntimeList::Listed(prev) => prev.rho_models.clone(),
+                    _ => Vec::new(),
+                });
+                Some(RuntimeList::Listed(Listed {
+                    runtimes,
+                    rho_models,
+                }))
+            }
+            Fetched::Unsupported => Some(RuntimeList::Unsupported),
+            Fetched::Failed if self.runtimes == RuntimeList::Listing => Some(RuntimeList::Unasked),
+            Fetched::Failed => None,
+        };
+        if let Some(next) = next.filter(|next| *next != self.runtimes) {
+            self.runtimes = next;
+            self.listed_names = (self.listed_choices())
+                .map(|(_, choice)| choice.clone())
+                .collect();
+            self.show_catalog(window, cx);
+        }
+    }
+
+    /// Asks the daemon for Antigravity's models where the open panel could
+    /// switch the session to it but rho hasn't listed them yet
+    /// ([`awaits_models`]), then lists the runtimes again; if they are
+    /// still unlisted, they couldn't be. It asks after an open's own runtime
+    /// list, once per connection of this session's picker: rho 3.17 asks
+    /// agy only in a full `rho/model/refresh`, which fetches every
+    /// provider's lists again too, and only logs a probe that fails. Once
+    /// agy has listed them, rho keeps them.
+    fn ask_models(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let own = self.runtime();
+        let unlisted = match &self.runtimes {
+            RuntimeList::Listed(listed) => {
+                (listed.runtimes.iter()).any(|info| info.runtime() != own && awaits_models(info))
+            }
+            RuntimeList::Listing | RuntimeList::Unsupported | RuntimeList::Unasked => false,
+        };
+        let wanted = self.open
+            && unlisted
+            && matches!(self.asked_models, ModelAsk::Unasked)
+            && self.runtimes_task.is_none()
+            && matches!(self.others(), Others::Switch(_));
+        if !wanted {
+            return;
+        }
+        let daemon = self.daemon.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            // A refresh refused leaves them unlisted, as a failed probe does.
+            let _ = daemon.refresh_models().await;
+            let fetched = Fetched::read(&daemon).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.asked_models = ModelAsk::Asked;
+                this.show_runtimes(fetched, window, cx);
+                this.show_catalog(window, cx);
+            });
+        });
+        self.asked_models = ModelAsk::Asking { _task: task };
     }
 
     /// Names `Default` for the sessions this one starts after the model
@@ -422,6 +491,7 @@ impl SessionSettings {
             self.kind = kind;
             // A lead switches to no other runtime.
             self.show_catalog(window, cx);
+            self.ask_models(window, cx);
         }
     }
 
@@ -436,6 +506,7 @@ impl SessionSettings {
         if &self.engine != engine {
             self.engine = engine.clone();
             self.show_catalog(window, cx);
+            self.ask_models(window, cx);
         }
     }
 
@@ -660,7 +731,10 @@ impl SessionSettings {
             Scope::Draft => Others::Reopen,
             Scope::Lead => Others::Fixed(Fixed::Lead),
             Scope::Session if self.kind == Kind::Lead => Others::Fixed(Fixed::Lead),
-            Scope::Session if switches => Others::Switch,
+            Scope::Session if switches => Others::Switch(match self.asked_models {
+                ModelAsk::Unasked | ModelAsk::Asking { .. } => Probe::Asking,
+                ModelAsk::Asked => Probe::Failed,
+            }),
             Scope::Session => Others::Fixed(Fixed::NewSessionsOnly),
         }
     }
@@ -794,6 +868,11 @@ impl SessionSettings {
     /// Sends changes to `daemon` from now on, as once the session's
     /// machine connected again.
     pub(crate) fn set_daemon(&mut self, daemon: Daemon) {
+        // Antigravity's models are asked for once per connection: a session
+        // followed again on the same one keeps what its ask found.
+        if !daemon.is_same_connection(&self.daemon) {
+            self.asked_models = ModelAsk::Unasked;
+        }
         self.daemon = daemon;
         self.runtimes_task = None;
         if self.runtimes == RuntimeList::Unsupported {
@@ -931,6 +1010,11 @@ impl SessionSettings {
             })
         };
         set_refresh(&list, refresh(ModelRefresh::Running), cx);
+        // A full refresh asks agy too, so no ask need follow it: it is the
+        // user's retry once one couldn't list Antigravity's models.
+        if matches!(self.asked_models, ModelAsk::Unasked) {
+            self.asked_models = ModelAsk::Asked;
+        }
         let daemon = self.daemon.clone();
         cx.spawn_in(window, async move |this, cx| {
             let done = ModelRefresh::finish(daemon.refresh_models()).await;

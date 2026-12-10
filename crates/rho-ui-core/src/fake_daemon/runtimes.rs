@@ -5,7 +5,9 @@
 //! - `rho/runtime/list` lists rho's own loop, on `rho/model/list`'s
 //!   models; Claude Code, on [`claude_models`]; and Antigravity, on the
 //!   models its last session offered ([`ANTIGRAVITY_MODELS`]), in agy's
-//!   order. With [`super::Script::antigravity`] [`Antigravity::Missing`], it
+//!   order. With [`Antigravity::Unlisted`] it lists them only once a
+//!   session on it ran or a full `rho/model/refresh` asked agy, as rho
+//!   3.17 does. With [`super::Script::antigravity`] [`Antigravity::Missing`], it
 //!   is not installed ([`ANTIGRAVITY_UNAVAILABLE`]), lists no models, and opens no
 //!   session.
 //! - A session on Claude Code or Antigravity runs as the runtime's
@@ -61,8 +63,12 @@ pub enum Antigravity {
     #[default]
     Installed,
     /// Installed, before any session has run: `rho/runtime/list` lists none
-    /// until one does.
+    /// until one does, or a full `rho/model/refresh` asks agy for them.
     Unlisted,
+    /// Installed, but agy fails the probe a full `rho/model/refresh` runs,
+    /// as when signed out: `rho/runtime/list` lists none, and the refresh
+    /// says nothing of it, as rho 3.17 only logs why.
+    ProbeFails,
     /// Antigravity is unavailable, lists no models, and a session on it
     /// doesn't open.
     Missing,
@@ -221,7 +227,7 @@ fn runtime_list(antigravity: Antigravity, claude_missing: Option<&str>) -> Runti
             Some(ANTIGRAVITY_UNAVAILABLE.to_owned()),
             RuntimeModels::Unlisted,
         ),
-        Antigravity::Unlisted => {
+        Antigravity::Unlisted | Antigravity::ProbeFails => {
             RuntimeInfo::new(AgentRuntime::Antigravity, None, RuntimeModels::Unlisted)
         }
         Antigravity::Installed => {
