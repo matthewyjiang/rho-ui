@@ -601,7 +601,7 @@ impl DraftView {
             settings.sync_started(session.started_session_defaults(), window, cx);
             let current = session.options().map(|options| options.model().current());
             if let Some(model) = picked.filter(|model| Some(model) != current) {
-                settings.choose_model(model, window, cx);
+                settings.switch(session.switch_to(model), window, cx);
             }
             settings
         });
@@ -721,6 +721,15 @@ impl DraftView {
             }
             SettingsEvent::Runtime { runtime, model } => {
                 self.move_to_runtime(*runtime, model.clone(), window, cx);
+            }
+            SettingsEvent::Switch(model) => {
+                if let SessionState::Open {
+                    session, settings, ..
+                } = &self.state
+                {
+                    let switch = session.switch_to(model.clone());
+                    settings.update(cx, |settings, cx| settings.switch(switch, window, cx));
+                }
             }
             // A draft's session runs no turn, so holds no switch.
             SettingsEvent::Settled => {}

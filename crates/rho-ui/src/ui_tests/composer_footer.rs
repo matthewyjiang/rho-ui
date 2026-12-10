@@ -45,6 +45,7 @@ fn the_composer_footer_fits_a_narrow_pane() {
         is_visible(window, LONG_MODEL_ROW)
     });
     ui.click(LONG_MODEL_ROW);
+    confirm_switch(&mut ui);
     ui.wait_for_session("the long model in use", |session| {
         session
             .options()

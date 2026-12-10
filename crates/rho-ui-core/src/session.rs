@@ -24,6 +24,7 @@ mod children;
 mod handoff;
 mod history;
 mod output;
+mod switch;
 
 use std::{
     path::{Path, PathBuf},
@@ -64,6 +65,7 @@ pub use children::{CallLink, ChildCall, ChildResult, Wake};
 pub use handoff::{Handoff, HandoffMove, HandoffSide, HandoffState, PermissionModeChange};
 pub use history::{Earlier, HistoryPage};
 pub use output::{Deferred, FetchedOutput, OutputKind, OutputRef};
+pub use switch::{HandoffAsk, ModelChange, Switch};
 
 /// An opaque event for one session. Only [`Session::apply`] reads it.
 #[derive(Clone, Debug)]

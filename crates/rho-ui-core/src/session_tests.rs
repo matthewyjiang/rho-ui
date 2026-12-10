@@ -2499,3 +2499,88 @@ fn a_moved_files_fetched_diffs_pair_up_as_one_move() {
         other => panic!("one move: {other:?}"),
     }
 }
+
+/// A switch asks first only when it hands the conversation off: another
+/// model, on rho's loop, with a prompt or reply since the last handoff
+/// that finished, or a turn under way, whose handoff waits for its end.
+#[test]
+fn a_switch_asks_only_when_it_hands_off() {
+    let current = ModelRef::new("a", "org/x");
+    let other = ModelRef::new("a", "org/y");
+    let status = |status| json!({"type": "compaction", "id": "h1", "status": status});
+    // `/handoff`'s: it starts over on the same model.
+    let handoff = [
+        status(json!({"type": "started", "trigger": "handoff"})),
+        json!({"type": "handoff", "compaction": "h1", "handoff": {
+            "from": {"runtime": "rho", "model": {"provider": "a", "model": "org/x"}},
+            "to": {"runtime": "rho", "model": {"provider": "a", "model": "org/x"}}}}),
+    ];
+    let done = status(
+        json!({"type": "completed", "counts": {"previous_messages": 2,
+        "current_messages": 1, "previous_tokens": 20, "current_tokens": 10}}),
+    );
+    let failed = status(json!({"type": "failed", "error": "rate limited"}));
+    let turn = [
+        json!({"type": "user_message", "message": "u1",
+            "content": [{"type": "text", "text": "go"}]}),
+        json!({"type": "agent_message_chunk", "message": "m1", "text": "done"}),
+        json!({"type": "turn_ended", "turn": "t1",
+            "outcome": {"type": "answered", "text": "done", "stop": "end_turn"}}),
+    ];
+    let claude = json!({"type": "engine", "engine": "claude-cli", "capabilities": []});
+    let ask = |after_turn| {
+        Some(HandoffAsk {
+            from: current.clone(),
+            to: other.clone(),
+            after_turn,
+        })
+    };
+    for (name, state, events, asks) in [
+        ("nothing said", JobState::Idle, vec![], None),
+        ("a reply", JobState::Idle, turn.to_vec(), ask(false)),
+        (
+            "a reply, then a handoff",
+            JobState::Idle,
+            [&turn[..], &handoff[..], std::slice::from_ref(&done)].concat(),
+            None,
+        ),
+        (
+            "a reply, then a failed handoff",
+            JobState::Idle,
+            [&turn[..], &handoff[..], &[failed]].concat(),
+            ask(false),
+        ),
+        (
+            "a handoff, then a reply",
+            JobState::Idle,
+            [&handoff[..], &[done], &turn[..]].concat(),
+            ask(false),
+        ),
+        ("a turn under way", JobState::Running, vec![], ask(true)),
+        (
+            "Claude Code keeps its conversation",
+            JobState::Idle,
+            [&[claude], &turn[..]].concat(),
+            None,
+        ),
+    ] {
+        let mut session = Session::new(SessionId::from("s1"));
+        session.attached(attach_response(state, 0));
+        for event in events {
+            session.apply(update(event));
+        }
+        let asked = |switch| match switch {
+            Switch::Ask(ask) => Some(ask),
+            Switch::Go(change) => {
+                assert_eq!(change.model(), &other, "{name}");
+                None
+            }
+        };
+        assert_eq!(asked(session.switch_to(other.clone())), asks, "{name}");
+        assert_eq!(
+            session.switch_to(current.clone()),
+            Switch::Go(ModelChange(current.clone())),
+            "{name}: the model it runs asks nothing"
+        );
+    }
+}

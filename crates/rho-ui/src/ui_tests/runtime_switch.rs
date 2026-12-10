@@ -31,12 +31,12 @@ fn id(text: String) -> &'static str {
 
 /// A Rho session with a reply to hand off, open, and its key.
 fn replied_session(ui: &mut Harness) -> SessionKey {
-    new_session_with(ui, "report");
-    ui.wait_for_session("the reply", |session| session.state() == &RunState::Idle);
+    replied(ui);
     active_key(ui)
 }
 
-/// Picks Claude Code's model `name` from the composer's model list.
+/// Picks Claude Code's model `name` from the composer's model list, and
+/// confirms the handoff.
 fn pick_claude(ui: &mut Harness, name: &str) {
     ui.click("config-panel");
     let row = id(format!("model-claude-code/{name}"));
@@ -44,6 +44,7 @@ fn pick_claude(ui: &mut Harness, name: &str) {
         is_usable(window, row)
     });
     ui.click(row);
+    confirm_switch(ui);
 }
 
 /// Whether the composer's model button names `name`.
