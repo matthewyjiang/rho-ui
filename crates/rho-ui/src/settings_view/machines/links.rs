@@ -33,7 +33,7 @@ use crate::{
 /// same beat (`STORE_POLL` and `MIN_BACKOFF` in rho's
 /// `app/mesh/supervisor.rs`, 5 and 2 seconds), so a link made, dropped or
 /// back shows within one more read.
-pub(super) const IDLE: Duration = Duration::from_secs(5);
+const IDLE: Duration = Duration::from_secs(5);
 
 /// The page's hold on the machines' links: the daemons it reads them
 /// through, the record they are read into, and the sessions, for those
@@ -84,6 +84,19 @@ pub(super) enum Kept {
     Newer(Grant),
     /// As the keeper last reported it; `None` before it has.
     Reported(Option<Grant>),
+}
+
+impl Kept {
+    /// The grant, as read or reported; `None` before its keeper has
+    /// reported one.
+    pub(super) fn grant(self) -> Option<Grant> {
+        match self {
+            Self::Here { grant, .. } | Self::Newer(grant) | Self::Reported(Some(grant)) => {
+                Some(grant)
+            }
+            Self::Reported(None) => None,
+        }
+    }
 }
 
 impl Linked {
@@ -403,7 +416,8 @@ impl LinkFields {
 
 impl SettingsView {
     /// Reads every connected machine's links that Rho links machines, as
-    /// after a change. One read runs on each machine at a time.
+    /// after a change, and each one's MCP server. One read runs on each
+    /// machine at a time.
     pub(super) fn read_all_links(&mut self, cx: &mut Context<'_, Self>) {
         let links = &self.machines.links;
         let due: Vec<(MachineId, Daemon)> = links
@@ -418,6 +432,7 @@ impl SettingsView {
                 drop(machines.read_links(machine, daemon, cx));
             }
         });
+        self.read_all_mcp(cx);
     }
 
     /// Two machines were linked: what failed on an earlier link between

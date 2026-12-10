@@ -44,11 +44,10 @@ pub(super) const HANDLE_INSET: Rems = rems(HANDLE_SIZE.0 / 2.);
 pub(super) struct Placement<Id> {
     /// Each node's spot, in the model's order.
     nodes: Vec<(Id, Spot)>,
-    /// Each satellite of a node: the node, and the offset from it in rems.
-    satellites: HashMap<Id, (Id, Point<f32>)>,
+    /// Each satellite of a node: the node, the offset from it in rems,
+    /// and the side of it the satellite sits on.
+    satellites: HashMap<Id, (Id, Point<f32>, Side)>,
     node_size: Size<Rems>,
-    /// A satellite's width and height.
-    satellite: Rems,
 }
 
 impl<Id: Clone + Eq + Hash> Placement<Id> {
@@ -78,7 +77,6 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
             nodes,
             satellites,
             node_size,
-            satellite,
         }
     }
 
@@ -95,7 +93,7 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
         match item {
             Item::Node(id) => Some((self.spot(id)?, point(0., 0.))),
             Item::Satellite(id) => {
-                let (parent, offset) = self.satellites.get(id)?;
+                let (parent, offset, _) = self.satellites.get(id)?;
                 Some((self.spot(parent)?, *offset))
             }
             Item::Edge(a, b) => {
@@ -106,22 +104,9 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
         }
     }
 
-    /// The side of its node satellite `id` sits on: left or right where
-    /// it is clear of the node across, else above or below.
+    /// The side of its node satellite `id` sits on.
     pub(super) fn side(&self, id: &Id) -> Option<Side> {
-        let (_, offset) = self.satellites.get(id)?;
-        let clear_across = offset.x.abs() - self.satellite.0 / 2. >= self.node_size.width.0 / 2.;
-        Some(if clear_across {
-            if offset.x < 0. {
-                Side::Left
-            } else {
-                Side::Right
-            }
-        } else if offset.y < 0. {
-            Side::Above
-        } else {
-            Side::Below
-        })
+        self.satellites.get(id).map(|(_, _, side)| *side)
     }
 
     /// Where the centre of node `id`'s connect handle is.
@@ -174,7 +159,7 @@ fn satellites<Id: Clone + Eq + Hash>(
     node_size: Size<Rems>,
     satellite: Rems,
     sides: &HashMap<Id, Side>,
-) -> HashMap<Id, (Id, Point<f32>)> {
+) -> HashMap<Id, (Id, Point<f32>, Side)> {
     let spots: HashMap<&Id, Spot> = nodes.iter().map(|(id, spot)| (id, *spot)).collect();
     let mut children: HashMap<&Id, Vec<&Id>> = HashMap::new();
     for each in &model.satellites {
@@ -192,7 +177,7 @@ fn satellites<Id: Clone + Eq + Hash>(
                 .iter()
                 .zip(along(*side, ids.len(), node_size, satellite))
             {
-                placed.insert((*id).clone(), (parent.clone(), offset));
+                placed.insert((*id).clone(), (parent.clone(), offset, *side));
             }
             continue;
         }
@@ -223,10 +208,28 @@ fn satellites<Id: Clone + Eq + Hash>(
             a.total_cmp(&b)
         });
         for (id, offset) in ids.into_iter().zip(offsets) {
-            placed.insert(id.clone(), (parent.clone(), offset));
+            let side = fanned_side(offset, node_size, satellite);
+            placed.insert(id.clone(), (parent.clone(), offset, side));
         }
     }
     placed
+}
+
+/// The side of its node a fanned satellite `satellite` across sits on, at
+/// `offset` from it: left or right where it is clear of the node across,
+/// else above or below.
+fn fanned_side(offset: Point<f32>, node_size: Size<Rems>, satellite: Rems) -> Side {
+    if offset.x.abs() - satellite.0 / 2. >= node_size.width.0 / 2. {
+        if offset.x < 0. {
+            Side::Left
+        } else {
+            Side::Right
+        }
+    } else if offset.y < 0. {
+        Side::Above
+    } else {
+        Side::Below
+    }
 }
 
 /// The offsets of `many` satellites `satellite` across in a line along a
@@ -408,13 +411,17 @@ mod tests {
     #[test]
     fn satellites_go_on_the_side_their_owner_picks() {
         let mut graph = model(&["hub", "east"]);
+        let row = ["a", "b", "c", "d", "e", "f"];
         graph.satellites = vec![
             Satellite::new("phone", "east", "phone"),
             Satellite::new("tablet", "east", "tablet"),
-            Satellite::new("watch", "hub", "watch"),
         ];
+        graph
+            .satellites
+            .extend(row.map(|id| Satellite::new(id, "hub", id)));
         let node = compact();
-        let sides = HashMap::from([("hub", Side::Left), ("east", Side::Left)]);
+        let half = 1.875 / 2.;
+        let sides = HashMap::from([("hub", Side::Below), ("east", Side::Left)]);
         let placed = Placement::new(
             &graph,
             &Layout::Radial { center: "hub" },
@@ -422,18 +429,27 @@ mod tests {
             rems(1.875),
             &sides,
         );
-        let y = |id| placed.locate(&Item::Satellite(id)).expect("placed").1.y;
+        let offset = |id| placed.locate(&Item::Satellite(id)).expect("placed").1;
         assert!(
-            y("phone") < y("tablet"),
-            "the fan reads in the model's order"
+            offset("phone").y < offset("tablet").y,
+            "the line reads in the model's order"
         );
-        for id in ["phone", "tablet", "watch"] {
-            let (_, offset) = placed.locate(&Item::Satellite(id)).expect("placed");
+        for id in ["phone", "tablet"] {
             assert!(
-                offset.x + 1.875 / 2. <= -node.width.0 / 2.,
-                "{id} isn't clear on its node's left: {offset:?}"
+                offset(id).x + half <= -node.width.0 / 2.,
+                "{id} isn't clear on its node's left: {:?}",
+                offset(id)
             );
             assert_eq!(placed.side(&id), Some(Side::Left), "{id}'s label side");
+        }
+        // A row wider than its node still reads as below it.
+        for id in row {
+            assert!(
+                offset(id).y - half >= node.height.0 / 2.,
+                "{id} isn't clear below its node: {:?}",
+                offset(id)
+            );
+            assert_eq!(placed.side(&id), Some(Side::Below), "{id}'s label side");
         }
     }
 }

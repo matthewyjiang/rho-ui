@@ -1,6 +1,6 @@
 //! MCP servers on the Machines page: what each connected machine's daemon
 //! says of its `rho mcp serve` (`rho/mcp/get`), read as the page reads
-//! links, at once and then every [`IDLE`]. A machine running one shows an
+//! links, whenever it does ([`SettingsView::read_all_links`]). A machine running one shows an
 //! MCP tag after its name in the graph, with the server in its tooltip
 //! ([`tag`]), and an MCP server section in the inspector: the servers,
 //! each token, each webhook ([`SettingsView::mcp_section`]). Each token
@@ -24,19 +24,22 @@ use std::path::Path;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    badge::Badge, h_flex, tag::Tag, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, Sizable as _,
+    badge::Badge, h_flex, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Task, WeakEntity,
+    div, rems, AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Rems, SharedString,
+    StatefulInteractiveElement as _, Styled, WeakEntity,
 };
-use rho_ui_core::{Daemon, McpServe, McpServeServer, McpServeToken, McpServeTransport};
+use rho_ui_core::{
+    Daemon, McpServe, McpServeClient, McpServeServer, McpServeToken, McpServeTokenMachine,
+    McpServeTransport,
+};
 use rho_ui_widgets::graph::{ItemState, Selection, Side, Spotlight};
 
 use super::graph::{clock, Item};
-use super::links::{Mesh, IDLE};
+use super::links::{Linked, Mesh};
 use super::{Inspected, SettingsView};
 use crate::{
     design::space,
@@ -45,6 +48,14 @@ use crate::{
     time,
     workspaces::{tilde, Workspaces},
 };
+
+/// How wide a client's name and when it was last seen may grow beside
+/// its satellite: 6 rems, as wide as "Claude Desktop" at the graph's
+/// small text, before it truncates.
+pub(super) const CLIENT_LABEL_WIDTH: Rems = rems(6.);
+
+/// Between a client's satellite and its label beside it.
+pub(super) const CLIENT_LABEL_GAP: Rems = rems(0.375);
 
 /// How long after its last call a client counts as active, its
 /// satellite's dot green: 5 minutes. A server writes a token's last use at
@@ -58,12 +69,11 @@ pub(super) struct McpFields {
     rho_settings: Entity<RhoSettings>,
     /// Each machine's home, to show paths there from `~`.
     workspaces: Entity<Workspaces>,
-    _poll: Task<()>,
-    _connected: Subscription,
 }
 
 /// What the page knows of one machine's server. One read runs at a time:
-/// one asked while another runs follows it.
+/// one asked while another runs follows it, and the one it follows,
+/// perhaps through a daemon since reconnected, is dropped.
 #[derive(Default)]
 struct McpRead {
     /// What the last read found; `None` until one lands, or after one
@@ -74,25 +84,19 @@ struct McpRead {
 }
 
 impl McpFields {
-    pub(super) fn new(
-        rho_settings: &Entity<RhoSettings>,
-        workspaces: &Entity<Workspaces>,
-        cx: &mut Context<'_, SettingsView>,
-    ) -> Self {
-        let connected = cx.observe(rho_settings, |this, _, cx| this.read_all_mcp(cx));
-        let poll = cx.spawn(async move |this, cx| loop {
-            if this.update(cx, SettingsView::read_all_mcp).is_err() {
-                break;
-            }
-            cx.background_executor().timer(IDLE).await;
-        });
+    pub(super) fn new(rho_settings: &Entity<RhoSettings>, workspaces: &Entity<Workspaces>) -> Self {
         Self {
             machines: HashMap::new(),
             rho_settings: rho_settings.clone(),
             workspaces: workspaces.clone(),
-            _poll: poll,
-            _connected: connected,
         }
+    }
+
+    /// `machine`'s daemon, while it is connected and says what its
+    /// `rho mcp serve` is doing.
+    fn daemon(&self, machine: &MachineId, cx: &App) -> Option<Daemon> {
+        let daemon = self.rho_settings.read(cx).daemon(machine)?;
+        daemon.info().reports_mcp_serve().then_some(daemon)
     }
 
     /// What `machine`'s daemon last said of its `rho mcp serve`.
@@ -171,14 +175,12 @@ impl McpFields {
 
 impl SettingsView {
     /// Reads the server of each connected machine whose daemon says what
-    /// it is doing, and forgets every other machine's.
-    fn read_all_mcp(&mut self, cx: &mut Context<'_, Self>) {
+    /// it is doing, and forgets every other machine's: as the page reads
+    /// links, whenever it does.
+    pub(super) fn read_all_mcp(&mut self, cx: &mut Context<'_, Self>) {
         let mcp = &mut self.machines.mcp;
-        let rho_settings = mcp.rho_settings.read(cx);
-        let due: Vec<(MachineId, Daemon)> = rho_settings
-            .machines()
-            .filter_map(|machine| Some((machine.clone(), rho_settings.daemon(machine)?)))
-            .filter(|(_, daemon)| daemon.info().reports_mcp_serve())
+        let due: Vec<(MachineId, Daemon)> = (mcp.rho_settings.read(cx).machines())
+            .filter_map(|machine| Some((machine.clone(), mcp.daemon(machine, cx)?)))
             .collect();
         let before = mcp.machines.len();
         mcp.machines
@@ -213,11 +215,14 @@ impl SettingsView {
                     return;
                 };
                 read.reading = false;
+                if std::mem::take(&mut read.again) {
+                    if let Some(daemon) = this.machines.mcp.daemon(&machine, cx) {
+                        this.read_mcp(machine, daemon, cx);
+                    }
+                    return;
+                }
                 let changed = read.serve != serve;
                 read.serve = serve;
-                if std::mem::take(&mut read.again) {
-                    this.read_mcp(machine, daemon, cx);
-                }
                 if changed {
                     this.sync_graph(cx);
                     cx.notify();
@@ -295,17 +300,20 @@ fn tag(machine: &MachineId, serve: &McpServe, cx: &App) -> AnyElement {
             })
             .build(window, cx)
         })
-        .child(
-            Tag::custom(theme.background, theme.muted_foreground, theme.border)
-                .small()
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(Icon::new(Lucide::Plug).xsmall())
-                        .child("MCP"),
-                ),
-        )
+        .child(tag_line(Lucide::Plug, "MCP", theme.muted_foreground))
         .into_any_element()
+}
+
+/// A tag as the sidebar shows a session's machine: a small icon and text
+/// in `color`, with no border or background.
+fn tag_line(icon: Lucide, text: impl Into<SharedString>, color: Hsla) -> gpui_kit::Div {
+    h_flex()
+        .flex_shrink_0()
+        .gap_1()
+        .text_xs()
+        .text_color(color)
+        .child(Icon::new(icon).xsmall())
+        .child(text.into())
 }
 
 /// The tag's tooltip: where each server serves, then since when the
@@ -348,17 +356,23 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 /// What a client calls itself, or its token's name until one has.
 pub(super) fn client_name(token: &McpServeToken) -> String {
-    token
-        .last_use
-        .as_ref()
-        .and_then(|used| used.client.as_ref())
-        .map_or_else(|| token.name.clone(), |client| client.name.clone())
+    client_of(token).map_or_else(|| token.name.clone(), |client| client.name.clone())
+}
+
+/// The client that last called with `token`, where it said who it is.
+fn client_of(token: &McpServeToken) -> Option<&McpServeClient> {
+    token.last_use.as_ref()?.client.as_ref()
+}
+
+/// How many seconds before `now` `at` was, both Unix times.
+fn age(at: u64, now: i64) -> i64 {
+    now - i64::try_from(at).unwrap_or(i64::MAX)
 }
 
 /// `what` and how long before `now` `at` was, both Unix times: "Seen 2m
 /// ago", or "Seen just now".
 fn ago(what: &str, at: u64, now: i64) -> String {
-    match time::relative_age(now - i64::try_from(at).unwrap_or(i64::MAX)).as_str() {
+    match time::relative_age(age(at, now)).as_str() {
         "now" => format!("{what} just now"),
         age => format!("{what} {age} ago"),
     }
@@ -377,7 +391,18 @@ fn active(token: &McpServeToken, now: i64) -> bool {
     token
         .last_use
         .as_ref()
-        .is_some_and(|used| now - i64::try_from(used.at).unwrap_or(i64::MAX) < ACTIVE_SECS)
+        .is_some_and(|used| age(used.at, now) < ACTIVE_SECS)
+}
+
+/// The dot on a client's square: green while it is [`active`].
+fn status_dot(token: &McpServeToken, now: i64, cx: &App) -> Badge {
+    let theme = cx.theme();
+    let status = if active(token, now) {
+        theme.success
+    } else {
+        theme.muted_foreground
+    };
+    Badge::new().dot().color(status)
 }
 
 /// What assistive technology, and the graph, call a client's satellite.
@@ -397,20 +422,14 @@ fn satellite(
 ) -> AnyElement {
     let theme = cx.theme();
     let now = time::now_unix();
-    let status = if active(token, now) {
-        theme.success
-    } else {
-        theme.muted_foreground
-    };
     let border = if state.selected || state.focused {
         theme.ring
     } else {
         theme.border
     };
     let side = state.side.unwrap_or(Side::Left);
-    // As wide as `graph::CLIENT_LABEL_ROOM` leaves it.
     let words = v_flex()
-        .max_w(rems(6.))
+        .max_w(CLIENT_LABEL_WIDTH)
         .text_xs()
         .whitespace_nowrap()
         .when(side == Side::Left, Styled::items_end)
@@ -428,9 +447,10 @@ fn satellite(
                 .text_color(theme.muted_foreground)
                 .child(seen(token, now)),
         );
-    // A label as wide as its satellite and 3 rems either side, centred
-    // above or below it.
-    let centred = |beside: gpui_kit::Div| beside.left(rems(-3.)).w(rems(7.875)).justify_center();
+    // A label centred above or below its satellite, with half its room
+    // either side.
+    let spill = rems(-CLIENT_LABEL_WIDTH.0 / 2.);
+    let centred = |beside: gpui_kit::Div| beside.left(spill).right(spill).justify_center();
     let beside = div()
         .absolute()
         .flex()
@@ -442,9 +462,9 @@ fn satellite(
                 .right_full()
                 .top_0()
                 .bottom_0()
-                .mr_1p5()
+                .mr(CLIENT_LABEL_GAP)
                 .justify_end(),
-            Side::Right => beside.left_full().top_0().bottom_0().ml_1p5(),
+            Side::Right => beside.left_full().top_0().bottom_0().ml(CLIENT_LABEL_GAP),
             Side::Above => centred(beside.bottom_full().mb_1()),
             Side::Below => centred(beside.top_full().mt_1()),
         })
@@ -464,14 +484,20 @@ fn satellite(
             theme.background
         })
         .cursor_pointer()
-        .child(
-            Badge::new()
-                .dot()
-                .color(status)
-                .child(Icon::new(Lucide::Bot).small()),
-        )
+        .child(status_dot(token, now, cx).child(Icon::new(Lucide::Bot).small()))
         .child(beside)
         .into_any_element()
+}
+
+/// Where `token` of `server`'s MCP server reaches past it: each machine
+/// it names, with the link `server` keeps by that name and the index of
+/// its far end, or `None` while `server` keeps no link by it.
+fn reach<'a>(
+    token: &'a McpServeToken,
+    server: &'a Item,
+    mesh: &'a Mesh,
+) -> impl Iterator<Item = (&'a McpServeTokenMachine, Option<(&'a Linked, usize)>)> {
+    (token.machines.iter()).map(|target| (target, mesh.linked_as(server, &target.machine)))
 }
 
 impl SettingsView {
@@ -491,8 +517,8 @@ impl SettingsView {
             Selection::Node(Item::Client(machine.clone(), name.to_owned())),
             Selection::Node(server.clone()),
         ]);
-        for reach in &token.machines {
-            if let Some((link, far)) = mesh.linked_as(&server, &reach.machine) {
+        for (_, link) in reach(token, &server, mesh) {
+            if let Some((link, far)) = link {
                 lit.insert(Selection::Node(link.ends[far].clone()));
                 lit.insert(Selection::Edge(link.ends[0].clone(), link.ends[1].clone()));
             }

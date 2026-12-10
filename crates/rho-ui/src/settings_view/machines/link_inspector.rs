@@ -719,7 +719,7 @@ fn confirm_unlink(
 }
 
 /// What an end's element IDs end with.
-fn element_key(item: &Item) -> String {
+pub(super) fn element_key(item: &Item) -> String {
     match item {
         Item::Machine(id) | Item::Devices(id) | Item::Client(id, _) => id.to_string(),
         Item::Peer(daemon) => format!("peer-{daemon}"),

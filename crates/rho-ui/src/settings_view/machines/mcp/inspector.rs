@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    badge::Badge, button::Button, clipboard::Clipboard, h_flex, tag::Tag, v_flex, ActiveTheme as _,
-    Icon, Sizable as _,
+    button::Button, clipboard::Clipboard, h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -20,22 +19,25 @@ use rho_ui_core::{
 };
 
 use super::super::graph::{chip_words, clock, item_label, Item};
-use super::super::links::{machine_ids, Kept, Mesh};
+use super::super::link_inspector::element_key;
+use super::super::links::{machine_ids, Mesh};
 use super::super::rows::{section, Row};
 use super::super::{list, Inspected, SettingsView};
-use super::{active, ago, client_name, seen, McpFields};
+use super::{ago, client_name, client_of, reach, seen, status_dot, tag_line, McpFields};
 use crate::{design::space, machines::MachineId, time};
 
 /// A token's access as a tag: Write stands out, as it drives sessions.
-fn access_tag(access: GrantAccess) -> AnyElement {
+fn access_tag(access: GrantAccess, cx: &App) -> AnyElement {
+    let theme = cx.theme();
     match access {
-        GrantAccess::Write => Tag::warning().small().outline().child("Write"),
-        GrantAccess::Read => Tag::secondary().small().child("Read"),
+        GrantAccess::Write => tag_line(Lucide::Pencil, "Write", theme.warning),
+        GrantAccess::Read => tag_line(Lucide::Eye, "Read", theme.muted_foreground),
     }
     .into_any_element()
 }
 
-/// What `access` lets a client do.
+/// What `access` lets a client do, as rho's `docs/mcp-server.md` says:
+/// rho-protocol names the access, not the tools it opens.
 fn access_words(access: GrantAccess) -> &'static str {
     match access {
         GrantAccess::Write => {
@@ -45,7 +47,9 @@ fn access_words(access: GrantAccess) -> &'static str {
     }
 }
 
-/// Whether `workspaces` reach every folder: `/` does.
+/// Whether `workspaces` reach every folder: `/` does, as rho's
+/// `docs/mcp-server.md` says of `--workspace /`; rho-protocol has no word
+/// for it.
 fn everywhere(workspaces: &[PathBuf]) -> bool {
     workspaces.iter().any(|path| path.parent().is_none())
 }
@@ -57,20 +61,16 @@ fn workspace_tags(
     workspaces: &[PathBuf],
     cx: &App,
 ) -> Vec<AnyElement> {
+    let muted = cx.theme().muted_foreground;
     if everywhere(workspaces) {
-        return vec![Tag::secondary()
-            .small()
-            .child("Every folder")
-            .into_any_element()];
+        return vec![tag_line(Lucide::Folder, "Every folder", muted).into_any_element()];
     }
     let mono = cx.theme().mono_font_family.clone();
     workspaces
         .iter()
         .map(|path| {
-            Tag::secondary()
-                .small()
+            tag_line(Lucide::Folder, mcp.path(machine, path, cx), muted)
                 .font_family(mono.clone())
-                .child(mcp.path(machine, path, cx))
                 .into_any_element()
         })
         .collect()
@@ -160,13 +160,15 @@ fn aside(icon: Lucide, words: String, cx: &App) -> AnyElement {
 fn tags(tags: Vec<AnyElement>) -> AnyElement {
     h_flex()
         .flex_wrap()
-        .gap_1()
+        .gap_x_3()
+        .gap_y_1()
         .children(tags)
         .into_any_element()
 }
 
 /// The words at a webhook's end, and whether they say it failed: when
-/// its last delivery went, or failed and why.
+/// its last delivery went, or failed and why. A result a newer Rho names
+/// says only when it was tried.
 fn delivered(delivery: Option<&McpServeDelivery>, now: i64) -> (String, bool) {
     let Some(delivery) = delivery else {
         return ("Never delivered".to_owned(), false);
@@ -176,7 +178,8 @@ fn delivered(delivery: Option<&McpServeDelivery>, now: i64) -> (String, bool) {
             format!("{}: {error}", ago("Failed", delivery.at, now)),
             true,
         ),
-        _ => (ago("Delivered", delivery.at, now), false),
+        McpServeDeliveryResult::Delivered { .. } => (ago("Delivered", delivery.at, now), false),
+        _ => (ago("Last tried", delivery.at, now), false),
     }
 }
 
@@ -198,11 +201,7 @@ impl SettingsView {
         let now = time::now_unix();
         let mut rows: Vec<AnyElement> = Vec::new();
         if serve.servers.is_empty() {
-            rows.push(
-                Row::new("Server", note("Off", cx))
-                    .description(Some("rho mcp serve isn't running"))
-                    .into_any_element(),
-            );
+            rows.push(Row::new("Server", note("Off", cx)).into_any_element());
         }
         for (index, server) in serve.servers.iter().enumerate() {
             let command = match server.transport {
@@ -292,7 +291,7 @@ impl SettingsView {
                     .child(name.to_owned()),
             )
             .into_any_element(),
-            Row::new("Access", access_tag(token.access))
+            Row::new("Access", access_tag(token.access, cx))
                 .description(Some(access_words(token.access)))
                 .into_any_element(),
             Row::new(
@@ -363,15 +362,15 @@ impl SettingsView {
             id: format!("mcp-reach-{key}={machine}"),
             spoken: format!("{server}, directly, {here}"),
             icon: Lucide::Laptop,
-            name: name_line(server.clone(), &server_item),
+            name: name_line(server.clone(), &server_item, cx),
             details: vec![note(format!("Directly · {here}"), cx)],
             end: None,
         }
         .render(cx)];
         let mut reached = vec![server_item.clone()];
         let mut unlinked = Vec::new();
-        for target in &token.machines {
-            let Some((link, far)) = mesh.linked_as(&server_item, &target.machine) else {
+        for (target, link) in reach(token, &server_item, &mesh) {
+            let Some((link, far)) = link else {
                 unlinked.push(target.machine.clone());
                 continue;
             };
@@ -395,20 +394,13 @@ impl SettingsView {
                 "Through {server} · {} · {folders}",
                 chip_words(link, &mesh, cx)
             );
-            let grant = match link.kept(far) {
-                Kept::Here { grant, .. } | Kept::Newer(grant) | Kept::Reported(Some(grant)) => {
-                    Some(format!(
-                        "As {server}'s agents may there: {}",
-                        grant_sentence(&grant)
-                    ))
-                }
-                Kept::Reported(None) => None,
-            };
+            let grant = (link.kept(far).grant())
+                .map(|grant| format!("As {server}'s agents may there: {}", grant_sentence(&grant)));
             let ends = link.ends.clone();
             let view = view.clone();
             let show = Button::new(SharedString::from(format!(
                 "mcp-reach-link-{key}={}",
-                end_key(&far_item)
+                element_key(&far_item)
             )))
             .outline()
             .small()
@@ -422,10 +414,10 @@ impl SettingsView {
             });
             rows.push(
                 Entry {
-                    id: format!("mcp-reach-{key}={}", end_key(&far_item)),
+                    id: format!("mcp-reach-{key}={}", element_key(&far_item)),
                     spoken: format!("{label}, {through}"),
                     icon: Lucide::Server,
-                    name: name_line(label, &far_item),
+                    name: name_line(label, &far_item, cx),
                     details: std::iter::once(note(through, cx))
                         .chain(grant.map(|grant| note(grant, cx)))
                         .collect(),
@@ -434,28 +426,33 @@ impl SettingsView {
                 .render(cx),
             );
         }
-        for name in unlinked {
-            let words =
-                format!("{name} isn't linked with {server} now, so {client} can't reach it.");
-            rows.push(aside(Lucide::Info, words, cx));
-        }
-        rows.extend(out_of_reach(&server_item, &reached, &mesh, client, cx));
+        rows.extend(out_of_reach(
+            &server_item,
+            &reached,
+            &unlinked,
+            &mesh,
+            client,
+            cx,
+        ));
         rows
     }
 }
 
 /// Why each machine in the graph that the client `client` of `server`
 /// doesn't reach, all but `reached`, is out of its reach: its token
-/// doesn't name it, or `server` isn't linked with it.
+/// doesn't name it, or `server` isn't linked with it; then each name its
+/// token gives that no link of `server`'s keeps, `unlinked`, where no
+/// machine in the graph goes by it.
 fn out_of_reach(
     server: &Item,
     reached: &[Item],
+    unlinked: &[String],
     mesh: &Mesh,
     client: &str,
     cx: &App,
 ) -> Vec<AnyElement> {
     let server_label = item_label(server, mesh, cx);
-    machine_ids(cx)
+    let out: Vec<(Item, SharedString)> = machine_ids(cx)
         .into_iter()
         .map(Item::Machine)
         .filter(|item| !mesh.is_duplicate(item))
@@ -463,13 +460,24 @@ fn out_of_reach(
         .filter(|other| !reached.contains(other))
         .map(|other| {
             let label = item_label(&other, mesh, cx);
-            let words = if mesh.between(server, &other).is_some() {
+            (other, label)
+        })
+        .collect();
+    let unseen = (unlinked.iter())
+        .filter(|name| !out.iter().any(|(_, label)| label == name.as_str()))
+        .map(|name| {
+            format!("{name} isn't linked with {server_label} now, so {client} can't reach it.")
+        });
+    (out.iter())
+        .map(|(other, label)| {
+            if mesh.between(server, other).is_some() {
                 format!("{client}'s token doesn't name {label}, so it can't reach it.")
             } else {
                 format!("{label} isn't linked with {server_label}, so {client} can't reach it.")
-            };
-            aside(Lucide::Info, words, cx)
+            }
         })
+        .chain(unseen)
+        .map(|words| aside(Lucide::Info, words, cx))
         .collect()
 }
 
@@ -478,10 +486,7 @@ fn out_of_reach(
 fn client_head(key: &str, token: &McpServeToken, server: &str, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let now = time::now_unix();
-    let version = token
-        .last_use
-        .as_ref()
-        .and_then(|used| used.client.as_ref())
+    let version = client_of(token)
         .map(|client| client.version.clone())
         .filter(|version| !version.is_empty());
     let about = [
@@ -494,11 +499,6 @@ fn client_head(key: &str, token: &McpServeToken, server: &str, cx: &App) -> AnyE
     .flatten()
     .collect::<Vec<_>>()
     .join(" · ");
-    let status = if active(token, now) {
-        theme.success
-    } else {
-        theme.muted_foreground
-    };
     let who = h_flex()
         .w_full()
         .pr_8()
@@ -513,12 +513,7 @@ fn client_head(key: &str, token: &McpServeToken, server: &str, cx: &App) -> AnyE
                 .rounded(theme.radius)
                 .border_1()
                 .border_color(theme.border)
-                .child(
-                    Badge::new()
-                        .dot()
-                        .color(status)
-                        .child(Icon::new(Lucide::Bot)),
-                ),
+                .child(status_dot(token, now, cx).child(Icon::new(Lucide::Bot))),
         )
         .child(
             v_flex()
@@ -594,11 +589,7 @@ fn token_row(
     cx: &App,
 ) -> AnyElement {
     let muted = cx.theme().muted_foreground;
-    let client = token
-        .last_use
-        .as_ref()
-        .and_then(|used| used.client.as_ref())
-        .map(|client| client.name.clone());
+    let client = client_of(token).map(|client| client.name.clone());
     let name = h_flex()
         .min_w_0()
         .gap_1()
@@ -611,19 +602,14 @@ fn token_row(
                 .text_color(muted)
                 .child(format!("· {client}"))
         }));
-    let mut chips = vec![access_tag(token.access)];
+    let mut chips = vec![access_tag(token.access, cx)];
     chips.extend(workspace_tags(mcp, machine, &token.workspaces, cx));
-    chips.extend(token.machines.iter().map(|reach| {
-        Tag::secondary()
-            .small()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(Icon::new(Lucide::Server).xsmall())
-                    .child(reach.machine.clone()),
-            )
-            .into_any_element()
-    }));
+    chips.extend(
+        token
+            .machines
+            .iter()
+            .map(|reach| tag_line(Lucide::Server, reach.machine.clone(), muted).into_any_element()),
+    );
     let used = token
         .last_use
         .as_ref()
@@ -667,7 +653,8 @@ fn webhook_row(machine: &MachineId, hook: &McpServeWebhook, now: i64, cx: &App) 
         [one] => format!("token {one}"),
         many => format!("tokens {}", many.join(", ")),
     };
-    // What rho's MCP server posts, whatever the webhook.
+    // What rho's MCP server posts, whatever the webhook (rho's
+    // `docs/mcp-server.md`): rho-protocol doesn't name a webhook's events.
     let fires = format!("When a session waits for a person, and when it settles · {bound}");
     let (last, failed) = delivered(hook.last_delivery.as_ref(), now);
     let end = div()
@@ -686,7 +673,7 @@ fn webhook_row(machine: &MachineId, hook: &McpServeWebhook, now: i64, cx: &App) 
 }
 
 /// `item`'s name, `label`, marked where it is this machine.
-fn name_line(label: SharedString, item: &Item) -> AnyElement {
+fn name_line(label: SharedString, item: &Item, cx: &App) -> AnyElement {
     let this = matches!(item, Item::Machine(id) if id.is_local());
     h_flex()
         .min_w_0()
@@ -694,9 +681,10 @@ fn name_line(label: SharedString, item: &Item) -> AnyElement {
         .text_sm()
         .child(div().min_w_0().truncate().child(label))
         .children(this.then(|| {
-            Tag::secondary()
-                .small()
+            div()
                 .flex_shrink_0()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
                 .child("This machine")
         }))
         .into_any_element()
@@ -735,13 +723,5 @@ fn and_list(items: &[SharedString]) -> String {
             let rest: Vec<&str> = rest.iter().map(SharedString::as_ref).collect();
             format!("{} and {last}", rest.join(", "))
         }
-    }
-}
-
-/// What a machine's element IDs end with.
-fn end_key(item: &Item) -> String {
-    match item {
-        Item::Machine(id) | Item::Devices(id) | Item::Client(id, _) => id.to_string(),
-        Item::Peer(daemon) => format!("peer-{daemon}"),
     }
 }

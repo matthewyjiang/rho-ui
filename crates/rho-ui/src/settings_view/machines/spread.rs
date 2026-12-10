@@ -520,6 +520,37 @@ mod tests {
         assert!(short.canvas.height.0 < WIDE.height.0, "{:?}", short.canvas);
     }
 
+    /// Asked to keep room on its left, this machine's card moves right in
+    /// its slot until it has the room, or until only a chip's room is left
+    /// between it and the column, clear of every card. In the rooms the
+    /// page has, with four machines, that is as far as the chip.
+    #[test]
+    fn this_machine_keeps_room_on_its_left() {
+        let left = rems(9.25);
+        let linked = |a: &usize, b: &usize| (*a, *b) == (0, 1) || (*a, *b) == (1, 0);
+        for room in [WIDE, SMALLEST, SHORT] {
+            let spread = spread(&0, &[1, 2, 3], linked, room, left);
+            assert_clear(&spread);
+            let boxes = boxes(&spread);
+            let (this, column) = (boxes[0].1, boxes[1].1);
+            let room_kept = this[0] >= left.0 - 0.01;
+            let at_the_chip = (column[0] - this[2] - CHIP_ROOM).abs() < 0.01;
+            assert!(room_kept || at_the_chip, "{room:?}: {boxes:?}");
+        }
+        // 60 rems across, this machine's slot puts its card 11.375 rems
+        // in, and it can move 7 rems right before the column's chip room.
+        let wider = Size {
+            width: rems(60.),
+            ..WIDE
+        };
+        let moved = spread(&0, &[1, 2, 3], linked, wider, rems(14.));
+        assert!(
+            (boxes(&moved)[0].1[0] - 14.).abs() < 0.01,
+            "moved right to keep its room: {:?}",
+            boxes(&moved)
+        );
+    }
+
     /// From five machines, this one is in the middle of the ellipse, the
     /// linked ones round it, the one linked only with another next to it,
     /// and the unlinked ones in the tray along the bottom; where the

@@ -37,9 +37,9 @@ use rho_ui_widgets::graph::{
 };
 
 use super::devices::{self, DeviceFields};
-use super::links::{machine_ids, Kept, Linked, Mesh};
+use super::links::{machine_ids, Linked, Mesh};
 use super::list::{self, State};
-use super::mcp::{self, McpFields, McpShown};
+use super::mcp::{self, McpFields, McpShown, CLIENT_LABEL_GAP, CLIENT_LABEL_WIDTH};
 use super::spread::{spread, Spread};
 use super::{link_dialog, Inspected, SettingsView};
 use crate::machines::{MachineId, Machines, Presence};
@@ -55,9 +55,8 @@ const PADDING: Rems = rems(0.5);
 const SATELLITE_ROOM: Rems = rems(2.875);
 
 /// How much room a client's name and when it was last seen take beside
-/// its satellite, 102 pixels: the label's widest, 6 rems, and the 6
-/// pixels between.
-const CLIENT_LABEL_ROOM: Rems = rems(6.375);
+/// its satellite: the label's widest and the gap between.
+const CLIENT_LABEL_ROOM: Rems = rems(CLIENT_LABEL_WIDTH.0 + CLIENT_LABEL_GAP.0);
 
 /// An item of the graph: a machine in Rho UI, the devices paired with one,
 /// a client of its MCP server, or a machine linked with one that Rho UI
@@ -353,14 +352,15 @@ fn connect(
 
 /// Where `this` machine and the `others` go in `room`, inside its
 /// padding: see [`spread`]. A graph as short as its cards allow is
-/// `devices_room` taller, and this machine's card keeps `left` clear on
+/// `satellites_room` taller, and this machine's card keeps `left` clear on
 /// its left where it can.
 fn place(
     this: &Item,
     others: &[Item],
     mesh: &Mesh,
     room: Size<Rems>,
-    (devices_room, left): (Rems, Rems),
+    satellites_room: Rems,
+    left: Rems,
 ) -> Spread<Item> {
     let inner = |length: Rems| rems((length - PADDING * 2.).0.max(0.));
     let spread_in = |height: Rems| {
@@ -373,7 +373,7 @@ fn place(
             left,
         )
     };
-    let least = spread_in(rems(0.)).canvas.height.0 + devices_room.0;
+    let least = spread_in(rems(0.)).canvas.height.0 + satellites_room.0;
     spread_in(rems(inner(room.height).0.max(least)))
 }
 
@@ -413,8 +413,9 @@ fn selected_top(
 
 /// The graph's box in `room`, or as much more as its layout needs,
 /// scrolling across where that is wider: the graph of the page's machines
-/// in it, `selected` shown selected. Selecting a machine, its devices or
-/// a link shows it in the inspector; dragging from a machine links it.
+/// in it, `selected` shown selected. Selecting a machine, its devices, a
+/// client of its MCP server or a link shows it in the inspector; dragging
+/// from a machine links it.
 pub(super) fn machine_graph(
     view: &SettingsView,
     selected: Option<&Inspected>,
@@ -436,10 +437,14 @@ pub(super) fn machine_graph(
         .chain(mesh.peers.iter().map(|(id, _)| Item::Peer(id.clone())))
         .collect();
     others.sort_by_key(|item| item_label(item, &mesh, cx).to_lowercase());
+    let has_satellites = |item: &Item| match item {
+        Item::Machine(id) => !devices.listed(id).is_empty() || mcp.has_clients(id),
+        Item::Devices(_) | Item::Client(..) | Item::Peer(_) => false,
+    };
     // Satellites go round their machine's card, above or below it too.
-    let devices_room = if ids
+    let satellites_room = if ids
         .iter()
-        .any(|id| !devices.listed(id).is_empty() || mcp.has_clients(id))
+        .any(|id| has_satellites(&Item::Machine(id.clone())))
     {
         SATELLITE_ROOM * 2.
     } else {
@@ -452,7 +457,7 @@ pub(super) fn machine_graph(
     } else {
         SATELLITE_ROOM
     };
-    let placed = place(&this, &others, &mesh, room, (devices_room, left));
+    let placed = place(&this, &others, &mesh, room, satellites_room, left);
     let canvas = size(
         placed.canvas.width + PADDING * 2.,
         placed.canvas.height + PADDING * 2.,
@@ -464,10 +469,6 @@ pub(super) fn machine_graph(
         .map(|machine| (machine.clone(), devices.listed(machine).to_vec()))
         .collect();
     let selection = selected.and_then(|inspected| selection_of(inspected, &mesh));
-    let has_satellites = |item: &Item| match item {
-        Item::Machine(id) => !devices.listed(id).is_empty() || mcp.has_clients(id),
-        Item::Devices(_) | Item::Client(..) | Item::Peer(_) => false,
-    };
     let selected_at = selection
         .as_ref()
         .and_then(|selection| selected_top(&placed, selection, has_satellites));
@@ -611,10 +612,7 @@ fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyEleme
         return div().into_any_element();
     };
     let words = chip_words(link, mesh, cx);
-    let sessions = |index| match link.kept(index) {
-        Kept::Here { grant, .. } | Kept::Newer(grant) => grant.sessions,
-        Kept::Reported(grant) => grant.is_none_or(|grant| grant.sessions),
-    };
+    let sessions = |index| link.kept(index).grant().is_none_or(|grant| grant.sessions);
     let icon = if link.asleep() {
         Lucide::Moon
     } else {

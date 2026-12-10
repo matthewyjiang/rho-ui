@@ -345,7 +345,7 @@ impl MachineFields {
             remote: Vec::new(),
             devices: DeviceFields::new(rho_settings, cx),
             links: LinkFields::new(rho_settings, machine_list, sidebar, cx),
-            mcp: McpFields::new(rho_settings, workspaces, cx),
+            mcp: McpFields::new(rho_settings, workspaces),
             pickers: GrantPickers::new(window, cx),
             view_scroll: ScrollHandle::new(),
             reveal: false,
@@ -398,8 +398,11 @@ impl SettingsView {
         let machines = cx.global::<Settings>().machines.clone();
         let kept = |id: &MachineId| machines.iter().any(|machine| machine.id == *id);
         self.machines.remote.retain(|fields| kept(&fields.id));
-        if matches!(&self.machines.inspected, Some(Inspected::Machine(id)) if !id.is_local() && !kept(id))
-        {
+        let gone = match &self.machines.inspected {
+            Some(Inspected::Machine(id) | Inspected::Client(id, _)) => !id.is_local() && !kept(id),
+            _ => false,
+        };
+        if gone {
             self.inspect(None, cx);
         }
         for machine in machines {
