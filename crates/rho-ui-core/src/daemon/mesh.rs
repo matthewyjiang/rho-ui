@@ -184,7 +184,8 @@ impl GrantChange {
 
     /// The change `update` asks for; a part of a kind this crate doesn't
     /// know reads as not named, which a daemon refuses before it changes
-    /// anything.
+    /// anything. The fake daemon records what it took with it.
+    #[cfg(all(feature = "test-support", local))]
     pub(crate) fn from_wire(update: &MeshGrantUpdateParams) -> Self {
         Self {
             sessions: update.sessions,
