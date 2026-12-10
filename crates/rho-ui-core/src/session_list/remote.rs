@@ -55,6 +55,11 @@ pub struct Origin {
     /// The machine that started it, as rho-ui knows it
     /// ([`SessionList::machine_of`]).
     pub machine: MachineId,
+    /// That machine's daemon.
+    pub daemon: DaemonId,
+    /// The name that daemon gave itself as rho-ui connected to it
+    /// ([`SessionList::name_daemon`]); `None` for one rho-ui hasn't reached.
+    pub name: Option<Arc<str>>,
     /// The MCP server token the agent called with, if that machine named it.
     pub via: Option<Arc<str>>,
 }
@@ -102,8 +107,21 @@ impl SessionList {
         let starter = row.started_by.as_ref()?;
         Some(Origin {
             machine: self.machine_of(&starter.machine),
+            daemon: starter.machine.clone(),
+            name: self.names.get(&starter.machine).cloned(),
             via: starter.via.as_deref().map(Arc::from),
         })
+    }
+
+    /// Records that daemon `daemon` named itself `name` as rho-ui
+    /// connected to it, which [`Self::origin`] names it by. Returns whether
+    /// that changed; the list needs a rebuild after one.
+    pub fn name_daemon(&mut self, daemon: &DaemonId, name: &str) -> bool {
+        if self.names.get(daemon).is_some_and(|known| **known == *name) {
+            return false;
+        }
+        self.names.insert(daemon.clone(), name.into());
+        true
     }
 
     /// The listed sessions on daemon `on`'s machine that sessions on daemon
@@ -642,10 +660,19 @@ mod tests {
         let w1 = list.row(&on(&mac(), "w1")).expect("listed");
         let origin = Origin {
             machine: workstation(),
+            daemon: daemon(1),
+            name: None,
             via: Some("grok".into()),
         };
         assert!(w1.parent.is_none(), "under no holder");
         assert_eq!(list.origin(w1), Some(origin));
+
+        // Named as its daemon named itself, once rho-ui reaches it.
+        assert!(list.name_daemon(&daemon(1), "node0"));
+        assert!(!list.name_daemon(&daemon(1), "node0"));
+        let w1 = list.row(&on(&mac(), "w1")).expect("listed");
+        let name = list.origin(w1).and_then(|origin| origin.name);
+        assert_eq!(name.as_deref(), Some("node0"));
     }
 
     /// A holder shows only for its sessions the filter shows: hiding its

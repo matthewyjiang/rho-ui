@@ -613,6 +613,9 @@ pub enum Item {
     LeadDone(DoneLine),
     /// The end of a lead's card, under its tree.
     LeadEnd,
+    /// A session under a holder's fold on the active shelf, on two lines:
+    /// a child's, then the machine it runs on. An index into the rows.
+    Held(usize),
     /// The row of an outside agent of a machine's that started sessions on
     /// linked machines, over them as a session is over those it started,
     /// on any shelf ([`Row::holder`]). An index into the rows.
@@ -700,6 +703,9 @@ pub struct SessionList {
     /// The sessions each machine's sessions started on other machines, as
     /// its daemon last listed them ([`Self::set_remote`]).
     remote: HashMap<MachineId, Vec<RemoteSession>>,
+    /// The name each daemon rho-ui reaches gave itself
+    /// ([`Self::name_daemon`]).
+    names: HashMap<DaemonId, Arc<str>>,
     /// The holders' rows the last rebuild made, whose sessions it laid
     /// under them; other setters may have dropped the rows since.
     held: HashSet<SessionKey>,
@@ -1893,7 +1899,11 @@ mod tests {
                 Item::Stream(ix) => format!("= {}", list.row_at(list.stream_at(ix).row).title()),
                 Item::LeadEnd => "--".to_owned(),
                 Item::Holder(ix) => format!("@ {}", list.row_at(ix).title()),
-                Item::Session(ix) | Item::Shelved(ix) | Item::Child(ix) | Item::Lead(ix) => {
+                Item::Session(ix)
+                | Item::Shelved(ix)
+                | Item::Child(ix)
+                | Item::Held(ix)
+                | Item::Lead(ix) => {
                     let row = list.row_at(ix);
                     match row.family {
                         Family::Top(_) | Family::Hidden => row.title().to_string(),

@@ -55,6 +55,8 @@ fn for_grok() -> MachineStarter {
 fn the_mac() -> FakeDaemon {
     let mac_daemon = FakeDaemon::start(Script::default());
     keep(&mac_daemon, &["s1", "old"]);
+    mac_daemon.retitle("s1", "Ship the Swift app");
+    mac_daemon.retitle("old", "Fix the build cache");
     mac_daemon.set_identity(DaemonIdentity::new(mac(), "mac"));
     mac_daemon.set_links(vec![(DaemonIdentity::new(node0(), "node0"), online())]);
     mac_daemon.start_for(for_grok(), "w1", "Run the mesh e2e", Started::Working);
@@ -87,9 +89,13 @@ fn a_session_started_from_mcp_says_where_it_came_from() {
         Some(mac_daemon),
         Projects::default(),
     );
-    ui.wait_until("the pill, naming node0", |window, _, _| {
-        label_of(window, "session-local-w1-from").as_deref() == Some("from node0 · grok")
-    });
+    ui.wait_until(
+        "the tag, naming node0, and the mac's other sessions",
+        |window, _, _| {
+            label_of(window, "session-local-w1-from").as_deref() == Some("from node0 · grok")
+                && is_visible(window, "session-local-s1")
+        },
+    );
     assert_eq!(
         rows_of(&mut ui, "w1"),
         [(SessionKey::local("w1"), None)],
@@ -113,6 +119,8 @@ fn open_node0_and_the_mac(name: &'static str, mac_daemon: &FakeDaemon, rho: Rho)
         local.predate_machine_starters();
     }
     keep(&local, &["s1", "old"]);
+    local.retitle("s1", "Plan the mesh release");
+    local.retitle("old", "Triage the flaky tests");
     local.set_identity(DaemonIdentity::new(node0(), "node0"));
     let there = DaemonIdentity::new(mac(), "mac");
     local.hear_of_held(&there, ("w1", "grok"), "e2e", ago(60));
@@ -165,10 +173,11 @@ fn an_mcp_tokens_sessions_fold_under_its_row() {
     });
     ui.shot("expanded");
 
-    // node0 is this machine, which the settings call "local".
+    // node0 is this machine, which the settings call "local": its daemon
+    // names it.
     ui.click("session-mac-w1");
     ui.wait_until("its header says where it came from", |window, _, _| {
-        label_of(window, "title-from").as_deref() == Some("from local · grok")
+        label_of(window, "title-from").as_deref() == Some("from node0 · grok")
     });
 }
 

@@ -69,7 +69,7 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Child, DaemonId, Job, Kind, NewSessionMark, RunEnd, Runtime, SessionId, SessionListing,
+    Child, DaemonIdentity, Job, Kind, NewSessionMark, RunEnd, Runtime, SessionId, SessionListing,
     SessionMark, SessionSeen,
 };
 
@@ -152,7 +152,7 @@ fn top_row() -> Rems {
 mod children;
 pub(crate) use children::{child_marks, ends_mark, tally_words};
 mod elsewhere;
-pub(crate) use elsewhere::from_pill;
+pub(crate) use elsewhere::origin_tag;
 mod filter;
 mod holder;
 mod lead_card;
@@ -173,6 +173,7 @@ fn item_rems(item: Item) -> f32 {
         Item::Header(_) | Item::Leads(_) | Item::Sessions => HEADER_REMS,
         Item::Fold(_) | Item::Settled(_) | Item::LeadDone(_) => FOLD_REMS,
         Item::Child(_) => children::CHILD_ROW_REMS,
+        Item::Held(_) => children::HELD_ROW_REMS,
         Item::Lead(_) => lead_card::LEAD_REMS,
         Item::Ask(_) | Item::Stream(_) => lead_card::TWO_LINE_REMS,
         Item::LeadEnd => lead_card::CARD_END_REMS,
@@ -656,14 +657,21 @@ impl SidebarView {
     }
 
     /// Records that `machine`'s daemon is `daemon`, as its hello named it:
-    /// the sessions other machines' sessions name by address are its.
+    /// the sessions other machines' sessions name by address are its, and
+    /// a session it started for an outside agent names it as it named
+    /// itself.
     pub(crate) fn set_daemon(
         &mut self,
         machine: &MachineId,
-        daemon: Option<&DaemonId>,
+        daemon: Option<&DaemonIdentity>,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.list.set_daemon(machine, daemon) {
+        let named = daemon.is_some_and(|daemon| self.list.name_daemon(&daemon.id, &daemon.name));
+        if self
+            .list
+            .set_daemon(machine, daemon.map(|daemon| &daemon.id))
+            || named
+        {
             self.rebuild(cx);
         }
     }
@@ -1349,6 +1357,10 @@ impl SidebarView {
                     let row = self.list.row_at(row);
                     self.render_child(row, clock, &view, cx)
                 }
+                Item::Held(row) => {
+                    let row = self.list.row_at(row);
+                    self.render_held(row, clock, &view, cx)
+                }
                 Item::More(which) => self.render_show_more(which, cx),
                 Item::Lead(row) => {
                     let row = self.list.row_at(row);
@@ -1430,7 +1442,7 @@ impl SidebarView {
                         .flex_shrink_0()
                         .into_any_element()
                 }),
-                self.origin_pill(row, cx),
+                self.origin_tag(row, cx),
                 machine.map(|tag| (format!("{}-machine", row.element_id).into(), tag)),
                 theme,
             ));
@@ -1712,7 +1724,6 @@ impl SidebarView {
                 .flex_1()
                 .into_any_element()
             }))
-            .children(self.origin_pill(row, cx))
             .child(
                 h_flex()
                     .flex_shrink_0()
@@ -2731,9 +2742,9 @@ fn title_line(
 }
 
 /// The branch, when the workspace is a git repository, then the session's
-/// `pr` mark and the pill that says where it came from (`origin`), and at
-/// the right the machine's icon and label, when there is more than one
-/// machine, as its element ID and its tag.
+/// `pr` mark and the tag that says where it came from (`origin`), and at
+/// the right the machine's tag, when there is more than one machine, as
+/// its element ID and its tag.
 fn branch_line(
     branch: Option<SharedString>,
     pr: Option<AnyElement>,
@@ -2755,19 +2766,40 @@ fn branch_line(
         .children(origin)
         .child(div().flex_1())
         .when_some(machine, |this, (id, tag)| {
-            this.child(Icon::new(tag.icon).xsmall().flex_shrink_0())
-                .child(
-                    div()
-                        .id(id)
-                        .test_support()
-                        .aria_label(tag.spoken())
-                        .flex_shrink_0()
-                        .max_w(rems(MACHINE_LABEL_REMS))
-                        .truncate()
-                        .child(tag.label),
-                )
-                .when(tag.asleep, |this| this.child(machines::moon(theme)))
+            this.child(machine_tag(id, tag, Some(rems(MACHINE_LABEL_REMS)), theme))
         })
+}
+
+/// A machine's tag in a line of muted text: its icon, then `tag`'s label,
+/// as element `id`, with a moon while the machine is asleep. Its label is
+/// cut past `cap` and never shrinks short of it; with none, it gives way to
+/// the line. Every machine tag of the sidebar and the session header is
+/// this one.
+pub(crate) fn machine_tag(
+    id: SharedString,
+    tag: MachineTag,
+    cap: Option<Rems>,
+    theme: &Theme,
+) -> gpui_kit::Div {
+    let label = div()
+        .id(id)
+        .test_support()
+        .aria_label(tag.spoken())
+        .truncate()
+        .map(|label| match cap {
+            Some(cap) => label.flex_shrink_0().max_w(cap),
+            None => label.min_w_0(),
+        });
+    h_flex()
+        .gap_1()
+        .min_w_0()
+        .map(|line| match cap {
+            Some(_) => line.flex_shrink_0(),
+            None => line,
+        })
+        .child(Icon::new(tag.icon).xsmall().flex_shrink_0())
+        .child(label.child(tag.label))
+        .when(tag.asleep, |this| this.child(machines::moon(theme)))
 }
 
 /// "Working 24m", "Needs you 9m", "Asking" and `asked`, the title of the

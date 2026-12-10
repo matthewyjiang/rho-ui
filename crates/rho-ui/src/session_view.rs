@@ -122,7 +122,7 @@ use crate::{
     right_panel::{PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
     session_settings::{Availability, RefusedHandoff, Scope, SessionSettings, SettingsEvent, Turn},
-    sidebar::{from_pill, SidebarView},
+    sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
@@ -3052,12 +3052,21 @@ impl SessionView {
         bar.mark(mark).tools(tools).fit(self.title_fit.clone())
     }
 
-    /// "from node0 · grok": the pill of a session a linked machine started
-    /// for an outside agent there ([`Self::origin`], [`from_pill`]).
+    /// "from node0 · grok": the machine tag of a session a linked machine
+    /// started for an outside agent there ([`Self::origin`],
+    /// [`origin_tag`]), in muted text as the sidebar's.
     fn render_origin(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let origin = self.origin.as_ref()?;
         let machines = self.machines.read(cx);
-        Some(from_pill("title-from".to_owned(), origin, machines, cx))
+        let tag = origin_tag("title-from".to_owned(), origin, machines, cx);
+        Some(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(tag)
+                .into_any_element(),
+        )
     }
 
     /// Notes the linked machine that started the session for an outside

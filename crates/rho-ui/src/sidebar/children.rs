@@ -1,20 +1,23 @@
 //! The sessions a session started under its row: the fold line that counts
 //! them and a row for each. Its subagents show only in its Agents tab,
-//! which draws their rows with the same parts.
+//! which draws their rows with the same parts. A holder's sessions get a
+//! second line, for the machine each runs on.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Size, Theme};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Size, Theme,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, relative, rems, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
+    ParentElement, Rems, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
 };
 use rho_ui_core::{Child, ChildRole, Runtime};
 
 use super::{
-    status, Clock, Indent, SidebarView, FOLD_REMS, GUTTER_REMS, NEST_REMS, SHELVED_PAD_REMS,
-    SHELVED_ROW_REMS,
+    status, Clock, Indent, SidebarView, FOLD_REMS, GUTTER_REMS, LINE_REMS, NEST_REMS,
+    SHELVED_PAD_REMS, SHELVED_ROW_REMS, TITLE_REMS,
 };
 use crate::design::{self, space};
 use crate::logos;
@@ -26,6 +29,18 @@ const ASKING_SHARE: f32 = 0.4;
 
 /// A child's row: one line, as tall as a shelved row.
 pub(super) const CHILD_ROW_REMS: f32 = SHELVED_ROW_REMS;
+
+/// A holder's session's row: a child's, and a line for its machine.
+pub(super) const HELD_ROW_REMS: f32 = CHILD_ROW_REMS + LINE_REMS;
+
+/// Where a child's row sits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Under {
+    /// Under the session that started it.
+    Session,
+    /// Under the holder whose outside agent started it.
+    Holder,
+}
 
 /// The most the agent a child's row names takes of it, cut past that: a
 /// definition's name can be as long as a title. 5 rem holds "explorer"
@@ -47,6 +62,31 @@ impl SidebarView {
         view: &WeakEntity<Self>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
+        self.render_under(row, Under::Session, clock, view, cx)
+    }
+
+    /// A holder's session's row under it: a child's line, with the title
+    /// whole, then the machine it runs on in a machine tag
+    /// ([`Self::held_tag`]), under the title.
+    pub(super) fn render_held(
+        &self,
+        row: &Row,
+        clock: Clock,
+        view: &WeakEntity<Self>,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        self.render_under(row, Under::Holder, clock, view, cx)
+    }
+
+    /// A row under a starter, as `under` lays it out.
+    fn render_under(
+        &self,
+        row: &Row,
+        under: Under,
+        clock: Clock,
+        view: &WeakEntity<Self>,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let state = self.row_state(row);
         let right = state
@@ -56,17 +96,18 @@ impl SidebarView {
             .unwrap_or_else(|| status(row, self.asked(row), clock, theme));
         let away = row.away();
         // Only a row with a parent folds under one.
+        let height = match under {
+            Under::Session => CHILD_ROW_REMS,
+            Under::Holder => HELD_ROW_REMS,
+        };
         let Some(Parent { child, .. }) = &row.parent else {
-            return div().h(rems(CHILD_ROW_REMS)).into_any_element();
+            return div().h(rems(height)).into_any_element();
         };
         let glyph = ends_mark(&row.element_id, child.role(), theme).mr(space::PART);
         let inner = h_flex()
-            .id(SharedString::from(&row.element_id))
-            .test_support()
             // The lead stands apart from the title; the marks and state
             // sit close, so a narrow row keeps its title.
             .gap(space::PART)
-            .py(rems(SHELVED_PAD_REMS))
             .child(glyph);
         // Renaming, the box takes the line.
         let inner = if let Some(rename) = self.rename_box(row, cx) {
@@ -96,7 +137,10 @@ impl SidebarView {
             let asking = !state.hovered && row.status() == Some(Status::Asking);
             inner
                 .child(design::title_and_marks(title, marks))
-                .children(self.machine_pill(row, cx))
+                .children(match under {
+                    Under::Session => self.machine_pill(row, cx),
+                    Under::Holder => None,
+                })
                 .children(pr)
                 .child(
                     div()
@@ -112,16 +156,24 @@ impl SidebarView {
                         .child(right),
                 )
         };
-        Self::row_frame(
-            rems(CHILD_ROW_REMS),
-            row,
-            Indent::Family,
-            state,
-            inner,
-            view,
-            cx,
-        )
-        .into_any_element()
+        let id = SharedString::from(&row.element_id);
+        let inner = match under {
+            Under::Session => inner.id(id),
+            // Under the title: past the glyph, its margin and the gap.
+            Under::Holder => v_flex().id(id).child(inner.h(rems(TITLE_REMS))).child(
+                h_flex()
+                    .h(rems(LINE_REMS))
+                    .pl(ENDS_MARK + space::PART + space::PART)
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .children(self.held_tag(row, cx)),
+            ),
+        }
+        .test_support()
+        .py(rems(SHELVED_PAD_REMS));
+        Self::row_frame(rems(height), row, Indent::Family, state, inner, view, cx)
+            .into_any_element()
     }
 
     /// "⌄ 5 agents · 1 needs you · 2 working": the line under a session
@@ -226,6 +278,9 @@ pub(super) fn tally(
     }
     (label, words)
 }
+
+/// The width of [`ends_mark`]'s glyph: Kit's extra-small icon.
+const ENDS_MARK: Rems = Rems(0.75);
 
 /// How a child of `role` ends, as element `id`'s `-ends`: an icon, and
 /// words for it, as a child's row, its row in the Agents tab and its card

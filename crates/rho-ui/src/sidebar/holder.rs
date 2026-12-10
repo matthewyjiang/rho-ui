@@ -8,14 +8,13 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, StyledExt as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 
-use super::{SidebarView, GUTTER_REMS, MACHINE_LABEL_REMS, SHELVED_ROW_REMS};
-use crate::machines::{self, MachineTag};
+use super::{machine_tag, SidebarView, GUTTER_REMS, MACHINE_LABEL_REMS, SHELVED_ROW_REMS};
+use crate::machines::MachineTag;
 use crate::session_list::Row;
 
 /// A holder's row: one line, as tall as a shelved row.
@@ -35,22 +34,10 @@ impl SidebarView {
         let name = SharedString::from(row.title());
         let key = row.id.clone();
         let tag = machine.map(|tag| {
-            h_flex()
-                .flex_shrink_0()
-                .gap_1()
+            let id = SharedString::from(format!("{}-machine", row.element_id));
+            machine_tag(id, tag, Some(rems(MACHINE_LABEL_REMS)), theme)
                 .text_xs()
                 .text_color(muted)
-                .child(Icon::new(tag.icon).xsmall())
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{}-machine", row.element_id)))
-                        .test_support()
-                        .aria_label(tag.spoken())
-                        .max_w(rems(MACHINE_LABEL_REMS))
-                        .truncate()
-                        .child(tag.label),
-                )
-                .when(tag.asleep, |this| this.child(machines::moon(theme)))
         });
         let line = h_flex()
             .id(SharedString::from(&row.element_id))
