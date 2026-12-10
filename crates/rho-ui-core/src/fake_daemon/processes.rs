@@ -24,6 +24,9 @@ struct Record {
     started: Instant,
     /// When its work ended, which stops its clock.
     ended: Option<Instant>,
+    /// When a test aged it, which stops its clock too, so what it says
+    /// doesn't move on with this machine's.
+    aged: Option<Instant>,
     last_output: Option<Instant>,
     chunks: Vec<ProcessChunk>,
 }
@@ -43,6 +46,7 @@ impl FakeProcesses {
                 exit_code: None,
                 started: Instant::now(),
                 ended: None,
+                aged: None,
                 last_output: None,
                 chunks: Vec::new(),
             },
@@ -68,7 +72,7 @@ impl FakeProcesses {
     }
 
     /// Has process `id` run for `ran` so far, and last written `quiet`
-    /// ago.
+    /// ago, from now on: its clock stands still from here.
     ///
     /// # Panics
     ///
@@ -83,6 +87,7 @@ impl FakeProcesses {
         let ago = |by: Duration| now.checked_sub(by).expect("the clock goes back that far");
         record.started = ago(ran);
         record.last_output = Some(ago(quiet));
+        record.aged = Some(now);
     }
 
     /// Takes each process's state from its work in `work`, the session's
@@ -150,7 +155,7 @@ impl FakeProcesses {
 
 impl Record {
     fn wire(&self, id: &str) -> SessionProcess {
-        let now = self.ended.unwrap_or_else(Instant::now);
+        let now = self.aged.or(self.ended).unwrap_or_else(Instant::now);
         SessionProcess {
             id: id.to_owned(),
             command: self.command.clone(),
@@ -159,7 +164,7 @@ impl Record {
             quiet_seconds: self
                 .last_output
                 .filter(|_| self.ended.is_none())
-                .map(|at| at.elapsed().as_secs()),
+                .map(|at| now.saturating_duration_since(at).as_secs()),
             exit_code: self.exit_code,
         }
     }

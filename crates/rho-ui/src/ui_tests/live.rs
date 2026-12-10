@@ -594,9 +594,10 @@ fn live_agents() {
     ui.wait_within(SESSIONS_TURN, "the draft", |window, _, _| {
         is_visible(window, "draft-view")
     });
-    let first = two_subagents(&mut ui);
-    started_session(&mut ui);
-    follow_up(&mut ui, &first);
+    let gates = root.path();
+    let first = two_subagents(&mut ui, &gates.join("two"));
+    started_session(&mut ui, &gates.join("started"));
+    follow_up(&mut ui, &first, &gates.join("follow-up"));
 }
 
 /// A call of `tool` with `arguments`, as a `fixture tools call` takes it.
@@ -605,13 +606,24 @@ fn call(tool: &str, arguments: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({"tool": tool, "arguments": arguments})
 }
 
-/// A call of `bash` that runs `sleep secs`.
+/// A call of `bash` that runs until the file `gate` exists: the test
+/// opens it ([`open_gate`]) once it has seen what shows while the call runs.
+/// It gives up after [`SESSIONS_TURN`], so a test that failed first leaves
+/// no call running.
 #[cfg(unix)]
-fn sleep(secs: u32) -> serde_json::Value {
-    call(
-        "bash",
-        &serde_json::json!({"command": format!("sleep {secs}")}),
-    )
+fn gated(gate: &std::path::Path) -> serde_json::Value {
+    let tries = SESSIONS_TURN.as_secs() * 10;
+    let command = format!(
+        "n=0; until [ -e '{}' ] || [ $n -ge {tries} ]; do sleep 0.1; n=$((n+1)); done",
+        gate.display()
+    );
+    call("bash", &serde_json::json!({ "command": command }))
+}
+
+/// Opens `gate`, ending the calls [`gated`] on it.
+#[cfg(unix)]
+fn open_gate(gate: &std::path::Path) {
+    std::fs::write(gate, "").expect("the gate");
 }
 
 /// The prompt that has the fixture make `calls`, one or a list.
@@ -657,16 +669,14 @@ fn card_queued(window: &gpui_kit::Window, ix: usize) -> bool {
 /// Runs two subagents in one turn: one waits for the other's slot, and its
 /// card says what for; each result then wakes the parent in a turn of its
 /// own, which names whose result it reads. Returns the first subagent.
+/// Both runs wait on `gate`, so one holds the slot until the test has
+/// seen the other wait.
 #[cfg(unix)]
-fn two_subagents(ui: &mut Harness) -> rho_ui_core::SessionId {
-    // A card says it waits 0.26-0.29s after the send (two probe runs
-    // against rho 0ec80b03), until the other's run ends.
-    const RUN: u32 = 6;
-    let agent = worker(&sleep(RUN));
+fn two_subagents(ui: &mut Harness, gate: &std::path::Path) -> rho_ui_core::SessionId {
+    let agent = worker(&gated(gate));
     ui.send(&tools_call(&serde_json::json!([agent, agent])));
     // rho admits whichever launch reaches the budget first.
-    let run = Duration::from_secs(RUN.into());
-    ui.wait_within(run, "one card waiting", |window, cx, app| {
+    ui.wait_within(SESSIONS_TURN, "one card waiting", |window, cx, app| {
         app.active_session().is_some_and(|view| {
             let cards = cards(view.read(cx).session());
             let waits = |ix: usize| card_queued(window, ix);
@@ -682,13 +692,14 @@ fn two_subagents(ui: &mut Harness) -> rho_ui_core::SessionId {
         .expect("the waiting card");
     ui.toggle_panel_key();
     let row = format!("agents-item-local-{}", waiting.1);
-    let task = tools_call(&sleep(RUN));
-    ui.wait_within(run, "the waiting run's row", |window, _, _| {
+    let task = tools_call(&gated(gate));
+    ui.wait_within(SESSIONS_TURN, "the waiting run's row", |window, _, _| {
         window
             .try_find(row.clone())
             .is_some_and(|found| found.visible() && found.label() == Some(task.as_str()))
     });
     ui.shot("queued");
+    open_gate(gate);
 
     ui.wait_for_session_within(SESSIONS_TURN, "both results back", |session| {
         let ended = cards(session).iter().all(|&(ix, _)| {
@@ -724,27 +735,26 @@ fn two_subagents(ui: &mut Harness) -> rho_ui_core::SessionId {
 /// own: the subagent takes the one slot, so the session's turn waits for
 /// it again before its next model request, and its card says so. Once its
 /// turn ends, the Agents tab has it finished with both subagents, folded
-/// away until opened.
+/// away until opened. Its subagent runs until `gate` opens.
 #[cfg(unix)]
-fn started_session(ui: &mut Harness) {
-    // The session's card says it waits 11-15ms after the card shows (two
-    // probe runs against rho e3b7aa32c), as long as its subagent runs.
-    const RUN: u32 = 4;
+fn started_session(ui: &mut Harness, gate: &std::path::Path) {
     let new = serde_json::json!({
         "action": "new",
         "workspace": "$WORKSPACE",
-        "prompt": tools_call(&worker(&sleep(RUN))),
+        "prompt": tools_call(&worker(&gated(gate))),
     });
     ui.send(&format!("fixture sessions call {new}"));
     ui.wait_for_session_within(SESSIONS_TURN, "the started session's card", |session| {
         idle(session) && cards(session).len() == 3
     });
     let ix = cards(&ui.session())[2].0;
-    let run = Duration::from_secs(RUN.into());
-    ui.wait_within(run, "the started session waiting again", |window, _, _| {
-        card_queued(window, ix)
-    });
+    ui.wait_within(
+        SESSIONS_TURN,
+        "the started session waiting again",
+        |window, _, _| card_queued(window, ix),
+    );
     ui.shot("started-waits");
+    open_gate(gate);
     let rows: Vec<String> = cards(&ui.session())
         .into_iter()
         .map(|(_, id)| format!("agents-item-local-{id}"))
@@ -763,9 +773,10 @@ fn started_session(ui: &mut Harness) {
 }
 
 /// Opens the first subagent from the parent's Agents tab, as the sidebar
-/// lists no subagent, and follows it up: its turn runs to the end.
+/// lists no subagent, and follows it up: its turn runs until `gate`
+/// opens, then to the end.
 #[cfg(unix)]
-fn follow_up(ui: &mut Harness, first: &rho_ui_core::SessionId) {
+fn follow_up(ui: &mut Harness, first: &rho_ui_core::SessionId, gate: &std::path::Path) {
     ui.click(Box::leak(
         format!("agents-item-local-{first}").into_boxed_str(),
     ));
@@ -781,15 +792,13 @@ fn follow_up(ui: &mut Harness, first: &rho_ui_core::SessionId) {
             ready && is_visible(window, "composer-attach")
         },
     );
-    // Its turn works 0.15-0.16s after the send (two probe runs against rho
-    // 0ec80b03), for three seconds.
-    ui.send(&tools_call(&sleep(3)));
+    ui.send(&tools_call(&gated(gate)));
     assert_eq!(ui.composer_text(), "", "the follow-up is sent");
-    let run = Duration::from_secs(3);
-    ui.wait_for_session_within(run, "the follow-up working", |session| {
+    ui.wait_for_session_within(SESSIONS_TURN, "the follow-up working", |session| {
         !idle(session) && prompts(session) == 2
     });
     ui.shot("following-up");
+    open_gate(gate);
     ui.wait_for_session_within(SESSIONS_TURN, "the follow-up's end", |session| {
         idle(session) && prompts(session) == 2
     });

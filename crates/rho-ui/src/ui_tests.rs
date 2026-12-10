@@ -579,10 +579,11 @@ impl Harness {
                 let seen = seen(self);
                 let shot = self.shot("timeout");
                 panic!(
-                    "timed out waiting for {what}; {seen}; screenshot: {}",
+                    "timed out waiting for {what} after {limit:?}; {seen}; screenshot: {}",
                     shot.display()
                 );
             }
+            // timing-ok: the poll interval inside the tripwire
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -3817,27 +3818,32 @@ fn a_new_prompt_leaves_finished_turns_folded() {
         is_visible(window, "worked-0")
     });
 
-    // The daemon takes "slow" late; until then the old turn stays folded.
+    // Until the daemon takes the prompt, the old turn stays folded.
+    ui.fake().hold(Answers::Prompts);
     ui.act(|window, cx| {
-        window.input("slow", cx);
+        window.input("next", cx);
         window.press("enter", cx);
+    });
+    ui.wait_for_daemon("the prompt waiting", |fake| {
+        fake.waiting(Answers::Prompts) == 1
     });
     ui.act(|window, _| {
         assert!(is_visible(window, "worked-0"), "the old turn stays folded");
         assert!(!is_visible(window, "work-2"), "its rows stay hidden");
     });
+    ui.fake().release(Answers::Prompts);
     ui.wait_until("the approval card", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
     ui.click("approval-allow-once");
-    ui.wait_for_session("the slow turn to finish", |session| {
+    ui.wait_for_session("the new turn to finish", |session| {
         session.state() == &RunState::Idle
     });
     assert!(
         turn_took(&mut ui, 0).is_some(),
         "the replayed turn has its time"
     );
-    assert!(turn_took(&mut ui, 1).is_some(), "so does the slow turn");
+    assert!(turn_took(&mut ui, 1).is_some(), "so does the new turn");
 
     // A refused prompt starts no turn.
     ui.act(|window, cx| {

@@ -11,6 +11,11 @@ use rho_ui_core::{
 };
 use smol::block_on;
 
+#[expect(dead_code, reason = "this file has no use for `poll_until`")]
+mod support;
+#[cfg(unix)]
+use support::{within, WAIT};
+
 /// Connects through `fake_sshd`, which runs the setup script and the
 /// scripts after it with `sh`, to a fake daemon whose socket the machine's
 /// `rho daemon status --json` reports. Sessions get the machine's login
@@ -190,13 +195,13 @@ fn a_stalled_link_is_replaced_by_a_fresh_one_beside_it() {
         let runs = rho_runs();
 
         sshd.stall();
-        let stalled = within("a stall", events.recv()).await;
+        let stalled = within(WAIT, "a stall", events.recv()).await;
         assert!(
             matches!(stalled, Some(DaemonEvent::Stalled { .. })),
             "{stalled:?}"
         );
         sshd.resume();
-        let flowing = within("the link back", events.recv()).await;
+        let flowing = within(WAIT, "the link back", events.recv()).await;
         assert!(matches!(flowing, Some(DaemonEvent::Flowing)), "{flowing:?}");
 
         sshd.stall();
@@ -204,15 +209,18 @@ fn a_stalled_link_is_replaced_by_a_fresh_one_beside_it() {
             let daemon = daemon.clone();
             async move { daemon.list_sessions().await }
         });
-        let stalled = within("a stall", events.recv()).await;
+        let stalled = within(WAIT, "a stall", events.recv()).await;
         assert!(
             matches!(stalled, Some(DaemonEvent::Stalled { .. })),
             "{stalled:?}"
         );
-        let (fresh, _fresh_events) =
-            within("a fresh link", Box::pin(Daemon::connect_running(target)))
-                .await
-                .expect("a fresh link reaches the daemon");
+        let (fresh, _fresh_events) = within(
+            WAIT,
+            "a fresh link",
+            Box::pin(Daemon::connect_running(target)),
+        )
+        .await
+        .expect("a fresh link reaches the daemon");
         assert_ne!(fresh.link(), daemon.link(), "a link of its own");
         assert_eq!(sshd.sign_ins(), 2);
         assert_eq!(rho_runs(), runs, "no setup script the second time");
@@ -222,7 +230,7 @@ fn a_stalled_link_is_replaced_by_a_fresh_one_beside_it() {
             .expect("the fresh link carries requests");
 
         daemon.close();
-        let stuck = within("the stuck request", stuck).await;
+        let stuck = within(WAIT, "the stuck request", stuck).await;
         assert_eq!(stuck.err(), Some(DaemonError::Closed));
     });
 
@@ -255,6 +263,7 @@ fn a_script_dropped_while_its_session_opens_closes_it() {
                 "the script waits for its session"
             );
             within(
+                WAIT,
                 "the script's session being asked for",
                 sshd.sessions_asked(1),
             )
@@ -262,6 +271,7 @@ fn a_script_dropped_while_its_session_opens_closes_it() {
         }
         sshd.confirm_sessions();
         within(
+            WAIT,
             "the dropped script's session closing",
             sshd.sessions_ended(),
         )
@@ -298,28 +308,11 @@ fn scripts_past_sshds_sessions_wait_their_turn() {
             );
             sshd.confirm_sessions();
         };
-        let (ran, ()) = within("the scripts", futures::future::join(scripts, confirm)).await;
+        let (ran, ()) = within(WAIT, "the scripts", futures::future::join(scripts, confirm)).await;
         for ran in ran {
             ran.expect("a script that waited its turn runs");
         }
     });
-}
-
-/// How long a test waits on the fake sshd before it fails: far longer
-/// than one on this machine takes to answer.
-#[cfg(unix)]
-const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// `future`'s output, failing the test if it takes over [`WAIT`].
-#[cfg(unix)]
-async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
-    let timeout = async {
-        smol::Timer::after(WAIT).await;
-        None
-    };
-    smol::future::or(async { Some(future.await) }, timeout)
-        .await
-        .unwrap_or_else(|| panic!("{what} took over {WAIT:?}"))
 }
 
 /// Why connecting to `target` failed.

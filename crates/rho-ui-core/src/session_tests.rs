@@ -543,12 +543,15 @@ fn a_discarded_response_leaves_only_its_retry() {
 fn a_replayed_retry_waits_out_the_rest_of_its_wait() {
     let mut session = session();
     session.attached(attach_response(JobState::Running, 3));
-    let sent = now() - chrono::TimeDelta::seconds(10);
+    // An hour into a day's wait: 23 hours are left at most, as the clock
+    // only moves on, and over 22 unless the test stalls for an hour, so
+    // the bounds hold on any machine.
+    let sent = now() - chrono::TimeDelta::hours(1);
     session.apply(update(json!({"type": "provider_request"})));
     session.apply(SessionUpdate {
         at: Some(sent),
         ..update(
-            json!({"type": "provider_retry", "reason": "rate_limit", "retry_after_ms": 30_000}),
+            json!({"type": "provider_retry", "reason": "rate_limit", "retry_after_ms": 86_400_000}),
         )
     });
     session.apply(update(json!({"type": "activity", "state": "active"})));
@@ -562,7 +565,7 @@ fn a_replayed_retry_waits_out_the_rest_of_its_wait() {
     };
     let left = until.remaining();
     assert!(
-        left > Duration::from_secs(15) && left <= Duration::from_secs(20),
+        left > Duration::from_hours(22) && left <= Duration::from_hours(23),
         "{left:?} of the wait is left"
     );
 

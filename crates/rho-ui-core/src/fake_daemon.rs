@@ -74,8 +74,8 @@
 //!   [`Script::replay_turns`] turns, each a question, a thought, three tool
 //!   calls, an edit, and a Markdown answer.
 //! - A prompt asks to run `ls`, then answers "you chose" and the answer,
-//!   with a denial's reason after a colon. The prompt "fail" is refused,
-//!   and "slow" is taken half a second late. The prompt "lost"
+//!   with a denial's reason after a colon. The prompt "fail" is refused.
+//!   The prompt "lost"
 //!   ([`runtimes::LOST_PROMPT`]) is saved, then its turn fails as its agent
 //!   could not resume its conversation ([`runtimes::LOST_CONVERSATION`]).
 //! - The prompt "questions" asks [`questions`]: a required single-choice
@@ -1814,7 +1814,8 @@ impl FakeDaemon {
     }
 
     /// Has `session`'s oldest running background process have run for
-    /// `ran` so far, and last written `quiet` ago.
+    /// `ran` so far, and last written `quiet` ago, its clock standing still
+    /// from then on.
     ///
     /// # Panics
     ///

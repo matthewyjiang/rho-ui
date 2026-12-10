@@ -252,6 +252,9 @@ fn a_long_turn_runs_on_once_its_prompt_pages_in() {
     fake.start_session("s1", "w9", "Walk the tree", Started::Working);
     fake.work("w9", 20);
     keep(&fake, &["s1", "old"]);
+    // The prompt's page waits until the test has seen the turn open
+    // without it, as a page may be asked as soon as the session opens.
+    fake.hold(Answers::HistoryPages);
     let target = fake.target();
     let mut ui = Harness::open("paging-turn", target, Some(fake), Projects::default());
     ui.wait_until("the fold", |window, _, _| {
@@ -266,6 +269,7 @@ fn a_long_turn_runs_on_once_its_prompt_pages_in() {
         !matches!(ui.session().entries().first(), Some(Entry::User(_))),
         "opened in the middle of the turn"
     );
+    ui.fake().release(Answers::HistoryPages);
     ui.load_whole_history();
     ui.frame();
     let header = ui.label("worked-0").unwrap_or_default();

@@ -7,14 +7,19 @@ use std::{
     time::Duration,
 };
 
-use futures::FutureExt;
 #[cfg(unix)]
 use rho_ui_core::{fake_daemon::HostMethods, Shells, MAX_SHELLS};
 use rho_ui_core::{
-    fake_daemon::{FakeDaemon, Script},
-    Daemon, DaemonEvents, ForgeFetchError, Host, HostError, HostFile,
+    fake_daemon::{Answers, FakeDaemon, Script},
+    Daemon, DaemonError, DaemonEvents, ForgeFetchError, Host, HostError, HostFile,
 };
 use smol::block_on;
+
+#[expect(dead_code, reason = "a shell's waits are `SHELL_WAIT`, not `WAIT`")]
+mod support;
+#[cfg(unix)]
+use support::poll_until;
+use support::within;
 
 /// More than the daemon holds unread on one stream (1 MiB), so a read
 /// takes several stream reads.
@@ -136,39 +141,66 @@ fn a_whole_read_comes_in_pieces_with_its_size() {
 
 /// A read dropped at any point, before the daemon answers with its stream
 /// or partway through it, closes the stream: the connection never runs
-/// out of the streams it may hold open (64), so a read after a hundred
-/// dropped ones still comes whole.
+/// out of the streams it may hold open (64), so a read after more than
+/// that many dropped either way still comes whole.
 #[test]
 fn a_dropped_read_closes_its_stream() {
+    const DROPPED: usize = 70;
     let folder = tempfile::tempdir().unwrap();
     let bytes = write_big(folder.path(), BIG);
+    let big = folder.path().join("big");
+    let big = big.to_str().expect("a UTF-8 path").replace('\\', "/");
     let fake = FakeDaemon::start(Script::default());
     let limit = u64::try_from(BIG).unwrap();
     block_on(async {
         let (_daemon, _events, host) = connect(&fake).await;
-        for dropped in 0..100_u64 {
-            let read = host.read(folder.path(), "big", limit);
-            // Dropped on its first poll, then after a little longer each
-            // time, so some go before the answer and some partway.
-            let wait = smol::Timer::after(Duration::from_micros(dropped * 100));
-            futures::select! {
-                _ = read.fuse() => {}
-                _ = FutureExt::fuse(wait) => {}
-            }
+        // Asked, then dropped before its answer can come.
+        for _ in 0..DROPPED {
+            let mut read = Box::pin(host.read(folder.path(), "big", limit));
+            assert!(
+                futures::poll!(read.as_mut()).is_pending(),
+                "not answered yet"
+            );
         }
-        // The closes go on in the background: give them a moment.
-        let mut last = None;
-        for _ in 0..50 {
-            let read = whole(host.read(folder.path(), "big", limit).await, &bytes);
-            let done = read.is_ok();
-            last = Some(read);
-            if done {
-                break;
-            }
-            smol::Timer::after(Duration::from_millis(100)).await;
+        comes_whole(&host, folder.path(), &bytes).await;
+
+        // Dropped partway: its first mebibyte read, the rest held.
+        fake.hold(Answers::FileStreams);
+        for _ in 0..DROPPED {
+            let mut file = host
+                .read_whole(&big)
+                .await
+                .expect("the read starts")
+                .expect("the file is there");
+            let first = file.next().await.expect("its first piece");
+            assert!(first.is_some_and(|piece| piece.len() < BIG), "partway");
         }
-        assert_eq!(last, Some(Ok(true)));
+        fake.release(Answers::FileStreams);
+        comes_whole(&host, folder.path(), &bytes).await;
     });
+}
+
+/// Reads `folder`'s file `big`, `bytes`, until it comes whole: the closes
+/// of reads dropped before go on in the background, and the connection
+/// takes a stream again once they're through.
+async fn comes_whole(host: &Host, folder: &Path, bytes: &[u8]) {
+    let limit = u64::try_from(bytes.len()).expect("a length fits in 64 bits");
+    within(SHELL_WAIT, "a whole read", async {
+        loop {
+            match whole(host.read(folder, "big", limit).await, bytes) {
+                Ok(true) => break,
+                Ok(false) => panic!("the read came changed"),
+                Err(HostError::Daemon(DaemonError::Refused(why)))
+                    if why.contains("host streams") =>
+                {
+                    // timing-ok: the poll interval inside the SHELL_WAIT tripwire
+                    smol::Timer::after(Duration::from_millis(10)).await;
+                }
+                Err(other) => panic!("the read failed: {other}"),
+            }
+        }
+    })
+    .await;
 }
 
 /// Serves `/big`, one byte over the most a picture may have, and a 404
@@ -233,20 +265,7 @@ fn a_picture_too_big_is_refused_and_a_missing_one_fails() {
 
 /// How long a test waits on a shell before it fails: far longer than one
 /// on this machine takes to answer.
-#[cfg(unix)]
 const SHELL_WAIT: Duration = Duration::from_secs(30);
-
-/// `future`'s output, failing the test if it takes over [`SHELL_WAIT`].
-#[cfg(unix)]
-async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
-    let timeout = async {
-        smol::Timer::after(SHELL_WAIT).await;
-        None
-    };
-    smol::future::or(async { Some(future.await) }, timeout)
-        .await
-        .unwrap_or_else(|| panic!("{what} took over {SHELL_WAIT:?}"))
-}
 
 /// Reads `shell`'s output until it holds `want`, and returns all it read.
 #[cfg(unix)]
@@ -255,7 +274,7 @@ async fn read_until(shell: &mut rho_ui_core::HostShell, want: &str) -> String {
     // Where the search starts: the bytes before it were searched, and
     // searching 3 MiB again for each read is quadratic.
     let mut searched = 0;
-    within(&format!("the shell printing {want:?}"), async {
+    within(SHELL_WAIT, &format!("the shell printing {want:?}"), async {
         while let Some(bytes) = shell.output.recv().await {
             printed.extend(bytes);
             if printed[searched..]
@@ -278,10 +297,8 @@ async fn read_until(shell: &mut rho_ui_core::HostShell, want: &str) -> String {
 /// Waits until `fake` runs `shells` shells.
 #[cfg(unix)]
 async fn running(fake: &FakeDaemon, shells: usize) {
-    within(&format!("{shells} shells running"), async {
-        while fake.running_shells() != shells {
-            smol::Timer::after(Duration::from_millis(10)).await;
-        }
+    poll_until(SHELL_WAIT, &format!("{shells} shells running"), || {
+        fake.running_shells() == shells
     })
     .await;
 }
@@ -326,7 +343,7 @@ fn a_shell_runs_through_the_daemon() {
                 _ => assert_eq!(foreground, None),
             }
             shell.input.write(b"exit\n");
-            within("the shell's end", shell.ended.wait())
+            within(SHELL_WAIT, "the shell's end", shell.ended.wait())
                 .await
                 .expect("the shell exits");
             // Each answer is labelled: the terminal echoes the typed line.
@@ -377,7 +394,7 @@ fn a_machine_runs_max_shells_at_once() {
         running(&fake, MAX_SHELLS).await;
         let why = "10 terminals open on this machine";
         assert_eq!(shells.refusal().as_deref(), Some(why));
-        let ended = within("the refused shell's end", open().ended.wait()).await;
+        let ended = within(SHELL_WAIT, "the refused shell's end", open().ended.wait()).await;
         assert!(
             matches!(&ended, Err(rho_ui_core::ShellError::NotStarted(said)) if said == why),
             "{ended:?}"
@@ -412,7 +429,7 @@ fn a_shell_ends_with_its_terminal_or_its_connection() {
         shell.input.write(b"echo up-$((1+1))\n");
         read_until(&mut shell, "up-2").await;
         fake.crash();
-        let ended = within("the shell's end", shell.ended.wait()).await;
+        let ended = within(SHELL_WAIT, "the shell's end", shell.ended.wait()).await;
         assert!(
             matches!(ended, Err(rho_ui_core::ShellError::Stopped(_))),
             "{ended:?}"

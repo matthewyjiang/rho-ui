@@ -321,9 +321,9 @@ mod tests {
                 let pulse = Arc::new(Pulse::new());
                 let mut stream = Monitored::new(near, Arc::clone(&pulse));
                 let heard = || pulse.last.load(Ordering::Relaxed);
+                // Heard last at the epoch, so a write heard now says so.
+                pulse.last.store(0, Ordering::Relaxed);
                 let opened = heard();
-                // Past its first millisecond, so a write heard says so.
-                tokio::time::sleep(Duration::from_millis(5)).await;
                 stream
                     .write_all(&[0; 64])
                     .await
