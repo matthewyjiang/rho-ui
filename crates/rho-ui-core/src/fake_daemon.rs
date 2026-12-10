@@ -475,7 +475,7 @@ pub use mcp::{
     MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
 };
 pub use mcp_probe::{Probed, PROBE_TOOLS};
-pub use mesh::MeshMethods;
+pub use mesh::{GrantCall, MeshMethods};
 pub use model_handoff::{NextHandoff, HANDOFF_SUMMARY, NOTHING_TO_HAND_OFF};
 pub use models::OLLAMA_ADDRESS;
 pub use origins::{Delivered, LEAD_CARDS};

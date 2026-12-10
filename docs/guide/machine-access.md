@@ -16,6 +16,8 @@ Each machine decides what each machine [linked](./linked-machines) with it may d
 
 What a machine allows is kept on it, so Rho UI changes it only while it reaches that machine: not while it is asleep, or before you add it to Rho UI. In a terminal there, `rho machines allow` changes it too.
 
+Each change sets only the part you changed, and leaves the rest as the machine keeps it, including a change made there meanwhile. A mode a newer Rho added shows as set by a newer Rho, and stays as it is while you change the rest.
+
 A change applies to the other machine's next call.
 
 ## What it never allows

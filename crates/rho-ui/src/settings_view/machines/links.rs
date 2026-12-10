@@ -15,7 +15,9 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Context, Entity, Subscription, Task, Window};
-use rho_ui_core::{Daemon, DaemonId, Grant, LinkState, MachineLink, PermissionMode, SessionKey};
+use rho_ui_core::{
+    Daemon, DaemonId, Grant, GrantChange, LinkState, MachineLink, PermissionMode, SessionKey,
+};
 
 use super::graph::Item;
 use super::SettingsView;
@@ -59,6 +61,9 @@ pub(super) struct Linked {
 pub(super) struct Half {
     pub(super) keeper: MachineId,
     pub(super) link: MachineLink,
+    /// Whether the keeper's Rho changes only the parts of a grant a change
+    /// names ([`rho_ui_core::DaemonInfo::updates_grants`]).
+    pub(super) updates_grants: bool,
 }
 
 /// A grant as the page knows it: from the machine that keeps it, or as
@@ -72,8 +77,10 @@ pub(super) enum Kept {
         peer: DaemonId,
         grant: Grant,
     },
-    /// Read from its keeper, but with a mode a newer Rho names, which Rho
-    /// UI can't send back: it can't be changed here.
+    /// Read from its keeper, whose Rho sets only whole grants, but with a
+    /// mode a newer Rho names, which Rho UI can't send back: it can't be
+    /// changed here. A Rho that changes only the parts named keeps it
+    /// [`Self::Here`], with the mode alone read-only.
     Newer(Grant),
     /// As the keeper last reported it; `None` before it has.
     Reported(Option<Grant>),
@@ -113,7 +120,7 @@ impl Linked {
     pub(super) fn kept(&self, index: usize) -> Kept {
         if let Some(half) = &self.halves[index] {
             let grant = half.link.may_here.clone();
-            if grant.up_to.is_none() {
+            if grant.up_to.is_none() && !half.updates_grants {
                 return Kept::Newer(grant);
             }
             return Kept::Here {
@@ -312,7 +319,7 @@ impl LinkFields {
         };
         let record = self.machine_list.read(cx);
         let mut listed = HashSet::new();
-        let lists: Vec<(&MachineId, Item, Vec<MachineLink>)> = daemons
+        let lists: Vec<(&MachineId, Item, bool, Vec<MachineLink>)> = daemons
             .iter()
             .filter(|(id, _)| self.links_machines(id, cx))
             .filter_map(|(id, daemon)| {
@@ -321,7 +328,10 @@ impl LinkFields {
                     Some(daemon) => item_of(daemon),
                     None => Item::Machine((*id).clone()),
                 };
-                Some((*id, this, record.links_of(id)?))
+                let updates_grants = self
+                    .daemon(id, cx)
+                    .is_some_and(|daemon| daemon.info().updates_grants());
+                Some((*id, this, updates_grants, record.links_of(id)?))
             })
             .collect();
         let mut mesh = Mesh {
@@ -334,7 +344,7 @@ impl LinkFields {
                 .collect(),
             ..Mesh::default()
         };
-        for (keeper, this, list) in lists {
+        for (keeper, this, updates_grants, list) in lists {
             for link in list {
                 let other = item_of(&link.machine);
                 if let Item::Peer(id) = &other {
@@ -345,6 +355,7 @@ impl LinkFields {
                 let half = Half {
                     keeper: keeper.clone(),
                     link,
+                    updates_grants,
                 };
                 if let Some(known) = mesh
                     .links
@@ -430,13 +441,13 @@ impl SettingsView {
         self.machines.links.mesh(&machine_ids(cx), cx)
     }
 
-    /// Lets the other end of a link, which `keeper` calls `peer`, do
-    /// `grant` on `keeper`, as [`Machines::set_grant`] does.
-    pub(super) fn set_grant(
+    /// Makes `change` to what the other end of a link, `peer`, may do on
+    /// `keeper`, as [`Machines::change_grant`] does.
+    pub(super) fn change_grant(
         &mut self,
         keeper: &MachineId,
         peer: DaemonId,
-        grant: Grant,
+        change: GrantChange,
         cx: &mut Context<'_, Self>,
     ) {
         let links = &self.machines.links;
@@ -444,7 +455,7 @@ impl SettingsView {
             return;
         };
         links.machine_list.update(cx, |machines, cx| {
-            machines.set_grant(keeper, &daemon, peer, grant, cx);
+            machines.change_grant(keeper, &daemon, peer, change, cx);
         });
     }
 

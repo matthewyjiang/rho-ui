@@ -1135,6 +1135,9 @@ impl Service for Fake {
         if state.mesh.identity().is_some() {
             features.insert(DaemonFeature::Mesh);
         }
+        if state.mesh.updates_grants() {
+            features.insert(DaemonFeature::GrantUpdates);
+        }
         features
     }
 

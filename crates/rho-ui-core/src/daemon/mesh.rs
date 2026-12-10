@@ -12,9 +12,9 @@
 use std::path::PathBuf;
 
 use rho_protocol::{
-    methods, ClientError, DaemonId, ErrorCode, LinkGrant, LinkState, LinkedMachine,
-    MeshGrantSetParams, MeshLinkCodeParams, MeshLinkParams, MeshListParams, MeshListenParams,
-    MeshRenameParams, MeshUnlinkParams,
+    methods, ClientError, DaemonId, ErrorCode, LinkGrant, LinkGrantFolders, LinkState,
+    LinkedMachine, MeshGrantSetParams, MeshGrantUpdateParams, MeshLinkCodeParams, MeshLinkParams,
+    MeshListParams, MeshListenParams, MeshRenameParams, MeshUnlinkParams,
 };
 
 pub use rho_protocol::{LinkPath, ListenRefusal};
@@ -85,7 +85,7 @@ pub struct Grant {
     pub sessions: bool,
     /// The most permissive mode a session it starts there runs in. `None`
     /// for a mode a newer Rho names, which can't be sent back: Rho UI
-    /// changes no grant that has one.
+    /// leaves it as it is.
     pub up_to: Option<PermissionMode>,
     /// The folders, on the machine that keeps it, its sessions may work
     /// in.
@@ -133,13 +133,106 @@ impl Grant {
     }
 }
 
+/// A change to some parts of a [`Grant`]: each part it names is set, and
+/// the rest stay as the machine that keeps the grant has them, a part Rho
+/// UI doesn't know included.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrantChange {
+    /// Sets [`Grant::sessions`].
+    pub sessions: Option<bool>,
+    /// Sets [`Grant::up_to`].
+    pub up_to: Option<PermissionMode>,
+    /// Sets [`Grant::folders`]. `Only` must name at least one folder: Rho
+    /// keeps no grant of none.
+    pub folders: Option<Folders>,
+}
+
+impl GrantChange {
+    /// This change, then `later`: each part `later` names wins.
+    #[must_use]
+    pub fn then(self, later: Self) -> Self {
+        Self {
+            sessions: later.sessions.or(self.sessions),
+            up_to: later.up_to.or(self.up_to),
+            folders: later.folders.or(self.folders),
+        }
+    }
+
+    /// `grant` with this change made.
+    #[must_use]
+    pub fn applied_to(&self, grant: &Grant) -> Grant {
+        Grant {
+            sessions: self.sessions.unwrap_or(grant.sessions),
+            up_to: self.up_to.or(grant.up_to),
+            folders: self
+                .folders
+                .clone()
+                .unwrap_or_else(|| grant.folders.clone()),
+        }
+    }
+
+    /// This change without the parts `landed` names, as once it set them
+    /// again.
+    #[must_use]
+    pub fn without(self, landed: &Self) -> Self {
+        Self {
+            sessions: self.sessions.filter(|_| landed.sessions.is_none()),
+            up_to: self.up_to.filter(|_| landed.up_to.is_none()),
+            folders: self.folders.filter(|_| landed.folders.is_none()),
+        }
+    }
+
+    /// The change `update` asks for; a part of a kind this crate doesn't
+    /// know reads as not named, which a daemon refuses before it changes
+    /// anything. The fake daemon records what it took with it.
+    #[cfg(all(feature = "test-support", local))]
+    pub(crate) fn from_wire(update: &MeshGrantUpdateParams) -> Self {
+        Self {
+            sessions: update.sessions,
+            up_to: update
+                .max_permission_mode
+                .and_then(PermissionMode::from_wire),
+            folders: match &update.folders {
+                Some(LinkGrantFolders::Any) => Some(Folders::Any),
+                Some(LinkGrantFolders::Only { folders }) => Some(Folders::Only(folders.clone())),
+                _ => None,
+            },
+        }
+    }
+
+    /// The `rho/mesh/grant/update` that makes this change to what
+    /// `machine` may do: only the parts it names.
+    fn to_wire(&self, machine: &DaemonId) -> MeshGrantUpdateParams {
+        let Self {
+            sessions,
+            up_to,
+            folders,
+        } = self;
+        let mut update = MeshGrantUpdateParams::new(machine.as_str());
+        if let Some(sessions) = sessions {
+            update = update.with_sessions(*sessions);
+        }
+        if let Some(mode) = up_to {
+            update = update.with_max_permission_mode(mode.to_wire());
+        }
+        if let Some(folders) = folders {
+            update = update.with_folders(match folders {
+                Folders::Any => LinkGrantFolders::Any,
+                Folders::Only(folders) => LinkGrantFolders::Only {
+                    folders: folders.clone(),
+                },
+            });
+        }
+        update
+    }
+}
+
 /// A machine linked with a daemon's, as that daemon knows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineLink {
     /// The linked machine's daemon.
     pub machine: DaemonId,
-    /// What the daemon calls it, which [`Daemon::unlink_machine`] and
-    /// [`Daemon::set_grant`] take.
+    /// What the daemon calls it, which [`Daemon::unlink_machine`] takes.
     pub name: String,
     /// Whether the two are connected now, as the daemon sees it.
     pub state: LinkState,
@@ -202,19 +295,41 @@ impl Daemon {
         Ok(unlinked.unlinked)
     }
 
-    /// Lets machine `name`, as [`MachineLink::name`] says it, do `grant`
-    /// on this machine from now on, and answers the grant kept.
+    /// Makes `change` to what machine `link` may do on this one, and
+    /// answers the grant kept. Where the daemon updates grants (rho 3.17
+    /// on), it sends only the parts `change` names, naming the machine by
+    /// its daemon's id, so a rename meanwhile doesn't matter; from rho
+    /// 3.16, it sets the whole grant, `change` made to the one last read,
+    /// by the name `link` has.
     ///
     /// # Errors
     ///
-    /// [`MeshError::NotLinked`] when it is no longer linked, else as
-    /// [`MeshError`] says.
-    pub async fn set_grant(&self, name: &str, grant: &Grant) -> Result<Grant, MeshError> {
-        let set = self
-            .client
-            .request::<methods::MeshGrantSet>(&MeshGrantSetParams::new(name, grant.to_wire()))
-            .await?;
-        Ok(Grant::from_wire(set.grant))
+    /// [`MeshError::NotLinked`] when it is no longer linked;
+    /// [`MeshError::NeedsUpdate`], sending nothing, when the daemon sets
+    /// only whole grants and the grant's mode is one a newer Rho named,
+    /// which Rho UI can't send back; else as [`MeshError`] says.
+    pub async fn change_grant(
+        &self,
+        link: &MachineLink,
+        change: &GrantChange,
+    ) -> Result<Grant, MeshError> {
+        let kept = if self.info.updates_grants() {
+            self.client
+                .request::<methods::MeshGrantUpdate>(&change.to_wire(&link.machine))
+                .await?
+        } else {
+            let grant = change.applied_to(&link.may_here);
+            if grant.up_to.is_none() {
+                return Err(MeshError::NeedsUpdate(
+                    "its Rho can't keep a mode a newer Rho set; update Rho there".to_owned(),
+                ));
+            }
+            let grant = grant.to_wire();
+            self.client
+                .request::<methods::MeshGrantSet>(&MeshGrantSetParams::new(&link.name, grant))
+                .await?
+        };
+        Ok(Grant::from_wire(kept.grant))
     }
 
     /// Renames this machine `name`, and answers the name kept. Machines
@@ -319,4 +434,109 @@ pub async fn link_machines(from: &Daemon, to: &Daemon) -> Result<MachineLink, Li
             error => on(LinkSide::To)(error),
         })?;
     Ok(MachineLink::from_wire(linked.machine))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn machine() -> DaemonId {
+        DaemonId::new("00000000-0000-4000-8000-000000000001").expect("a hyphenated UUID")
+    }
+
+    /// The update a change sends, as JSON.
+    fn sent(change: &GrantChange) -> serde_json::Value {
+        serde_json::to_value(change.to_wire(&machine())).expect("an update serializes")
+    }
+
+    /// Each edit sends its own part alone, naming the machine by its id,
+    /// so a part another client changed, or one Rho UI doesn't know, stays
+    /// as the keeper has it.
+    #[test]
+    fn an_update_names_only_the_part_changed() {
+        let id = machine().to_string();
+        let sessions = GrantChange {
+            sessions: Some(false),
+            ..GrantChange::default()
+        };
+        assert_eq!(sent(&sessions), json!({"machine": id, "sessions": false}));
+        let mode = GrantChange {
+            up_to: Some(PermissionMode::AllowEdits),
+            ..GrantChange::default()
+        };
+        assert_eq!(
+            sent(&mode),
+            json!({"machine": id, "max_permission_mode": "allow_edits"})
+        );
+        let only = GrantChange {
+            folders: Some(Folders::Only(vec!["/srv/src".into()])),
+            ..GrantChange::default()
+        };
+        assert_eq!(
+            sent(&only),
+            json!({"machine": id, "folders": {"kind": "only", "folders": ["/srv/src"]}})
+        );
+        let any = GrantChange {
+            folders: Some(Folders::Any),
+            ..GrantChange::default()
+        };
+        assert_eq!(
+            sent(&any),
+            json!({"machine": id, "folders": {"kind": "any"}})
+        );
+    }
+
+    /// A failure stands until each part it named lands again, one change
+    /// at a time or together.
+    #[test]
+    fn a_landed_change_leaves_the_parts_it_didnt_name() {
+        let failed = GrantChange {
+            sessions: Some(false),
+            up_to: Some(PermissionMode::Plan),
+            ..GrantChange::default()
+        };
+        let switch = GrantChange {
+            sessions: Some(true),
+            ..GrantChange::default()
+        };
+        let mode = GrantChange {
+            up_to: Some(PermissionMode::Auto),
+            ..GrantChange::default()
+        };
+        let left = failed.without(&switch);
+        assert_eq!(
+            left,
+            GrantChange {
+                up_to: Some(PermissionMode::Plan),
+                ..GrantChange::default()
+            }
+        );
+        assert_eq!(left.without(&mode), GrantChange::default());
+    }
+
+    /// Changes asked of one link while another is on its way go as one,
+    /// the later winning each part both name.
+    #[test]
+    fn a_later_change_wins_the_parts_both_name() {
+        let first = GrantChange {
+            sessions: Some(false),
+            up_to: Some(PermissionMode::Plan),
+            ..GrantChange::default()
+        };
+        let later = GrantChange {
+            up_to: Some(PermissionMode::Auto),
+            folders: Some(Folders::Any),
+            ..GrantChange::default()
+        };
+        assert_eq!(
+            first.then(later),
+            GrantChange {
+                sessions: Some(false),
+                up_to: Some(PermissionMode::Auto),
+                folders: Some(Folders::Any),
+            }
+        );
+    }
 }

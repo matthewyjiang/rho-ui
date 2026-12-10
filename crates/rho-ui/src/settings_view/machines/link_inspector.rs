@@ -6,9 +6,12 @@
 //! mac" says what the other machine's agents may do on mac. Rho UI changes
 //! a grant on the machine that keeps it, so a column is read-only while
 //! Rho UI doesn't reach that machine, showing the grant as the machine last
-//! reported it. A change shows at once and goes after any still on its way
-//! ([`crate::machines::Machines::set_grant`]); a failed one says why under
-//! both columns until a later change to that grant lands.
+//! reported it. Each control changes its part of the grant alone: a change
+//! shows at once and goes after any still on its way
+//! ([`crate::machines::Machines::change_grant`]); a failed one says why
+//! under both columns until a later change to that grant lands. A mode a
+//! newer Rho names is read-only, in its picker alone where the keeper's Rho
+//! changes only the parts named, else in the whole column.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,7 +34,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
-use rho_ui_core::{DaemonId, Folders, Grant, LinkState, PermissionMode};
+use rho_ui_core::{DaemonId, Folders, Grant, GrantChange, LinkState, PermissionMode};
 
 use super::graph::{chip_words, clock, item_label, Item};
 use super::links::{Kept, Linked, Mesh, MODES};
@@ -148,7 +151,10 @@ impl SettingsView {
                     if let Some(picker) = this.machines.pickers.modes.get_mut(&picked) {
                         picker.shown = Some(mode);
                     }
-                    this.change_grant(&picked, cx, |grant| grant.up_to = Some(mode));
+                    this.edit_grant(&picked, cx, |_| GrantChange {
+                        up_to: Some(mode),
+                        ..GrantChange::default()
+                    });
                 },
             );
             pickers.insert(
@@ -162,13 +168,13 @@ impl SettingsView {
         }
     }
 
-    /// Changes the grant `keeper` keeps for the other end of the link the
-    /// inspector shows, as `change` does.
-    fn change_grant(
+    /// Makes the change `change` makes of the grant `keeper` keeps for the
+    /// other end of the link the inspector shows, as it shows now.
+    fn edit_grant(
         &mut self,
         keeper: &MachineId,
         cx: &mut Context<'_, Self>,
-        change: impl FnOnce(&mut Grant),
+        change: impl FnOnce(&Grant) -> GrantChange,
     ) {
         let Some(super::Inspected::Link(ends)) = self.machines.inspected.clone() else {
             return;
@@ -185,11 +191,11 @@ impl SettingsView {
             } if kept == *keeper => Some((peer, grant)),
             _ => None,
         });
-        let Some((peer, mut grant)) = found else {
+        let Some((peer, grant)) = found else {
             return;
         };
-        change(&mut grant);
-        self.set_grant(keeper, peer, grant, cx);
+        let change = change(&grant);
+        self.change_grant(keeper, peer, change, cx);
     }
 
     /// What the inspector shows of a machine linked with one in Rho UI,
@@ -413,7 +419,7 @@ impl SettingsView {
             (Kept::Here { keeper, grant, .. }, _) => self.editable_rows(&keeper, &grant, view, cx),
             (Kept::Newer(grant), _) => read_only(
                 Some(grant),
-                "Set by a newer Rho. Update Rho UI to change it.".to_owned(),
+                format!("Set by a newer Rho. Update Rho on {keeper_label} to change it."),
             ),
             (Kept::Reported(grant), Item::Peer(_)) => read_only(
                 grant,
@@ -458,7 +464,10 @@ impl SettingsView {
                 .on_click(move |on: &bool, _, cx| {
                     let on = *on;
                     let _ = view.update(cx, |this, cx| {
-                        this.change_grant(&keeper, cx, |grant| grant.sessions = on);
+                        this.edit_grant(&keeper, cx, |_| GrantChange {
+                            sessions: Some(on),
+                            ..GrantChange::default()
+                        });
                     });
                 })
         };
@@ -467,7 +476,8 @@ impl SettingsView {
                 .id(SharedString::from(format!("grant-mode-{keeper}")))
                 .small()
                 .accessibility_label(list::control_name("Most permissive mode", keeper, cx))
-                .placeholder("Unknown")
+                .placeholder("Set by a newer Rho")
+                .disabled(grant.up_to.is_none())
                 .into_any_element()
         });
         let folders = self.folder_chips(keeper, grant, view, cx);
@@ -505,10 +515,10 @@ impl SettingsView {
                 .iter()
                 .enumerate()
                 .map(|(index, folder)| {
-                    let (view, keeper, folder) = (view.clone(), keeper.clone(), folder.clone());
+                    let (view, keeper) = (view.clone(), keeper.clone());
                     let shown = folder.display().to_string();
                     // The last stays: Rho keeps no grant of no folder.
-                    let remove = (folders.len() > 1).then(|| {
+                    let remove = without_folder(folders, folder).map(|left| {
                         Button::new(SharedString::from(format!(
                             "grant-folder-remove-{keeper}={index}"
                         )))
@@ -518,8 +528,9 @@ impl SettingsView {
                         .accessibility_label(format!("Remove {shown}"))
                         .on_click(move |_, _, cx| {
                             let _ = view.update(cx, |this, cx| {
-                                this.change_grant(&keeper, cx, |grant| {
-                                    remove_folder(grant, &folder);
+                                this.edit_grant(&keeper, cx, |_| GrantChange {
+                                    folders: Some(left.clone()),
+                                    ..GrantChange::default()
                                 });
                             });
                         })
@@ -561,7 +572,10 @@ impl SettingsView {
                 .label("Any folder")
                 .on_click(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        this.change_grant(&keeper, cx, |grant| grant.folders = Folders::Any);
+                        this.edit_grant(&keeper, cx, |_| GrantChange {
+                            folders: Some(Folders::Any),
+                            ..GrantChange::default()
+                        });
                     });
                 })
         });
@@ -581,24 +595,30 @@ impl SettingsView {
             return;
         }
         input.update(cx, |input, cx| input.set_value("", window, cx));
-        self.change_grant(keeper, cx, |grant| {
-            let folder = PathBuf::from(typed);
-            match &mut grant.folders {
-                Folders::Only(folders) if folders.contains(&folder) => {}
-                Folders::Only(folders) => folders.push(folder),
-                Folders::Any => grant.folders = Folders::Only(vec![folder]),
-            }
+        self.edit_grant(keeper, cx, |grant| GrantChange {
+            folders: Some(with_folder(&grant.folders, PathBuf::from(typed))),
+            ..GrantChange::default()
         });
     }
 }
 
-/// Removes `folder` from `grant`, unless it is the last: Rho keeps no
-/// grant of no folder, and dropping the list would allow any.
-fn remove_folder(grant: &mut Grant, folder: &Path) {
-    if let Folders::Only(folders) = &mut grant.folders {
-        if folders.len() > 1 {
-            folders.retain(|kept| kept != folder);
-        }
+/// `folders` without `folder`; `None` for the last: Rho keeps no grant of
+/// no folder, and dropping the list would allow any.
+fn without_folder(folders: &[PathBuf], folder: &Path) -> Option<Folders> {
+    let left: Vec<PathBuf> = folders
+        .iter()
+        .filter(|kept| *kept != folder)
+        .cloned()
+        .collect();
+    (!left.is_empty()).then_some(Folders::Only(left))
+}
+
+/// `folders` with `folder`, which narrows any folder to it alone.
+fn with_folder(folders: &Folders, folder: PathBuf) -> Folders {
+    match folders {
+        Folders::Only(folders) if folders.contains(&folder) => Folders::Only(folders.clone()),
+        Folders::Only(folders) => Folders::Only(folders.iter().cloned().chain([folder]).collect()),
+        Folders::Any => Folders::Only(vec![folder]),
     }
 }
 
@@ -710,17 +730,15 @@ fn element_key(item: &Item) -> String {
 mod tests {
     use super::*;
 
-    /// The last folder stays, never leaving a grant Rho refuses or one
-    /// that allows any folder.
+    /// The last folder can't be removed, which would leave a grant Rho
+    /// refuses or one that allows any folder.
     #[test]
     fn the_last_folder_stays() {
-        let mut grant = Grant {
-            folders: Folders::Only(vec!["/a".into(), "/b".into()]),
-            ..Grant::default()
-        };
-        remove_folder(&mut grant, Path::new("/a"));
-        assert_eq!(grant.folders, Folders::Only(vec![PathBuf::from("/b")]));
-        remove_folder(&mut grant, Path::new("/b"));
-        assert_eq!(grant.folders, Folders::Only(vec![PathBuf::from("/b")]));
+        let both = [PathBuf::from("/a"), PathBuf::from("/b")];
+        assert_eq!(
+            without_folder(&both, Path::new("/a")),
+            Some(Folders::Only(vec![PathBuf::from("/b")]))
+        );
+        assert_eq!(without_folder(&both[1..], Path::new("/b")), None);
     }
 }
