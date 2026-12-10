@@ -14,7 +14,8 @@
 //!
 //! Known gaps: `duration_since` or subtraction on real instants;
 //! `park_timeout`, `wait_timeout`, `timeout_at` and `interval`; C strings
-//! (`cr"…"`) in the masked text; a deadline held in a `let`, or in a const of another file.
+//! (`cr"…"`) in the masked text; a deadline held in a `let`, or in a const of another file;
+//! functions inside macro invocations.
 
 mod rules;
 mod scope;
@@ -29,6 +30,15 @@ use anyhow::{ensure, Context as _, Result};
 
 use rules::{scan, Hit, Rule};
 use source::Source;
+
+/// A `.rs` file under `crates/`, read and parsed.
+struct File {
+    path: PathBuf,
+    /// Its path from the workspace root, `/`-separated, as hits print it.
+    name: String,
+    source: Source,
+    parsed: scope::Parsed,
+}
 
 /// What a run read and found.
 struct Report {
@@ -87,7 +97,12 @@ fn run(root: &Path) -> Result<Report> {
                 .to_string_lossy()
                 .replace('\\', "/");
             let parsed = scope::parse(&name, &raw)?;
-            Ok((path, name, Source::new(raw), parsed))
+            Ok(File {
+                path,
+                name,
+                source: Source::new(raw),
+                parsed,
+            })
         })
         .collect::<Result<Vec<_>>>()?;
     let in_test = scope::test_lines(&files)?;
@@ -97,7 +112,16 @@ fn run(root: &Path) -> Result<Report> {
         test_files: 0,
         test_lines: 0,
     };
-    for ((_, name, source, parsed), in_test) in files.iter().zip(&in_test) {
+    for (
+        File {
+            name,
+            source,
+            parsed,
+            ..
+        },
+        in_test,
+    ) in files.iter().zip(&in_test)
+    {
         let lines = in_test.iter().filter(|line| **line).count();
         if lines > 0 {
             report.test_files += 1;
@@ -213,6 +237,15 @@ mod late { fn l() { std::thread::sleep(D); } }
 macro_rules! m { () => { std::thread::sleep(D) }; }
 #[cfg(test)]
 mod drifted;
+impl S {
+    #[cfg(test)]
+    fn in_impl() { std::thread::sleep(D); }
+}
+trait T {
+    #[cfg(test)]
+    fn in_trait() { std::thread::sleep(D); }
+}
+mod inner;
 ";
         let lib_rs = "crates/x/src/lib.rs".to_owned();
         assert_eq!(
@@ -220,18 +253,25 @@ mod drifted;
                 "items",
                 &[
                     ("crates/x/src/lib.rs", lib),
-                    ("crates/x/src/drifted.rs", SLEEP)
+                    ("crates/x/src/drifted.rs", SLEEP),
+                    (
+                        "crates/x/src/inner.rs",
+                        "#![cfg(test)]\nfn i() { std::thread::sleep(D); }\n"
+                    ),
                 ]
             ),
             [
                 ("crates/x/src/drifted.rs".to_owned(), 1),
+                ("crates/x/src/inner.rs".to_owned(), 2),
                 (lib_rs.clone(), 9),
                 (lib_rs.clone(), 16),
                 (lib_rs.clone(), 17),
                 (lib_rs.clone(), 23),
                 (lib_rs.clone(), 38),
                 (lib_rs.clone(), 43),
-                (lib_rs, 45),
+                (lib_rs.clone(), 45),
+                (lib_rs.clone(), 50),
+                (lib_rs, 54),
             ]
         );
     }

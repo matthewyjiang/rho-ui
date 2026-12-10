@@ -7,16 +7,15 @@ use std::{
 
 use anyhow::{ensure, Result};
 
-use quote::ToTokens as _;
 use syn::{
     spanned::Spanned,
     visit::{self, Visit},
 };
 
-use super::source::{split_top, Source};
+use super::File;
 
 /// Whether all of `file` (a `/`-separated path) is test code by its name.
-pub(super) fn is_test_file(file: &str) -> bool {
+fn is_test_file(file: &str) -> bool {
     let name = file.rsplit('/').next().unwrap_or_default();
     name == "tests.rs"
         || name.ends_with("_tests.rs")
@@ -34,6 +33,8 @@ pub(super) struct Parsed {
     pub(super) fns: Vec<(usize, usize)>,
     /// Its top-level `mod x;` declarations.
     decls: Vec<Decl>,
+    /// Its own `#![cfg(..)]` holds only in test builds.
+    gated_whole: bool,
 }
 
 /// A top-level `mod x;`.
@@ -48,7 +49,8 @@ pub(super) fn parse(file: &str, raw: &str) -> Result<Parsed> {
     let parsed = syn::parse_file(raw).map_err(|error| {
         let at = error.span().start();
         anyhow::anyhow!(
-            "{file}:{}:{}: syn can't parse it: {error}",
+            "{file}:{}:{}: syn can't parse it: {error} (the check's parser may be \
+             behind the language; try `cargo update -p syn`)",
             at.line,
             at.column + 1
         )
@@ -71,6 +73,7 @@ pub(super) fn parse(file: &str, raw: &str) -> Result<Parsed> {
         })
         .collect();
     Ok(Parsed {
+        gated_whole: is_test_gated(&parsed.attrs),
         gated: visitor.gated,
         fns: visitor.fns,
         decls,
@@ -135,6 +138,13 @@ impl<'ast> Visit<'ast> for Visitor {
         self.fns.push(lines(item.block.span()));
         visit::visit_impl_item_fn(self, item);
     }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        if let Some(body) = &item.default {
+            self.fns.push(lines(body.span()));
+        }
+        visit::visit_trait_item_fn(self, item);
+    }
 }
 
 fn item_attrs(item: &syn::Item) -> Option<&Vec<syn::Attribute>> {
@@ -159,41 +169,44 @@ fn item_attrs(item: &syn::Item) -> Option<&Vec<syn::Attribute>> {
     })
 }
 
-/// An attribute's text, whitespace left out: `#[cfg(all(test,unix))]`.
-fn attr_text(attr: &syn::Attribute) -> String {
-    attr.to_token_stream()
-        .to_string()
-        .split_whitespace()
-        .collect()
-}
-
+/// The `#[path = ".."]` among `attr`.
 fn path_attr(attr: &syn::Attribute) -> Option<String> {
-    let text = attr_text(attr);
-    let rest = text.strip_prefix("#[path=\"")?;
-    rest.split_once('"').map(|(path, _)| path.to_owned())
+    let syn::Meta::NameValue(pair) = &attr.meta else {
+        return None;
+    };
+    if !pair.path.is_ident("path") {
+        return None;
+    }
+    match &pair.value {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(path),
+            ..
+        }) => Some(path.value()),
+        _ => None,
+    }
 }
 
-/// The test lines of each file of `files`, (path, name, source, parsed):
+/// The test lines of each of `files`:
 /// all of a test file, which is one [`is_test_file`] names or a test-gated
 /// `mod x;` (or a test file's `mod x;`) leads to, and the test-gated items
 /// of the others.
-pub(super) fn test_lines(files: &[(PathBuf, String, Source, Parsed)]) -> Result<Vec<Vec<bool>>> {
+pub(super) fn test_lines(files: &[File]) -> Result<Vec<Vec<bool>>> {
     let index: BTreeMap<PathBuf, usize> = files
         .iter()
         .enumerate()
-        .map(|(i, (path, ..))| (normalize(path), i))
+        .map(|(i, file)| (normalize(&file.path), i))
         .collect();
     let mut whole: BTreeSet<usize> = files
         .iter()
         .enumerate()
-        .filter(|(_, (_, name, ..))| is_test_file(name))
+        .filter(|(_, file)| file.parsed.gated_whole || is_test_file(&file.name))
         .map(|(i, _)| i)
         .collect();
     // Each file once as a test file, once for its test-gated `mod x;`.
     let mut followed: BTreeSet<(usize, bool)> = BTreeSet::new();
     loop {
         let mut found = Vec::new();
-        for (i, (path, _, _, parsed)) in files.iter().enumerate() {
+        for (i, File { path, parsed, .. }) in files.iter().enumerate() {
             let all = whole.contains(&i);
             if !followed.insert((i, all)) {
                 continue;
@@ -219,9 +232,9 @@ pub(super) fn test_lines(files: &[(PathBuf, String, Source, Parsed)]) -> Result<
     Ok(files
         .iter()
         .enumerate()
-        .map(|(i, (_, _, source, parsed))| {
-            let mut lines = vec![whole.contains(&i); source.lines()];
-            for (from, to) in &parsed.gated {
+        .map(|(i, file)| {
+            let mut lines = vec![whole.contains(&i); file.source.lines()];
+            for (from, to) in &file.parsed.gated {
                 let end = (*to).min(lines.len());
                 lines[from - 1..end].fill(true);
             }
@@ -245,31 +258,47 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// Whether a `#[cfg(..)]` (or `#![cfg(..)]`) among `attrs` holds only in
+/// test builds.
 fn is_test_gated(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().map(attr_text).any(|attr| {
-        attr.strip_prefix("#[cfg(")
-            .and_then(|rest| rest.strip_suffix(")]"))
-            .is_some_and(test_only)
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<syn::Meta>()
+                .is_ok_and(|predicate| test_only(&predicate))
     })
 }
 
-/// Whether a `cfg` predicate, whitespace left out, holds only in test
-/// builds: `test` or `feature="test-support"`, alone, in an `all(..)`,
-/// or as every term of an `any(..)`.
-fn test_only(predicate: &str) -> bool {
-    let test_term = |term: &str| matches!(term, "test" | "feature=\"test-support\"");
+/// Whether a `cfg` predicate holds only in test builds: `test` or
+/// `feature = "test-support"`, alone, in an `all(..)`, or as every term of
+/// an `any(..)`.
+fn test_only(predicate: &syn::Meta) -> bool {
+    let test_term = |meta: &syn::Meta| match meta {
+        syn::Meta::Path(path) => path.is_ident("test"),
+        syn::Meta::NameValue(pair) => {
+            pair.path.is_ident("feature")
+                && matches!(&pair.value, syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(name), .. }) if name.value() == "test-support")
+        }
+        syn::Meta::List(_) => false,
+    };
     if test_term(predicate) {
         return true;
     }
-    let terms = |name: &str| {
-        predicate
-            .strip_prefix(name)
-            .and_then(|rest| rest.strip_prefix('('))
-            .and_then(|rest| rest.strip_suffix(')'))
-            .map(split_top)
+    let syn::Meta::List(list) = predicate else {
+        return false;
     };
-    terms("all").is_some_and(|terms| terms.into_iter().any(test_only))
-        || terms("any").is_some_and(|terms| terms.into_iter().all(test_term))
+    let Ok(terms) = list.parse_args_with(
+        syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+    ) else {
+        return false;
+    };
+    if list.path.is_ident("all") {
+        terms.iter().any(test_only)
+    } else if list.path.is_ident("any") {
+        !terms.is_empty() && terms.iter().all(test_term)
+    } else {
+        false
+    }
 }
 
 /// The file the `mod x;` `decl`, declared in `file`, names; an error when
@@ -315,17 +344,19 @@ mod tests {
     fn only_a_test_only_cfg_gates_test_code() {
         let cases = [
             ("test", true),
-            ("all(test,unix)", true),
-            ("all(feature=\"test-support\",local)", true),
-            ("any(test,feature=\"test-support\")", true),
-            ("feature=\"test-support\"", true),
-            ("any(unix,test)", false),
+            ("all(test, unix)", true),
+            ("all(feature = \"test-support\", local)", true),
+            ("any(test, feature = \"test-support\")", true),
+            ("feature = \"test-support\"", true),
+            ("any(unix, test)", false),
             ("not(test)", false),
-            ("all(not(test),unix)", false),
+            ("all(not(test), unix)", false),
+            ("feature = \"other\"", false),
             ("unix", false),
         ];
         for (predicate, want) in cases {
-            assert_eq!(test_only(predicate), want, "{predicate}");
+            let meta: syn::Meta = syn::parse_str(predicate).expect("a cfg predicate");
+            assert_eq!(test_only(&meta), want, "{predicate}");
         }
     }
 }

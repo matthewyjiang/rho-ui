@@ -1,13 +1,12 @@
-//! A Rust file read just far enough for the check: its text with
-//! comments and literals masked, where its comments are, and its items'
-//! attributes.
+//! A Rust file's text as the rules read it: with comments and literals
+//! masked, and where its comments are.
 
 use std::ops::Range;
 
 /// A file's text and its [`mask`]ed twin, which has the same bytes at the
 /// same offsets except that comments and literals are spaces.
 pub(super) struct Source {
-    pub(super) raw: String,
+    raw: String,
     pub(super) masked: String,
     /// The byte offset each line starts at.
     starts: Vec<usize>,
@@ -71,7 +70,7 @@ impl Source {
 /// `source` with every comment, string, raw string and char literal turned
 /// to spaces, newlines kept, so offsets and lines are unchanged; and where
 /// its comments are.
-pub(super) fn mask(source: &str) -> (String, Vec<Range<usize>>) {
+fn mask(source: &str) -> (String, Vec<Range<usize>>) {
     let bytes = source.as_bytes();
     let mut out = bytes.to_vec();
     let mut comments = Vec::new();
