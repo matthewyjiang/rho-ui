@@ -31,8 +31,7 @@ fn id(text: String) -> &'static str {
 
 /// A Rho session with a reply to hand off, open, and its key.
 fn replied_session(ui: &mut Harness) -> SessionKey {
-    new_session_with(ui, "report");
-    ui.wait_for_session("the reply", |session| session.state() == &RunState::Idle);
+    replied(ui);
     active_key(ui)
 }
 

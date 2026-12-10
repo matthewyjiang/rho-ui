@@ -1346,6 +1346,15 @@ fn new_session_with(ui: &mut Harness, prompt: &str) {
     });
 }
 
+/// Starts a session with the prompt "report" and waits for its reply,
+/// and for the composer to offer Send again: the reply can end the turn
+/// before the prompt's own answer comes, and Enter steers until then.
+fn replied(ui: &mut Harness) {
+    new_session_with(ui, "report");
+    ui.wait_for_session("the reply", |session| session.state() == &RunState::Idle);
+    ui.wait_until("Send", |window, _, _| is_visible(window, "composer-send"));
+}
+
 /// The last thing the agent said in the active session.
 fn last_reply(ui: &mut Harness) -> String {
     match ui.session().entries().last() {

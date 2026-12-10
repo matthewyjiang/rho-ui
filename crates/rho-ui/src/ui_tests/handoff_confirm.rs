@@ -71,8 +71,7 @@ fn closed(ui: &mut Harness) {
 #[test]
 fn a_switch_that_hands_off_asks_first() {
     let mut ui = Harness::start("handoff-confirm", Script::default());
-    new_session_with(&mut ui, "report");
-    ui.wait_for_session("the reply", |session| session.state() == &RunState::Idle);
+    replied(&mut ui);
     let key = active_key(&mut ui);
     ui.fake().hand_off_model_changes(&key.id);
     // A change sent waits here, unanswered, where the test can count it.
@@ -140,8 +139,7 @@ fn a_switch_that_hands_off_asks_first() {
 #[test]
 fn a_pick_mid_turn_asks_then_waits_behind_its_chip() {
     let mut ui = Harness::start("handoff-confirm-turn", Script::default());
-    new_session_with(&mut ui, "report");
-    ui.wait_for_session("the reply", |session| session.state() == &RunState::Idle);
+    replied(&mut ui);
     let key = active_key(&mut ui);
     ui.fake().hand_off_model_changes(&key.id);
     ui.send("flaky");
