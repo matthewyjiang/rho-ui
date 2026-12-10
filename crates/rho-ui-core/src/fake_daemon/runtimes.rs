@@ -43,8 +43,8 @@ pub enum RuntimeMethods {
     /// each session's engine.
     #[default]
     Listed,
-    /// As rho 3.10 to 3.16: as [`Self::Listed`], but a session's `engine`
-    /// leaves out `switch_runtime`, which those daemons don't know.
+    /// As rho 3.10 to 3.16: as [`Self::Listed`], but no session can
+    /// switch runtime, Rho's loop included ([`BEFORE_SWITCH`]).
     BeforeSwitch,
     /// As a daemon from before 3.10: `rho/runtime/list` answers
     /// `MethodNotFound`, sessions send no `engine` and list none, and
@@ -336,17 +336,29 @@ pub fn capabilities(engine: AgentRuntime) -> Vec<SessionCapabilityStatus> {
         .collect()
 }
 
+/// Why no session can switch runtime on a daemon before rho 3.17, as its
+/// `engine` event says.
+pub const BEFORE_SWITCH: &str = "a session's runtime is fixed once it opens";
+
 /// The `engine` event of a session `engine` runs, as a daemon that serves
-/// `runtimes` sends it.
-pub(super) fn engine_event(engine: AgentRuntime, runtimes: RuntimeMethods) -> SessionEvent {
+/// `runtimes` sends it; none from a daemon before runtimes.
+pub(super) fn engine_event(engine: AgentRuntime, runtimes: RuntimeMethods) -> Option<SessionEvent> {
     let mut capabilities = capabilities(engine);
-    if runtimes == RuntimeMethods::BeforeSwitch {
-        capabilities.retain(|status| status.capability != SessionCapability::SwitchRuntime);
+    match runtimes {
+        RuntimeMethods::Listed => {}
+        RuntimeMethods::BeforeSwitch => {
+            for status in &mut capabilities {
+                if status.capability == SessionCapability::SwitchRuntime {
+                    status.unavailable = Some(BEFORE_SWITCH.to_owned());
+                }
+            }
+        }
+        RuntimeMethods::Absent => return None,
     }
-    SessionEvent::Engine {
+    Some(SessionEvent::Engine {
         engine,
         capabilities,
-    }
+    })
 }
 
 /// `Ok` when a session `engine` runs can do `capability`, else rho's typed

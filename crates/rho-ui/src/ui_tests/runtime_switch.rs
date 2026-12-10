@@ -244,9 +244,8 @@ fn an_open_lead_switches_to_no_other_runtime() {
     shots(&mut ui, "picker");
 }
 
-/// A daemon before rho 3.17, whose `engine` doesn't list `switch_runtime`,
-/// can't switch an open session's runtime: its picker offers no other
-/// runtime's models, for new sessions only.
+/// A daemon before rho 3.17 can't switch an open session's runtime: its
+/// picker offers no other runtime's models, for new sessions only.
 #[test]
 fn a_daemon_before_switches_offers_no_other_runtime() {
     let script = Script {

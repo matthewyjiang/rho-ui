@@ -234,15 +234,8 @@ impl Capability {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Engine {
     runtime: Option<Runtime>,
-    /// Every capability the daemon listed, with why the session can't do
-    /// it, if it can't; `None` before the daemon says.
-    listed: Option<HashMap<Capability, Option<String>>>,
+    unavailable: HashMap<Capability, String>,
 }
-
-/// Why a session can't do a capability its daemon didn't list: the
-/// `engine` event lists every one the daemon knows, so it predates the
-/// rest.
-const UNLISTED: &str = "Rho on this session's machine is too old for this.";
 
 impl Engine {
     /// What runs the session; `None` until the daemon says, as a daemon
@@ -259,15 +252,8 @@ impl Engine {
 
     /// Why the session can't do `capability`, in the daemon's words;
     /// `None` when it can, as everything can on a daemon that doesn't say.
-    /// A daemon that lists its capabilities but not this one is from
-    /// before it, as a daemon before rho 3.17 is for
-    /// [`Capability::SwitchRuntime`].
     pub fn unavailable(&self, capability: Capability) -> Option<&str> {
-        let listed = self.listed.as_ref()?;
-        match listed.get(&capability) {
-            Some(why) => why.as_deref(),
-            None => Some(UNLISTED),
-        }
+        self.unavailable.get(&capability).map(String::as_str)
     }
 
     /// From `SessionEvent::Engine`. A runtime a newer daemon added is kept
@@ -278,15 +264,13 @@ impl Engine {
     ) -> Self {
         Self {
             runtime: Runtime::from_wire(engine),
-            listed: Some(
-                capabilities
-                    .iter()
-                    .filter_map(|status| {
-                        let capability = Capability::from_wire(status.capability)?;
-                        Some((capability, status.unavailable.clone()))
-                    })
-                    .collect(),
-            ),
+            unavailable: capabilities
+                .iter()
+                .filter_map(|status| {
+                    let why = status.unavailable.clone()?;
+                    Some((Capability::from_wire(status.capability)?, why))
+                })
+                .collect(),
         }
     }
 }

@@ -952,7 +952,7 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
     let id = format!("model-runtime-{}", runtime_id(heading.runtime));
     let row = match fold {
         Some(fold @ (Fold::Open { .. } | Fold::Folded { .. })) => {
-            fold_header(id, heading.runtime.label().into(), fold, cx)
+            fold_header(id, heading_name(heading), fold, cx)
         }
         Some(Fold::Searching) | None => label_row(id).accessibility_label(heading_name(heading)),
     };
