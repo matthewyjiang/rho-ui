@@ -11371,7 +11371,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "flate2",
+ "proc-macro2",
+ "quote",
  "sha2 0.10.9",
+ "syn 2.0.119",
  "wasm-bindgen-cli-support",
 ]
 

@@ -1,7 +1,7 @@
 [package]
 name = "xtask"
 version = "0.1.0"
-description = "rho-ui's build tasks: `cargo xtask web`, `dist`, `clippy-web` and `dev`"
+description = "rho-ui's build tasks: `cargo xtask web`, `dist`, `clippy-web`, `check-test-timing` and `dev`"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -18,6 +18,11 @@ sha2 = "0.10"
 # builds with, which the lock file keeps so: both pin one
 # `wasm-bindgen-shared`.
 wasm-bindgen-cli-support = "0.2.130"
+# check-test-timing parses Rust to find the code a test `cfg` gates, and
+# where; `span-locations` gives the lines.
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+syn = { version = "2", features = ["full", "visit"] }
 
 [lints]
 workspace = true

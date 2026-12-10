@@ -7,6 +7,8 @@
 //!   `rho-ui serve` to serve from anywhere. On Windows, where there is no
 //!   `rho-ui serve`, just the release `rho-ui`.
 //! - `clippy-web`: clippy on the code the web build compiles, as CI runs it.
+//! - `check-test-timing`: fails on test code that waits on wall-clock
+//!   time; see [`test_timing`].
 //! - `dev --rho CHECKOUT [-- ARGS]`: rho-ui against a rho checkout's
 //!   daemon and rho-protocol, for a change that needs both; see [`dev`].
 //!
@@ -30,6 +32,8 @@ use std::{
     process::{Command, ExitCode, Stdio},
 };
 
+mod test_timing;
+
 use anyhow::{bail, ensure, Context as _, Result};
 use sha2::{Digest as _, Sha256};
 
@@ -40,6 +44,8 @@ const USAGE: &str = "usage: cargo xtask TASK
   dist          build target/release/rho-ui with the web build in it
                 (on Windows, which has no `rho-ui serve`, without)
   clippy-web    run clippy on the web build's code, as CI does
+  check-test-timing
+                fail on test code that synchronizes on wall-clock time
   dev --rho CHECKOUT [-- ARGS]
                 run rho-ui with ARGS against the daemon and rho-protocol
                 of the rho checkout CHECKOUT, in a rho home of its own";
@@ -78,6 +84,7 @@ fn main() -> ExitCode {
         ["web", "--dev"] => web(Profile::Dev),
         ["dist"] => dist(),
         ["clippy-web"] => clippy_web(),
+        ["check-test-timing"] => test_timing::check(&root()),
         ["dev", "--rho", checkout] => dev(Path::new(checkout), &[]),
         ["dev", "--rho", checkout, "--", args @ ..] => dev(Path::new(checkout), args),
         _ => {
