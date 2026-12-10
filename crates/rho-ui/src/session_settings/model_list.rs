@@ -94,8 +94,8 @@ pub(super) enum Others {
 }
 
 /// How asking the daemon for Antigravity's models goes, before rho has
-/// listed them ([`awaits_models`]): an open session's picker asks once each
-/// time it opens.
+/// listed them ([`awaits_models`]): an open session's picker asks once per
+/// connection, and again as the user refreshes the model lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Probe {
     /// Under way, or about to be: their headings say they are loading.

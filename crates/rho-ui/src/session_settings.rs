@@ -260,15 +260,15 @@ impl ProviderSource {
 }
 
 /// How far the panel has got asking the daemon for Antigravity's models
-/// ([`SessionSettings::ask_models`]): once each time it opens, never twice
-/// at once.
+/// ([`SessionSettings::ask_models`]): once per connection, or again as the
+/// user refreshes the model lists, never twice at once.
 enum ModelAsk {
-    /// Not since the panel opened.
+    /// Not on this connection.
     Unasked,
     /// Under way, until its task ends or drops.
     Asking { _task: Task<()> },
-    /// Asked since the panel opened; if they are still unlisted, they
-    /// couldn't be.
+    /// Asked on this connection; if they are still unlisted, they couldn't
+    /// be.
     Asked,
 }
 
@@ -401,12 +401,10 @@ impl SessionSettings {
 
     /// Asks the daemon for Antigravity's models where the open panel could
     /// switch the session to it but rho hasn't listed them yet
-    /// ([`awaits_models`]), then lists the runtimes again; if they are
-    /// still unlisted, they couldn't be. It asks once per open, after the
-    /// open's own runtime list. rho 3.17 asks agy only in a full
-    /// `rho/model/refresh`, which fetches every provider's lists again too,
-    /// and only logs a probe that fails. Once agy has listed them, rho
-    /// keeps them, and later opens ask nothing.
+    /// ([`awaits_models`]), after the open's own runtime list. It asks once
+    /// per connection: rho 3.17 asks agy only in a full `rho/model/refresh`,
+    /// which fetches every provider's lists again too, and only logs a
+    /// probe that fails. Once agy has listed them, rho keeps them.
     fn ask_models(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let own = self.runtime();
         let unlisted = match &self.runtimes {
@@ -423,15 +421,29 @@ impl SessionSettings {
         if !wanted {
             return;
         }
+        // A refresh refused leaves them unlisted, as a failed probe does.
+        self.refresh_and_list(|_, _, _| {}, window, cx);
+    }
+
+    /// Has the daemon fetch every model list again, which asks agy for
+    /// Antigravity's models, then lists the runtimes again; `done` takes
+    /// how the fetches went. Antigravity's heading loads meanwhile, and if
+    /// its models are still unlisted after, they couldn't be.
+    fn refresh_and_list(
+        &mut self,
+        done: impl FnOnce(&mut Self, ModelRefresh, &mut Context<'_, Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let daemon = self.daemon.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            // A refresh refused leaves them unlisted, as a failed probe does.
-            let _ = daemon.refresh_models().await;
+            let refreshed = ModelRefresh::finish(daemon.refresh_models()).await;
             let fetched = Fetched::read(&daemon).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.asked_models = ModelAsk::Asked;
                 this.show_runtimes(fetched, window, cx);
                 this.show_catalog(window, cx);
+                done(this, refreshed, cx);
             });
         });
         self.asked_models = ModelAsk::Asking { _task: task };
@@ -1006,15 +1018,13 @@ impl SessionSettings {
             })
         };
         set_refresh(&list, refresh(ModelRefresh::Running), cx);
-        let daemon = self.daemon.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let done = ModelRefresh::finish(daemon.refresh_models()).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                set_refresh(&list, refresh(done), cx);
-                this.list_runtimes(window, cx);
-            });
-        })
-        .detach();
+        // It asks agy too, as the user's retry once an ask couldn't list
+        // Antigravity's models.
+        self.refresh_and_list(
+            move |_, done, cx| set_refresh(&list, refresh(done), cx),
+            window,
+            cx,
+        );
     }
 
     /// Makes the controls for the sessions this one starts show `defaults`,
@@ -1126,12 +1136,6 @@ impl SessionSettings {
             return;
         }
         self.open = true;
-        // Each open asks again for models still unlisted: agy may have
-        // signed in since.
-        if matches!(self.asked_models, ModelAsk::Asked) {
-            self.asked_models = ModelAsk::Unasked;
-            self.show_catalog(window, cx);
-        }
         if self.runtimes != RuntimeList::Unsupported && self.runtimes_task.is_none() {
             self.list_runtimes(window, cx);
         }
