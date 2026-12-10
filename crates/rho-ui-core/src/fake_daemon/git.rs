@@ -11,9 +11,9 @@ use std::{
 };
 
 use rho_protocol::{
-    Caller, GitCloneParams, GitCloneResponse, GitDiff, GitDiffParams, GitFolder, GitHead, GitIcon,
-    GitRepo, GitReposParams, GitReposResponse, GitService, HostStreamWriter, RpcError,
-    SessionWorktree,
+    Caller, ErrorCode, GitCloneParams, GitCloneResponse, GitDiff, GitDiffParams, GitFolder,
+    GitHead, GitIcon, GitRepo, GitReposParams, GitReposResponse, GitService, HostStreamWriter,
+    RpcError, SessionWorktree,
 };
 
 use super::{
@@ -204,6 +204,18 @@ impl GitService for Fake {
             icon_candidates,
             ..
         } = params;
+        // As rho, which refuses the whole call for one folder that isn't
+        // absolute. The fake stands for a Unix machine on any platform, so a
+        // `/` path is absolute here too.
+        if let Some(relative) = folders
+            .iter()
+            .find(|asked| !asked.as_str().starts_with('/') && !path(asked).is_absolute())
+        {
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                format!("{relative} isn't absolute"),
+            ));
+        }
         let known = self.lock().known();
         let folders = blocking(move || {
             folders

@@ -413,20 +413,23 @@ impl SessionSearch {
     }
 }
 
-/// Row `row`'s "project · machine · age", the machine only with several,
-/// after its icon.
+/// Row `row`'s "project · machine · age", the project only where it has a
+/// name, the machine only with several, after its icon.
 fn meta_line(row: usize, project: SharedString, tag: Option<MachineTag>, age: String) -> Div {
     let dot = || div().child("·");
     h_flex()
         .gap_1()
-        .child(
-            div()
-                .id(SharedString::from(format!("search-hit-{row}-project")))
-                .test_support()
-                .aria_label(project.clone())
-                .child(project),
-        )
-        .child(dot())
+        // A session in `/` has no project name.
+        .when(!project.is_empty(), |line| {
+            line.child(
+                div()
+                    .id(SharedString::from(format!("search-hit-{row}-project")))
+                    .test_support()
+                    .aria_label(project.clone())
+                    .child(project),
+            )
+            .child(dot())
+        })
         .when_some(tag, |line, MachineTag { label, icon, .. }| {
             line.child(Icon::new(icon).xsmall())
                 .child(label)
