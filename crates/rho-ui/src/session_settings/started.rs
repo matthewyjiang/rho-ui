@@ -1,5 +1,6 @@
 //! The panel's part for the sessions a session starts: the scope switch's
-//! name for them, and the band under the list, with the mode they open in.
+//! name for them, and the band under the list, with the reasoning level
+//! and the mode they open in.
 //! The list itself picks their model ([`super::model_list::Target::Started`]).
 //! Each is `Default` until chosen.
 
@@ -13,14 +14,15 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, Anchor, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, WeakEntity,
+    Pixels, SharedString, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Choices, ModelChoice, ModelRef, SessionOptions, StartedMode, StartedSessionChange,
-    StartedSessionDefaults,
+    Choices, ModelChoice, ModelRef, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
+    StartedSessionChange, StartedSessionDefaults,
 };
 
 use super::model_list::{lane, ROW_INSET};
+use super::panel::{reasoning_id, reasoning_row, LevelChoice, LevelRow, Panel};
 use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
 use crate::design::{space, CHROME};
 
@@ -44,6 +46,9 @@ pub(super) struct Shown {
     /// Why their runtime can't run on the session's machine, in the
     /// daemon's words: each of them fails to start.
     pub(super) unavailable: Option<SharedString>,
+    /// The levels their model takes, which they can be chosen to reason
+    /// at; `None` where no level can be chosen for them.
+    pub(super) levels: Option<Vec<ReasoningLevel>>,
 }
 
 /// The scope switch's name for them.
@@ -58,22 +63,37 @@ pub(super) fn model_name(model: &ModelRef, offered: &[ModelChoice]) -> SharedStr
         .into()
 }
 
-/// The band under the list: the mode the sessions open in, with a warning
-/// for a mode the daemon reports as unknown or a runtime that can't run
-/// here, and a note while a change waits for the turn to end.
+/// The band under the list: the reasoning level and the mode the sessions
+/// open in, with a warning for a mode the daemon reports as unknown or a
+/// runtime that can't run here, and a note while a change waits for the
+/// turn to end. The levels sit as the session's own do, in `width`.
 pub(super) fn render_band(
     shown: &Shown,
-    applies: Applies,
+    panel: &Panel,
     options: &SessionOptions,
-    availability: Availability,
     settings: &WeakEntity<SessionSettings>,
-    cx: &App,
+    width: Pixels,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
-    let theme = cx.theme();
+    let Panel {
+        applies,
+        availability,
+        ..
+    } = *panel;
     let started = &shown.defaults;
+    let levels = shown.levels.as_ref().map(|levels| {
+        let row = level_row(started.reasoning(), levels, availability);
+        let room = width - (space::PART * 2.).to_pixels(window.rem_size());
+        h_flex()
+            .p(space::PART)
+            .child(reasoning_row(row, settings, room, window, cx))
+    });
+    let theme = cx.theme();
     v_flex()
         .border_t_1()
         .border_color(theme.border)
+        .children(levels)
         .child(band(
             "Mode",
             mode_menu(started, options, availability, settings),
@@ -121,6 +141,41 @@ fn band(label: &'static str, controls: impl IntoElement, cx: &App) -> impl IntoE
                 )
                 .child(controls),
         ))
+}
+
+/// The sessions' level as a [`LevelRow`]: `Default`, then `levels`. A
+/// level chosen that their model doesn't take checks the one they run
+/// at, the nearest it takes; a level the daemon reports that this client
+/// can't name checks none.
+fn level_row(
+    chosen: StartedReasoning,
+    levels: &[ReasoningLevel],
+    availability: Availability,
+) -> LevelRow<StartedReasoning> {
+    let current = match chosen {
+        StartedReasoning::Chosen(level) => level
+            .nearest_in(levels)
+            .map_or(chosen, StartedReasoning::Chosen),
+        StartedReasoning::Default | StartedReasoning::Unknown => chosen,
+    };
+    let default = LevelChoice {
+        label: DEFAULT,
+        id: "default",
+        value: StartedReasoning::Default,
+        change: Change::Started(StartedSessionChange::Reasoning(None)),
+    };
+    let levels = levels.iter().map(|&level| LevelChoice {
+        label: level.label(),
+        id: reasoning_id(level),
+        value: StartedReasoning::Chosen(level),
+        change: Change::Started(StartedSessionChange::Reasoning(Some(level))),
+    });
+    LevelRow {
+        id: "config-started-reasoning",
+        current,
+        choices: std::iter::once(default).chain(levels).collect(),
+        availability,
+    }
 }
 
 /// Small text under the band's controls, in `color`.

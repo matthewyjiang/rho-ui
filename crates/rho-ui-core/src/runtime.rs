@@ -288,6 +288,7 @@ mod tests {
                 model: model.to_owned(),
             },
             label: model.to_uppercase(),
+            reasoning: None,
         }
     }
 

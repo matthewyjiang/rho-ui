@@ -90,6 +90,7 @@ impl State {
                     model: model.to_owned(),
                 },
                 label: model.to_owned(),
+                reasoning: None,
             });
             self.models.send_modify(|list| {
                 let list = Arc::make_mut(list);
@@ -207,12 +208,16 @@ impl FakeDaemon {
     pub fn add_models(&self, provider: &str, models: &[(&str, &str)]) {
         let models = models
             .iter()
-            .map(|&(model, label)| ModelChoice {
-                model: ModelRef {
+            .map(|&(model, label)| {
+                let model = ModelRef {
                     provider: provider.to_owned(),
                     model: model.to_owned(),
-                },
-                label: label.to_owned(),
+                };
+                ModelChoice {
+                    reasoning: Some(super::reasoning_levels(&model)),
+                    model,
+                    label: label.to_owned(),
+                }
             })
             .collect();
         self.service.lock().add(models);

@@ -138,6 +138,7 @@ pub fn claude_models() -> Vec<ModelChoice> {
         .map(|(name, label)| ModelChoice {
             model: claude_model(name),
             label: (*label).to_owned(),
+            reasoning: None,
         })
         .collect()
 }
@@ -190,6 +191,7 @@ fn offered(current: &ModelRef) -> Vec<ModelChoice> {
     vec![ModelChoice {
         model: current.clone(),
         label: current.model.clone(),
+        reasoning: None,
     }]
 }
 
@@ -236,6 +238,7 @@ fn runtime_list(antigravity: Antigravity, claude_missing: Option<&str>) -> Runti
                 .map(|(name, label)| ModelChoice {
                     model: antigravity_model(name),
                     label: (*label).to_owned(),
+                    reasoning: None,
                 })
                 .collect();
             let seen = RuntimeModels::LastSeen {
@@ -393,6 +396,7 @@ fn change_needs(engine: AgentRuntime, change: &SessionChange) -> Option<SessionC
         Change::StartedSessionPermissionMode { .. }
         | Change::StartedSessionModel { .. }
         | Change::StartedSessionRuntime { .. }
+        | Change::StartedSessionReasoning { .. }
         | Change::AgentCatalog => Needs::Delegation,
         Change::Context { .. } => Needs::AddContext,
         Change::AddDirectory { .. } => Needs::AddDirectory,

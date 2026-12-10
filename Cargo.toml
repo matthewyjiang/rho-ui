@@ -62,8 +62,10 @@ rust-version = "1.100"
 # 1.16 hands a session off to another model as a summary
 # (`SessionEvent::Handoff`, `TreeRowContent::Handoff`). 1.17 can change only
 # the parts of a link's grant a client names (`rho/mesh/grant/update`, the
-# `grant_updates` feature).
-rho-protocol = "1.17.0"
+# `grant_updates` feature). 1.18 lists the reasoning levels each model takes
+# (`ModelChoice::reasoning`), and chooses the level of the sessions a session
+# starts (`started_session_reasoning`).
+rho-protocol = "1.18.0"
 # GPUI Kit pins an exact GPUI snapshot (gpui-pre); move both together, on purpose.
 gpui-kit = { version = "=0.12.0", features = ["syntect"] }
 

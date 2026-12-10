@@ -2,9 +2,10 @@
 title: Child session settings
 ---
 
-A session's child sessions open in the permission mode, and on the runtime and model, you choose for them under **Child Sessions** in its settings, apart from its own. With none chosen, they open in the mode from Rho's config, on Rho's own loop, with the model from Rho's config.
+A session's child sessions open in the permission mode, on the runtime and model, and at the reasoning level you choose for them under **Child Sessions** in its settings, apart from its own. With none chosen, they open in the mode from Rho's config, on Rho's own loop, with the model and reasoning level from Rho's config.
 
 - **A start that names its own runtime, agent or model keeps it**, and an agent that names its own model keeps that model.
+- **A reasoning level runs at the nearest one their model takes.** Child sessions on Claude Code or Antigravity, an agent that names its own level, and one that runs on its starter's model reason as they would without it.
 - **A choice made while a turn runs applies once the turn ends.** Child sessions the turn starts meanwhile open with the choice as it was.
 - **The choice passes down.** Each child session passes it on to its own child sessions. It is saved with the session.
 - **A runtime this machine can't run isn't offered.** A saved choice of one makes each start fail, and says why.

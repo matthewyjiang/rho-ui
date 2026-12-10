@@ -1575,6 +1575,7 @@ impl FakeDaemon {
             permission_mode: Some(PermissionMode::Unknown),
             runtime: None,
             model: Some(model("large")),
+            reasoning: None,
         };
         self.save_started_choice(id, StartedChoice::Chosen(chosen));
     }
@@ -1590,6 +1591,7 @@ impl FakeDaemon {
             permission_mode: None,
             runtime: Some(runtime.to_wire()),
             model: None,
+            reasoning: None,
         };
         self.save_started_choice(id, StartedChoice::Chosen(chosen));
     }
@@ -1936,6 +1938,7 @@ impl FakeDaemon {
             workspace: cwd.clone(),
             parent: Some(JobId::new(parent)),
             parent_address: None,
+            started_by_machine: None,
             grant: None,
             grant_limit: None,
             session: None,
@@ -2319,9 +2322,13 @@ fn reasoning_levels(model: &ModelRef) -> Vec<ReasoningLevel> {
 fn model_choices(models: &[(&str, &str)]) -> Vec<ModelChoice> {
     models
         .iter()
-        .map(|(name, label)| ModelChoice {
-            model: model(name),
-            label: (*label).to_owned(),
+        .map(|(name, label)| {
+            let model = model(name);
+            ModelChoice {
+                reasoning: Some(reasoning_levels(&model)),
+                model,
+                label: (*label).to_owned(),
+            }
         })
         .collect()
 }

@@ -69,8 +69,9 @@ use gpui_kit::{
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
     Capability, Choices, Daemon, DaemonError, Engine, HandoffAsk, Kind, ModelChange, ModelChoice,
-    ModelRef, OptionChange, PermissionMode, Runtime, RuntimeInfo, RuntimeModels, SessionId,
-    SessionOptions, StartedSessionChange, StartedSessionDefaults, Switch, CONVERSATION_MODEL,
+    ModelRef, OptionChange, PermissionMode, ReasoningLevel, Runtime, RuntimeInfo, RuntimeModels,
+    SessionId, SessionOptions, StartedSessionChange, StartedSessionDefaults, Switch,
+    CONVERSATION_MODEL,
 };
 
 use crate::auths::{Auths, Read};
@@ -705,8 +706,8 @@ impl SessionSettings {
     }
 
     /// What the panel shows of `started`: why the runtime it runs on can't
-    /// run here, if it can't.
-    fn started_view(&self, started: &StartedSessionDefaults) -> started::Shown {
+    /// run here, if it can't, and the levels they can reason at.
+    fn started_view(&self, started: &StartedSessionDefaults, cx: &App) -> started::Shown {
         started::Shown {
             defaults: started.clone(),
             unavailable: started
@@ -714,7 +715,36 @@ impl SessionSettings {
                 .and_then(|runtime| self.runtime_info(runtime))
                 .and_then(RuntimeInfo::unavailable)
                 .map(|why| why.to_owned().into()),
+            levels: self.started_levels(started, cx),
         }
+    }
+
+    /// The levels the sessions it starts can be chosen to reason at: those
+    /// their model takes, on rho's loop, from a daemon that takes the
+    /// choice. Every level where the daemon doesn't say which their model
+    /// takes, as for a model it doesn't list: it runs them at the nearest
+    /// one. None where their model's reasoning can't be set, or another
+    /// runtime runs them, whose agent sets its own.
+    fn started_levels(
+        &self,
+        started: &StartedSessionDefaults,
+        cx: &App,
+    ) -> Option<Vec<ReasoningLevel>> {
+        if !self.daemon.info().chooses_started_reasoning()
+            || started.runtime() != Some(Runtime::Rho)
+        {
+            return None;
+        }
+        let model = match started.model() {
+            Some(model) => Some(model.clone()),
+            None => self.config.as_ref().and_then(|config| config.model(cx)),
+        };
+        let offered = self.shown.as_ref()?.model().available();
+        let levels = model
+            .and_then(|model| offered.iter().find(|choice| *choice.model() == model))
+            .and_then(ModelChoice::reasoning)
+            .map_or(&ReasoningLevel::ALL[..], |levels| levels);
+        (!levels.is_empty()).then(|| levels.to_vec())
     }
 
     /// The sessions it starts' choice, while the list picks for them.
@@ -1210,7 +1240,7 @@ impl SessionSettings {
         let panel = Panel {
             started: settings
                 .started_controls()
-                .map(|started| (settings.started_view(started), settings.picking)),
+                .map(|started| (settings.started_view(started, cx), settings.picking)),
             kind: settings.kind,
             applies: settings.started_applies(),
             availability: settings.allowed,
@@ -1372,6 +1402,7 @@ fn setting_name(change: &Change) -> &'static str {
         Change::Own(OptionChange::FastMode(_)) => "fast mode",
         Change::Started(StartedSessionChange::PermissionMode(_)) => "the child sessions' mode",
         Change::Started(StartedSessionChange::Model { .. }) => "the child sessions' model",
+        Change::Started(StartedSessionChange::Reasoning(_)) => "the child sessions' reasoning",
     }
 }
 

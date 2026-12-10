@@ -22,9 +22,9 @@ use rho_ui_core::{
     DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, Entry, Form, Grant,
     GrantChange, HandoffState, Image, ImageFormat, JobActivity, LinkSide, LoginOutcome, MeshError,
     ModelRef, NewSessionMark, OptionChange, Origin, PermissionMode, Prompt, PromptKey,
-    PullRequestError, PullRequestId, ReportError, RestartCost, RewoundConversation, RhoNotice,
-    RunState, Runtime, Session, SessionCompactionReport, SessionContextReport, SessionHooksReport,
-    SessionId, SessionMark, SessionSummary, StartedMode, StartedSessionChange,
+    PullRequestError, PullRequestId, ReasoningLevel, ReportError, RestartCost, RewoundConversation,
+    RhoNotice, RunState, Runtime, Session, SessionCompactionReport, SessionContextReport,
+    SessionHooksReport, SessionId, SessionMark, SessionSummary, StartedMode, StartedSessionChange,
     StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
     VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
 };
@@ -627,8 +627,9 @@ fn a_session_takes_another_sessions_settings() {
 
 /// What a person chose for the sessions a session starts reaches the
 /// session as the daemon reports it, on each change and in a later
-/// client's replay; `None` clears a part, and a mode the daemon reports as
-/// unknown keeps the model it sent.
+/// client's replay, and copies whole to another session; `None` clears a
+/// part, and a mode the daemon reports as unknown keeps the model it
+/// sent.
 #[test]
 fn a_session_follows_the_choice_for_the_sessions_it_starts() {
     let fake = FakeDaemon::start(Script::default());
@@ -648,6 +649,7 @@ fn a_session_follows_the_choice_for_the_sessions_it_starts() {
                 runtime: Runtime::Rho,
                 model: Some(large.clone()),
             },
+            StartedSessionChange::Reasoning(Some(ReasoningLevel::High)),
         ] {
             daemon
                 .set_started_session_default(session.id(), change)
@@ -657,7 +659,8 @@ fn a_session_follows_the_choice_for_the_sessions_it_starts() {
         let chosen = StartedSessionDefaults::new(
             StartedMode::Chosen(PermissionMode::Plan),
             Some(large.clone()),
-        );
+        )
+        .at(ReasoningLevel::High);
         until(&mut events, &mut session, |s| {
             s.started_session_defaults() == Some(&chosen)
         })
@@ -669,12 +672,24 @@ fn a_session_follows_the_choice_for_the_sessions_it_starts() {
         until(&mut other_events, &mut replayed, |s| !s.is_replaying()).await;
         assert_eq!(replayed.started_session_defaults(), Some(&chosen));
 
+        // As a draft's choice goes to the session it opens elsewhere.
+        let mut matched = new_session(&daemon).await;
+        daemon
+            .match_started_session_defaults(matched.id(), &chosen)
+            .await
+            .expect("the fake takes each part");
+        until(&mut events, &mut matched, |s| {
+            s.started_session_defaults() == Some(&chosen)
+        })
+        .await;
+
         for change in [
             StartedSessionChange::PermissionMode(None),
             StartedSessionChange::Model {
                 runtime: Runtime::Rho,
                 model: None,
             },
+            StartedSessionChange::Reasoning(None),
         ] {
             daemon
                 .set_started_session_default(session.id(), change)
