@@ -2032,8 +2032,9 @@ impl RhoApp {
             .iter()
             .filter_map(|connection| Some((connection.machine.clone(), connection.daemon.clone()?)))
             .collect();
-        let labels = self.machines.clone();
-        let Some(view) = session_search::open(machines, labels, query, window, cx) else {
+        let (labels, workspaces) = (self.machines.clone(), self.workspaces.clone());
+        let Some(view) = session_search::open(machines, labels, workspaces, query, window, cx)
+        else {
             return;
         };
         // The subscription goes with the palette's view, when it closes.

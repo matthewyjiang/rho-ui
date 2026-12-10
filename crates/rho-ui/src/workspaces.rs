@@ -22,7 +22,7 @@ use rho_ui_core::{platform, Daemon, Host, Shells};
 
 use crate::{
     badge::Mark,
-    folders::{NoHost, HOST_RHO, SHELL_RHO},
+    folders::{NoHost, PathStyle, HOST_RHO, SHELL_RHO},
     machines::{MachineId, Place},
     project_icon::{self, ProjectIcon, Spotted},
     repo::{self, Repo},
@@ -551,15 +551,20 @@ impl Workspaces {
             .iter()
             .filter_map(|Hosted { machine, host, .. }| {
                 let host = host.as_ref().ok()?;
+                let style = PathStyle::of(machine);
                 let theirs: Vec<usize> = indices
                     .iter()
                     .copied()
                     .filter(|&ix| self.list[ix].machine() == machine)
                     // The daemon reads absolute, UTF-8 paths, as session folders
-                    // are; one other fails the whole call.
+                    // are; one other fails the whole call. Absolute by its
+                    // machine's rules: on Windows, or in a browser, std finds
+                    // no remote Unix path absolute.
                     .filter(|&ix| {
-                        let cwd = self.list[ix].cwd();
-                        cwd.to_str().is_some() && cwd.is_absolute()
+                        self.list[ix]
+                            .cwd()
+                            .to_str()
+                            .is_some_and(|cwd| style.is_absolute(cwd))
                     })
                     .collect();
                 (!theirs.is_empty()).then(|| (machine.clone(), host.clone(), theirs))

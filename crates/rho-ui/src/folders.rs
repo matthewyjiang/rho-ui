@@ -61,7 +61,8 @@ impl PathStyle {
         }
     }
 
-    fn is_absolute(self, text: &str) -> bool {
+    /// Whether `text` is an absolute path by these rules.
+    pub(crate) fn is_absolute(self, text: &str) -> bool {
         match self {
             Self::Native => Path::new(text).is_absolute(),
             Self::Posix => text.starts_with('/'),

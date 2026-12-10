@@ -10,6 +10,7 @@
 use std::{ops::Range, path::PathBuf, time::Duration};
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     command::{Command, CommandItem, CommandState},
     dialog::DialogEntrance,
@@ -17,15 +18,17 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, prelude::FluentBuilder as _, App, AppContext as _, Context, Div, Entity, EventEmitter,
-    FontWeight, HighlightStyle, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    StyledText, Task, Window,
+    FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
+    Window,
 };
 use rho_ui_core::{Daemon, ExcerptRole, Kind, Location, SearchHit, SearchPage};
 
 use crate::{
-    machines::{MachineId, MachineTag, Machines, SessionKey},
+    machines::{MachineId, MachineTag, Machines, Place, SessionKey},
     session_list::UNTITLED,
     time,
+    workspaces::Workspaces,
 };
 
 /// How long typing pauses before a query goes out: about the gap between
@@ -56,8 +59,15 @@ pub(crate) struct OpenHit {
     pub(crate) at: Option<Location>,
 }
 
-/// A matching session, and the index of its machine.
-type Row = (usize, SearchHit);
+/// A matching session on screen.
+struct Row {
+    /// The index of its machine.
+    machine: usize,
+    hit: SearchHit,
+    /// Its workspace, by its index into the workspaces, which names its
+    /// project as the sidebar does.
+    workspace: usize,
+}
 
 /// What one machine answered for the query on screen.
 enum Found {
@@ -78,6 +88,7 @@ pub(crate) struct SessionSearch {
     state: Entity<CommandState>,
     machines: Vec<Machine>,
     labels: Entity<Machines>,
+    workspaces: Entity<Workspaces>,
     /// The query the results are for.
     query: SharedString,
     /// Each matching session on screen, newest first, by the index of its
@@ -87,17 +98,21 @@ pub(crate) struct SessionSearch {
     fresh: Option<Vec<Row>>,
     /// The searches under way, one per machine; dropping them stops them.
     searches: Vec<Task<()>>,
+    /// Draws the rows again as their workspaces are read.
+    _workspaces: Subscription,
 }
 
 impl EventEmitter<OpenHit> for SessionSearch {}
 
 /// Opens the palette over `window`, searching `machines` for `query`, its
-/// field taking the keyboard; `None` when another dialog is open. Escape
+/// field taking the keyboard, and naming each session's project from
+/// `workspaces`; `None` when another dialog is open. Escape
 /// with an empty field, or a click outside, closes it. Its view emits
 /// [`OpenHit`] for the session picked.
 pub(crate) fn open(
     machines: Vec<(MachineId, Daemon)>,
     labels: Entity<Machines>,
+    workspaces: Entity<Workspaces>,
     query: &str,
     window: &mut Window,
     cx: &mut App,
@@ -117,6 +132,8 @@ pub(crate) fn open(
         state: cx.new(|cx| CommandState::new(window, cx)),
         machines,
         labels,
+        _workspaces: cx.observe(&workspaces, |_, _, cx| cx.notify()),
+        workspaces,
         query: SharedString::default(),
         rows: Vec::new(),
         fresh: None,
@@ -208,13 +225,22 @@ impl SessionSearch {
             Err(error) => Found::Failed(error.to_string()),
         };
         let mut rows: Vec<Row> = Vec::new();
-        for (machine, searched) in self.machines.iter().enumerate() {
-            if let Found::Page(page) = &searched.found {
-                rows.extend(page.hits.iter().map(|hit| (machine, hit.clone())));
+        self.workspaces.update(cx, |workspaces, cx| {
+            for (machine, searched) in self.machines.iter().enumerate() {
+                if let Found::Page(page) = &searched.found {
+                    rows.extend(page.hits.iter().map(|hit| {
+                        let cwd = Place::new(searched.id.clone(), hit.session.cwd());
+                        Row {
+                            machine,
+                            hit: hit.clone(),
+                            workspace: workspaces.index(&cwd, cx),
+                        }
+                    }));
+                }
             }
-        }
+        });
         // Newest first across machines, as each machine pages its own.
-        rows.sort_by_key(|(_, hit)| std::cmp::Reverse(hit.session.updated_at()));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.hit.session.updated_at()));
         self.fresh = Some(rows);
         self.set_loading(window, cx);
         cx.notify();
@@ -236,9 +262,9 @@ impl SessionSearch {
     fn show(&mut self, rows: Vec<Row>, window: &mut Window, cx: &App) {
         let selected = self.state.read(cx).selected_index().map(|index| index.row);
         let moved = selected.and_then(|was| {
-            let (machine, hit) = self.rows.get(was)?;
-            let now = rows.iter().position(|(other, found)| {
-                other == machine && found.session.id() == hit.session.id()
+            let shown = self.rows.get(was)?;
+            let now = rows.iter().position(|row| {
+                row.machine == shown.machine && row.hit.session.id() == shown.hit.session.id()
             })?;
             (now != was).then_some(now)
         });
@@ -257,7 +283,7 @@ impl SessionSearch {
 
     /// Row `row`, picked: the session to open and where.
     fn open_row(&self, row: usize, cx: &mut Context<'_, Self>) {
-        let Some((machine, hit)) = self.rows.get(row) else {
+        let Some(Row { machine, hit, .. }) = self.rows.get(row) else {
             return;
         };
         let id = self.machines[*machine].id.clone();
@@ -307,7 +333,11 @@ impl SessionSearch {
 
     /// Row `row`'s content.
     fn item(&self, row: usize, cx: &App) -> CommandItem {
-        let (machine, hit) = &self.rows[row];
+        let Row {
+            machine,
+            hit,
+            workspace,
+        } = &self.rows[row];
         let id = &self.machines[*machine].id;
         let title: SharedString = hit
             .session
@@ -318,11 +348,7 @@ impl SessionSearch {
             .and_then(|excerpt| excerpt.saved_at)
             .unwrap_or_else(|| hit.session.updated_at());
         let age = time::relative_age(time::now_unix() - i64::try_from(saved).unwrap_or(i64::MAX));
-        let project = hit
-            .session
-            .cwd()
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
+        let project = self.workspaces.read(cx).get(*workspace).short_name.clone();
         let tag = self.labels.read(cx).tag(id);
         // The messages that match besides the one shown.
         let more = hit.matching_messages.saturating_sub(1);
@@ -364,7 +390,7 @@ impl SessionSearch {
                                 .gap_2()
                                 .child(div().flex_1().min_w_0().truncate().child(title.clone()))
                                 .child(
-                                    meta_line(project.clone(), tag.clone(), age.clone())
+                                    meta_line(row, project.clone(), tag.clone(), age.clone())
                                         .flex_none()
                                         .text_xs()
                                         .text_color(theme.muted_foreground),
@@ -387,13 +413,20 @@ impl SessionSearch {
     }
 }
 
-/// A hit's "project · machine · age", each part only where known, the
-/// machine (only with several) after its icon.
-fn meta_line(project: Option<String>, tag: Option<MachineTag>, age: String) -> Div {
+/// Row `row`'s "project · machine · age", the machine only with several,
+/// after its icon.
+fn meta_line(row: usize, project: SharedString, tag: Option<MachineTag>, age: String) -> Div {
     let dot = || div().child("·");
     h_flex()
         .gap_1()
-        .when_some(project, |line, project| line.child(project).child(dot()))
+        .child(
+            div()
+                .id(SharedString::from(format!("search-hit-{row}-project")))
+                .test_support()
+                .aria_label(project.clone())
+                .child(project),
+        )
+        .child(dot())
         .when_some(tag, |line, MachineTag { label, icon, .. }| {
             line.child(Icon::new(icon).xsmall())
                 .child(label)
