@@ -3054,19 +3054,12 @@ impl SessionView {
 
     /// "from node0 · grok": the machine tag of a session a linked machine
     /// started for an outside agent there ([`Self::origin`],
-    /// [`origin_tag`]), in muted text as the sidebar's.
+    /// [`origin_tag`]), whole, as the PR pill beside it is.
     fn render_origin(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let origin = self.origin.as_ref()?;
         let machines = self.machines.read(cx);
-        let tag = origin_tag("title-from".to_owned(), origin, machines, cx);
-        Some(
-            div()
-                .flex_shrink_0()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(tag)
-                .into_any_element(),
-        )
+        let tag = origin_tag("title-from".into(), origin, machines, cx.theme());
+        Some(tag.flex_shrink_0().into_any_element())
     }
 
     /// Notes the linked machine that started the session for an outside

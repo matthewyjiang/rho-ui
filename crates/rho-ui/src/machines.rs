@@ -9,8 +9,13 @@ use std::{collections::HashMap, time::Duration};
 
 #[cfg(not(target_family = "wasm"))]
 use futures::future::{BoxFuture, FutureExt as _, Shared};
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{App, Entity, EventEmitter, Hsla, SharedString};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, Theme};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    div, App, Div, Entity, EventEmitter, Hsla, InteractiveElement as _, ParentElement as _, Rems,
+    SharedString, StatefulInteractiveElement as _, Styled as _,
+};
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::{AppContext as _, Task};
 #[cfg(target_family = "wasm")]
@@ -595,6 +600,35 @@ impl MachineTag {
         } else {
             self.label.clone()
         }
+    }
+
+    /// The tag in small muted text: its icon, then its label, as element
+    /// `id`, with a moon while the machine is asleep. Its label is cut
+    /// past `cap` and never shrinks short of it; with none, it gives way
+    /// to the line. Every machine tag of the sidebar and the session
+    /// header is this one.
+    pub(crate) fn element(self, id: SharedString, cap: Option<Rems>, theme: &Theme) -> Div {
+        let label = div()
+            .id(id)
+            .test_support()
+            .aria_label(self.spoken())
+            .truncate()
+            .map(|label| match cap {
+                Some(cap) => label.flex_shrink_0().max_w(cap),
+                None => label.min_w_0(),
+            });
+        h_flex()
+            .gap_1()
+            .min_w_0()
+            .map(|line| match cap {
+                Some(_) => line.flex_shrink_0(),
+                None => line,
+            })
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(Icon::new(self.icon).xsmall().flex_shrink_0())
+            .child(label.child(self.label))
+            .when(self.asleep, |this| this.child(moon(theme)))
     }
 }
 

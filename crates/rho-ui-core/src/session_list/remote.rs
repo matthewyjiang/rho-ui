@@ -115,7 +115,8 @@ impl SessionList {
 
     /// Records that daemon `daemon` named itself `name` as rho-ui
     /// connected to it, which [`Self::origin`] names it by. Returns whether
-    /// that changed; the list needs a rebuild after one.
+    /// that changed: the rows stay as they are, but what draws an origin
+    /// needs a redraw.
     pub fn name_daemon(&mut self, daemon: &DaemonId, name: &str) -> bool {
         if self.names.get(daemon).is_some_and(|known| **known == *name) {
             return false;

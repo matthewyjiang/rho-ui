@@ -104,7 +104,7 @@ fn a_session_started_from_mcp_says_where_it_came_from() {
     ui.shot("sidebar");
 
     ui.click("session-local-w1");
-    ui.wait_until("the pill in the header", |window, _, _| {
+    ui.wait_until("the tag in the header", |window, _, _| {
         label_of(window, "title-from").as_deref() == Some("from node0 · grok")
     });
     ui.shot("header");
@@ -151,6 +151,11 @@ fn open_node0_and_the_mac(name: &'static str, mac_daemon: &FakeDaemon, rho: Rho)
 #[test]
 fn an_mcp_tokens_sessions_fold_under_its_row() {
     let mac_daemon = the_mac();
+    // The mac's link names node0 otherwise than node0 names itself.
+    mac_daemon.set_links(vec![(
+        DaemonIdentity::new(node0(), "workstation"),
+        online(),
+    )]);
     let mut ui = open_node0_and_the_mac("mcp-holders-holder", &mac_daemon, Rho::Current);
     ui.wait_until("the holder's row", |window, _, _| {
         label_of(window, "holder-local-grok").as_deref() == Some("grok via MCP")
@@ -173,8 +178,8 @@ fn an_mcp_tokens_sessions_fold_under_its_row() {
     });
     ui.shot("expanded");
 
-    // node0 is this machine, which the settings call "local": its daemon
-    // names it.
+    // node0 is this machine, which the settings call "local" and the
+    // mac's link "workstation": named as its daemon names itself.
     ui.click("session-mac-w1");
     ui.wait_until("its header says where it came from", |window, _, _| {
         label_of(window, "title-from").as_deref() == Some("from node0 · grok")
@@ -182,7 +187,7 @@ fn an_mcp_tokens_sessions_fold_under_its_row() {
 }
 
 /// Both daemons are from before rho 3.18: the same sessions show as plain
-/// rows, with no holder and no pill.
+/// rows, with no holder and no origin.
 #[test]
 fn before_rho_3_18_neither_shows() {
     let mac_daemon = the_mac();

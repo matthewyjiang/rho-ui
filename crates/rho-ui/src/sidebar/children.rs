@@ -3,6 +3,8 @@
 //! which draws their rows with the same parts. A holder's sessions get a
 //! second line, for the machine each runs on.
 
+use std::iter;
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -11,7 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, relative, rems, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, Rems, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
 };
 use rho_ui_core::{Child, ChildRole, Runtime};
 
@@ -35,7 +37,7 @@ pub(super) const HELD_ROW_REMS: f32 = CHILD_ROW_REMS + LINE_REMS;
 
 /// Where a child's row sits.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Under {
+pub(super) enum Under {
     /// Under the session that started it.
     Session,
     /// Under the holder whose outside agent started it.
@@ -54,32 +56,12 @@ impl SidebarView {
     /// last in a narrow row ([`design::title_and_marks`]), its PR, and its
     /// status at the right, which hovering swaps for Settle, or Restore
     /// once it is away from the fold ([`Row::away`]), muted as a shelved
-    /// row is. Renaming it, the box takes all but the glyph.
+    /// row is. Renaming it, the box takes all but the glyph. Under a
+    /// session it says the machine it runs on in a pill on that line
+    /// ([`Self::machine_pill`]); under a holder, in a machine tag on a
+    /// line of its own under the title, which keeps the line whole
+    /// ([`Self::held_tag`]).
     pub(super) fn render_child(
-        &self,
-        row: &Row,
-        clock: Clock,
-        view: &WeakEntity<Self>,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        self.render_under(row, Under::Session, clock, view, cx)
-    }
-
-    /// A holder's session's row under it: a child's line, with the title
-    /// whole, then the machine it runs on in a machine tag
-    /// ([`Self::held_tag`]), under the title.
-    pub(super) fn render_held(
-        &self,
-        row: &Row,
-        clock: Clock,
-        view: &WeakEntity<Self>,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        self.render_under(row, Under::Holder, clock, view, cx)
-    }
-
-    /// A row under a starter, as `under` lays it out.
-    fn render_under(
         &self,
         row: &Row,
         under: Under,
@@ -95,23 +77,18 @@ impl SidebarView {
             .flatten()
             .unwrap_or_else(|| status(row, self.asked(row), clock, theme));
         let away = row.away();
-        // Only a row with a parent folds under one.
-        let height = match under {
-            Under::Session => CHILD_ROW_REMS,
-            Under::Holder => HELD_ROW_REMS,
+        let (height, pill, tag) = match under {
+            Under::Session => (CHILD_ROW_REMS, self.machine_pill(row, cx), None),
+            Under::Holder => (HELD_ROW_REMS, None, self.held_tag(row, cx)),
         };
+        // Only a row with a parent folds under one.
         let Some(Parent { child, .. }) = &row.parent else {
             return div().h(rems(height)).into_any_element();
         };
         let glyph = ends_mark(&row.element_id, child.role(), theme).mr(space::PART);
-        let inner = h_flex()
-            // The lead stands apart from the title; the marks and state
-            // sit close, so a narrow row keeps its title.
-            .gap(space::PART)
-            .child(glyph);
         // Renaming, the box takes the line.
-        let inner = if let Some(rename) = self.rename_box(row, cx) {
-            inner.child(rename)
+        let line: Vec<AnyElement> = if let Some(rename) = self.rename_box(row, cx) {
+            vec![rename.into_any_element()]
         } else {
             let title = div()
                 .id(SharedString::from(format!("{}-title", row.element_id)))
@@ -135,43 +112,50 @@ impl SidebarView {
             // child's own title: at most two fifths of the row, so the title
             // keeps more than it after the glyph and gaps.
             let asking = !state.hovered && row.status() == Some(Status::Asking);
-            inner
-                .child(design::title_and_marks(title, marks))
-                .children(match under {
-                    Under::Session => self.machine_pill(row, cx),
-                    Under::Holder => None,
+            let right = div()
+                .map(|this| {
+                    if asking {
+                        this.flex().min_w_0().max_w(relative(ASKING_SHARE))
+                    } else {
+                        this.flex_shrink_0()
+                    }
                 })
-                .children(pr)
-                .child(
-                    div()
-                        .map(|this| {
-                            if asking {
-                                this.flex().min_w_0().max_w(relative(ASKING_SHARE))
-                            } else {
-                                this.flex_shrink_0()
-                            }
-                        })
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(right),
-                )
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(right);
+            iter::once(design::title_and_marks(title, marks).into_any_element())
+                .chain(pill)
+                .chain(pr.map(IntoElement::into_any_element))
+                .chain(iter::once(right.into_any_element()))
+                .collect()
         };
-        let id = SharedString::from(&row.element_id);
+        // The lead stands apart from the title; the marks and state sit
+        // close, so a narrow row keeps its title.
+        let inner = h_flex()
+            .id(SharedString::from(&row.element_id))
+            .test_support()
+            .gap(space::PART)
+            .py(rems(SHELVED_PAD_REMS));
         let inner = match under {
-            Under::Session => inner.id(id),
-            // Under the title: past the glyph, its margin and the gap.
-            Under::Holder => v_flex().id(id).child(inner.h(rems(TITLE_REMS))).child(
-                h_flex()
-                    .h(rems(LINE_REMS))
-                    .pl(ENDS_MARK + space::PART + space::PART)
-                    .min_w_0()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .children(self.held_tag(row, cx)),
-            ),
-        }
-        .test_support()
-        .py(rems(SHELVED_PAD_REMS));
+            Under::Session => inner.child(glyph).children(line),
+            // The glyph stays by the title; the tag lines up under it.
+            Under::Holder => inner
+                .items_start()
+                .child(h_flex().h(rems(TITLE_REMS)).child(glyph))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            h_flex()
+                                .h(rems(TITLE_REMS))
+                                .min_w_0()
+                                .gap(space::PART)
+                                .children(line),
+                        )
+                        .child(h_flex().h(rems(LINE_REMS)).min_w_0().children(tag)),
+                ),
+        };
         Self::row_frame(rems(height), row, Indent::Family, state, inner, view, cx)
             .into_any_element()
     }
@@ -278,9 +262,6 @@ pub(super) fn tally(
     }
     (label, words)
 }
-
-/// The width of [`ends_mark`]'s glyph: Kit's extra-small icon.
-const ENDS_MARK: Rems = Rems(0.75);
 
 /// How a child of `role` ends, as element `id`'s `-ends`: an icon, and
 /// words for it, as a child's row, its row in the Agents tab and its card

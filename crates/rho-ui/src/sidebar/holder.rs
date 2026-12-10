@@ -13,7 +13,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 
-use super::{machine_tag, SidebarView, GUTTER_REMS, MACHINE_LABEL_REMS, SHELVED_ROW_REMS};
+use super::{SidebarView, GUTTER_REMS, MACHINE_LABEL_REMS, SHELVED_ROW_REMS};
 use crate::machines::MachineTag;
 use crate::session_list::Row;
 
@@ -35,9 +35,7 @@ impl SidebarView {
         let key = row.id.clone();
         let tag = machine.map(|tag| {
             let id = SharedString::from(format!("{}-machine", row.element_id));
-            machine_tag(id, tag, Some(rems(MACHINE_LABEL_REMS)), theme)
-                .text_xs()
-                .text_color(muted)
+            tag.element(id, Some(rems(MACHINE_LABEL_REMS)), theme)
         });
         let line = h_flex()
             .id(SharedString::from(&row.element_id))

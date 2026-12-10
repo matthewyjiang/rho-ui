@@ -150,6 +150,7 @@ fn top_row() -> Rems {
 }
 
 mod children;
+use children::Under;
 pub(crate) use children::{child_marks, ends_mark, tally_words};
 mod elsewhere;
 pub(crate) use elsewhere::origin_tag;
@@ -1355,11 +1356,11 @@ impl SidebarView {
                 Item::Settled(line) => self.render_settled(line, cx),
                 Item::Child(row) => {
                     let row = self.list.row_at(row);
-                    self.render_child(row, clock, &view, cx)
+                    self.render_child(row, Under::Session, clock, &view, cx)
                 }
                 Item::Held(row) => {
                     let row = self.list.row_at(row);
-                    self.render_held(row, clock, &view, cx)
+                    self.render_child(row, Under::Holder, clock, &view, cx)
                 }
                 Item::More(which) => self.render_show_more(which, cx),
                 Item::Lead(row) => {
@@ -1442,7 +1443,7 @@ impl SidebarView {
                         .flex_shrink_0()
                         .into_any_element()
                 }),
-                self.origin_tag(row, cx),
+                self.row_origin_tag(row, cx),
                 machine.map(|tag| (format!("{}-machine", row.element_id).into(), tag)),
                 theme,
             ));
@@ -2766,40 +2767,8 @@ fn branch_line(
         .children(origin)
         .child(div().flex_1())
         .when_some(machine, |this, (id, tag)| {
-            this.child(machine_tag(id, tag, Some(rems(MACHINE_LABEL_REMS)), theme))
+            this.child(tag.element(id, Some(rems(MACHINE_LABEL_REMS)), theme))
         })
-}
-
-/// A machine's tag in a line of muted text: its icon, then `tag`'s label,
-/// as element `id`, with a moon while the machine is asleep. Its label is
-/// cut past `cap` and never shrinks short of it; with none, it gives way to
-/// the line. Every machine tag of the sidebar and the session header is
-/// this one.
-pub(crate) fn machine_tag(
-    id: SharedString,
-    tag: MachineTag,
-    cap: Option<Rems>,
-    theme: &Theme,
-) -> gpui_kit::Div {
-    let label = div()
-        .id(id)
-        .test_support()
-        .aria_label(tag.spoken())
-        .truncate()
-        .map(|label| match cap {
-            Some(cap) => label.flex_shrink_0().max_w(cap),
-            None => label.min_w_0(),
-        });
-    h_flex()
-        .gap_1()
-        .min_w_0()
-        .map(|line| match cap {
-            Some(_) => line.flex_shrink_0(),
-            None => line,
-        })
-        .child(Icon::new(tag.icon).xsmall().flex_shrink_0())
-        .child(label.child(tag.label))
-        .when(tag.asleep, |this| this.child(machines::moon(theme)))
 }
 
 /// "Working 24m", "Needs you 9m", "Asking" and `asked`, the title of the

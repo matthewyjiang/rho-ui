@@ -8,13 +8,13 @@
 //! from ("from node0 · grok"), as its session header does.
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _,
+    div, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 
-use super::{machine_tag, SidebarView};
+use super::SidebarView;
 use crate::design::{pill, Pill as _};
 use crate::machine_icon::MachineIcon;
 use crate::machines::{moon, KnownDaemons, MachineId, MachineTag, Machines, Presence};
@@ -31,11 +31,45 @@ struct Elsewhere {
     /// "on mac".
     words: String,
     icon: MachineIcon,
-    /// Asleep, and not detached.
-    asleep: bool,
-    /// "unreachable", or "detached" once the starting machine hears no
-    /// more of it.
-    state: Option<&'static str>,
+    away: Option<Away>,
+}
+
+/// How the machine a row's session runs on is away.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Away {
+    Asleep,
+    Unreachable,
+    /// The starting machine hears no more of it, once the two were
+    /// unlinked.
+    Detached,
+}
+
+impl Away {
+    fn word(self) -> &'static str {
+        match self {
+            Away::Asleep => "asleep",
+            Away::Unreachable => "unreachable",
+            Away::Detached => "detached",
+        }
+    }
+}
+
+impl Elsewhere {
+    /// What assistive technology reads of it: "on mac", with how it is
+    /// away.
+    fn spoken(&self) -> SharedString {
+        match self.away {
+            Some(away) => format!("{}, {}", self.words, away.word()).into(),
+            None => self.words.clone().into(),
+        }
+    }
+
+    /// How it is away in words after it, "· unreachable", where a moon
+    /// doesn't say it.
+    fn state(&self) -> Option<String> {
+        let away = self.away.filter(|away| *away != Away::Asleep)?;
+        Some(format!("· {}", away.word()))
+    }
 }
 
 impl SidebarView {
@@ -62,24 +96,23 @@ impl SidebarView {
             .name(machine)
             .or_else(|| Some(row.heard.as_ref()?.machine.as_ref().into()))
             .unwrap_or_else(|| machines.label(machine));
-        let presence = presence(machines, machine, cx);
         let detached = row
             .heard
             .as_ref()
             .is_some_and(|heard| heard.detached_since.is_some());
-        let state = if detached {
-            Some("detached")
+        let away = if detached {
+            Some(Away::Detached)
         } else {
-            match presence {
-                Presence::UnreachableSince(_) => Some("unreachable"),
-                Presence::Asleep(_) | Presence::Online | Presence::Down(_) => None,
+            match presence(machines, machine, cx) {
+                Presence::Asleep(_) => Some(Away::Asleep),
+                Presence::UnreachableSince(_) => Some(Away::Unreachable),
+                Presence::Online | Presence::Down(_) => None,
             }
         };
         Some(Elsewhere {
             words: format!("on {label}"),
             icon: machines.icon(machine),
-            asleep: matches!(presence, Presence::Asleep(_)) && !detached,
-            state,
+            away,
         })
     }
 
@@ -88,82 +121,88 @@ impl SidebarView {
     /// machine's icon, then how it is away, if it is: a moon,
     /// "unreachable", or "detached".
     pub(super) fn machine_pill(&self, row: &Row, cx: &App) -> Option<AnyElement> {
-        let Elsewhere {
-            words,
-            icon,
-            asleep,
-            state,
-        } = self.elsewhere(row, cx)?;
+        let elsewhere = self.elsewhere(row, cx)?;
         let theme = cx.theme();
-        let aria = match (state, asleep) {
-            (Some(state), _) => format!("{words}, {state}"),
-            (None, true) => format!("{words}, asleep"),
-            (None, false) => words.clone(),
-        };
         Some(
             h_flex()
                 .id(SharedString::from(format!("{}-machine", row.element_id)))
                 .test_support()
-                .aria_label(SharedString::from(aria))
+                .aria_label(elsewhere.spoken())
                 .flex_shrink_0()
                 .pill(theme)
                 .border_1()
                 .border_color(theme.border)
                 .text_color(theme.muted_foreground)
-                .child(Icon::new(icon).with_size(pill::ICON))
-                .child(words)
-                .children(asleep.then(|| moon(theme)))
-                .children(state.map(|state| format!("· {state}")))
+                .child(Icon::new(elsewhere.icon).with_size(pill::ICON))
+                .child(elsewhere.words.clone())
+                .children((elsewhere.away == Some(Away::Asleep)).then(|| moon(theme)))
+                .children(elsewhere.state())
                 .into_any_element(),
         )
     }
 
     /// "on mac", `-machine`: the machine tag of `row`, a session under a
-    /// holder's row, on the machine it runs on ([`Self::elsewhere`]), with
-    /// how that is away.
+    /// holder's row, on the machine it runs on ([`Self::elsewhere`]), then
+    /// how that is away, which its label giving way never cuts.
     pub(super) fn held_tag(&self, row: &Row, cx: &App) -> Option<AnyElement> {
-        let Elsewhere {
-            words,
-            icon,
-            asleep,
-            state,
-        } = self.elsewhere(row, cx)?;
-        let label = match state {
-            Some(state) => format!("{words} · {state}"),
-            None => words,
-        };
+        let elsewhere = self.elsewhere(row, cx)?;
+        let theme = cx.theme();
         let tag = MachineTag {
-            label: label.into(),
-            icon,
-            asleep,
+            label: elsewhere.words.clone().into(),
+            icon: elsewhere.icon,
+            asleep: elsewhere.away == Some(Away::Asleep),
         };
         let id = SharedString::from(format!("{}-machine", row.element_id));
-        Some(machine_tag(id, tag, None, cx.theme()).into_any_element())
+        Some(
+            h_flex()
+                .id(id.clone())
+                .test_support()
+                .aria_label(elsewhere.spoken())
+                .min_w_0()
+                .gap_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(tag.element(format!("{id}-tag").into(), None, theme))
+                .children(
+                    elsewhere
+                        .state()
+                        .map(|state| div().flex_shrink_0().child(state)),
+                )
+                .into_any_element(),
+        )
     }
 
     /// "from node0 · grok", `-from`: the tag on `row` when a linked machine
     /// started its session for an outside agent there and it folds under
     /// nothing here, as under its holder's row, which says it
     /// ([`origin_tag`]).
-    pub(super) fn origin_tag(&self, row: &Row, cx: &App) -> Option<AnyElement> {
+    pub(super) fn row_origin_tag(&self, row: &Row, cx: &App) -> Option<AnyElement> {
         if row.parent.is_some() {
             return None;
         }
         let origin = self.list.origin(row)?;
-        let id = format!("{}-from", row.element_id);
-        Some(origin_tag(id, &origin, self.machines.read(cx), cx))
+        let id = format!("{}-from", row.element_id).into();
+        Some(origin_tag(id, &origin, self.machines.read(cx), cx.theme()).into_any_element())
     }
 }
 
 /// "from node0 · grok": element `id`, the machine tag of a session that came
 /// from `origin`: the machine that started it for an outside agent there, by
-/// its icon and the name its daemon gave itself, else the name a link gives
-/// it, then the MCP server token the agent called with.
-pub(crate) fn origin_tag(id: String, origin: &Origin, machines: &Machines, cx: &App) -> AnyElement {
+/// its icon and the name its daemon gave itself, else the settings' name
+/// for it unless it is this machine, else a link's, then the MCP server
+/// token the agent called with.
+pub(crate) fn origin_tag(
+    id: SharedString,
+    origin: &Origin,
+    machines: &Machines,
+    theme: &Theme,
+) -> Div {
+    let machine = &origin.machine;
     let name = origin
         .name
         .as_deref()
         .map(SharedString::from)
+        .or_else(|| (*machine != MachineId::local()).then(|| machines.name(machine))?)
         .or_else(|| machines.name(&MachineId::linked(&origin.daemon)))
         .unwrap_or_else(|| "another machine".into());
     let label = match &origin.via {
@@ -172,8 +211,8 @@ pub(crate) fn origin_tag(id: String, origin: &Origin, machines: &Machines, cx: &
     };
     let tag = MachineTag {
         label: label.into(),
-        icon: machines.icon(&origin.machine),
+        icon: machines.icon(machine),
         asleep: false,
     };
-    machine_tag(id.into(), tag, None, cx.theme()).into_any_element()
+    tag.element(id, None, theme)
 }
