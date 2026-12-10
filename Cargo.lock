@@ -11372,9 +11372,8 @@ dependencies = [
  "anyhow",
  "flate2",
  "proc-macro2",
- "quote",
  "sha2 0.10.9",
- "syn 2.0.119",
+ "syn 3.0.4",
  "wasm-bindgen-cli-support",
 ]
 

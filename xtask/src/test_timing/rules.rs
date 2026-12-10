@@ -381,13 +381,17 @@ fn b() {
     assert!(TurnInstant::now() < deadline);
     assert!(took < LIMIT);
 }
+trait T {
+    fn d(&self) { assert!(t.elapsed() < D); }
+}
 ";
         assert_eq!(
             rules(source),
             [
                 (Rule::ElapsedAssert, 2),
                 (Rule::ElapsedAssert, 6),
-                (Rule::ElapsedAssert, 7)
+                (Rule::ElapsedAssert, 7),
+                (Rule::ElapsedAssert, 16)
             ]
         );
     }
