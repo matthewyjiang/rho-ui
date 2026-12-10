@@ -21,7 +21,9 @@
 //!   [`Script::runtimes`] [`RuntimeMethods::Absent`], the daemon is from
 //!   before 3.10: the list answers `MethodNotFound`, `rho/session/new`
 //!   ignores the runtime it names and opens on rho's own loop, and
-//!   sessions send no `engine` and list none.
+//!   sessions send no `engine` and list none. With
+//!   [`RuntimeMethods::BeforeSwitch`], it is from rho 3.10 to 3.16: their
+//!   `engine` leaves out `switch_runtime`.
 //! - Every reset replay sends the session's `engine` right after the
 //!   choice for the sessions it starts: every capability, each its runtime
 //!   can't do with why ([`runtimes::capabilities`]). Rho's own loop can do
@@ -2809,8 +2811,8 @@ impl FakeSession {
             } = self.saved_replay();
             // After the agent, unless the daemon is from before `runtimes`:
             // what runs the session, which no saved transcript holds.
-            if runtimes == RuntimeMethods::Listed {
-                let engine = runtimes::engine_event(self.engine());
+            if runtimes != RuntimeMethods::Absent {
+                let engine = runtimes::engine_event(self.engine(), runtimes);
                 state.insert(1, StreamEvent::new(Seq(0), engine));
             }
             // A window counts what is sent: deferred items as their

@@ -3,7 +3,7 @@
 //! picker lists the other runtime's models, the seam the handoff leaves,
 //! a switch picked mid-turn waiting for the turn, and a refused one.
 
-use rho_ui_core::fake_daemon::{runtimes::CLAUDE_PROVIDER, NextHandoff};
+use rho_ui_core::fake_daemon::{runtimes::CLAUDE_PROVIDER, NextHandoff, RuntimeMethods};
 use rho_ui_core::{HandoffState, Runtime};
 
 use super::*;
@@ -216,7 +216,7 @@ fn a_refused_switch_says_why() {
 
 /// An open lead stays on rho's loop, whose lead agent runs there alone:
 /// its picker offers no other runtime's models, though its engine could
-/// switch.
+/// switch, and their headings say why.
 #[test]
 fn an_open_lead_switches_to_no_other_runtime() {
     let mut ui = Harness::start("runtime-switch-lead", Script::default());
@@ -236,4 +236,32 @@ fn an_open_lead_switches_to_no_other_runtime() {
         is_visible(window, "model-runtime-claude-code") && is_visible(window, "model-fake/small")
     });
     ui.act(|window, _| assert!(!is_visible(window, "model-claude-code/sonnet")));
+    assert_eq!(
+        ui.label("model-runtime-claude-code").as_deref(),
+        Some("Claude Code (Leads run on Rho)")
+    );
+    ui.cx.advance_clock(Duration::from_millis(200));
+    shots(&mut ui, "picker");
+}
+
+/// A daemon before rho 3.17, whose `engine` doesn't list `switch_runtime`,
+/// can't switch an open session's runtime: its picker offers no other
+/// runtime's models, for new sessions only.
+#[test]
+fn a_daemon_before_switches_offers_no_other_runtime() {
+    let script = Script {
+        runtimes: RuntimeMethods::BeforeSwitch,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("runtime-switch-before", script);
+    replied_session(&mut ui);
+    ui.click("config-panel");
+    ui.wait_until("Claude Code's heading", |window, _, _| {
+        is_visible(window, "model-runtime-claude-code") && is_visible(window, "model-fake/small")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "model-claude-code/sonnet")));
+    assert_eq!(
+        ui.label("model-runtime-claude-code").as_deref(),
+        Some("Claude Code (New sessions only)")
+    );
 }
