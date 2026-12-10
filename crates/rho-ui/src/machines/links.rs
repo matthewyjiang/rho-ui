@@ -28,8 +28,16 @@ pub(super) struct LinkWork {
     /// The grant changes asked and not landed, shown over the last read.
     writing: Option<Writing>,
     /// Why the last change of each link, or its unlinking, failed, until
-    /// one lands.
-    failures: HashMap<DaemonId, SharedString>,
+    /// a change that sets every part those that failed named lands.
+    failures: HashMap<DaemonId, Failure>,
+}
+
+/// Why a change to a link failed, and the parts of its grant the changes
+/// that failed named; none for an unlink.
+#[derive(Debug)]
+struct Failure {
+    why: SharedString,
+    parts: GrantChange,
 }
 
 /// A read running, and the daemon of the one asked meanwhile, which
@@ -99,7 +107,7 @@ impl Machines {
         keeper: &MachineId,
         peer: &DaemonId,
     ) -> Option<&SharedString> {
-        self.work.get(keeper)?.failures.get(peer)
+        Some(&self.work.get(keeper)?.failures.get(peer)?.why)
     }
 
     /// Says why unlinking `peer` from `keeper` failed.
@@ -111,6 +119,11 @@ impl Machines {
         cx: &mut Context<'_, Self>,
     ) {
         let work = self.work.entry(keeper.clone()).or_default();
+        let parts = GrantChange::default();
+        let failure = Failure {
+            why: failure,
+            parts,
+        };
         work.failures.insert(peer.clone(), failure);
         cx.notify();
     }
@@ -263,9 +276,20 @@ impl Machines {
             return;
         };
         work.generation += 1;
+        let sent = work
+            .writing
+            .as_ref()
+            .map_or_else(GrantChange::default, |writing| writing.sending.1.clone());
         match kept {
             Ok(grant) => {
-                work.failures.remove(&peer);
+                // A change to another part leaves the failure standing.
+                if work
+                    .failures
+                    .get(&peer)
+                    .is_some_and(|failure| sent.covers(&failure.parts))
+                {
+                    work.failures.remove(&peer);
+                }
                 let link = self
                     .links
                     .get_mut(keeper)
@@ -275,8 +299,12 @@ impl Machines {
                 }
             }
             Err(error) => {
-                let failure = format!("Couldn't change it: {error}").into();
-                work.failures.insert(peer, failure);
+                let why = format!("Couldn't change it: {error}").into();
+                let parts = match work.failures.remove(&peer) {
+                    Some(earlier) => earlier.parts.then(sent),
+                    None => sent,
+                };
+                work.failures.insert(peer, Failure { why, parts });
             }
         }
         match work.writing.take() {

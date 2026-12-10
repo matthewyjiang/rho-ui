@@ -419,7 +419,7 @@ impl SettingsView {
             (Kept::Here { keeper, grant, .. }, _) => self.editable_rows(&keeper, &grant, view, cx),
             (Kept::Newer(grant), _) => read_only(
                 Some(grant),
-                "Set by a newer Rho. Update Rho UI to change it.".to_owned(),
+                format!("Set by a newer Rho. Update Rho on {keeper_label} to change it."),
             ),
             (Kept::Reported(grant), Item::Peer(_)) => read_only(
                 grant,

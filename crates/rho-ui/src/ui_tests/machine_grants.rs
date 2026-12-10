@@ -161,9 +161,9 @@ fn each_control_changes_only_its_part() {
     );
 }
 
-/// Two changes to different parts, the second asked before box answers
-/// the first, both land, and neither undoes a part another client of box
-/// changed meanwhile.
+/// Changes to different parts asked before box answers the first all
+/// land, the later of two to one part winning, and none undoes a part
+/// another client of box changed meanwhile.
 #[test]
 fn quick_changes_to_two_parts_both_land() {
     let (mut ui, [local, remote]) = open_the_link("machine-grant-quick", MeshMethods::Served);
@@ -171,6 +171,10 @@ fn quick_changes_to_two_parts_both_land() {
     ui.click("grant-sessions-box");
     ui.wait_until("the switch off at once", |window, _, _| {
         window.find("grant-sessions-box").checked() == Some(false)
+    });
+    pick_mode_above(&mut ui, 1);
+    ui.wait_until("Auto at once", |window, _, _| {
+        window.find("grant-mode-box").value() == Some("Auto")
     });
     pick_mode_above(&mut ui, 1);
     // As `rho machines allow` on box would, while Rho UI shows any folder.
@@ -184,14 +188,45 @@ fn quick_changes_to_two_parts_both_land() {
     remote.release(Answers::GrantChanges);
     let kept = Grant {
         sessions: false,
-        up_to: Some(PermissionMode::Auto),
+        up_to: Some(PermissionMode::AllowEdits),
         folders: Folders::Only(vec![FOLDER.into()]),
     };
     ui.wait_until("box to keep both, and the folder", |_, _, _| {
         remote.grant_to(&local).as_ref() == Some(&kept)
     });
+    assert_eq!(remote.grant_calls().len(), 2, "the two modes went as one");
     ui.wait_until("the folder shown, as box kept it", |window, _, _| {
         is_visible(window, "grant-folder-any-box")
+    });
+}
+
+/// A refused change says why until a change to its part lands, though a
+/// change to another part, asked meanwhile, lands after it.
+#[test]
+fn a_refused_change_says_why_until_its_part_changes() {
+    let (mut ui, [local, remote]) = open_the_link("machine-grant-refused", MeshMethods::Served);
+    remote.hold(Answers::GrantChanges);
+    add_folder(&mut ui, "relative/folder");
+    ui.click("grant-sessions-box");
+    remote.release(Answers::GrantChanges);
+    ui.wait_until("the switch kept", |_, _, _| {
+        remote.grant_to(&local).is_some_and(|grant| !grant.sessions)
+    });
+    ui.wait_until("the folder gone", |window, _, _| {
+        !is_visible(window, "grant-folder-any-box")
+    });
+    ui.act(|window, _| {
+        assert!(
+            window
+                .find("link-failure")
+                .label()
+                .is_some_and(|why| why.contains("not an absolute path")),
+            "box's refusal stands"
+        );
+    });
+    add_folder(&mut ui, FOLDER);
+    ui.wait_until("the failure gone once folders land", |window, _, _| {
+        !is_visible(window, "link-failure")
     });
 }
 
@@ -274,7 +309,7 @@ fn rho_3_16_keeps_a_newer_mode_read_only() {
     ui.act(|window, _| {
         assert_eq!(
             window.find("grant-kept-box").label(),
-            Some("Set by a newer Rho. Update Rho UI to change it.")
+            Some("Set by a newer Rho. Update Rho on box to change it.")
         );
         assert!(!is_visible(window, "grant-sessions-box"));
     });

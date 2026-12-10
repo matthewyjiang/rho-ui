@@ -171,6 +171,32 @@ impl GrantChange {
         }
     }
 
+    /// Whether it names each part `earlier` names, so it sets all of them
+    /// again.
+    #[must_use]
+    pub fn covers(&self, earlier: &Self) -> bool {
+        (self.sessions.is_some() || earlier.sessions.is_none())
+            && (self.up_to.is_some() || earlier.up_to.is_none())
+            && (self.folders.is_some() || earlier.folders.is_none())
+    }
+
+    /// The change `update` asks for; a part of a kind this crate doesn't
+    /// know reads as not named, which a daemon refuses before it changes
+    /// anything.
+    pub(crate) fn from_wire(update: &MeshGrantUpdateParams) -> Self {
+        Self {
+            sessions: update.sessions,
+            up_to: update
+                .max_permission_mode
+                .and_then(PermissionMode::from_wire),
+            folders: match &update.folders {
+                Some(LinkGrantFolders::Any) => Some(Folders::Any),
+                Some(LinkGrantFolders::Only { folders }) => Some(Folders::Only(folders.clone())),
+                _ => None,
+            },
+        }
+    }
+
     /// The `rho/mesh/grant/update` that makes this change to what
     /// `machine` may do: only the parts it names.
     fn to_wire(&self, machine: &DaemonId) -> MeshGrantUpdateParams {
@@ -275,8 +301,10 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// [`MeshError::NotLinked`] when it is no longer linked, else as
-    /// [`MeshError`] says.
+    /// [`MeshError::NotLinked`] when it is no longer linked;
+    /// [`MeshError::NeedsUpdate`], sending nothing, when the daemon sets
+    /// only whole grants and the grant's mode is one a newer Rho named,
+    /// which Rho UI can't send back; else as [`MeshError`] says.
     pub async fn change_grant(
         &self,
         link: &MachineLink,
@@ -287,7 +315,13 @@ impl Daemon {
                 .request::<methods::MeshGrantUpdate>(&change.to_wire(&link.machine))
                 .await?
         } else {
-            let grant = change.applied_to(&link.may_here).to_wire();
+            let grant = change.applied_to(&link.may_here);
+            if grant.up_to.is_none() {
+                return Err(MeshError::NeedsUpdate(
+                    "its Rho can't keep a mode a newer Rho set; update Rho there".to_owned(),
+                ));
+            }
+            let grant = grant.to_wire();
             self.client
                 .request::<methods::MeshGrantSet>(&MeshGrantSetParams::new(&link.name, grant))
                 .await?

@@ -49,7 +49,7 @@ use super::{
     service::Fake,
     FakeDaemon, Started,
 };
-use crate::{Folders, Grant, GrantChange, PermissionMode};
+use crate::{Grant, GrantChange};
 
 /// Whether the fake daemon links machines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -189,7 +189,12 @@ impl FakeMesh {
 
     /// The machine, or why `method` is refused.
     fn served(&self, method: &str) -> Result<Shared, RpcError> {
-        if self.methods == MeshMethods::Missing {
+        let missing = match self.methods {
+            MeshMethods::Missing => true,
+            MeshMethods::SetOnly => method == rho_protocol::MESH_GRANT_UPDATE,
+            MeshMethods::Served => false,
+        };
+        if missing {
             return Err(RpcError::new(
                 ErrorCode::MethodNotFound,
                 format!("unknown method {method}"),
@@ -354,7 +359,7 @@ impl MeshService for Fake {
             machine: params.machine.clone(),
             grant: Grant::from_wire(params.grant.clone()),
         };
-        // As rho 3.17 does; rho 3.16 kept only the parts a set names too.
+        // A set is the update naming every part, as in rho.
         self.change_grant(rho_protocol::MESH_GRANT_SET, params.into(), call)
             .await
     }
@@ -364,26 +369,9 @@ impl MeshService for Fake {
         _: Caller,
         params: MeshGrantUpdateParams,
     ) -> Result<MeshGrantResponse, RpcError> {
-        if !self.lock().mesh.updates_grants() {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                format!("unknown method {}", rho_protocol::MESH_GRANT_UPDATE),
-            ));
-        }
-        let change = GrantChange {
-            sessions: params.sessions,
-            up_to: params
-                .max_permission_mode
-                .and_then(PermissionMode::from_wire),
-            folders: match &params.folders {
-                Some(LinkGrantFolders::Any) => Some(Folders::Any),
-                Some(LinkGrantFolders::Only { folders }) => Some(Folders::Only(folders.clone())),
-                _ => None,
-            },
-        };
         let call = GrantCall::Update {
             machine: params.machine.clone(),
-            change,
+            change: GrantChange::from_wire(&params),
         };
         self.change_grant(rho_protocol::MESH_GRANT_UPDATE, params, call)
             .await
@@ -450,12 +438,26 @@ impl Fake {
                 "unknown mode; use plan, supervised, allow_edits, auto or bypass".to_owned(),
             ));
         }
-        if let Some(LinkGrantFolders::Only { folders }) = &update.folders {
-            if let Some(folder) = folders.iter().find(|folder| !folder.is_absolute()) {
-                return Err(refused(format!(
-                    "{} is not an absolute path on this machine",
-                    folder.display()
-                )));
+        // Each part is checked before the link is looked up, as rho does.
+        match &update.folders {
+            Some(LinkGrantFolders::Only { folders }) if folders.is_empty() => {
+                return Err(refused(
+                    "name at least one folder, or allow any folder".to_owned(),
+                ));
+            }
+            Some(LinkGrantFolders::Only { folders }) => {
+                if let Some(folder) = folders.iter().find(|folder| !folder.is_absolute()) {
+                    return Err(refused(format!(
+                        "{} is not an absolute path on this machine",
+                        folder.display()
+                    )));
+                }
+            }
+            None | Some(LinkGrantFolders::Any) => {}
+            Some(_) => {
+                return Err(refused(
+                    "folders of a kind this rho does not know".to_owned(),
+                ));
             }
         }
         let (grant, peer, id, online) = {
@@ -465,6 +467,8 @@ impl Fake {
             let grant = update
                 .applied_to(&kept.may_here)
                 .ok_or_else(|| refused("folders of a kind this rho does not know".to_owned()))?;
+            // A kept grant of no folder, as one rho couldn't read, stays
+            // refused until a change names folders.
             if grant.folders.as_ref().is_some_and(Vec::is_empty) {
                 return Err(refused(
                     "name at least one folder, or allow any folder".to_owned(),
@@ -490,8 +494,10 @@ impl Fake {
 }
 
 impl FakeDaemon {
-    /// Names the daemon `identity`, from the next hello on, as rho 3.16's
-    /// names itself: it links machines from then on.
+    /// Names the daemon `identity`, from the next hello on, as a Rho that
+    /// links machines names itself: one from before links machines from
+    /// then on, as [`MeshMethods::Served`]; a [`MeshMethods::SetOnly`] one
+    /// stays so.
     pub fn set_identity(&self, identity: DaemonIdentity) {
         let mut state = self.service.lock();
         if state.mesh.methods == MeshMethods::Missing {
