@@ -88,7 +88,8 @@ pub(super) struct MachineFields {
     /// The graph's view, with the inspector below it.
     view_scroll: ScrollHandle,
     /// Whether the graph's view scrolls to the inspector, or back to the
-    /// top, as it is next drawn: once what the inspector shows changes.
+    /// top, once what the inspector shows changes: as the graph is next
+    /// drawn with the inspector, or with nothing selected.
     reveal: bool,
     _subscriptions: [Subscription; 4],
 }
@@ -431,10 +432,10 @@ impl SettingsView {
     }
 
     /// The toolbar, then the view of the machines, with the inspector
-    /// once something is selected: beside the list, or below it where
-    /// that is too narrow; below the graph, which keeps the size it has
-    /// with nothing selected, scrolled so the inspector comes into sight
-    /// ([`revealed`]). Beside the graph it would squeeze it.
+    /// once what is selected has something to show: beside the list, or
+    /// below it where that is too narrow; below the graph, which keeps the
+    /// size it has with nothing selected, scrolled so the inspector comes
+    /// into sight ([`revealed`]). Beside the graph it would squeeze it.
     fn machines_shell(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
         let inspected = self.machines.inspected.clone();
@@ -450,12 +451,13 @@ impl SettingsView {
         let across = rems(dialog.width / rem - BESIDE_VIEW.0);
         let inspector = inspected
             .clone()
-            .map(|inspected| self.inspector(inspected, &entity, cx));
+            .and_then(|inspected| self.inspector(inspected, &entity, cx));
         let view = match shown {
             View::List => {
+                // Without an inspector the list fills the page.
                 let list = list::machine_list(
                     self.machine_list.read(cx),
-                    inspected.as_ref(),
+                    inspected.as_ref().filter(|_| inspector.is_some()),
                     &self.machines.devices,
                     &entity,
                     cx,
@@ -475,14 +477,18 @@ impl SettingsView {
                 let drawn =
                     graph::machine_graph(self, inspected.as_ref(), size(across, fill), &entity, cx);
                 let scroll = &self.machines.view_scroll;
-                // A selection made in the list waits for the graph.
-                if std::mem::take(&mut self.machines.reveal) {
-                    let down = if inspector.is_some() {
-                        revealed(drawn.height, fill, drawn.selected)
-                    } else {
-                        rems(0.)
-                    };
-                    scroll.set_offset(point(Pixels::ZERO, -(down.0 * rem)));
+                // The reveal waits for the graph, as after a selection made
+                // in the list, and for the inspector it scrolls to: a link
+                // just made has none until the page reads it.
+                let down = match (&inspected, &inspector) {
+                    (None, _) => Some(rems(0.)),
+                    (Some(_), Some(_)) => Some(revealed(drawn.height, fill, drawn.selected)),
+                    (Some(_), None) => None,
+                };
+                if let Some(down) = down {
+                    if std::mem::take(&mut self.machines.reveal) {
+                        scroll.set_offset(point(Pixels::ZERO, -(down.0 * rem)));
+                    }
                 }
                 v_flex()
                     .id("machine-graph-view")
@@ -506,13 +512,14 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// The inspector on what `inspected` says, with its close button.
+    /// The inspector on what `inspected` says, with its close button;
+    /// none while there is nothing to say, as of a link not read yet.
     fn inspector(
         &mut self,
         inspected: Inspected,
         entity: &WeakEntity<Self>,
         cx: &mut Context<'_, Self>,
-    ) -> ObservedElement<Stateful<Div>> {
+    ) -> Option<ObservedElement<Stateful<Div>>> {
         let sections = match inspected {
             Inspected::Machine(id) => self.machine_inspector(&id, cx),
             Inspected::Peer(id) => self.peer_inspector(&id, cx),
@@ -520,6 +527,9 @@ impl SettingsView {
             Inspected::AddMachine => vec![self.add_section(cx).into_any_element()],
             Inspected::Sync => self.sync_sections(cx),
         };
+        if sections.is_empty() {
+            return None;
+        }
         let entity = entity.clone();
         let close = Button::new("machine-inspector-close")
             .ghost()
@@ -529,13 +539,14 @@ impl SettingsView {
             .on_click(move |_, _, cx| {
                 let _ = entity.update(cx, |this, cx| this.inspect(None, cx));
             });
-        v_flex()
+        let inspector = v_flex()
             .id("machine-inspector")
             .test_support()
             .relative()
             .gap_4()
             .children(sections)
-            .child(div().absolute().top_2().right_2().child(close))
+            .child(div().absolute().top_2().right_2().child(close));
+        Some(inspector)
     }
 
     /// Graph | List, while a machine's Rho links machines, then Link…,

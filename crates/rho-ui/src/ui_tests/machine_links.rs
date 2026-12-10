@@ -120,11 +120,53 @@ pub(super) fn open_machines(
     ui
 }
 
+/// Presses Link with `from`'s and `to`'s reads of their links held, as a
+/// slow machine's. Every read asked before the two are linked goes out,
+/// Link's own checks among them; the reads after, which show the new link,
+/// go once the dialog has closed.
+fn link_with_late_reads(ui: &mut Harness, from: &FakeDaemon, to: &FakeDaemon) {
+    let both = [from, to];
+    for daemon in both {
+        daemon.hold(Answers::MeshLists);
+    }
+    ui.click("link-confirm");
+    ui.poll(
+        WAIT,
+        "the machines linked",
+        |ui| {
+            ui.frame();
+            // Each fake keeps the link before it answers Link, so this
+            // stops before a read that shows the link goes out; one held
+            // from before is dropped once Link is done, and asked again.
+            if from.grant_to(to).is_some() && to.grant_to(from).is_some() {
+                return true;
+            }
+            for daemon in both {
+                if daemon.waiting(Answers::MeshLists) > 0 {
+                    daemon.release(Answers::MeshLists);
+                    daemon.hold(Answers::MeshLists);
+                }
+            }
+            false
+        },
+        Harness::labels_seen,
+    );
+    super::configured::wait_gone(ui, "link-dialog");
+    ui.wait_until("each machine's links read again", |_, _, _| {
+        both.iter()
+            .all(|daemon| daemon.waiting(Answers::MeshLists) > 0)
+    });
+    for daemon in both {
+        daemon.release(Answers::MeshLists);
+    }
+}
+
 /// A drag from this machine onto box opens the Link dialog, which shows
 /// what the link allows and links nothing until Link is pressed; then
-/// both daemons keep the other with a new link's grant, and the inspector
-/// shows the link. Its grants change on the machine that keeps them, and
-/// Unlink asks, then unlinks both.
+/// both daemons keep the other with a new link's grant, and the view
+/// scrolls to the inspector on the link once the page reads it. Its grants
+/// change on the machine that keeps them, and Unlink asks, then unlinks
+/// both.
 #[test]
 fn dragging_one_machine_onto_another_links_them() {
     let remote = FakeDaemon::start(linking());
@@ -162,8 +204,18 @@ fn dragging_one_machine_onto_another_links_them() {
         "a drop links nothing by itself"
     );
 
-    ui.click("link-confirm");
-    super::configured::wait_gone(&mut ui, "link-dialog");
+    // The reads that show the new link come late, as from a slow machine:
+    // the view still scrolls to its inspector once it shows.
+    link_with_late_reads(&mut ui, &local, &remote);
+    ui.wait_until(
+        "the link's inspector in sight, with both grants",
+        |window, _, _| {
+            is_visible(window, "link-state")
+                && ["grant-sessions-local", "grant-sessions-box"]
+                    .iter()
+                    .all(|grant| window.try_find(*grant).is_some())
+        },
+    );
     to_details(&mut ui);
     ui.wait_until("the link's chip, and its grants", |window, _, _| {
         window.try_find(chip("local", "box")).is_some() && is_visible(window, "grant-sessions-box")
