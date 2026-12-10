@@ -6,7 +6,8 @@
 //! `test_support*`, files under a `tests/` or `ui_tests/` directory, the
 //! items a test-only `cfg` gates (`test` or `feature = "test-support"`,
 //! alone, in an `all(..)`, or making up an `any(..)`), the file a gated
-//! `mod x;` names, and every module a test file declares. Each hit prints
+//! `mod x;` names, every module a test file declares, and a file whose own
+//! `#![cfg(..)]` is test-only. Each hit prints
 //! `<rule>: <file>:<line>: <what>` and a `fix:` line ([`rules`]). A line is
 //! exempt with `// timing-ok: <reason>` on it, or on a comment-only line
 //! just above; a marker without a reason is itself a hit. The rules read

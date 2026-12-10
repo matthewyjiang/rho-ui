@@ -50,7 +50,7 @@ pub(super) fn parse(file: &str, raw: &str) -> Result<Parsed> {
         let at = error.span().start();
         anyhow::anyhow!(
             "{file}:{}:{}: syn can't parse it: {error} (the check's parser may be \
-             behind the language; try `cargo update -p syn`)",
+             behind the language; try `cargo update -p syn@3`)",
             at.line,
             at.column + 1
         )
@@ -177,19 +177,13 @@ fn path_attr(attr: &syn::Attribute) -> Option<String> {
     if !pair.path.is_ident("path") {
         return None;
     }
-    match &pair.value {
-        syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Str(path),
-            ..
-        }) => Some(path.value()),
-        _ => None,
-    }
+    str_lit(&pair.value)
 }
 
 /// The test lines of each of `files`:
-/// all of a test file, which is one [`is_test_file`] names or a test-gated
-/// `mod x;` (or a test file's `mod x;`) leads to, and the test-gated items
-/// of the others.
+/// all of a test file, which is one [`is_test_file`] names, a test-gated
+/// `mod x;` (or a test file's `mod x;`) leads to, or a file whose own
+/// `#![cfg(..)]` is test-only; and the test-gated items of the others.
 pub(super) fn test_lines(files: &[File]) -> Result<Vec<Vec<bool>>> {
     let index: BTreeMap<PathBuf, usize> = files
         .iter()
@@ -258,6 +252,17 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// The value of a string literal.
+fn str_lit(expr: &syn::Expr) -> Option<String> {
+    match expr {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(text),
+            ..
+        }) => Some(text.value()),
+        _ => None,
+    }
+}
+
 /// Whether a `#[cfg(..)]` (or `#![cfg(..)]`) among `attrs` holds only in
 /// test builds.
 fn is_test_gated(attrs: &[syn::Attribute]) -> bool {
@@ -277,7 +282,7 @@ fn test_only(predicate: &syn::Meta) -> bool {
         syn::Meta::Path(path) => path.is_ident("test"),
         syn::Meta::NameValue(pair) => {
             pair.path.is_ident("feature")
-                && matches!(&pair.value, syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(name), .. }) if name.value() == "test-support")
+                && str_lit(&pair.value).is_some_and(|name| name == "test-support")
         }
         syn::Meta::List(_) => false,
     };
