@@ -69,8 +69,8 @@ use crate::{
     input::{Answer, InputId},
     link::Link,
     options::{
-        ModelChoice, OptionChange, SessionOptions, StartedMode, StartedSessionChange,
-        StartedSessionDefaults,
+        ModelChoice, OptionChange, SessionOptions, StartedMode, StartedReasoning,
+        StartedSessionChange, StartedSessionDefaults,
     },
     prompt::{mebibytes, Prompt},
     runtime::{Runtime, RuntimeInfo},
@@ -2063,8 +2063,9 @@ impl Daemon {
 
     /// Gives session `id`, which has chosen nothing for the sessions it
     /// starts, the parts `wanted` chose, such as another session's: the
-    /// mode, then the runtime and model. An unknown mode or runtime is not
-    /// copied.
+    /// mode, then the runtime and model, then the reasoning level, from a
+    /// daemon that [takes one](DaemonInfo::chooses_started_reasoning). An
+    /// unknown mode, runtime or level is not copied.
     ///
     /// # Errors
     ///
@@ -2097,6 +2098,16 @@ impl Daemon {
         };
         if let Some(change) = chosen {
             self.set_started_session_default(id, change).await?;
+        }
+        match wanted.reasoning() {
+            StartedReasoning::Chosen(level) if self.info().chooses_started_reasoning() => {
+                self.set_started_session_default(id, StartedSessionChange::Reasoning(Some(level)))
+                    .await?;
+            }
+            // Nothing chosen, a level this client can't name, or a daemon
+            // that takes none.
+            StartedReasoning::Chosen(_) | StartedReasoning::Default | StartedReasoning::Unknown => {
+            }
         }
         Ok(())
     }

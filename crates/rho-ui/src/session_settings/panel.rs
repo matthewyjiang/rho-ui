@@ -1,7 +1,7 @@
 //! The settings panel's layout: the switch over the model list that says
 //! whose model it picks, the list, and the band under it of what goes with
-//! the choice: the session's reasoning and fast mode, or the mode of the
-//! sessions it starts ([`started`]). The list takes the height the window
+//! the choice: the session's reasoning and fast mode, or the reasoning
+//! level and mode of the sessions it starts ([`started`]). The list takes the height the window
 //! leaves above the panel's button, so both bars always show.
 
 use std::cell::Cell;
@@ -182,17 +182,8 @@ pub(super) fn render_panel(
         .map(|(_, picking)| scope_switch(*picking, panel.kind, settings, window, cx));
     let band = match &panel.started {
         Some((started, Picking::Started)) => Some(
-            started::render_band(
-                started,
-                panel.applies,
-                options,
-                panel.availability,
-                settings,
-                width,
-                window,
-                cx,
-            )
-            .into_any_element(),
+            started::render_band(started, panel, options, settings, width, window, cx)
+                .into_any_element(),
         ),
         _ if panel.sets_own_reasoning => None,
         _ => own_band(options, panel.band, settings, width, window, cx),
@@ -326,19 +317,19 @@ fn own_band(
             rems(segmented::SQUARE.0 + space::PART.0).to_pixels(rem)
         });
     let levels = reasoning.map(|reasoning| {
-        let current = reasoning.current();
         let choices = reasoning
             .available()
             .iter()
             .map(|&level| LevelChoice {
                 label: level.label(),
                 id: reasoning_id(level),
-                checked: level == current,
+                value: level,
                 change: Change::Own(OptionChange::Reasoning(level)),
             })
             .collect();
         let row = LevelRow {
             id: "config-reasoning",
+            current: reasoning.current(),
             choices,
             availability,
         };
@@ -367,28 +358,29 @@ fn own_band(
     )
 }
 
-/// A row of reasoning levels to choose from: the session's, or the
-/// sessions it starts'.
-pub(super) struct LevelRow {
+/// A row of reasoning levels to choose from, the one of value `current`
+/// checked: the session's, or the sessions it starts'.
+pub(super) struct LevelRow<T> {
     /// The row's element id, and its items' prefix: `<id>-<item's id>`.
     pub(super) id: &'static str,
-    pub(super) choices: Vec<LevelChoice>,
+    pub(super) current: T,
+    pub(super) choices: Vec<LevelChoice<T>>,
     pub(super) availability: Availability,
 }
 
 /// One entry of a [`LevelRow`].
-pub(super) struct LevelChoice {
+pub(super) struct LevelChoice<T> {
     pub(super) label: &'static str,
     pub(super) id: &'static str,
-    pub(super) checked: bool,
+    pub(super) value: T,
     pub(super) change: Change,
 }
 
 /// `row`'s choices side by side, each named "Reasoning, <level>" to
 /// assistive technology, where they fit in `room` ([`segmented::fits`]);
 /// else a menu, from a button naming the checked one.
-pub(super) fn reasoning_row(
-    row: LevelRow,
+pub(super) fn reasoning_row<T: PartialEq + Copy>(
+    row: LevelRow<T>,
     settings: &WeakEntity<SessionSettings>,
     room: Pixels,
     window: &mut Window,
@@ -396,18 +388,19 @@ pub(super) fn reasoning_row(
 ) -> AnyElement {
     let LevelRow {
         id,
+        current,
         choices,
         availability,
     } = row;
     let labels = choices.iter().map(|choice| choice.label);
     if !segmented::fits(labels, room, window, cx) {
-        let named = choices.iter().find(|choice| choice.checked);
+        let named = choices.iter().find(|choice| choice.value == current);
         let label = named.map_or("Reasoning", |choice| choice.label);
         let entries = choices
             .into_iter()
             .map(|choice| MenuChoice {
                 label: choice.label.into(),
-                checked: choice.checked,
+                checked: choice.value == current,
                 change: choice.change,
             })
             .collect();
@@ -437,7 +430,7 @@ pub(super) fn reasoning_row(
             segmented::item(
                 format!("{id}-{}", choice.id),
                 choice.label,
-                (choice.checked, true),
+                (choice.value, current),
                 (availability != Availability::Disabled).then_some(pick),
                 window,
                 cx,

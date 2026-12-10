@@ -1,7 +1,7 @@
 //! What a fake session keeps for the sessions it starts: the mode,
-//! runtime, model and reasoning level a client chose, or a saved choice the daemon can't read, and
-//! the changes to it sent while a turn runs, which wait for that turn's
-//! end.
+//! runtime, model and reasoning level a client chose, or a saved choice
+//! the daemon can't read, and the changes to it sent while a turn runs,
+//! which wait for that turn's end.
 
 use rho_protocol::{
     methods::{ModelRef, StartedSessionDefaults},

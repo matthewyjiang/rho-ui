@@ -6,8 +6,9 @@ use super::*;
 
 /// On the Child Sessions tab, the reasoning row offers `Default` and the
 /// levels the sessions' model takes: the config's model's while none is
-/// chosen for them, then the chosen one's. A level picked is theirs, and
-/// `Default` clears it.
+/// chosen for them, then the chosen one's. A level picked is theirs; on a
+/// model that doesn't take it, the row checks the nearest one it does,
+/// which they run at. `Default` clears it.
 #[test]
 fn the_child_sessions_reasoning_follows_their_model() {
     let mut ui = Harness::start("started-reasoning", Script::default());
@@ -67,6 +68,13 @@ fn the_child_sessions_reasoning_follows_their_model() {
     });
     ui.cx.advance_clock(Duration::from_millis(200));
     shots(&mut ui, "chosen");
+
+    ui.click("model-fake/small");
+    ui.wait_until("Small's levels, High checked for Max", |window, _, _| {
+        !is_visible(window, "config-started-reasoning-max")
+            && checked(window, "config-started-reasoning-high") == Some(true)
+    });
+    assert_eq!(reasoning(&ui.session()), Some(max));
 
     ui.click("config-started-reasoning-default");
     ui.wait_for_session("the config's level again", |session| {

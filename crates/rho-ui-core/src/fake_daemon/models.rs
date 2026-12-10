@@ -208,16 +208,16 @@ impl FakeDaemon {
     pub fn add_models(&self, provider: &str, models: &[(&str, &str)]) {
         let models = models
             .iter()
-            .map(|&(model, label)| ModelChoice {
-                reasoning: Some(super::reasoning_levels(&ModelRef {
+            .map(|&(model, label)| {
+                let model = ModelRef {
                     provider: provider.to_owned(),
                     model: model.to_owned(),
-                })),
-                model: ModelRef {
-                    provider: provider.to_owned(),
-                    model: model.to_owned(),
-                },
-                label: label.to_owned(),
+                };
+                ModelChoice {
+                    reasoning: Some(super::reasoning_levels(&model)),
+                    model,
+                    label: label.to_owned(),
+                }
             })
             .collect();
         self.service.lock().add(models);

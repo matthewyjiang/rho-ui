@@ -22,7 +22,7 @@ use rho_ui_core::{
 };
 
 use super::model_list::{lane, ROW_INSET};
-use super::panel::{reasoning_id, reasoning_row, LevelChoice, LevelRow};
+use super::panel::{reasoning_id, reasoning_row, LevelChoice, LevelRow, Panel};
 use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
 use crate::design::{space, CHROME};
 
@@ -67,20 +67,20 @@ pub(super) fn model_name(model: &ModelRef, offered: &[ModelChoice]) -> SharedStr
 /// open in, with a warning for a mode the daemon reports as unknown or a
 /// runtime that can't run here, and a note while a change waits for the
 /// turn to end. The levels sit as the session's own do, in `width`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the panel's parts, each passed through once"
-)]
 pub(super) fn render_band(
     shown: &Shown,
-    applies: Applies,
+    panel: &Panel,
     options: &SessionOptions,
-    availability: Availability,
     settings: &WeakEntity<SessionSettings>,
     width: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
+    let Panel {
+        applies,
+        availability,
+        ..
+    } = *panel;
     let started = &shown.defaults;
     let levels = shown.levels.as_ref().map(|levels| {
         let row = level_row(started.reasoning(), levels, availability);
@@ -144,26 +144,35 @@ fn band(label: &'static str, controls: impl IntoElement, cx: &App) -> impl IntoE
 }
 
 /// The sessions' level as a [`LevelRow`]: `Default`, then `levels`. A
-/// level the daemon reports that this client can't name checks none.
+/// level chosen that their model doesn't take checks the one they run
+/// at, the nearest it takes; a level the daemon reports that this client
+/// can't name checks none.
 fn level_row(
     chosen: StartedReasoning,
     levels: &[ReasoningLevel],
     availability: Availability,
-) -> LevelRow {
+) -> LevelRow<StartedReasoning> {
+    let current = match chosen {
+        StartedReasoning::Chosen(level) => level
+            .nearest_in(levels)
+            .map_or(chosen, StartedReasoning::Chosen),
+        StartedReasoning::Default | StartedReasoning::Unknown => chosen,
+    };
     let default = LevelChoice {
         label: DEFAULT,
         id: "default",
-        checked: chosen == StartedReasoning::Default,
+        value: StartedReasoning::Default,
         change: Change::Started(StartedSessionChange::Reasoning(None)),
     };
     let levels = levels.iter().map(|&level| LevelChoice {
         label: level.label(),
         id: reasoning_id(level),
-        checked: chosen == StartedReasoning::Chosen(level),
+        value: StartedReasoning::Chosen(level),
         change: Change::Started(StartedSessionChange::Reasoning(Some(level))),
     });
     LevelRow {
         id: "config-started-reasoning",
+        current,
         choices: std::iter::once(default).chain(levels).collect(),
         availability,
     }

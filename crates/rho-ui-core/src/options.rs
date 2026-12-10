@@ -68,8 +68,8 @@ impl PermissionMode {
     }
 }
 
-/// How much the model reasons on each turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// How much the model reasons on each turn, ordered lowest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ReasoningLevel {
     /// No extended reasoning.
     Off,
@@ -98,6 +98,18 @@ impl ReasoningLevel {
         Self::Xhigh,
         Self::Max,
     ];
+
+    /// The level of `levels` a model that takes them runs at when asked
+    /// for this one, as rho rounds a level chosen for the sessions a
+    /// session starts: this one, else the lowest above it, else the
+    /// highest below it; `None` for no levels.
+    pub fn nearest_in(self, levels: &[Self]) -> Option<Self> {
+        if levels.contains(&self) {
+            return Some(self);
+        }
+        let above = levels.iter().copied().filter(|&level| level > self).min();
+        above.or_else(|| levels.iter().copied().filter(|&level| level < self).max())
+    }
 
     /// Label to show in controls.
     pub fn label(self) -> &'static str {
@@ -714,4 +726,25 @@ pub(crate) fn mode_label(
 ) -> Option<(&'static str, &'static str)> {
     let mode = PermissionMode::from_wire(mode)?;
     Some((mode.slug(), mode.label()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReasoningLevel::{self, High, Low, Max, Medium, Off, Xhigh};
+
+    /// A level a model doesn't take rounds as rho rounds it: up to the
+    /// lowest level above it, else down to the highest below it.
+    #[test]
+    fn a_level_rounds_to_the_nearest_a_model_takes() {
+        let cases: [(ReasoningLevel, &[ReasoningLevel], Option<ReasoningLevel>); 5] = [
+            (Medium, &[Low, Medium, High], Some(Medium)),
+            (Medium, &[Off, Max], Some(Max)),
+            (Max, &[Low, Medium, High], Some(High)),
+            (Off, &[Low, Xhigh], Some(Low)),
+            (High, &[], None),
+        ];
+        for (level, levels, nearest) in cases {
+            assert_eq!(level.nearest_in(levels), nearest, "{level:?} in {levels:?}");
+        }
+    }
 }
