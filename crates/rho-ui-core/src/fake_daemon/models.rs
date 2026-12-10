@@ -90,6 +90,7 @@ impl State {
                     model: model.to_owned(),
                 },
                 label: model.to_owned(),
+                reasoning: None,
             });
             self.models.send_modify(|list| {
                 let list = Arc::make_mut(list);
@@ -208,6 +209,10 @@ impl FakeDaemon {
         let models = models
             .iter()
             .map(|&(model, label)| ModelChoice {
+                reasoning: Some(super::reasoning_levels(&ModelRef {
+                    provider: provider.to_owned(),
+                    model: model.to_owned(),
+                })),
                 model: ModelRef {
                     provider: provider.to_owned(),
                     model: model.to_owned(),

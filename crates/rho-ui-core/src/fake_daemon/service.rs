@@ -1097,6 +1097,7 @@ impl Service for Fake {
         if state.started_runtimes == StartedRuntimes::Any {
             features.insert(DaemonFeature::StartedSessionRuntimes);
         }
+        features.insert(DaemonFeature::StartedSessionReasoning);
         features.insert(DaemonFeature::ReplayWindows);
         features.insert(DaemonFeature::DeferredToolOutput);
         features.insert(DaemonFeature::ToldStarter);
@@ -1486,6 +1487,9 @@ impl Service for Fake {
                 }
                 SessionChange::StartedSessionRuntime { runtime, model } => {
                     session.change_started(StartedChange::Model { runtime, model })
+                }
+                SessionChange::StartedSessionReasoning { level } => {
+                    session.change_started(StartedChange::Reasoning(level))
                 }
                 SessionChange::Model { model, .. }
                     if runtimes::model_runtime(&model) != session.engine() =>
@@ -2286,6 +2290,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
             .as_ref()
             .map(|p| JobId::new(format!("job-{p}"))),
         parent_address: session.parent_address.clone(),
+        started_by_machine: None,
         grant: None,
         grant_limit: None,
         session: Some(SessionId::new(id.as_str())),

@@ -505,6 +505,13 @@ impl DaemonInfo {
         self.features
             .contains(&DaemonFeature::StartedSessionRuntimes)
     }
+
+    /// Whether it takes [`StartedSessionChange::Reasoning`]
+    /// (`started_session_reasoning`): an earlier daemon refuses it.
+    pub fn chooses_started_reasoning(&self) -> bool {
+        self.features
+            .contains(&DaemonFeature::StartedSessionReasoning)
+    }
 }
 
 /// rho's built-in agent that runs a goal through other sessions it starts,

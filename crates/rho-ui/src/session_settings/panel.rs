@@ -21,7 +21,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseUpEvent,
     ParentElement as _, Pixels, Rems, Styled, WeakEntity, Window,
 };
-use rho_ui_core::{Choices, Kind, OptionChange, ReasoningLevel, SessionOptions};
+use rho_ui_core::{Kind, OptionChange, ReasoningLevel, SessionOptions};
 
 use super::model_list::ModelList;
 use super::started::{self, Applies, Shown};
@@ -188,6 +188,8 @@ pub(super) fn render_panel(
                 options,
                 panel.availability,
                 settings,
+                width,
+                window,
                 cx,
             )
             .into_any_element(),
@@ -324,12 +326,23 @@ fn own_band(
             rems(segmented::SQUARE.0 + space::PART.0).to_pixels(rem)
         });
     let levels = reasoning.map(|reasoning| {
-        let labels = reasoning.available().iter().map(|level| level.label());
-        if segmented::fits(labels, width - beside, window, cx) {
-            reasoning_levels(reasoning, availability, settings, window, cx).into_any_element()
-        } else {
-            reasoning_menu(reasoning, availability, settings)
-        }
+        let current = reasoning.current();
+        let choices = reasoning
+            .available()
+            .iter()
+            .map(|&level| LevelChoice {
+                label: level.label(),
+                id: reasoning_id(level),
+                checked: level == current,
+                change: Change::Own(OptionChange::Reasoning(level)),
+            })
+            .collect();
+        let row = LevelRow {
+            id: "config-reasoning",
+            choices,
+            availability,
+        };
+        reasoning_row(row, settings, width - beside, window, cx)
     });
     Some(
         div()
@@ -354,75 +367,93 @@ fn own_band(
     )
 }
 
-/// The reasoning levels the model offers, side by side, each named
-/// "Reasoning, <level>" to assistive technology.
-fn reasoning_levels(
-    reasoning: &Choices<ReasoningLevel>,
-    availability: Availability,
+/// A row of reasoning levels to choose from: the session's, or the
+/// sessions it starts'.
+pub(super) struct LevelRow {
+    /// The row's element id, and its items' prefix: `<id>-<item's id>`.
+    pub(super) id: &'static str,
+    pub(super) choices: Vec<LevelChoice>,
+    pub(super) availability: Availability,
+}
+
+/// One entry of a [`LevelRow`].
+pub(super) struct LevelChoice {
+    pub(super) label: &'static str,
+    pub(super) id: &'static str,
+    pub(super) checked: bool,
+    pub(super) change: Change,
+}
+
+/// `row`'s choices side by side, each named "Reasoning, <level>" to
+/// assistive technology, where they fit in `room` ([`segmented::fits`]);
+/// else a menu, from a button naming the checked one.
+pub(super) fn reasoning_row(
+    row: LevelRow,
     settings: &WeakEntity<SessionSettings>,
+    room: Pixels,
     window: &mut Window,
     cx: &mut App,
-) -> impl IntoElement {
-    let current = reasoning.current();
-    let items: Vec<_> = reasoning
-        .available()
-        .iter()
-        .map(|&level| {
+) -> AnyElement {
+    let LevelRow {
+        id,
+        choices,
+        availability,
+    } = row;
+    let labels = choices.iter().map(|choice| choice.label);
+    if !segmented::fits(labels, room, window, cx) {
+        let named = choices.iter().find(|choice| choice.checked);
+        let label = named.map_or("Reasoning", |choice| choice.label);
+        let entries = choices
+            .into_iter()
+            .map(|choice| MenuChoice {
+                label: choice.label.into(),
+                checked: choice.checked,
+                change: choice.change,
+            })
+            .collect();
+        return choice_menu(
+            Button::new(id)
+                .ghost()
+                .with_size(CHROME)
+                .label(label)
+                .accessibility_label("Reasoning"),
+            availability,
+            Anchor::BottomLeft,
+            entries,
+            settings,
+        )
+        .into_any_element();
+    }
+    let items: Vec<_> = choices
+        .into_iter()
+        .map(|choice| {
             let settings = settings.clone();
+            let change = choice.change;
             let pick = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 let _ = settings.update(cx, |this, cx| {
-                    this.request(Change::Own(OptionChange::Reasoning(level)), window, cx);
+                    this.request(change.clone(), window, cx);
                 });
             };
             segmented::item(
-                format!("config-reasoning-{}", reasoning_id(level)),
-                level.label(),
-                (level, current),
+                format!("{id}-{}", choice.id),
+                choice.label,
+                (choice.checked, true),
                 (availability != Availability::Disabled).then_some(pick),
                 window,
                 cx,
             )
-            .accessibility_label(format!("Reasoning, {}", level.label()))
+            .accessibility_label(format!("Reasoning, {}", choice.label))
             // Grown from its content, as `segmented::fits` measures.
             .flex_grow(1.)
         })
         .collect();
-    segmented::group("config-reasoning", "Reasoning", items)
+    segmented::group(id, "Reasoning", items)
         .flex_1()
         .min_w_0()
+        .into_any_element()
 }
 
-/// The reasoning levels as a menu, from a button naming the one in use.
-fn reasoning_menu(
-    reasoning: &Choices<ReasoningLevel>,
-    availability: Availability,
-    settings: &WeakEntity<SessionSettings>,
-) -> AnyElement {
-    let current = reasoning.current();
-    let choices = reasoning
-        .available()
-        .iter()
-        .map(|&level| MenuChoice {
-            label: level.label().into(),
-            checked: level == current,
-            change: Change::Own(OptionChange::Reasoning(level)),
-        })
-        .collect();
-    choice_menu(
-        Button::new("config-reasoning")
-            .ghost()
-            .with_size(CHROME)
-            .label(current.label())
-            .accessibility_label("Reasoning"),
-        availability,
-        Anchor::BottomLeft,
-        choices,
-        settings,
-    )
-    .into_any_element()
-}
-
-fn reasoning_id(level: ReasoningLevel) -> &'static str {
+pub(super) fn reasoning_id(level: ReasoningLevel) -> &'static str {
     match level {
         ReasoningLevel::Off => "off",
         ReasoningLevel::Minimal => "minimal",

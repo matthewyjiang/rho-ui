@@ -88,6 +88,17 @@ pub enum ReasoningLevel {
 }
 
 impl ReasoningLevel {
+    /// Every level, lowest first.
+    pub const ALL: [Self; 7] = [
+        Self::Off,
+        Self::Minimal,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Xhigh,
+        Self::Max,
+    ];
+
     /// Label to show in controls.
     pub fn label(self) -> &'static str {
         match self {
@@ -200,6 +211,7 @@ impl fmt::Display for ModelRef {
 pub struct ModelChoice {
     model: ModelRef,
     label: String,
+    reasoning: Option<Vec<ReasoningLevel>>,
 }
 
 impl ModelChoice {
@@ -213,10 +225,24 @@ impl ModelChoice {
         &self.label
     }
 
+    /// The reasoning levels the model takes, lowest first: empty when its
+    /// reasoning can't be set, and `None` when the daemon doesn't say, as
+    /// one before rho-protocol 1.18. A level a newer rho added is left out.
+    pub fn reasoning(&self) -> Option<&[ReasoningLevel]> {
+        self.reasoning.as_deref()
+    }
+
     pub(crate) fn from_wire(choice: &rho_protocol::ModelChoice) -> Self {
+        let reasoning = choice.reasoning.as_ref().map(|levels| {
+            levels
+                .iter()
+                .filter_map(|&level| ReasoningLevel::from_wire(level))
+                .collect()
+        });
         Self {
             model: ModelRef::from_wire(&choice.model),
             label: choice.label.clone(),
+            reasoning,
         }
     }
 }
@@ -389,6 +415,7 @@ pub struct StartedSessionDefaults {
     /// `None` for a runtime a newer daemon knows and this client doesn't.
     runtime: Option<Runtime>,
     model: Option<ModelRef>,
+    reasoning: StartedReasoning,
 }
 
 impl Default for StartedSessionDefaults {
@@ -405,6 +432,16 @@ impl StartedSessionDefaults {
             mode,
             runtime: Some(Runtime::Rho),
             model,
+            reasoning: StartedReasoning::Default,
+        }
+    }
+
+    /// The choice, at reasoning `level` instead.
+    #[must_use]
+    pub fn at(self, level: ReasoningLevel) -> Self {
+        Self {
+            reasoning: StartedReasoning::Chosen(level),
+            ..self
         }
     }
 
@@ -436,14 +473,23 @@ impl StartedSessionDefaults {
         self.model.as_ref()
     }
 
+    /// The reasoning level they open at, where their model takes it.
+    pub fn reasoning(&self) -> StartedReasoning {
+        self.reasoning
+    }
+
     /// Shows `change` in place, before the daemon reports it. A mode
-    /// replaces an unknown one; a model leaves the mode as it is.
+    /// replaces an unknown one; a model or a level leaves the rest as it
+    /// is.
     pub fn apply_change(&mut self, change: &StartedSessionChange) {
         match change {
             StartedSessionChange::PermissionMode(mode) => self.mode = StartedMode::from(*mode),
             StartedSessionChange::Model { runtime, model } => {
                 self.runtime = Some(*runtime);
                 self.model.clone_from(model);
+            }
+            StartedSessionChange::Reasoning(level) => {
+                self.reasoning = StartedReasoning::from(*level);
             }
         }
     }
@@ -462,11 +508,35 @@ impl StartedSessionDefaults {
         let runtime = defaults
             .runtime
             .map_or(Some(Runtime::Rho), Runtime::from_wire);
+        let reasoning = match defaults.reasoning {
+            None => StartedReasoning::Default,
+            Some(level) => ReasoningLevel::from_wire(level)
+                .map_or(StartedReasoning::Unknown, StartedReasoning::Chosen),
+        };
         Self {
             mode,
             runtime,
             model: defaults.model.as_ref().map(ModelRef::from_wire),
+            reasoning,
         }
+    }
+}
+
+/// The reasoning level the sessions a session starts open at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StartedReasoning {
+    /// Not chosen: they take the config's.
+    #[default]
+    Default,
+    /// This level, or the nearest their model takes.
+    Chosen(ReasoningLevel),
+    /// A level a newer daemon knows and this client can't name.
+    Unknown,
+}
+
+impl From<Option<ReasoningLevel>> for StartedReasoning {
+    fn from(level: Option<ReasoningLevel>) -> Self {
+        level.map_or(Self::Default, Self::Chosen)
     }
 }
 
@@ -514,6 +584,10 @@ pub enum StartedSessionChange {
         /// One of its models, or `None` for its default.
         model: Option<ModelRef>,
     },
+    /// Open them at this reasoning level, or the nearest their model
+    /// takes. Takes a daemon that
+    /// [chooses started reasoning](crate::DaemonInfo::chooses_started_reasoning).
+    Reasoning(Option<ReasoningLevel>),
 }
 
 impl StartedSessionChange {
@@ -533,6 +607,9 @@ impl StartedSessionChange {
             Self::Model { runtime, model } => rho_protocol::SessionChange::StartedSessionRuntime {
                 runtime: runtime.to_wire(),
                 model: model.map(ModelRef::into_wire),
+            },
+            Self::Reasoning(level) => rho_protocol::SessionChange::StartedSessionReasoning {
+                level: level.map(ReasoningLevel::to_wire),
             },
         }
     }

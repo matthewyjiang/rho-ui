@@ -1,15 +1,16 @@
-//! What a fake session keeps for the sessions it starts: the mode, runtime
-//! and model a client chose, or a saved choice the daemon can't read, and
+//! What a fake session keeps for the sessions it starts: the mode,
+//! runtime, model and reasoning level a client chose, or a saved choice the daemon can't read, and
 //! the changes to it sent while a turn runs, which wait for that turn's
 //! end.
 
 use rho_protocol::{
     methods::{ModelRef, StartedSessionDefaults},
-    AgentRuntime, ErrorCode, PermissionMode, RpcError, SessionConfigureResponse, SessionEvent,
+    AgentRuntime, ErrorCode, PermissionMode, ReasoningLevel, RpcError, SessionConfigureResponse,
+    SessionEvent,
 };
 use tokio::sync::oneshot;
 
-use super::{model_choices, FakeSession, MODELS};
+use super::FakeSession;
 
 /// Whether the fake daemon lets a client choose the runtime of the sessions
 /// a session starts ([`super::Script::started_runtimes`]).
@@ -43,6 +44,7 @@ impl StartedChoice {
                 permission_mode: Some(PermissionMode::Unknown),
                 runtime: None,
                 model: None,
+                reasoning: None,
             },
         }
     }
@@ -57,6 +59,7 @@ pub(super) enum StartedChange {
         runtime: AgentRuntime,
         model: Option<ModelRef>,
     },
+    Reasoning(Option<ReasoningLevel>),
 }
 
 /// The daemon's answer to a [`StartedChange`].
@@ -101,6 +104,7 @@ impl FakeSession {
             StartedChange::Model { runtime, model } => {
                 self.choose_started_model(runtime, model)?;
             }
+            StartedChange::Reasoning(level) => self.choose_started_reasoning(level)?,
         }
         Ok(SessionConfigureResponse {
             options: self.settings.options(),
@@ -116,20 +120,40 @@ impl FakeSession {
                 "unknown is not a permission mode to start sessions in",
             ));
         }
-        let (runtime, model) = match &self.started {
-            StartedChoice::Chosen(chosen) => (chosen.runtime, chosen.model.clone()),
-            StartedChoice::Unreadable => (None, None),
+        let kept = match &self.started {
+            StartedChoice::Chosen(chosen) => chosen.clone(),
+            StartedChoice::Unreadable => StartedSessionDefaults::default(),
         };
         self.keep_started(StartedSessionDefaults {
             permission_mode: mode,
-            runtime,
-            model,
+            ..kept
         });
         Ok(())
     }
 
+    /// Sets the level the sessions it starts open at, as rho does: refuses
+    /// `unknown`, and any while it keeps a saved choice it can't read.
+    fn choose_started_reasoning(&mut self, level: Option<ReasoningLevel>) -> Result<(), RpcError> {
+        let refuse = |why: &str| Err(RpcError::new(ErrorCode::InvalidParams, why));
+        if level == Some(ReasoningLevel::Unknown) {
+            return refuse("unknown is not a reasoning level to start sessions at");
+        }
+        let StartedChoice::Chosen(chosen) = &self.started else {
+            return refuse(
+                "the saved choice for started sessions can't be read: \
+                 choose their permission mode first",
+            );
+        };
+        let chosen = StartedSessionDefaults {
+            reasoning: level,
+            ..chosen.clone()
+        };
+        self.keep_started(chosen);
+        Ok(())
+    }
+
     /// Sets the runtime the sessions it starts run on, and its model, one
-    /// the session offers on rho's loop; another runtime's was checked
+    /// the session lists on rho's loop; another runtime's was checked
     /// against its list already. Refuses any while it keeps a saved choice
     /// it can't read.
     fn choose_started_model(
@@ -145,7 +169,10 @@ impl FakeSession {
             );
         };
         let offered = |model: &ModelRef| {
-            model_choices(&MODELS)
+            let options = self.settings.options();
+            options
+                .model
+                .available
                 .iter()
                 .any(|choice| choice.model == *model)
         };

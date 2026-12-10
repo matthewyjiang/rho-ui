@@ -38,6 +38,7 @@ fn options() -> WireOptions {
             available: vec![WireModelChoice {
                 model,
                 label: "X".to_owned(),
+                reasoning: None,
             }],
         },
         reasoning: None,

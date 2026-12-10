@@ -102,8 +102,8 @@ pub use mcp_draft::{
 };
 pub use options::{
     Choices, CommandInfo, CommandKind, ModelChoice, ModelOptions, ModelRef, OptionChange,
-    PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedSessionChange,
-    StartedSessionDefaults,
+    PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
+    StartedSessionChange, StartedSessionDefaults,
 };
 pub use process_log::{LogChange, OutputLine, ProcessLog};
 pub use prompt::{
