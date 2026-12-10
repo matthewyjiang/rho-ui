@@ -5,8 +5,9 @@
 //! again on that runtime ([`Pick::Runtime`]). An open session that can
 //! switch runtime (rho 3.17's on rho's loop) lists the others' models too,
 //! whose pick is a model change that hands the session off to that
-//! runtime's agent; in any other, the others list only their heading, with
-//! why ([`Fixed`]). A runtime this machine can't run is greyed out with
+//! runtime's agent, and Antigravity's load while the picker asks for them
+//! ([`Probe`]); in any other, the others list only their heading, with why
+//! ([`Fixed`]). A runtime this machine can't run is greyed out with
 //! the daemon's reason. From an older daemon, the session's own models
 //! alone.
 //!
@@ -85,10 +86,22 @@ pub(super) enum Others {
     /// A draft's session opens again on it ([`Pick::Runtime`]).
     Reopen,
     /// The open session switches to it, as a model change that hands it
-    /// off to that runtime's agent ([`Pick::Model`]).
-    Switch,
+    /// off to that runtime's agent ([`Pick::Model`]); one that lists no
+    /// model to switch to yet says how asking for them goes.
+    Switch(Probe),
     /// The open session's runtime is fixed: its heading alone, saying why.
     Fixed(Fixed),
+}
+
+/// How asking the daemon for Antigravity's models goes, before rho has
+/// listed them ([`awaits_models`]): an open session's picker asks once each
+/// time it opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Probe {
+    /// Under way, or about to be: their headings say they are loading.
+    Asking,
+    /// Asked, and they still list none.
+    Failed,
 }
 
 /// Why an open session's picker lists another runtime by its heading
@@ -216,6 +229,8 @@ enum HeadingState {
     Refused,
     /// The other runtimes are still being listed.
     Loading,
+    /// Its models are being asked for ([`Probe::Asking`]).
+    Asking,
     /// An open session's runtime is fixed, so its models aren't listed.
     Fixed(Fixed),
 }
@@ -380,10 +395,15 @@ impl Catalog {
             // A switch is a model change, which needs a model to name:
             // before the runtime lists its models, there is none.
             let others = match (runtimes.others, info.models()) {
-                (Others::Switch, RuntimeModels::Unlisted) => Others::Fixed(Fixed::NewSessionsOnly),
+                (Others::Switch(probe), _) if awaits_models(info) => {
+                    return unlisted_section(runtime, probe);
+                }
+                (Others::Switch(_), RuntimeModels::Unlisted) => {
+                    Others::Fixed(Fixed::NewSessionsOnly)
+                }
                 (others, _) => others,
             };
-            if others == Others::Switch {
+            if let Others::Switch(_) = others {
                 return other_section(info, &runtimes.rho_models, &self.providers, |model| {
                     model.map(|model| Pick::Model(model.clone()))
                 });
@@ -513,6 +533,35 @@ fn other_section(
         heading: Some(Heading { runtime, state }),
         rows,
         groups,
+    }
+}
+
+/// Whether an open session could switch to the runtime of `info` once the
+/// daemon is asked for its models ([`Probe`]): Antigravity, while this
+/// machine runs it and rho hasn't listed agy's models yet. rho lists every
+/// other runtime's up front.
+pub(super) fn awaits_models(info: &RuntimeInfo) -> bool {
+    info.runtime() == Runtime::Antigravity
+        && matches!(info.models(), RuntimeModels::Unlisted)
+        && info.unavailable().is_none()
+}
+
+/// The section of a runtime that [`awaits_models`]: loading while they are
+/// asked for, else saying they couldn't be listed. rho 3.17 only logs why.
+fn unlisted_section(runtime: Runtime, probe: Probe) -> Section {
+    let (state, rows) = match probe {
+        Probe::Asking => (HeadingState::Asking, Vec::new()),
+        Probe::Failed => (
+            HeadingState::Refused,
+            vec![Row::Reason(
+                format!("Couldn't list {}'s models", runtime.label()).into(),
+            )],
+        ),
+    };
+    Section {
+        heading: Some(Heading { runtime, state }),
+        rows,
+        groups: Vec::new(),
     }
 }
 
@@ -926,13 +975,13 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
                 .child(Spinner::new().small().color(theme.muted_foreground))
                 .into_any_element(),
         ),
-        HeadingState::Fixed(fixed) => Some(
-            Label::new(fixed.note())
+        HeadingState::Asking | HeadingState::Fixed(_) => heading_note(heading.state).map(|note| {
+            Label::new(note)
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .flex_shrink_0()
-                .into_any_element(),
-        ),
+                .into_any_element()
+        }),
     };
     let dim = matches!(
         heading.state,
@@ -968,13 +1017,22 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
     ))
 }
 
-/// What a heading reads as: its runtime's name, and why a fixed one's
-/// models aren't listed.
+/// What a heading says beside its runtime's name, if anything: that its
+/// models are loading, or why a fixed one's aren't listed.
+fn heading_note(state: HeadingState) -> Option<&'static str> {
+    match state {
+        HeadingState::Asking => Some("Loading…"),
+        HeadingState::Fixed(fixed) => Some(fixed.note()),
+        HeadingState::Open | HeadingState::Refused | HeadingState::Loading => None,
+    }
+}
+
+/// What a heading reads as: its runtime's name, and its note.
 fn heading_name(heading: Heading) -> SharedString {
     let runtime = heading.runtime.label();
-    match heading.state {
-        HeadingState::Fixed(fixed) => format!("{runtime} ({})", fixed.note()).into(),
-        HeadingState::Open | HeadingState::Refused | HeadingState::Loading => runtime.into(),
+    match heading_note(heading.state) {
+        Some(note) => format!("{runtime} ({note})").into(),
+        None => runtime.into(),
     }
 }
 

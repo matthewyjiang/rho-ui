@@ -1,9 +1,12 @@
 //! A Rho session that hands off to Claude Code from its model picker, as
 //! rho 3.17 switches one in place (`fake_daemon/model_handoff.rs`): the
 //! picker lists the other runtime's models, the seam the handoff leaves,
-//! a switch picked mid-turn waiting for the turn, and a refused one.
+//! a switch picked mid-turn waiting for the turn, and a refused one; and
+//! Antigravity's models, which rho lists only once asked.
 
-use rho_ui_core::fake_daemon::{runtimes::CLAUDE_PROVIDER, NextHandoff, RuntimeMethods};
+use rho_ui_core::fake_daemon::{
+    runtimes::CLAUDE_PROVIDER, Antigravity, NextHandoff, RuntimeMethods,
+};
 use rho_ui_core::{HandoffState, Runtime};
 
 use super::*;
@@ -45,6 +48,23 @@ fn pick_claude(ui: &mut Harness, name: &str) {
     });
     ui.click(row);
     confirm_switch(ui);
+}
+
+/// Opens the picker on a runtime list it hasn't had, Claude Code's adapter
+/// gone, and waits until it shows it; then opens it again, which lists the
+/// runtimes only once the first list was read, so whatever that list led
+/// the picker to ask the daemon for has gone out.
+fn open_on_a_new_list(ui: &mut Harness) {
+    ui.fake()
+        .install_claude_code(Path::new("/rho-ui-test/no-adapter"));
+    ui.click("config-panel");
+    ui.wait_until("the open's list", |window, _, _| {
+        label_of(window, "model-reason-claude-code").is_some()
+    });
+    let lists = ui.fake().runtime_lists();
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.click("config-panel");
+    ui.wait_for_daemon("the next open's list", |fake| fake.runtime_lists() > lists);
 }
 
 /// Whether the composer's model button names `name`.
@@ -215,12 +235,104 @@ fn a_refused_switch_says_why() {
     ui.shot("refused");
 }
 
+/// Before anything asked agy, Antigravity lists no models: an open Rho
+/// session's picker asks for them as it opens, its heading loading
+/// meanwhile, then lists them to switch to. Once listed, a later open asks
+/// nothing.
+#[test]
+fn antigravity_models_load_when_the_picker_opens() {
+    let script = Script {
+        antigravity: Antigravity::Unlisted,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("runtime-switch-agy-models", script);
+    replied_session(&mut ui);
+    ui.fake().hold(Answers::ModelRefreshes);
+    ui.click("config-panel");
+    ui.wait_for_daemon("the ask for agy's models", |fake| {
+        fake.waiting(Answers::ModelRefreshes) == 1
+    });
+    // Antigravity's section is last, below the list's fold.
+    ui.act(|window, cx| window.input("antigravity", cx));
+    ui.wait_until("Antigravity loading", |window, _, _| {
+        label_of(window, "model-runtime-antigravity").as_deref() == Some("Antigravity (Loading…)")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "model-antigravity/gemini-4-flash")));
+    ui.cx.advance_clock(Duration::from_millis(200));
+    shots(&mut ui, "loading");
+
+    ui.fake().release(Answers::ModelRefreshes);
+    ui.wait_until("Antigravity's models", |window, _, _| {
+        is_usable(window, "model-antigravity/gemini-4-flash")
+            && is_usable(window, "model-antigravity/claude-sonnet-5")
+    });
+    assert_eq!(
+        ui.label("model-runtime-antigravity").as_deref(),
+        Some("Antigravity")
+    );
+    ui.cx.advance_clock(Duration::from_millis(200));
+    shots(&mut ui, "listed");
+
+    // The search goes, for Claude Code's rows.
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+        window.press("escape", cx);
+    });
+    open_on_a_new_list(&mut ui);
+    assert_eq!(
+        ui.fake().model_refreshes(),
+        1,
+        "listed models aren't asked again"
+    );
+}
+
+/// Where agy can't list its models, as signed out, the picker says so
+/// under Antigravity's heading, and asks again on its next open.
+#[test]
+fn antigravity_models_that_cant_be_listed_say_so() {
+    let script = Script {
+        antigravity: Antigravity::ProbeFails,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("runtime-switch-agy-unlisted", script);
+    replied_session(&mut ui);
+    ui.click("config-panel");
+    // Antigravity's section is last, below the list's fold.
+    ui.act(|window, cx| window.input("antigravity", cx));
+    ui.wait_until("Antigravity's reason", |window, _, _| {
+        is_visible(window, "model-reason-antigravity")
+    });
+    assert_eq!(
+        ui.label("model-reason-antigravity").as_deref(),
+        Some("Couldn't list Antigravity's models")
+    );
+    assert_eq!(
+        ui.label("model-runtime-antigravity").as_deref(),
+        Some("Antigravity")
+    );
+    assert_eq!(ui.fake().model_refreshes(), 1);
+    ui.cx.advance_clock(Duration::from_millis(200));
+    shots(&mut ui, "unlisted");
+
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.click("config-panel");
+    ui.wait_for_daemon("a second ask", |fake| fake.model_refreshes() == 2);
+    ui.wait_until("Antigravity's reason again", |window, _, _| {
+        is_visible(window, "model-reason-antigravity")
+    });
+}
+
 /// An open lead stays on rho's loop, whose lead agent runs there alone:
 /// its picker offers no other runtime's models, though its engine could
-/// switch, and their headings say why.
+/// switch, and their headings say why; it asks for none.
 #[test]
 fn an_open_lead_switches_to_no_other_runtime() {
-    let mut ui = Harness::start("runtime-switch-lead", Script::default());
+    let script = Script {
+        antigravity: Antigravity::Unlisted,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("runtime-switch-lead", script);
     ui.fake().set_agent("s1", rho_ui_core::LEAD_AGENT);
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
@@ -241,8 +353,16 @@ fn an_open_lead_switches_to_no_other_runtime() {
         ui.label("model-runtime-claude-code").as_deref(),
         Some("Claude Code (Leads run on Rho)")
     );
+    assert_eq!(
+        ui.label("model-runtime-antigravity").as_deref(),
+        Some("Antigravity (Leads run on Rho)")
+    );
     ui.cx.advance_clock(Duration::from_millis(200));
     shots(&mut ui, "picker");
+
+    ui.act(|window, cx| window.press("escape", cx));
+    open_on_a_new_list(&mut ui);
+    assert_eq!(ui.fake().model_refreshes(), 0, "a lead asks for no models");
 }
 
 /// A daemon before rho 3.17 can't switch an open session's runtime: its
