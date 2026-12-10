@@ -1,9 +1,9 @@
 //! The rules, run over a [`Source`]'s masked text, and the markers that
 //! exempt a line from them.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Range};
 
-use super::source::{header_end, is_ident, matching, split_top, Source};
+use super::source::{is_ident, matching, split_top, Source};
 
 /// One rule of the check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -58,12 +58,17 @@ pub(super) struct Hit {
     pub(super) what: String,
 }
 
-/// The hits in the lines of `source` that `in_test` marks.
-pub(super) fn scan(source: &Source, in_test: &[bool]) -> Vec<Hit> {
+/// The hits in the lines of `source` that `in_test` marks; `fns` are its
+/// functions' bodies, as 1-based inclusive lines.
+pub(super) fn scan(source: &Source, in_test: &[bool], fns: &[(usize, usize)]) -> Vec<Hit> {
     let code = source.masked.as_str();
+    let fns: Vec<Range<usize>> = fns
+        .iter()
+        .map(|(from, to)| source.span(from - 1).start..source.span(to - 1).end)
+        .collect();
     let rules: [(Rule, Vec<(usize, String)>); 3] = [
         (Rule::Sleep, sleeps(code)),
-        (Rule::ElapsedAssert, elapsed_asserts(code)),
+        (Rule::ElapsedAssert, elapsed_asserts(code, &fns)),
         (Rule::ShortDeadline, short_deadlines(code)),
     ];
     let found: BTreeSet<Hit> = rules
@@ -175,7 +180,10 @@ fn sleeps(code: &str) -> Vec<(usize, String)> {
     .flat_map(|needle| {
         calls(code, needle, Dot::Excluded)
             // `async_io::Timer::after(` is one call, reported once.
-            .filter(move |at| !code[at + needle.len()..].starts_with("::"))
+            .filter(move |at| {
+                let rest = &code[at + needle.len()..];
+                !(rest.starts_with("::after(") || rest.starts_with("::at("))
+            })
             .map(move |at| {
                 let name = needle.trim_end_matches('(');
                 (at, format!("`{name}` waits on wall-clock time"))
@@ -186,13 +194,9 @@ fn sleeps(code: &str) -> Vec<(usize, String)> {
 
 /// Assertions that read the clock, or a `let` of the same function that
 /// holds an `.elapsed()`.
-fn elapsed_asserts(code: &str) -> Vec<(usize, String)> {
+fn elapsed_asserts(code: &str, fns: &[Range<usize>]) -> Vec<(usize, String)> {
     let mut found = BTreeSet::new();
-    for body in calls(code, "fn ", Dot::Excluded).filter_map(|at| {
-        let open = header_end(code, at);
-        (code.as_bytes().get(open) == Some(&b'{'))
-            .then(|| open..matching(code, open).unwrap_or(code.len()))
-    }) {
+    for body in fns.iter().cloned() {
         let code_in = &code[body.clone()];
         let timed: Vec<&str> = calls(code_in, "let ", Dot::Excluded)
             .filter_map(|at| {
@@ -310,10 +314,13 @@ mod tests {
     use super::*;
 
     /// The rules hit in `source`, all of it test code, as (rule, line).
+    /// Its functions are what syn finds; a snippet syn can't parse is one.
     fn rules(source: &str) -> Vec<(Rule, usize)> {
+        let fns = super::super::scope::parse("snippet.rs", source)
+            .map_or_else(|_| vec![(1, source.lines().count())], |parsed| parsed.fns);
         let source = Source::new(source.to_owned());
         let in_test = vec![true; source.lines()];
-        scan(&source, &in_test)
+        scan(&source, &in_test, &fns)
             .into_iter()
             .map(|hit| (hit.rule, hit.line))
             .collect()

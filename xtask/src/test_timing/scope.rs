@@ -7,7 +7,13 @@ use std::{
 
 use anyhow::{ensure, Result};
 
-use super::source::{items, split_top, Item, Source};
+use quote::ToTokens as _;
+use syn::{
+    spanned::Spanned,
+    visit::{self, Visit},
+};
+
+use super::source::{split_top, Source};
 
 /// Whether all of `file` (a `/`-separated path) is test code by its name.
 pub(super) fn is_test_file(file: &str) -> bool {
@@ -20,45 +26,188 @@ pub(super) fn is_test_file(file: &str) -> bool {
             .any(|dir| dir == "tests" || dir == "ui_tests")
 }
 
-/// The test lines of each file of `files`, (path, name, source):
+/// What the check needs of a parsed file; lines are 1-based and inclusive.
+pub(super) struct Parsed {
+    /// The items a test-only `cfg` gates, attributes included.
+    gated: Vec<(usize, usize)>,
+    /// Every function's body, for the rules that read one function.
+    pub(super) fns: Vec<(usize, usize)>,
+    /// Its top-level `mod x;` declarations.
+    decls: Vec<Decl>,
+}
+
+/// A top-level `mod x;`.
+struct Decl {
+    test: bool,
+    name: String,
+    path: Option<String>,
+}
+
+/// Parses `raw`, the text of `file`, with syn; an error names the file.
+pub(super) fn parse(file: &str, raw: &str) -> Result<Parsed> {
+    let parsed = syn::parse_file(raw).map_err(|error| {
+        let at = error.span().start();
+        anyhow::anyhow!(
+            "{file}:{}:{}: syn can't parse it: {error}",
+            at.line,
+            at.column + 1
+        )
+    })?;
+    let mut visitor = Visitor {
+        gated: Vec::new(),
+        fns: Vec::new(),
+    };
+    visitor.visit_file(&parsed);
+    let decls = parsed
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Mod(module) if module.content.is_none() => Some(Decl {
+                test: is_test_gated(&module.attrs),
+                name: module.ident.to_string(),
+                path: module.attrs.iter().find_map(path_attr),
+            }),
+            _ => None,
+        })
+        .collect();
+    Ok(Parsed {
+        gated: visitor.gated,
+        fns: visitor.fns,
+        decls,
+    })
+}
+
+struct Visitor {
+    gated: Vec<(usize, usize)>,
+    fns: Vec<(usize, usize)>,
+}
+
+fn lines(span: proc_macro2::Span) -> (usize, usize) {
+    (span.start().line, span.end().line)
+}
+
+impl Visitor {
+    fn gate(&mut self, attrs: &[syn::Attribute], node: &impl Spanned) {
+        if is_test_gated(attrs) {
+            self.gated.push(lines(node.span()));
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Visitor {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        if let Some(attrs) = item_attrs(item) {
+            self.gate(attrs, item);
+        }
+        visit::visit_item(self, item);
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
+        let attrs = match item {
+            syn::ImplItem::Const(item) => &item.attrs,
+            syn::ImplItem::Fn(item) => &item.attrs,
+            syn::ImplItem::Type(item) => &item.attrs,
+            syn::ImplItem::Macro(item) => &item.attrs,
+            _ => &Vec::new(),
+        };
+        self.gate(attrs, item);
+        visit::visit_impl_item(self, item);
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast syn::TraitItem) {
+        let attrs = match item {
+            syn::TraitItem::Const(item) => &item.attrs,
+            syn::TraitItem::Fn(item) => &item.attrs,
+            syn::TraitItem::Type(item) => &item.attrs,
+            syn::TraitItem::Macro(item) => &item.attrs,
+            _ => &Vec::new(),
+        };
+        self.gate(attrs, item);
+        visit::visit_trait_item(self, item);
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.fns.push(lines(item.block.span()));
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.fns.push(lines(item.block.span()));
+        visit::visit_impl_item_fn(self, item);
+    }
+}
+
+fn item_attrs(item: &syn::Item) -> Option<&Vec<syn::Attribute>> {
+    use syn::Item;
+    Some(match item {
+        Item::Const(item) => &item.attrs,
+        Item::Enum(item) => &item.attrs,
+        Item::ExternCrate(item) => &item.attrs,
+        Item::Fn(item) => &item.attrs,
+        Item::ForeignMod(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
+        Item::Macro(item) => &item.attrs,
+        Item::Mod(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Struct(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        Item::TraitAlias(item) => &item.attrs,
+        Item::Type(item) => &item.attrs,
+        Item::Union(item) => &item.attrs,
+        Item::Use(item) => &item.attrs,
+        _ => return None,
+    })
+}
+
+/// An attribute's text, whitespace left out: `#[cfg(all(test,unix))]`.
+fn attr_text(attr: &syn::Attribute) -> String {
+    attr.to_token_stream()
+        .to_string()
+        .split_whitespace()
+        .collect()
+}
+
+fn path_attr(attr: &syn::Attribute) -> Option<String> {
+    let text = attr_text(attr);
+    let rest = text.strip_prefix("#[path=\"")?;
+    rest.split_once('"').map(|(path, _)| path.to_owned())
+}
+
+/// The test lines of each file of `files`, (path, name, source, parsed):
 /// all of a test file, which is one [`is_test_file`] names or a test-gated
-/// `mod x;` (or a test file's `mod x;`) leads to, and the bodies of the
-/// test-gated items of the others.
-pub(super) fn test_lines(files: &[(PathBuf, String, Source)]) -> Result<Vec<Vec<bool>>> {
+/// `mod x;` (or a test file's `mod x;`) leads to, and the test-gated items
+/// of the others.
+pub(super) fn test_lines(files: &[(PathBuf, String, Source, Parsed)]) -> Result<Vec<Vec<bool>>> {
     let index: BTreeMap<PathBuf, usize> = files
         .iter()
         .enumerate()
         .map(|(i, (path, ..))| (normalize(path), i))
         .collect();
-    let items: Vec<Vec<Item>> = files.iter().map(|(.., source)| items(source)).collect();
     let mut whole: BTreeSet<usize> = files
         .iter()
         .enumerate()
-        .filter(|(_, (_, name, _))| is_test_file(name))
+        .filter(|(_, (_, name, ..))| is_test_file(name))
         .map(|(i, _)| i)
         .collect();
     // Each file once as a test file, once for its test-gated `mod x;`.
     let mut followed: BTreeSet<(usize, bool)> = BTreeSet::new();
     loop {
         let mut found = Vec::new();
-        for (i, (path, ..)) in files.iter().enumerate() {
+        for (i, (path, _, _, parsed)) in files.iter().enumerate() {
             let all = whole.contains(&i);
             if !followed.insert((i, all)) {
                 continue;
             }
-            for item in &items[i] {
-                let declared = item.top && item.body.is_none() && item.module.is_some();
-                if declared && (all || is_test_gated(item)) {
-                    let target = normalize(&resolve(path, item)?);
-                    let target = *index.get(&target).ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "{}: `mod` names {}, outside crates/",
-                            path.display(),
-                            target.display()
-                        )
-                    })?;
-                    found.push(target);
-                }
+            for decl in parsed.decls.iter().filter(|decl| all || decl.test) {
+                let target = normalize(&resolve(path, decl)?);
+                let target = *index.get(&target).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{}: `mod` names {}, outside crates/",
+                        path.display(),
+                        target.display()
+                    )
+                })?;
+                found.push(target);
             }
         }
         let before = whole.len();
@@ -70,12 +219,11 @@ pub(super) fn test_lines(files: &[(PathBuf, String, Source)]) -> Result<Vec<Vec<
     Ok(files
         .iter()
         .enumerate()
-        .map(|(i, (.., source))| {
+        .map(|(i, (_, _, source, parsed))| {
             let mut lines = vec![whole.contains(&i); source.lines()];
-            for item in items[i].iter().filter(|item| is_test_gated(item)) {
-                if let Some(body) = &item.body {
-                    lines[source.line_of(body.start)..=source.line_of(body.end)].fill(true);
-                }
+            for (from, to) in &parsed.gated {
+                let end = (*to).min(lines.len());
+                lines[from - 1..end].fill(true);
             }
             lines
         })
@@ -97,8 +245,8 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-fn is_test_gated(item: &Item) -> bool {
-    item.attrs.iter().any(|attr| {
+fn is_test_gated(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().map(attr_text).any(|attr| {
         attr.strip_prefix("#[cfg(")
             .and_then(|rest| rest.strip_suffix(")]"))
             .is_some_and(test_only)
@@ -124,11 +272,11 @@ fn test_only(predicate: &str) -> bool {
         || terms("any").is_some_and(|terms| terms.into_iter().all(test_term))
 }
 
-/// The file the `mod x;` `item`, declared in `file`, names; an error when
+/// The file the `mod x;` `decl`, declared in `file`, names; an error when
 /// there is none.
-fn resolve(file: &Path, item: &Item) -> Result<PathBuf> {
+fn resolve(file: &Path, decl: &Decl) -> Result<PathBuf> {
     let dir = file.parent().unwrap_or(Path::new(""));
-    if let Some(path) = item.path() {
+    if let Some(path) = &decl.path {
         let path = dir.join(path);
         ensure!(
             path.is_file(),
@@ -138,7 +286,7 @@ fn resolve(file: &Path, item: &Item) -> Result<PathBuf> {
         );
         return Ok(path);
     }
-    let name = item.module.as_deref().unwrap_or_default();
+    let name = &decl.name;
     // A crate root, or an integration test's, declares modules beside it.
     let root = matches!(
         file.file_name().and_then(|name| name.to_str()),

@@ -1,7 +1,8 @@
 //! `cargo xtask check-test-timing`: fails on test code that synchronizes
 //! on wall-clock time, the source of most CI flakes.
 //!
-//! Test code ([`scope`]) is: files named `*_tests.rs`, `tests.rs` or
+//! Test code ([`scope`], found by parsing each file with syn; one that
+//! doesn't parse fails the check) is: files named `*_tests.rs`, `tests.rs` or
 //! `test_support*`, files under a `tests/` or `ui_tests/` directory, the
 //! items a test-only `cfg` gates (`test` or `feature = "test-support"`,
 //! alone, in an `all(..)`, or making up an `any(..)`), the file a gated
@@ -13,7 +14,7 @@
 //!
 //! Known gaps: `duration_since` or subtraction on real instants;
 //! `park_timeout`, `wait_timeout`, `timeout_at` and `interval`; C strings
-//! (`cr"…"`); a deadline held in a `let`, or in a const of another file.
+//! (`cr"…"`) in the masked text; a deadline held in a `let`, or in a const of another file.
 
 mod rules;
 mod scope;
@@ -85,7 +86,8 @@ fn run(root: &Path) -> Result<Report> {
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            Ok((path, name, Source::new(raw)))
+            let parsed = scope::parse(&name, &raw)?;
+            Ok((path, name, Source::new(raw), parsed))
         })
         .collect::<Result<Vec<_>>>()?;
     let in_test = scope::test_lines(&files)?;
@@ -95,14 +97,14 @@ fn run(root: &Path) -> Result<Report> {
         test_files: 0,
         test_lines: 0,
     };
-    for ((_, name, source), in_test) in files.iter().zip(&in_test) {
+    for ((_, name, source, parsed), in_test) in files.iter().zip(&in_test) {
         let lines = in_test.iter().filter(|line| **line).count();
         if lines > 0 {
             report.test_files += 1;
             report.test_lines += lines;
         }
         report.hits.extend(
-            scan(source, in_test)
+            scan(source, in_test, &parsed.fns)
                 .into_iter()
                 .map(|hit| (name.clone(), hit)),
         );
@@ -202,16 +204,34 @@ fn arms(x: u8) {
 }
 #[cfg(test)]
 fn png(rgba: [u8; 4]) { std::thread::sleep(D); }
+struct R { name: &'static str, cb: fn(u8) }
+const BIG: usize = 1 << 20;
+fn spawn() { run(async move |cx| cx.go().await); }
+#[cfg(test)]
+mod late { fn l() { std::thread::sleep(D); } }
+#[cfg(test)]
+macro_rules! m { () => { std::thread::sleep(D) }; }
+#[cfg(test)]
+mod drifted;
 ";
         let lib_rs = "crates/x/src/lib.rs".to_owned();
         assert_eq!(
-            flagged("items", &[("crates/x/src/lib.rs", lib)]),
+            flagged(
+                "items",
+                &[
+                    ("crates/x/src/lib.rs", lib),
+                    ("crates/x/src/drifted.rs", SLEEP)
+                ]
+            ),
             [
+                ("crates/x/src/drifted.rs".to_owned(), 1),
                 (lib_rs.clone(), 9),
                 (lib_rs.clone(), 16),
                 (lib_rs.clone(), 17),
                 (lib_rs.clone(), 23),
-                (lib_rs, 38)
+                (lib_rs.clone(), 38),
+                (lib_rs.clone(), 43),
+                (lib_rs, 45),
             ]
         );
     }
@@ -247,6 +267,22 @@ fn png(rgba: [u8; 4]) { std::thread::sleep(D); }
                 "crates/x/src/other_name.rs"
             ]
         );
+    }
+
+    /// A file syn can't parse fails the run, named, rather than going
+    /// unread.
+    #[test]
+    fn a_file_that_does_not_parse_fails() {
+        let root = tree(
+            "unparsed",
+            &[
+                ("crates/x/src/lib.rs", "fn a( {}\n"),
+                ("crates/x/tests/t.rs", SLEEP),
+            ],
+        );
+        let ran = run(&root);
+        fs::remove_dir_all(&root).expect("cleans up");
+        assert!(ran.is_err_and(|error| error.to_string().contains("crates/x/src/lib.rs:1")));
     }
 
     /// Reading no test code fails rather than passing.

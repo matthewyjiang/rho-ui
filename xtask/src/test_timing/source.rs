@@ -66,15 +66,6 @@ impl Source {
             .collect();
         (texts, alone && !on.is_empty())
     }
-
-    /// `raw[range]` with comments left out.
-    fn uncommented(&self, range: Range<usize>) -> String {
-        range
-            .filter(|at| !self.comments.iter().any(|c| c.contains(at)))
-            .map(|at| self.raw.as_bytes()[at])
-            .map(char::from)
-            .collect()
-    }
 }
 
 /// `source` with every comment, string, raw string and char literal turned
@@ -214,139 +205,6 @@ pub(super) fn split_top(list: &str) -> Vec<&str> {
     parts
 }
 
-/// An item that has outer attributes, as far as the check cares.
-pub(super) struct Item {
-    /// Its attributes, comments and whitespace left out:
-    /// `#[cfg(all(test,unix))]`.
-    pub(super) attrs: Vec<String>,
-    /// The name of a `mod`.
-    pub(super) module: Option<String>,
-    /// Its body, `{` to `}`; none for `mod x;`.
-    pub(super) body: Option<Range<usize>>,
-    /// At the top level of the file, not inside another item.
-    pub(super) top: bool,
-}
-
-impl Item {
-    /// Its `#[path = ".."]`.
-    pub(super) fn path(&self) -> Option<&str> {
-        self.attrs.iter().find_map(|attr| {
-            attr.strip_prefix("#[path=\"")?
-                .split_once('"')
-                .map(|(path, _)| path)
-        })
-    }
-}
-
-/// Every item in `source` that has outer attributes, and every `mod`.
-pub(super) fn items(source: &Source) -> Vec<Item> {
-    let code = source.masked.as_bytes();
-    let mut items = Vec::new();
-    let mut attrs = Vec::new();
-    let mut depth = 0_i64;
-    let mut at = 0;
-    while at < code.len() {
-        let byte = code[at];
-        if byte.is_ascii_whitespace() {
-            at += 1;
-            continue;
-        }
-        if code[at..].starts_with(b"#[") || code[at..].starts_with(b"#![") {
-            let open = at + if code[at + 1] == b'!' { 2 } else { 1 };
-            let close = matching(&source.masked, open).unwrap_or(code.len() - 1);
-            if open == at + 1 {
-                let attr: String = source.uncommented(at..close + 1);
-                attrs.push(attr.split_whitespace().collect());
-            }
-            at = close + 1;
-            continue;
-        }
-        if is_ident(byte) && !(at > 0 && is_ident(code[at - 1])) {
-            let rest = strip_visibility(&source.masked[at..]);
-            let word = |text: &str| -> String {
-                text.bytes()
-                    .take_while(|b| is_ident(*b))
-                    .map(char::from)
-                    .collect()
-            };
-            let keyword = word(rest);
-            if ITEM_KEYWORDS.contains(&keyword.as_str()) {
-                let module = (keyword == "mod").then(|| word(rest["mod".len()..].trim_start()));
-                let end = header_end(&source.masked, at);
-                let body = (code.get(end) == Some(&b'{'))
-                    .then(|| end..matching(&source.masked, end).unwrap_or(code.len() - 1));
-                if module.is_some() || !attrs.is_empty() {
-                    items.push(Item {
-                        attrs: std::mem::take(&mut attrs),
-                        module,
-                        body,
-                        top: depth == 0,
-                    });
-                }
-                attrs.clear();
-                // On to the `{` of its body, to read the items in it, or
-                // past its `;`.
-                at = if code.get(end) == Some(&b'{') {
-                    end
-                } else {
-                    end + 1
-                };
-                continue;
-            }
-        }
-        attrs.clear();
-        match byte {
-            b'{' => depth += 1,
-            b'}' => depth -= 1,
-            _ => {}
-        }
-        at += 1;
-        while at < code.len() && is_ident(code[at]) && is_ident(code[at - 1]) {
-            at += 1;
-        }
-    }
-    items
-}
-
-/// The words an item starts with, after its visibility.
-const ITEM_KEYWORDS: [&str; 13] = [
-    "mod", "fn", "impl", "struct", "enum", "trait", "const", "static", "type", "use", "unsafe",
-    "async", "extern",
-];
-
-/// The offset of the `{` or `;` that ends the header starting at `from` in
-/// masked text, outside its `(..)`, `[..]` and `<..>`; the text's end if
-/// none does.
-pub(super) fn header_end(masked: &str, from: usize) -> usize {
-    let code = masked.as_bytes();
-    let mut angle = 0_usize;
-    let mut at = from;
-    while at < code.len() {
-        match code[at] {
-            b'(' | b'[' => {
-                at = matching(masked, at).unwrap_or(code.len());
-            }
-            b'<' => angle += 1,
-            b'>' if code[at - 1] != b'-' => angle = angle.saturating_sub(1),
-            b'{' | b';' if angle == 0 => return at,
-            _ => {}
-        }
-        at += 1;
-    }
-    code.len()
-}
-
-fn strip_visibility(code: &str) -> &str {
-    let Some(rest) = code.strip_prefix("pub") else {
-        return code;
-    };
-    let rest = rest.trim_start();
-    match rest.strip_prefix('(').and_then(|rest| rest.split_once(')')) {
-        Some((_, rest)) => rest.trim_start(),
-        None => rest,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,37 +232,5 @@ mod tests {
             assert_eq!(kept(source), want, "{source}");
             assert_eq!(mask(source).0.len(), source.len(), "{source}");
         }
-    }
-
-    /// An attribute is read whole, however it wraps, and belongs to the
-    /// item after it.
-    #[test]
-    fn attributes_attach_to_the_next_item() {
-        let source = Source::new(
-            "#[cfg(test)]\n#[expect(\n    clippy::x,\n    reason = \"y\"\n)]\nmod tests {\n}\n\
-             #[cfg(all(\n    test,\n    unix\n))]\nmod b { }\n#[cfg(test)] mod t { fn f() {} }\nmod c;\n"
-                .to_owned(),
-        );
-        let found: Vec<(Vec<String>, Option<String>, bool)> = items(&source)
-            .into_iter()
-            .map(|item| (item.attrs, item.module, item.body.is_some()))
-            .collect();
-        let module = |name: &str| Some(name.to_owned());
-        assert_eq!(
-            found,
-            [
-                (
-                    vec![
-                        "#[cfg(test)]".to_owned(),
-                        "#[expect(clippy::x,reason=\"y\")]".to_owned()
-                    ],
-                    module("tests"),
-                    true
-                ),
-                (vec!["#[cfg(all(test,unix))]".to_owned()], module("b"), true),
-                (vec!["#[cfg(test)]".to_owned()], module("t"), true),
-                (vec![], module("c"), false),
-            ]
-        );
     }
 }
