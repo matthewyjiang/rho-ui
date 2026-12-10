@@ -24,7 +24,7 @@ use gpui_kit::{
     Styled as _, TextRun, Window,
 };
 
-use crate::design::CHROME;
+use crate::design::{CHROME, DISABLED_OPACITY};
 use crate::motion;
 
 /// How Kit sizes a toggle of [`CHROME`] size, which an item is drawn as.
@@ -113,8 +113,8 @@ pub(crate) fn group(
 /// assistive technology unless the caller names it again, checked when it
 /// is the group's `current`. A click, an arrow key landing on it, or Space
 /// picks it, through `pick`, which is told how; `pick` is `None` while the
-/// group takes no change. It does nothing while it is the choice. While the group's
-/// selection moves, its fill and label fade between the two
+/// group takes no change, which dims it. It does nothing while
+/// it is the choice. While the group's selection moves, its fill and label fade between the two
 /// ([`motion::selection`]).
 pub(crate) fn item<T: PartialEq>(
     id: impl Into<SharedString>,
@@ -134,10 +134,9 @@ pub(crate) fn item<T: PartialEq>(
         .disabled(pick.is_none())
         .accessibility_label(label.clone())
         .child(label);
-    let look = match (checked, &pick) {
-        (true, _) => Look::Checked,
-        (false, Some(_)) => Look::Pickable,
-        (false, None) => Look::Still,
+    let look = Look {
+        checked,
+        takes_change: pick.is_some(),
     };
     let radio = outline_toggle(radio, look, shown, cx);
     match pick {
@@ -148,15 +147,13 @@ pub(crate) fn item<T: PartialEq>(
     }
 }
 
-/// How an item draws at rest.
-#[derive(Clone, Copy, PartialEq)]
-enum Look {
-    /// The choice: lit.
-    Checked,
-    /// Another the group can pick: lit while hovered.
-    Pickable,
-    /// Another, while the group takes no change.
-    Still,
+/// How an item draws at rest: lit when it is the choice, or else while
+/// hovered if its group takes a change; dimmed, either way, while the
+/// group takes none.
+#[derive(Clone, Copy)]
+struct Look {
+    checked: bool,
+    takes_change: bool,
 }
 
 /// `radio` drawn as Kit's outline toggle of [`CHROME`] size, as `look`
@@ -180,14 +177,14 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
         .border_1()
         .border_color(theme.border)
         .bg(theme.tokens.background)
-        .when(look == Look::Checked, |this| {
+        .when(look.checked, |this| {
             this.bg(theme.tokens.accent)
                 .text_color(theme.accent_foreground)
         })
         // Registered always, as Kit's toggle does: GPUI refreshes a hover
         // only while one is set.
         .hover(|this| {
-            if look != Look::Pickable {
+            if look.checked || !look.takes_change {
                 return this;
             }
             this.bg(theme.tokens.accent)
@@ -215,6 +212,7 @@ fn outline_toggle(radio: Radio, look: Look, shown: Option<f32>, cx: &App) -> Rad
                 inset: true,
             }])
         })
+        .when(!look.takes_change, |this| this.opacity(DISABLED_OPACITY))
 }
 
 /// Whether items labelled `labels` fit side by side in `room` at their

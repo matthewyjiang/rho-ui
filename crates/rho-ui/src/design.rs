@@ -162,6 +162,12 @@ pub(crate) fn floating_button(cx: &App) -> StyleRefinement {
 /// its text still reads at full contrast's 80%.
 pub(crate) const HOVER_OPACITY: f32 = 0.8;
 
+/// What a control that takes no change fades to, where Kit's disabled
+/// state only stops clicks: half, the alpha Kit gives a disabled outline
+/// button's, radio's or switch's colors (gpui-component 0.12.0's
+/// `button/button.rs` `disabled`, `radio.rs`, `switch.rs`).
+pub(crate) const DISABLED_OPACITY: f32 = 0.5;
+
 /// A pill: a tag, chip or mark that names something in a line (a
 /// machine, a pull request and its state, a filter, a status). Every pill
 /// has one height, corner, text size, padding, gap and icon size, whether

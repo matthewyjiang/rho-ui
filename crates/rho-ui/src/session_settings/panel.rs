@@ -26,7 +26,7 @@ use rho_ui_core::{Choices, Kind, OptionChange, ReasoningLevel, SessionOptions};
 use super::model_list::ModelList;
 use super::started::{self, Applies, Shown};
 use super::{choice_menu, Availability, Change, MenuChoice, Picking, SessionSettings};
-use crate::design::{space, CHROME};
+use crate::design::{space, CHROME, DISABLED_OPACITY};
 use crate::segmented;
 
 /// The width of the settings panel, which the list fills, when the window
@@ -118,6 +118,28 @@ pub(super) fn content_width(window: &Window) -> Pixels {
     PANEL_WIDTH.to_pixels(rem).min(room) - (PANEL_INSET * 2.).to_pixels(rem)
 }
 
+/// Whether the session's reasoning and fast mode take a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Band {
+    Open,
+    /// The session takes no change now.
+    Off,
+    /// A switch of the model waits, whose answer says what the new model
+    /// offers: they take one once it is done, and say so.
+    AfterSwitch,
+}
+
+impl Band {
+    /// Whether its controls take a change: none while a switch waits, as
+    /// none while the session takes no change.
+    fn availability(self) -> Availability {
+        match self {
+            Self::Open => Availability::Enabled,
+            Self::Off | Self::AfterSwitch => Availability::Disabled,
+        }
+    }
+}
+
 /// What the panel shows besides the list, read from the settings as the
 /// panel button renders.
 pub(super) struct Panel {
@@ -129,8 +151,7 @@ pub(super) struct Panel {
     pub(super) kind: Kind,
     pub(super) applies: Applies,
     pub(super) availability: Availability,
-    /// Whether the session's reasoning and fast mode take a change.
-    pub(super) band: Availability,
+    pub(super) band: Band,
     /// The session's runtime sets its model's reasoning and fast mode
     /// itself, as Claude Code and Antigravity do: no band for them.
     pub(super) sets_own_reasoning: bool,
@@ -264,7 +285,7 @@ fn scope_switch(
 /// ([`segmented::fits`]).
 fn own_band(
     options: &SessionOptions,
-    availability: Availability,
+    band: Band,
     settings: &WeakEntity<SessionSettings>,
     width: Pixels,
     window: &mut Window,
@@ -275,6 +296,7 @@ fn own_band(
     if reasoning.is_none() && fast_mode.is_none() {
         return None;
     }
+    let availability = band.availability();
     let disabled = availability == Availability::Disabled;
     let fast_toggle = fast_mode.map(|on| {
         let settings = settings.clone();
@@ -286,6 +308,9 @@ fn own_band(
             .tooltip("Fast mode")
             .checked(on)
             .disabled(disabled)
+            // Kit's toggle doesn't dim when disabled (gpui-component
+            // 0.12.0's `button/toggle.rs`).
+            .when(disabled, |toggle| toggle.opacity(DISABLED_OPACITY))
             .on_click(move |on: &bool, window, cx| {
                 let _ = settings.update(cx, |this, cx| {
                     this.request(Change::Own(OptionChange::FastMode(*on)), window, cx);
@@ -318,6 +343,13 @@ fn own_band(
                     .children(levels)
                     .children(fast_toggle.map(Styled::ml_auto)),
             )
+            .when(band == Band::AfterSwitch, |this| {
+                this.child(started::note(
+                    "config-band-waiting",
+                    "Set after the switch.",
+                    cx.theme().muted_foreground,
+                ))
+            })
             .into_any_element(),
     )
 }

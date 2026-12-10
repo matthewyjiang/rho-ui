@@ -61,7 +61,7 @@ use super::groups::{Group, ModelGroups, Side};
 use super::panel::{content_width, PANEL_INSET};
 use super::providers::{ProviderLabel, ProviderNames};
 use super::{Availability, SessionSettings};
-use crate::design::{space, LIST_ROW, TOOL};
+use crate::design::{space, DISABLED_OPACITY, LIST_ROW, TOOL};
 use crate::logos;
 use crate::model_refresh::{sentence, ModelRefresh};
 use crate::session_list::contains_ignore_case;
@@ -1450,7 +1450,7 @@ impl ListDelegate for ModelList {
                 .check_icon(IconName::Check)
                 .confirmed(checked)
                 .disabled(locked)
-                .when(locked, |item| item.opacity(0.5))
+                .when(locked, |item| item.opacity(DISABLED_OPACITY))
                 .accessibility_label(resolves_to.as_ref().map_or_else(
                     || SharedString::from("Default"),
                     |name| format!("Default · {name}").into(),
@@ -1482,7 +1482,7 @@ impl ListDelegate for ModelList {
                     .disabled(disabled)
                     .accessibility_label(label.clone())
                     // Kit's disabled row only stops clicks: it greys out here.
-                    .when(disabled, |item| item.opacity(0.5))
+                    .when(disabled, |item| item.opacity(DISABLED_OPACITY))
                     .child(lane(None, Label::new(label.clone()).truncate()))
             }
         };
