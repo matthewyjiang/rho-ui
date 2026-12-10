@@ -259,9 +259,9 @@ impl ProviderSource {
     }
 }
 
-/// How far the panel has got asking the daemon for Antigravity's models
-/// ([`SessionSettings::ask_models`]): once per connection, or again as the
-/// user refreshes the model lists, never twice at once.
+/// How far this session's picker has got asking the daemon for
+/// Antigravity's models ([`SessionSettings::ask_models`]): once per
+/// connection, never twice at once. A refresh of the model lists asks too.
 enum ModelAsk {
     /// Not on this connection.
     Unasked,
@@ -401,10 +401,12 @@ impl SessionSettings {
 
     /// Asks the daemon for Antigravity's models where the open panel could
     /// switch the session to it but rho hasn't listed them yet
-    /// ([`awaits_models`]), after the open's own runtime list. It asks once
-    /// per connection: rho 3.17 asks agy only in a full `rho/model/refresh`,
-    /// which fetches every provider's lists again too, and only logs a
-    /// probe that fails. Once agy has listed them, rho keeps them.
+    /// ([`awaits_models`]), then lists the runtimes again; if they are
+    /// still unlisted, they couldn't be. It asks after an open's own runtime
+    /// list, once per connection of this session's picker: rho 3.17 asks
+    /// agy only in a full `rho/model/refresh`, which fetches every
+    /// provider's lists again too, and only logs a probe that fails. Once
+    /// agy has listed them, rho keeps them.
     fn ask_models(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let own = self.runtime();
         let unlisted = match &self.runtimes {
@@ -421,29 +423,15 @@ impl SessionSettings {
         if !wanted {
             return;
         }
-        // A refresh refused leaves them unlisted, as a failed probe does.
-        self.refresh_and_list(|_, _, _| {}, window, cx);
-    }
-
-    /// Has the daemon fetch every model list again, which asks agy for
-    /// Antigravity's models, then lists the runtimes again; `done` takes
-    /// how the fetches went. Antigravity's heading loads meanwhile, and if
-    /// its models are still unlisted after, they couldn't be.
-    fn refresh_and_list(
-        &mut self,
-        done: impl FnOnce(&mut Self, ModelRefresh, &mut Context<'_, Self>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
         let daemon = self.daemon.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let refreshed = ModelRefresh::finish(daemon.refresh_models()).await;
+            // A refresh refused leaves them unlisted, as a failed probe does.
+            let _ = daemon.refresh_models().await;
             let fetched = Fetched::read(&daemon).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.asked_models = ModelAsk::Asked;
                 this.show_runtimes(fetched, window, cx);
                 this.show_catalog(window, cx);
-                done(this, refreshed, cx);
             });
         });
         self.asked_models = ModelAsk::Asking { _task: task };
@@ -880,9 +868,13 @@ impl SessionSettings {
     /// Sends changes to `daemon` from now on, as once the session's
     /// machine connected again.
     pub(crate) fn set_daemon(&mut self, daemon: Daemon) {
+        // Antigravity's models are asked for once per connection: a session
+        // followed again on the same one keeps what its ask found.
+        if !daemon.is_same_connection(&self.daemon) {
+            self.asked_models = ModelAsk::Unasked;
+        }
         self.daemon = daemon;
         self.runtimes_task = None;
-        self.asked_models = ModelAsk::Unasked;
         if self.runtimes == RuntimeList::Unsupported {
             self.runtimes = RuntimeList::Unasked;
         }
@@ -1018,13 +1010,20 @@ impl SessionSettings {
             })
         };
         set_refresh(&list, refresh(ModelRefresh::Running), cx);
-        // It asks agy too, as the user's retry once an ask couldn't list
-        // Antigravity's models.
-        self.refresh_and_list(
-            move |_, done, cx| set_refresh(&list, refresh(done), cx),
-            window,
-            cx,
-        );
+        // A full refresh asks agy too, so no ask need follow it: it is the
+        // user's retry once one couldn't list Antigravity's models.
+        if matches!(self.asked_models, ModelAsk::Unasked) {
+            self.asked_models = ModelAsk::Asked;
+        }
+        let daemon = self.daemon.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let done = ModelRefresh::finish(daemon.refresh_models()).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                set_refresh(&list, refresh(done), cx);
+                this.list_runtimes(window, cx);
+            });
+        })
+        .detach();
     }
 
     /// Makes the controls for the sessions this one starts show `defaults`,

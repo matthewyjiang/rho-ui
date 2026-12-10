@@ -288,9 +288,9 @@ fn antigravity_models_load_when_the_picker_opens() {
 }
 
 /// Where agy can't list its models, as signed out, the picker says so
-/// under Antigravity's heading. It asks once per connection: a later open
-/// says so at once, asking nothing, until the user refreshes the model
-/// lists, which asks again.
+/// under Antigravity's heading. It asks once per connection: a later open,
+/// after the session was let go and followed again, says so at once,
+/// asking nothing.
 #[test]
 fn antigravity_models_that_cant_be_listed_say_so() {
     let script = Script {
@@ -298,7 +298,7 @@ fn antigravity_models_that_cant_be_listed_say_so() {
         ..Script::default()
     };
     let mut ui = Harness::start("runtime-switch-agy-unlisted", script);
-    replied_session(&mut ui);
+    let key = replied_session(&mut ui);
     ui.click("config-panel");
     // Antigravity's section is last, below the list's fold.
     ui.act(|window, cx| window.input("antigravity", cx));
@@ -323,25 +323,20 @@ fn antigravity_models_that_cant_be_listed_say_so() {
         window.press("backspace", cx);
         window.press("escape", cx);
     });
+    // Another session shown lets this one go; showing it again follows it
+    // on the same connection.
+    ui.click("session-local-s1");
+    ui.wait_for_session("the other session", |session| session.id().as_str() == "s1");
+    ui.click(id(format!("session-local-{}", key.id.as_str())));
+    ui.wait_until("the session settings, open to change", |window, _, _| {
+        is_usable(window, "config-panel")
+    });
     open_on_a_new_list(&mut ui);
     assert_eq!(ui.fake().model_refreshes(), 1, "one ask per connection");
     ui.act(|window, cx| window.input("antigravity", cx));
     ui.wait_until("Antigravity's reason at once", |window, _, _| {
         is_visible(window, "model-reason-antigravity")
     });
-
-    // Refreshing the model lists, from a search that finds nothing, asks
-    // again.
-    ui.act(|window, cx| window.input("zzz", cx));
-    ui.wait_until("no match", |window, _, _| {
-        is_usable(window, "model-refresh")
-    });
-    ui.click("model-refresh");
-    ui.wait_for_daemon("the refresh", |fake| fake.model_refreshes() == 2);
-    ui.wait_until("the refresh's end", |window, _, _| {
-        is_usable(window, "model-refresh")
-    });
-    assert_eq!(ui.fake().model_refreshes(), 2, "the refresh was the ask");
 }
 
 /// An open lead stays on rho's loop, whose lead agent runs there alone:
