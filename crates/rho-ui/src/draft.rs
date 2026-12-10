@@ -722,6 +722,8 @@ impl DraftView {
             SettingsEvent::Runtime { runtime, model } => {
                 self.move_to_runtime(*runtime, model.clone(), window, cx);
             }
+            // A draft's session runs no turn, so holds no switch.
+            SettingsEvent::Settled => {}
         }
         cx.notify();
     }
@@ -859,7 +861,7 @@ fn show_open(
     settings.update(cx, |settings, cx| {
         settings.sync(session.options(), window, cx);
         settings.set_engine(session.engine(), window, cx);
-        settings.set_agent(session.agent(), cx);
+        settings.set_agent(session.agent(), window, cx);
         settings.sync_started(session.started_session_defaults(), window, cx);
     });
     let attach_refused = session

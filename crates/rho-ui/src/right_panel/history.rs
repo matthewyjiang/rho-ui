@@ -302,7 +302,7 @@ impl HistorySurface {
         let title = if open { whole(row) } else { None }.unwrap_or_else(|| {
             let view = self.view.upgrade();
             let labels = view.as_ref().map(|view| view.read(cx).model_labels());
-            title(row, labels.unwrap_or(ModelLabels::new(None)))
+            title(row, labels.unwrap_or(ModelLabels::new(None, &[])))
         });
         let age = row
             .wire()

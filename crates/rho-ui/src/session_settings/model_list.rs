@@ -2,10 +2,13 @@
 //! (`rho/runtime/list`, rho 3.10), one list grouped by runtime: rho's own
 //! models under their providers, then each other runtime's. In a new
 //! session's draft, a model of another runtime opens the draft's session
-//! again on that runtime ([`Pick::Runtime`]); once a session runs, its
-//! runtime is fixed, and the others list only their heading, for new
-//! sessions only. A runtime this machine can't run is greyed out with the
-//! daemon's reason. From an older daemon, the session's own models alone.
+//! again on that runtime ([`Pick::Runtime`]). An open session that can
+//! switch runtime (rho 3.17's on rho's loop) lists the others' models too,
+//! whose pick is a model change that hands the session off to that
+//! runtime's agent; in any other, the others list only their heading, for
+//! new sessions only. A runtime this machine can't run is greyed out with
+//! the daemon's reason. From an older daemon, the session's own models
+//! alone.
 //!
 //! The same list picks the model of the sessions a session starts
 //! ([`Target::Started`]): `Default`, which leaves them on the config's
@@ -67,18 +70,33 @@ use crate::session_list::contains_ignore_case;
 pub(crate) enum Scope {
     /// A new session's draft, whose runtime a model of another changes.
     Draft,
-    /// An open session, whose runtime is fixed.
+    /// An open session, whose runtime is fixed unless its engine can
+    /// switch it ([`Others`]).
     Session,
     /// A lead's draft: rho's lead agent runs on rho's own loop alone, so
     /// the list offers its own models and no other runtime. An open lead's
-    /// runtime is fixed, as any open session's is.
+    /// runtime stays fixed for the same reason, whatever its engine can do.
     Lead,
+}
+
+/// What the list does with a runtime other than the session's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Others {
+    /// A draft's session opens again on it ([`Pick::Runtime`]).
+    Reopen,
+    /// The open session switches to it, as a model change that hands it
+    /// off to that runtime's agent ([`Pick::Model`]).
+    Switch,
+    /// The open session's runtime is fixed: its heading alone, for new
+    /// sessions only.
+    NewSessionsOnly,
 }
 
 /// What a row picks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pick {
-    /// A model of the session's own runtime: a model change.
+    /// A model change: of the session's own runtime, or of another, which
+    /// hands an open session off to that runtime's agent.
     Model(ModelRef),
     /// A model of another runtime, which the draft's session opens again
     /// on; `None` for the runtime's own default.
@@ -160,7 +178,7 @@ pub(super) struct Runtimes {
     pub(super) rho_models: Vec<ModelChoice>,
     /// What runs the session, and what it can't do.
     pub(super) engine: Engine,
-    pub(super) scope: Scope,
+    pub(super) others: Others,
 }
 
 /// A runtime's heading over its rows.
@@ -288,10 +306,10 @@ impl Catalog {
                     .map(|info| {
                         let runtime = info.runtime();
                         other_section(info, &listed.rho_models, &self.providers, |model| {
-                            Pick::Started {
+                            Some(Pick::Started {
                                 runtime,
                                 model: model.cloned(),
-                            }
+                            })
                         })
                     }),
             );
@@ -340,10 +358,20 @@ impl Catalog {
     fn section(&self, info: &RuntimeInfo, runtimes: &Runtimes) -> Section {
         let runtime = info.runtime();
         if runtime != self.own_runtime {
-            // An open session's runtime is fixed: the others list only
-            // their heading, for new sessions only, or with why none can
-            // run there.
-            if runtimes.scope != Scope::Draft {
+            // A switch is a model change, which needs a model to name:
+            // before the runtime lists its models, there is none.
+            let others = match (runtimes.others, info.models()) {
+                (Others::Switch, RuntimeModels::Unlisted) => Others::NewSessionsOnly,
+                (others, _) => others,
+            };
+            if others == Others::Switch {
+                return other_section(info, &runtimes.rho_models, &self.providers, |model| {
+                    model.map(|model| Pick::Model(model.clone()))
+                });
+            }
+            // A fixed runtime's others list only their heading, for new
+            // sessions only, or with why none can run there.
+            if others == Others::NewSessionsOnly {
                 let (state, rows) = match info.unavailable() {
                     Some(why) => (
                         HeadingState::Refused,
@@ -358,10 +386,10 @@ impl Catalog {
                 };
             }
             return other_section(info, &runtimes.rho_models, &self.providers, |model| {
-                Pick::Runtime {
+                Some(Pick::Runtime {
                     runtime,
                     model: model.cloned(),
-                }
+                })
             });
         }
         let reason = runtimes.engine.unavailable(Capability::SwitchModel);
@@ -429,11 +457,11 @@ fn other_section(
     info: &RuntimeInfo,
     rho_models: &[ModelChoice],
     providers: &ProviderNames,
-    pick: impl Fn(Option<&ModelRef>) -> Pick,
+    pick: impl Fn(Option<&ModelRef>) -> Option<Pick>,
 ) -> Section {
     let runtime = info.runtime();
     let reason = info.unavailable();
-    let pick = |model: Option<&ModelRef>| reason.is_none().then(|| pick(model));
+    let pick = |model: Option<&ModelRef>| reason.is_none().then(|| pick(model)).flatten();
     let mut rows: Vec<Row> = reason
         .map(|why| Row::Reason(why.to_owned().into()))
         .into_iter()

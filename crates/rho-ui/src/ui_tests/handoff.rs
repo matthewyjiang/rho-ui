@@ -209,3 +209,37 @@ fn a_handoff_names_the_mode_it_moved_to() {
     );
     ui.shot("mode");
 }
+
+/// `/handoff` is in the slash menu, as `/compact` is: it starts the
+/// session over from a summary on the model it runs on, a notice naming
+/// that one model, and its reply, which says so again, stays out.
+#[test]
+fn handoff_starts_over_on_the_same_model() {
+    let mut ui = Harness::start("handoff-command", Script::default());
+    new_session_with(&mut ui, "report");
+    ui.wait_for_session("the reply", |session| session.state() == &RunState::Idle);
+    ui.type_in("/hand");
+    ui.wait_until("the command", |window, _, _| {
+        is_visible(window, "completion-handoff")
+    });
+    ui.type_in("off");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_session("the handoff, the turn's end", |session| {
+        session.state() == &RunState::Idle
+            && matches!(handoffs(session)[..], [(_, HandoffState::Done(_))])
+    });
+    let session = ui.session();
+    let (ix, _) = handoffs(&session)[0];
+    assert!(
+        !session.entries()[ix..]
+            .iter()
+            .any(|entry| matches!(entry, Entry::Agent(_))),
+        "the reply stays out"
+    );
+    let notice = id(format!("handoff-{ix}"));
+    ui.wait_until("the notice", |window, _, _| is_visible(window, notice));
+    assert_eq!(
+        ui.label(notice).as_deref(),
+        Some("Handed off · Small · 247k → 54k tokens")
+    );
+}

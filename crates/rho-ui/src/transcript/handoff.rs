@@ -5,6 +5,11 @@
 //! handoff that failed says why, in the warning color, with Retry on the
 //! latest one. A move that changed the permission mode, as to a runtime
 //! that can't run the session's, says so under the rule.
+//!
+//! A handoff to another runtime that completed is a seam instead: a band
+//! between two dashed rules naming each side's runtime over its model, and
+//! saying that the agent after it starts from a summary, since the session
+//! goes on in another agent that sees nothing else of it.
 
 use std::rc::Rc;
 
@@ -13,16 +18,18 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
+    separator::Separator,
     spinner::Spinner,
     text::{TextView, TextViewState},
-    v_flex, ActiveTheme as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
 };
 use gpui_kit::{
     div, AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
-    Compaction, Entry, Handoff, HandoffMove, HandoffSide, HandoffState, ModelOptions, ModelRef,
+    Compaction, Entry, Handoff, HandoffMove, HandoffSide, HandoffState, ModelChoice, ModelOptions,
+    ModelRef,
 };
 
 use super::{code_actions, divider, message_style, rule_line, small_text, Action, ActionHandler};
@@ -56,29 +63,35 @@ pub(super) fn retry(entries: &[Entry], current: Option<&ModelRef>) -> Option<(us
         .then(|| (ix, to.clone()))
 }
 
-/// The names of a session's models, as its options list them: `None`
-/// until the session has options.
+/// The names of a session's models, as the daemon lists each runtime's,
+/// as the model picker names them, else as the session's options list
+/// them (`None` until the session has options): a handoff to another
+/// runtime moves between models the session's options list only on one
+/// side.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ModelLabels<'a>(Option<&'a ModelOptions>);
+pub(crate) struct ModelLabels<'a> {
+    options: Option<&'a ModelOptions>,
+    listed: &'a [ModelChoice],
+}
 
 impl<'a> ModelLabels<'a> {
-    pub(crate) fn new(options: Option<&'a ModelOptions>) -> Self {
-        Self(options)
+    pub(crate) fn new(options: Option<&'a ModelOptions>, listed: &'a [ModelChoice]) -> Self {
+        Self { options, listed }
     }
 
     /// The name of the model the session runs on, once it has options.
     fn current(self) -> Option<String> {
-        self.0.map(|options| self.model(options.current()))
+        self.options.map(|options| self.model(options.current()))
     }
 
-    /// `model`'s name, or its ID where the session doesn't list it.
-    fn model(self, model: &ModelRef) -> String {
-        let listed = self.0.and_then(|options| {
-            options
-                .available()
-                .iter()
-                .find(|choice| choice.model() == model)
-        });
+    /// `model`'s name, as the runtimes list it, else as the session's
+    /// options do (an agent's session names its model by its ID), else
+    /// its ID.
+    pub(crate) fn model(self, model: &ModelRef) -> String {
+        let offered = self.options.map_or(&[][..], ModelOptions::available);
+        let listed = (self.listed.iter())
+            .chain(offered)
+            .find(|choice| choice.model() == model);
         listed.map_or_else(
             || model.model().to_owned(),
             |choice| choice.label().to_owned(),
@@ -88,9 +101,7 @@ impl<'a> ModelLabels<'a> {
     /// `side` by its model, or by its runtime where it names no model. A
     /// move between runtimes, from or to `other`, names the runtime too.
     fn side(self, side: &HandoffSide, other: &HandoffSide) -> String {
-        let runtime = side
-            .runtime
-            .map_or("Another runtime", |runtime| runtime.label());
+        let runtime = runtime_name(side);
         match &side.model {
             Some(model) if side.runtime != other.runtime => {
                 format!("{runtime} · {}", self.model(model))
@@ -119,6 +130,12 @@ impl<'a> ModelLabels<'a> {
             format!("{} → {}", self.from(moves), self.to(moves))
         }
     }
+}
+
+/// The name of `side`'s runtime, or what stands for one a newer rho added.
+fn runtime_name(side: &HandoffSide) -> &'static str {
+    side.runtime
+        .map_or("Another runtime", |runtime| runtime.label())
 }
 
 /// What the transcript draws handoff `ix` with.
@@ -155,13 +172,11 @@ impl Notice<'_> {
                 let line = divider(mark, label.clone(), None, theme.muted_foreground);
                 (line, label, Vec::new())
             }
-            HandoffState::Done(Compaction { before, after }) => {
-                let label = format!(
-                    "Handed off · {} · {} → {} tokens",
-                    labels.moved(moves),
-                    usage::tokens(before.tokens),
-                    usage::tokens(after.tokens),
-                );
+            HandoffState::Done(counts) if moves.from.runtime != moves.to.runtime => {
+                return self.seam(&id, counts, cx);
+            }
+            HandoffState::Done(counts) => {
+                let label = self.done_label(counts);
                 let toggle = self.summary.map(|_| self.summary_toggle(&id));
                 let line = divider(
                     icon(Lucide::ArrowRightLeft),
@@ -203,6 +218,80 @@ impl Notice<'_> {
             .child(line)
             .children(under)
             .into_any_element()
+    }
+
+    /// A completed handoff to another runtime, `id`, of `counts`: the seam
+    /// between the two sides, the agent after it starting from the summary,
+    /// which the disclosure under it quotes.
+    fn seam(&self, id: &SharedString, counts: &Compaction, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let (labels, moves) = (self.labels, &self.handoff.moves);
+        let label = self.done_label(counts);
+        let side = |side: &HandoffSide| {
+            let model = side.model.as_ref().map(|model| labels.model(model));
+            v_flex()
+                .items_center()
+                .min_w_0()
+                .gap(space::PART)
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(theme.foreground)
+                        .child(runtime_name(side)),
+                )
+                .children(model.map(|model| div().text_xs().truncate().child(model)))
+        };
+        let sides = h_flex()
+            .w_full()
+            .justify_center()
+            .gap(space::GROUP)
+            .child(side(&moves.from))
+            .child(Icon::new(Lucide::ArrowRight).small().flex_shrink_0())
+            .child(side(&moves.to));
+        let starts = h_flex()
+            .w_full()
+            .justify_center()
+            .gap(space::SIBLING)
+            .child(div().min_w_0().truncate().child(format!(
+                "{} starts from a summary of the conversation above",
+                runtime_name(&moves.to)
+            )))
+            .children(self.summary.map(|_| self.summary_toggle(id)));
+        let summary = self
+            .summary
+            .filter(|_| self.shows.is_open())
+            .map(|text| summary_text(id, text, self.links, cx));
+        let rule = || {
+            h_flex()
+                .w_full()
+                .child(Separator::horizontal_dashed().flex_1())
+        };
+        v_flex()
+            .id(id.clone())
+            .test_support()
+            .aria_label(label)
+            .w_full()
+            .gap(space::SIBLING)
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(rule())
+            .child(sides)
+            .child(starts)
+            .children(self.mode_line(id))
+            .children(summary)
+            .child(rule())
+            .into_any_element()
+    }
+
+    /// What a completed handoff, of `counts`, says it did.
+    fn done_label(&self, counts: &Compaction) -> String {
+        format!(
+            "Handed off · {} · {} → {} tokens",
+            self.labels.moved(&self.handoff.moves),
+            usage::tokens(counts.before.tokens),
+            usage::tokens(counts.after.tokens),
+        )
     }
 
     /// The permission mode the move changed, and why, if it changed it.

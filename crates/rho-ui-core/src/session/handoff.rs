@@ -13,7 +13,7 @@
 
 use rho_protocol::{CompactionId, SessionEvent};
 
-use super::{Compaction, Entry, Session};
+use super::{Arrival, Compaction, Entry, Session};
 use crate::{ModelRef, PermissionMode, Runtime};
 
 /// What a handoff moves a session between, the permission mode it changes
@@ -113,8 +113,11 @@ impl Session {
     /// Puts the handoff a `handoff` event names in the transcript, running
     /// until its compaction ends, and returns its index. Sent again for a
     /// handoff already there, as with its summary, it replaces what that
-    /// one moves.
-    pub(super) fn track_handoff(&mut self, event: SessionEvent) -> Option<usize> {
+    /// one moves. One that `arrival` says is live and that stays on its
+    /// model is `/handoff`'s, as rho hands off to another model for a
+    /// switch or before a turn: its turn's reply only says again what the
+    /// handoff did, so is left out, as a `/compact` turn's is.
+    pub(super) fn track_handoff(&mut self, event: SessionEvent, arrival: Arrival) -> Option<usize> {
         // The caller matched the variant; this keeps its arm on one line.
         let SessionEvent::Handoff {
             compaction,
@@ -129,6 +132,9 @@ impl Session {
                 shown.moves = moves;
             }
             return Some(ix);
+        }
+        if arrival.live().is_some() && moves.from == moves.to {
+            self.turn.compacts = true;
         }
         self.entries.push(Entry::Handoff(Handoff {
             moves,

@@ -885,6 +885,67 @@ fn a_handoff_is_one_entry_that_its_compaction_ends() {
     }
 }
 
+/// Only `/handoff`'s reply, which says again what its handoff did, stays
+/// out: its handoff arrives live and stays on the session's model. A turn
+/// that hands off to its model first, after a replayed conversation, keeps
+/// its reply.
+#[test]
+fn only_a_handoff_commands_reply_stays_out() {
+    let side = |model: &str| json!({"runtime": "rho", "model": {"provider": "a", "model": model}});
+    let user = |text: &str| {
+        json!({"type": "user_message", "message": format!("u-{text}"),
+            "content": [{"type": "text", "text": text}]})
+    };
+    let reply = |text: &str| json!({"type": "agent_message_chunk", "message": format!("m-{text}"), "text": text});
+    let ended = |stop: &str| {
+        json!({"type": "turn_ended", "turn": "t2",
+            "outcome": {"type": "answered", "text": "said", "stop": stop}})
+    };
+    let handoff = |from: &str, to: &str| {
+        [
+            json!({"type": "compaction", "id": "h1",
+                "status": {"type": "started", "trigger": "handoff"}}),
+            json!({"type": "handoff", "compaction": "h1",
+                "handoff": {"from": side(from), "to": side(to)}}),
+            json!({"type": "compaction", "id": "h1", "status": {"type": "completed",
+                "counts": {"previous_messages": 9, "current_messages": 2,
+                    "previous_tokens": 900, "current_tokens": 200}}}),
+        ]
+    };
+    let replayed = [user("go"), reply("done")];
+    let before_turn = handoff("opus", "sonnet").into_iter().chain([
+        user("next"),
+        reply("said"),
+        ended("end_turn"),
+    ]);
+    let command = [user("/handoff")]
+        .into_iter()
+        .chain(handoff("sonnet", "sonnet"))
+        .chain([reply("handed off"), ended("command")]);
+    let cases: [(&str, Vec<serde_json::Value>, Vec<&str>); 2] = [
+        (
+            "a handoff before the turn",
+            before_turn.collect(),
+            vec!["user", "agent", "handoff", "user", "agent"],
+        ),
+        (
+            "/handoff",
+            command.collect(),
+            vec!["user", "agent", "user", "handoff"],
+        ),
+    ];
+    for (name, live, want) in cases {
+        let mut session = Session::new(SessionId::from("s1"));
+        // The two events of `replayed`.
+        session.attached(attach_response(JobState::Idle, 2));
+        for event in replayed.iter().chain(&live) {
+            session.apply(update(event.clone()));
+        }
+        let kinds: Vec<&str> = texts(&session).into_iter().map(|(kind, _)| kind).collect();
+        assert_eq!(kinds, want, "{name}");
+    }
+}
+
 /// The daemon sends an edit as the old and new text; viewers read a patch,
 /// which names the file from the session's workspace. A move comes as the
 /// source's deletion, the new file and the move, and reads as one patch

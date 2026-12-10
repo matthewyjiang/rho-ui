@@ -446,6 +446,7 @@ impl SessionView {
             vec![
                 cx.observe(&title_fit, |_, _, cx| cx.notify()),
                 cx.subscribe_in(&settings, window, Self::on_settings_event),
+                cx.observe(&settings, Self::on_settings_changed),
                 // The rows say what the daemon read of each process.
                 cx.observe(&processes, |_, _, cx| cx.notify()),
                 // The title bar shows the project and the machine, which
@@ -859,9 +860,10 @@ impl SessionView {
         self.session.browser_mark()
     }
 
-    /// The names the session's models go by, as its options list them.
+    /// The names the session's models go by, as its options and the
+    /// daemon's runtimes list them.
     pub(crate) fn model_labels(&self) -> ModelLabels<'_> {
-        ModelLabels::new(self.session.options().map(SessionOptions::model))
+        self.transcript.model_labels()
     }
 
     /// The session, and the machine it is on.
@@ -1533,8 +1535,9 @@ impl SessionView {
     /// they go by and whether a failed one may offer Retry.
     fn follow_model(&mut self, cx: &mut Context<'_, Self>) {
         let models = self.session.options().map(SessionOptions::model);
+        let listed = self.settings.read(cx).listed_names();
         let settings = self.settings_allowed();
-        (self.transcript).set_handoffs(models, settings, self.session.entries(), cx);
+        (self.transcript).set_handoffs(models, listed, settings, self.session.entries(), cx);
         let Some(model) = models.map(ModelOptions::current) else {
             return;
         };
@@ -2196,10 +2199,10 @@ impl SessionView {
         self.settings.update(cx, |settings, cx| {
             settings.sync(self.session.options(), window, cx);
             settings.set_engine(self.session.engine(), window, cx);
-            settings.set_agent(self.session.agent(), cx);
+            settings.set_agent(self.session.agent(), window, cx);
             settings.sync_started(self.session.started_session_defaults(), window, cx);
             settings.set_allowed(allowed, window, cx);
-            settings.set_turn(turn, cx);
+            settings.set_turn(turn, window, cx);
         });
         let dirs_refused = self
             .unavailable(Capability::AddDirectory)
@@ -2333,6 +2336,14 @@ impl SessionView {
         }
     }
 
+    /// Names handoffs' models again as the runtimes list them, which the
+    /// settings read; a replay names them once done.
+    fn on_settings_changed(&mut self, _: Entity<SessionSettings>, cx: &mut Context<'_, Self>) {
+        if !self.session.is_replaying() {
+            self.follow_model(cx);
+        }
+    }
+
     fn on_settings_event(
         &mut self,
         _: &Entity<SessionSettings>,
@@ -2350,9 +2361,10 @@ impl SessionView {
                 self.refused_handoff = handoff.clone().map(|refused| (message.clone(), refused));
                 self.drop_explained_error();
             }
-            // An open session's runtime is fixed: its picker offers no
-            // other runtime's models.
-            SettingsEvent::Runtime { .. } => {}
+            // An open session's picker offers another runtime's models as
+            // a model change; a prompt that waited for a cleared switch goes
+            // below.
+            SettingsEvent::Runtime { .. } | SettingsEvent::Settled => {}
         }
         self.after_change(window, cx);
         // A prompt that waited for the settings goes once they're answered,
@@ -2692,14 +2704,18 @@ impl SessionView {
     fn render_error(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
         let message = self.error.clone()?;
         Some(
-            div().id("session-error").test_support().child(
-                Alert::warning("session-error-alert", SharedString::from(message))
-                    .small()
-                    .on_close(cx.listener(|this, _, _, cx| {
-                        this.error = None;
-                        cx.notify();
-                    })),
-            ),
+            div()
+                .id("session-error")
+                .test_support()
+                .aria_label(message.clone())
+                .child(
+                    Alert::warning("session-error-alert", SharedString::from(message))
+                        .small()
+                        .on_close(cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            cx.notify();
+                        })),
+                ),
         )
     }
 
