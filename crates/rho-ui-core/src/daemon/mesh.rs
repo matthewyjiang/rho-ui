@@ -171,13 +171,15 @@ impl GrantChange {
         }
     }
 
-    /// Whether it names each part `earlier` names, so it sets all of them
+    /// This change without the parts `landed` names, as once it set them
     /// again.
     #[must_use]
-    pub fn covers(&self, earlier: &Self) -> bool {
-        (self.sessions.is_some() || earlier.sessions.is_none())
-            && (self.up_to.is_some() || earlier.up_to.is_none())
-            && (self.folders.is_some() || earlier.folders.is_none())
+    pub fn without(self, landed: &Self) -> Self {
+        Self {
+            sessions: self.sessions.filter(|_| landed.sessions.is_none()),
+            up_to: self.up_to.filter(|_| landed.up_to.is_none()),
+            folders: self.folders.filter(|_| landed.folders.is_none()),
+        }
     }
 
     /// The change `update` asks for; a part of a kind this crate doesn't
@@ -483,6 +485,34 @@ mod tests {
             sent(&any),
             json!({"machine": id, "folders": {"kind": "any"}})
         );
+    }
+
+    /// A failure stands until each part it named lands again, one change
+    /// at a time or together.
+    #[test]
+    fn a_landed_change_leaves_the_parts_it_didnt_name() {
+        let failed = GrantChange {
+            sessions: Some(false),
+            up_to: Some(PermissionMode::Plan),
+            ..GrantChange::default()
+        };
+        let switch = GrantChange {
+            sessions: Some(true),
+            ..GrantChange::default()
+        };
+        let mode = GrantChange {
+            up_to: Some(PermissionMode::Auto),
+            ..GrantChange::default()
+        };
+        let left = failed.without(&switch);
+        assert_eq!(
+            left,
+            GrantChange {
+                up_to: Some(PermissionMode::Plan),
+                ..GrantChange::default()
+            }
+        );
+        assert_eq!(left.without(&mode), GrantChange::default());
     }
 
     /// Changes asked of one link while another is on its way go as one,

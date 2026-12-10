@@ -28,12 +28,12 @@ pub(super) struct LinkWork {
     /// The grant changes asked and not landed, shown over the last read.
     writing: Option<Writing>,
     /// Why the last change of each link, or its unlinking, failed, until
-    /// a change that sets every part those that failed named lands.
+    /// changes that set again every part those that failed named land.
     failures: HashMap<DaemonId, Failure>,
 }
 
 /// Why a change to a link failed, and the parts of its grant the changes
-/// that failed named; none for an unlink.
+/// that failed named and none has set since; none for an unlink.
 #[derive(Debug)]
 struct Failure {
     why: SharedString,
@@ -282,13 +282,12 @@ impl Machines {
             .map_or_else(GrantChange::default, |writing| writing.sending.1.clone());
         match kept {
             Ok(grant) => {
-                // A change to another part leaves the failure standing.
-                if work
-                    .failures
-                    .get(&peer)
-                    .is_some_and(|failure| sent.covers(&failure.parts))
-                {
-                    work.failures.remove(&peer);
+                // It stands while a part that failed hasn't landed since.
+                if let Some(failure) = work.failures.get_mut(&peer) {
+                    failure.parts = std::mem::take(&mut failure.parts).without(&sent);
+                    if failure.parts == GrantChange::default() {
+                        work.failures.remove(&peer);
+                    }
                 }
                 let link = self
                     .links

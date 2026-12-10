@@ -203,7 +203,7 @@ fn quick_changes_to_two_parts_both_land() {
 /// A refused change says why until a change to its part lands, though a
 /// change to another part, asked meanwhile, lands after it.
 #[test]
-fn a_refused_change_says_why_until_its_part_changes() {
+fn a_refused_change_says_why_until_its_part_lands() {
     let (mut ui, [local, remote]) = open_the_link("machine-grant-refused", MeshMethods::Served);
     remote.hold(Answers::GrantChanges);
     add_folder(&mut ui, "relative/folder");
