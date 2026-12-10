@@ -119,7 +119,7 @@ pub(super) fn content_width(window: &Window) -> Pixels {
 }
 
 /// Whether the session's reasoning and fast mode take a change.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(super) enum Band {
     Open,
     /// The session takes no change now.
@@ -307,7 +307,7 @@ fn own_band(
     }
     let availability = band.levels_availability();
     // Fast mode waits for any switch: the new model's isn't known.
-    let fast_off = *band != Band::Open;
+    let fast_off = !matches!(band, Band::Open);
     let fast_toggle = fast_mode.map(|on| {
         let settings = settings.clone();
         Toggle::new("config-fast_mode")
@@ -363,7 +363,7 @@ fn own_band(
                     .children(levels)
                     .children(fast_toggle.map(Styled::ml_auto)),
             )
-            .when(*band == Band::AfterSwitch, |this| {
+            .when(matches!(band, Band::AfterSwitch), |this| {
                 this.child(started::note(
                     "config-band-waiting",
                     "Set after the switch.",

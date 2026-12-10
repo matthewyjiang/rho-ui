@@ -1922,6 +1922,14 @@ fn a_code_block_copies_in_one_click() {
     );
 }
 
+/// The reasoning level `session` runs at.
+fn reasoning(session: &Session) -> Option<ReasoningLevel> {
+    session
+        .options()
+        .and_then(SessionOptions::reasoning)
+        .map(Choices::current)
+}
+
 fn permission_mode(session: &Session) -> Option<PermissionMode> {
     session
         .options()

@@ -10,8 +10,8 @@ use std::{
 
 use rho_protocol::{
     methods::{
-        JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId, ReasoningLevel,
-        Resolution, SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
+        JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId, Resolution,
+        SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
         SessionDeleteResponse, SessionHistoryParams, SessionHistoryResponse, SessionId,
         SessionListParams, SessionListResponse, SessionObserveQuery, SessionRenameParams,
         SessionRenameResponse, SessionReportParams, SessionReportResponse, SessionRewindParams,
@@ -851,11 +851,18 @@ impl FakeSession {
         self.state(JobState::WaitingForInput);
     }
 
-    /// Runs the session on `model` from now on. A reasoning level the
-    /// model lacks falls back to one all offer.
+    /// Runs the session on `model` from now on, at the nearest level it
+    /// takes to the session's, as rho keeps a session's level across a
+    /// switch.
     pub(super) fn switch_model(&mut self, model: rho_protocol::ModelRef) {
-        if !reasoning_levels(&model).contains(&self.settings.reasoning) {
-            self.settings.reasoning = ReasoningLevel::Medium;
+        let levels: Vec<crate::ReasoningLevel> = reasoning_levels(&model)
+            .into_iter()
+            .filter_map(crate::ReasoningLevel::from_wire)
+            .collect();
+        let nearest = crate::ReasoningLevel::from_wire(self.settings.reasoning)
+            .and_then(|level| level.nearest_in(&levels));
+        if let Some(level) = nearest {
+            self.settings.reasoning = level.to_wire();
         }
         self.settings.model = model;
     }

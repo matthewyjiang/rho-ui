@@ -215,14 +215,6 @@ fn a_pick_mid_turn_asks_then_waits_behind_its_chip() {
     });
 }
 
-/// The reasoning level `session` runs at.
-fn reasoning(session: &Session) -> Option<ReasoningLevel> {
-    session
-        .options()
-        .and_then(SessionOptions::reasoning)
-        .map(Choices::current)
-}
-
 /// A session with nothing said hands nothing off: a draft's pick, which
 /// the draft's own session decides, switches at once.
 #[test]
