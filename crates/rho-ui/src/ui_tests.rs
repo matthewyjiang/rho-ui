@@ -84,6 +84,7 @@ mod endings;
 mod filter;
 mod folder_chooser;
 mod handoff;
+mod handoff_confirm;
 mod header_menu;
 mod history;
 mod lead_cards;
@@ -1950,6 +1951,8 @@ fn composer_settings_change_the_session() {
         window.press("down", cx);
         window.press("enter", cx);
     });
+    // The session has a reply to hand off.
+    confirm_switch(&mut ui);
     ui.wait_for_session("the new model", |session| {
         session
             .options()
@@ -1969,6 +1972,7 @@ fn composer_settings_change_the_session() {
         is_visible(window, "model-fake/huge") && !is_visible(window, "model-fake/small")
     });
     ui.act(|window, cx| window.press("enter", cx));
+    confirm_switch(&mut ui);
     ui.wait_for_session("the searched model", |session| {
         session
             .options()
@@ -3023,6 +3027,16 @@ fn draft_row(ui: &mut Harness) -> SharedString {
         let draft = app.read(cx).draft().expect("the draft is on screen");
         format!("draft-{}", draft.entity_id()).into()
     })
+}
+
+/// Says yes to the confirm a model switch that hands off asks first, and
+/// waits out its fade.
+fn confirm_switch(ui: &mut Harness) {
+    click_label(ui, "Switch");
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("the confirm gone", |window, _, _| {
+        window.try_find_by_label("Switch").is_none()
+    });
 }
 
 /// Clicks the element labelled `label`, such as a menu item or dialog

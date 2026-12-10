@@ -75,7 +75,10 @@ use crate::{
     prompt::{mebibytes, Prompt},
     runtime::{Runtime, RuntimeInfo},
     server::{self, ServerTarget},
-    session::{Attached, Checkout, Cursor, SessionSetup, SessionUpdate, SteerId, TurnId, Worktree},
+    session::{
+        Attached, Checkout, Cursor, ModelChange, SessionSetup, SessionUpdate, SteerId, TurnId,
+        Worktree,
+    },
     surface::SurfaceAction,
 };
 
@@ -1992,8 +1995,10 @@ impl Daemon {
     /// different reasoning levels or fast mode). While a turn runs, the daemon
     /// applies the change, and answers, once the turn ends. A new model for
     /// a session with a reply since its first turn or its last handoff
-    /// hands it off first, and answers once the handoff ends: with an
-    /// error, the session on its model, if it failed or was cancelled.
+    /// hands it off first, as [`Self::switch_model`] says. A model sent
+    /// here skips the question [`crate::Session::switch_to`] says to ask:
+    /// send one only to a session just opened, and switch any other
+    /// through [`Self::switch_model`].
     ///
     /// # Errors
     ///
@@ -2004,6 +2009,28 @@ impl Daemon {
         change: OptionChange,
     ) -> Result<SessionOptions, DaemonError> {
         self.configure(id, change.into_wire()).await
+    }
+
+    /// Switches session `id` to the model `change` names, as
+    /// [`crate::Session::switch_to`] cleared it, returning the session's
+    /// settings as they stand now. A session with a reply since its first
+    /// turn or its last handoff is handed off first: its model summarizes
+    /// the conversation for the new one, and the daemon answers once the
+    /// handoff ends: with [`DaemonError::HandoffFailed`], the session on
+    /// its model, if it failed or was cancelled. While a turn runs, the
+    /// daemon switches, and answers, once the turn ends.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon rejects the switch, the handoff fails, or the
+    /// connection is gone.
+    pub async fn switch_model(
+        &self,
+        id: &SessionId,
+        change: ModelChange,
+    ) -> Result<SessionOptions, DaemonError> {
+        self.set_option(id, OptionChange::Model(change.into_model()))
+            .await
     }
 
     /// Applies `change` to what the sessions session `id` starts through

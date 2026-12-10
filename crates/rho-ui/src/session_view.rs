@@ -90,8 +90,8 @@ use rho_ui_core::{
     BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
     DaemonError, Delay, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions,
     ModelRef, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session, SessionId,
-    SessionOptions, SessionUpdate, SteerId, SurfaceActionError, TurnChange, TurnId, TurnInstant,
-    TurnState, Unsteered,
+    SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId,
+    TurnInstant, TurnState, Unsteered,
 };
 
 use self::find_bar::FindBar;
@@ -2351,6 +2351,13 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        // Nothing changed yet: the settings ask first, or send it.
+        if let SettingsEvent::Switch(model) = event {
+            let switch = self.session.switch_to(model.clone());
+            self.settings
+                .update(cx, |settings, cx| settings.switch(switch, window, cx));
+            return;
+        }
         match event {
             SettingsEvent::Changed(options) => {
                 self.error = None;
@@ -2364,7 +2371,7 @@ impl SessionView {
             // An open session's picker offers another runtime's models as
             // a model change; a prompt that waited for a cleared switch goes
             // below.
-            SettingsEvent::Runtime { .. } | SettingsEvent::Settled => {}
+            SettingsEvent::Runtime { .. } | SettingsEvent::Settled | SettingsEvent::Switch(_) => {}
         }
         self.after_change(window, cx);
         // A prompt that waited for the settings goes once they're answered,
@@ -2880,8 +2887,12 @@ impl SessionView {
         let view = view.clone();
         let retry_handoff: HandoffRetry = Rc::new(move |model, window, cx| {
             let _ = view.update(cx, |this, cx| {
-                this.settings
-                    .update(cx, |settings, cx| settings.choose_model(model, window, cx));
+                // The user said yes to this switch before its handoff
+                // failed: Retry doesn't ask again.
+                let change = this.session.switch_to(model).agreed();
+                this.settings.update(cx, |settings, cx| {
+                    settings.switch(Switch::Go(change), window, cx);
+                });
             });
         });
         Handlers {

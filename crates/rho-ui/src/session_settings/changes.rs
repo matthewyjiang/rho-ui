@@ -13,7 +13,8 @@
 use std::collections::VecDeque;
 
 use rho_ui_core::{
-    ModelRef, OptionChange, SessionOptions, StartedSessionChange, StartedSessionDefaults,
+    ModelChange, ModelRef, OptionChange, SessionOptions, StartedSessionChange,
+    StartedSessionDefaults,
 };
 
 use super::Change;
@@ -50,7 +51,7 @@ pub(super) struct Changes {
     /// on its way.
     pending: VecDeque<Change>,
     /// The switch of the model queued for the turn's end, unsent.
-    queued: Option<ModelRef>,
+    queued: Option<ModelChange>,
 }
 
 impl Changes {
@@ -107,13 +108,13 @@ impl Changes {
         !self.pending.is_empty() || self.queued.is_some()
     }
 
-    /// Queues a switch to `model` for the turn's end, in place of the one
-    /// queued before; a switch to the model shown clears it. `false` if
-    /// that changed nothing.
-    pub(super) fn queue(&mut self, model: ModelRef) -> bool {
+    /// Queues `switch` for the turn's end, in place of the one queued
+    /// before; a switch to the model shown clears it. `false` if that
+    /// changed nothing.
+    pub(super) fn queue(&mut self, switch: ModelChange) -> bool {
         let shown = self.shown();
         let current = shown.as_ref().map(|options| options.model().current());
-        let queued = (current != Some(&model)).then_some(model);
+        let queued = (current != Some(switch.model())).then_some(switch);
         if self.queued == queued {
             return false;
         }
@@ -128,14 +129,12 @@ impl Changes {
 
     /// The switch queued for the turn's end, if any.
     pub(super) fn queued(&self) -> Option<&ModelRef> {
-        self.queued.as_ref()
+        self.queued.as_ref().map(ModelChange::model)
     }
 
     /// Takes the queued switch, as the turn ended, to send as any change.
     pub(super) fn release(&mut self) -> Option<Change> {
-        self.queued
-            .take()
-            .map(|model| Change::Own(OptionChange::Model(model)))
+        self.queued.take().map(Change::Model)
     }
 
     /// Whether a switch of the session's model waits, queued or for its
@@ -145,7 +144,7 @@ impl Changes {
             || self
                 .pending
                 .iter()
-                .any(|change| matches!(change, Change::Own(OptionChange::Model(_))))
+                .any(|change| matches!(change, Change::Model(_)))
     }
 
     /// Whether a change to the sessions it starts waits.
@@ -173,10 +172,13 @@ impl Changes {
     fn overlaid(&self, over: impl Fn(&OptionChange) -> bool) -> Option<SessionOptions> {
         let mut shown = self.synced.clone()?;
         for change in &self.pending {
-            if let Change::Own(change) = change {
-                if over(change) {
-                    shown.apply_change(change);
-                }
+            let change = match change {
+                Change::Own(change) => change.clone(),
+                Change::Model(switch) => OptionChange::Model(switch.model().clone()),
+                Change::Started(_) => continue,
+            };
+            if over(&change) {
+                shown.apply_change(&change);
             }
         }
         Some(shown)
@@ -188,7 +190,7 @@ impl Changes {
         let mut shown = self.started.clone()?;
         let pending = self.pending.iter().filter_map(|change| match change {
             Change::Started(change) => Some(change),
-            Change::Own(_) => None,
+            Change::Own(_) | Change::Model(_) => None,
         });
         for change in self.taken.iter().chain(pending) {
             shown.apply_change(change);
@@ -199,7 +201,7 @@ impl Changes {
 
 #[cfg(test)]
 mod tests {
-    use rho_ui_core::{ModelRef, PermissionMode, Runtime, StartedMode};
+    use rho_ui_core::{ModelRef, PermissionMode, Runtime, Session, SessionId, StartedMode, Switch};
 
     use super::*;
 
@@ -285,20 +287,25 @@ mod tests {
     #[test]
     fn a_switch_queued_for_the_turn_waits_unsent() {
         let model = |name: &str| ModelRef::new("claude-code", name);
+        // A session with no options yet switches without asking.
+        let switch = |name: &str| match Session::new(SessionId::from("s")).switch_to(model(name)) {
+            Switch::Go(change) => change,
+            Switch::Ask(ask) => ask.confirm(),
+        };
         let mut changes = Changes::default();
-        assert!(changes.queue(model("opus")));
-        assert!(!changes.queue(model("opus")), "the same switch again");
-        assert!(changes.queue(model("sonnet")), "another takes its place");
+        assert!(changes.queue(switch("opus")));
+        assert!(!changes.queue(switch("opus")), "the same switch again");
+        assert!(changes.queue(switch("sonnet")), "another takes its place");
         assert!(changes.waiting());
         assert!(changes.on_way().is_none(), "nothing is sent");
         assert!(changes.unqueue());
         assert!(!changes.waiting());
         assert!(changes.release().is_none());
 
-        changes.queue(model("sonnet"));
+        changes.queue(switch("sonnet"));
         let released = changes.release();
         assert!(
-            matches!(&released, Some(Change::Own(OptionChange::Model(to))) if *to == model("sonnet")),
+            matches!(&released, Some(Change::Model(to)) if *to.model() == model("sonnet")),
             "{released:?}"
         );
         assert!(!changes.waiting());

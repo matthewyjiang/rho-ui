@@ -25,6 +25,7 @@ fn pick_model(ui: &mut Harness, model: &str, levels: usize) {
     ui.click("config-panel");
     ui.wait_until("the model", |window, _, _| is_visible(window, row.clone()));
     ui.act(|window, cx| window.click(row.clone(), cx));
+    confirm_switch(ui);
     ui.wait_for_session("the model's levels", |session| {
         session.options().is_some_and(|options| {
             options.reasoning().map(|choices| choices.available().len()) == Some(levels)

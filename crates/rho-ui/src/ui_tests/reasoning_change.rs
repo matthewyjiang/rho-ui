@@ -120,6 +120,7 @@ fn a_reasoning_change_on_its_way_changes_nothing_else() {
     ui.wait_until("the panel to close", |window, _, _| {
         !is_visible(window, "model-fake/large")
     });
+    confirm_switch(&mut ui);
     ui.send("hello");
     ui.frame();
     assert_eq!(ui.fake().waiting(Answers::Configures), 1, "one at a time");

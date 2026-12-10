@@ -36,7 +36,8 @@ fn replied_session(ui: &mut Harness) -> SessionKey {
     active_key(ui)
 }
 
-/// Picks Claude Code's model `name` from the composer's model list.
+/// Picks Claude Code's model `name` from the composer's model list, and
+/// confirms the handoff.
 fn pick_claude(ui: &mut Harness, name: &str) {
     ui.click("config-panel");
     let row = id(format!("model-claude-code/{name}"));
@@ -44,6 +45,7 @@ fn pick_claude(ui: &mut Harness, name: &str) {
         is_usable(window, row)
     });
     ui.click(row);
+    confirm_switch(ui);
 }
 
 /// Whether the composer's model button names `name`.

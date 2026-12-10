@@ -25,8 +25,11 @@
 //! answers. Only the reasoning and fast mode wait for a switch of the
 //! model, whose answer says what the new model offers. A session's next
 //! prompt waits for every change ([`SessionSettings::changing`]).
-//! A change made while a turn runs applies, and is answered, when the turn
-//! ends; but a switch of the model picked then is queued here, unsent,
+//! A model switch that hands the conversation off asks first, in a
+//! dialog: the owner asks its session whether it does
+//! ([`SettingsEvent::Switch`]). A change made while a turn runs applies,
+//! and is answered, when the turn ends; but a switch of the model picked
+//! then is asked for at once and queued here, unsent,
 //! until the turn ends: a chip beside the model button names it, "→
 //! {model}", and a click on it, or picking the model in effect, clears it.
 //! The reasoning and fast mode wait for it, as for any switch. An open session's
@@ -47,12 +50,14 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonVariant, ButtonVariants as _},
+    dialog::DialogEntrance,
     h_flex,
     list::{ListEvent, ListState},
     menu::{DropdownMenu as _, PopupMenuItem},
     popover::Popover,
-    Disableable as _, ElementExt as _, Icon, Sizable as _, ThemeStyled as _,
+    ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _, ThemeStyled as _,
+    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -62,9 +67,9 @@ use gpui_kit::{
 };
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
-    Capability, Choices, Daemon, DaemonError, Engine, Kind, ModelChoice, ModelRef, OptionChange,
-    PermissionMode, Runtime, RuntimeInfo, RuntimeModels, SessionId, SessionOptions,
-    StartedSessionChange, StartedSessionDefaults, CONVERSATION_MODEL,
+    Capability, Choices, Daemon, DaemonError, Engine, HandoffAsk, Kind, ModelChange, ModelChoice,
+    ModelRef, OptionChange, PermissionMode, Runtime, RuntimeInfo, RuntimeModels, SessionId,
+    SessionOptions, StartedSessionChange, StartedSessionDefaults, Switch, CONVERSATION_MODEL,
 };
 
 use crate::auths::{Auths, Read};
@@ -101,7 +106,8 @@ pub(crate) enum Turn {
     UnderWay,
 }
 
-/// What became of a change: what the daemon answered, or that none waits.
+/// What became of a change: what the daemon answered, or that none waits;
+/// or what the owner is to do for one.
 pub(crate) enum SettingsEvent {
     /// The daemon took it; these are all the options now. A change to the
     /// sessions it starts leaves them as they were, and the session hears
@@ -124,6 +130,10 @@ pub(crate) enum SettingsEvent {
     /// No change waits now, though the daemon answered none: the switch
     /// queued for the turn's end was cleared, or came to nothing.
     Settled,
+    /// The user picked `model` for the session: the owner asks its session
+    /// what that takes ([`rho_ui_core::Session::switch_to`]) and hands
+    /// the answer to [`SessionSettings::switch`].
+    Switch(ModelRef),
 }
 
 /// A model switch the daemon refused with `HandoffFailed`: the handoff to
@@ -443,14 +453,69 @@ impl SessionSettings {
         }
     }
 
-    /// Switches the session to `model`, as picking it does.
-    pub(crate) fn choose_model(
+    /// Makes the switch the session said `switch` takes: one that hands
+    /// the conversation off asks first, and goes only on Switch. A pick
+    /// of the model a switch already on its way or queued names asks
+    /// nothing again.
+    pub(crate) fn switch(
         &mut self,
-        model: ModelRef,
+        switch: Switch,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.request(Change::Own(OptionChange::Model(model)), window, cx);
+        match switch {
+            Switch::Ask(ask) if self.switching_to(ask.to()) => {}
+            Switch::Ask(ask) => self.ask_handoff(ask, window, cx),
+            Switch::Go(change) => self.request(Change::Model(change), window, cx),
+        }
+    }
+
+    /// Whether a switch to `model` is on its way or queued.
+    fn switching_to(&self, model: &ModelRef) -> bool {
+        let shown = self.shown.as_ref().map(|options| options.model().current());
+        shown == Some(model) || self.changes.queued() == Some(model)
+    }
+
+    /// Asks, in the app's confirm dialog, before a switch that hands the
+    /// conversation off. Cancel leaves the session as it was.
+    fn ask_handoff(&self, ask: HandoffAsk, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let from = self.named(ask.from()).1.to_owned();
+        let (to, picks_up) = match self.named(ask.to()) {
+            (runtime, to) if runtime == self.runtime() => {
+                (to.to_owned(), format!("{to} picks up from there"))
+            }
+            (runtime, to) => (
+                format!("{} · {to}", runtime.label()),
+                format!("{} starts fresh from the summary", runtime.label()),
+            ),
+        };
+        let when = if ask.after_turn() {
+            "After this turn, "
+        } else {
+            ""
+        };
+        let title = format!("Switch to {to}?");
+        let description =
+            format!("{when}{from} summarizes the conversation so far, and {picks_up}.");
+        let weak = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let (weak, ask) = (weak.clone(), ask.clone());
+            alert
+                .entrance(DialogEntrance::Fade)
+                .icon(Icon::new(Lucide::ArrowRightLeft).text_color(cx.theme().primary))
+                .title(title.clone())
+                .description(description.clone())
+                .confirm()
+                .ok_text("Switch")
+                .ok_variant(ButtonVariant::Primary)
+                .on_ok(move |_, window, cx| {
+                    let change = ask.clone().confirm();
+                    let _ = weak.update(cx, |this, cx| {
+                        this.request(Change::Model(change), window, cx);
+                    });
+                    true
+                })
+        });
     }
 
     /// The label of the session's model: the runtime list's, as the picker
@@ -492,10 +557,9 @@ impl SessionSettings {
         rho.chain(others)
     }
 
-    /// The name of `model`, a switch queued for the turn's end: its label,
-    /// as the runtimes list it, as the handoff will name it, after its
-    /// runtime's name when it isn't the session's.
-    fn queued_name(&self, model: &ModelRef) -> String {
+    /// The runtime that runs `model`, and its label, as the runtimes list
+    /// it, as a handoff names it; else the session's runtime and its ID.
+    fn named<'a>(&'a self, model: &'a ModelRef) -> (Runtime, &'a str) {
         let own = self.runtime();
         let offered = (self.shown.iter())
             .flat_map(|options| options.model().available())
@@ -503,13 +567,17 @@ impl SessionSettings {
         let found = (self.listed_choices())
             .chain(offered)
             .find(|(_, choice)| choice.model() == model);
-        let (runtime, label) = found.map_or((own, model.model()), |(runtime, choice)| {
+        found.map_or((own, model.model()), |(runtime, choice)| {
             (runtime, choice.label())
-        });
-        if runtime == own {
-            label.to_owned()
-        } else {
-            format!("{} · {label}", runtime.label())
+        })
+    }
+
+    /// The name of `model`, a switch's: its label, after its runtime's
+    /// name when it isn't the session's.
+    fn switch_name(&self, model: &ModelRef) -> String {
+        match self.named(model) {
+            (runtime, label) if runtime == self.runtime() => label.to_owned(),
+            (runtime, label) => format!("{} · {label}", runtime.label()),
         }
     }
 
@@ -894,13 +962,17 @@ impl SessionSettings {
     /// Sends a change once those before it are answered, unless it shows
     /// nothing new. Until the daemon answers, the controls show it.
     fn request(&mut self, change: Change, window: &mut Window, cx: &mut Context<'_, Self>) {
+        debug_assert!(
+            !matches!(change, Change::Own(OptionChange::Model(_))),
+            "a model goes as Change::Model, which Session::switch_to cleared"
+        );
         if self.allowed == Availability::Disabled {
             return;
         }
         // The daemon can't take back a switch it was sent: one picked
         // while the turn runs waits here for its end.
-        if let (Change::Own(OptionChange::Model(model)), Turn::UnderWay) = (&change, self.turn) {
-            if self.changes.queue(model.clone()) {
+        if let (Change::Model(switch), Turn::UnderWay) = (&change, self.turn) {
+            if self.changes.queue(switch.clone()) {
                 cx.notify();
                 self.say_if_settled(cx);
             }
@@ -926,8 +998,8 @@ impl SessionSettings {
         let session = self.session.clone();
         let name = setting_name(&change);
         let model = match &change {
-            Change::Own(OptionChange::Model(model)) => Some(model.clone()),
-            _ => None,
+            Change::Model(switch) => Some(switch.model().clone()),
+            Change::Own(_) | Change::Started(_) => None,
         };
         cx.spawn_in(window, async move |this, cx| {
             // A change to the sessions it starts is answered with the
@@ -935,6 +1007,7 @@ impl SessionSettings {
             // until the session's event brings the choice.
             let result = match change {
                 Change::Own(change) => daemon.set_option(&session, change).await,
+                Change::Model(switch) => daemon.switch_model(&session, switch).await,
                 Change::Started(change) => {
                     daemon.set_started_session_default(&session, change).await
                 }
@@ -1044,7 +1117,7 @@ impl SessionSettings {
             &settings.engine,
         );
         let queued = (settings.changes.queued())
-            .map(|model| queued_chip(&settings.queued_name(model), this, cx));
+            .map(|model| queued_chip(&settings.switch_name(model), this, cx));
         let label: SharedString = match &reasoning {
             Some(reasoning) => format!("{name}{reasoning}").into(),
             None => name.clone(),
@@ -1195,11 +1268,13 @@ fn reasoning_label(options: &SessionOptions, engine: &Engine) -> Option<&'static
         .map(|reasoning| reasoning.current().label())
 }
 
-/// A change the controls send: to the session's own settings, or to what
-/// the sessions it starts open with.
+/// A change the controls send: to the session's own settings, a switch
+/// of its model, or to what the sessions it starts open with.
 #[derive(Clone, Debug)]
 enum Change {
+    /// Any but the model, which [`Self::Model`] switches.
     Own(OptionChange),
+    Model(ModelChange),
     Started(StartedSessionChange),
 }
 
@@ -1207,7 +1282,7 @@ enum Change {
 fn setting_name(change: &Change) -> &'static str {
     match change {
         Change::Own(OptionChange::PermissionMode(_)) => "mode",
-        Change::Own(OptionChange::Model(_)) => "model",
+        Change::Own(OptionChange::Model(_)) | Change::Model(_) => "model",
         Change::Own(OptionChange::Reasoning(_)) => "reasoning",
         Change::Own(OptionChange::FastMode(_)) => "fast mode",
         Change::Started(StartedSessionChange::PermissionMode(_)) => "the child sessions' mode",
@@ -1329,7 +1404,7 @@ fn new_model_picker(
                 match pick {
                     Pick::Model(model) => {
                         this.close_panel(cx);
-                        this.request(Change::Own(OptionChange::Model(model)), window, cx);
+                        cx.emit(SettingsEvent::Switch(model));
                     }
                     Pick::Runtime { runtime, model } => {
                         this.close_panel(cx);
