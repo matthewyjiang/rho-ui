@@ -77,7 +77,7 @@ use changes::{Answer, Changes, Push};
 pub(crate) use groups::ModelGroups;
 pub(crate) use model_list::Scope;
 use model_list::{
-    set_refresh, Catalog, Listing, ModelList, Others, Pick, Runtimes, SearchRefresh,
+    set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Runtimes, SearchRefresh,
     StartedRuntimes, Target,
 };
 use panel::{render_panel, Panel, Room, PANEL_INSET};
@@ -590,8 +590,10 @@ impl SessionSettings {
         let switches = self.engine.unavailable(Capability::SwitchRuntime).is_none();
         match self.scope {
             Scope::Draft => Others::Reopen,
-            Scope::Session if switches && self.kind != Kind::Lead => Others::Switch,
-            Scope::Session | Scope::Lead => Others::NewSessionsOnly,
+            Scope::Lead => Others::Fixed(Fixed::Lead),
+            Scope::Session if self.kind == Kind::Lead => Others::Fixed(Fixed::Lead),
+            Scope::Session if switches => Others::Switch,
+            Scope::Session => Others::Fixed(Fixed::NewSessionsOnly),
         }
     }
 

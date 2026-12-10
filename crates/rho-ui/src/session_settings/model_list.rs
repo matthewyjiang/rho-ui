@@ -5,8 +5,8 @@
 //! again on that runtime ([`Pick::Runtime`]). An open session that can
 //! switch runtime (rho 3.17's on rho's loop) lists the others' models too,
 //! whose pick is a model change that hands the session off to that
-//! runtime's agent; in any other, the others list only their heading, for
-//! new sessions only. A runtime this machine can't run is greyed out with
+//! runtime's agent; in any other, the others list only their heading, with
+//! why ([`Fixed`]). A runtime this machine can't run is greyed out with
 //! the daemon's reason. From an older daemon, the session's own models
 //! alone.
 //!
@@ -87,9 +87,29 @@ pub(super) enum Others {
     /// The open session switches to it, as a model change that hands it
     /// off to that runtime's agent ([`Pick::Model`]).
     Switch,
-    /// The open session's runtime is fixed: its heading alone, for new
-    /// sessions only.
+    /// The open session's runtime is fixed: its heading alone, saying why.
+    Fixed(Fixed),
+}
+
+/// Why an open session's picker lists another runtime by its heading
+/// alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fixed {
+    /// Only a new session can run on it: the session's engine can't
+    /// switch, or the runtime lists no model to switch to.
     NewSessionsOnly,
+    /// The session is a lead, whose agent runs on rho's loop alone.
+    Lead,
+}
+
+impl Fixed {
+    /// What the heading says, for people.
+    fn note(self) -> &'static str {
+        match self {
+            Self::NewSessionsOnly => "New sessions only",
+            Self::Lead => "Leads run on Rho",
+        }
+    }
 }
 
 /// What a row picks.
@@ -196,9 +216,8 @@ enum HeadingState {
     Refused,
     /// The other runtimes are still being listed.
     Loading,
-    /// For new sessions only: an open session's runtime is fixed, so its
-    /// models aren't listed.
-    NewSessionsOnly,
+    /// An open session's runtime is fixed, so its models aren't listed.
+    Fixed(Fixed),
 }
 
 /// How a header that folds its group shows it.
@@ -361,7 +380,7 @@ impl Catalog {
             // A switch is a model change, which needs a model to name:
             // before the runtime lists its models, there is none.
             let others = match (runtimes.others, info.models()) {
-                (Others::Switch, RuntimeModels::Unlisted) => Others::NewSessionsOnly,
+                (Others::Switch, RuntimeModels::Unlisted) => Others::Fixed(Fixed::NewSessionsOnly),
                 (others, _) => others,
             };
             if others == Others::Switch {
@@ -369,15 +388,15 @@ impl Catalog {
                     model.map(|model| Pick::Model(model.clone()))
                 });
             }
-            // A fixed runtime's others list only their heading, for new
-            // sessions only, or with why none can run there.
-            if others == Others::NewSessionsOnly {
+            // A fixed runtime's others list only their heading, saying
+            // why, or with why none can run there.
+            if let Others::Fixed(fixed) = others {
                 let (state, rows) = match info.unavailable() {
                     Some(why) => (
                         HeadingState::Refused,
                         vec![Row::Reason(why.to_owned().into())],
                     ),
-                    None => (HeadingState::NewSessionsOnly, Vec::new()),
+                    None => (HeadingState::Fixed(fixed), Vec::new()),
                 };
                 return Section {
                     heading: Some(Heading { runtime, state }),
@@ -907,8 +926,8 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
                 .child(Spinner::new().small().color(theme.muted_foreground))
                 .into_any_element(),
         ),
-        HeadingState::NewSessionsOnly => Some(
-            Label::new("New sessions only")
+        HeadingState::Fixed(fixed) => Some(
+            Label::new(fixed.note())
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .flex_shrink_0()
@@ -917,7 +936,7 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
     };
     let dim = matches!(
         heading.state,
-        HeadingState::Refused | HeadingState::NewSessionsOnly
+        HeadingState::Refused | HeadingState::Fixed(_)
     );
     let name = h_flex()
         .gap(space::SIBLING)
@@ -933,9 +952,9 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
     let id = format!("model-runtime-{}", runtime_id(heading.runtime));
     let row = match fold {
         Some(fold @ (Fold::Open { .. } | Fold::Folded { .. })) => {
-            fold_header(id, heading.runtime.label().into(), fold, cx)
+            fold_header(id, heading_name(heading), fold, cx)
         }
-        Some(Fold::Searching) | None => label_row(id).accessibility_label(heading.runtime.label()),
+        Some(Fold::Searching) | None => label_row(id).accessibility_label(heading_name(heading)),
     };
     row.child(lane(
         Some(
@@ -947,6 +966,16 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
         ),
         name,
     ))
+}
+
+/// What a heading reads as: its runtime's name, and why a fixed one's
+/// models aren't listed.
+fn heading_name(heading: Heading) -> SharedString {
+    let runtime = heading.runtime.label();
+    match heading.state {
+        HeadingState::Fixed(fixed) => format!("{runtime} ({})", fixed.note()).into(),
+        HeadingState::Open | HeadingState::Refused | HeadingState::Loading => runtime.into(),
+    }
 }
 
 /// A row that labels the rows under it, and takes no pick. Kit's row

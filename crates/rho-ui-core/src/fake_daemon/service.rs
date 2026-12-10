@@ -248,7 +248,7 @@ pub(super) fn detailed(
     )
     .with_parent_address(session.parent_address.clone());
     match runtimes {
-        RuntimeMethods::Listed => row.on_engine(session.engine()),
+        RuntimeMethods::Listed | RuntimeMethods::BeforeSwitch => row.on_engine(session.engine()),
         RuntimeMethods::Absent => row,
     }
 }
@@ -1175,7 +1175,7 @@ impl Service for Fake {
         let mut state = self.lock();
         state.asked_runtime = query.runtime;
         let engine = match state.runtimes {
-            RuntimeMethods::Listed => runtimes::opened_on(
+            RuntimeMethods::Listed | RuntimeMethods::BeforeSwitch => runtimes::opened_on(
                 query.runtime,
                 query.params.agent.as_deref(),
                 state.antigravity,
