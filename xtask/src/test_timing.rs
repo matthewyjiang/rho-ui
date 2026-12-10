@@ -84,6 +84,11 @@ impl fmt::Display for Located<'_> {
 pub(crate) fn check(root: &Path) -> Result<()> {
     let mut files = Vec::new();
     rust_files(&root.join("crates"), &mut files)?;
+    anyhow::ensure!(
+        !files.is_empty(),
+        "no Rust files under {}: the check would pass without reading anything",
+        root.join("crates").display()
+    );
     files.sort();
     let mut hit_rules = Vec::new();
     for path in &files {
@@ -440,6 +445,13 @@ ui.wait_for_quiet();
                 (Rule::ShortDeadline, 7)
             ]
         );
+    }
+
+    /// A root without `crates/` fails instead of passing on nothing read.
+    #[test]
+    fn a_missing_tree_fails() {
+        let empty = std::env::temp_dir().join("rho-td-check-test-timing-missing");
+        assert!(check(&empty).is_err());
     }
 
     /// A marker without a reason exempts nothing and is a hit itself.
