@@ -1,0 +1,191 @@
+//! Sessions a linked machine started for an outside agent there, such as an
+//! MCP client of its `rho mcp serve` (rho 3.18): on the machine they run
+//! on, a session folds under nothing and says where it came from ("from
+//! node0 · grok"), on its row and in its header; on the starting machine,
+//! they fold under a row of the token the agent called with, as one row
+//! each however many daemons list them (`session_list/remote.rs`,
+//! `sidebar/holder.rs`, `sidebar/elsewhere.rs`).
+
+use rho_ui_core::{DaemonId, DaemonIdentity, LinkState, MachineStarter};
+
+use super::*;
+use crate::time;
+
+/// node0's daemon, whose MCP server the outside agent calls.
+fn node0() -> DaemonId {
+    DaemonId::new("00000000-0000-4000-8000-000000000001").expect("a UUID")
+}
+
+/// The mac's daemon, where node0 started sessions for the agent.
+fn mac() -> DaemonId {
+    DaemonId::new("00000000-0000-4000-8000-000000000002").expect("a UUID")
+}
+
+/// Unix seconds `ago` seconds before now.
+fn ago(seconds: i64) -> u64 {
+    u64::try_from(time::now_unix() - seconds).unwrap_or_default()
+}
+
+/// Which rho a fake daemon answers as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rho {
+    /// One that names a session's starting machine and lists a holder's
+    /// sessions.
+    Current,
+    /// One from before rho 3.18, which does neither.
+    Before3_18,
+}
+
+/// A link that has been up an hour.
+fn online() -> LinkState {
+    LinkState::Online {
+        since: ago(3600),
+        rtt_ms: Some(40),
+    }
+}
+
+/// What started the agent's sessions on the mac: node0, for its token
+/// "grok".
+fn for_grok() -> MachineStarter {
+    MachineStarter::new(node0(), Some("grok".to_owned()))
+}
+
+/// The mac's daemon, linked with node0, where node0 started "w1" for the
+/// agent, working.
+fn the_mac() -> FakeDaemon {
+    let mac_daemon = FakeDaemon::start(Script::default());
+    keep(&mac_daemon, &["s1", "old"]);
+    mac_daemon.set_identity(DaemonIdentity::new(mac(), "mac"));
+    mac_daemon.set_links(vec![(DaemonIdentity::new(node0(), "node0"), online())]);
+    mac_daemon.start_for(for_grok(), "w1", "Run the mesh e2e", Started::Working);
+    mac_daemon
+}
+
+/// The rows the sidebar lists for session `id`, with the session each
+/// folds under.
+fn rows_of(ui: &mut Harness, id: &str) -> Vec<(SessionKey, Option<SessionKey>)> {
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        app.read(cx)
+            .listed_sessions(cx)
+            .into_iter()
+            .filter(|(key, _)| key.id.as_str() == id)
+            .collect()
+    })
+}
+
+/// rho-ui reaches only the mac: the agent's session there folds under
+/// nothing, and its row and its header say node0 started it for "grok",
+/// named as the mac's link to node0 names it.
+#[test]
+fn a_session_started_from_mcp_says_where_it_came_from() {
+    let mac_daemon = the_mac();
+    let target = mac_daemon.target();
+    let mut ui = Harness::open(
+        "mcp-holders-from",
+        target,
+        Some(mac_daemon),
+        Projects::default(),
+    );
+    ui.wait_until("the pill, naming node0", |window, _, _| {
+        label_of(window, "session-local-w1-from").as_deref() == Some("from node0 · grok")
+    });
+    assert_eq!(
+        rows_of(&mut ui, "w1"),
+        [(SessionKey::local("w1"), None)],
+        "under nothing"
+    );
+    ui.shot("sidebar");
+
+    ui.click("session-local-w1");
+    ui.wait_until("the pill in the header", |window, _, _| {
+        label_of(window, "title-from").as_deref() == Some("from node0 · grok")
+    });
+    ui.shot("header");
+}
+
+/// node0's daemon, linked with the mac, which lists the sessions its agent
+/// started there: "w1", which the mac lists too, and "w2", which it
+/// doesn't. rho-ui reaches both; node0's daemon answers as `rho` says.
+fn open_node0_and_the_mac(name: &'static str, mac_daemon: &FakeDaemon, rho: Rho) -> Harness {
+    let local = FakeDaemon::start(Script::default());
+    if rho == Rho::Before3_18 {
+        local.predate_machine_starters();
+    }
+    keep(&local, &["s1", "old"]);
+    local.set_identity(DaemonIdentity::new(node0(), "node0"));
+    let there = DaemonIdentity::new(mac(), "mac");
+    local.hear_of_held(&there, ("w1", "grok"), "e2e", ago(60));
+    local.hear_of_held(&there, ("w2", "grok"), "Bump the deps", ago(120));
+    local.set_links(vec![(there, online())]);
+    let DaemonTarget::Socket(mac_socket) = mac_daemon.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("mac")];
+    let target = local.target();
+    Harness::open_with(
+        name,
+        target,
+        Some(local),
+        Machines {
+            settings,
+            remote_sockets: vec![("mac".to_owned(), mac_socket)],
+            ..Machines::default()
+        },
+    )
+}
+
+/// On node0 the agent's sessions fold under its token's row: "w1" as the
+/// mac's own row, working as the mac says, never twice, and "w2" as node0
+/// heard of it. Under the holder, each says the machine it runs on, and
+/// "w1"'s header where it came from.
+#[test]
+fn an_mcp_tokens_sessions_fold_under_its_row() {
+    let mac_daemon = the_mac();
+    let mut ui = open_node0_and_the_mac("mcp-holders-holder", &mac_daemon, Rho::Current);
+    ui.wait_until("the holder's row", |window, _, _| {
+        label_of(window, "holder-local-grok").as_deref() == Some("grok via MCP")
+    });
+    ui.click("holder-local-grok-fold");
+    ui.wait_until("w1 under the holder, working on the mac", |window, _, _| {
+        label_of(window, "session-mac-w1-machine").as_deref() == Some("on mac")
+            && label_of(window, "session-mac-w1-busy")
+                .is_some_and(|says| says.starts_with("Working"))
+            && is_visible(window, "session-mac-w2")
+    });
+    let holder = SessionKey::new(MachineId::local(), "holder:grok".into());
+    let w1 = SessionKey::new(MachineId::remote("mac"), "w1".into());
+    assert_eq!(rows_of(&mut ui, "w1"), [(w1, Some(holder))], "one row");
+    ui.act(|window, _| {
+        assert!(
+            !is_visible(window, "session-mac-w1-from"),
+            "its holder says where it came from"
+        );
+    });
+    ui.shot("expanded");
+
+    // node0 is this machine, which the settings call "local".
+    ui.click("session-mac-w1");
+    ui.wait_until("its header says where it came from", |window, _, _| {
+        label_of(window, "title-from").as_deref() == Some("from local · grok")
+    });
+}
+
+/// Both daemons are from before rho 3.18: the same sessions show as plain
+/// rows, with no holder and no pill.
+#[test]
+fn before_rho_3_18_neither_shows() {
+    let mac_daemon = the_mac();
+    mac_daemon.predate_machine_starters();
+    let mut ui = open_node0_and_the_mac("mcp-holders-before", &mac_daemon, Rho::Before3_18);
+    ui.wait_until("both machines' sessions", |window, _, _| {
+        is_visible(window, "session-mac-w1") && is_visible(window, "session-local-s1")
+    });
+    let w1 = SessionKey::new(MachineId::remote("mac"), "w1".into());
+    assert_eq!(rows_of(&mut ui, "w1"), [(w1, None)]);
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "session-mac-w1-from"));
+        assert!(!is_visible(window, "holder-local-grok"));
+    });
+}

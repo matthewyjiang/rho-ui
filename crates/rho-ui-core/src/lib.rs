@@ -161,11 +161,14 @@ pub use rho_protocol::{
 };
 /// Which daemon a machine runs ([`DaemonInfo::identity`]), how a session
 /// anywhere in the machines a person linked is named, a session another
-/// machine's sessions started there ([`SessionListing::remote`]), and how
-/// a link between two machines is doing ([`MachineLink::state`]), as
-/// rho-protocol has them.
+/// machine's sessions started there ([`SessionListing::remote`]), one an
+/// outside agent of another machine's started there
+/// ([`SessionListing::by_holder`], [`SessionSummary::started_by_machine`]),
+/// and how a link between two machines is doing ([`MachineLink::state`]),
+/// as rho-protocol has them.
 pub use rho_protocol::{
-    AwayReason, DaemonId, DaemonIdentity, LinkState, RemoteSessionSummary, SessionAddress,
+    AwayReason, DaemonId, DaemonIdentity, HolderRemoteSession, LinkState, MachineStarter,
+    RemoteSessionSummary, SessionAddress,
 };
 /// A session's pull requests, as [`Daemon::list_pull_requests`] and its
 /// siblings answer and [`SessionUpdate::pull_requests`] carries them, as

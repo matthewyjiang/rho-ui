@@ -36,12 +36,13 @@ use std::{
 };
 
 use rho_protocol::{
-    Caller, DaemonId, DaemonIdentity, ErrorCode, LinkGrant, LinkGrantFolders, LinkPath, LinkState,
-    LinkedMachine, ListenRefusal, MeshGrantGetParams, MeshGrantResponse, MeshGrantSetParams,
-    MeshGrantUpdateParams, MeshLinkCodeParams, MeshLinkCodeResponse, MeshLinkParams,
-    MeshLinkResponse, MeshListParams, MeshListResponse, MeshListenParams, MeshListenResponse,
-    MeshRenameParams, MeshRenameResponse, MeshService, MeshUnlinkParams, MeshUnlinkResponse,
-    RemoteSessionSummary, RpcError, SessionAddress, SessionId,
+    Caller, DaemonId, DaemonIdentity, ErrorCode, HolderRemoteSession, LinkGrant, LinkGrantFolders,
+    LinkPath, LinkState, LinkedMachine, ListenRefusal, MachineStarter, MeshGrantGetParams,
+    MeshGrantResponse, MeshGrantSetParams, MeshGrantUpdateParams, MeshLinkCodeParams,
+    MeshLinkCodeResponse, MeshLinkParams, MeshLinkResponse, MeshListParams, MeshListResponse,
+    MeshListenParams, MeshListenResponse, MeshRenameParams, MeshRenameResponse, MeshService,
+    MeshUnlinkParams, MeshUnlinkResponse, RemoteSessionSummary, RpcError, SessionAddress,
+    SessionId,
 };
 
 use super::{
@@ -103,6 +104,12 @@ pub(super) struct FakeMesh {
     machine: Shared,
     /// The sessions its own started on linked machines.
     pub(super) remote: Vec<RemoteSessionSummary>,
+    /// The sessions its outside agents started on linked machines.
+    pub(super) by_holder: Vec<HolderRemoteSession>,
+    /// It is from before rho 3.18, so it neither names the machine that
+    /// started a session for an outside agent nor lists
+    /// [`Self::by_holder`] ([`FakeDaemon::predate_machine_starters`]).
+    pub(super) before_machine_starters: bool,
     /// Each grant change it took, in order.
     grant_calls: Vec<GrantCall>,
 }
@@ -173,6 +180,8 @@ impl FakeMesh {
             methods,
             machine: Arc::new(Mutex::new(machine)),
             remote: Vec::new(),
+            by_holder: Vec::new(),
+            before_machine_starters: false,
             grant_calls: Vec::new(),
         }
     }
@@ -563,6 +572,48 @@ impl FakeDaemon {
         let session = state.start_session("s1", id, title, started);
         session.parent = None;
         session.parent_address = Some(SessionAddress::new(machine.clone(), SessionId::new(parent)));
+    }
+
+    /// Has the first page of `rho/session/list_detailed` list that an
+    /// outside agent of this daemon's, calling with MCP server token
+    /// `holder`, started session `id` on `machine`, in its home, titled
+    /// `title`, last heard of at `heard_at`.
+    pub fn hear_of_held(
+        &self,
+        machine: &DaemonIdentity,
+        (id, holder): (&str, &str),
+        title: &str,
+        heard_at: u64,
+    ) {
+        let summary = HolderRemoteSession::new(
+            SessionAddress::new(machine.id.clone(), SessionId::new(id)),
+            machine.name.clone(),
+            holder,
+            "~".into(),
+            heard_at,
+        )
+        .heard(Some(title.to_owned()), None);
+        self.service.lock().mesh.by_holder.push(summary);
+    }
+
+    /// Has daemon `machine` start session `id` here through session
+    /// control for an outside agent there, with no session of its own,
+    /// calling through `via`, titled `title` and doing what `started` says,
+    /// in this daemon's "s1"'s workspace: the list and its job name that
+    /// machine as what started it.
+    pub fn start_for(&self, machine: MachineStarter, id: &str, title: &str, started: Started) {
+        let mut state = self.service.lock();
+        let session = state.start_session("s1", id, title, started);
+        session.parent = None;
+        session.started_by_machine = Some(machine);
+    }
+
+    /// Answers from now on as a daemon from before rho 3.18 does: what
+    /// [`Self::start_for`] and [`Self::hear_of_held`] set up runs and is
+    /// saved, but nothing on the wire names a machine as a session's
+    /// starter, and the session list lists no holder's sessions.
+    pub fn predate_machine_starters(&self) {
+        self.service.lock().mesh.before_machine_starters = true;
     }
 
     /// Names this daemon's machine `name`, as rho takes its host's name.
