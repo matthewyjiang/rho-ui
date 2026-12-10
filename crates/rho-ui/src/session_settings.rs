@@ -811,6 +811,7 @@ impl SessionSettings {
             own: model.available().to_vec(),
             own_runtime: self.runtime(),
             runtimes,
+            queued: self.changes.queued().cloned(),
             target,
             providers: self
                 .providers
@@ -945,9 +946,9 @@ impl SessionSettings {
 
     /// Clears the switch queued for the turn's end, as its chip's click
     /// does.
-    fn unqueue(&mut self, cx: &mut Context<'_, Self>) {
+    fn unqueue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.changes.unqueue() {
-            cx.notify();
+            self.show_catalog(window, cx);
             self.say_if_settled(cx);
         }
     }
@@ -976,15 +977,42 @@ impl SessionSettings {
         self.started_shown.as_ref()
     }
 
-    /// Whether the session's reasoning and fast mode take a change: not
-    /// while a switch of its model waits, whose answer says what the new
-    /// model offers.
+    /// Whether the session's reasoning and fast mode take a change. While
+    /// a switch of its model waits, its levels pick the new model's, when
+    /// the daemon lists them; else they wait for the switch's answer,
+    /// which says what the new model offers. Fast mode waits either way.
     fn band(&self) -> Band {
         match self.allowed {
             Availability::Disabled => Band::Off,
-            Availability::Enabled if self.changes.switching_model() => Band::AfterSwitch,
+            Availability::Enabled if self.changes.switching_model() => match self.switch_levels() {
+                Some((levels, carried)) => Band::ForSwitch {
+                    levels,
+                    current: self.changes.effort().or(carried),
+                },
+                None => Band::AfterSwitch,
+            },
             Availability::Enabled => Band::Open,
         }
+    }
+
+    /// The levels the model a waiting switch goes to takes, as the daemon
+    /// lists them, with the one the switch carries over: the session's,
+    /// at the nearest of them. `None` while no switch waits, or the daemon
+    /// doesn't list them, as one before rho 3.18.
+    fn switch_levels(&self) -> Option<(Vec<ReasoningLevel>, Option<ReasoningLevel>)> {
+        let to = self.changes.switching_to()?;
+        let offered = self
+            .shown
+            .iter()
+            .flat_map(|options| options.model().available());
+        let levels = offered
+            .chain(self.listed_choices().map(|(_, choice)| choice))
+            .find(|choice| choice.model() == to)?
+            .reasoning()?;
+        let carried = (self.shown.as_ref())
+            .and_then(SessionOptions::reasoning)
+            .and_then(|reasoning| reasoning.current().nearest_in(levels));
+        Some((levels.to_vec(), carried))
     }
 
     /// When the change to the sessions it starts on its way applies: once
@@ -1088,10 +1116,23 @@ impl SessionSettings {
         // while the turn runs waits here for its end.
         if let (Change::Model(switch), Turn::UnderWay) = (&change, self.turn) {
             if self.changes.queue(switch.clone()) {
-                cx.notify();
+                self.show_catalog(window, cx);
                 self.say_if_settled(cx);
             }
             return;
+        }
+        // While a switch waits, a level picked is the new model's, which
+        // goes once the daemon took the switch.
+        if let (Change::Own(OptionChange::Reasoning(level)), Some((levels, carried))) =
+            (&change, self.switch_levels())
+        {
+            if levels.contains(level) {
+                let effort = Some(*level).filter(|level| Some(*level) != carried);
+                if self.changes.choose_effort(effort) {
+                    cx.notify();
+                }
+                return;
+            }
         }
         match self.changes.push(change) {
             Push::Nothing => {}
@@ -1231,8 +1272,18 @@ impl SessionSettings {
             &named,
             &settings.engine,
         );
-        let queued = (settings.changes.queued())
-            .map(|model| queued_chip(&settings.switch_name(model), this, cx));
+        // The chip names the level the new model will run at.
+        let queued = settings.changes.queued().map(|model| {
+            let name = settings.switch_name(model);
+            let name = match settings.band() {
+                Band::ForSwitch {
+                    current: Some(level),
+                    ..
+                } => format!("{name} · {}", level.label()),
+                _ => name,
+            };
+            queued_chip(&name, this, cx)
+        });
         let label: SharedString = match &reasoning {
             Some(reasoning) => format!("{name}{reasoning}").into(),
             None => name.clone(),
@@ -1333,8 +1384,8 @@ fn queued_chip(name: &str, settings: &Entity<SessionSettings>, cx: &App) -> AnyE
                 .child(format!("→ {name}"))
                 .child(Icon::new(Lucide::X).xsmall()),
         )
-        .on_click(move |_, _, cx| {
-            let _ = weak.update(cx, SessionSettings::unqueue);
+        .on_click(move |_, window, cx| {
+            let _ = weak.update(cx, |this, cx| this.unqueue(window, cx));
         })
         .into_any_element()
 }

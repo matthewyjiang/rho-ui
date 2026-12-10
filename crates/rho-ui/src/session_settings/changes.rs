@@ -5,7 +5,9 @@
 //! One that would show nothing new, as a click on the choice in effect,
 //! goes nowhere. A switch of the model picked while the session's turn
 //! runs is queued here, unsent, until the turn ends ([`Changes::queue`]):
-//! the daemon can't take back one it was sent.
+//! the daemon can't take back one it was sent. A reasoning level picked
+//! while a switch waits is the new model's: it goes once the daemon took
+//! the switch, never to the model before it ([`Changes::choose_effort`]).
 //! A change to the sessions a session starts is answered without their
 //! choice, which comes later as a session event: until that event, a
 //! change the daemon took stays shown.
@@ -13,7 +15,7 @@
 use std::collections::VecDeque;
 
 use rho_ui_core::{
-    ModelChange, ModelRef, OptionChange, SessionOptions, StartedSessionChange,
+    ModelChange, ModelRef, OptionChange, ReasoningLevel, SessionOptions, StartedSessionChange,
     StartedSessionDefaults,
 };
 
@@ -52,6 +54,10 @@ pub(super) struct Changes {
     pending: VecDeque<Change>,
     /// The switch of the model queued for the turn's end, unsent.
     queued: Option<ModelChange>,
+    /// The reasoning level picked for the model a waiting switch goes to,
+    /// sent once the daemon took the switch; `None` keeps the level the
+    /// switch carries over.
+    effort: Option<ReasoningLevel>,
 }
 
 impl Changes {
@@ -95,10 +101,20 @@ impl Changes {
     }
 
     /// Ends the change on its way as the daemon answered it. The next, if
-    /// any, is then [`Self::on_way`].
+    /// any, is then [`Self::on_way`]: after a switch it took, the level
+    /// picked for its model.
     pub(super) fn answered(&mut self, answer: Answer) {
-        if let (Some(Change::Started(change)), Answer::Took) = (self.pending.pop_front(), answer) {
-            self.taken.push(change);
+        match (self.pending.pop_front(), answer) {
+            (Some(Change::Started(change)), Answer::Took) => self.taken.push(change),
+            (Some(Change::Model(_)), Answer::Took) => {
+                if let Some(level) = self.effort.take() {
+                    self.pending
+                        .push_front(Change::Own(OptionChange::Reasoning(level)));
+                }
+            }
+            // Nothing goes to the model the session stays on.
+            (Some(Change::Model(_)), Answer::Refused) => self.effort = None,
+            _ => {}
         }
     }
 
@@ -118,13 +134,44 @@ impl Changes {
         if self.queued == queued {
             return false;
         }
+        // A level picked for another model isn't this one's.
+        if self.queued.as_ref().map(ModelChange::model) != queued.as_ref().map(ModelChange::model) {
+            self.effort = None;
+        }
         self.queued = queued;
         true
     }
 
     /// Clears the queued switch; `false` if there was none.
     pub(super) fn unqueue(&mut self) -> bool {
+        self.effort = None;
         self.queued.take().is_some()
+    }
+
+    /// The model a waiting switch goes to: the queued one, else the last
+    /// on its way.
+    pub(super) fn switching_to(&self) -> Option<&ModelRef> {
+        self.queued().or_else(|| {
+            self.pending.iter().rev().find_map(|change| match change {
+                Change::Model(switch) => Some(switch.model()),
+                Change::Own(_) | Change::Started(_) => None,
+            })
+        })
+    }
+
+    /// The reasoning level picked for the model a waiting switch goes to,
+    /// if any.
+    pub(super) fn effort(&self) -> Option<ReasoningLevel> {
+        self.effort
+    }
+
+    /// Picks `level` for the model a waiting switch goes to, or with
+    /// `None`, the level the switch carries over; `false` if that changed
+    /// nothing.
+    pub(super) fn choose_effort(&mut self, level: Option<ReasoningLevel>) -> bool {
+        let changed = self.effort != level;
+        self.effort = level;
+        changed
     }
 
     /// The switch queued for the turn's end, if any.
