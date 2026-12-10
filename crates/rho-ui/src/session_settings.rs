@@ -630,17 +630,21 @@ impl SessionSettings {
         rho.chain(others)
     }
 
-    /// The runtime that runs `model`, and its label, as the runtimes list
-    /// it, as a handoff names it; else the session's runtime and its ID.
-    fn named<'a>(&'a self, model: &'a ModelRef) -> (Runtime, &'a str) {
+    /// Every model the daemon lists or the session offers, with the
+    /// runtime that runs it: the runtimes list's first.
+    fn choices(&self) -> impl Iterator<Item = (Runtime, &ModelChoice)> {
         let own = self.runtime();
         let offered = (self.shown.iter())
             .flat_map(|options| options.model().available())
-            .map(|choice| (own, choice));
-        let found = (self.listed_choices())
-            .chain(offered)
-            .find(|(_, choice)| choice.model() == model);
-        found.map_or((own, model.model()), |(runtime, choice)| {
+            .map(move |choice| (own, choice));
+        self.listed_choices().chain(offered)
+    }
+
+    /// The runtime that runs `model`, and its label, as the runtimes list
+    /// it, as a handoff names it; else the session's runtime and its ID.
+    fn named<'a>(&'a self, model: &'a ModelRef) -> (Runtime, &'a str) {
+        let found = self.choices().find(|(_, choice)| choice.model() == model);
+        found.map_or((self.runtime(), model.model()), |(runtime, choice)| {
             (runtime, choice.label())
         })
     }
@@ -811,6 +815,7 @@ impl SessionSettings {
             own: model.available().to_vec(),
             own_runtime: self.runtime(),
             runtimes,
+            queued: self.changes.queued().cloned(),
             target,
             providers: self
                 .providers
@@ -945,9 +950,9 @@ impl SessionSettings {
 
     /// Clears the switch queued for the turn's end, as its chip's click
     /// does.
-    fn unqueue(&mut self, cx: &mut Context<'_, Self>) {
+    fn unqueue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.changes.unqueue() {
-            cx.notify();
+            self.show_catalog(window, cx);
             self.say_if_settled(cx);
         }
     }
@@ -956,8 +961,16 @@ impl SessionSettings {
     /// while the user may change settings.
     fn release_queued(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.turn == Turn::Idle && self.allowed == Availability::Enabled {
+            let effort = self.changes.effort();
             if let Some(change) = self.changes.release() {
                 self.request(change, window, cx);
+                // A switch that went nowhere, as the session runs on its
+                // model already, leaves the level picked for it to send as
+                // any; the list drops its mark either way.
+                if let (Some(level), None) = (effort, self.changes.switch_target()) {
+                    self.request(Change::Own(OptionChange::Reasoning(level)), window, cx);
+                }
+                self.show_catalog(window, cx);
                 self.say_if_settled(cx);
             }
         }
@@ -976,15 +989,41 @@ impl SessionSettings {
         self.started_shown.as_ref()
     }
 
-    /// Whether the session's reasoning and fast mode take a change: not
-    /// while a switch of its model waits, whose answer says what the new
-    /// model offers.
+    /// Whether the session's reasoning and fast mode take a change. While
+    /// a switch of its model waits, its levels pick the new model's, when
+    /// the daemon lists them; else they wait for the switch's answer,
+    /// which says what the new model offers. Fast mode waits either way.
     fn band(&self) -> Band {
         match self.allowed {
             Availability::Disabled => Band::Off,
-            Availability::Enabled if self.changes.switching_model() => Band::AfterSwitch,
+            Availability::Enabled if self.changes.switch_target().is_some() => {
+                match self.switch_levels() {
+                    Some((levels, current)) => Band::ForSwitch {
+                        levels: levels.to_vec(),
+                        current,
+                    },
+                    None => Band::AfterSwitch,
+                }
+            }
             Availability::Enabled => Band::Open,
         }
+    }
+
+    /// The levels the model a waiting switch goes to takes, as the daemon
+    /// lists them, with the one it will run at: the one picked for it,
+    /// else the session's, at the nearest of them, as rho keeps it across
+    /// the switch. `None` while no switch waits, or the daemon doesn't
+    /// list them, as one before rho 3.18.
+    fn switch_levels(&self) -> Option<(&[ReasoningLevel], Option<ReasoningLevel>)> {
+        let to = self.changes.switch_target()?;
+        let levels = self
+            .choices()
+            .filter(|(_, choice)| choice.model() == to)
+            .find_map(|(_, choice)| choice.reasoning())?;
+        let carried = (self.shown.as_ref())
+            .and_then(SessionOptions::reasoning)
+            .and_then(|reasoning| reasoning.current().nearest_in(levels));
+        Some((levels, self.changes.effort().or(carried)))
     }
 
     /// When the change to the sessions it starts on its way applies: once
@@ -1088,10 +1127,24 @@ impl SessionSettings {
         // while the turn runs waits here for its end.
         if let (Change::Model(switch), Turn::UnderWay) = (&change, self.turn) {
             if self.changes.queue(switch.clone()) {
-                cx.notify();
+                self.show_catalog(window, cx);
                 self.say_if_settled(cx);
             }
             return;
+        }
+        // While a switch waits, a level picked is the new model's, which
+        // goes once the daemon took the switch; none goes to the model
+        // before it.
+        if let Change::Own(OptionChange::Reasoning(level)) = &change {
+            if self.changes.switch_target().is_some() {
+                let takes = self
+                    .switch_levels()
+                    .is_some_and(|(levels, _)| levels.contains(level));
+                if takes && self.changes.choose_effort(*level) {
+                    cx.notify();
+                }
+                return;
+            }
         }
         match self.changes.push(change) {
             Push::Nothing => {}
@@ -1231,8 +1284,15 @@ impl SessionSettings {
             &named,
             &settings.engine,
         );
-        let queued = (settings.changes.queued())
-            .map(|model| queued_chip(&settings.switch_name(model), this, cx));
+        // The chip names the level the new model will run at.
+        let queued = settings.changes.queued().map(|model| {
+            let name = settings.switch_name(model);
+            let name = match settings.switch_levels() {
+                Some((_, Some(level))) => format!("{name} · {}", level.label()),
+                _ => name,
+            };
+            queued_chip(&name, this, cx)
+        });
         let label: SharedString = match &reasoning {
             Some(reasoning) => format!("{name}{reasoning}").into(),
             None => name.clone(),
@@ -1333,8 +1393,8 @@ fn queued_chip(name: &str, settings: &Entity<SessionSettings>, cx: &App) -> AnyE
                 .child(format!("→ {name}"))
                 .child(Icon::new(Lucide::X).xsmall()),
         )
-        .on_click(move |_, _, cx| {
-            let _ = weak.update(cx, SessionSettings::unqueue);
+        .on_click(move |_, window, cx| {
+            let _ = weak.update(cx, |this, cx| this.unqueue(window, cx));
         })
         .into_any_element()
 }
@@ -1385,7 +1445,7 @@ fn reasoning_label(options: &SessionOptions, engine: &Engine) -> Option<&'static
 
 /// A change the controls send: to the session's own settings, a switch
 /// of its model, or to what the sessions it starts open with.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Change {
     /// Any but the model, which [`Self::Model`] switches.
     Own(OptionChange),

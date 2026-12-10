@@ -175,9 +175,15 @@ fn a_switch_picked_mid_turn_waits_for_the_turn() {
         is_usable(window, "config-queued")
     });
     ui.click("config-panel");
-    ui.wait_until("the session's own model", |window, _, _| {
-        is_usable(window, "model-fake/small")
-    });
+    // rho-ui doesn't know Claude Code's levels: the session's wait.
+    ui.wait_until(
+        "the session's own model, its levels waiting",
+        |window, _, _| {
+            is_usable(window, "model-fake/small")
+                && is_visible(window, "config-band-waiting")
+                && !is_usable(window, "config-reasoning-medium")
+        },
+    );
     ui.click("model-fake/small");
     ui.wait_until("the chip gone", |window, _, _| {
         !is_visible(window, "config-queued")

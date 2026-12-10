@@ -5,7 +5,9 @@
 //! One that would show nothing new, as a click on the choice in effect,
 //! goes nowhere. A switch of the model picked while the session's turn
 //! runs is queued here, unsent, until the turn ends ([`Changes::queue`]):
-//! the daemon can't take back one it was sent.
+//! the daemon can't take back one it was sent. A reasoning level picked
+//! while a switch waits is the new model's: it goes once the daemon took
+//! the switch, never to the model before it ([`Changes::choose_effort`]).
 //! A change to the sessions a session starts is answered without their
 //! choice, which comes later as a session event: until that event, a
 //! change the daemon took stays shown.
@@ -13,7 +15,7 @@
 use std::collections::VecDeque;
 
 use rho_ui_core::{
-    ModelChange, ModelRef, OptionChange, SessionOptions, StartedSessionChange,
+    ModelChange, ModelRef, OptionChange, ReasoningLevel, SessionOptions, StartedSessionChange,
     StartedSessionDefaults,
 };
 
@@ -52,6 +54,11 @@ pub(super) struct Changes {
     pending: VecDeque<Change>,
     /// The switch of the model queued for the turn's end, unsent.
     queued: Option<ModelChange>,
+    /// The reasoning level picked for the model a waiting switch goes to,
+    /// with that model, sent once the daemon took the switch to it and no
+    /// other switch waits; `None` keeps the level the switch carries over.
+    /// It goes once no switch to its model waits ([`Self::prune_effort`]).
+    effort: Option<(ModelRef, ReasoningLevel)>,
 }
 
 impl Changes {
@@ -79,14 +86,16 @@ impl Changes {
     pub(super) fn push(&mut self, change: Change) -> Push {
         let before = (self.shown(), self.started_shown());
         self.pending.push_back(change);
-        if (self.shown(), self.started_shown()) == before {
+        let push = if (self.shown(), self.started_shown()) == before {
             self.pending.pop_back();
             Push::Nothing
         } else if self.pending.len() == 1 {
             Push::Now
         } else {
             Push::Later
-        }
+        };
+        self.prune_effort();
+        push
     }
 
     /// The change on its way, if any.
@@ -95,11 +104,22 @@ impl Changes {
     }
 
     /// Ends the change on its way as the daemon answered it. The next, if
-    /// any, is then [`Self::on_way`].
+    /// any, is then [`Self::on_way`]: after a switch it took, the level
+    /// picked for its model.
     pub(super) fn answered(&mut self, answer: Answer) {
-        if let (Some(Change::Started(change)), Answer::Took) = (self.pending.pop_front(), answer) {
-            self.taken.push(change);
+        match (self.pending.pop_front(), answer) {
+            (Some(Change::Started(change)), Answer::Took) => self.taken.push(change),
+            (Some(Change::Model(switch)), Answer::Took) if self.switch_target().is_none() => {
+                if let Some((_, level)) = self.effort.take_if(|(to, _)| to == switch.model()) {
+                    self.pending
+                        .push_front(Change::Own(OptionChange::Reasoning(level)));
+                }
+            }
+            // A switch refused, or taken with another after it: nothing
+            // goes to the model the session runs on now.
+            _ => {}
         }
+        self.prune_effort();
     }
 
     /// Whether any change waits for the daemon's answer, or for the
@@ -119,12 +139,61 @@ impl Changes {
             return false;
         }
         self.queued = queued;
+        self.prune_effort();
         true
     }
 
     /// Clears the queued switch; `false` if there was none.
     pub(super) fn unqueue(&mut self) -> bool {
-        self.queued.take().is_some()
+        let unqueued = self.queued.take().is_some();
+        self.prune_effort();
+        unqueued
+    }
+
+    /// The model a waiting switch goes to: the queued one, else the last
+    /// on its way.
+    pub(super) fn switch_target(&self) -> Option<&ModelRef> {
+        self.queued().or_else(|| {
+            self.pending.iter().rev().find_map(|change| match change {
+                Change::Model(switch) => Some(switch.model()),
+                Change::Own(_) | Change::Started(_) => None,
+            })
+        })
+    }
+
+    /// The reasoning level picked for the model a waiting switch goes to,
+    /// if any.
+    pub(super) fn effort(&self) -> Option<ReasoningLevel> {
+        let to = self.switch_target()?;
+        self.effort
+            .as_ref()
+            .filter(|(model, _)| model == to)
+            .map(|(_, level)| *level)
+    }
+
+    /// Picks `level` for the model a waiting switch goes to; `false` if
+    /// that changed nothing, as while no switch waits.
+    pub(super) fn choose_effort(&mut self, level: ReasoningLevel) -> bool {
+        let Some(to) = self.switch_target() else {
+            return false;
+        };
+        let effort = Some((to.clone(), level));
+        let changed = self.effort != effort;
+        self.effort = effort;
+        changed
+    }
+
+    /// Drops the level picked for a model no waiting switch goes to now:
+    /// a switch replaced, cleared, refused or done.
+    fn prune_effort(&mut self) {
+        let to = self.switch_target().cloned();
+        if self
+            .effort
+            .as_ref()
+            .is_some_and(|(model, _)| Some(model) != to.as_ref())
+        {
+            self.effort = None;
+        }
     }
 
     /// The switch queued for the turn's end, if any.
@@ -135,16 +204,6 @@ impl Changes {
     /// Takes the queued switch, as the turn ended, to send as any change.
     pub(super) fn release(&mut self) -> Option<Change> {
         self.queued.take().map(Change::Model)
-    }
-
-    /// Whether a switch of the session's model waits, queued or for its
-    /// answer, which says what the new model offers.
-    pub(super) fn switching_model(&self) -> bool {
-        self.queued.is_some()
-            || self
-                .pending
-                .iter()
-                .any(|change| matches!(change, Change::Model(_)))
     }
 
     /// Whether a change to the sessions it starts waits.
@@ -201,7 +260,9 @@ impl Changes {
 
 #[cfg(test)]
 mod tests {
-    use rho_ui_core::{ModelRef, PermissionMode, Runtime, Session, SessionId, StartedMode, Switch};
+    use rho_ui_core::{
+        ModelRef, PermissionMode, ReasoningLevel, Runtime, Session, SessionId, StartedMode, Switch,
+    };
 
     use super::*;
 
@@ -279,6 +340,53 @@ mod tests {
         changes.push(Change::Started(mode(PermissionMode::Plan)));
         changes.sync_started(Some(&defaults(StartedMode::Default, Some("large"))));
         assert_eq!(changes.started_shown(), Some(defaults(plan, Some("large"))));
+    }
+
+    /// A level picked while a switch waits goes only once the daemon took
+    /// the switch to the model it was picked for, with no other waiting
+    /// after it; a switch refused, replaced or cleared drops it.
+    #[test]
+    fn a_level_picked_for_a_switch_goes_after_it_alone() {
+        let to = |name: &str| ModelRef::new("fake", name);
+        let switch = |name: &str| match Session::new(SessionId::from("s")).switch_to(to(name)) {
+            Switch::Go(change) => change,
+            Switch::Ask(ask) => ask.confirm(),
+        };
+        let max = Change::Own(OptionChange::Reasoning(ReasoningLevel::Max));
+
+        // On its way, taken or refused.
+        for (answer, after) in [(Answer::Took, Some(&max)), (Answer::Refused, None)] {
+            let mut changes = Changes::default();
+            changes.pending.push_back(Change::Model(switch("five")));
+            assert!(changes.choose_effort(ReasoningLevel::Max));
+            assert_eq!(changes.effort(), Some(ReasoningLevel::Max));
+            changes.answered(answer);
+            assert_eq!(changes.on_way(), after, "{answer:?}");
+        }
+
+        // Picked for the second of two switches: it goes after that one.
+        let mut changes = Changes::default();
+        changes.pending.push_back(Change::Model(switch("large")));
+        changes.pending.push_back(Change::Model(switch("five")));
+        changes.choose_effort(ReasoningLevel::Max);
+        changes.answered(Answer::Took);
+        assert!(
+            matches!(changes.on_way(), Some(Change::Model(next)) if *next.model() == to("five")),
+            "nothing goes to Large"
+        );
+        changes.answered(Answer::Took);
+        assert_eq!(changes.on_way(), Some(&max));
+
+        // Queued, then replaced or cleared.
+        let mut changes = Changes::default();
+        changes.queue(switch("five"));
+        changes.choose_effort(ReasoningLevel::Max);
+        changes.queue(switch("large"));
+        assert_eq!(changes.effort(), None, "replaced");
+        changes.choose_effort(ReasoningLevel::Max);
+        changes.unqueue();
+        changes.queue(switch("large"));
+        assert_eq!(changes.effort(), None, "cleared");
     }
 
     /// A switch queued for the turn's end waits, unsent: another takes its

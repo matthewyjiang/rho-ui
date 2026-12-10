@@ -119,22 +119,30 @@ pub(super) fn content_width(window: &Window) -> Pixels {
 }
 
 /// Whether the session's reasoning and fast mode take a change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(super) enum Band {
     Open,
     /// The session takes no change now.
     Off,
-    /// A switch of the model waits, whose answer says what the new model
-    /// offers: they take one once it is done, and say so.
+    /// A switch of the model waits, to one whose levels the daemon doesn't
+    /// list: they take a change once it is done, and say so.
     AfterSwitch,
+    /// A switch of the model waits, to one that takes `levels`, of which
+    /// it will run at `current`: the levels pick the one it runs at, and
+    /// fast mode waits for the switch.
+    ForSwitch {
+        levels: Vec<ReasoningLevel>,
+        current: Option<ReasoningLevel>,
+    },
 }
 
 impl Band {
-    /// Whether its controls take a change: none while a switch waits, as
-    /// none while the session takes no change.
-    fn availability(self) -> Availability {
+    /// Whether the reasoning levels take a change: the new model's while
+    /// a switch to one whose levels are known waits, none while another
+    /// switch waits, or while the session takes no change.
+    fn levels_availability(&self) -> Availability {
         match self {
-            Self::Open => Availability::Enabled,
+            Self::Open | Self::ForSwitch { .. } => Availability::Enabled,
             Self::Off | Self::AfterSwitch => Availability::Disabled,
         }
     }
@@ -186,7 +194,7 @@ pub(super) fn render_panel(
                 .into_any_element(),
         ),
         _ if panel.sets_own_reasoning => None,
-        _ => own_band(options, panel.band, settings, width, window, cx),
+        _ => own_band(options, &panel.band, settings, width, window, cx),
     };
     v_flex()
         .id("config-panel-content")
@@ -275,22 +283,31 @@ fn scope_switch(
 /// The band under the session's own list: its model's reasoning levels,
 /// side by side however many, and fast mode, where it has either. The
 /// levels are a menu instead where the band is too narrow for them all
-/// ([`segmented::fits`]).
+/// ([`segmented::fits`]). While a switch waits to a model whose levels
+/// are known, the levels are that model's.
 fn own_band(
     options: &SessionOptions,
-    band: Band,
+    band: &Band,
     settings: &WeakEntity<SessionSettings>,
     width: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let reasoning = options.reasoning();
+    let reasoning = match band {
+        Band::ForSwitch { levels, current } => {
+            (!levels.is_empty()).then_some((levels.as_slice(), *current))
+        }
+        Band::Open | Band::Off | Band::AfterSwitch => options
+            .reasoning()
+            .map(|reasoning| (reasoning.available(), Some(reasoning.current()))),
+    };
     let fast_mode = options.fast_mode();
     if reasoning.is_none() && fast_mode.is_none() {
         return None;
     }
-    let availability = band.availability();
-    let disabled = availability == Availability::Disabled;
+    let availability = band.levels_availability();
+    // Fast mode waits for any switch: the new model's isn't known.
+    let fast_off = !matches!(band, Band::Open);
     let fast_toggle = fast_mode.map(|on| {
         let settings = settings.clone();
         Toggle::new("config-fast_mode")
@@ -300,10 +317,10 @@ fn own_band(
             .when(reasoning.is_none(), |toggle| toggle.label("Fast mode"))
             .tooltip("Fast mode")
             .checked(on)
-            .disabled(disabled)
+            .disabled(fast_off)
             // Kit's toggle doesn't dim when disabled (gpui-component
             // 0.12.0's `button/toggle.rs`).
-            .when(disabled, |toggle| toggle.opacity(DISABLED_OPACITY))
+            .when(fast_off, |toggle| toggle.opacity(DISABLED_OPACITY))
             .on_click(move |on: &bool, window, cx| {
                 let _ = settings.update(cx, |this, cx| {
                     this.request(Change::Own(OptionChange::FastMode(*on)), window, cx);
@@ -316,20 +333,19 @@ fn own_band(
         + fast_toggle.as_ref().map_or(Pixels::default(), |_| {
             rems(segmented::SQUARE.0 + space::PART.0).to_pixels(rem)
         });
-    let levels = reasoning.map(|reasoning| {
-        let choices = reasoning
-            .available()
+    let levels = reasoning.map(|(levels, current)| {
+        let choices = levels
             .iter()
             .map(|&level| LevelChoice {
                 label: level.label(),
                 id: reasoning_id(level),
-                value: level,
+                value: Some(level),
                 change: Change::Own(OptionChange::Reasoning(level)),
             })
             .collect();
         let row = LevelRow {
             id: "config-reasoning",
-            current: reasoning.current(),
+            current,
             choices,
             availability,
         };
@@ -347,7 +363,7 @@ fn own_band(
                     .children(levels)
                     .children(fast_toggle.map(Styled::ml_auto)),
             )
-            .when(band == Band::AfterSwitch, |this| {
+            .when(matches!(band, Band::AfterSwitch), |this| {
                 this.child(started::note(
                     "config-band-waiting",
                     "Set after the switch.",

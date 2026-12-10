@@ -116,11 +116,7 @@ fn a_switch_that_hands_off_asks_first() {
     });
     ui.click("config-reasoning-high");
     ui.wait_for_session("the reasoning changed", |session| {
-        session
-            .options()
-            .and_then(SessionOptions::reasoning)
-            .map(Choices::current)
-            == Some(ReasoningLevel::High)
+        reasoning(session) == Some(ReasoningLevel::High)
     });
     ui.act(|window, _| assert!(not_asking(window), "a reasoning change asks nothing"));
     ui.act(|window, cx| window.press("escape", cx));
@@ -134,64 +130,84 @@ fn a_switch_that_hands_off_asks_first() {
 }
 
 /// A pick made while a turn runs asks at once, saying the handoff waits
-/// for the turn; once confirmed, the chip names the switch, a pick of it
-/// again asks nothing, the reasoning levels say they wait for it, and the
-/// handoff runs when the turn ends.
+/// for the turn; once confirmed, the chip names the switch and the level
+/// the new model will run at, the list marks its model, and a pick of it
+/// again asks nothing. The reasoning levels are then the new model's: one
+/// picked goes nowhere until the handoff runs as the turn ends, and the
+/// session then runs at it.
 #[test]
 fn a_pick_mid_turn_asks_then_waits_behind_its_chip() {
     let mut ui = Harness::start("handoff-confirm-turn", Script::default());
     replied(&mut ui);
     let key = active_key(&mut ui);
     ui.fake().hand_off_model_changes(&key.id);
+    ui.fake().add_models("fake", &[FIVE_LEVELS]);
     ui.send("flaky");
     ui.wait_for_session("the turn under way", |session| session.state().is_busy());
 
-    pick(&mut ui, "model-fake/large");
-    asked(&mut ui, "midturn", "Switch to Large?");
+    pick(&mut ui, "model-fake/five-levels");
+    asked(&mut ui, "midturn", "Switch to Five Levels?");
     confirm_switch(&mut ui);
     ui.wait_until("the chip", |window, _, _| {
         is_usable(window, "config-queued")
     });
+    // Small runs at Medium, which Five Levels takes too.
     assert_eq!(
         ui.label("config-queued").as_deref(),
-        Some("Cancel the switch to Large")
+        Some("Cancel the switch to Five Levels · Medium")
     );
     ui.cx.advance_clock(Duration::from_secs(1));
     shots(&mut ui, "chip");
     assert!(handoffs(&ui.session()).is_empty(), "nothing goes mid-turn");
 
     // Picking the queued model again asks nothing again.
-    pick(&mut ui, "model-fake/large");
+    pick(&mut ui, "model-fake/five-levels");
     idle(&mut ui);
     ui.act(|window, _| {
         assert!(not_asking(window));
         assert!(is_usable(window, "config-queued"));
     });
 
-    // The reasoning levels, which the switch's answer brings, say they wait.
+    // The levels are Five Levels', Medium carried over, its row marked.
     ui.click("config-panel");
-    ui.wait_until("the reasoning levels", |window, _, _| {
-        is_visible(window, "config-reasoning-high")
+    ui.wait_until("Five Levels' levels, Medium checked", |window, _, _| {
+        is_usable(window, "config-reasoning-max")
+            && checked(window, "config-reasoning-medium") == Some(true)
+            && is_visible(window, "model-queued")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "config-band-waiting")));
+    ui.click("config-reasoning-max");
+    ui.wait_until("Max checked, and named on the chip", |window, _, _| {
+        checked(window, "config-reasoning-max") == Some(true)
+            && label_of(window, "config-queued").as_deref()
+                == Some("Cancel the switch to Five Levels · Max")
     });
     ui.cx.advance_clock(Duration::from_secs(1));
-    shots(&mut ui, "band-waiting");
-    ui.act(|window, _| {
-        assert!(!is_usable(window, "config-reasoning-high"));
-        assert!(is_visible(window, "config-band-waiting"));
-    });
+    shots(&mut ui, "band-picked");
+    idle(&mut ui);
+    let session = ui.session();
+    assert!(runs_on(&session, "fake", "small"), "still on Small");
+    assert_eq!(
+        reasoning(&session),
+        Some(ReasoningLevel::Medium),
+        "nothing went to Small"
+    );
     ui.act(|window, cx| window.press("escape", cx));
 
     ui.fake().finish_retry(&key.id);
-    ui.wait_for_session("the handoff as the turn ends", |session| {
+    ui.wait_for_session("the handoff as the turn ends, at Max", |session| {
         matches!(handoffs(session)[..], [HandoffState::Done(_)])
-            && runs_on(session, "fake", "large")
+            && runs_on(session, "fake", FIVE_LEVELS.0)
+            && reasoning(session) == Some(ReasoningLevel::Max)
     });
     ui.wait_until("the chip gone", |window, _, _| {
         !is_visible(window, "config-queued")
     });
     ui.click("config-panel");
-    ui.wait_until("the reasoning levels open again", |window, _, _| {
-        is_usable(window, "config-reasoning-high") && !is_visible(window, "config-band-waiting")
+    ui.wait_until("the reasoning levels, Max in use", |window, _, _| {
+        checked(window, "config-reasoning-max") == Some(true)
+            && is_usable(window, "config-reasoning-high")
+            && !is_visible(window, "model-queued")
     });
 }
 

@@ -177,6 +177,9 @@ pub(super) enum StartedRuntimes {
 pub(super) struct Catalog {
     /// The session's model.
     pub(super) current: ModelRef,
+    /// The model a switch queued for the turn's end goes to, which the
+    /// session's list marks.
+    pub(super) queued: Option<ModelRef>,
     /// The models the session's options offer: its own runtime's.
     pub(super) own: Vec<ModelChoice>,
     /// The session's runtime: its engine's, or before the engine is known,
@@ -1475,6 +1478,19 @@ impl ListDelegate for ModelList {
                     (None, None) => "model-default".to_owned(),
                 };
                 let disabled = locked || pick.is_none();
+                // The session's list marks the model a queued switch goes
+                // to, beside where the check goes.
+                let queued = matches!(self.catalog.target, Target::Session)
+                    && model.is_some()
+                    && *model == self.catalog.queued;
+                let mark = queued.then(|| {
+                    div()
+                        .id("model-queued")
+                        .test_support()
+                        .flex_shrink_0()
+                        .text_color(theme.muted_foreground)
+                        .child(Icon::new(Lucide::ArrowRight).xsmall())
+                });
                 ListItem::new(SharedString::from(id))
                     .rounded(theme.radius)
                     .check_icon(IconName::Check)
@@ -1483,7 +1499,14 @@ impl ListDelegate for ModelList {
                     .accessibility_label(label.clone())
                     // Kit's disabled row only stops clicks: it greys out here.
                     .when(disabled, |item| item.opacity(DISABLED_OPACITY))
-                    .child(lane(None, Label::new(label.clone()).truncate()))
+                    .child(lane(
+                        None,
+                        h_flex()
+                            .gap(space::SIBLING)
+                            .justify_between()
+                            .child(Label::new(label.clone()).truncate())
+                            .children(mark),
+                    ))
             }
         };
         Some(item.px(ROW_INSET).text_sm().h(LIST_ROW))
