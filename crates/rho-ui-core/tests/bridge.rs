@@ -318,8 +318,10 @@ fn the_machine_comes_with_the_hello() {
 fn a_stalled_websocket_is_replaced_by_a_fresh_one_beside_it() {
     let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::start(fake.socket(), TOKEN);
+    // 1.5 s, as `FakeSshd::quick_target`: a stall only the test's makes,
+    // not a busy CI machine's pause.
     let quick = DaemonTarget::Bridge(
-        given(bridge.address(), TOKEN).with_stall_after(Duration::from_millis(400)),
+        given(bridge.address(), TOKEN).with_stall_after(Duration::from_millis(1500)),
     );
     block_on(async {
         let (daemon, mut events) = Daemon::connect(quick.clone())
@@ -509,6 +511,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
     let timeout = async {
+        // timing-ok: the tripwire's deadline, not a synchronization
         smol::Timer::after(WAIT).await;
         None
     };

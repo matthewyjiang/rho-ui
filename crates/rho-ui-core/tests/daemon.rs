@@ -102,16 +102,40 @@ fn a_half_kept_link_counts_as_linked() {
     });
 }
 
+/// How long a test waits on the fake daemon before it fails: far longer
+/// than one on this machine takes to answer.
+const WAIT: Duration = Duration::from_secs(10);
+
+/// `future`'s output, failing the test, naming `what`, if it takes over
+/// [`WAIT`].
+async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
+    let timeout = async {
+        // timing-ok: the tripwire's deadline, not a synchronization
+        smol::Timer::after(WAIT).await;
+        None
+    };
+    smol::future::or(async { Some(future.await) }, timeout)
+        .await
+        .unwrap_or_else(|| panic!("{what} took over {WAIT:?}"))
+}
+
+/// Waits until `holds`, for what the fake daemon records but sends no
+/// event for, failing the test, naming `what`, after [`WAIT`].
+async fn poll_until(what: &str, holds: impl Fn() -> bool) {
+    within(what, async {
+        while !holds() {
+            // timing-ok: the poll interval inside the WAIT tripwire
+            smol::Timer::after(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
 /// The next event, failing the test instead of hanging.
 async fn next(events: &mut DaemonEvents) -> DaemonEvent {
-    let timeout = async {
-        smol::Timer::after(Duration::from_secs(5)).await;
-        panic!("no event within 5 s");
-    };
-    futures::select! {
-        event = events.recv().fuse() => event.expect("the event stream is open"),
-        never = timeout.fuse() => never,
-    }
+    within("the next event", events.recv())
+        .await
+        .expect("the event stream is open")
 }
 
 /// Applies `session`'s events until `done` holds.
@@ -448,12 +472,7 @@ fn a_sessions_browser_streams_a_tab_paced_by_acks() {
 
         // Dropped, the watch ends on the daemon.
         drop(watch);
-        for _ in 0..500 {
-            if !fake.browser_watches()[0].open {
-                break;
-            }
-            smol::Timer::after(Duration::from_millis(10)).await;
-        }
+        poll_until("the watch's end", || !fake.browser_watches()[0].open).await;
         let seen = &fake.browser_watches()[0];
         assert_eq!(
             (seen.max_width, seen.max_height, seen.open),
@@ -493,6 +512,11 @@ fn a_persons_browser_input_keeps_its_order_once_they_drive() {
         let text = |text: &str| BrowserInput::Text { text: text.into() };
         let (inputs, mut refusals) = daemon.browser_inputs(session.id(), "tab-1");
         inputs.send(text("ignored"));
+        // Refused before the take-over, as the agent still drives.
+        poll_until("the input while the agent drives", || {
+            fake.browser_calls().len() == 1
+        })
+        .await;
         daemon.take_over_browser(session.id(), None).await.unwrap();
         until(&mut events, &mut session, |s| {
             s.browser().is_some_and(|b| b.driver == BrowserDriver::User)
@@ -502,12 +526,7 @@ fn a_persons_browser_input_keeps_its_order_once_they_drive() {
             inputs.send(text(&n.to_string()));
         }
         inputs.send(text("last"));
-        for _ in 0..500 {
-            if fake.browser_calls().len() == 23 {
-                break;
-            }
-            smol::Timer::after(Duration::from_millis(10)).await;
-        }
+        poll_until("every input", || fake.browser_calls().len() == 23).await;
         let sent: Vec<String> = fake
             .browser_calls()
             .into_iter()
@@ -960,17 +979,10 @@ fn a_session_saved_during_a_paged_list_stays_listed() {
             let daemon = daemon.clone();
             async move { daemon.list_sessions().await }
         });
-        for _ in 0..500 {
-            if fake.waiting(Answers::SessionLists) == 1 {
-                break;
-            }
-            smol::Timer::after(Duration::from_millis(10)).await;
-        }
-        assert_eq!(
-            fake.waiting(Answers::SessionLists),
-            1,
-            "the first page read"
-        );
+        poll_until("the first page read", || {
+            fake.waiting(Answers::SessionLists) == 1
+        })
+        .await;
         // The oldest, on the second page, saves a turn's end.
         fake.pose("old", Pose::Working);
         fake.finish("old");
@@ -1582,28 +1594,14 @@ fn the_stream_ends_when_the_daemon_goes() {
     block_on(async move {
         let (_daemon, mut events) = connect(&fake).await;
         drop(fake);
-        let timeout = async {
-            smol::Timer::after(Duration::from_secs(5)).await;
-            panic!("the stream stayed open for 5 s");
-        };
-        let ended = futures::select! {
-            event = events.recv().fuse() => event,
-            never = timeout.fuse() => never,
-        };
+        let ended = end(&mut events).await;
         assert!(ended.is_none(), "{ended:?}");
     });
 }
 
 /// The stream's end, failing the test instead of hanging.
 async fn end(events: &mut DaemonEvents) -> Option<DaemonEvent> {
-    let timeout = async {
-        smol::Timer::after(Duration::from_secs(5)).await;
-        panic!("the stream stayed open for 5 s");
-    };
-    futures::select! {
-        event = events.recv().fuse() => event,
-        never = timeout.fuse() => never,
-    }
+    within("the stream's end", events.recv()).await
 }
 
 /// What a test has the fake daemon do.

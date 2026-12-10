@@ -1227,11 +1227,8 @@ impl Service for Fake {
                 "the daemon is restarting",
             ));
         }
-        let slow =
-            matches!(params.content.first(), Some(ContentBlock::Text { text }) if text == "slow");
-        if slow {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
+        let wait = self.lock().answer_holds.of(Answers::Prompts).arrive();
+        hold::released(wait).await?;
         // One lock from the key's check to its record, so two tries of one
         // prompt can't both start a turn.
         let mut state = self.lock();

@@ -7,11 +7,10 @@ use std::{
     time::Duration,
 };
 
-use futures::FutureExt;
 #[cfg(unix)]
 use rho_ui_core::{fake_daemon::HostMethods, Shells, MAX_SHELLS};
 use rho_ui_core::{
-    fake_daemon::{FakeDaemon, Script},
+    fake_daemon::{Answers, FakeDaemon, Script},
     Daemon, DaemonEvents, ForgeFetchError, Host, HostError, HostFile,
 };
 use smol::block_on;
@@ -136,38 +135,57 @@ fn a_whole_read_comes_in_pieces_with_its_size() {
 
 /// A read dropped at any point, before the daemon answers with its stream
 /// or partway through it, closes the stream: the connection never runs
-/// out of the streams it may hold open (64), so a read after a hundred
-/// dropped ones still comes whole.
+/// out of the streams it may hold open (64), so a read after more than
+/// that many dropped each way still comes whole.
 #[test]
 fn a_dropped_read_closes_its_stream() {
+    const DROPPED: usize = 70;
     let folder = tempfile::tempdir().unwrap();
     let bytes = write_big(folder.path(), BIG);
     let fake = FakeDaemon::start(Script::default());
     let limit = u64::try_from(BIG).unwrap();
     block_on(async {
         let (_daemon, _events, host) = connect(&fake).await;
-        for dropped in 0..100_u64 {
-            let read = host.read(folder.path(), "big", limit);
-            // Dropped on its first poll, then after a little longer each
-            // time, so some go before the answer and some partway.
-            let wait = smol::Timer::after(Duration::from_micros(dropped * 100));
-            futures::select! {
-                _ = read.fuse() => {}
-                _ = FutureExt::fuse(wait) => {}
-            }
+        // Asked, then dropped before its answer can come.
+        for _ in 0..DROPPED {
+            let mut read = Box::pin(host.read(folder.path(), "big", limit));
+            assert!(
+                futures::poll!(read.as_mut()).is_pending(),
+                "not answered yet"
+            );
         }
-        // The closes go on in the background: give them a moment.
-        let mut last = None;
-        for _ in 0..50 {
-            let read = whole(host.read(folder.path(), "big", limit).await, &bytes);
-            let done = read.is_ok();
-            last = Some(read);
-            if done {
-                break;
-            }
-            smol::Timer::after(Duration::from_millis(100)).await;
+        // Dropped partway: its first mebibyte sent, the rest held.
+        fake.hold(Answers::FileStreams);
+        for partway in 1..=DROPPED {
+            let read = smol::spawn({
+                let (host, folder) = (host.clone(), folder.path().to_owned());
+                async move { host.read(&folder, "big", limit).await }
+            });
+            within("the read partway", async {
+                while fake.waiting(Answers::FileStreams) < partway {
+                    // timing-ok: the poll interval inside the SHELL_WAIT tripwire
+                    smol::Timer::after(Duration::from_millis(1)).await;
+                }
+            })
+            .await;
+            drop(read);
         }
-        assert_eq!(last, Some(Ok(true)));
+        fake.release(Answers::FileStreams);
+        // The closes go on in the background: a read comes whole once
+        // they're through.
+        within("a whole read", async {
+            loop {
+                match whole(host.read(folder.path(), "big", limit).await, &bytes) {
+                    Ok(true) => break,
+                    Ok(false) => panic!("the read came changed"),
+                    // timing-ok: the poll interval inside the SHELL_WAIT tripwire
+                    Err(_) => {
+                        smol::Timer::after(Duration::from_millis(10)).await;
+                    }
+                }
+            }
+        })
+        .await;
     });
 }
 
@@ -233,13 +251,12 @@ fn a_picture_too_big_is_refused_and_a_missing_one_fails() {
 
 /// How long a test waits on a shell before it fails: far longer than one
 /// on this machine takes to answer.
-#[cfg(unix)]
 const SHELL_WAIT: Duration = Duration::from_secs(30);
 
 /// `future`'s output, failing the test if it takes over [`SHELL_WAIT`].
-#[cfg(unix)]
 async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
     let timeout = async {
+        // timing-ok: the tripwire's deadline, not a synchronization
         smol::Timer::after(SHELL_WAIT).await;
         None
     };
@@ -280,6 +297,7 @@ async fn read_until(shell: &mut rho_ui_core::HostShell, want: &str) -> String {
 async fn running(fake: &FakeDaemon, shells: usize) {
     within(&format!("{shells} shells running"), async {
         while fake.running_shells() != shells {
+            // timing-ok: the poll interval inside the SHELL_WAIT tripwire
             smol::Timer::after(Duration::from_millis(10)).await;
         }
     })

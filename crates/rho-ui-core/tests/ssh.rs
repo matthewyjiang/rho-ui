@@ -314,6 +314,7 @@ const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(unix)]
 async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
     let timeout = async {
+        // timing-ok: the tripwire's deadline, not a synchronization
         smol::Timer::after(WAIT).await;
         None
     };

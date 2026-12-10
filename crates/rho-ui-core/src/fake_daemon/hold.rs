@@ -84,11 +84,14 @@ pub enum Answers {
     /// `rho/mesh/list`, read as it is asked but answered once released, as
     /// a slow machine's comes late: it says what was so when it was asked.
     MeshLists,
+    /// `rho/session/prompt`, taken once released, as by a daemon slow to
+    /// get to it: no turn starts meanwhile.
+    Prompts,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 20]);
+pub(super) struct Holds([Hold; 21]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -113,6 +116,7 @@ impl Holds {
             Answers::FileStreams => 17,
             Answers::GrantChanges => 18,
             Answers::MeshLists => 19,
+            Answers::Prompts => 20,
         };
         &self.0[index]
     }
