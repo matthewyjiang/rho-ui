@@ -506,24 +506,15 @@ const NEWER: &str = "10.0.0";
 
 /// Waits until devbox's daemon runs `version` and its Rho row says
 /// `shown`.
-///
-/// A connection that finds the restarted daemon not back yet tries again
-/// after [`crate::app::RESTART_RETRY`] on the test's clock, so the wait
-/// moves that clock on.
 fn wait_for_rho(ui: &mut Harness, version: &str, shown: &str) {
     let devbox = MachineId::remote(DEVBOX);
-    advance_until(ui, crate::app::RESTART_RETRY, shown, |ui| {
-        let app = ui.app.clone();
-        ui.cx
-            .update_window(ui.window, |_, window, cx| {
-                matches!(
-                    app.read(cx).machine_status(&devbox, cx),
-                    Some(MachineStatus::Ready { version: running, .. }) if running == version
-                ) && window
-                    .try_find("machine-rho-devbox")
-                    .is_some_and(|row| row.label() == Some(shown))
-            })
-            .expect("window is open")
+    ui.wait_until(shown, |window, cx, app| {
+        matches!(
+            app.machine_status(&devbox, cx),
+            Some(MachineStatus::Ready { version: running, .. }) if running == version
+        ) && window
+            .try_find("machine-rho-devbox")
+            .is_some_and(|row| row.label() == Some(shown))
     });
 }
 

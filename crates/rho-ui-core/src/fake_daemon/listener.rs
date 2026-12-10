@@ -35,7 +35,10 @@ mod windows {
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
     /// A pipe has no backlog: a client can open it only while an instance
-    /// nobody took yet waits, so the next one is made as each is taken.
+    /// nobody took yet waits, so a spare one waits beside the one taken
+    /// next. Made only once one is taken, the next would leave a moment
+    /// with none, in which a client's open fails as if the daemon were
+    /// gone: as one reconnecting at once to a daemon that just restarted.
     pub(in crate::fake_daemon) struct Listener {
         name: OsString,
         next: NamedPipeServer,
@@ -54,9 +57,11 @@ mod windows {
         }
 
         pub(in crate::fake_daemon) async fn accept(&mut self) -> io::Result<NamedPipeServer> {
+            // A client may open the spare first; it is taken on the next
+            // accept, as its connect then finds the client there.
+            let spare = ServerOptions::new().create(&self.name)?;
             self.next.connect().await?;
-            let next = ServerOptions::new().create(&self.name)?;
-            Ok(std::mem::replace(&mut self.next, next))
+            Ok(std::mem::replace(&mut self.next, spare))
         }
     }
 }

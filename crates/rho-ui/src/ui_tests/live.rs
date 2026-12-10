@@ -608,9 +608,15 @@ fn call(tool: &str, arguments: &serde_json::Value) -> serde_json::Value {
 
 /// A call of `bash` that runs until the file `gate` exists: the test
 /// opens it ([`open_gate`]) once it has seen what shows while the call runs.
+/// It gives up after [`SESSIONS_TURN`], so a test that failed first leaves
+/// no call running.
 #[cfg(unix)]
 fn gated(gate: &std::path::Path) -> serde_json::Value {
-    let command = format!("until [ -e '{}' ]; do sleep 0.1; done", gate.display());
+    let tries = SESSIONS_TURN.as_secs() * 10;
+    let command = format!(
+        "n=0; until [ -e '{}' ] || [ $n -ge {tries} ]; do sleep 0.1; n=$((n+1)); done",
+        gate.display()
+    );
     call("bash", &serde_json::json!({ "command": command }))
 }
 

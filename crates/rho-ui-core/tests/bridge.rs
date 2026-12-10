@@ -18,6 +18,10 @@ use rho_ui_core::{
 };
 use smol::block_on;
 
+#[expect(dead_code, reason = "this file has no use for `poll_until`")]
+mod support;
+use support::{within, WAIT};
+
 const TOKEN: &str = "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
 #[cfg(feature = "keychain")]
 const ACCOUNT: &str = "bridge-token/devbox";
@@ -58,12 +62,13 @@ fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
     let bridge = FakeBridge::start(fake.socket(), TOKEN);
     block_on(async {
         let (daemon, _events) = within(
+            WAIT,
             "the hello",
             Box::pin(Daemon::connect(target(bridge.address()))),
         )
         .await
         .expect("the fake daemon answers through the bridge");
-        let sessions = within("a session list", daemon.list_sessions())
+        let sessions = within(WAIT, "a session list", daemon.list_sessions())
             .await
             .expect("a session list")
             .sessions;
@@ -106,6 +111,7 @@ fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
         {
             let kept = |keychain: Keychain| BridgeTarget::new(bridge.address(), ACCOUNT, keychain);
             within(
+                WAIT,
                 "the hello with the keychain's token",
                 Box::pin(Daemon::connect(DaemonTarget::Bridge(kept(keychain_with(
                     TOKEN,
@@ -145,11 +151,11 @@ fn a_paired_device_is_this_device_until_revoked() {
         Box::pin(Daemon::connect(target))
     };
     block_on(async {
-        let (daemon, _events) = within("the hello", connect(TOKEN.parse().expect("a token")))
+        let (daemon, _events) = within(WAIT, "the hello", connect(TOKEN.parse().expect("a token")))
             .await
             .expect("the fake daemon answers through the bridge");
         let before = now();
-        let pairing = within("a pairing", daemon.pair_device())
+        let pairing = within(WAIT, "a pairing", daemon.pair_device())
             .await
             .expect("a pairing");
         let ttl = rho_protocol::PAIRING_CODE_TTL_SECS;
@@ -163,15 +169,16 @@ fn a_paired_device_is_this_device_until_revoked() {
             panic!("a code's pairing string, not {pairing:?}");
         };
         let token = within(
+            WAIT,
             "the redeem",
             redeem(address.into(), code, "Matt's phone".to_owned()),
         )
         .await
         .expect("the code redeems");
-        let (phone, _events) = within("the phone's hello", connect(token.clone()))
+        let (phone, _events) = within(WAIT, "the phone's hello", connect(token.clone()))
             .await
             .expect("the phone's token reaches the daemon");
-        let listed = within("a device list", phone.devices())
+        let listed = within(WAIT, "a device list", phone.devices())
             .await
             .expect("a device list")
             .into_iter()
@@ -192,14 +199,20 @@ fn a_paired_device_is_this_device_until_revoked() {
         );
 
         let revoke = |by: &'static str, daemon| async move {
-            within("a revoke", Daemon::revoke_device(daemon, "Matts-phone"))
-                .await
-                .unwrap_or_else(|error| panic!("{by} revokes: {error}"))
+            within(
+                WAIT,
+                "a revoke",
+                Daemon::revoke_device(daemon, "Matts-phone"),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{by} revokes: {error}"))
         };
         assert!(revoke("the phone", &phone).await, "the phone was paired");
         assert!(!revoke("the desktop", &daemon).await, "and is no longer");
         assert_eq!(
-            within("the revoked hello", connect(token)).await.err(),
+            within(WAIT, "the revoked hello", connect(token))
+                .await
+                .err(),
             Some(DaemonError::Bridge(BridgeRefusal::Token))
         );
     });
@@ -226,6 +239,7 @@ fn a_code_redeems_once_for_a_token_of_the_devices_own() {
     let at = bridge.address().to_string();
     let redeemed = |route: BridgeAddress, pairing: &str| {
         block_on(within(
+            WAIT,
             "the redeem",
             redeem(route.into(), code_of(pairing), "laptop".to_owned()),
         ))
@@ -245,10 +259,10 @@ fn a_code_redeems_once_for_a_token_of_the_devices_own() {
     );
     block_on(async {
         let target = DaemonTarget::Bridge(BridgeTarget::with_token(bridge.address(), token));
-        let (daemon, _events) = within("the hello", Box::pin(Daemon::connect(target)))
+        let (daemon, _events) = within(WAIT, "the hello", Box::pin(Daemon::connect(target)))
             .await
             .expect("the device's token reaches the daemon");
-        within("a session list", daemon.list_sessions())
+        within(WAIT, "a session list", daemon.list_sessions())
             .await
             .expect("a session list");
     });
@@ -290,6 +304,7 @@ fn the_machine_comes_with_the_hello() {
         }
         block_on(async {
             let (daemon, _events) = within(
+                WAIT,
                 "the hello",
                 Box::pin(Daemon::connect(target(bridge.address()))),
             )
@@ -297,7 +312,7 @@ fn the_machine_comes_with_the_hello() {
             .expect("the fake daemon answers through the bridge");
             assert_eq!(daemon.info().home(), Some(home.path()));
             let host = daemon.host().expect("a daemon that serves host calls");
-            let info = within("the machine", host.info())
+            let info = within(WAIT, "the machine", host.info())
                 .await
                 .expect("its machine");
             assert_eq!(info.home.as_str(), home.path().to_str().expect("UTF-8"));
@@ -318,8 +333,8 @@ fn the_machine_comes_with_the_hello() {
 fn a_stalled_websocket_is_replaced_by_a_fresh_one_beside_it() {
     let fake = FakeDaemon::start(Script::default());
     let bridge = FakeBridge::start(fake.socket(), TOKEN);
-    // 1.5 s, as `FakeSshd::quick_target`: a stall only the test's makes,
-    // not a busy CI machine's pause.
+    // 1.5 s, as `FakeSshd::quick_target`: still the real clock, so a CI
+    // pause that long would stall it too, but 400 ms was within reach.
     let quick = DaemonTarget::Bridge(
         given(bridge.address(), TOKEN).with_stall_after(Duration::from_millis(1500)),
     );
@@ -329,13 +344,13 @@ fn a_stalled_websocket_is_replaced_by_a_fresh_one_beside_it() {
             .expect("the fake daemon answers through the bridge");
 
         bridge.stall();
-        let stalled = within("a stall", events.recv()).await;
+        let stalled = within(WAIT, "a stall", events.recv()).await;
         assert!(
             matches!(stalled, Some(DaemonEvent::Stalled { .. })),
             "{stalled:?}"
         );
         bridge.resume();
-        let flowing = within("the WebSocket back", events.recv()).await;
+        let flowing = within(WAIT, "the WebSocket back", events.recv()).await;
         assert!(matches!(flowing, Some(DaemonEvent::Flowing)), "{flowing:?}");
 
         bridge.stall();
@@ -343,23 +358,24 @@ fn a_stalled_websocket_is_replaced_by_a_fresh_one_beside_it() {
             let daemon = daemon.clone();
             async move { daemon.list_sessions().await }
         });
-        let stalled = within("a stall", events.recv()).await;
+        let stalled = within(WAIT, "a stall", events.recv()).await;
         assert!(
             matches!(stalled, Some(DaemonEvent::Stalled { .. })),
             "{stalled:?}"
         );
         let (fresh, _fresh_events) = within(
+            WAIT,
             "a fresh WebSocket",
             Box::pin(Daemon::connect_running(quick)),
         )
         .await
         .expect("a fresh WebSocket reaches the daemon");
-        within("a session list", fresh.list_sessions())
+        within(WAIT, "a session list", fresh.list_sessions())
             .await
             .expect("the fresh WebSocket carries requests");
 
         daemon.close();
-        let stuck = within("the stuck request", stuck).await;
+        let stuck = within(WAIT, "the stuck request", stuck).await;
         assert_eq!(stuck.err(), Some(DaemonError::Closed));
     });
 }
@@ -386,16 +402,17 @@ fn wss_reaches_a_bridge_whose_certificate_it_trusts() {
     };
     block_on(async {
         let (daemon, _events) = within(
+            WAIT,
             "the hello over TLS",
             Box::pin(Daemon::connect(secure(Some(front.ca.clone())))),
         )
         .await
         .expect("the fake daemon answers through TLS");
-        within("a session list", daemon.list_sessions())
+        within(WAIT, "a session list", daemon.list_sessions())
             .await
             .expect("a session list over TLS");
 
-        match within("a refusal", Box::pin(Daemon::connect(secure(None)))).await {
+        match within(WAIT, "a refusal", Box::pin(Daemon::connect(secure(None)))).await {
             Err(DaemonError::Bridge(BridgeRefusal::Certificate { host, problem })) => {
                 assert_eq!(host, "127.0.0.1");
                 // webpki names a CA it doesn't know; macOS and Windows may
@@ -505,17 +522,4 @@ impl TlsFront {
     fn address(&self) -> BridgeAddress {
         BridgeAddress::parse(&format!("wss://{}/ws", self.addr)).expect("a bridge address")
     }
-}
-
-const WAIT: Duration = Duration::from_secs(10);
-
-async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
-    let timeout = async {
-        // timing-ok: the tripwire's deadline, not a synchronization
-        smol::Timer::after(WAIT).await;
-        None
-    };
-    smol::future::or(async { Some(future.await) }, timeout)
-        .await
-        .unwrap_or_else(|| panic!("{what} took over {WAIT:?}"))
 }
