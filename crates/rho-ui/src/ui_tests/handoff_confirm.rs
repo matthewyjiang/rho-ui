@@ -116,11 +116,7 @@ fn a_switch_that_hands_off_asks_first() {
     });
     ui.click("config-reasoning-high");
     ui.wait_for_session("the reasoning changed", |session| {
-        session
-            .options()
-            .and_then(SessionOptions::reasoning)
-            .map(Choices::current)
-            == Some(ReasoningLevel::High)
+        reasoning(session) == Some(ReasoningLevel::High)
     });
     ui.act(|window, _| assert!(not_asking(window), "a reasoning change asks nothing"));
     ui.act(|window, cx| window.press("escape", cx));

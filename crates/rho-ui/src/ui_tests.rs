@@ -2009,11 +2009,7 @@ fn composer_settings_change_the_session() {
     });
     ui.click("config-reasoning-high");
     ui.wait_for_session("high reasoning", |session| {
-        session
-            .options()
-            .and_then(SessionOptions::reasoning)
-            .map(Choices::current)
-            == Some(ReasoningLevel::High)
+        reasoning(session) == Some(ReasoningLevel::High)
     });
     ui.click("config-fast_mode");
     ui.wait_for_session("fast mode", |session| {

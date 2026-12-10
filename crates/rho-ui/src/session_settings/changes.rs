@@ -352,22 +352,16 @@ mod tests {
             Switch::Go(change) => change,
             Switch::Ask(ask) => ask.confirm(),
         };
-        // `Change` has no `PartialEq`: compared as printed.
-        let max = format!(
-            "{:?}",
-            Some(&Change::Own(OptionChange::Reasoning(ReasoningLevel::Max)))
-        );
-        let sent = |changes: &Changes| format!("{:?}", changes.on_way());
+        let max = Change::Own(OptionChange::Reasoning(ReasoningLevel::Max));
 
         // On its way, taken or refused.
-        let nothing = format!("{:?}", None::<&Change>);
-        for (answer, after) in [(Answer::Took, &max), (Answer::Refused, &nothing)] {
+        for (answer, after) in [(Answer::Took, Some(&max)), (Answer::Refused, None)] {
             let mut changes = Changes::default();
             changes.pending.push_back(Change::Model(switch("five")));
             assert!(changes.choose_effort(ReasoningLevel::Max));
             assert_eq!(changes.effort(), Some(ReasoningLevel::Max));
             changes.answered(answer);
-            assert_eq!(&sent(&changes), after, "{answer:?}");
+            assert_eq!(changes.on_way(), after, "{answer:?}");
         }
 
         // Picked for the second of two switches: it goes after that one.
@@ -381,7 +375,7 @@ mod tests {
             "nothing goes to Large"
         );
         changes.answered(Answer::Took);
-        assert_eq!(sent(&changes), max);
+        assert_eq!(changes.on_way(), Some(&max));
 
         // Queued, then replaced or cleared.
         let mut changes = Changes::default();

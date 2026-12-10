@@ -961,10 +961,15 @@ impl SessionSettings {
     /// while the user may change settings.
     fn release_queued(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.turn == Turn::Idle && self.allowed == Availability::Enabled {
+            let effort = self.changes.effort();
             if let Some(change) = self.changes.release() {
                 self.request(change, window, cx);
-                // The list drops its mark even if the switch went nowhere,
-                // as when the session runs on its model already.
+                // A switch that went nowhere, as the session runs on its
+                // model already, leaves the level picked for it to send as
+                // any; the list drops its mark either way.
+                if let (Some(level), None) = (effort, self.changes.switch_target()) {
+                    self.request(Change::Own(OptionChange::Reasoning(level)), window, cx);
+                }
                 self.show_catalog(window, cx);
                 self.say_if_settled(cx);
             }
@@ -1440,7 +1445,7 @@ fn reasoning_label(options: &SessionOptions, engine: &Engine) -> Option<&'static
 
 /// A change the controls send: to the session's own settings, a switch
 /// of its model, or to what the sessions it starts open with.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Change {
     /// Any but the model, which [`Self::Model`] switches.
     Own(OptionChange),
