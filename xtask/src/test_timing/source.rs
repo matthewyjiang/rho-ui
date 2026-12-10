@@ -263,27 +263,35 @@ pub(super) fn items(source: &Source) -> Vec<Item> {
         }
         if is_ident(byte) && !(at > 0 && is_ident(code[at - 1])) {
             let rest = strip_visibility(&source.masked[at..]);
-            let module = rest.strip_prefix("mod ").map(|rest| {
-                rest.trim_start()
-                    .bytes()
+            let word = |text: &str| -> String {
+                text.bytes()
                     .take_while(|b| is_ident(*b))
                     .map(char::from)
-                    .collect::<String>()
-            });
-            if module.is_some() || !attrs.is_empty() {
-                // The item ends at its first `;`, or its body's `}`.
-                let end = code[at..]
-                    .iter()
-                    .position(|b| matches!(b, b'{' | b';'))
-                    .map_or(code.len(), |n| at + n);
+                    .collect()
+            };
+            let keyword = word(rest);
+            if ITEM_KEYWORDS.contains(&keyword.as_str()) {
+                let module = (keyword == "mod").then(|| word(rest["mod".len()..].trim_start()));
+                let end = header_end(&source.masked, at);
                 let body = (code.get(end) == Some(&b'{'))
                     .then(|| end..matching(&source.masked, end).unwrap_or(code.len() - 1));
-                items.push(Item {
-                    attrs: std::mem::take(&mut attrs),
-                    module,
-                    body,
-                    top: depth == 0,
-                });
+                if module.is_some() || !attrs.is_empty() {
+                    items.push(Item {
+                        attrs: std::mem::take(&mut attrs),
+                        module,
+                        body,
+                        top: depth == 0,
+                    });
+                }
+                attrs.clear();
+                // On to the `{` of its body, to read the items in it, or
+                // past its `;`.
+                at = if code.get(end) == Some(&b'{') {
+                    end
+                } else {
+                    end + 1
+                };
+                continue;
             }
         }
         attrs.clear();
@@ -298,6 +306,34 @@ pub(super) fn items(source: &Source) -> Vec<Item> {
         }
     }
     items
+}
+
+/// The words an item starts with, after its visibility.
+const ITEM_KEYWORDS: [&str; 13] = [
+    "mod", "fn", "impl", "struct", "enum", "trait", "const", "static", "type", "use", "unsafe",
+    "async", "extern",
+];
+
+/// The offset of the `{` or `;` that ends the header starting at `from` in
+/// masked text, outside its `(..)`, `[..]` and `<..>`; the text's end if
+/// none does.
+pub(super) fn header_end(masked: &str, from: usize) -> usize {
+    let code = masked.as_bytes();
+    let mut angle = 0_usize;
+    let mut at = from;
+    while at < code.len() {
+        match code[at] {
+            b'(' | b'[' => {
+                at = matching(masked, at).unwrap_or(code.len());
+            }
+            b'<' => angle += 1,
+            b'>' if code[at - 1] != b'-' => angle = angle.saturating_sub(1),
+            b'{' | b';' if angle == 0 => return at,
+            _ => {}
+        }
+        at += 1;
+    }
+    code.len()
 }
 
 fn strip_visibility(code: &str) -> &str {

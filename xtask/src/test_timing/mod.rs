@@ -13,7 +13,7 @@
 //!
 //! Known gaps: `duration_since` or subtraction on real instants;
 //! `park_timeout`, `wait_timeout`, `timeout_at` and `interval`; C strings
-//! (`cr"…"`); a deadline held in a const of another file.
+//! (`cr"…"`); a deadline held in a `let`, or in a const of another file.
 
 mod rules;
 mod scope;
@@ -187,6 +187,21 @@ mod c { fn c() { std::thread::sleep(D); } }
 mod d { fn d() { std::thread::sleep(D); } }
 #[cfg(any(test, feature = \"test-support\"))]
 pub fn local() { std::thread::sleep(D); }
+struct S {
+    #[cfg(test)]
+    field: u8,
+}
+impl S { fn s() { std::thread::sleep(D); } }
+fn arms(x: u8) {
+    match x {
+        #[cfg(test)]
+        0 => {}
+        _ => {}
+    }
+    std::thread::sleep(D);
+}
+#[cfg(test)]
+fn png(rgba: [u8; 4]) { std::thread::sleep(D); }
 ";
         let lib_rs = "crates/x/src/lib.rs".to_owned();
         assert_eq!(
@@ -195,7 +210,8 @@ pub fn local() { std::thread::sleep(D); }
                 (lib_rs.clone(), 9),
                 (lib_rs.clone(), 16),
                 (lib_rs.clone(), 17),
-                (lib_rs, 23)
+                (lib_rs.clone(), 23),
+                (lib_rs, 38)
             ]
         );
     }

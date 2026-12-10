@@ -294,7 +294,7 @@ async fn relay(
             status = &mut exit => break status,
         }
     };
-    // timing-ok: a background job may hold the PTY open forever, so EOF can't end the drain
+    // timing-ok: a background job may hold the PTY open forever, so EOF can't end the drain; tests read what they need before exit
     while let Ok(Some(bytes)) = tokio::time::timeout(LAST_OUTPUT, output.recv()).await {
         if stream.write(bytes).await.is_err() {
             return;

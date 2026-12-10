@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::source::{is_ident, matching, split_top, Source};
+use super::source::{header_end, is_ident, matching, split_top, Source};
 
 /// One rule of the check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -173,10 +173,13 @@ fn sleeps(code: &str) -> Vec<(usize, String)> {
     ]
     .into_iter()
     .flat_map(|needle| {
-        calls(code, needle, Dot::Excluded).map(move |at| {
-            let name = needle.trim_end_matches('(');
-            (at, format!("`{name}` waits on wall-clock time"))
-        })
+        calls(code, needle, Dot::Excluded)
+            // `async_io::Timer::after(` is one call, reported once.
+            .filter(move |at| !code[at + needle.len()..].starts_with("::"))
+            .map(move |at| {
+                let name = needle.trim_end_matches('(');
+                (at, format!("`{name}` waits on wall-clock time"))
+            })
     })
     .collect()
 }
@@ -186,8 +189,9 @@ fn sleeps(code: &str) -> Vec<(usize, String)> {
 fn elapsed_asserts(code: &str) -> Vec<(usize, String)> {
     let mut found = BTreeSet::new();
     for body in calls(code, "fn ", Dot::Excluded).filter_map(|at| {
-        let open = at + code[at..].find(['{', ';'])?;
-        (code.as_bytes()[open] == b'{').then(|| open..matching(code, open).unwrap_or(code.len()))
+        let open = header_end(code, at);
+        (code.as_bytes().get(open) == Some(&b'{'))
+            .then(|| open..matching(code, open).unwrap_or(code.len()))
     }) {
         let code_in = &code[body.clone()];
         let timed: Vec<&str> = calls(code_in, "let ", Dot::Excluded)
