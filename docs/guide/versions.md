@@ -2,7 +2,7 @@
 title: Rho versions
 ---
 
-Rho UI works with Rho 3 or later. Where a machine's Rho is too old for something, Rho UI leaves it out there or says to update Rho. The table lists what each release adds. To update, see [Updating Rho](./update-rho).
+Rho UI works with Rho 3 or later. Where a machine's Rho is too old for something, Rho UI leaves it out there or says to update Rho. To update, see [Updating Rho](./update-rho).
 
 | Rho | What it adds in Rho UI |
 | --- | --- |
@@ -20,5 +20,6 @@ Rho UI works with Rho 3 or later. Where a machine's Rho is too old for something
 | 3.14 | Done status. Background work that ended while Rho UI was closed. |
 | 3.15 | **Settings → Agents**. |
 | 3.16 | [Handoffs](./switching-models#handoffs) when a session switches models. A Scoop install on Windows updates without a terminal. The agent asking you for a [secret](./secrets) its commands use. [Linked machines](./linked-machines), on both machines. |
+| 3.17 | [Switching a Rho session to another runtime](./switching-models#switching-to-claude-code-or-antigravity). |
 
 Sessions a session started fold under it in the sidebar only with the Rho this Rho UI release was built against, or newer. **Updates** lists a machine whose Rho is older than that.

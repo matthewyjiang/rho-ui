@@ -2,7 +2,7 @@
 title: Switching models
 ---
 
-A model or permission change made while a turn runs applies when the turn ends. A session's runtime never changes. It stays on Claude Code, Antigravity or Rho's own loop for its whole life (see [Claude Code and Antigravity](./runtimes)).
+A model or permission change made while a turn runs applies when the turn ends. Until then, a model switch can still be cancelled: nothing is handed off.
 
 ## Handoffs
 
@@ -12,3 +12,11 @@ Switching a Rho session that has a conversation to another model hands the conve
 - **The session stays on its model until the summary is written.** A summary can take half a minute. If no summary can be written, the switch doesn't happen and the session keeps its model and history.
 - **Claude Code and Antigravity sessions** keep their own conversation when their model changes: no summary is written.
 - **A turn can hand off by itself.** When the session's model can't read reasoning another provider's model wrote, as in a session from an older Rho, Rho hands off to it before the turn's first request. If that fails, the prompt isn't sent.
+
+## Switching to Claude Code or Antigravity
+
+A Rho session's picker also lists Claude Code's and Antigravity's models. Picking one hands the session off to that agent in place: same session, title and transcript, and the agent starts from the summary.
+
+- **It's one way for now.** A session on Claude Code or Antigravity can't switch back to Rho or to the other agent. Start a new session instead.
+- **The agent can't run every permission mode.** If it can't run the session's, the session moves to the closest stricter mode it can, and the handoff says so. If it has none as strict, the switch is refused.
+- **Some sessions can't switch.** Rho refuses while the session has no reply yet, has sessions, subagents or background work it started still running, or uses what only Rho's loop has, such as added directories. The refusal says why, and the session stays on Rho.

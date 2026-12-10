@@ -25,8 +25,9 @@
 //! - Every reset replay sends the session's `engine` right after the
 //!   choice for the sessions it starts: every capability, each its runtime
 //!   can't do with why ([`runtimes::capabilities`]). Rho's own loop can do
-//!   all but switch runtime; Claude Code can switch among its own models
-//!   alone. A request for something the engine can't do is refused as
+//!   everything, as rho 3.17's: a model of Claude Code or Antigravity
+//!   hands the session off to that runtime (`fake_daemon/model_handoff.rs`).
+//!   Claude Code can switch among its own models alone. A request for something the engine can't do is refused as
 //!   `EngineUnsupported`, with [`runtimes::unavailable`]'s reason: the tree
 //!   and rewinds, side chats, a prompt with an image, steers, reports,
 //!   hook and MCP reloads, and the session changes rho asks a capability
@@ -169,8 +170,9 @@
 //! - The prompt "/compact" compacts the context from [`COMPACTED`]'s
 //!   before to its after, and answers saying so, as rho does; as with
 //!   rho, a reset after the turn replays the compaction alone. The prompt
-//!   "long" reads a file, compacts the same automatically, reads it again,
-//!   and answers.
+//!   "/handoff" hands off to the session's model likewise
+//!   (`fake_daemon/model_handoff.rs`). The prompt "long" reads a file,
+//!   compacts the same automatically, reads it again, and answers.
 //! - The prompt "flaky" sets a plan of three steps, one done, one under
 //!   way and one to do, then streams half an answer that the provider
 //!   discards, and waits 30 s to retry, rate limited. The turn runs on
@@ -474,7 +476,7 @@ pub use mcp::{
 };
 pub use mcp_probe::{Probed, PROBE_TOOLS};
 pub use mesh::MeshMethods;
-pub use model_handoff::{NextHandoff, HANDOFF_SUMMARY};
+pub use model_handoff::{NextHandoff, HANDOFF_SUMMARY, NOTHING_TO_HAND_OFF};
 pub use models::OLLAMA_ADDRESS;
 pub use origins::{Delivered, LEAD_CARDS};
 use plugins::FakePlugins;
@@ -2438,6 +2440,13 @@ impl Settings {
                     description: "Compact".to_owned(),
                     audience: CommandAudience::Everyone,
                     input_hint: Some("[instructions]".to_owned()),
+                },
+                SessionCommand {
+                    name: "handoff".to_owned(),
+                    kind: CommandKind::Slash,
+                    description: "Start over from a full summary on the current model".to_owned(),
+                    audience: CommandAudience::Everyone,
+                    input_hint: Some("[focus]".to_owned()),
                 },
                 SessionCommand {
                     name: format!("mcp:{MCP_DOCS}:{MCP_SEARCH}"),

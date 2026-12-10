@@ -1282,8 +1282,9 @@ struct LiveTurn {
     /// [`Self::delay`], which compaction and retries set and clear as they
     /// go.
     queued: bool,
-    /// The turn is a `/compact` command's, whose reply only says again
-    /// what its compaction did, which [`Entry::Compaction`] shows.
+    /// The turn is a `/compact` or `/handoff` command's, whose reply only
+    /// says again what its compaction did, which [`Entry::Compaction`] or
+    /// [`Entry::Handoff`] shows.
     compacts: bool,
 }
 
@@ -2235,7 +2236,7 @@ impl Session {
             }
             SessionEvent::SteeringDelivered { id } => self.steer_delivered(&id),
             SessionEvent::Compaction { id, status } => self.track_compaction(&id, &status),
-            event @ SessionEvent::Handoff { .. } => self.track_handoff(event),
+            event @ SessionEvent::Handoff { .. } => self.track_handoff(event, arrival),
             event @ (SessionEvent::ProviderRequest
             | SessionEvent::ResponseDiscarded
             | SessionEvent::ProviderRetry { .. }) => {
@@ -2305,7 +2306,8 @@ impl Session {
 
     /// Follows compaction `id`: it holds the turn up from its start to its
     /// end, and one that finished is an entry, whose index this returns. A
-    /// `/compact` turn's reply only says again what it did, so is left out.
+    /// `/compact` or `/handoff` turn's reply only says again what it did,
+    /// so is left out.
     /// A handoff's end ends its entry instead, whatever the end.
     fn track_compaction(&mut self, id: &CompactionId, status: &CompactionStatus) -> Option<usize> {
         self.turn.delay = None;

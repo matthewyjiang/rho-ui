@@ -3,14 +3,18 @@
 //! Changes go one at a time, in order: [`Changes::push`] says when one goes
 //! at once, and [`Changes::on_way`] names the one to send after an answer.
 //! One that would show nothing new, as a click on the choice in effect,
-//! goes nowhere.
+//! goes nowhere. A switch of the model picked while the session's turn
+//! runs is queued here, unsent, until the turn ends ([`Changes::queue`]):
+//! the daemon can't take back one it was sent.
 //! A change to the sessions a session starts is answered without their
 //! choice, which comes later as a session event: until that event, a
 //! change the daemon took stays shown.
 
 use std::collections::VecDeque;
 
-use rho_ui_core::{OptionChange, SessionOptions, StartedSessionChange, StartedSessionDefaults};
+use rho_ui_core::{
+    ModelRef, OptionChange, SessionOptions, StartedSessionChange, StartedSessionDefaults,
+};
 
 use super::Change;
 
@@ -45,6 +49,8 @@ pub(super) struct Changes {
     /// The changes the daemon has yet to answer, oldest first: the first is
     /// on its way.
     pending: VecDeque<Change>,
+    /// The switch of the model queued for the turn's end, unsent.
+    queued: Option<ModelRef>,
 }
 
 impl Changes {
@@ -95,17 +101,51 @@ impl Changes {
         }
     }
 
-    /// Whether any change waits for the daemon's answer.
+    /// Whether any change waits for the daemon's answer, or for the
+    /// turn's end.
     pub(super) fn waiting(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.is_empty() || self.queued.is_some()
     }
 
-    /// Whether a switch of the session's model waits, whose answer says
-    /// what the new model offers.
+    /// Queues a switch to `model` for the turn's end, in place of the one
+    /// queued before; a switch to the model shown clears it. `false` if
+    /// that changed nothing.
+    pub(super) fn queue(&mut self, model: ModelRef) -> bool {
+        let shown = self.shown();
+        let current = shown.as_ref().map(|options| options.model().current());
+        let queued = (current != Some(&model)).then_some(model);
+        if self.queued == queued {
+            return false;
+        }
+        self.queued = queued;
+        true
+    }
+
+    /// Clears the queued switch; `false` if there was none.
+    pub(super) fn unqueue(&mut self) -> bool {
+        self.queued.take().is_some()
+    }
+
+    /// The switch queued for the turn's end, if any.
+    pub(super) fn queued(&self) -> Option<&ModelRef> {
+        self.queued.as_ref()
+    }
+
+    /// Takes the queued switch, as the turn ended, to send as any change.
+    pub(super) fn release(&mut self) -> Option<Change> {
+        self.queued
+            .take()
+            .map(|model| Change::Own(OptionChange::Model(model)))
+    }
+
+    /// Whether a switch of the session's model waits, queued or for its
+    /// answer, which says what the new model offers.
     pub(super) fn switching_model(&self) -> bool {
-        self.pending
-            .iter()
-            .any(|change| matches!(change, Change::Own(OptionChange::Model(_))))
+        self.queued.is_some()
+            || self
+                .pending
+                .iter()
+                .any(|change| matches!(change, Change::Own(OptionChange::Model(_))))
     }
 
     /// Whether a change to the sessions it starts waits.
@@ -118,10 +158,25 @@ impl Changes {
     /// The session's options to show: the daemon's, with the changes on
     /// their way on top.
     pub(super) fn shown(&self) -> Option<SessionOptions> {
+        self.overlaid(|_| true)
+    }
+
+    /// The options the model button names: [`Self::shown`], but on the
+    /// model the daemon runs, which a switch changes only once the daemon
+    /// answers it, after any handoff it makes.
+    pub(super) fn named(&self) -> Option<SessionOptions> {
+        self.overlaid(|change| !matches!(change, OptionChange::Model(_)))
+    }
+
+    /// The daemon's options with the changes on their way that `over`
+    /// takes on top.
+    fn overlaid(&self, over: impl Fn(&OptionChange) -> bool) -> Option<SessionOptions> {
         let mut shown = self.synced.clone()?;
         for change in &self.pending {
             if let Change::Own(change) = change {
-                shown.apply_change(change);
+                if over(change) {
+                    shown.apply_change(change);
+                }
             }
         }
         Some(shown)
@@ -222,5 +277,30 @@ mod tests {
         changes.push(Change::Started(mode(PermissionMode::Plan)));
         changes.sync_started(Some(&defaults(StartedMode::Default, Some("large"))));
         assert_eq!(changes.started_shown(), Some(defaults(plan, Some("large"))));
+    }
+
+    /// A switch queued for the turn's end waits, unsent: another takes its
+    /// place, one cleared leaves nothing waiting, and the one left goes as
+    /// any change once released.
+    #[test]
+    fn a_switch_queued_for_the_turn_waits_unsent() {
+        let model = |name: &str| ModelRef::new("claude-code", name);
+        let mut changes = Changes::default();
+        assert!(changes.queue(model("opus")));
+        assert!(!changes.queue(model("opus")), "the same switch again");
+        assert!(changes.queue(model("sonnet")), "another takes its place");
+        assert!(changes.waiting());
+        assert!(changes.on_way().is_none(), "nothing is sent");
+        assert!(changes.unqueue());
+        assert!(!changes.waiting());
+        assert!(changes.release().is_none());
+
+        changes.queue(model("sonnet"));
+        let released = changes.release();
+        assert!(
+            matches!(&released, Some(Change::Own(OptionChange::Model(to))) if *to == model("sonnet")),
+            "{released:?}"
+        );
+        assert!(!changes.waiting());
     }
 }

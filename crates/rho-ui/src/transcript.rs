@@ -61,9 +61,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Handoff, HandoffState, ModelOptions,
-    ModelRef, Row, SessionId, Step, Timeline, ToolContent, TurnChange, TurnClock, TurnInstant,
-    TurnState, UserMessage,
+    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Handoff, HandoffState, ModelChoice,
+    ModelOptions, ModelRef, Row, SessionId, Step, Timeline, ToolContent, TurnChange, TurnClock,
+    TurnInstant, TurnState, UserMessage,
 };
 
 use crate::design::CONTENT_WIDTH;
@@ -388,9 +388,11 @@ pub(crate) struct Transcript {
     /// How the entries of the last [`Self::sync`] came, or `Replay` since a
     /// rebuild ([`Self::truncate`]).
     feed: Feed,
-    /// The session's models, which its handoffs name the models they move
-    /// between by ([`Self::set_handoffs`]).
+    /// The session's models, and those the daemon lists for each runtime,
+    /// which its handoffs name the models they move between by
+    /// ([`Self::set_handoffs`]).
     models: Option<ModelOptions>,
+    listed: Rc<[ModelChoice]>,
     /// The session's latest handoff, by its entry's index.
     latest_handoff: Option<usize>,
     /// The failed handoff that offers Retry, by its entry's index, and the
@@ -444,19 +446,21 @@ impl Transcript {
             entered: None,
             feed: Feed::Replay,
             models: None,
+            listed: Rc::from([]),
             latest_handoff: None,
             retry: None,
         }
     }
 
     /// Takes what the session's handoff notices show: its `models`, as its
-    /// options list them, which name a handoff's sides and the model it
-    /// stays on, and whether its `settings` may change, which a failed
-    /// one's Retry does. A notice whose names or
-    /// Retry change is measured again.
+    /// options list them, and the models the daemon `listed` for each
+    /// runtime, which name a handoff's sides and the model it stays on,
+    /// and whether its `settings` may change, which a failed one's Retry
+    /// does. A notice whose names or Retry change is measured again.
     pub(crate) fn set_handoffs(
         &mut self,
         models: Option<&ModelOptions>,
+        listed: Rc<[ModelChoice]>,
         settings: Availability,
         entries: &[Entry],
         cx: &mut App,
@@ -465,12 +469,13 @@ impl Transcript {
             .then(|| handoff::retry(entries, models.map(ModelOptions::current)))
             .flatten();
         let latest = handoff::latest(entries).map(|(ix, _)| ix);
-        let named = self.models.as_ref() == models;
+        let named = self.models.as_ref() == models && Rc::ptr_eq(&self.listed, &listed);
         if named && self.retry == retry && self.latest_handoff == latest {
             return;
         }
         if !named {
             self.models = models.cloned();
+            self.listed = listed;
         }
         self.latest_handoff = latest;
         self.retry = retry;
@@ -1579,6 +1584,11 @@ impl Transcript {
 }
 
 impl Transcript {
+    /// The names its handoffs give the models they move between.
+    pub(crate) fn model_labels(&self) -> ModelLabels<'_> {
+        ModelLabels::new(self.models.as_ref(), &self.listed)
+    }
+
     /// Handoff `ix`'s notice, `handoff`.
     fn render_handoff(
         &self,
@@ -1590,7 +1600,7 @@ impl Transcript {
         handoff::Notice {
             ix,
             handoff,
-            labels: ModelLabels::new(self.models.as_ref()),
+            labels: self.model_labels(),
             summary: self.text(ix, 0),
             shows: self.details.get(ix).copied().unwrap_or(Disclosure::Folded),
             latest: self.latest_handoff == Some(ix),

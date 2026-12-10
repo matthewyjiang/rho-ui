@@ -200,7 +200,8 @@ pub enum Capability {
     Attachments,
     /// Take input while a turn runs.
     Steer,
-    /// Switch to a model of another runtime, which no session can.
+    /// Switch to a model of another runtime, which hands the session off
+    /// to that runtime's agent in place (rho 3.17, from rho's loop only).
     SwitchRuntime,
 }
 

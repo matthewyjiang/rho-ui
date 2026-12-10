@@ -26,7 +26,12 @@
 //! model, whose answer says what the new model offers. A session's next
 //! prompt waits for every change ([`SessionSettings::changing`]).
 //! A change made while a turn runs applies, and is answered, when the turn
-//! ends. The sessions it starts are the same, but
+//! ends; but a switch of the model picked then is queued here, unsent,
+//! until the turn ends: a chip beside the model button names it, "→
+//! {model}", and a click on it, or picking the model in effect, clears it.
+//! The reasoning and fast mode wait for it, as for any switch. An open session's
+//! button names the model the daemon runs until it answers a switch,
+//! after any handoff the switch makes. The sessions it starts are the same, but
 //! their choice comes back as a session event, through
 //! [`SessionSettings::sync_started`], not in the answer, and the band says
 //! when a change to it waits for the turn.
@@ -47,7 +52,7 @@ use gpui_kit::component::{
     list::{ListEvent, ListState},
     menu::{DropdownMenu as _, PopupMenuItem},
     popover::Popover,
-    Disableable as _, ElementExt as _, Sizable as _, ThemeStyled as _,
+    Disableable as _, ElementExt as _, Icon, Sizable as _, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -72,8 +77,8 @@ use changes::{Answer, Changes, Push};
 pub(crate) use groups::ModelGroups;
 pub(crate) use model_list::Scope;
 use model_list::{
-    set_refresh, Catalog, Listing, ModelList, Pick, Runtimes, SearchRefresh, StartedRuntimes,
-    Target,
+    set_refresh, Catalog, Listing, ModelList, Others, Pick, Runtimes, SearchRefresh,
+    StartedRuntimes, Target,
 };
 use panel::{render_panel, Panel, Room, PANEL_INSET};
 use providers::ProviderNames;
@@ -96,7 +101,7 @@ pub(crate) enum Turn {
     UnderWay,
 }
 
-/// What the daemon answered to a change.
+/// What became of a change: what the daemon answered, or that none waits.
 pub(crate) enum SettingsEvent {
     /// The daemon took it; these are all the options now. A change to the
     /// sessions it starts leaves them as they were, and the session hears
@@ -116,6 +121,9 @@ pub(crate) enum SettingsEvent {
         runtime: Runtime,
         model: Option<ModelRef>,
     },
+    /// No change waits now, though the daemon answered none: the switch
+    /// queued for the turn's end was cleared, or came to nothing.
+    Settled,
 }
 
 /// A model switch the daemon refused with `HandoffFailed`: the handoff to
@@ -173,6 +181,9 @@ pub(crate) struct SessionSettings {
     scope: Scope,
     /// The runtimes the daemon listed, with rho's own models.
     runtimes: RuntimeList,
+    /// The models they list, which a handoff's notice names its sides by
+    /// ([`Self::listed_names`]): read again only with them.
+    listed_names: Rc<[ModelChoice]>,
     /// The latest `rho/runtime/list` request in flight, if any.
     runtimes_task: Option<Task<()>>,
     /// Whose model the list picks; the panel opens on the session's own.
@@ -274,6 +285,7 @@ impl SessionSettings {
             models: None,
             scope,
             runtimes: RuntimeList::Listing,
+            listed_names: Rc::from([]),
             runtimes_task: None,
             picking: Picking::Own,
             config: None,
@@ -337,6 +349,9 @@ impl SessionSettings {
                 };
                 if let Some(next) = next.filter(|next| *next != this.runtimes) {
                     this.runtimes = next;
+                    this.listed_names = (this.listed_choices())
+                        .map(|(_, choice)| choice.clone())
+                        .collect();
                     this.show_catalog(window, cx);
                 }
             });
@@ -384,12 +399,19 @@ impl SessionSettings {
     }
 
     /// Says which agent the session runs as, which names the panel's tab
-    /// for its own model: a lead's reads "Lead Session".
-    pub(crate) fn set_agent(&mut self, agent: Option<&str>, cx: &mut Context<'_, Self>) {
+    /// for its own model, a lead's "Lead Session", and keeps a lead's list
+    /// off other runtimes.
+    pub(crate) fn set_agent(
+        &mut self,
+        agent: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let kind = agent.map_or(Kind::Session, Kind::of);
         if self.kind != kind {
             self.kind = kind;
-            cx.notify();
+            // A lead switches to no other runtime.
+            self.show_catalog(window, cx);
         }
     }
 
@@ -440,6 +462,55 @@ impl SessionSettings {
             .find(|choice| choice.model() == current)
             .or_else(|| options.model().current_choice())
             .map(ModelChoice::label)
+    }
+
+    /// The models the daemon listed, which name a handoff's sides as the
+    /// picker names them; the same list until the daemon lists others.
+    pub(crate) fn listed_names(&self) -> Rc<[ModelChoice]> {
+        Rc::clone(&self.listed_names)
+    }
+
+    /// The models the daemon listed, each with the runtime that runs it:
+    /// rho's own, then each other runtime's, where it lists them.
+    fn listed_choices(&self) -> impl Iterator<Item = (Runtime, &ModelChoice)> {
+        let listed = match &self.runtimes {
+            RuntimeList::Listed(listed) => Some(listed),
+            RuntimeList::Listing | RuntimeList::Unsupported | RuntimeList::Unasked => None,
+        };
+        let rho = listed
+            .into_iter()
+            .flat_map(|listed| &listed.rho_models)
+            .map(|choice| (Runtime::Rho, choice));
+        let others = listed
+            .into_iter()
+            .flat_map(|listed| &listed.runtimes)
+            .filter_map(|info| match info.models() {
+                RuntimeModels::Listed { models, .. } => Some((info.runtime(), models)),
+                RuntimeModels::Session | RuntimeModels::Unlisted => None,
+            })
+            .flat_map(|(runtime, models)| models.iter().map(move |choice| (runtime, choice)));
+        rho.chain(others)
+    }
+
+    /// The name of `model`, a switch queued for the turn's end: its label,
+    /// as the runtimes list it, as the handoff will name it, after its
+    /// runtime's name when it isn't the session's.
+    fn queued_name(&self, model: &ModelRef) -> String {
+        let own = self.runtime();
+        let offered = (self.shown.iter())
+            .flat_map(|options| options.model().available())
+            .map(|choice| (own, choice));
+        let found = (self.listed_choices())
+            .chain(offered)
+            .find(|(_, choice)| choice.model() == model);
+        let (runtime, label) = found.map_or((own, model.model()), |(runtime, choice)| {
+            (runtime, choice.label())
+        });
+        if runtime == own {
+            label.to_owned()
+        } else {
+            format!("{} · {label}", runtime.label())
+        }
     }
 
     /// What the daemon listed of `runtime`, once it has.
@@ -512,6 +583,18 @@ impl SessionSettings {
             .filter(|_| self.picking == Picking::Started)
     }
 
+    /// What the picker does with a runtime other than the session's: a
+    /// draft's opens again on it; an open session switches to it where its
+    /// engine can, but a lead, whose agent runs on rho's loop alone.
+    fn others(&self) -> Others {
+        let switches = self.engine.unavailable(Capability::SwitchRuntime).is_none();
+        match self.scope {
+            Scope::Draft => Others::Reopen,
+            Scope::Session if switches && self.kind != Kind::Lead => Others::Switch,
+            Scope::Session | Scope::Lead => Others::NewSessionsOnly,
+        }
+    }
+
     /// What the picker lists, from the options shown; `None` before they
     /// arrive.
     fn catalog(&self, cx: &App) -> Option<Catalog> {
@@ -523,7 +606,7 @@ impl SessionSettings {
                 listed: listed.runtimes.clone(),
                 rho_models: listed.rho_models.clone(),
                 engine: self.engine.clone(),
-                scope: self.scope,
+                others: self.others(),
             }),
         };
         let target = match self.picking_started() {
@@ -659,21 +742,52 @@ impl SessionSettings {
         if self.allowed != allowed {
             self.allowed = allowed;
             self.show_catalog(window, cx);
+            self.release_queued(window, cx);
         }
     }
 
     /// Says whether the session's turn is under way: a change sent then
-    /// waits for its end.
-    pub(crate) fn set_turn(&mut self, turn: Turn, cx: &mut Context<'_, Self>) {
+    /// waits for its end, and a switch of the model picked then is queued
+    /// here until it ends.
+    pub(crate) fn set_turn(&mut self, turn: Turn, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.turn != turn {
             self.turn = turn;
             cx.notify();
+            self.release_queued(window, cx);
         }
     }
 
-    /// Whether a change waits for the daemon's answer.
+    /// Whether a change waits for the daemon's answer, or for the turn's
+    /// end.
     pub(crate) fn changing(&self) -> bool {
         self.changes.waiting()
+    }
+
+    /// Clears the switch queued for the turn's end, as its chip's click
+    /// does.
+    fn unqueue(&mut self, cx: &mut Context<'_, Self>) {
+        if self.changes.unqueue() {
+            cx.notify();
+            self.say_if_settled(cx);
+        }
+    }
+
+    /// Sends the switch queued for the turn's end once the turn has ended,
+    /// while the user may change settings.
+    fn release_queued(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.turn == Turn::Idle && self.allowed == Availability::Enabled {
+            if let Some(change) = self.changes.release() {
+                self.request(change, window, cx);
+                self.say_if_settled(cx);
+            }
+        }
+    }
+
+    /// Tells the owner when no change waits, which no answer will say.
+    fn say_if_settled(&self, cx: &mut Context<'_, Self>) {
+        if !self.changing() {
+            cx.emit(SettingsEvent::Settled);
+        }
     }
 
     /// What the sessions this one starts open with, as the user picked it:
@@ -779,6 +893,15 @@ impl SessionSettings {
     /// nothing new. Until the daemon answers, the controls show it.
     fn request(&mut self, change: Change, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.allowed == Availability::Disabled {
+            return;
+        }
+        // The daemon can't take back a switch it was sent: one picked
+        // while the turn runs waits here for its end.
+        if let (Change::Own(OptionChange::Model(model)), Turn::UnderWay) = (&change, self.turn) {
+            if self.changes.queue(model.clone()) {
+                cx.notify();
+                self.say_if_settled(cx);
+            }
             return;
         }
         match self.changes.push(change) {
@@ -906,12 +1029,20 @@ impl SessionSettings {
     pub(crate) fn render_panel_button(this: &Entity<Self>, cx: &App) -> Option<impl IntoElement> {
         let settings = this.read(cx);
         let options = settings.shown.clone()?;
+        // An open session's switch may hand off, which takes a while: the
+        // button names the model it runs until then. A draft's goes at once.
+        let named = match settings.scope {
+            Scope::Session => settings.changes.named().unwrap_or_else(|| options.clone()),
+            Scope::Draft | Scope::Lead => options.clone(),
+        };
         let (name, reasoning) = panel_label(
             settings.runtime(),
-            settings.model_label(&options),
-            &options,
+            settings.model_label(&named),
+            &named,
             &settings.engine,
         );
+        let queued = (settings.changes.queued())
+            .map(|model| queued_chip(&settings.queued_name(model), this, cx));
         let label: SharedString = match &reasoning {
             Some(reasoning) => format!("{name}{reasoning}").into(),
             None => name.clone(),
@@ -985,12 +1116,37 @@ impl SessionSettings {
                 motion::enter("settings-panel-enter", surface, cx)
             });
         Some(
-            h_flex()
-                .min_w_0()
-                .child(popover)
-                .on_prepaint(move |bounds, window, _| room.button_drawn(bounds.top(), window)),
+            h_flex().min_w_0().gap_1().children(queued).child(
+                h_flex()
+                    .min_w_0()
+                    .child(popover)
+                    .on_prepaint(move |bounds, window, _| {
+                        room.button_drawn(bounds.top(), window);
+                    }),
+            ),
         )
     }
+}
+
+/// The chip naming the switch to `name` queued for the turn's end: a click
+/// clears it, as picking the model in effect does.
+fn queued_chip(name: &str, settings: &Entity<SessionSettings>, cx: &App) -> AnyElement {
+    let weak = settings.downgrade();
+    Button::new("config-queued")
+        .custom(ghost_on_secondary(cx))
+        .with_size(CHROME)
+        .flex_shrink_0()
+        .accessibility_label(format!("Cancel the switch to {name}"))
+        .child(
+            h_flex()
+                .gap_1()
+                .child(format!("→ {name}"))
+                .child(Icon::new(Lucide::X).xsmall()),
+        )
+        .on_click(move |_, _, cx| {
+            let _ = weak.update(cx, SessionSettings::unqueue);
+        })
+        .into_any_element()
 }
 
 /// The panel button's label in two: `model`, after the runtime's name when

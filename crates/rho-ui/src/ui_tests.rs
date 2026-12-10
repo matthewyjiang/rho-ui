@@ -115,6 +115,7 @@ mod reasoning_bar;
 mod reasoning_change;
 mod reconnect;
 mod recorded;
+mod runtime_switch;
 mod runtimes;
 mod secret_ask;
 mod sessions_steps;

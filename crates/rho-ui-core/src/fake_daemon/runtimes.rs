@@ -168,7 +168,7 @@ fn model_provider(runtime: AgentRuntime) -> Option<&'static str> {
 
 /// The runtime that runs `model`: the agent's whose provider names it,
 /// else rho's own loop.
-fn model_runtime(model: &ModelRef) -> AgentRuntime {
+pub(super) fn model_runtime(model: &ModelRef) -> AgentRuntime {
     [AgentRuntime::ClaudeCli, AgentRuntime::Antigravity]
         .into_iter()
         .find(|runtime| model_provider(*runtime) == Some(model.provider.as_str()))
@@ -265,11 +265,6 @@ const ALL: [SessionCapability; 16] = [
     SessionCapability::SwitchRuntime,
 ];
 
-/// Why a session on rho's own loop can't switch runtime, which no session
-/// can; it can do everything else.
-const RHO_SWITCH_RUNTIME: &str =
-    "A session's runtime is fixed once it opens; start a new session to use another runtime's models.";
-
 /// Defines `$name`, why a session an agent of `$agent` runs can't do a
 /// capability, or `None` when it can: it can switch among its runtime's
 /// models and its permission mode, and nothing else rho does for it.
@@ -302,11 +297,9 @@ macro_rules! agent_reasons {
                 }
                 Can::Attachments => concat!($agent, " takes text prompts only."),
                 Can::Steer => concat!($agent, " takes a message only between its turns."),
-                Can::SwitchRuntime => concat!(
-                    "This session runs on ",
-                    $agent,
-                    ". Start a new session to use another runtime's models."
-                ),
+                Can::SwitchRuntime => {
+                    concat!($agent, " can't hand the session to another runtime yet")
+                }
                 // `Unknown`, which the fake never asks about.
                 _ => concat!($agent, " can't do that."),
             })
@@ -323,7 +316,9 @@ pub fn unavailable(engine: AgentRuntime, capability: SessionCapability) -> Optio
     match engine {
         AgentRuntime::ClaudeCli => claude_code_reason(capability),
         AgentRuntime::Antigravity => antigravity_reason(capability),
-        _ => (capability == SessionCapability::SwitchRuntime).then_some(RHO_SWITCH_RUNTIME),
+        // rho's own loop does everything, a switch to another runtime
+        // included.
+        _ => None,
     }
 }
 

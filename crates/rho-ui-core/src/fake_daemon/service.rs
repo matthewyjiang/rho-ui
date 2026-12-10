@@ -79,6 +79,7 @@ use super::{
     devices::DeviceMethods,
     hold::{self, Answers},
     host::HostMethods,
+    model_handoff::NOTHING_TO_HAND_OFF,
     reasoning_levels, report,
     runtimes::{self, Antigravity, RuntimeMethods},
     shell_card, shell_output,
@@ -287,6 +288,9 @@ pub(super) fn start_prompt(
     if session.turn.is_some() {
         return Err(busy());
     }
+    if prompt == "/handoff" && !session.replied() {
+        return Err(RpcError::new(ErrorCode::InvalidParams, NOTHING_TO_HAND_OFF));
+    }
     session.saved = true;
     session.updated_at = date;
     if prompt == "busy" && !session.refused_busy {
@@ -312,16 +316,16 @@ pub(super) fn start_prompt(
         session.answer(&format!("m-{turn_id}"), reply);
         return Ok(SessionPromptResponse { turn: turn_id });
     }
-    if prompt == "/compact" {
-        session.compact(turn, echo(&turn_id, params));
-        return Ok(SessionPromptResponse { turn: turn_id });
-    }
-    if prompt == "long" {
-        session.long(turn, echo(&turn_id, params));
-        return Ok(SessionPromptResponse { turn: turn_id });
-    }
-    if prompt == "flaky" {
-        session.flaky(turn, echo(&turn_id, params));
+    // Prompts whose turn the session runs from its echo.
+    let scripted: Option<fn(&mut FakeSession, Turn, SessionEvent)> = match prompt.as_str() {
+        "/compact" => Some(FakeSession::compact),
+        "/handoff" => Some(FakeSession::restart),
+        "long" => Some(FakeSession::long),
+        "flaky" => Some(FakeSession::flaky),
+        _ => None,
+    };
+    if let Some(run) = scripted {
+        run(session, turn, echo(&turn_id, params));
         return Ok(SessionPromptResponse { turn: turn_id });
     }
     if prompt == "figures" {
@@ -1482,6 +1486,11 @@ impl Service for Fake {
                 }
                 SessionChange::StartedSessionRuntime { runtime, model } => {
                     session.change_started(StartedChange::Model { runtime, model })
+                }
+                SessionChange::Model { model, .. }
+                    if runtimes::model_runtime(&model) != session.engine() =>
+                {
+                    session.switch_runtime(model)?
                 }
                 SessionChange::Model { model, .. } if session.hands_off(&model) => {
                     session.hand_off(model)
