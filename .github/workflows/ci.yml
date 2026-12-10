@@ -141,6 +141,12 @@ jobs:
 
       # Builds use the ci profile (Cargo.toml): dev without debug info.
       - run: cargo fmt --all --check
+      # Test code that waits on wall-clock time (sleeps, elapsed asserts,
+      # sub-second deadlines) flakes under CI load; see xtask/src/test_timing.rs.
+      # It reads source only, and xtask is already built for clippy-web.
+      - name: Check test timing
+        if: runner.os == 'Linux'
+        run: cargo xtask check-test-timing
       - name: Clippy
         if: matrix.shard != 2
         run: cargo clippy --locked --profile ci --all-targets -- -D warnings
