@@ -131,6 +131,7 @@ mod title_bar;
 mod tool_steps;
 mod updates;
 mod worked_for;
+mod worktree_project;
 
 /// Points the Vulkan loader at lavapipe before `main`, while the process has
 /// one thread and setting a variable races no one; a variable already set
