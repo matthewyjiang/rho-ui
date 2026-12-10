@@ -607,7 +607,7 @@ pub(crate) struct Machines {
     /// with it ([`Self::set_links`]).
     links: HashMap<MachineId, Vec<MachineLink>>,
     /// The reads of each machine's links running ([`Self::read_links`]),
-    /// and the grant changes asked of it ([`Self::set_grant`]).
+    /// and the grant changes asked of it ([`Self::change_grant`]).
     work: HashMap<MachineId, links::LinkWork>,
 }
 

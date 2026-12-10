@@ -1,8 +1,9 @@
 //! What each machine's daemon lists of the machines linked with it
 //! (`rho/mesh/list`), read into [`Machines`] for every view, and the grant
-//! changes asked of it. A change shows at once, over what the last read
-//! found; changes to one machine go one at a time, the latest asked for
-//! each link next, and outlive the page that asked them. A read begun
+//! changes asked of it. A change names only the parts of a grant it sets
+//! and shows at once, over what the last read found; changes to one
+//! machine go one at a time, those asked of a link meanwhile next, as one,
+//! and outlive the page that asked them. A read begun
 //! before a change, or before one landed, is dropped, as it would show
 //! the links from before; one asked while another runs follows it.
 
@@ -11,7 +12,7 @@ use std::fmt;
 
 use futures::channel::oneshot;
 use gpui_kit::{Context, SharedString};
-use rho_ui_core::{Daemon, DaemonError, DaemonId, Grant, MachineLink};
+use rho_ui_core::{Daemon, DaemonError, DaemonId, Grant, GrantChange, MachineLink};
 
 use super::{MachineId, Machines};
 
@@ -24,9 +25,8 @@ pub(super) struct LinkWork {
     /// unlink or rename: a read begun before is dropped.
     generation: u64,
     reading: Option<Reading>,
+    /// The grant changes asked and not landed, shown over the last read.
     writing: Option<Writing>,
-    /// Each change asked and not landed, shown over the last read.
-    asked: HashMap<DaemonId, Grant>,
     /// Why the last change of each link, or its unlinking, failed, until
     /// one lands.
     failures: HashMap<DaemonId, SharedString>,
@@ -39,10 +39,23 @@ struct Reading {
 }
 
 /// A grant change on its way, the daemon the next goes through, and the
-/// changes to send once it lands, in order.
+/// changes to send once it lands, in order, one for each link.
 struct Writing {
     through: Daemon,
-    queued: Vec<(DaemonId, Grant)>,
+    sending: (DaemonId, GrantChange),
+    queued: Vec<(DaemonId, GrantChange)>,
+}
+
+impl Writing {
+    /// What the grant `peer` was last read with shows as: with the change
+    /// on its way, then the one queued, made.
+    fn shown(&self, peer: &DaemonId, read: &Grant) -> Grant {
+        [&self.sending]
+            .into_iter()
+            .chain(&self.queued)
+            .filter(|(changed, _)| changed == peer)
+            .fold(read.clone(), |grant, (_, change)| change.applied_to(&grant))
+    }
 }
 
 impl fmt::Debug for LinkWork {
@@ -52,9 +65,11 @@ impl fmt::Debug for LinkWork {
             .field("reading", &self.reading.is_some())
             .field(
                 "writing",
-                &self.writing.as_ref().map(|writing| &writing.queued),
+                &self
+                    .writing
+                    .as_ref()
+                    .map(|writing| (&writing.sending, &writing.queued)),
             )
-            .field("asked", &self.asked)
             .field("failures", &self.failures)
             .finish()
     }
@@ -66,11 +81,13 @@ impl Machines {
     /// lands.
     pub(crate) fn links_of(&self, reporter: &MachineId) -> Option<Vec<MachineLink>> {
         let mut links = self.links.get(reporter)?.clone();
-        if let Some(work) = self.work.get(reporter) {
+        if let Some(writing) = self
+            .work
+            .get(reporter)
+            .and_then(|work| work.writing.as_ref())
+        {
             for link in &mut links {
-                if let Some(grant) = work.asked.get(&link.machine) {
-                    link.may_here = grant.clone();
-                }
+                link.may_here = writing.shown(&link.machine, &link.may_here);
             }
         }
         Some(links)
@@ -165,90 +182,95 @@ impl Machines {
         answered
     }
 
-    /// Lets `peer` do `grant` on `keeper`, through `keeper`'s `daemon`. It
-    /// shows at once; it is sent once the changes asked of `keeper` before
-    /// it land.
-    pub(crate) fn set_grant(
+    /// Makes `change` to what `peer` may do on `keeper`, through
+    /// `keeper`'s `daemon`. It shows at once; it is sent once the changes
+    /// asked of `keeper` before it land, with any other asked of `peer`'s
+    /// grant meanwhile.
+    pub(crate) fn change_grant(
         &mut self,
         keeper: &MachineId,
         daemon: &Daemon,
         peer: DaemonId,
-        grant: Grant,
+        change: GrantChange,
         cx: &mut Context<'_, Self>,
     ) {
         let work = self.work.entry(keeper.clone()).or_default();
         work.generation += 1;
-        work.asked.insert(peer.clone(), grant.clone());
         if let Some(writing) = &mut work.writing {
             writing.through = daemon.clone();
-            writing.queued.retain(|(queued, _)| *queued != peer);
-            writing.queued.push((peer, grant));
+            match writing
+                .queued
+                .iter_mut()
+                .find(|(queued, _)| *queued == peer)
+            {
+                Some((_, queued)) => *queued = std::mem::take(queued).then(change),
+                None => writing.queued.push((peer, change)),
+            }
         } else {
             work.writing = Some(Writing {
                 through: daemon.clone(),
+                sending: (peer.clone(), change.clone()),
                 queued: Vec::new(),
             });
-            self.write_grant(keeper, daemon, peer, grant, cx);
+            self.write_grant(keeper, daemon, peer, change, cx);
         }
         cx.notify();
     }
 
-    /// Sends `keeper` what it lets `peer` do, by the name it calls `peer`;
-    /// with `peer` gone from its links, the next change goes instead.
+    /// Sends `keeper` the `change` to what `peer` may do; with `peer` gone
+    /// from its links, the next change goes instead.
     fn write_grant(
         &mut self,
         keeper: &MachineId,
         daemon: &Daemon,
         peer: DaemonId,
-        grant: Grant,
+        change: GrantChange,
         cx: &mut Context<'_, Self>,
     ) {
-        let name = self
+        let link = self
             .links
             .get(keeper)
             .and_then(|links| links.iter().find(|link| link.machine == peer))
-            .map(|link| link.name.clone());
-        let Some(name) = name else {
-            self.grant_written(keeper, (peer, grant), Err("no longer linked".into()), cx);
+            .cloned();
+        let Some(link) = link else {
+            self.grant_written(keeper, peer, Err("no longer linked".into()), cx);
             return;
         };
         let (keeper, daemon) = (keeper.clone(), daemon.clone());
         cx.spawn(async move |this, cx| {
-            let set = daemon
-                .set_grant(&name, &grant)
+            let kept = daemon
+                .change_grant(&link, &change)
                 .await
                 .map_err(|error| error.to_string().into());
             let _ = this.update(cx, |this, cx| {
-                this.grant_written(&keeper, (peer, grant), set, cx);
+                this.grant_written(&keeper, peer, kept, cx);
             });
         })
         .detach();
     }
 
-    /// The change `asked` landed on `keeper` as `set` says: the next queued
-    /// goes, or, with none, `keeper`'s links are read again.
+    /// The change on its way to what `peer` may do on `keeper` landed as
+    /// `kept` says: the next queued goes, or, with none, `keeper`'s links
+    /// are read again.
     fn grant_written(
         &mut self,
         keeper: &MachineId,
-        (peer, asked): (DaemonId, Grant),
-        set: Result<Grant, SharedString>,
+        peer: DaemonId,
+        kept: Result<Grant, SharedString>,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(work) = self.work.get_mut(keeper) else {
             return;
         };
         work.generation += 1;
-        if work.asked.get(&peer) == Some(&asked) {
-            work.asked.remove(&peer);
-        }
-        match set {
+        match kept {
             Ok(grant) => {
                 work.failures.remove(&peer);
-                let kept = self
+                let link = self
                     .links
                     .get_mut(keeper)
                     .and_then(|links| links.iter_mut().find(|link| link.machine == peer));
-                if let Some(link) = kept {
+                if let Some(link) = link {
                     link.may_here = grant;
                 }
             }
@@ -259,10 +281,11 @@ impl Machines {
         }
         match work.writing.take() {
             Some(mut writing) if !writing.queued.is_empty() => {
-                let (peer, grant) = writing.queued.remove(0);
+                let (peer, change) = writing.queued.remove(0);
                 let daemon = writing.through.clone();
+                writing.sending = (peer.clone(), change.clone());
                 work.writing = Some(writing);
-                self.write_grant(keeper, &daemon, peer, grant, cx);
+                self.write_grant(keeper, &daemon, peer, change, cx);
             }
             Some(writing) => drop(self.read_links(keeper, &writing.through, cx)),
             None => {}

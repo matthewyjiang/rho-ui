@@ -5,7 +5,10 @@
 //! it, and each then keeps the other, with what it may do there. A grant
 //! one changes, the other sees as it would over their live link, and an
 //! unlink while the two are online forgets both halves; otherwise the
-//! other side shows the link as unlinked.
+//! other side shows the link as unlinked. A grant changes as rho 3.17
+//! changes one: `rho/mesh/grant/update` sets only the parts it names, and
+//! `grant/set` as the update naming every part; each call is recorded
+//! ([`FakeDaemon::grant_calls`]).
 //!
 //! A machine must listen before another can redeem its code, as rho's
 //! bridge must run: `rho/mesh/listen` turns it on, or refuses as
@@ -13,7 +16,8 @@
 //! [`MeshMethods::Missing`], the default, the daemon is from before linked
 //! machines: it names no identity nor [`rho_protocol::DaemonFeature::Mesh`],
 //! and answers each call `MethodNotFound`, until a test names it
-//! ([`FakeDaemon::set_identity`]). A test lays out a mesh at once with
+//! ([`FakeDaemon::set_identity`]). [`MeshMethods::SetOnly`] is rho 3.16,
+//! which changes a grant with `grant/set` alone. A test lays out a mesh at once with
 //! [`FakeDaemon::link_with`] and [`FakeDaemon::set_link`], or lists links
 //! to machines no fake daemon is ([`FakeDaemon::set_links`]).
 //!
@@ -32,12 +36,12 @@ use std::{
 };
 
 use rho_protocol::{
-    Caller, DaemonId, DaemonIdentity, ErrorCode, LinkGrant, LinkPath, LinkState, LinkedMachine,
-    ListenRefusal, MeshGrantGetParams, MeshGrantResponse, MeshGrantSetParams, MeshLinkCodeParams,
-    MeshLinkCodeResponse, MeshLinkParams, MeshLinkResponse, MeshListParams, MeshListResponse,
-    MeshListenParams, MeshListenResponse, MeshRenameParams, MeshRenameResponse, MeshService,
-    MeshUnlinkParams, MeshUnlinkResponse, RemoteSessionSummary, RpcError, SessionAddress,
-    SessionId,
+    Caller, DaemonId, DaemonIdentity, ErrorCode, LinkGrant, LinkGrantFolders, LinkPath, LinkState,
+    LinkedMachine, ListenRefusal, MeshGrantGetParams, MeshGrantResponse, MeshGrantSetParams,
+    MeshGrantUpdateParams, MeshLinkCodeParams, MeshLinkCodeResponse, MeshLinkParams,
+    MeshLinkResponse, MeshListParams, MeshListResponse, MeshListenParams, MeshListenResponse,
+    MeshRenameParams, MeshRenameResponse, MeshService, MeshUnlinkParams, MeshUnlinkResponse,
+    RemoteSessionSummary, RpcError, SessionAddress, SessionId,
 };
 
 use super::{
@@ -45,6 +49,7 @@ use super::{
     service::Fake,
     FakeDaemon, Started,
 };
+use crate::{Folders, Grant, GrantChange, PermissionMode};
 
 /// Whether the fake daemon links machines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,8 +57,32 @@ pub enum MeshMethods {
     /// As a daemon from before linked machines.
     #[default]
     Missing,
-    /// It names itself and `mesh`, and serves `rho/mesh/*`.
+    /// As rho 3.17: it names itself, `mesh` and `grant_updates`, and
+    /// serves `rho/mesh/*`.
     Served,
+    /// As rho 3.16: it names itself and `mesh`, and serves `rho/mesh/*`
+    /// but `grant/update`, which it answers `MethodNotFound`.
+    SetOnly,
+}
+
+/// A change to what a linked machine may do on a fake machine, as the
+/// fake daemon took it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrantCall {
+    /// `rho/mesh/grant/set`.
+    Set {
+        /// The machine, by its name or id.
+        machine: String,
+        /// The whole grant.
+        grant: Grant,
+    },
+    /// `rho/mesh/grant/update`.
+    Update {
+        /// The machine, by its name or id.
+        machine: String,
+        /// Only the parts it names.
+        change: GrantChange,
+    },
 }
 
 /// One fake machine, shared with the machines linked with it.
@@ -74,6 +103,8 @@ pub(super) struct FakeMesh {
     machine: Shared,
     /// The sessions its own started on linked machines.
     pub(super) remote: Vec<RemoteSessionSummary>,
+    /// Each grant change it took, in order.
+    grant_calls: Vec<GrantCall>,
 }
 
 /// A fake machine: who it is, whether it listens, and its links.
@@ -142,12 +173,18 @@ impl FakeMesh {
             methods,
             machine: Arc::new(Mutex::new(machine)),
             remote: Vec::new(),
+            grant_calls: Vec::new(),
         }
     }
 
     /// Who the machine is, while it links machines.
     pub(super) fn identity(&self) -> Option<DaemonIdentity> {
-        (self.methods == MeshMethods::Served).then(|| lock(&self.machine).identity.clone())
+        (self.methods != MeshMethods::Missing).then(|| lock(&self.machine).identity.clone())
+    }
+
+    /// Whether it changes only the parts of a grant an update names.
+    pub(super) fn updates_grants(&self) -> bool {
+        self.methods == MeshMethods::Served
     }
 
     /// The machine, or why `method` is refused.
@@ -313,48 +350,43 @@ impl MeshService for Fake {
         _: Caller,
         params: MeshGrantSetParams,
     ) -> Result<MeshGrantResponse, RpcError> {
-        let wait = self.lock().answer_holds.of(Answers::GrantSets).arrive();
-        hold::released(wait).await?;
-        let machine = self.lock().mesh.served(rho_protocol::MESH_GRANT_SET)?;
-        // As rho checks a grant before it keeps it (`app/mesh/grants.rs`).
-        if let Some(folders) = &params.grant.folders {
-            let why = if folders.is_empty() {
-                Some("name at least one folder, or allow any folder".to_owned())
-            } else {
-                folders
-                    .iter()
-                    .find(|folder| !folder.is_absolute())
-                    .map(|folder| {
-                        format!(
-                            "{} is not an absolute path on this machine",
-                            folder.display()
-                        )
-                    })
-            };
-            if let Some(why) = why {
-                let message = format!("{}: {why}", params.machine);
-                return Err(RpcError::new(ErrorCode::InvalidParams, message));
-            }
-        }
-        let (peer, id, online) = {
-            let mut machine = lock(&machine);
-            let id = machine.identity.id.clone();
-            let kept = kept(&mut machine, &params.machine)?;
-            kept.may_here = params.grant.clone();
-            let online = matches!(kept.state, LinkState::Online { .. });
-            (kept.peer.upgrade(), id, online)
+        let call = GrantCall::Set {
+            machine: params.machine.clone(),
+            grant: Grant::from_wire(params.grant.clone()),
         };
-        // Reported over their live link, as rho mirrors it.
-        if let (Some(peer), true) = (peer, online) {
-            if let Some(kept) = lock(&peer)
-                .links
-                .iter_mut()
-                .find(|kept| kept.identity.id == id)
-            {
-                kept.may_there = params.grant.clone();
-            }
+        // As rho 3.17 does; rho 3.16 kept only the parts a set names too.
+        self.change_grant(rho_protocol::MESH_GRANT_SET, params.into(), call)
+            .await
+    }
+
+    async fn grant_update(
+        &self,
+        _: Caller,
+        params: MeshGrantUpdateParams,
+    ) -> Result<MeshGrantResponse, RpcError> {
+        if !self.lock().mesh.updates_grants() {
+            return Err(RpcError::new(
+                ErrorCode::MethodNotFound,
+                format!("unknown method {}", rho_protocol::MESH_GRANT_UPDATE),
+            ));
         }
-        Ok(MeshGrantResponse::new(params.grant))
+        let change = GrantChange {
+            sessions: params.sessions,
+            up_to: params
+                .max_permission_mode
+                .and_then(PermissionMode::from_wire),
+            folders: match &params.folders {
+                Some(LinkGrantFolders::Any) => Some(Folders::Any),
+                Some(LinkGrantFolders::Only { folders }) => Some(Folders::Only(folders.clone())),
+                _ => None,
+            },
+        };
+        let call = GrantCall::Update {
+            machine: params.machine.clone(),
+            change,
+        };
+        self.change_grant(rho_protocol::MESH_GRANT_UPDATE, params, call)
+            .await
     }
 
     async fn listen(&self, _: Caller, _: MeshListenParams) -> Result<MeshListenResponse, RpcError> {
@@ -393,12 +425,78 @@ impl MeshService for Fake {
     }
 }
 
+impl Fake {
+    /// Changes what a linked machine may do here as `update` says, once
+    /// released ([`Answers::GrantChanges`]), and records `call`: each part
+    /// checked as rho checks it (`app/mesh/grants.rs`), the rest kept as
+    /// they were, and the grant kept reported over a live link.
+    async fn change_grant(
+        &self,
+        method: &str,
+        update: MeshGrantUpdateParams,
+        call: GrantCall,
+    ) -> Result<MeshGrantResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::GrantChanges).arrive();
+        hold::released(wait).await?;
+        let machine = self.lock().mesh.served(method)?;
+        let refused = |why: String| {
+            RpcError::new(
+                ErrorCode::InvalidParams,
+                format!("{}: {why}", update.machine),
+            )
+        };
+        if update.max_permission_mode == Some(rho_protocol::PermissionMode::Unknown) {
+            return Err(refused(
+                "unknown mode; use plan, supervised, allow_edits, auto or bypass".to_owned(),
+            ));
+        }
+        if let Some(LinkGrantFolders::Only { folders }) = &update.folders {
+            if let Some(folder) = folders.iter().find(|folder| !folder.is_absolute()) {
+                return Err(refused(format!(
+                    "{} is not an absolute path on this machine",
+                    folder.display()
+                )));
+            }
+        }
+        let (grant, peer, id, online) = {
+            let mut machine = lock(&machine);
+            let id = machine.identity.id.clone();
+            let kept = kept(&mut machine, &update.machine)?;
+            let grant = update
+                .applied_to(&kept.may_here)
+                .ok_or_else(|| refused("folders of a kind this rho does not know".to_owned()))?;
+            if grant.folders.as_ref().is_some_and(Vec::is_empty) {
+                return Err(refused(
+                    "name at least one folder, or allow any folder".to_owned(),
+                ));
+            }
+            kept.may_here = grant.clone();
+            let online = matches!(kept.state, LinkState::Online { .. });
+            (grant, kept.peer.upgrade(), id, online)
+        };
+        self.lock().mesh.grant_calls.push(call);
+        // Reported over their live link, as rho mirrors it.
+        if let (Some(peer), true) = (peer, online) {
+            if let Some(kept) = lock(&peer)
+                .links
+                .iter_mut()
+                .find(|kept| kept.identity.id == id)
+            {
+                kept.may_there = grant.clone();
+            }
+        }
+        Ok(MeshGrantResponse::new(grant))
+    }
+}
+
 impl FakeDaemon {
     /// Names the daemon `identity`, from the next hello on, as rho 3.16's
     /// names itself: it links machines from then on.
     pub fn set_identity(&self, identity: DaemonIdentity) {
         let mut state = self.service.lock();
-        state.mesh.methods = MeshMethods::Served;
+        if state.mesh.methods == MeshMethods::Missing {
+            state.mesh.methods = MeshMethods::Served;
+        }
         lock(&state.mesh.machine).identity = identity;
     }
 
@@ -514,7 +612,7 @@ impl FakeDaemon {
     }
 
     /// What `other`'s machine may do on this one now, if they are linked.
-    pub fn grant_to(&self, other: &Self) -> Option<crate::Grant> {
+    pub fn grant_to(&self, other: &Self) -> Option<Grant> {
         let (a, b) = (self.mesh_machine(), other.mesh_machine());
         let id = lock(&b).identity.id.clone();
         let machine = lock(&a);
@@ -522,7 +620,45 @@ impl FakeDaemon {
             .links
             .iter()
             .find(|kept| kept.identity.id == id)
-            .map(|kept| crate::Grant::from_wire(kept.may_here.clone()))
+            .map(|kept| Grant::from_wire(kept.may_here.clone()))
+    }
+
+    /// Lets `other`'s machine do `grant` on this one, as another client
+    /// of this daemon might have: a grant [`Grant::up_to`] `None` is of a
+    /// mode a newer Rho names.
+    pub fn allow(&self, other: &Self, grant: &Grant) {
+        let mut wire = grant.to_wire();
+        if grant.up_to.is_none() {
+            wire = wire.up_to(rho_protocol::PermissionMode::Unknown);
+        }
+        self.with_kept(other, |kept| kept.may_here = wire);
+    }
+
+    /// Lists `other`'s machine as `name` from now on, as after the two
+    /// linked again and it took another name.
+    pub fn call_linked(&self, other: &Self, name: &str) {
+        self.with_kept(other, |kept| {
+            kept.identity = DaemonIdentity::new(kept.identity.id.clone(), name);
+        });
+    }
+
+    /// Each change to what a linked machine may do here this daemon took,
+    /// in order.
+    pub fn grant_calls(&self) -> Vec<GrantCall> {
+        self.service.lock().mesh.grant_calls.clone()
+    }
+
+    /// Changes this machine's record of `other`'s as `change` does.
+    fn with_kept(&self, other: &Self, change: impl FnOnce(&mut Kept)) {
+        let (a, b) = (self.mesh_machine(), other.mesh_machine());
+        let id = lock(&b).identity.id.clone();
+        let mut machine = lock(&a);
+        let kept = machine
+            .links
+            .iter_mut()
+            .find(|kept| kept.identity.id == id)
+            .expect("the two are linked");
+        change(kept);
     }
 
     fn mesh_machine(&self) -> Shared {

@@ -78,9 +78,9 @@ pub enum Answers {
     /// once released, as a big file's do over a slow link: the read is
     /// partway meanwhile.
     FileStreams,
-    /// `rho/mesh/grant/set`, applied and answered once released, as by a
-    /// machine slow to answer.
-    GrantSets,
+    /// `rho/mesh/grant/set` and `/update`, applied and answered once
+    /// released, as by a machine slow to answer.
+    GrantChanges,
     /// `rho/mesh/list`, read as it is asked but answered once released, as
     /// a slow machine's comes late: it says what was so when it was asked.
     MeshLists,
@@ -111,7 +111,7 @@ impl Holds {
             Answers::BrowserActions => 15,
             Answers::BrowserTabAnswers => 16,
             Answers::FileStreams => 17,
-            Answers::GrantSets => 18,
+            Answers::GrantChanges => 18,
             Answers::MeshLists => 19,
         };
         &self.0[index]

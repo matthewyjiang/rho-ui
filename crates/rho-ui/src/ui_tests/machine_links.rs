@@ -33,7 +33,7 @@ fn scroll_view(ui: &mut Harness, by: f32) {
 
 /// A folder a grant may name: absolute on the machine the tests run on,
 /// as each fake daemon checks it.
-const FOLDER: &str = if cfg!(windows) {
+pub(super) const FOLDER: &str = if cfg!(windows) {
     r"C:\srv\src"
 } else {
     "/srv/src"
@@ -179,7 +179,7 @@ fn dragging_one_machine_onto_another_links_them() {
 
     // "On box": what this machine's agents may do there, kept by box. A
     // second change made before box answers the first keeps the first.
-    remote.hold(Answers::GrantSets);
+    remote.hold(Answers::GrantChanges);
     ui.click("grant-sessions-box");
     ui.wait_until("the switch off at once", |window, _, _| {
         window.find("grant-sessions-box").checked() == Some(false)
@@ -191,7 +191,7 @@ fn dragging_one_machine_onto_another_links_them() {
     ui.click("grant-folder-path-box");
     ui.act(|window, cx| window.input(FOLDER, cx));
     ui.click("grant-folder-confirm-box");
-    remote.release(Answers::GrantSets);
+    remote.release(Answers::GrantChanges);
     let kept = Grant {
         sessions: false,
         folders: Folders::Only(vec![FOLDER.into()]),
@@ -242,7 +242,7 @@ fn quick_changes_to_two_links_on_one_machine_all_land() {
     ui.wait_until("both links", |window, _, _| {
         is_visible(window, chip("local", "box")) && is_visible(window, chip("local", "lab"))
     });
-    local.hold(Answers::GrantSets);
+    local.hold(Answers::GrantChanges);
     ui.act(|window, cx| window.click(chip("local", "box"), cx));
     to_details(&mut ui);
     ui.wait_until("box's link", |window, _, _| {
@@ -264,7 +264,7 @@ fn quick_changes_to_two_links_on_one_machine_all_land() {
     to_details(&mut ui);
     ui.click("grant-sessions-local");
     close_dialogs(&mut ui);
-    local.release(Answers::GrantSets);
+    local.release(Answers::GrantChanges);
     let for_box = Grant {
         sessions: false,
         folders: Folders::Only(vec![FOLDER.into()]),

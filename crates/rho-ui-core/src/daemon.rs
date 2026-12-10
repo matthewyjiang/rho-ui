@@ -119,8 +119,8 @@ pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
 pub use mcp_probe::McpProbeError;
 pub use mcp_servers::{LeftSecret, McpEditError, McpSave, SecretStep};
 pub use mesh::{
-    link_machines, Folders, Grant, LinkError, LinkPath, LinkSide, ListenRefusal, MachineLink,
-    MeshError,
+    link_machines, Folders, Grant, GrantChange, LinkError, LinkPath, LinkSide, ListenRefusal,
+    MachineLink, MeshError,
 };
 pub use plugins::{Enablement, IfExists, PluginError};
 pub use pull_requests::PullRequestError;
@@ -430,6 +430,14 @@ impl DaemonInfo {
     /// started on them.
     pub fn links_machines(&self) -> bool {
         self.features.contains(&DaemonFeature::Mesh)
+    }
+
+    /// Whether it changes only the parts of a linked machine's grant a
+    /// change names (`rho/mesh/grant/update`, rho 3.17 on). An earlier
+    /// daemon sets a whole grant, so one with a mode Rho UI doesn't know
+    /// can't be changed there.
+    pub fn updates_grants(&self) -> bool {
+        self.features.contains(&DaemonFeature::GrantUpdates)
     }
 
     /// Whether the daemon says how it ends before it closes a connection

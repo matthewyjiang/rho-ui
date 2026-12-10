@@ -20,13 +20,13 @@ use rho_ui_core::{
     BackgroundStatus, BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch,
     BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, Entry, Form, Grant,
-    HandoffState, Image, ImageFormat, JobActivity, LinkSide, LoginOutcome, MeshError, ModelRef,
-    NewSessionMark, OptionChange, Origin, PermissionMode, Prompt, PromptKey, PullRequestError,
-    PullRequestId, ReportError, RestartCost, RewoundConversation, RhoNotice, RunState, Runtime,
-    Session, SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId,
-    SessionMark, SessionSummary, StartedMode, StartedSessionChange, StartedSessionDefaults,
-    SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict,
-    MAX_PROMPT_ATTACHMENT_BYTES,
+    GrantChange, HandoffState, Image, ImageFormat, JobActivity, LinkSide, LoginOutcome, MeshError,
+    ModelRef, NewSessionMark, OptionChange, Origin, PermissionMode, Prompt, PromptKey,
+    PullRequestError, PullRequestId, ReportError, RestartCost, RewoundConversation, RhoNotice,
+    RunState, Runtime, Session, SessionCompactionReport, SessionContextReport, SessionHooksReport,
+    SessionId, SessionMark, SessionSummary, StartedMode, StartedSessionChange,
+    StartedSessionDefaults, SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered,
+    VersionFix, WorktreeVerdict, MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
@@ -55,10 +55,12 @@ fn linking_linked_machines_again_keeps_their_grants() {
             sessions: false,
             ..Grant::default()
         };
-        let peer = to.links().await.expect("mac lists its links")[0]
-            .name
-            .clone();
-        to.set_grant(&peer, &narrow).await.expect("mac keeps it");
+        let peer = to.links().await.expect("mac lists its links").remove(0);
+        let off = GrantChange {
+            sessions: Some(false),
+            ..GrantChange::default()
+        };
+        to.change_grant(&peer, &off).await.expect("mac keeps it");
         let again = link_machines(&from, &to).await.expect_err("linked already");
         assert_eq!(
             (again.side, again.error),

@@ -92,6 +92,7 @@ mod lead_order;
 mod link_menu;
 mod live;
 mod long_questions;
+mod machine_grants;
 mod machine_graph;
 mod machine_links;
 mod machines;
