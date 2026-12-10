@@ -33,7 +33,7 @@ use crate::{
 /// same beat (`STORE_POLL` and `MIN_BACKOFF` in rho's
 /// `app/mesh/supervisor.rs`, 5 and 2 seconds), so a link made, dropped or
 /// back shows within one more read.
-const IDLE: Duration = Duration::from_secs(5);
+pub(super) const IDLE: Duration = Duration::from_secs(5);
 
 /// The page's hold on the machines' links: the daemons it reads them
 /// through, the record they are read into, and the sessions, for those
@@ -171,6 +171,31 @@ impl Mesh {
         let (a, b) = (self.node(a), self.node(b));
         self.links.iter().find(|link| link.joins(&a, &b))
     }
+
+    /// Whether `item` is a machine of a daemon another machine before it
+    /// stands for, as one added twice: it has no links of its own.
+    pub(super) fn is_duplicate(&self, item: &Item) -> bool {
+        matches!(item, Item::Machine(id) if self.nodes.contains_key(id))
+    }
+
+    /// Each link of `item`, with the index of its other end.
+    pub(super) fn links_of(&self, item: &Item) -> impl Iterator<Item = (&Linked, usize)> {
+        let node = self.node(item);
+        self.links.iter().filter_map(move |link| {
+            let here = link.ends.iter().position(|end| *end == node)?;
+            Some((link, 1 - here))
+        })
+    }
+
+    /// The link `keeper` keeps by the name `name`, as a token of its MCP
+    /// server names a machine, with the index of its other end.
+    pub(super) fn linked_as(&self, keeper: &Item, name: &str) -> Option<(&Linked, usize)> {
+        self.links_of(keeper).find(|(link, far)| {
+            link.halves[1 - far]
+                .as_ref()
+                .is_some_and(|half| half.link.name == name)
+        })
+    }
 }
 
 impl LinkFields {
@@ -206,7 +231,7 @@ impl LinkFields {
         match item {
             Item::Machine(id) => self.daemon_id(id, cx),
             Item::Peer(daemon) => Some(daemon.clone()),
-            Item::Devices(_) => None,
+            Item::Devices(_) | Item::Client(..) => None,
         }
     }
 

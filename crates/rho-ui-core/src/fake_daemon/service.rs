@@ -1170,6 +1170,9 @@ impl Service for Fake {
         if state.mesh.updates_grants() {
             features.insert(DaemonFeature::GrantUpdates);
         }
+        if state.mcp_serve.is_some() {
+            features.insert(DaemonFeature::McpStatus);
+        }
         features
     }
 

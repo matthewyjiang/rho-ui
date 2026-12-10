@@ -16,7 +16,7 @@ use crate::settings_view::{graph_element_id, GraphItem};
 
 /// The window of the graph's shots: its dialog is the widest, 1024 by 750
 /// pixels, as the design's mockups are.
-const WIDE: Size<Pixels> = Size {
+pub(super) const WIDE: Size<Pixels> = Size {
     width: px(1366.),
     height: px(1000.),
 };
@@ -261,7 +261,7 @@ fn few_machines_take_their_slots() {
 }
 
 /// The graph's size, and where each of `ids`' cards is in it.
-fn geometry(window: &Window, ids: &[&str]) -> (Size<Pixels>, Vec<Bounds<Pixels>>) {
+pub(super) fn geometry(window: &Window, ids: &[&str]) -> (Size<Pixels>, Vec<Bounds<Pixels>>) {
     let graph = window.find("machine-graph").bounds();
     let cards = ids
         .iter()

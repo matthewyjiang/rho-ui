@@ -1,14 +1,15 @@
 //! The Machines page's graph, the default view once a machine's Rho links
 //! machines: every machine the settings list is a node, with its icon, its
 //! name and how it is doing, and the devices paired with it are its
-//! satellite. Each link between two machines is an edge, with a chip that
+//! satellite, as is each client of its MCP server ([`super::mcp`]). Each link between two machines is an edge, with a chip that
 //! says how it is doing and selects it ([`super::links`]); a machine linked
 //! with one in Rho UI that Rho UI doesn't have is a node of its own,
 //! outlined. The machines stand where [`spread`] puts them.
 //!
 //! Selecting a machine, or its devices, shows the machine in the
 //! inspector, as picking its row does, so the two views share one
-//! selection; selecting a link shows its grants. Dragging from one machine
+//! selection; selecting a link shows its grants, and selecting a client
+//! lights its way to the machines it reaches. Dragging from one machine
 //! to another links them, after the Link dialog shows what the link will
 //! allow ([`super::link_dialog`]); a drop on a machine already linked
 //! shows that link, and one on empty canvas opens the dialog with the
@@ -31,13 +32,14 @@ use gpui_kit::{
 };
 use rho_ui_core::{DaemonId, LinkPath, LinkState, PairedDevice};
 use rho_ui_widgets::graph::{
-    ConnectRole, ConnectTarget, Edge, Graph, GraphModel, ItemState, Layout, Node, Satellite,
-    Selection, Tone, Verdict,
+    ConnectRole, ConnectTarget, Edge, Emphasis, Graph, GraphModel, ItemState, Layout, Node,
+    Satellite, Selection, Side, Tone, Verdict,
 };
 
 use super::devices::{self, DeviceFields};
 use super::links::{machine_ids, Kept, Linked, Mesh};
 use super::list::{self, State};
+use super::mcp::{self, McpFields, McpShown};
 use super::spread::{spread, Spread};
 use super::{link_dialog, Inspected, SettingsView};
 use crate::machines::{MachineId, Machines, Presence};
@@ -52,10 +54,16 @@ const PADDING: Rems = rems(0.5);
 /// the card.
 const SATELLITE_ROOM: Rems = rems(2.875);
 
+/// How much room a client's name and when it was last seen take beside
+/// its satellite, 102 pixels: the label's widest, 6 rems, and the 6
+/// pixels between.
+const CLIENT_LABEL_ROOM: Rems = rems(6.375);
+
 /// An item of the graph: a machine in Rho UI, the devices paired with one,
-/// or a machine linked with one that Rho UI doesn't have. Its element ID is
-/// `machine-node-{machine}`, with `=devices` after it for the devices, or
-/// `machine-peer-{daemon id}`, inside the graph's own naming
+/// a client of its MCP server, or a machine linked with one that Rho UI
+/// doesn't have. Its element ID is `machine-node-{machine}`, with
+/// `=devices` after it for the devices or `=client-{token}` for a client,
+/// or `machine-peer-{daemon id}`, inside the graph's own naming
 /// ([`Selection::element_id`]). `=` keeps them apart, as no host has one.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Item {
@@ -63,6 +71,9 @@ pub(crate) enum Item {
     Machine(MachineId),
     /// The devices paired with the machine, as one satellite.
     Devices(MachineId),
+    /// The client that last called the machine's MCP server with a token,
+    /// by the token's name.
+    Client(MachineId, String),
     /// A machine linked with one in Rho UI, which Rho UI doesn't have.
     Peer(DaemonId),
 }
@@ -72,6 +83,7 @@ impl From<Item> for ElementId {
         let name = match item {
             Item::Machine(machine) => format!("machine-node-{machine}"),
             Item::Devices(machine) => format!("machine-node-{machine}=devices"),
+            Item::Client(machine, token) => format!("machine-node-{machine}=client-{token}"),
             Item::Peer(daemon) => format!("machine-peer-{daemon}"),
         };
         Self::Name(name.into())
@@ -93,11 +105,12 @@ pub(crate) fn link_element_id(a: Item, b: Item) -> ElementId {
 
 impl SettingsView {
     /// Shows the machines the settings list now in the graph, with their
-    /// links and the devices last read of each, as after a machine came,
-    /// went or was renamed, or a read of its links or devices landed.
+    /// links and the devices and clients last read of each, as after a
+    /// machine came, went or was renamed, or a read of its links, devices
+    /// or MCP server landed.
     pub(super) fn sync_graph(&self, cx: &mut App) {
         let mesh = self.mesh(cx);
-        let model = model(&mesh, &self.machines.devices, cx);
+        let model = model(&mesh, &self.machines.devices, &self.machines.mcp, cx);
         self.machines
             .graph
             .update(cx, |state, cx| state.set_model(model, cx));
@@ -106,11 +119,20 @@ impl SettingsView {
 
 /// A node for every machine the settings list, this machine first, then
 /// one for each machine linked with them that Rho UI doesn't have; an
-/// edge for each link; and a satellite for the devices last read of each
-/// machine that has any.
-fn model(mesh: &Mesh, devices: &DeviceFields, cx: &App) -> GraphModel<Item> {
+/// edge for each link; a satellite for the devices last read of each
+/// machine that has any, then one on a dashed tether for each client of
+/// its MCP server.
+fn model(mesh: &Mesh, devices: &DeviceFields, mcp: &McpFields, cx: &App) -> GraphModel<Item> {
     let machines = machine_ids(cx);
     let now = time::now_unix();
+    let clients = mcp.clients().into_iter().map(|(machine, token)| {
+        Satellite::new(
+            Item::Client(machine.clone(), token.name.clone()),
+            Item::Machine(machine),
+            mcp::spoken(token, now),
+        )
+        .dashed()
+    });
     let satellites = machines
         .iter()
         .filter_map(|machine| {
@@ -126,6 +148,7 @@ fn model(mesh: &Mesh, devices: &DeviceFields, cx: &App) -> GraphModel<Item> {
                 label,
             ))
         })
+        .chain(clients)
         .collect();
     let nodes = machines
         .into_iter()
@@ -167,7 +190,7 @@ fn model(mesh: &Mesh, devices: &DeviceFields, cx: &App) -> GraphModel<Item> {
 /// What the page calls `item`'s machine.
 pub(super) fn item_label(item: &Item, mesh: &Mesh, cx: &App) -> SharedString {
     match item {
-        Item::Machine(id) | Item::Devices(id) => list::label(id, cx),
+        Item::Machine(id) | Item::Devices(id) | Item::Client(id, _) => list::label(id, cx),
         Item::Peer(daemon) => mesh.peers.iter().find(|(id, _)| id == daemon).map_or_else(
             || daemon.to_string().into(),
             |(_, name)| name.clone().into(),
@@ -321,7 +344,7 @@ fn connect(
     let to = match target {
         ConnectTarget::Node(to) => match to {
             Item::Machine(to) => Some(to.clone()),
-            Item::Devices(_) | Item::Peer(_) => return,
+            Item::Devices(_) | Item::Client(..) | Item::Peer(_) => return,
         },
         ConnectTarget::Empty(_) => None,
     };
@@ -330,13 +353,14 @@ fn connect(
 
 /// Where `this` machine and the `others` go in `room`, inside its
 /// padding: see [`spread`]. A graph as short as its cards allow is
-/// `devices_room` taller.
+/// `devices_room` taller, and this machine's card keeps `left` clear on
+/// its left where it can.
 fn place(
     this: &Item,
     others: &[Item],
     mesh: &Mesh,
     room: Size<Rems>,
-    devices_room: Rems,
+    (devices_room, left): (Rems, Rems),
 ) -> Spread<Item> {
     let inner = |length: Rems| rems((length - PADDING * 2.).0.max(0.));
     let spread_in = |height: Rems| {
@@ -346,6 +370,7 @@ fn place(
             // As the edges are drawn: a duplicate's card has none.
             |a, b| mesh.links.iter().any(|link| link.joins(a, b)),
             size(inner(room.width), height),
+            left,
         )
     };
     let least = spread_in(rems(0.)).canvas.height.0 + devices_room.0;
@@ -361,21 +386,25 @@ pub(super) struct Drawn {
 }
 
 /// How far down the graph's box, with `placed`'s cards in it, `selection`
-/// starts: a machine's card, or above it its devices, which can go round
-/// it, where `has_devices`; a link, both its cards, as its chip sits
-/// between them, at the midpoint of their centres. The graph widget puts
-/// a card's top `spot` of the way down what its height leaves.
+/// starts: a machine's card, or above it its satellites, which can go round
+/// it, where `has_satellites`; a client, its machine's satellites; a link,
+/// both its cards, as its chip sits between them, at the midpoint of their
+/// centres. The graph widget puts a card's top `spot` of the way down what
+/// its height leaves.
 fn selected_top(
     placed: &Spread<Item>,
     selection: &Selection<Item>,
-    has_devices: impl Fn(&Item) -> bool,
+    has_satellites: impl Fn(&Item) -> bool,
 ) -> Option<Rems> {
     let card_top = |item: &Item| {
         let spot = placed.spots.get(item)?;
         Some(PADDING.0 + spot.y * (placed.canvas.height.0 - placed.card.height.0))
     };
     let top = match selection {
-        Selection::Node(item) if has_devices(item) => card_top(item)? - SATELLITE_ROOM.0,
+        Selection::Node(Item::Client(machine, _)) => {
+            card_top(&Item::Machine(machine.clone()))? - SATELLITE_ROOM.0
+        }
+        Selection::Node(item) if has_satellites(item) => card_top(item)? - SATELLITE_ROOM.0,
         Selection::Node(item) => card_top(item)?,
         Selection::Edge(a, b) => card_top(a)?.min(card_top(b)?),
     };
@@ -396,6 +425,7 @@ pub(super) fn machine_graph(
     let state = &view.machines.graph;
     let machines_entity = view.machine_list.clone();
     let devices = &view.machines.devices;
+    let mcp = &view.machines.mcp;
     let mesh = view.mesh(cx);
     let ids = machine_ids(cx);
     let this = Item::Machine(MachineId::local());
@@ -406,13 +436,23 @@ pub(super) fn machine_graph(
         .chain(mesh.peers.iter().map(|(id, _)| Item::Peer(id.clone())))
         .collect();
     others.sort_by_key(|item| item_label(item, &mesh, cx).to_lowercase());
-    // Devices go round their machine's card, above or below it too.
-    let devices_room = if ids.iter().any(|id| !devices.listed(id).is_empty()) {
+    // Satellites go round their machine's card, above or below it too.
+    let devices_room = if ids
+        .iter()
+        .any(|id| !devices.listed(id).is_empty() || mcp.has_clients(id))
+    {
         SATELLITE_ROOM * 2.
     } else {
         rems(0.)
     };
-    let placed = place(&this, &others, &mesh, room, devices_room);
+    // This machine's satellites go on its left where there is room: its
+    // clients' labels need more.
+    let left = if mcp.has_clients(&MachineId::local()) {
+        SATELLITE_ROOM + CLIENT_LABEL_ROOM
+    } else {
+        SATELLITE_ROOM
+    };
+    let placed = place(&this, &others, &mesh, room, (devices_room, left));
     let canvas = size(
         placed.canvas.width + PADDING * 2.,
         placed.canvas.height + PADDING * 2.,
@@ -423,28 +463,32 @@ pub(super) fn machine_graph(
         .iter()
         .map(|machine| (machine.clone(), devices.listed(machine).to_vec()))
         .collect();
-    let selection = selected.and_then(|inspected| match inspected {
-        Inspected::Machine(id) => Some(Selection::Node(Item::Machine(id.clone()))),
-        Inspected::Peer(id) => Some(Selection::Node(Item::Peer(id.clone()))),
-        Inspected::Link([a, b]) => mesh
-            .between(a, b)
-            .map(|link| Selection::Edge(link.ends[0].clone(), link.ends[1].clone())),
-        Inspected::AddMachine | Inspected::Sync => None,
-    });
-    let has_devices = |item: &Item| match item {
-        Item::Machine(id) => !devices.listed(id).is_empty(),
-        Item::Devices(_) | Item::Peer(_) => false,
+    let selection = selected.and_then(|inspected| selection_of(inspected, &mesh));
+    let has_satellites = |item: &Item| match item {
+        Item::Machine(id) => !devices.listed(id).is_empty() || mcp.has_clients(id),
+        Item::Devices(_) | Item::Client(..) | Item::Peer(_) => false,
     };
     let selected_at = selection
         .as_ref()
-        .and_then(|selection| selected_top(&placed, selection, has_devices));
+        .and_then(|selection| selected_top(&placed, selection, has_satellites));
+    let satellites_left = left_clear(&this, &placed, &mesh, left);
+    // A client selected lights its way to the machines it reaches.
+    let spotlight = match selected {
+        Some(Inspected::Client(machine, token)) => view.client_spotlight(machine, token, &mesh),
+        _ => None,
+    };
+    let shown = mcp.shown(selected, entity);
     let (render_rules, chip_mesh, connect_rules) =
         (Rc::clone(&rules), Rc::new(mesh), Rc::clone(&rules));
     let (select_view, connect_view) = (entity.clone(), entity.clone());
     let graph = Graph::new(state, Layout::Fixed(placed.spots))
+        .when(satellites_left, |graph| {
+            graph.satellite_side(this, Side::Left)
+        })
         .aria_label("Machines")
         .node_size(placed.card)
         .selected(selection)
+        .spotlight(spotlight)
         .render_node(move |item, state, _, cx| match item {
             Item::Machine(id) => {
                 let card = Card {
@@ -452,6 +496,7 @@ pub(super) fn machine_graph(
                     item: &state,
                     rules: &render_rules,
                     any_mesh,
+                    mcp: &shown,
                 };
                 card.render(machines_entity.read(cx), cx)
             }
@@ -460,6 +505,7 @@ pub(super) fn machine_graph(
                 let paired = listed.get(id).map_or(&[][..], Vec::as_slice);
                 satellite(item, paired, cx)
             }
+            Item::Client(machine, name) => shown.client(machine, name, &state, cx),
         })
         .render_chip(move |edge, state, _, cx| chip(edge, &state, &chip_mesh, cx))
         .can_connect(move |from, to, _| rules.verdict(from, to))
@@ -467,19 +513,59 @@ pub(super) fn machine_graph(
             connect(&connect_rules, &connect_view, from, target, window, cx);
         })
         .on_select(move |selection, _, cx| {
-            let inspected = match selection {
-                Selection::Node(Item::Machine(id) | Item::Devices(id)) => {
-                    Inspected::Machine(id.clone())
-                }
-                Selection::Node(Item::Peer(id)) => Inspected::Peer(id.clone()),
-                Selection::Edge(a, b) => Inspected::Link([a.clone(), b.clone()]),
-            };
+            let inspected = inspected_of(selection);
             let _ = select_view.update(cx, |this, cx| this.inspect(Some(inspected), cx));
         });
     Drawn {
         element: framed(graph, canvas, room, cx),
         height: canvas.height,
         selected: selected_at,
+    }
+}
+
+/// Whether `this` machine's satellites, `room` wide, go on its left: all
+/// its links run to its right, as where few machines stand in their slots,
+/// and its card leaves them room there inside the graph's box.
+fn left_clear(this: &Item, placed: &Spread<Item>, mesh: &Mesh, room: Rems) -> bool {
+    let Some(spot) = placed.spots.get(this) else {
+        return false;
+    };
+    let left = spot.x * (placed.canvas.width.0 - placed.card.width.0);
+    let links_right = mesh.links_of(this).all(|(link, far)| {
+        placed
+            .spots
+            .get(&link.ends[far])
+            .is_some_and(|other| other.x > spot.x)
+    });
+    links_right && left >= room.0
+}
+
+/// What selecting `selection` in the graph shows in the inspector: a
+/// machine's devices show the machine.
+fn inspected_of(selection: &Selection<Item>) -> Inspected {
+    match selection {
+        Selection::Node(Item::Machine(id) | Item::Devices(id)) => Inspected::Machine(id.clone()),
+        Selection::Node(Item::Peer(id)) => Inspected::Peer(id.clone()),
+        Selection::Node(Item::Client(machine, token)) => {
+            Inspected::Client(machine.clone(), token.clone())
+        }
+        Selection::Edge(a, b) => Inspected::Link([a.clone(), b.clone()]),
+    }
+}
+
+/// What `inspected` selects in the graph, by the links in `mesh`.
+fn selection_of(inspected: &Inspected, mesh: &Mesh) -> Option<Selection<Item>> {
+    match inspected {
+        Inspected::Machine(id) => Some(Selection::Node(Item::Machine(id.clone()))),
+        Inspected::Peer(id) => Some(Selection::Node(Item::Peer(id.clone()))),
+        Inspected::Link([a, b]) => mesh
+            .between(a, b)
+            .map(|link| Selection::Edge(link.ends[0].clone(), link.ends[1].clone())),
+        Inspected::Client(machine, token) => Some(Selection::Node(Item::Client(
+            machine.clone(),
+            token.clone(),
+        ))),
+        Inspected::AddMachine | Inspected::Sync => None,
     }
 }
 
@@ -517,8 +603,8 @@ fn framed(graph: Graph<Item>, canvas: Size<Rems>, room: Size<Rems>, cx: &App) ->
 }
 
 /// A link's chip: which ways it lets sessions be driven, and
-/// [`chip_words`]; in the ring colour while selected, the danger colour
-/// while it needs attention.
+/// [`chip_words`]; in the ring colour while selected or on a selected
+/// client's way, the danger colour while it needs attention.
 fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let Some(link) = mesh.between(&edge.a, &edge.b) else {
@@ -542,7 +628,8 @@ fn chip(edge: &Edge<Item>, state: &ItemState, mesh: &Mesh, cx: &App) -> AnyEleme
             (false, false) => Lucide::Eye,
         }
     };
-    let color = match (state.selected, edge.tone) {
+    let lit = state.selected || state.emphasis == Emphasis::Lit;
+    let color = match (lit, edge.tone) {
         (true, _) => theme.ring,
         (false, Tone::Danger) => theme.danger,
         (false, _) => theme.muted_foreground,
@@ -572,18 +659,24 @@ struct Card<'a> {
     /// Whether a machine's Rho links machines, so one whose can't is
     /// worth saying so of.
     any_mesh: bool,
+    /// What the graph shows of the machines' MCP servers: its tag, and
+    /// whether a client of its server is selected.
+    mcp: &'a McpShown,
 }
 
 impl Card<'_> {
     /// The card: the machine's icon, marked as its row marks it, and its
-    /// name over how it is doing. During a drag, a machine that can't take
-    /// the link says why instead, and one already linked says so.
+    /// name, with an MCP tag while it serves MCP, over how it is doing.
+    /// During a drag, a machine that can't take the link says why instead,
+    /// and one already linked says so. In the ring colour while a client
+    /// of its MCP server is selected.
     fn render(self, machines: &Machines, cx: &App) -> AnyElement {
         let Self {
             id,
             item,
             rules,
             any_mesh,
+            mcp,
         } = self;
         let theme = cx.theme();
         let state = list::state(machines, id, cx);
@@ -614,7 +707,15 @@ impl Card<'_> {
             icon.with_status(IconSize::Medium, state.color(cx))
                 .into_any_element()
         };
+        let name = div()
+            .min_w_0()
+            .truncate()
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .when(asleep, |name| name.text_color(theme.muted_foreground))
+            .child(list::label(id, cx));
         frame(item, Border::Solid, cx)
+            .when(mcp.via(id), |card| card.border_color(theme.ring))
             .when(dimmed, |card| card.opacity(0.5))
             .child(mark)
             .child(
@@ -622,12 +723,11 @@ impl Card<'_> {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(asleep, |name| name.text_color(theme.muted_foreground))
-                            .child(list::label(id, cx)),
+                        h_flex()
+                            .min_w_0()
+                            .gap_1p5()
+                            .child(name)
+                            .children(mcp.tag(id, cx)),
                     )
                     .children(words.map(|words| status(id.as_str(), words, color))),
             )

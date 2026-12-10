@@ -41,7 +41,7 @@ enum Shown<'a> {
 
 impl SettingsView {
     /// What the inspector shows of machine `id`: who it is, its devices,
-    /// then its settings, then Remove.
+    /// its MCP server, then its settings, then Remove.
     pub(super) fn machine_inspector(
         &self,
         id: &MachineId,
@@ -116,6 +116,7 @@ impl SettingsView {
         });
         std::iter::once(head)
             .chain(self.device_sections(id, cx))
+            .chain(self.mcp_section(id, cx))
             .chain([settings])
             .chain(remove)
             .collect()

@@ -311,6 +311,10 @@ impl HostService for Fake {
         self
     }
 
+    fn mcp_status(&self) -> &impl rho_protocol::McpStatusService {
+        self
+    }
+
     async fn update(
         &self,
         caller: Caller,

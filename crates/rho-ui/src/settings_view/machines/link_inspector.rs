@@ -377,7 +377,7 @@ impl SettingsView {
         let theme = cx.theme();
         let icon = match &link.ends[index] {
             Item::Machine(id) => Icon::from(cx.global::<Settings>().icon(id)),
-            Item::Devices(_) | Item::Peer(_) => Icon::new(Lucide::Server),
+            Item::Devices(_) | Item::Client(..) | Item::Peer(_) => Icon::new(Lucide::Server),
         };
         let title = v_flex()
             .gap(space::PART)
@@ -721,7 +721,7 @@ fn confirm_unlink(
 /// What an end's element IDs end with.
 fn element_key(item: &Item) -> String {
     match item {
-        Item::Machine(id) | Item::Devices(id) => id.to_string(),
+        Item::Machine(id) | Item::Devices(id) | Item::Client(id, _) => id.to_string(),
         Item::Peer(daemon) => format!("peer-{daemon}"),
     }
 }

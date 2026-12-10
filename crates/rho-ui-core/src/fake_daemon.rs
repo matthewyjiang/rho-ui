@@ -425,6 +425,7 @@ mod host;
 mod listener;
 mod mcp;
 mod mcp_probe;
+mod mcp_serve;
 mod mesh;
 mod model_handoff;
 mod models;
@@ -477,6 +478,7 @@ pub use mcp::{
     MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
 };
 pub use mcp_probe::{Probed, PROBE_TOOLS};
+pub use mcp_serve::delivered_at;
 pub use mesh::{GrantCall, MeshMethods};
 pub use model_handoff::{NextHandoff, HANDOFF_SUMMARY, NOTHING_TO_HAND_OFF};
 pub use models::OLLAMA_ADDRESS;
@@ -4140,6 +4142,9 @@ struct State {
     /// Which machine it is, and what it knows of the others it is linked
     /// with.
     mesh: mesh::FakeMesh,
+    /// What it says of its machine's `rho mcp serve`; `None` for a daemon
+    /// from before `rho/mcp/get`.
+    mcp_serve: Option<rho_protocol::McpGetResponse>,
     /// Restart as the next prompt arrives; see
     /// [`FakeDaemon::restart_at_next_prompt`].
     restart_at_prompt: bool,
@@ -4335,6 +4340,7 @@ impl State {
             agents: agents::FakeAgents::new(&script),
             devices: devices::FakeDevices::new(script.devices, script.host),
             mesh: mesh::FakeMesh::new(script.mesh),
+            mcp_serve: None,
             restart_at_prompt: false,
             version: match script.host {
                 HostMethods::Served | HostMethods::ShellAlone => "9.9.9",
