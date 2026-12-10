@@ -555,12 +555,15 @@ impl Workspaces {
                     .iter()
                     .copied()
                     .filter(|&ix| self.list[ix].machine() == machine)
-                    // The daemon reads absolute, UTF-8 paths, as session folders
-                    // are; one other fails the whole call.
-                    .filter(|&ix| {
-                        let cwd = self.list[ix].cwd();
-                        cwd.to_str().is_some() && cwd.is_absolute()
-                    })
+                    // A path travels as UTF-8; one other fails the whole call.
+                    // Whether it is absolute is the daemon's to say, by its
+                    // machine's rules, not this one's: on Windows, or in a
+                    // browser, no Unix path is. Every workspace's is absolute,
+                    // as daemons report them and typed paths are refused
+                    // otherwise; a relative one would fail every read of its
+                    // machine, which the sidebar then says, until rho answers
+                    // each folder apart.
+                    .filter(|&ix| self.list[ix].cwd().to_str().is_some())
                     .collect();
                 (!theirs.is_empty()).then(|| (machine.clone(), host.clone(), theirs))
             });

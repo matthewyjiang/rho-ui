@@ -1481,6 +1481,39 @@ impl FakeDaemon {
             .start_session(parent, id, title, started);
     }
 
+    /// [`Self::start_session`], in a worktree the daemon adds of the
+    /// repository `parent` works in, as the `sessions` tool's `new` with
+    /// `worktree: true` does. Returns the worktree's directory, where the
+    /// session works.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `parent`: the test has a bug.
+    pub fn start_session_in_worktree(
+        &self,
+        parent: &str,
+        id: &str,
+        title: &str,
+        started: Started,
+    ) -> PathBuf {
+        let mut state = self.service.lock();
+        let session = state.start_session(parent, id, title, started);
+        let worktree = service::worktree_of(&session.cwd, id);
+        session.cwd.clone_from(&worktree.path);
+        session.worktree = Some(worktree);
+        session.cwd.clone()
+    }
+
+    /// Puts a git checkout at `dir`, which the test's disk hasn't, on the
+    /// daemon's machine, as on another machine: its git reads say it is
+    /// its own project, on `main`, with `origin` at `origin_url`.
+    pub fn add_repo(&self, dir: &Path, origin_url: &str) {
+        self.service.lock().repos.push(git::Checkout {
+            dir: dir.to_path_buf(),
+            origin_url: origin_url.to_owned(),
+        });
+    }
+
     /// Runs `rounds` of [`Script::replay_turns`]' tool calls in session
     /// `id`'s turn, each saved as it ends, as a long turn does.
     ///
@@ -4016,6 +4049,8 @@ struct State {
     worktrees: usize,
     /// Session worktrees on disk, for `rho/worktree/prune`.
     session_worktrees: Vec<WorktreeReport>,
+    /// The checkouts [`FakeDaemon::add_repo`] put on its machine.
+    repos: Vec<git::Checkout>,
     /// How many requests clients held.
     session_holds: usize,
     /// The MCP servers' stored secrets, from secret asks and
@@ -4249,6 +4284,7 @@ impl State {
             forks: 0,
             worktrees: 0,
             session_worktrees: Vec::new(),
+            repos: Vec::new(),
             session_holds: 0,
             asked_secrets: configured::seeded_secrets(script.mcp_config),
             probes: Vec::new(),
@@ -4336,6 +4372,18 @@ impl State {
     fn mark_time(&self) -> u64 {
         let newest = self.sessions.values().map(|session| session.updated_at);
         newest.fold(unix_now(), u64::max)
+    }
+
+    /// The checkouts its git reads answer for that aren't on disk.
+    fn known(&self) -> git::Known {
+        git::Known {
+            worktrees: self
+                .sessions
+                .values()
+                .filter_map(|session| session.worktree.clone())
+                .collect(),
+            checkouts: self.repos.clone(),
+        }
     }
 
     /// [`FakeDaemon::start_session`]: the session it started.

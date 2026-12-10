@@ -967,6 +967,20 @@ impl FakeSession {
     }
 }
 
+/// The worktree the daemon adds for a session in `cwd`, at the top of its
+/// repository, named after it and `suffix` as rho names one. The fake
+/// makes nothing on disk; its git reads answer for it (`git.rs`).
+pub(super) fn worktree_of(cwd: &Path, suffix: &str) -> SessionWorktree {
+    let name = cwd.file_name().unwrap_or_default().to_string_lossy();
+    let name = format!("{name}-{suffix}");
+    SessionWorktree {
+        branch: format!("rho/{name}"),
+        // Spelled out, not joined, so it reads the same on Windows.
+        path: PathBuf::from(format!("/rho/worktrees/{name}")),
+        origin: cwd.to_path_buf(),
+    }
+}
+
 /// Opens "new-N" for `params`, as `rho/session/new` does, with its turns
 /// run by `engine`: rho's own loop, as the agent `params` names, or an
 /// agent's runtime, as its built-in agent.
@@ -996,18 +1010,10 @@ fn open_session(
     state.new_sessions += 1;
     state.new_session_environment = Some(params.environment.clone());
     let id = format!("new-{}", state.new_sessions);
-    // A worktree as the daemon names one, for a `cwd` at the top of
-    // its repository; the fake makes nothing on disk.
     state.worktrees += usize::from(params.worktree);
-    let worktree = params.worktree.then(|| {
-        let name = params.cwd.file_name().unwrap_or_default().to_string_lossy();
-        let name = format!("{name}-{:08}", state.new_sessions);
-        SessionWorktree {
-            branch: format!("rho/{name}"),
-            path: Path::new("/rho/worktrees").join(&name),
-            origin: params.cwd.clone(),
-        }
-    });
+    let worktree = params
+        .worktree
+        .then(|| worktree_of(&params.cwd, &format!("{:08}", state.new_sessions)));
     let cwd = worktree
         .as_ref()
         .map_or(&params.cwd, |worktree| &worktree.path);

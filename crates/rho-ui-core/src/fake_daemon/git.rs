@@ -1,7 +1,9 @@
 //! The fake daemon's git calls (`rho/git/*`), run with the real `git` on
 //! the test's own folders as rho runs them on its machine, simply: what a
 //! folder's repository, project and icon are, a repository's patch, and a
-//! clone, whose progress streams empty.
+//! clone, whose progress streams empty. A folder's repository is also read
+//! in the worktrees the fake adds for sessions and the checkouts a test
+//! puts on its machine, neither of which is on disk ([`Known`]).
 
 use std::{
     path::{Path, PathBuf},
@@ -9,8 +11,9 @@ use std::{
 };
 
 use rho_protocol::{
-    Caller, GitCloneParams, GitCloneResponse, GitDiff, GitDiffParams, GitFolder, GitIcon, GitRepo,
-    GitReposParams, GitReposResponse, GitService, HostStreamWriter, RpcError,
+    Caller, ErrorCode, GitCloneParams, GitCloneResponse, GitDiff, GitDiffParams, GitFolder,
+    GitHead, GitIcon, GitRepo, GitReposParams, GitReposResponse, GitService, HostStreamWriter,
+    RpcError, SessionWorktree,
 };
 
 use super::{
@@ -30,8 +33,62 @@ const DIFF: &[&str] = &[
 /// Where one file's patch starts, past the first.
 const FILE_START: &[u8] = b"\ndiff --git ";
 
-/// What `folder` is, with the first of `candidates` that is a file in its
-/// project.
+/// A git checkout on the fake's machine that isn't on the test's disk, as
+/// on another machine: `/home/me/code/rho-ui`. It is its own project, on
+/// `main`, with `origin` at `origin_url`.
+#[derive(Clone, Debug)]
+pub(super) struct Checkout {
+    pub(super) dir: PathBuf,
+    pub(super) origin_url: String,
+}
+
+/// What the fake knows of its machine's checkouts besides its disk: the
+/// session worktrees it added, which it makes nothing on disk for, and the
+/// checkouts a test put there.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Known {
+    pub(super) worktrees: Vec<SessionWorktree>,
+    pub(super) checkouts: Vec<Checkout>,
+}
+
+impl Known {
+    /// What `asked` is, as rho reads it: in a session worktree, its
+    /// repository's, on the worktree's branch; in a checkout a test put
+    /// there, that one's; else what the disk says.
+    fn folder(&self, asked: &Path, candidates: &[String]) -> GitFolder {
+        if let Some(worktree) = self
+            .worktrees
+            .iter()
+            .find(|tree| asked.starts_with(&tree.path))
+        {
+            let mut read = self.folder(&worktree.origin, candidates);
+            if let Some(repo) = &read.repo {
+                let head = branch(&worktree.branch);
+                read.repo = Some(GitRepo::new(Some(head), repo.origin_url.clone()));
+            }
+            return read;
+        }
+        if let Some(checkout) = self
+            .checkouts
+            .iter()
+            .find(|out| asked.starts_with(&out.dir))
+        {
+            let repo = GitRepo::new(Some(branch("main")), Some(checkout.origin_url.clone()));
+            return GitFolder::new(Some(repo), host_path(&checkout.dir), None);
+        }
+        folder(asked, candidates)
+    }
+}
+
+/// `HEAD` on branch `name`.
+fn branch(name: &str) -> GitHead {
+    GitHead::Branch {
+        reference: format!("refs/heads/{name}"),
+    }
+}
+
+/// What `folder` is on the test's disk, with the first of `candidates`
+/// that is a file in its project.
 fn folder(asked: &Path, candidates: &[String]) -> GitFolder {
     // A folder that isn't there is in no repository, and named as asked.
     let Ok(folder) = crate::platform::canonicalize(asked) else {
@@ -147,10 +204,23 @@ impl GitService for Fake {
             icon_candidates,
             ..
         } = params;
+        // As rho, which refuses the whole call for one folder that isn't
+        // absolute. The fake stands for a Unix machine on any platform, so a
+        // `/` path is absolute here too.
+        if let Some(relative) = folders
+            .iter()
+            .find(|asked| !asked.as_str().starts_with('/') && !path(asked).is_absolute())
+        {
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                format!("{relative} isn't absolute"),
+            ));
+        }
+        let known = self.lock().known();
         let folders = blocking(move || {
             folders
                 .iter()
-                .map(|asked| folder(&path(asked), &icon_candidates))
+                .map(|asked| known.folder(&path(asked), &icon_candidates))
                 .collect()
         })
         .await;
