@@ -94,7 +94,8 @@ use started::Applies;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Availability {
     Enabled,
-    /// The session is still opening, or the view doesn't hold it.
+    /// The session is still opening, or the view doesn't hold it; or, for
+    /// the reasoning and fast mode, a switch of the model waits.
     Disabled,
 }
 
