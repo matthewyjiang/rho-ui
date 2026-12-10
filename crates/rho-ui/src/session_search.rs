@@ -91,8 +91,8 @@ pub(crate) struct SessionSearch {
     workspaces: Entity<Workspaces>,
     /// The query the results are for.
     query: SharedString,
-    /// Each matching session on screen, newest first, by the index of its
-    /// machine: the rows of Kit's model, which its selection indexes.
+    /// Each matching session on screen, newest first: the rows of Kit's
+    /// model, which its selection indexes.
     rows: Vec<Row>,
     /// The rows an answer brought, for the next frame to show.
     fresh: Option<Vec<Row>>,

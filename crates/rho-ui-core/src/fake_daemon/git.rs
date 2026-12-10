@@ -63,9 +63,7 @@ impl Known {
         {
             let mut read = self.folder(&worktree.origin, candidates);
             if let Some(repo) = &read.repo {
-                let head = GitHead::Branch {
-                    reference: format!("refs/heads/{}", worktree.branch),
-                };
+                let head = branch(&worktree.branch);
                 read.repo = Some(GitRepo::new(Some(head), repo.origin_url.clone()));
             }
             return read;
@@ -75,13 +73,17 @@ impl Known {
             .iter()
             .find(|out| asked.starts_with(&out.dir))
         {
-            let head = GitHead::Branch {
-                reference: "refs/heads/main".to_owned(),
-            };
-            let repo = GitRepo::new(Some(head), Some(checkout.origin_url.clone()));
+            let repo = GitRepo::new(Some(branch("main")), Some(checkout.origin_url.clone()));
             return GitFolder::new(Some(repo), host_path(&checkout.dir), None);
         }
         folder(asked, candidates)
+    }
+}
+
+/// `HEAD` on branch `name`.
+fn branch(name: &str) -> GitHead {
+    GitHead::Branch {
+        reference: format!("refs/heads/{name}"),
     }
 }
 
