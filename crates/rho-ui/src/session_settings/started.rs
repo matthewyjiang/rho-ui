@@ -124,7 +124,11 @@ fn band(label: &'static str, controls: impl IntoElement, cx: &App) -> impl IntoE
 }
 
 /// Small text under the band's controls, in `color`.
-fn note(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> impl IntoElement {
+pub(super) fn note(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    color: Hsla,
+) -> impl IntoElement {
     // A div, not a label row, so a long reason wraps in the panel.
     div()
         .id(id)

@@ -32,7 +32,8 @@
 //! then is asked for at once and queued here, unsent,
 //! until the turn ends: a chip beside the model button names it, "→
 //! {model}", and a click on it, or picking the model in effect, clears it.
-//! The reasoning and fast mode wait for it, as for any switch. An open session's
+//! The reasoning and fast mode wait for it, as for any switch, dimmed and
+//! saying so. An open session's
 //! button names the model the daemon runs until it answers a switch,
 //! after any handoff the switch makes. The sessions it starts are the same, but
 //! their choice comes back as a session event, through
@@ -85,7 +86,7 @@ use model_list::{
     awaits_models, set_refresh, Catalog, Fixed, Listing, ModelList, Others, Pick, Probe, Runtimes,
     SearchRefresh, StartedRuntimes, Target,
 };
-use panel::{render_panel, Panel, Room, PANEL_INSET};
+use panel::{render_panel, Band, Panel, Room, PANEL_INSET};
 use providers::ProviderNames;
 use started::Applies;
 
@@ -93,8 +94,7 @@ use started::Applies;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Availability {
     Enabled,
-    /// The session is still opening, or the view doesn't hold it; or, for
-    /// the reasoning and fast mode, a switch of the model waits.
+    /// The session is still opening, or the view doesn't hold it.
     Disabled,
 }
 
@@ -948,11 +948,11 @@ impl SessionSettings {
     /// Whether the session's reasoning and fast mode take a change: not
     /// while a switch of its model waits, whose answer says what the new
     /// model offers.
-    fn band_availability(&self) -> Availability {
-        if self.changes.switching_model() {
-            Availability::Disabled
-        } else {
-            self.allowed
+    fn band(&self) -> Band {
+        match self.allowed {
+            Availability::Disabled => Band::Off,
+            Availability::Enabled if self.changes.switching_model() => Band::AfterSwitch,
+            Availability::Enabled => Band::Open,
         }
     }
 
@@ -1213,7 +1213,7 @@ impl SessionSettings {
             kind: settings.kind,
             applies: settings.started_applies(),
             availability: settings.allowed,
-            band: settings.band_availability(),
+            band: settings.band(),
             sets_own_reasoning: settings
                 .engine
                 .unavailable(Capability::ModelSettings)

@@ -78,6 +78,11 @@ const HAIRLINE: Pixels = px(1.);
 )]
 const RING: Pixels = px(2.);
 
+/// How opaque a control that takes no change draws, as Kit draws a
+/// disabled outline button, radio or switch: at half (gpui-component
+/// 0.12.0's `button/button.rs` `disabled`, `radio.rs`, `switch.rs`).
+pub(crate) const OFF: f32 = 0.5;
+
 /// The side of a Kit toggle that shows only its icon.
 pub(crate) const SQUARE: Rems = METRICS.least;
 
@@ -113,8 +118,8 @@ pub(crate) fn group(
 /// assistive technology unless the caller names it again, checked when it
 /// is the group's `current`. A click, an arrow key landing on it, or Space
 /// picks it, through `pick`, which is told how; `pick` is `None` while the
-/// group takes no change. It does nothing while it is the choice. While the group's
-/// selection moves, its fill and label fade between the two
+/// group takes no change, which dims it ([`OFF`]). It does nothing while
+/// it is the choice. While the group's selection moves, its fill and label fade between the two
 /// ([`motion::selection`]).
 pub(crate) fn item<T: PartialEq>(
     id: impl Into<SharedString>,
@@ -139,7 +144,8 @@ pub(crate) fn item<T: PartialEq>(
         (false, Some(_)) => Look::Pickable,
         (false, None) => Look::Still,
     };
-    let radio = outline_toggle(radio, look, shown, cx);
+    let radio =
+        outline_toggle(radio, look, shown, cx).when(pick.is_none(), |this| this.opacity(OFF));
     match pick {
         Some(pick) => radio.on_change(move |_, event, window, cx| pick(event, window, cx)),
         // Kept from whatever holds the keyboard around it, as a disabled

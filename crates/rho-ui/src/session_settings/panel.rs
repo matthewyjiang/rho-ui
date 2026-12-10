@@ -118,6 +118,17 @@ pub(super) fn content_width(window: &Window) -> Pixels {
     PANEL_WIDTH.to_pixels(rem).min(room) - (PANEL_INSET * 2.).to_pixels(rem)
 }
 
+/// Whether the session's reasoning and fast mode take a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Band {
+    Open,
+    /// The session takes no change now.
+    Off,
+    /// A switch of the model waits, whose answer says what the new model
+    /// offers: they take one once it is done, and say so.
+    AfterSwitch,
+}
+
 /// What the panel shows besides the list, read from the settings as the
 /// panel button renders.
 pub(super) struct Panel {
@@ -129,8 +140,7 @@ pub(super) struct Panel {
     pub(super) kind: Kind,
     pub(super) applies: Applies,
     pub(super) availability: Availability,
-    /// Whether the session's reasoning and fast mode take a change.
-    pub(super) band: Availability,
+    pub(super) band: Band,
     /// The session's runtime sets its model's reasoning and fast mode
     /// itself, as Claude Code and Antigravity do: no band for them.
     pub(super) sets_own_reasoning: bool,
@@ -264,7 +274,7 @@ fn scope_switch(
 /// ([`segmented::fits`]).
 fn own_band(
     options: &SessionOptions,
-    availability: Availability,
+    band: Band,
     settings: &WeakEntity<SessionSettings>,
     width: Pixels,
     window: &mut Window,
@@ -275,6 +285,10 @@ fn own_band(
     if reasoning.is_none() && fast_mode.is_none() {
         return None;
     }
+    let availability = match band {
+        Band::Open => Availability::Enabled,
+        Band::Off | Band::AfterSwitch => Availability::Disabled,
+    };
     let disabled = availability == Availability::Disabled;
     let fast_toggle = fast_mode.map(|on| {
         let settings = settings.clone();
@@ -286,6 +300,8 @@ fn own_band(
             .tooltip("Fast mode")
             .checked(on)
             .disabled(disabled)
+            // Kit's toggle draws the same disabled.
+            .when(disabled, |toggle| toggle.opacity(segmented::OFF))
             .on_click(move |on: &bool, window, cx| {
                 let _ = settings.update(cx, |this, cx| {
                     this.request(Change::Own(OptionChange::FastMode(*on)), window, cx);
@@ -318,6 +334,13 @@ fn own_band(
                     .children(levels)
                     .children(fast_toggle.map(Styled::ml_auto)),
             )
+            .when(band == Band::AfterSwitch, |this| {
+                this.child(started::note(
+                    "config-band-waiting",
+                    "Set after the switch.",
+                    cx.theme().muted_foreground,
+                ))
+            })
             .into_any_element(),
     )
 }

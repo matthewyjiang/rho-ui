@@ -135,7 +135,8 @@ fn a_switch_that_hands_off_asks_first() {
 
 /// A pick made while a turn runs asks at once, saying the handoff waits
 /// for the turn; once confirmed, the chip names the switch, a pick of it
-/// again asks nothing, and the handoff runs when the turn ends.
+/// again asks nothing, the reasoning levels say they wait for it, and the
+/// handoff runs when the turn ends.
 #[test]
 fn a_pick_mid_turn_asks_then_waits_behind_its_chip() {
     let mut ui = Harness::start("handoff-confirm-turn", Script::default());
@@ -167,6 +168,19 @@ fn a_pick_mid_turn_asks_then_waits_behind_its_chip() {
         assert!(is_usable(window, "config-queued"));
     });
 
+    // The reasoning levels, which the switch's answer brings, say they wait.
+    ui.click("config-panel");
+    ui.wait_until("the reasoning levels", |window, _, _| {
+        is_visible(window, "config-reasoning-high")
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    shots(&mut ui, "band-waiting");
+    ui.act(|window, _| {
+        assert!(!is_usable(window, "config-reasoning-high"));
+        assert!(is_visible(window, "config-band-waiting"));
+    });
+    ui.act(|window, cx| window.press("escape", cx));
+
     ui.fake().finish_retry(&key.id);
     ui.wait_for_session("the handoff as the turn ends", |session| {
         matches!(handoffs(session)[..], [HandoffState::Done(_)])
@@ -174,6 +188,10 @@ fn a_pick_mid_turn_asks_then_waits_behind_its_chip() {
     });
     ui.wait_until("the chip gone", |window, _, _| {
         !is_visible(window, "config-queued")
+    });
+    ui.click("config-panel");
+    ui.wait_until("the reasoning levels open again", |window, _, _| {
+        is_usable(window, "config-reasoning-high") && !is_visible(window, "config-band-waiting")
     });
 }
 
