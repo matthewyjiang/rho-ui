@@ -13,16 +13,17 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
+    label::Label,
     list::{ListItem, ListState},
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    accesskit::Toggled, div, px, rems, App, Context, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
+    accesskit::Toggled, div, rems, App, Context, Entity, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use super::{newest_checkout, row, Candidate, ProjectList, ProjectPicker};
+use super::{checkbox, newest_checkout, Candidate, ProjectList, ProjectPicker, Tone};
 use crate::design::{space, TOOL};
 use crate::{
     badge::Badge,
@@ -228,6 +229,11 @@ impl Landing {
 
 /// A lead's draft's count and warning.
 impl ProjectPicker {
+    /// Unpicks every project of a lead's draft.
+    pub(crate) fn clear_picks(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.change_picks(window, cx, |picks, _, _| picks.clear());
+    }
+
     /// How many projects a lead's draft picked, and any its machine lacks,
     /// with Clear; or that it picked none.
     pub(super) fn render_count(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -252,9 +258,7 @@ impl ProjectPicker {
                 .ghost()
                 .with_size(TOOL)
                 .label("Clear")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.change_picks(window, cx, |picks, _, _| picks.clear());
-                }))
+                .on_click(cx.listener(|this, _, window, cx| this.clear_picks(window, cx)))
         });
         let mut count = h_flex()
             .flex_shrink_0()
@@ -452,33 +456,35 @@ impl ProjectList {
             }
         });
         let why = h_flex()
+            .flex_1()
             .gap(space::PART)
             .min_w_0()
+            .text_xs()
             .text_color(warning)
             .child(Icon::new(IconName::TriangleAlert).xsmall().flex_shrink_0())
             .child(div().min_w_0().truncate().child(format!("Not on {here}")));
+        let tile = h_flex()
+            .gap(space::SIBLING)
+            .flex_shrink_0()
+            .child(checkbox(Toggled::True, Tone::Warning, cx))
+            .child(
+                Badge::new(workspace.mark(), rems(super::LINE_TILE_REMS))
+                    .opacity(0.6)
+                    .into_any_element(),
+            );
         ListItem::new(missing_id(workspace.place()))
             .accessibility_label(workspace.name.clone())
             .aria_toggled(Toggled::True)
             .bg(warning.opacity(MISSING_FILL))
-            .border_1()
-            .border_color(warning.opacity(MISSING_BORDER))
             .child(
-                row(
-                    Badge::new(workspace.mark(), rems(super::TILE_REMS))
-                        .opacity(0.6)
-                        .into_any_element(),
-                    workspace.name.clone(),
-                    why,
-                    cx,
-                )
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .gap(space::SIBLING)
-                        .children(clone)
-                        .child(checkbox(Toggled::True, Tone::Warning, cx)),
-                ),
+                h_flex()
+                    .w_full()
+                    .gap(space::SIBLING)
+                    .py_0p5()
+                    .child(tile)
+                    .child(Label::new(workspace.name.clone()).text_sm().flex_shrink_0())
+                    .child(why)
+                    .children(clone),
             )
     }
 
@@ -489,61 +495,15 @@ impl ProjectList {
         // As tall as a project's row: Kit's list gives every row the
         // first one's height.
         ListItem::new(NONE_HERE_ID).disabled(true).child(
-            v_flex()
+            h_flex()
                 .w_full()
-                .min_h(rems(super::TILE_REMS))
-                .items_center()
+                .min_h(rems(super::LINE_TILE_REMS))
                 .justify_center()
                 .py_0p5()
-                .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(format!("No projects on {here} yet")),
+                .child(Label::new(format!("No projects on {here} yet")).text_sm()),
         )
     }
-}
-
-/// How a lead's draft's checkbox is colored: as Kit's, or in amber for a
-/// pick its machine lacks.
-#[derive(Clone, Copy)]
-pub(super) enum Tone {
-    Plain,
-    Warning,
-}
-
-/// The most a [`checkbox`]'s corners round, as Kit's `Checkbox` caps them.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "Kit's Checkbox caps its radius in pixels (gpui-component's `checkbox.rs`)"
-)]
-const CHECKBOX_RADIUS: Pixels = px(4.);
-
-/// A lead's draft's checkbox, drawn as Kit's `Checkbox` indicator is:
-/// Kit's is a control of its own, which would take the row's click and
-/// a tab stop inside it, and has no amber.
-pub(super) fn checkbox(toggled: Toggled, tone: Tone, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    let fill = match tone {
-        Tone::Plain => theme.primary,
-        Tone::Warning => theme.warning,
-    };
-    let checked = toggled == Toggled::True;
-    h_flex()
-        .flex_shrink_0()
-        .size(rems(1.))
-        .justify_center()
-        .border_1()
-        .rounded(theme.radius.min(CHECKBOX_RADIUS))
-        .map(|this| {
-            if checked {
-                this.border_color(fill).bg(fill).child(
-                    Icon::new(IconName::Check)
-                        .xsmall()
-                        .text_color(theme.primary_foreground),
-                )
-            } else {
-                this.border_color(theme.input).bg(theme.input_background())
-            }
-        })
 }
 
 #[cfg(test)]

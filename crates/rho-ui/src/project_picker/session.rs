@@ -1,15 +1,19 @@
-//! A session's draft's picker: its project window, over the New session
-//! page, and the quiet controls under the page's composer, the machine and
-//! the checkout. A lead's draft has its own ([`super::lead`]).
+//! The project window, over the draft's page, which both kinds of draft
+//! share, with its checkboxes and Space; and the quiet controls under the
+//! page's composer, the machine and, for a session's draft, the checkout.
+//! What a lead's draft's checks mean is [`super::lead`]'s.
 //!
 //! The window lists, on one line each, every checkout on the draft's
 //! machine while that machine takes drafts, and each other project once:
 //! its newest checkout on a machine that takes drafts, else its newest
 //! ([`Presence::takes_drafts`]). A row on another machine says which, and
 //! picking it moves the draft there; one on a machine asleep or that
-//! rho-ui can't reach is dimmed and can't be picked. The picker owns the
-//! window: it opens it, and closes it as it picks, so it never closes a
-//! dialog of anyone else's.
+//! rho-ui can't reach is dimmed and can't be picked. Space checks the
+//! selected project, and from then each row has a checkbox: the session
+//! starts in the first checked and reaches the others, which must be on
+//! its machine, so the rows on the others dim. The picker owns the window:
+//! it opens it, and closes it as it picks, so it never closes a dialog of
+//! anyone else's.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -19,6 +23,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogEntrance,
     h_flex,
+    kbd::Kbd,
     list::{List, ListItem, ListState},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     separator::Separator,
@@ -27,21 +32,24 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     accesskit::Toggled, div, rems, Anchor, AnyElement, App, Context, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 use super::{
-    element_id, folder_tile, line, machine_menu, with_remove, Pick, ProjectList, ProjectPicker,
-    Row, LINE_TILE_REMS, SEARCH_BORDER, SEARCH_REMS,
+    checkbox, element_id, folder_tile, line, machine_menu, with_remove, CheckProject, Pick,
+    ProjectList, ProjectPicker, Row, Start, Tone, CONTEXT, LINE_TILE_REMS, SEARCH_BORDER,
+    SEARCH_REMS,
 };
 use rho_ui_core::Checkout;
 
 use crate::{
     badge::Badge,
     cloning::Source,
-    design::{quiet, TOOL},
+    design::{quiet, space, TOOL},
+    folders::{PathStyle, Typed},
     machines::{self, MachineId, Presence},
+    project_stack::{self, Naming},
     session_list::contains_ignore_case,
     workspaces,
 };
@@ -82,8 +90,26 @@ impl ProjectPicker {
         if self.window_open || window.has_active_dialog(cx) || !self.has_projects(cx) {
             return;
         }
-        self.list
-            .update(cx, |list, cx| list.set_query("", window, cx));
+        self.list.update(cx, |list, cx| {
+            list.set_query("", window, cx);
+            // A draft in several projects opens with them checked: those
+            // still on the list, as sync keeps them, since one removed has
+            // no row to uncheck.
+            let this = list.delegate_mut();
+            this.checks = if this.start_added().is_empty() {
+                Vec::new()
+            } else {
+                let workspaces = this.workspaces.read(cx);
+                let own = this
+                    .start()
+                    .and_then(Pick::folder)
+                    .and_then(|folder| workspaces.find(&[folder]));
+                own.into_iter()
+                    .chain(this.start_added().iter().copied())
+                    .filter(|ix| this.known.contains(ix))
+                    .collect()
+            };
+        });
         // Kit gives the keyboard back to what had it when the window closes.
         window.focus(return_to, cx);
         self.window_open = true;
@@ -94,16 +120,36 @@ impl ProjectPicker {
                 picker.update(cx, |picker, cx| picker.focus(window, cx));
             }
             let (content, closed) = (picker.clone(), picker.downgrade());
+            // Kit's search field draws its spinner, or with text its own
+            // ×, where the window's × sits: one at a time.
+            let quiet = picker.read(cx).quiet_search(cx);
             dialog
                 .entrance(DialogEntrance::Fade)
                 .w(window.rem_size() * WINDOW_REMS)
                 .p_0()
+                .close_button(quiet)
                 // Escape, or a click outside.
                 .on_close(move |_, _, cx| {
-                    let _ = closed.update(cx, |picker, _| picker.window_open = false);
+                    let _ = closed.update(cx, ProjectPicker::dismissed);
                 })
                 .content(move |this, _, _| this.child(content.clone()))
         });
+    }
+
+    /// Forgets the project window the user closed without picking, and the
+    /// projects checked in it, so a clone landing later doesn't start in
+    /// them.
+    pub(super) fn dismissed(&mut self, cx: &mut Context<'_, Self>) {
+        self.window_open = false;
+        self.list
+            .update(cx, |list, _| list.delegate_mut().checks.clear());
+    }
+
+    /// Whether the window's search is empty and still, so its field has
+    /// nothing at its right end.
+    fn quiet_search(&self, cx: &App) -> bool {
+        let list = self.list.read(cx).delegate();
+        list.query.is_empty() && !list.searching
     }
 
     /// Closes the project window, if it is open: only then is the newest
@@ -116,19 +162,25 @@ impl ProjectPicker {
     }
 
     /// The window's content: the search and the projects, then No project
-    /// and Add project…, which stay in sight however long the list. The
-    /// list is as tall as its matches, up to [`WINDOW_ROWS`].
+    /// and Add project…, which stay in sight however long the list, with
+    /// Space's hint, or once projects are checked, Start in them. A lead's
+    /// draft has no No project, as a lead always works in its own folder,
+    /// and says how many it picked instead. The list is as tall as its
+    /// matches, up to [`WINDOW_ROWS`].
     pub(super) fn render_window(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let rem = window.rem_size();
+        let lead = self.list.read(cx).delegate().lead().is_some();
         let rows = self.list.read(cx).delegate().rows.len();
         let rows = f32::from(u8::try_from(rows).unwrap_or(u8::MAX).clamp(1, WINDOW_ROWS));
         v_flex()
             .id("project-picker")
             .test_support()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(Self::check_selected))
             .w_full()
             .child(
                 // The padding sits outside the list's height, which holds
@@ -145,8 +197,132 @@ impl ProjectPicker {
                 ),
             )
             .child(Separator::horizontal())
-            .child(div().px_1().pt_1().child(self.render_no_project(cx)))
-            .child(h_flex().px_2().py_1p5().child(self.render_add(cx)))
+            .when(!lead, |this| {
+                this.child(div().px_1().pt_1().child(self.render_no_project(cx)))
+            })
+            .child(
+                h_flex()
+                    .px_2()
+                    .py_1p5()
+                    .justify_between()
+                    .gap(space::SIBLING)
+                    .child(self.render_add(cx))
+                    .map(|this| {
+                        if lead {
+                            this.child(self.render_count(cx))
+                        } else {
+                            this.child(self.render_start(window, cx))
+                        }
+                    }),
+            )
+    }
+
+    /// The footer's right: Space's hint, or with projects checked, Start
+    /// in them.
+    fn render_start(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        let list = self.list.read(cx).delegate();
+        if list.checks.is_empty() {
+            return h_flex()
+                .flex_shrink_0()
+                .gap_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .children(Kbd::binding_for_action(
+                    &CheckProject,
+                    Some(CONTEXT),
+                    window,
+                ))
+                .child("adds another")
+                .into_any_element();
+        }
+        let workspaces = list.workspaces.read(cx);
+        let checked: Vec<_> = list.checks.iter().map(|&ix| workspaces.get(ix)).collect();
+        let names = project_stack::names(&checked, Naming::Short);
+        Button::new("project-start")
+            .primary()
+            .with_size(TOOL)
+            .flex_shrink_0()
+            .label(format!("Start in {names}"))
+            .on_click(cx.listener(|this, _, window, cx| this.start_checked(None, window, cx)))
+            .into_any_element()
+    }
+
+    /// Space: checks or unchecks the selected project, as its checkbox
+    /// does; in a lead's draft, as a click does. In a typed path, which may
+    /// hold spaces, it types one instead.
+    fn check_selected(
+        &mut self,
+        _: &CheckProject,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let list = self.list.read(cx);
+        let delegate = list.delegate();
+        let selected = list.selected_index();
+        let row = selected.and_then(|ix| delegate.rows.get(ix.row).cloned());
+        if delegate.types_path(cx) {
+            cx.propagate();
+            return;
+        }
+        match (row, selected) {
+            (Some(Row::Project(ix)), _) => self.toggle_check(ix, window, cx),
+            // A lead's pick its machine lacks: unchecks it.
+            (Some(Row::Missing(_)), Some(selected)) => self.pick(selected, window, cx),
+            _ => cx.propagate(),
+        }
+    }
+
+    /// Checks the project at `ix`, or unchecks it. The first checked is
+    /// where the session starts; the others must be on its machine. In a
+    /// lead's draft, picks it or unpicks it.
+    pub(super) fn toggle_check(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.list.read(cx).delegate().lead().is_some() {
+            self.change_picks(window, cx, |picks, landing, _| picks.toggle(ix, landing));
+            return;
+        }
+        self.relist(window, cx, |list, cx| {
+            if let Some(at) = list.checks.iter().position(|&checked| checked == ix) {
+                list.checks.remove(at);
+            } else if list.checkable(ix, cx) {
+                list.checks.push(ix);
+            }
+        });
+    }
+
+    /// Starts the session in the projects checked, and `also` if it can
+    /// join them: the first checked is its own, the rest added.
+    pub(super) fn start_checked(
+        &mut self,
+        also: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let list = self.list.read(cx).delegate();
+        // One checked whose machine went to sleep since can't be reached.
+        let workspaces = list.workspaces.read(cx);
+        let mut checks: Vec<usize> = list
+            .checks
+            .iter()
+            .copied()
+            .filter(|&ix| list.takes_drafts(workspaces.get(ix).machine(), cx))
+            .collect();
+        if let Some(ix) = also.filter(|ix| !checks.contains(ix) && list.joins(*ix, cx)) {
+            checks.push(ix);
+        }
+        let Some((&first, added)) = checks.split_first() else {
+            return;
+        };
+        let place = list.workspaces.read(cx).get(first).place().clone();
+        let start = Start {
+            pick: Pick::Folder(place),
+            added: added.to_vec(),
+        };
+        self.picked(start, window, cx);
     }
 
     /// No project's row, under the list: picks it.
@@ -159,7 +335,7 @@ impl ProjectPicker {
             .rounded(radius)
             .on_click(cx.listener(|this, _, window, cx| {
                 let machine = this.list.read(cx).delegate().machine().clone();
-                this.picked(Pick::NoProject(machine), window, cx);
+                this.picked(Start::alone(Pick::NoProject(machine)), window, cx);
             }))
     }
 
@@ -297,6 +473,38 @@ impl ProjectPicker {
 }
 
 impl ProjectList {
+    /// Whether the project at `ix` can be checked: on a machine that takes
+    /// drafts, and the machine of those checked already, as the projects a
+    /// session reaches are all on its machine.
+    pub(super) fn checkable(&self, ix: usize, cx: &App) -> bool {
+        let workspaces = self.workspaces.read(cx);
+        let workspace = workspaces.get(ix);
+        let machine = workspace.machine();
+        let first = self
+            .checks
+            .first()
+            .map(|&first| workspaces.get(first).machine());
+        // One checkout of each project: another of one checked adds nothing.
+        let repeats = self.checks.iter().any(|&checked| {
+            checked != ix && workspaces.get(checked).project_key() == workspace.project_key()
+        });
+        self.takes_drafts(machine, cx) && first.is_none_or(|first| first == machine) && !repeats
+    }
+
+    /// Whether the project at `ix` is checked, or can join those checked,
+    /// on a machine that takes drafts still.
+    pub(super) fn joins(&self, ix: usize, cx: &App) -> bool {
+        let machine = self.workspaces.read(cx).get(ix).machine();
+        self.takes_drafts(machine, cx) && (self.checks.contains(&ix) || self.checkable(ix, cx))
+    }
+
+    /// Whether the search holds a path on the draft's machine.
+    fn types_path(&self, cx: &App) -> bool {
+        let machine = self.machine();
+        let home = self.workspaces.read(cx).home(machine);
+        Typed::parse(&self.query, home.as_deref(), PathStyle::of(machine)).is_some()
+    }
+
     /// The draft's machine's scratch root, with the home directory as `~`,
     /// once found; what No project's row says it works in.
     fn scratch_path(&self, cx: &App) -> Option<SharedString> {
@@ -425,59 +633,93 @@ impl ProjectList {
             .flatten()
             .map(|source| (source, self.machines.read(cx).label(self.machine())));
         let picker = self.picker.clone();
-        // Checked for assistive technology and tests; the window shows the
-        // draft's own project by putting the keyboard on it.
-        let toggled = if self.checked == Some(ix) {
+        // In a lead's draft, or with projects checked, each row has its
+        // checkbox, and one that can't join them is dimmed. Else the row is
+        // checked for assistive technology and tests only; the window shows
+        // the draft's own project by putting the keyboard on it.
+        let landing = self.landing(cx);
+        let checking = landing.is_some() || !self.checks.is_empty();
+        let is_checked = match &landing {
+            Some(landing) => landing.reaches(ix),
+            None if checking => self.checks.contains(&ix),
+            None => self.checked == Some(ix),
+        };
+        let toggled = if is_checked {
             Toggled::True
         } else {
             Toggled::False
         };
+        // A lead's rows are all on its machine, which it may wait for.
+        let pickable = landing.is_some() || (takes && (!checking || self.joins(ix, cx)));
+        let badge = Badge::new(workspace.mark(), rems(LINE_TILE_REMS)).into_any_element();
+        let tile = if checking {
+            let view = self.picker.clone();
+            h_flex()
+                .gap(space::SIBLING)
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{}-check", element_id(&root))))
+                        .test_support()
+                        // The box checks the row; it must not also pick it.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, window, cx| {
+                            let _ =
+                                view.update(cx, |picker, cx| picker.toggle_check(ix, window, cx));
+                        })
+                        .child(checkbox(toggled, Tone::Plain, cx)),
+                )
+                .child(badge)
+                .into_any_element()
+        } else {
+            badge
+        };
         ListItem::new(element_id(&root))
             .accessibility_label(workspace.name.clone())
             .aria_toggled(toggled)
-            .disabled(!takes)
+            .disabled(!pickable)
             .on_hover(hover)
             .child(
-                line(
-                    Badge::new(workspace.mark(), rems(LINE_TILE_REMS)).into_any_element(),
-                    workspace.name.clone(),
-                    workspace.path.clone(),
-                    cx,
-                )
-                .when(!takes, |this| this.opacity(super::UNAVAILABLE_OPACITY))
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .children(cloning)
-                        .children(tag)
-                        .child(div().w(rems(AGE_REMS)).flex().justify_end().child(trailing)),
-                )
-                .context_menu(move |menu, _, cx| {
-                    let menu = with_remove(menu, &projects, &root, cx);
-                    let Some((source, here)) = clone.clone() else {
-                        return menu;
-                    };
-                    let picker = picker.clone();
-                    menu.item(
-                        PopupMenuItem::new(format!("Clone to {here}"))
-                            .icon(Icon::new(gpui_kit::assets::IconName::Download))
-                            .on_click(move |_, window, cx| {
-                                let _ = picker.update(cx, |picker, cx| {
-                                    picker.clone_repo(source.clone(), window, cx);
-                                });
-                            }),
+                line(tile, workspace.name.clone(), workspace.path.clone(), cx)
+                    .when(!pickable, |this| this.opacity(super::UNAVAILABLE_OPACITY))
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .children(cloning)
+                            .children(tag)
+                            .child(div().w(rems(AGE_REMS)).flex().justify_end().child(trailing)),
                     )
-                }),
+                    .context_menu(move |menu, _, cx| {
+                        let menu = with_remove(menu, &projects, &root, cx);
+                        let Some((source, here)) = clone.clone() else {
+                            return menu;
+                        };
+                        let picker = picker.clone();
+                        menu.item(
+                            PopupMenuItem::new(format!("Clone to {here}"))
+                                .icon(Icon::new(gpui_kit::assets::IconName::Download))
+                                .on_click(move |_, window, cx| {
+                                    let _ = picker.update(cx, |picker, cx| {
+                                        picker.clone_repo(source.clone(), window, cx);
+                                    });
+                                }),
+                        )
+                    }),
             )
     }
 
     /// Another machine's tag on a row, `machine-tag-<machine>`: its icon
     /// and label, then its moon while it sleeps, or "can't reach" while
     /// rho-ui can't reach it otherwise.
-    fn machine_tag(&self, machine: &MachineId, presence: Presence, cx: &App) -> AnyElement {
+    pub(super) fn machine_tag(
+        &self,
+        machine: &MachineId,
+        presence: Presence,
+        cx: &App,
+    ) -> AnyElement {
         let machines = self.machines.read(cx);
         let label = machines.label(machine);
         let asleep = presence.is_asleep();

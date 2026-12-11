@@ -121,6 +121,17 @@ pub(crate) enum Naming {
 /// [`NAMED_IN_FULL`] as `rho-ui + rho`, more as `rho-ui + 2 more`. Empty
 /// with none.
 pub(crate) fn names(projects: &[&Workspace], naming: Naming) -> SharedString {
+    joined(projects, naming, " + ")
+}
+
+/// The projects' names as a sentence says them, as [`names`] does but
+/// joined with "and": `rho-ui and rho`, or `rho-ui and 2 more`.
+pub(crate) fn spoken(projects: &[&Workspace]) -> SharedString {
+    joined(projects, Naming::Short, " and ")
+}
+
+/// [`names`], with `joiner` between the names.
+fn joined(projects: &[&Workspace], naming: Naming, joiner: &str) -> SharedString {
     match projects {
         [] => SharedString::default(),
         [one] if naming == Naming::Full => one.name.clone(),
@@ -129,9 +140,9 @@ pub(crate) fn names(projects: &[&Workspace], naming: Naming) -> SharedString {
             .iter()
             .map(|workspace| workspace.short_name.as_ref())
             .collect::<Vec<_>>()
-            .join(" + ")
+            .join(joiner)
             .into(),
-        [first, rest @ ..] => format!("{} + {} more", first.short_name, rest.len()).into(),
+        [first, rest @ ..] => format!("{}{joiner}{} more", first.short_name, rest.len()).into(),
     }
 }
 

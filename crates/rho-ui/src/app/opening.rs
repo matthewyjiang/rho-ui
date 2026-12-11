@@ -22,10 +22,12 @@ use crate::{
 /// How [`Opening::open`] opens a session.
 pub(super) enum Opening {
     /// A plain session, in the draft's directory checked out so, on
-    /// `runtime`, or rho's own loop with `None`.
+    /// `runtime`, whose tools reach `added_dirs` too: the other projects
+    /// its draft picked.
     Plain {
         checkout: Checkout,
         runtime: Runtime,
+        added_dirs: Vec<PathBuf>,
     },
     /// A lead, in the folder `maker` makes in the leads root, whose tools
     /// reach `added_dirs` too: the projects its draft picked.
@@ -61,9 +63,13 @@ impl Opening {
         cwd: &Path,
     ) -> Result<(SessionSetup, PathBuf), String> {
         let (dir, opened) = match self {
-            Opening::Plain { checkout, runtime } => {
+            Opening::Plain {
+                checkout,
+                runtime,
+                added_dirs,
+            } => {
                 return daemon
-                    .new_session(cwd, *checkout, *runtime)
+                    .new_session(cwd, added_dirs, *checkout, *runtime)
                     .await
                     .map(|setup| (setup, cwd.to_path_buf()))
                     .map_err(|error| error.to_string());
@@ -83,7 +89,9 @@ impl Opening {
                 runtime,
             } => {
                 let dir = maker.make(folder).await.map_err(|why| why.to_string())?;
-                let opened = daemon.new_session(&dir, Checkout::Local, *runtime).await;
+                let opened = daemon
+                    .new_session(&dir, &[], Checkout::Local, *runtime)
+                    .await;
                 (dir, opened)
             }
         };
@@ -128,19 +136,6 @@ impl Opening {
             Opening::Plain { .. } | Opening::Lead { .. } => None,
         }
     }
-
-    /// The same opening, for a lead whose tools reach `dirs` too. A
-    /// session's draft picks no directories, so its opening takes none.
-    pub(super) fn with_added_dirs(self, dirs: Vec<PathBuf>) -> Self {
-        match self {
-            Opening::Lead { maker, folder, .. } => Opening::Lead {
-                maker,
-                folder,
-                added_dirs: dirs,
-            },
-            other @ (Opening::Plain { .. } | Opening::Scratch { .. }) => other,
-        }
-    }
 }
 
 impl RhoApp {
@@ -157,15 +152,18 @@ impl RhoApp {
                     Some(_) => Checkout::NewWorktree,
                 },
                 runtime,
+                added_dirs: draft.added_dirs(cx),
             };
         };
         let maker = self.folder_maker(root, &draft.cwd().machine, cx);
         let folder = first.map_or(Folder::Root, |first| Folder::named_from(root, first.text()));
         match root {
+            // The lead takes its picks with its open, so its first turn
+            // knows them; the draft's own session needs none.
             Root::Leads => Opening::Lead {
                 maker,
                 folder,
-                added_dirs: Vec::new(),
+                added_dirs: first.map_or_default(|_| draft.added_dirs(cx)),
             },
             Root::Scratch => Opening::Scratch {
                 maker,

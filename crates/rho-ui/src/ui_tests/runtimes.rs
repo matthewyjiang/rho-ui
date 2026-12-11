@@ -495,7 +495,7 @@ fn a_leads_draft_offers_other_runtimes_for_the_sessions_it_starts() {
     });
     ui.click("config-scope-started");
     ui.wait_until("Claude Code for the sessions it starts", |window, _, _| {
-        is_visible(window, "model-claude-code/sonnet")
+        is_visible(window, "model-runtime-claude-code")
     });
     ui.click("config-scope-own");
     ui.wait_until("rho's models alone for the lead", |window, _, _| {

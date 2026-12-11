@@ -1,5 +1,5 @@
-//! A lead's draft checks the projects its lead works in, in its project
-//! picker (`project_picker.rs`), on the machine the lead will run on.
+//! A lead's draft checks the projects its lead works in, in the project
+//! window (`project_picker.rs`), on the machine the lead will run on.
 
 use super::*;
 
@@ -36,6 +36,26 @@ fn draft_on(machine: MachineId) -> impl Fn(&Window, &App, &RhoApp) -> bool {
     }
 }
 
+/// Opens the lead's draft's project window, unless it is open: from the
+/// title bar's projects, or with none picked, the page's way out.
+#[cfg(unix)]
+fn show_window(ui: &mut Harness) {
+    let shown = ui.cx.update_window(ui.window, |_, window, _| {
+        (
+            is_visible(window, "project-picker"),
+            is_visible(window, "title-project"),
+        )
+    });
+    match shown.expect("window is open") {
+        (true, _) => {}
+        (false, true) => ui.click("title-project"),
+        (false, false) => ui.click("draft-pick-project"),
+    }
+    ui.wait_until("the project window", |window, _, _| {
+        is_visible(window, "project-picker")
+    });
+}
+
 /// Puts the keyboard in the lead's draft's composer.
 fn focus_composer(ui: &mut Harness) {
     let app = ui.app.clone();
@@ -46,14 +66,15 @@ fn focus_composer(ui: &mut Harness) {
     });
 }
 
-/// A lead's draft checks projects in its list by click and by keyboard,
-/// and unchecks one; its title bar names the checks as they change. The
+/// New lead opens the project window, where the lead's draft checks
+/// projects by click and by keyboard, and unchecks one; its title bar
+/// names the checks as they change, and its page asks about them. The
 /// picks stay off the draft's own session, which is not the lead's. The
 /// lead the first message starts reaches them from its first turn, and
 /// its title bar and sidebar row name them, badges stacked; its title
-/// bar's popover lists them by name, as the picker does.
+/// bar's popover lists them by name, as the window does.
 #[test]
-fn a_leads_draft_checks_its_projects_in_its_list() {
+fn a_leads_draft_checks_its_projects_in_the_window() {
     let rho_home = tempfile::tempdir().expect("a rho home");
     let code = tempfile::tempdir().expect("a projects folder");
     let [rho_ui, rho, petal, lunar] = folders(code.path(), ["rho-ui", "rho", "petal", "lunar-sim"]);
@@ -72,13 +93,15 @@ fn a_leads_draft_checks_its_projects_in_its_list() {
     ui.click("new-lead");
     let rows = [rho_ui_row, rho_row, petal_row, lunar_row];
     ui.wait_until(
-        "the lead's draft, its projects unchecked",
+        "the lead's draft, its projects unchecked in the window",
         move |window, cx, app| {
             app.draft()
                 .is_some_and(|draft| draft.read(cx).session_key().is_some())
+                && is_visible(window, "project-picker")
                 && rows.iter().all(|&row| checked(window, row) == Some(false))
         },
     );
+    ui.cx.advance_clock(Duration::from_millis(300));
     ui.act(|window, _| {
         assert!(
             !is_visible(window, "project-none"),
@@ -86,29 +109,25 @@ fn a_leads_draft_checks_its_projects_in_its_list() {
         );
         assert_eq!(window.try_find("title-project-names").map(|_| ()), None);
     });
-    ui.shot("none");
+    super::shots(&mut ui, "none");
 
-    ui.click(rho_ui_row);
-    let one = rho_ui_row;
-    ui.wait_until("rho-ui checked, and named", move |window, _, _| {
-        checked(window, one) == Some(true)
-            && window
-                .try_find("title-project-names")
-                .is_some_and(|names| names.label() == Some("rho-ui"))
+    check_by_search(&mut ui, lunar_row, rho_row);
+    ui.wait_until("lunar-sim named", move |window, _, _| {
+        window
+            .try_find("title-project-names")
+            .is_some_and(|names| names.label() == Some("lunar-sim"))
     });
     ui.shot("one");
 
+    ui.click(rho_ui_row);
     ui.click(rho_row);
     ui.click(petal_row);
-    let three = [rho_ui_row, rho_row, petal_row];
-    ui.wait_until("three checked", move |window, _, _| {
-        three.iter().all(|&row| checked(window, row) == Some(true))
+    let four = [lunar_row, rho_ui_row, rho_row, petal_row];
+    ui.wait_until("four checked", move |window, _, _| {
+        four.iter().all(|&row| checked(window, row) == Some(true))
     });
-    focus_composer(&mut ui);
-    ui.type_in("Fix the parser!");
-    ui.shot("several");
+    super::shots(&mut ui, "several");
 
-    check_by_search(&mut ui, lunar_row, rho_row);
     ui.click(petal_row);
     ui.click(lunar_row);
     ui.wait_until("petal and lunar-sim unchecked", move |window, _, _| {
@@ -117,7 +136,14 @@ fn a_leads_draft_checks_its_projects_in_its_list() {
     clear_and_check(&mut ui, [rho_ui_row, rho_row]);
     assert_eq!(ui.fake().added_dirs("new-1"), Some(Vec::new()));
 
+    super::close_project_window(&mut ui);
+    assert_eq!(
+        ui.label("draft-headline").as_deref(),
+        Some("What should we build in rho-ui and rho?")
+    );
     focus_composer(&mut ui);
+    ui.type_in("Fix the parser!");
+    super::shots(&mut ui, "page");
     ui.act(|window, cx| window.press("enter", cx));
     let picked = vec![rho, rho_ui];
     ui.wait_for_session("the lead, reaching the projects", |session| {
@@ -154,20 +180,15 @@ fn a_leads_draft_checks_its_projects_in_its_list() {
 /// and a temp folder's random name may hold any letters, but no dash.
 const SEARCH: &str = "lunar-sim";
 
-/// With the keyboard in the search, as a click there puts it, Enter
-/// checks `lunar_row`, the row it is on, and the search stays, hiding
-/// `rho_row`; then the search is cleared.
+/// With the keyboard in the window's search, where it opens, Space checks
+/// `lunar_row`, the row it is on, and the search stays, hiding `rho_row`;
+/// then the search is cleared.
 fn check_by_search(ui: &mut Harness, lunar_row: &'static str, rho_row: &'static str) {
-    let app = ui.app.clone();
-    ui.act(|window, cx| {
-        let draft = app.read(cx).draft().expect("the lead's draft");
-        draft.update(cx, |draft, cx| draft.focus_picker(window, cx));
-        window.input(SEARCH, cx);
-    });
+    ui.act(|window, cx| window.input(SEARCH, cx));
     ui.wait_until("lunar-sim selected", move |_, cx, app| {
         selected_project(cx, app).as_deref() == Some(lunar_row)
     });
-    ui.act(|window, cx| window.press("enter", cx));
+    ui.act(|window, cx| window.press("space", cx));
     ui.wait_until(
         "lunar-sim checked, the search still on",
         move |window, _, _| {
@@ -295,9 +316,11 @@ fn open_on_three_machines(
     ui
 }
 
-/// Chooses the machine menu's `item`.
+/// Chooses the page's machine menu's `item`, closing the project window
+/// first.
 #[cfg(unix)]
 fn choose_machine(ui: &mut Harness, item: &'static str) {
+    super::close_project_window(ui);
     ui.click("project-machine");
     ui.wait_until("the machine menu", move |window, _, _| {
         is_visible(window, item)
@@ -337,12 +360,14 @@ fn a_leads_picks_follow_its_machine() {
     ui.click("new-lead");
     ui.wait_until("the lead's draft here", draft_on(here.clone()));
     let (petal_here, rho_ui_here) = (project_row(&here, &petal), project_row(&here, &rho_ui));
+    show_window(&mut ui);
     ui.click(petal_here);
     ui.click(rho_ui_here);
     let both = [petal_here, rho_ui_here];
     ui.wait_until("petal and rho-ui checked", move |window, _, _| {
         both.iter().all(|&row| checked(window, row) == Some(true))
     });
+    super::close_project_window(&mut ui);
     ui.click("project-machine");
     ui.wait_until("the machine menu", |window, _, _| {
         is_visible(window, "machine-workstation") && is_visible(window, "machine-gpu-box")
@@ -354,44 +379,44 @@ fn a_leads_picks_follow_its_machine() {
     ui.click("machine-workstation");
     let (moved_rho_ui, petal_missing) =
         (project_row(&there, &ws_rho_ui), missing_row(&here, &petal));
-    let (moved, flagged, on_ws) = (moved_rho_ui, petal_missing, draft_on(there.clone()));
-    ui.wait_until("rho-ui there, and petal flagged", move |window, cx, app| {
-        on_ws(window, cx, app)
-            && checked(window, moved) == Some(true)
+    ui.wait_until("the draft there", draft_on(there.clone()));
+    show_window(&mut ui);
+    let (moved, flagged) = (moved_rho_ui, petal_missing);
+    ui.wait_until("rho-ui there, and petal flagged", move |window, _, _| {
+        checked(window, moved) == Some(true)
             && checked(window, flagged) == Some(true)
             && is_visible(window, "lead-missing")
     });
     assert_eq!(ui.label("title-project-names").as_deref(), Some("rho-ui"));
-    ui.shot("switched");
+    ui.cx.advance_clock(Duration::from_millis(300));
+    super::shots(&mut ui, "switched");
 
     // Back here, both are as picked.
     choose_machine(&mut ui, "machine-local");
-    let (whole, on_here) = (petal_here, draft_on(here.clone()));
-    ui.wait_until("petal whole again", move |window, cx, app| {
-        on_here(window, cx, app)
-            && checked(window, whole) == Some(true)
-            && !is_visible(window, "lead-missing")
+    ui.wait_until("the draft here again", draft_on(here.clone()));
+    show_window(&mut ui);
+    let whole = petal_here;
+    ui.wait_until("petal whole again", move |window, _, _| {
+        checked(window, whole) == Some(true) && !is_visible(window, "lead-missing")
     });
 
     // gpu-box has none of the projects: both picks are missing there, and
     // a missing pick's row unchecks it.
     choose_machine(&mut ui, "machine-gpu-box");
+    ui.wait_until("the draft on gpu-box", draft_on(gpu_id));
+    show_window(&mut ui);
     let rho_ui_missing = missing_row(&here, &rho_ui);
-    let (on_gpu, gone) = (draft_on(gpu_id), rho_ui_missing);
-    ui.wait_until(
-        "gpu-box, with none of the projects",
-        move |window, cx, app| {
-            on_gpu(window, cx, app)
-                && is_visible(window, "project-none-here")
-                && checked(window, gone) == Some(true)
-        },
-    );
+    let gone = rho_ui_missing;
+    ui.wait_until("gpu-box, with none of the projects", move |window, _, _| {
+        is_visible(window, "project-none-here") && checked(window, gone) == Some(true)
+    });
     ui.click(rho_ui_missing);
     let (gone, flagged) = (rho_ui_missing, petal_missing);
     ui.wait_until("rho-ui unchecked", move |window, _, _| {
         !is_visible(window, gone) && checked(window, flagged) == Some(true)
     });
-    ui.shot("empty");
+    ui.cx.advance_clock(Duration::from_millis(300));
+    super::shots(&mut ui, "empty");
 
     send_on_workstation(
         &mut ui,
@@ -422,12 +447,11 @@ fn a_leads_picks_follow_its_machine() {
 #[cfg(unix)]
 fn send_on_workstation(ui: &mut Harness, there: &MachineId, rows: [&'static str; 2]) {
     choose_machine(ui, "machine-workstation");
-    let on_ws = draft_on(there.clone());
+    ui.wait_until("the draft there", draft_on(there.clone()));
+    show_window(ui);
     ui.wait_until(
         "the workstation's projects, unchecked",
-        move |window, cx, app| {
-            on_ws(window, cx, app) && rows.iter().all(|&row| checked(window, row) == Some(false))
-        },
+        move |window, _, _| rows.iter().all(|&row| checked(window, row) == Some(false)),
     );
     for row in rows {
         ui.click(row);
@@ -435,6 +459,7 @@ fn send_on_workstation(ui: &mut Harness, there: &MachineId, rows: [&'static str;
     ui.wait_until("both checked", move |window, _, _| {
         rows.iter().all(|&row| checked(window, row) == Some(true))
     });
+    super::close_project_window(ui);
     focus_composer(ui);
     ui.send("Fix the parser!");
 }

@@ -27,6 +27,13 @@ On macOS, <kbd>Cmd</kbd> takes the place of <kbd>Ctrl</kbd> in these, and the me
 | <kbd>Escape</kbd> | Close the completion menu. Otherwise, cancel a message edit you haven't changed, or stop a running turn |
 | <kbd>Backspace</kbd> in an empty box | Remove the last attachment |
 
+## Project window
+
+| Key | Action |
+| --- | --- |
+| <kbd>Space</kbd> | Check the selected project, to start in several. In a typed path, it types a space |
+| <kbd>Enter</kbd> | Start in the selected project and those checked. A lead's window checks it instead |
+
 ## Transcript
 
 | Key | Action |

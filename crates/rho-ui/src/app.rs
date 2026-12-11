@@ -1774,14 +1774,21 @@ impl RhoApp {
         let start = filtered.or_else(|| self.first_project(cx));
         let skip_window = start.is_some();
         self.new_draft(Kind::Session, Runtime::Rho, start, window, cx);
+        if !skip_window {
+            self.choose_draft_project(window, cx);
+        }
+    }
+
+    /// Opens the project window over the draft on screen, unless its
+    /// machine sets up, whose onboarding shows in the draft's place.
+    fn choose_draft_project(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Pane::Draft(view) = &self.pane else {
             return;
         };
         let machine = &view.read(cx).cwd().machine;
-        if skip_window || self.onboarding.read(cx).journey(machine).is_some() {
-            return;
+        if self.onboarding.read(cx).journey(machine).is_none() {
+            view.update(cx, |draft, cx| draft.choose_project(window, cx));
         }
-        view.update(cx, |draft, cx| draft.choose_project(window, cx));
     }
 
     /// Shows a draft for a new session in the project of the session or
@@ -1791,9 +1798,12 @@ impl RhoApp {
         self.new_draft(Kind::Session, Runtime::Rho, None, window, cx);
     }
 
-    /// Shows a draft for a new lead and opens its session right away.
+    /// Shows a draft for a new lead and opens its session right away, with
+    /// the project window over it to pick the lead's projects, as for a new
+    /// session.
     fn new_lead(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.new_draft(Kind::Lead, Runtime::Rho, None, window, cx);
+        self.choose_draft_project(window, cx);
     }
 
     /// Shows a draft of `kind` and opens its session right away, on
@@ -2270,17 +2280,10 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let DraftSettings {
-            options,
-            started,
-            added_dirs,
-        } = settings;
+        let DraftSettings { options, started } = settings;
         let cwd = draft.read(cx).cwd().clone();
         let machine = cwd.machine.clone();
-        // A lead's projects go with its open, so its first turn knows them.
-        let opening = self
-            .opening(draft.read(cx), Some(&prompt), cx)
-            .with_added_dirs(added_dirs);
+        let opening = self.opening(draft.read(cx), Some(&prompt), cx);
         let Some((daemon, epoch)) = self.ready(&machine) else {
             return;
         };

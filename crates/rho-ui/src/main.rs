@@ -496,6 +496,7 @@ fn init(cx: &mut App, db: &StateDb) {
     gpui_kit::init(cx);
     rho_ui_widgets::init(cx);
     folder_chooser::init(cx);
+    project_picker::init(cx);
     right_panel::bind_pull_request_keys(cx);
     themes::install(cx);
     window_chrome::install(cx);

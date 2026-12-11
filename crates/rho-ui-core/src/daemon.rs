@@ -4,7 +4,7 @@
 //! ```ignore
 //! let target = DaemonTarget::rho("rho").expect("a rho home");
 //! let (daemon, mut events) = Daemon::connect(target).await?;
-//! let mut session = Session::from_setup(daemon.new_session(&cwd, Checkout::Local, Runtime::Rho).await?);
+//! let mut session = Session::from_setup(daemon.new_session(&cwd, &[], Checkout::Local, Runtime::Rho).await?);
 //! session.attached(daemon.attach(session.id(), None).await?);
 //! let key = PromptKey::generate();
 //! session.turn_began(&daemon.prompt(session.id(), &"hello".into(), &key).await?);
@@ -1523,7 +1523,9 @@ impl Daemon {
     }
 
     /// Opens a new session in `cwd`, or in a new worktree of the
-    /// repository `cwd` is in, as `checkout` says. Nothing follows it yet:
+    /// repository `cwd` is in, as `checkout` says, whose tools reach
+    /// `added_dirs` too, as they are: the other projects it works in, on
+    /// the same machine. Nothing follows it yet:
     /// create its [`crate::Session`], then [`Self::attach`]. Until its
     /// first prompt the session is saved nowhere, and the daemon discards
     /// it once no client follows it, with its worktree when that is still
@@ -1532,9 +1534,10 @@ impl Daemon {
     /// # Errors
     ///
     /// Fails if the daemon cannot open the session, as when `cwd` is in no
-    /// git repository for a new worktree, or the connection is gone. A
-    /// model with no credentials opens signed out, and its turns fail until
-    /// a sign-in; see [`crate::Session::auth`].
+    /// git repository for a new worktree, an added directory isn't one, or
+    /// the connection is gone. A model with no credentials opens signed
+    /// out, and its turns fail until a sign-in; see
+    /// [`crate::Session::auth`].
     ///
     /// On `runtime`: one other than rho's own loop runs that runtime's
     /// built-in agent, with rho's prompt and tools, and only a daemon that
@@ -1543,10 +1546,12 @@ impl Daemon {
     pub async fn new_session(
         &self,
         cwd: &Path,
+        added_dirs: &[PathBuf],
         checkout: Checkout,
         runtime: Runtime,
     ) -> Result<SessionSetup, DaemonError> {
-        self.open_session(cwd, None, checkout, &[], runtime).await
+        self.open_session(cwd, None, checkout, added_dirs, runtime)
+            .await
     }
 
     /// The models rho's own loop runs that this client's credentials
