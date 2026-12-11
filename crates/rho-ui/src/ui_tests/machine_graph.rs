@@ -4,6 +4,7 @@
 //! are and how they are linked, and each machine's devices are its
 //! satellites (`settings_view/machines/graph.rs`, `spread.rs`).
 
+use gpui_kit::component::{scroll::ScrollbarMode, Theme};
 use gpui_kit::{point, Point, ScrollDelta};
 use rho_ui_core::fake_bridge::{FakeBridge, DEVICE};
 use rho_ui_core::{LinkPath, LinkState};
@@ -599,34 +600,39 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
         window.try_find("machine-head-state-lab-gpu-2").is_some()
     });
     ui.settle();
-    let mut before = None;
-    ui.act(|window, _| before = Some(window.find("machine-inspector").bounds().bottom()));
+    let before = ui.bounds_of("machine-inspector").bottom();
+    // Always shown, as on Windows, rather than faded in and out by the
+    // wall clock, as on Linux.
+    ui.cx
+        .update(|cx| Theme::set_scrollbar_mode(ScrollbarMode::Always, cx));
     let down = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
     ui.act(|window, cx| window.scroll(node("local"), down, cx));
-    // The bar fades in, and stays two idle seconds.
-    ui.cx.advance_clock(Duration::from_millis(500));
-    ui.frame();
     ui.shot("scrolled");
-    let (view, graph, inspector) = ui
-        .cx
-        .update_window(ui.window, |_, window, _| {
-            (
-                window.find("machine-graph-view").bounds(),
-                window.find("machine-graph").bounds(),
-                window.find("machine-inspector").bounds(),
-            )
-        })
-        .expect("window is open");
+    let view = ui.bounds_of("machine-graph-view");
+    let graph = ui.bounds_of("machine-graph");
+    let inspector = ui.bounds_of("machine-inspector");
     assert!(
-        inspector.bottom() < before.expect("measured"),
+        inspector.bottom() < before,
         "the wheel over the graph scrolled the view"
     );
     assert!(
         (inspector.bottom() - view.bottom()).abs() <= px(1.),
         "the view at the inspector's foot: {inspector:?} in {view:?}"
     );
-    let rows = bar_rows(&mut ui, f64::from(graph.right()), view);
+    // The graph, as tall as the view, and the inspector below it are over
+    // 4/3 of the view, so the thumb is under 3/4 of it: at the foot, it is
+    // clear of the view's top quarter.
+    assert!(
+        graph.size.height + inspector.size.height > view.size.height * (4. / 3.),
+        "the view's content too short to tell where its thumb is"
+    );
+    // Kit's bar is 16 pixels wide, its thumb inset from its edges: the
+    // middle of the page's right padding, beside the graph.
+    let edge = f64::from(graph.right());
     let (top, bottom) = (f64::from(view.top()), f64::from(view.bottom()));
+    // The page's left padding, one flat color.
+    let blank = f64::from(view.left()) - 8.;
+    let rows = ui.drawn_rows(blank, edge + 2.0..edge + 14.0, top..bottom);
     let quarter = (bottom - top) / 4.;
     assert!(
         rows.iter().any(|&y| y > bottom - quarter),
@@ -636,37 +642,4 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
         rows.iter().all(|&y| y > top + quarter),
         "the bar's thumb near the view's top, scrolled to its foot: rows {rows:?} in {view:?}"
     );
-}
-
-/// The rows, in logical pixels within `view`'s height, on which something
-/// is drawn in the page's right padding, the 1 rem strip from `from`, the
-/// graph's right edge, where it is one flat color without a scrollbar:
-/// unlike the page's left padding, on the same row.
-fn bar_rows(ui: &mut Harness, from: f64, view: Bounds<Pixels>) -> Vec<f64> {
-    ui.frame();
-    let scale = ui
-        .cx
-        .update_window(ui.window, |_, window, _| f64::from(window.scale_factor()))
-        .expect("window is open");
-    let image = ui
-        .cx
-        .capture_screenshot(ui.window)
-        .expect("the window renders offscreen");
-    let logical = |device: u32| f64::from(device) / scale;
-    let blank = (0..image.width())
-        .find(|&x| logical(x) >= f64::from(view.left()) - 8.)
-        .expect("the page is in the window");
-    let strip = from + 2.0..from + 14.0;
-    let columns: Vec<u32> = (0..image.width())
-        .filter(|&x| strip.contains(&logical(x)))
-        .collect();
-    let rows = f64::from(view.top())..f64::from(view.bottom());
-    (0..image.height())
-        .filter(|&y| rows.contains(&logical(y)))
-        .filter(|&y| {
-            let blank = image.get_pixel(blank, y).0;
-            columns.iter().any(|&x| image.get_pixel(x, y).0 != blank)
-        })
-        .map(logical)
-        .collect()
 }

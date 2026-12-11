@@ -230,8 +230,8 @@ const DEFAULT_CLONE_FOLDER: &str = "$RHO_HOME/projects";
 const INSPECTOR_LEAST: Rems = rems(CONTROL_REMS + 7.);
 
 /// Beside the view, between the dialog's sides, 224 pixels, as measured:
-/// the page list and the page's padding either side. The graph's UI test
-/// fails when it drifts.
+/// the page list and the page's padding ([`PAGE_PADDING`]) either side.
+/// The graph's UI test fails when it drifts.
 const BESIDE_VIEW: Rems = rems(14.);
 
 /// Around the view, from the dialog's top and to its bottom, 141 pixels,

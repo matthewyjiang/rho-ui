@@ -89,31 +89,9 @@ fn a_long_pull_request_shows_a_scrollbar_and_jumps_to_its_top() {
 /// other half takes a hovered row's fill.
 fn scrollbar_drawn(ui: &mut Harness) -> bool {
     ui.frame();
-    let (page, scale) = ui
-        .cx
-        .update_window(ui.window, |_, window, _| {
-            let page = window.find("pull-request-body").bounds();
-            (page, f64::from(window.scale_factor()))
-        })
-        .expect("window is open");
-    let image = ui
-        .cx
-        .capture_screenshot(ui.window)
-        .expect("the window renders offscreen");
-    let logical = |device: u32| f64::from(device) / scale;
+    let page = ui.bounds_of("pull-request-body");
     let (left, right) = (f64::from(page.left()), f64::from(page.right()));
-    let blank = (0..image.width())
-        .find(|&x| logical(x) >= left + 1.)
-        .expect("the page is in the window");
-    let strip = right - 8.0..right;
-    let columns: Vec<u32> = (0..image.width())
-        .filter(|&x| strip.contains(&logical(x)))
-        .collect();
     let rows = f64::from(page.top())..f64::from(page.bottom());
-    (0..image.height())
-        .filter(|&y| rows.contains(&logical(y)))
-        .any(|y| {
-            let blank = image.get_pixel(blank, y).0;
-            columns.iter().any(|&x| image.get_pixel(x, y).0 != blank)
-        })
+    !ui.drawn_rows(left + 1., right - 8.0..right, rows)
+        .is_empty()
 }

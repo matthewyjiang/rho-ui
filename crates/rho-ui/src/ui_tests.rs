@@ -8,6 +8,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, LazyLock},
@@ -1073,6 +1074,37 @@ impl Harness {
         let path = dir.join(format!("{}-{step}.png", self.name));
         image.save(&path).expect("save the screenshot");
         path
+    }
+
+    /// The rows within `rows` on which something is drawn in the columns
+    /// `strip`, unlike the column `blank` on the same row, all in logical
+    /// pixels. Over a background of one flat color, as a page's padding is,
+    /// that is what is drawn on it, such as a scrollbar's thumb.
+    fn drawn_rows(&mut self, blank: f64, strip: Range<f64>, rows: Range<f64>) -> Vec<f64> {
+        self.frame();
+        let scale = self
+            .cx
+            .update_window(self.window, |_, window, _| f64::from(window.scale_factor()))
+            .expect("window is open");
+        let image = self
+            .cx
+            .capture_screenshot(self.window)
+            .expect("the window renders offscreen");
+        let logical = |device: u32| f64::from(device) / scale;
+        let blank = (0..image.width())
+            .find(|&x| logical(x) >= blank)
+            .expect("the blank column is in the window");
+        let columns: Vec<u32> = (0..image.width())
+            .filter(|&x| strip.contains(&logical(x)))
+            .collect();
+        (0..image.height())
+            .filter(|&y| rows.contains(&logical(y)))
+            .filter(|&y| {
+                let blank = image.get_pixel(blank, y).0;
+                columns.iter().any(|&x| image.get_pixel(x, y).0 != blank)
+            })
+            .map(logical)
+            .collect()
     }
 
     /// The active session's state, cloned out of the app.
