@@ -54,6 +54,7 @@ use crate::{
 pub(crate) use self::graph::{
     element_id as graph_element_id, link_element_id as graph_link_element_id, Item as GraphItem,
 };
+pub(crate) use self::places::Places;
 pub(super) use self::sync::SyncFields;
 
 mod add;
@@ -67,6 +68,7 @@ mod link_inspector;
 mod links;
 mod list;
 mod mcp;
+mod places;
 mod removal;
 mod rename;
 mod rho;

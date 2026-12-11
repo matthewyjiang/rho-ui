@@ -20,11 +20,14 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     std::fs::rename(&temporary, path)
 }
 
-/// Bump on any change to [`SCHEMA`]. A database of another version starts
-/// over empty: rho-ui has no release, so there is nothing to migrate.
+/// Bump when any table, in [`SCHEMA`] or [`ADDED`], changes or goes: a
+/// database of another version starts over empty, as rho-ui writes no
+/// migrations. A new table goes in [`ADDED`] instead, with no bump, so a
+/// database keeps its data.
 const SCHEMA_VERSION: i32 = 15;
 
-/// Every table. Each belongs to the module that reads and writes it.
+/// The tables as of [`SCHEMA_VERSION`]; see also [`ADDED`]. Each belongs
+/// to the module that reads and writes it.
 /// Tables keyed by text are `WITHOUT ROWID`, so the key is stored once
 /// rather than in the table and again in its index.
 const SCHEMA: &str = "
@@ -51,6 +54,20 @@ const SCHEMA: &str = "
     ) STRICT, WITHOUT ROWID;
     -- One-off values, by Key.
     CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID;
+";
+
+/// Tables added since [`SCHEMA_VERSION`] last changed, made where missing
+/// on every open, so a database keeps its data as it gains them. They move
+/// into [`SCHEMA`] at the next bump, as `CREATE TABLE IF NOT EXISTS` never
+/// changes a table that is there.
+const ADDED: &str = "
+    -- Where each card of the Machines graph was put, by node: its centre,
+    -- in thousandths of a rem; see crate::settings_view::machines::places.
+    CREATE TABLE IF NOT EXISTS graph_positions (
+        node TEXT PRIMARY KEY,
+        x INTEGER NOT NULL,
+        y INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID;
 ";
 
 /// How the file is kept, set on every connection. Sizes measured with rows
@@ -114,6 +131,10 @@ pub(crate) enum Key {
     /// The machines each join waits on, a line per machine; see
     /// [`crate::machines::JoinStore`].
     PendingJoins,
+    /// The Machines graph's default canvas when a card was first put
+    /// somewhere, in thousandths of a rem, `width height`; see
+    /// [`crate::settings_view::Places`].
+    MachinesGraphWorld,
 }
 
 impl Key {
@@ -134,6 +155,7 @@ impl Key {
             #[cfg(not(target_family = "wasm"))]
             Key::ClientId => "client-id",
             Key::PendingJoins => "pending-joins",
+            Key::MachinesGraphWorld => "machines-graph-world",
         }
     }
 }
@@ -314,11 +336,16 @@ impl StateDb {
             (key.name(), value),
         );
     }
+
+    /// Forgets the value at `key`.
+    pub(crate) fn remove(&self, key: Key) {
+        self.execute("DELETE FROM kv WHERE key = ?1", [key.name()]);
+    }
 }
 
 /// Sets up `connection`: [`PRAGMAS`], with WAL so a second rho-ui's reads
-/// don't wait on writes, and the schema, made afresh when the version
-/// differs.
+/// don't wait on writes, the schema, made afresh when the version differs,
+/// and the tables [`ADDED`] since.
 fn set_up(connection: &mut Connection) -> rusqlite::Result<()> {
     connection.execute_batch(PRAGMAS)?;
     // Immediate: a second rho-ui starting at the same moment waits here,
@@ -341,6 +368,7 @@ fn set_up(connection: &mut Connection) -> rusqlite::Result<()> {
         let _ = write!(batch, "{SCHEMA} PRAGMA user_version = {SCHEMA_VERSION};");
         transaction.execute_batch(&batch)?;
     }
+    transaction.execute_batch(ADDED)?;
     transaction.commit()?;
     Ok(())
 }
@@ -400,6 +428,44 @@ mod tests {
             |row| row.get::<_, String>(0),
         );
         assert!(old.is_empty(), "the old tables are gone");
+    }
+
+    /// A database from the released rho-ui, schema version 15, keeps every
+    /// table's data on an update and gains the tables added since. It fails
+    /// once `SCHEMA_VERSION` changes: then rewrite it for that version.
+    #[test]
+    fn a_released_database_keeps_its_data_and_gains_new_tables() {
+        let mut connection = Connection::open_in_memory().expect("SQLite opens in memory");
+        connection
+            .execute_batch(&format!("{SCHEMA} PRAGMA user_version = 15;"))
+            .expect("the released schema, before the tables added since");
+        connection
+            .execute_batch(
+                "INSERT INTO projects (machine, path) VALUES ('local', x'2f73726321');
+                 INSERT INTO filter_machines (machine) VALUES ('box');
+                 INSERT INTO filter_projects (machine, path) VALUES ('local', x'2f73726321');
+                 INSERT INTO sync_snapshots (machine, snapshot) VALUES ('box', '{}');
+                 INSERT INTO kv (key, value) VALUES ('machines-view', 'graph');",
+            )
+            .expect("a row in every table");
+        set_up(&mut connection).expect("the schema applies");
+        let db = StateDb::wrap(connection);
+        let kept = db.query(
+            "SELECT (SELECT machine FROM projects) || (SELECT machine FROM filter_machines) \
+             || (SELECT machine FROM filter_projects) || (SELECT snapshot FROM sync_snapshots) \
+             || (SELECT value FROM kv WHERE key = 'machines-view')",
+            [],
+            |row| row.get::<_, Option<String>>(0),
+        );
+        assert_eq!(kept, [Some("localboxlocal{}graph".to_owned())]);
+        db.execute(
+            "INSERT INTO graph_positions (node, x, y) VALUES ('machine:local', 1, 2)",
+            [],
+        );
+        let placed = db.query("SELECT node FROM graph_positions", [], |row| {
+            row.get::<_, String>(0)
+        });
+        assert_eq!(placed, ["machine:local"]);
     }
 
     /// A browser's copy sends its writes on as SQL that SQLite writes out

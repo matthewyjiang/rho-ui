@@ -54,9 +54,9 @@ const SLOTS: usize = 4;
 /// apart. The fixed slots need less: two compact cards and a chip, 444.
 const LEAST_WIDTH: Rems = rems(3. * COMPACT.width.0 + 2. * GAP);
 
-/// How close the graph's height comes to the least its layout fits in:
-/// a pixel.
-const PIXEL: f32 = 1. / 16.;
+/// A pixel, in rems: how close the graph's height comes to the least its
+/// layout fits in.
+pub(super) const PIXEL: f32 = 1. / 16.;
 
 /// How many times the graph's height doubles, looking for one its layout
 /// fits in: far more than any number of machines needs.
@@ -77,6 +77,20 @@ pub(super) struct Spread<Id> {
     /// The canvas the cards are spread on: `room`, or wider or taller where
     /// the layout needs more.
     pub(super) canvas: Size<Rems>,
+}
+
+impl<Id: Eq + Hash> Spread<Id> {
+    /// Where card `id`'s top-left corner is, in rems from the canvas's: its
+    /// spot of the way across and down what the card leaves of the canvas,
+    /// as the graph widget's `Layout::Fixed` puts it, given the card as the
+    /// node size.
+    pub(super) fn corner(&self, id: &Id) -> Option<Point<f32>> {
+        let spot = self.spots.get(id)?;
+        Some(point(
+            spot.x * (self.canvas.width.0 - self.card.width.0),
+            spot.y * (self.canvas.height.0 - self.card.height.0),
+        ))
+    }
 }
 
 /// Places `this` machine and the `others`, in the order an ellipse goes

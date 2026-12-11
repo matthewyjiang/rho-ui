@@ -10,12 +10,13 @@ use super::{
     layout::{Placement, Spot},
     nav::{self, Direction},
     state::{items, By, Chips, Item},
-    Canvas, ConnectTarget, GraphState, Selection, Verdict, View,
+    Canvas, GraphState, Selection, Verdict, View,
 };
 
 pub(super) type OnSelect<Id> = dyn Fn(&Selection<Id>, &mut Window, &mut App);
 pub(super) type CanConnect<Id> = dyn Fn(&Id, &Id, &App) -> Verdict;
-pub(super) type OnConnect<Id> = dyn Fn(&Id, &ConnectTarget<Id>, &mut Window, &mut App);
+pub(super) type OnConnect<Id> = dyn Fn(&Id, &Id, &mut Window, &mut App);
+pub(super) type OnMove<Id> = dyn Fn(&Id, Point<f32>, &mut App);
 
 /// Where one frame put things: the layout, and where the canvas was
 /// drawn once it is, which the painter, the arrow keys and the drops share.
@@ -65,6 +66,7 @@ pub(super) struct Behavior<Id> {
     pub(super) on_select: Option<Rc<OnSelect<Id>>>,
     pub(super) can_connect: Option<Rc<CanConnect<Id>>>,
     pub(super) on_connect: Option<Rc<OnConnect<Id>>>,
+    pub(super) on_move: Option<Rc<OnMove<Id>>>,
     pub(super) canvas: Canvas,
     /// The view this frame showed the canvas in, which where the frame drew
     /// things is measured from.
@@ -75,6 +77,34 @@ impl<Id: Clone + Eq + Hash + 'static> Behavior<Id> {
     /// Whether the owner turned connecting on.
     pub(super) fn connects(&self) -> bool {
         self.on_connect.is_some()
+    }
+
+    /// Whether the owner turned moving nodes on.
+    pub(super) fn moves(&self) -> bool {
+        self.on_move.is_some()
+    }
+
+    /// Ends a pointer connect, as its drag ended off every drop target.
+    pub(super) fn end_pointer(&self, cx: &mut App) {
+        self.state.update(cx, GraphState::end_pointer);
+    }
+
+    /// Starts moving node `id`, from the press the drag follows, with the
+    /// event that started the drag as its first step.
+    pub(super) fn start_move(&self, id: &Id, window: &Window, cx: &mut App) {
+        let (id, canvas) = (id.clone(), self.canvas);
+        self.state
+            .update(cx, |state, _| state.start_move(id, canvas));
+        self.move_to(window.mouse_position(), window, cx);
+    }
+
+    /// Ends a move, as its drag ended, and tells the owner how far the
+    /// node went, if it was moved at all.
+    pub(super) fn end_move(&self, cx: &mut App) {
+        let moved = self.state.update(cx, GraphState::end_move);
+        if let (Some((id, by)), Some(on_move)) = (moved, &self.on_move) {
+            on_move(&id, by, cx);
+        }
     }
 
     pub(super) fn verdict(&self, from: &Id, to: &Id, cx: &App) -> Verdict {
@@ -109,20 +139,20 @@ impl<Id: Clone + Eq + Hash + 'static> Behavior<Id> {
             }
         });
         if let Some((from, to)) = connect {
-            self.connect(&from, &ConnectTarget::Node(to), window, cx);
+            self.connect(&from, &to, window, cx);
         } else if let Some(on_select) = &self.on_select {
             on_select(&item.selection(), window, cx);
         }
     }
 
     /// Where the view's top-left corner is in the window, `rem` pixels to
-    /// the window's rem: where this frame drew the world, less the pan it
-    /// drew it at, which later events this frame may have changed. `None`
-    /// before the frame is drawn.
+    /// the window's rem: where this frame drew the world, less where in the
+    /// view it drew it, which later events this frame may have changed.
+    /// `None` before the frame is drawn.
     fn view_origin(&self, rem: Pixels) -> Option<Point<Pixels>> {
         let world = self.frame.drawn.get()?.bounds;
-        let pan = self.shown.pan();
-        Some(world.origin - point(rem * pan.x, rem * pan.y))
+        let at = self.shown.shown(self.canvas.origin);
+        Some(world.origin - point(rem * at.x, rem * at.y))
     }
 
     /// Zooms by `factor` about the window's point `at`.
@@ -169,7 +199,7 @@ impl<Id: Clone + Eq + Hash + 'static> Behavior<Id> {
     /// when an arrow focuses an item out of sight.
     fn reveal(&self, item: &Item<Id>, cx: &mut App) {
         let (canvas, placement) = (self.canvas, &self.frame.placement);
-        let Some(center) = placement.center_in(item, canvas.world) else {
+        let Some(center) = placement.center_in(item, canvas) else {
             return;
         };
         let box_size = placement.size_of(item);
@@ -195,41 +225,40 @@ impl<Id: Clone + Eq + Hash + 'static> Behavior<Id> {
 
     /// A drag from `from` dropped at `target`. It connects only while its
     /// connect is still under way: a model change may have cancelled it.
-    pub(super) fn land(
-        &self,
-        from: &Id,
-        target: &ConnectTarget<Id>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub(super) fn land(&self, from: &Id, to: &Id, window: &mut Window, cx: &mut App) {
         let ended = self.state.update(cx, GraphState::end);
         if ended.as_ref() == Some(from) {
-            self.connect(from, target, window, cx);
+            self.connect(from, to, window, cx);
         }
     }
 
-    /// A drag dropped on an item that takes no connect: it ends there,
-    /// rather than on the canvas under the item.
+    /// A drag dropped where no connect lands, on an item that takes none
+    /// or on empty canvas: it ends there.
     pub(super) fn drop_elsewhere(&self, cx: &mut App) {
         self.state.update(cx, GraphState::end);
     }
 
-    /// Connects `from` to `target`: a node that refuses it announces why,
-    /// the source itself does nothing, and the rest go to the owner.
-    fn connect(&self, from: &Id, target: &ConnectTarget<Id>, window: &mut Window, cx: &mut App) {
-        if let ConnectTarget::Node(to) = target {
-            if to == from {
-                return;
-            }
-            if let Verdict::Refuse(reason) = self.verdict(from, to, cx) {
-                self.state
-                    .update(cx, |state, cx| state.announce(reason, cx));
-                return;
-            }
+    /// Connects `from` to `to`: a node that refuses it announces why, the
+    /// source itself does nothing, and the rest go to the owner.
+    fn connect(&self, from: &Id, to: &Id, window: &mut Window, cx: &mut App) {
+        if to == from {
+            return;
+        }
+        if let Verdict::Refuse(reason) = self.verdict(from, to, cx) {
+            self.state
+                .update(cx, |state, cx| state.announce(reason, cx));
+            return;
         }
         if let Some(on_connect) = &self.on_connect {
-            on_connect(from, target, window, cx);
+            on_connect(from, to, window, cx);
         }
+    }
+
+    /// Follows a move's pointer to the window's point `at`.
+    pub(super) fn move_to(&self, at: Point<Pixels>, window: &Window, cx: &mut App) {
+        let (canvas, rem) = (self.canvas, window.rem_size());
+        self.state
+            .update(cx, |state, cx| state.move_to(at, rem, canvas, cx));
     }
 
     /// Moves focus from the focused item to the nearest one `direction`,
@@ -294,8 +323,8 @@ impl<Id: Clone + Eq + Hash + 'static> Behavior<Id> {
         });
     }
 
-    /// Cancels a connect under way; without one, Escape goes on to the
-    /// graph's ancestors, as to close a dialog.
+    /// Cancels a connect or move under way; without one, Escape goes on to
+    /// the graph's ancestors, as to close a dialog.
     pub(super) fn cancel(&self, window: &mut Window, cx: &mut App) {
         if self.state.update(cx, GraphState::cancel) {
             cx.stop_active_drag(window);

@@ -13,5 +13,5 @@
 ## Checklist
 
 - [ ] UI changes: looked at the screenshots in `target/ui-shots/` (CI uploads Linux and macOS ones)
-- [ ] Schema changes in `store.rs` bump `SCHEMA_VERSION`
+- [ ] A new table in `store.rs` goes in `ADDED`; changing or removing a table bumps `SCHEMA_VERSION`, which empties users' state
 - [ ] README and `docs/` describe the change

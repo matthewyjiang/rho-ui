@@ -1,10 +1,10 @@
-//! A graph's retained state: its model, each item's focus, a connect under
-//! way and what it last announced.
+//! A graph's retained state: its model, each item's focus, a move or
+//! connect under way and what it last announced.
 
 use std::{collections::HashMap, hash::Hash, rc::Rc};
 
 use gpui_kit::{
-    Context, ElementId, FocusHandle, Pixels, Point, SharedString, Subscription, Window,
+    px, Context, ElementId, FocusHandle, Pixels, Point, SharedString, Subscription, Window,
 };
 
 use super::{
@@ -28,11 +28,37 @@ pub struct GraphState<Id> {
     announcement: Announcement,
     /// How the view is placed.
     placing: Placing,
-    /// Where a pan's pointer last was, from the press on empty canvas
-    /// that every pan drag follows.
+    /// Where a pan's or move's pointer last was, from the press that every
+    /// pan or move drag follows.
     pointer: Option<Point<Pixels>>,
+    moving: Option<Move<Id>>,
     _focus_out: Subscription,
 }
+
+/// A node being moved.
+#[derive(Debug)]
+struct Move<Id> {
+    id: Id,
+    /// How far it has gone, in the world's rems.
+    by: Point<f32>,
+    /// Where the press that started it was.
+    from: Point<Pixels>,
+    /// The canvas its last step was drawn on.
+    canvas: Canvas,
+}
+
+/// What a cancelled connect or move says.
+const CANCELLED: &str = "Cancelled";
+
+/// How far from its press, across and down added up, the pointer is let
+/// go for a move to be one: nearer is a press that wandered, which moves
+/// nothing. GPUI starts a drag past 2 pixels
+/// (`DRAG_THRESHOLD`); twice that.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a pointer's travel on screen, which zoom doesn't scale"
+)]
+const CLICK_SLOP: Pixels = px(4.);
 
 impl<Id: std::fmt::Debug> std::fmt::Debug for GraphState<Id> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -127,7 +153,7 @@ impl<Id: Clone + Eq + Hash + 'static> GraphState<Id> {
                 .as_ref()
                 .is_some_and(Connecting::by_keyboard)
             {
-                state.cancel(cx);
+                state.cancel_connect(cx);
             }
         });
         let mut state = Self {
@@ -140,6 +166,7 @@ impl<Id: Clone + Eq + Hash + 'static> GraphState<Id> {
             announcement: Announcement::default(),
             placing: Placing::Fitted,
             pointer: None,
+            moving: None,
             _focus_out: focus_out,
         };
         state.set_model(model, cx);
@@ -152,7 +179,8 @@ impl<Id: Clone + Eq + Hash + 'static> GraphState<Id> {
     }
 
     /// Shows `model` instead. Items that stay keep their focus; a connect
-    /// from a node that went is cancelled.
+    /// from a node that went is cancelled, and a move of one ends with
+    /// nothing reported.
     pub fn set_model(&mut self, model: GraphModel<Id>, cx: &mut Context<'_, Self>) {
         let mut focus = HashMap::new();
         for item in items(&model) {
@@ -170,13 +198,12 @@ impl<Id: Clone + Eq + Hash + 'static> GraphState<Id> {
         {
             self.current = None;
         }
-        if let Some(connecting) = &self.connecting {
-            if !self
-                .focus
-                .contains_key(&Item::Node(connecting.from.clone()))
-            {
-                self.connecting = None;
-            }
+        let gone = |id: &Id| !self.focus.contains_key(&Item::Node(id.clone()));
+        if self.connecting.as_ref().is_some_and(|c| gone(&c.from)) {
+            self.connecting = None;
+        }
+        if self.moving.as_ref().is_some_and(|moving| gone(&moving.id)) {
+            self.moving = None;
         }
         self.labels = Rc::new(
             model
@@ -217,9 +244,9 @@ impl<Id: Clone + Eq + Hash + 'static> GraphState<Id> {
         }
     }
 
-    /// Notes where the left button went down on empty canvas, `at`, where
-    /// a pan starts: the drag itself starts only once the pointer has
-    /// moved, and every pan drag follows such a press.
+    /// Notes where the left button went down on empty canvas or a node,
+    /// `at`, where a pan or move starts: the drag itself starts only once
+    /// the pointer has moved, and every such drag follows a press.
     pub(super) fn press(&mut self, at: Point<Pixels>) {
         self.pointer = Some(at);
     }
@@ -242,6 +269,69 @@ impl<Id: Clone + Eq + Hash + 'static> GraphState<Id> {
             .view(canvas)
             .panned(gpui_kit::point(by.x / rem, by.y / rem));
         self.set_view(view, canvas, cx);
+    }
+
+    /// Starts moving node `id` on `canvas`, from the press every move drag
+    /// follows.
+    pub(super) fn start_move(&mut self, id: Id, canvas: Canvas) {
+        let Some(from) = self.pointer else {
+            return;
+        };
+        self.moving = Some(Move {
+            id,
+            by: gpui_kit::point(0., 0.),
+            from,
+            canvas,
+        });
+    }
+
+    /// Follows a move's pointer to `at`, `rem` pixels to the rem, at
+    /// `canvas`'s zoom now.
+    pub(super) fn move_to(
+        &mut self,
+        at: Point<Pixels>,
+        rem: Pixels,
+        canvas: Canvas,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(last) = self.pointer.replace(at) else {
+            return;
+        };
+        let scale = rem * self.view(canvas).zoom();
+        if let Some(moving) = &mut self.moving {
+            let step = at - last;
+            moving.by = gpui_kit::point(moving.by.x + step.x / scale, moving.by.y + step.y / scale);
+            moving.canvas = canvas;
+            cx.notify();
+        }
+    }
+
+    /// The node being moved and how far it has gone, in the world's rems.
+    pub(super) fn moving(&self) -> Option<(Id, Point<f32>)> {
+        let moving = self.moving.as_ref()?;
+        Some((moving.id.clone(), moving.by))
+    }
+
+    /// Ends a move: the node, and how far it went, unless it was let go
+    /// [`CLICK_SLOP`] or nearer its press. From then on the view stays as
+    /// its last step showed it: the move may grow the world, and a fit
+    /// would then shift every node.
+    pub(super) fn end_move(&mut self, cx: &mut Context<'_, Self>) -> Option<(Id, Point<f32>)> {
+        let moving = self.moving.take()?;
+        cx.notify();
+        let off = self.pointer? - moving.from;
+        if off.x.abs() + off.y.abs() <= CLICK_SLOP {
+            return None;
+        }
+        self.placing = Placing::Placed(self.view(moving.canvas));
+        Some((moving.id, moving.by))
+    }
+
+    /// Fits the world in the view from now on, and says `text` to
+    /// assistive technology, as when the owner lays the graph out afresh.
+    pub fn refit(&mut self, text: impl Into<SharedString>, cx: &mut Context<'_, Self>) {
+        self.fit(cx);
+        self.announce(text, cx);
     }
 
     /// What the graph last told assistive technology.
@@ -363,11 +453,22 @@ impl<Id: Clone + Eq + Hash + 'static> GraphState<Id> {
         }
     }
 
-    /// Cancels the connect under way and says so; `false` without one.
+    /// Cancels the connect or move under way and says so; `false` without
+    /// one.
     pub(super) fn cancel(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let moved = self.moving.take().is_some();
+        let connect = self.cancel_connect(cx);
+        if moved && !connect {
+            self.announce(CANCELLED, cx);
+        }
+        connect || moved
+    }
+
+    /// Cancels the connect under way and says so; `false` without one.
+    fn cancel_connect(&mut self, cx: &mut Context<'_, Self>) -> bool {
         let cancelled = self.end(cx).is_some();
         if cancelled {
-            self.announce("Cancelled", cx);
+            self.announce(CANCELLED, cx);
         }
         cancelled
     }

@@ -84,6 +84,10 @@ pub enum Detail {
 /// A canvas's world, and the view it is shown in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Canvas {
+    /// Where the world's top-left corner is, in rems from a fixed point:
+    /// a view is placed from that point, so the world's edges can move,
+    /// as when a node goes past them, without what shows moving.
+    pub origin: Point<f32>,
     /// The world the nodes are laid out in, which [`super::Layout`] spots
     /// are fractions of.
     pub world: Size<Rems>,
@@ -130,7 +134,8 @@ impl Placing {
 /// What part of a canvas's world shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct View {
-    /// Where the world's top-left corner is from the view's, in rems.
+    /// Where the world's (0, 0) is from the view's top-left corner, in
+    /// rems.
     pan: Point<f32>,
     zoom: f32,
 }
@@ -141,15 +146,11 @@ impl View {
         self.zoom
     }
 
-    /// Where a point of the world, `at` rems from its top-left corner, is
-    /// in the view, in rems from the view's top-left corner.
+    /// Where a point of the world, `at` rems from the point the world's
+    /// [`Canvas::origin`] is from, is in the view, in rems from the view's
+    /// top-left corner.
     pub fn shown(&self, at: Point<f32>) -> Point<f32> {
         point(self.pan.x + at.x * self.zoom, self.pan.y + at.y * self.zoom)
-    }
-
-    /// Where the world's top-left corner is from the view's, in rems.
-    pub(super) fn pan(&self) -> Point<f32> {
-        self.pan
     }
 
     /// The view that fits `canvas`'s world in its room above the controls,
@@ -159,10 +160,11 @@ impl View {
         let across = room.width.0 / world.width.0.max(f32::EPSILON);
         let down = room.height.0 / world.height.0.max(f32::EPSILON);
         let zoom = across.min(down).clamp(LEAST_ZOOM, 1.);
+        let origin = canvas.origin;
         Self {
             pan: point(
-                (room.width.0 - world.width.0 * zoom) / 2.,
-                (room.height.0 - world.height.0 * zoom) / 2.,
+                (room.width.0 - world.width.0 * zoom) / 2. - origin.x * zoom,
+                (room.height.0 - world.height.0 * zoom) / 2. - origin.y * zoom,
             ),
             zoom,
         }
@@ -243,6 +245,7 @@ mod tests {
 
     fn canvas(world: (f32, f32), view: (f32, f32)) -> Canvas {
         Canvas {
+            origin: point(0., 0.),
             world: size(rems(world.0), rems(world.1)),
             view: size(rems(view.0), rems(view.1)),
         }
@@ -254,14 +257,14 @@ mod tests {
 
     /// A world smaller than the view shows at 100%, centred in the room
     /// above the controls; a bigger one shrinks to fit, but never below
-    /// the least zoom.
+    /// the least zoom; wherever its corner is.
     #[test]
     fn a_fit_shows_the_world_at_most_at_100_percent() {
         let view = (40., 30.);
         let small = View::fit(canvas((20., 10.), view));
         assert!(close(small.zoom(), 1.));
         let room = 30. - CONTROLS_ROOM.0;
-        assert!(close(small.pan().x, 10.) && close(small.pan().y, (room - 10.) / 2.));
+        assert!(close(small.pan.x, 10.) && close(small.pan.y, (room - 10.) / 2.));
 
         let wide = View::fit(canvas((80., 10.), view));
         assert!(close(wide.zoom(), 0.5), "{wide:?}");
@@ -269,6 +272,14 @@ mod tests {
 
         let huge = View::fit(canvas((400., 400.), view));
         assert!(close(huge.zoom(), LEAST_ZOOM), "{huge:?}");
+
+        // A world whose corner isn't at (0, 0) shows just as one that is.
+        let moved = Canvas {
+            origin: point(-12., 7.),
+            ..canvas((80., 10.), view)
+        };
+        let corner = View::fit(moved).shown(moved.origin);
+        assert!(close(corner.x, wide.pan.x) && close(corner.y, wide.pan.y));
     }
 
     /// Zooming keeps the world's point under the pointer where it is, and
@@ -278,8 +289,8 @@ mod tests {
         let view = View::fit(canvas((20., 10.), (40., 30.)));
         let about = point(17., 9.);
         let world = point(
-            (about.x - view.pan().x) / view.zoom(),
-            (about.y - view.pan().y) / view.zoom(),
+            (about.x - view.pan.x) / view.zoom(),
+            (about.y - view.pan.y) / view.zoom(),
         );
         let zoomed = view.zoomed(STEP, about);
         let shown = zoomed.shown(world);
@@ -321,8 +332,8 @@ mod tests {
     /// The world's point `view` shows at `at`.
     fn shown_world(view: View, at: Point<f32>) -> Point<f32> {
         point(
-            (at.x - view.pan().x) / view.zoom(),
-            (at.y - view.pan().y) / view.zoom(),
+            (at.x - view.pan.x) / view.zoom(),
+            (at.y - view.pan.y) / view.zoom(),
         )
     }
 }

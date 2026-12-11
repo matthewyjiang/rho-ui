@@ -709,6 +709,7 @@ impl RhoApp {
             self.drop_drafts(&gone.machine, window, cx);
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.remove_machine(&gone.machine, cx));
+            settings_view::Places::forget(&gone.machine, cx);
         }
         // The daemons of machines gone from the settings, this run or
         // before it, are no longer theirs.

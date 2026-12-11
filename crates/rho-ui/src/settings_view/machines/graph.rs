@@ -11,31 +11,36 @@
 //! Selecting a machine, or its devices, shows the machine in the
 //! inspector, as picking its row does, so the two views share one
 //! selection; selecting a link shows its grants, and selecting a client
-//! lights its way to the machines it reaches. Dragging from one machine
-//! to another links them, after the Link dialog shows what the link will
-//! allow ([`super::link_dialog`]); a drop on a machine already linked
-//! shows that link, and one on empty canvas opens the dialog with the
-//! other machine still to pick.
+//! lights its way to the machines it reaches. Dragging a card moves it,
+//! and it stays where it was put ([`super::places`]). Dragging from the
+//! handle on the edge of a machine that can link now onto another links
+//! them, after the Link dialog shows what the link will allow
+//! ([`super::link_dialog`]); a drop on a machine already linked shows
+//! that link, and one on empty canvas does nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    badge::Badge, h_flex, tag::Tag, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, Sizable as _,
-    Size as IconSize,
+    badge::Badge,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    tag::Tag,
+    tooltip::Tooltip,
+    v_flex, ActiveTheme as _, Icon, Sizable as _, Size as IconSize,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, size, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Rems, SharedString, Size, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window,
+    div, rems, size, AnyElement, App, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Point, Rems, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{DaemonId, LinkPath, LinkState, PairedDevice};
 use rho_ui_widgets::graph::{
-    Canvas, ConnectRole, ConnectTarget, Detail, Edge, Emphasis, Graph, GraphModel, ItemState,
-    Layout, Node, Satellite, Selection, Side, Tone, Verdict, View,
+    Canvas, ConnectRole, Detail, Edge, Emphasis, Graph, GraphModel, GraphState, ItemState, Layout,
+    Node, Satellite, Selection, Side, Spotlight, Tone, Verdict, View,
 };
 
 use super::devices::{self, DeviceFields};
@@ -44,7 +49,8 @@ use super::list::{self, State};
 use super::mcp::{
     self, ClientSatellite, Labels, McpFields, McpShown, CLIENT_LABEL_GAP, CLIENT_LABEL_WIDTH,
 };
-use super::spread::{spread, Spread};
+use super::places::{Laid, Places};
+use super::spread::{spread, Spread, PIXEL};
 use super::{link_dialog, Inspected, SettingsView};
 use crate::machines::{MachineId, Machines, Presence};
 use crate::settings::Settings;
@@ -305,6 +311,16 @@ impl Rules {
         Self { mesh, linkable }
     }
 
+    /// The machines whose cards show a link's handle: those that can link
+    /// now.
+    fn handles(&self) -> HashSet<Item> {
+        self.linkable
+            .iter()
+            .filter(|(_, (linkable, _))| matches!(linkable, Linkable::Ready))
+            .map(|(item, _)| item.clone())
+            .collect()
+    }
+
     fn verdict(&self, from: &Item, to: &Item) -> Verdict {
         if self.mesh.between(from, to).is_some() {
             return Verdict::Allow;
@@ -336,42 +352,28 @@ impl Rules {
     }
 }
 
-/// A drag from `from` dropped on `target`: on a machine it links with,
-/// that link is selected; on another machine, or on the empty canvas to
-/// pick one, the Link dialog opens.
+/// A connect from `from` to `to`, which [`Rules::verdict`] allowed: onto
+/// a machine it links with, that link is selected; onto another machine,
+/// the Link dialog opens.
 fn connect(
     rules: &Rules,
     view: &WeakEntity<SettingsView>,
     from: &Item,
-    target: &ConnectTarget<Item>,
+    to: &Item,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Item::Machine(from_machine) = from else {
-        return;
-    };
     // Selecting a link needs neither end awake.
-    if let ConnectTarget::Node(to) = target {
-        if let Some(link) = rules.mesh.between(from, to) {
-            let ends = link.ends.clone();
-            let _ = view.update(cx, |this, cx| {
-                this.inspect(Some(Inspected::Link(ends)), cx);
-            });
-            return;
-        }
-    }
-    // A machine that can't link opens nothing, even onto the empty canvas.
-    if !matches!(rules.linkable.get(from), Some((Linkable::Ready, _))) {
+    if let Some(link) = rules.mesh.between(from, to) {
+        let ends = link.ends.clone();
+        let _ = view.update(cx, |this, cx| {
+            this.inspect(Some(Inspected::Link(ends)), cx);
+        });
         return;
     }
-    let to = match target {
-        ConnectTarget::Node(to) => match to {
-            Item::Machine(to) => Some(to.clone()),
-            Item::Devices(_) | Item::Client(..) | Item::MoreClients(_) | Item::Peer(_) => return,
-        },
-        ConnectTarget::Empty(_) => None,
-    };
-    link_dialog::open(view, Some(from_machine.clone()), to, window, cx);
+    if let (Item::Machine(from), Item::Machine(to)) = (from, to) {
+        link_dialog::open(view, Some(from.clone()), Some(to.clone()), window, cx);
+    }
 }
 
 /// Where `this` machine and the `others` go in `room`, inside its
@@ -409,12 +411,12 @@ pub(super) struct Drawn {
 }
 
 /// Where the graph puts the page's machines in a room, worked out before
-/// it is drawn: the links, the machines, their cards' spots, and where
+/// it is drawn: the links, the machines, their cards laid out, and where
 /// this machine's satellites stand, which sets how many clients show.
 pub(super) struct Arranged {
     mesh: Mesh,
     ids: Vec<MachineId>,
-    placed: Spread<Item>,
+    laid: Laid<Item>,
     pub(super) labels: Labels,
 }
 
@@ -424,7 +426,7 @@ fn inside(length: Rems) -> Rems {
 }
 
 /// Where the page's machines go in `room`, above the canvas's zoom
-/// controls: see [`Arranged`].
+/// controls, or where they were put: see [`Arranged`].
 pub(super) fn arrange(view: &SettingsView, room: Size<Rems>, cx: &App) -> Arranged {
     // At 100% the cards keep clear of the controls, as a fit does.
     let room = Canvas::room(room);
@@ -456,33 +458,32 @@ pub(super) fn arrange(view: &SettingsView, room: Size<Rems>, cx: &App) -> Arrang
     } else {
         SATELLITE_ROOM
     };
-    let placed = place(&this, &others, &mesh, room, satellites_room, left);
-    let labels = left_clear(&this, &placed, &mesh, left)
+    let spread = place(&this, &others, &mesh, room, satellites_room, left);
+    let laid = Places::laid_out(spread, left, cx);
+    let labels = left_clear(&this, &laid.spread, &mesh, left)
         .map_or(Labels::OnHover, |holds| Labels::InALine { holds, named });
     Arranged {
         mesh,
         ids,
-        placed,
+        laid,
         labels,
     }
 }
 
-/// How far down the graph's box, with `placed`'s cards in it shown as
-/// `view` shows them, `selection` starts: a machine's card, or above it
-/// its satellites, which can go round it, where `has_satellites`; a
-/// client, its machine's satellites; a link, both its cards, as its chip
-/// sits between them, at the midpoint of their centres. The graph widget
-/// puts a card's top `spot` of the way down what its height leaves.
+/// How far down the graph's box, with `placed`'s cards in it, its world's
+/// corner at `origin`, shown as `view` shows them, `selection` starts: a
+/// machine's card, or above it its satellites, which can go round it,
+/// where `has_satellites`; a client, its machine's satellites; a link,
+/// both its cards, as its chip sits between them, at the midpoint of
+/// their centres.
 fn selected_top(
     placed: &Spread<Item>,
+    origin: Point<f32>,
     view: View,
     selection: &Selection<Item>,
     has_satellites: impl Fn(&Item) -> bool,
 ) -> Option<Rems> {
-    let card_top = |item: &Item| {
-        let spot = placed.spots.get(item)?;
-        Some(spot.y * (placed.canvas.height.0 - placed.card.height.0))
-    };
+    let card_top = |item: &Item| Some(origin.y + placed.corner(item)?.y);
     let top = match selection {
         Selection::Node(Item::Client(machine, _) | Item::MoreClients(machine)) => {
             card_top(&Item::Machine(machine.clone()))? - SATELLITE_ROOM.0
@@ -497,7 +498,7 @@ fn selected_top(
 /// The graph's box, `room` big: the graph of the page's machines on a
 /// canvas in it, `selected` shown selected. Selecting a machine, its devices, a
 /// client of its MCP server or a link shows it in the inspector; dragging
-/// from a machine links it.
+/// a card moves it, and dragging from a machine's handle links it.
 pub(super) fn machine_graph(
     view: &SettingsView,
     arranged: Arranged,
@@ -513,7 +514,11 @@ pub(super) fn machine_graph(
     let Arranged {
         mesh,
         ids,
-        placed,
+        laid: Laid {
+            spread: placed,
+            origin,
+            any_kept,
+        },
         labels,
     } = arranged;
     let has_satellites = |item: &Item| match item {
@@ -521,6 +526,7 @@ pub(super) fn machine_graph(
         Item::Devices(_) | Item::Client(..) | Item::MoreClients(_) | Item::Peer(_) => false,
     };
     let canvas = Canvas {
+        origin,
         world: placed.canvas,
         view: size(inside(room.width), inside(room.height)),
     };
@@ -545,20 +551,12 @@ pub(super) fn machine_graph(
     let on_view = state.read(cx).view(canvas);
     let selected_at = selection
         .as_ref()
-        .and_then(|selection| selected_top(&placed, on_view, selection, has_satellites));
-    // A client selected lights its way to the machines it reaches.
-    let spotlight = match selected {
-        Some(Inspected::Client(machine, token)) => view
-            .client_spotlight(machine, token, &mesh)
-            .map(|mut spotlight| {
-                spotlight.lit.extend(folded);
-                spotlight
-            }),
-        _ => None,
-    };
+        .and_then(|selection| selected_top(&placed, origin, on_view, selection, has_satellites));
+    let spotlight = spotlight(view, selected, &mesh, folded);
     let (render_rules, chip_mesh, connect_rules) =
         (Rc::clone(&rules), Rc::new(mesh), Rc::clone(&rules));
     let (select_view, connect_view, name_view) = (entity.clone(), entity.clone(), entity.clone());
+    let on_move = keep_moves(entity.clone());
     let graph = Graph::new(state, Layout::Fixed(placed.spots), canvas)
         .when(matches!(labels, Labels::InALine { .. }), |graph| {
             graph.satellite_side(Item::Machine(MachineId::local()), Side::Left)
@@ -595,9 +593,14 @@ pub(super) fn machine_graph(
             Item::MoreClients(machine) => shown.more(machine, &state, cx),
         })
         .render_chip(move |edge, state, _, cx| chip(edge, &state, &chip_mesh, cx))
+        .connects_from(rules.handles())
         .can_connect(move |from, to, _| rules.verdict(from, to))
-        .on_connect(move |from, target, window, cx| {
-            connect(&connect_rules, &connect_view, from, target, window, cx);
+        .on_connect(move |from, to, window, cx| {
+            connect(&connect_rules, &connect_view, from, to, window, cx);
+        })
+        .on_move(on_move)
+        .when(any_kept, |graph| {
+            graph.tool(reset_button(state.clone(), entity.clone()))
         })
         .on_select(move |selection, _, cx| inspect_from(&select_view, selection, cx));
     Drawn {
@@ -607,25 +610,67 @@ pub(super) fn machine_graph(
     }
 }
 
+/// What `selected` lights: a client, its way to the machines it reaches,
+/// and its machine's count where it is `folded` into it.
+fn spotlight(
+    view: &SettingsView,
+    selected: Option<&Inspected>,
+    mesh: &Mesh,
+    folded: Option<Selection<Item>>,
+) -> Option<Spotlight<Item>> {
+    let Some(Inspected::Client(machine, token)) = selected else {
+        return None;
+    };
+    let mut spotlight = view.client_spotlight(machine, token, mesh)?;
+    spotlight.lit.extend(folded);
+    Some(spotlight)
+}
+
+/// Keeps where a card was let go, and shows it there in `view`.
+fn keep_moves(view: WeakEntity<SettingsView>) -> impl Fn(&Item, Point<f32>, &mut App) {
+    move |item, by, cx| {
+        Places::keep(item, by, cx);
+        let _ = view.update(cx, |_, cx| cx.notify());
+    }
+}
+
+/// The button that forgets where every card was put, which shows while
+/// any card stands where it was put: the graph is the spread again, fit to
+/// the view.
+fn reset_button(state: Entity<GraphState<Item>>, view: WeakEntity<SettingsView>) -> Button {
+    Button::new("graph-reset")
+        .ghost()
+        .small()
+        .icon(Lucide::RotateCcw)
+        .tooltip("Reset layout")
+        .accessibility_label("Reset layout")
+        .on_click(move |_, _, cx| {
+            Places::reset(cx);
+            state.update(cx, |state, cx| state.refit("Layout reset", cx));
+            let _ = view.update(cx, |_, cx| cx.notify());
+        })
+}
+
 /// How many of `this` machine's satellites, `room` wide, a line on its
 /// left holds, where they go there: all its links run to its right, as
 /// where few machines stand in their slots, and its card leaves them room
 /// there inside the graph's box, across and for at least [`mcp::FANNED`]
 /// of them down ([`line_holds`]).
 fn left_clear(this: &Item, placed: &Spread<Item>, mesh: &Mesh, room: Rems) -> Option<usize> {
-    let spot = placed.spots.get(this)?;
-    let left = spot.x * (placed.canvas.width.0 - placed.card.width.0);
-    let holds = line_holds(spot.y, placed);
+    let corner = placed.corner(this)?;
+    let holds = line_holds(corner.y, placed);
     let links_right = mesh.links_of(this).all(|(link, far)| {
         placed
-            .spots
-            .get(&link.ends[far])
-            .is_some_and(|other| other.x > spot.x)
+            .corner(&link.ends[far])
+            .is_some_and(|other| other.x > corner.x)
     });
-    (links_right && left >= room.0 && holds >= mcp::FANNED).then_some(holds)
+    // A pixel's slack: where the cards were put, the leftmost stands just
+    // `room` from the world's edge, give or take a rounding.
+    let clear = corner.x + PIXEL >= room.0;
+    (links_right && clear && holds >= mcp::FANNED).then_some(holds)
 }
 
-/// How many satellites a line beside a card `down` of the way down
+/// How many satellites a line beside a card whose top is `top` rems down
 /// `placed`'s canvas holds inside the graph's box: the line is centred on
 /// the card, a satellite and its gap ([`SATELLITE_ROOM`]) a step, and
 /// each end keeps 1 rem for half a client's two-line name. Checked by
@@ -634,9 +679,9 @@ fn left_clear(this: &Item, placed: &Spread<Item>, mesh: &Mesh, room: Rems) -> Op
 /// window the line holds 11, and alone in a 1366×480 one, the shortest
 /// window, 4, each clear of the rest and inside the graph, above the
 /// canvas's zoom controls.
-fn line_holds(down: f32, placed: &Spread<Item>) -> usize {
+fn line_holds(top: f32, placed: &Spread<Item>) -> usize {
     let card = placed.card.height.0;
-    let above = PADDING.0 + down * (placed.canvas.height.0 - card) + card / 2.;
+    let above = PADDING.0 + top + card / 2.;
     let below = PADDING.0 * 2. + placed.canvas.height.0 - above;
     let span = (above.min(below) - 1.) * 2.;
     if span < 0. {
@@ -796,14 +841,19 @@ impl Card<'_> {
             }
             _ => (state.words().map(Into::into), state.text_color(cx)),
         };
-        // Zoomed out, one line, as two don't fit: the name, in the warning's
-        // colour where there is one, which the line says on hover; while a
-        // drop here is refused, why instead. The status is the icon's mark,
-        // and the whole of it is in the card's label.
+        // Zoomed out, one line, as two don't fit: the name, in the colour of
+        // a warning, of what is wrong or of sleep where there is one, which
+        // the line says on hover; while a drop here is refused, why instead.
+        // The status is the icon's mark, and the whole of it is in the
+        // card's label.
         let brief = item.detail() == Detail::Brief;
         let named = !(brief && refused);
+        let flag = brief && (too_old || state.wrong() || asleep);
+        let flagged = words
+            .clone()
+            .filter(|_| flag)
+            .map(|words| (color, words_tip(words)));
         let words = words.filter(|_| !brief || refused);
-        let warning = (brief && too_old).then(|| words_tip("Update Rho to link".into()));
         let icon = cx.global::<Settings>().icon(id);
         let mark = if asleep {
             StatusMark::new(
@@ -822,8 +872,8 @@ impl Card<'_> {
             .text_size(item.legible(NAME_TEXT))
             .font_weight(FontWeight::MEDIUM)
             .when(asleep, |name| name.text_color(theme.muted_foreground))
-            .when_some(warning, |name, tip| {
-                name.text_color(theme.warning).tooltip(tip)
+            .when_some(flagged, |name, (color, tip)| {
+                name.text_color(color).tooltip(tip)
             })
             .child(list::label(id, cx));
         frame(item, Border::Solid, cx)

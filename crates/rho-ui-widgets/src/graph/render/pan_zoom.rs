@@ -31,11 +31,11 @@ struct PanDrag {
 
 /// `world`, `canvas.world` big, as `view` shows it: panned and zoomed.
 pub(super) fn on_canvas(world: Div, canvas: Canvas, view: View) -> AnyElement {
-    let pan = view.pan();
+    let at = view.shown(canvas.origin);
     div()
         .absolute()
-        .left(rems(pan.x))
-        .top(rems(pan.y))
+        .left(rems(at.x))
+        .top(rems(at.y))
         .child(Zoomed::new(
             view.zoom(),
             div()
@@ -50,7 +50,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
     /// A canvas's zoom controls, in its bottom-right corner: zoom out, the
     /// zoom (a press goes to 100%), zoom in, and fit. They take their own
     /// presses, rather than the items under them.
-    pub(super) fn controls(&self, zoom: f32) -> impl IntoElement {
+    pub(super) fn controls(&self, zoom: f32, tools: Vec<AnyElement>) -> impl IntoElement {
         let theme = self.theme;
         let button = |id: &'static str, icon: IconName, label: &'static str| {
             Button::new(id)
@@ -97,6 +97,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
             )
             .child(button("graph-zoom-in", IconName::ZoomIn, "Zoom in").on_click(step(Step::In)))
             .child(button("graph-fit", IconName::Scan, "Fit").on_click(move |_, _, cx| fit.fit(cx)))
+            .children(tools)
     }
 
     /// A canvas's own input on its element `root`: a drag on empty space

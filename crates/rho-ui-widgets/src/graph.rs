@@ -1,9 +1,14 @@
 //! An interactive node-link graph: nodes, edges between them, and
-//! satellites that sit around one node, with selection, drag to connect,
-//! and a keyboard path for both.
+//! satellites that sit around one node, with selection, drag to move and
+//! to connect, and a keyboard path for selecting and connecting.
+//!
+//! A drag on a node's body moves it and its satellites, where its owner
+//! keeps it ([`Graph::on_move`]); a drag from the handle on its right edge
+//! connects it to the node it is let go on ([`Graph::on_connect`]).
 //!
 //! [`GraphState`] is the retained part, an entity its owner keeps: the
-//! model, each item's focus, a connect under way and the last announcement.
+//! model, each item's focus, a move or connect under way and the last
+//! announcement.
 //! [`Graph`] draws it each frame with what the owner decides: how a node
 //! looks, what is selected, what may connect and what a connect does.
 //!
@@ -26,8 +31,8 @@
 //! view that a drag on empty canvas pans, and that Ctrl+wheel (Cmd on
 //! macOS), a pinch, the zoom controls in its corner, or `=`/`+`, `-`, `1`
 //! (actual size) and `0` (fit) zoom. A plain wheel is left to whatever
-//! holds the graph. It fits the world until a person pans or zooms, and an
-//! arrow to an item out of sight pans to it.
+//! holds the graph. It fits the world until a person pans, zooms or moves
+//! a node, and an arrow to an item out of sight pans to it.
 
 mod behavior;
 mod canvas;
@@ -46,11 +51,11 @@ use std::{
 };
 
 use gpui_kit::{
-    actions, rems, AnyElement, App, ElementId, Entity, IntoElement, KeyBinding, Pixels, Point,
-    Rems, SharedString, Size, Window,
+    actions, rems, AnyElement, App, ElementId, Entity, IntoElement, KeyBinding, Point, Rems,
+    SharedString, Size, Window,
 };
 
-use behavior::{CanConnect, OnConnect, OnSelect};
+use behavior::{CanConnect, OnConnect, OnMove, OnSelect};
 pub use canvas::{Canvas, Detail, View, MOST_ZOOM};
 use canvas::{BRIEF_BELOW, LEAST_TEXT};
 pub use state::GraphState;
@@ -324,6 +329,11 @@ impl<Id: Clone + Into<ElementId>> Selection<Id> {
             }
         }
     }
+
+    /// The element ID of node `id`'s connect handle, for tests.
+    pub fn handle_element_id(id: Id) -> ElementId {
+        ElementId::NamedChild(Arc::new(Self::Node(id).element_id()), "graph-handle".into())
+    }
 }
 
 /// Whether one node may connect to another.
@@ -334,15 +344,6 @@ pub enum Verdict {
     /// The connect is refused, for this reason, which the graph announces
     /// when a person tries it.
     Refuse(SharedString),
-}
-
-/// Where a connect landed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectTarget<Id> {
-    /// On a node that [`Graph::can_connect`] allowed.
-    Node(Id),
-    /// On the canvas off any node, at this point in the window.
-    Empty(Point<Pixels>),
 }
 
 /// A node's part in a connect under way.
@@ -414,6 +415,9 @@ pub struct Graph<Id: 'static> {
     on_select: Option<Rc<OnSelect<Id>>>,
     can_connect: Option<Rc<CanConnect<Id>>>,
     on_connect: Option<Rc<OnConnect<Id>>>,
+    connects_from: Option<HashSet<Id>>,
+    on_move: Option<Rc<OnMove<Id>>>,
+    tools: Vec<AnyElement>,
     canvas: Canvas,
 }
 
@@ -456,6 +460,9 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
             on_select: None,
             can_connect: None,
             on_connect: None,
+            connects_from: None,
+            on_move: None,
+            tools: Vec::new(),
             canvas,
         }
     }
@@ -547,14 +554,41 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
         self
     }
 
-    /// Turns connecting on, and says what a connect from a node does: on a
-    /// node [`Graph::can_connect`] allowed, or on empty canvas.
+    /// Turns connecting on, and says what a connect from a node to a node
+    /// [`Graph::can_connect`] allowed does. A pointer connect starts from
+    /// the handle on a node's right edge; one let go off every node does
+    /// nothing.
     #[must_use]
     pub fn on_connect(
         mut self,
-        on_connect: impl Fn(&Id, &ConnectTarget<Id>, &mut Window, &mut App) + 'static,
+        on_connect: impl Fn(&Id, &Id, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_connect = Some(Rc::new(on_connect));
+        self
+    }
+
+    /// The nodes that show a connect's handle; every node by default. The
+    /// keyboard connect is the same from any node.
+    #[must_use]
+    pub fn connects_from(mut self, nodes: HashSet<Id>) -> Self {
+        self.connects_from = Some(nodes);
+        self
+    }
+
+    /// Turns moving nodes on: a drag on a node moves it and what sits
+    /// around it, and once let go, `on_move` gets the node and how far it
+    /// went, in the world's rems. The owner keeps where it is.
+    #[must_use]
+    pub fn on_move(mut self, on_move: impl Fn(&Id, Point<f32>, &mut App) + 'static) -> Self {
+        self.on_move = Some(Rc::new(on_move));
+        self
+    }
+
+    /// Adds `tool` after the zoom controls, which are small ghost Kit
+    /// buttons, as it should be too.
+    #[must_use]
+    pub fn tool(mut self, tool: impl IntoElement) -> Self {
+        self.tools.push(tool.into_any_element());
         self
     }
 }

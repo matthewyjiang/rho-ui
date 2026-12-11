@@ -52,6 +52,11 @@ pub(super) fn node(id: &str) -> ElementId {
     graph_element_id(GraphItem::Machine(MachineId::from(id)))
 }
 
+/// The element ID of the link handle on machine `id`'s card.
+pub(super) fn handle(id: &str) -> ElementId {
+    rho_ui_widgets::graph::Selection::handle_element_id(GraphItem::Machine(MachineId::from(id)))
+}
+
 /// The element ID of the chip of the link between machines `a` and `b`.
 pub(super) fn chip(a: &str, b: &str) -> ElementId {
     graph_link_element_id(
@@ -161,14 +166,14 @@ fn link_with_late_reads(ui: &mut Harness, from: &FakeDaemon, to: &FakeDaemon) {
     }
 }
 
-/// A drag from this machine onto box opens the Link dialog, which shows
+/// A drag from this machine's handle onto box opens the Link dialog, which shows
 /// what the link allows and links nothing until Link is pressed; then
 /// both daemons keep the other with a new link's grant, and the view
 /// scrolls to the inspector on the link once the page reads it. Its grants
 /// change on the machine that keeps them, and Unlink asks, then unlinks
 /// both.
 #[test]
-fn dragging_one_machine_onto_another_links_them() {
+fn dragging_from_a_machines_handle_onto_another_links_them() {
     let remote = FakeDaemon::start(linking());
     let local = FakeDaemon::start(linking());
     let mut ui = open_machines(
@@ -193,7 +198,7 @@ fn dragging_one_machine_onto_another_links_them() {
         );
     });
 
-    ui.act(|window, cx| window.drag_to(node("local"), node("box"), cx));
+    ui.act(|window, cx| window.drag_to(handle("local"), node("box"), cx));
     ui.wait_until("the link's preview", |window, _, _| {
         is_visible(window, "link-preview")
     });
@@ -464,7 +469,7 @@ fn one_machine_added_twice_links_once() {
         Some("1 session on mac started from workstation")
     );
     to_graph(&mut ui);
-    ui.act(|window, cx| window.drag_to(node("mac"), node("mac-bridge"), cx));
+    ui.act(|window, cx| window.drag_to(handle("mac"), node("mac-bridge"), cx));
     ui.settle();
     ui.act(|window, _| {
         assert!(!is_visible(window, "link-dialog"), "no link with itself");
@@ -557,8 +562,9 @@ fn a_machine_that_cant_listen_says_why_in_the_dialog() {
 }
 
 /// A drop on a machine that can't take a link opens nothing: one whose
-/// Rho is too old, and one Rho UI doesn't reach; nor does a drag from one.
-/// A drop on a machine already linked shows that link.
+/// Rho is too old, and one Rho UI doesn't reach, which show no handle to
+/// drag from; nor does a drop on empty canvas. A drop on a machine
+/// already linked shows that link.
 #[test]
 fn a_drop_that_cant_link_opens_nothing() {
     let linked = FakeDaemon::start(linking());
@@ -586,7 +592,13 @@ fn a_drop_that_cant_link_opens_nothing() {
         );
     });
     for refused in ["old", "gone"] {
-        ui.act(|window, cx| window.drag_to(node("local"), node(refused), cx));
+        ui.act(|window, _| {
+            assert!(
+                window.try_find(handle(refused)).is_none(),
+                "{refused}'s handle"
+            );
+        });
+        ui.act(|window, cx| window.drag_to(handle("local"), node(refused), cx));
         ui.settle();
         ui.act(|window, _| {
             assert!(
@@ -595,16 +607,15 @@ fn a_drop_that_cant_link_opens_nothing() {
             );
         });
     }
-    // Nor does a drag from a machine that can't link, onto the canvas.
     ui.act(|window, cx| {
-        let from = window.find(node("old")).bounds().center();
+        let from = window.find(handle("local")).bounds().center();
         let empty =
             window.find("machine-graph").bounds().origin + gpui_kit::point(px(12.), px(12.));
         window.drag(from, empty, cx);
     });
     ui.settle();
-    ui.act(|window, _| assert!(!is_visible(window, "link-dialog"), "a drag from old"));
-    ui.act(|window, cx| window.drag_to(node("local"), node("box"), cx));
+    ui.act(|window, _| assert!(!is_visible(window, "link-dialog"), "a drop on the canvas"));
+    ui.act(|window, cx| window.drag_to(handle("local"), node("box"), cx));
     ui.wait_until("the link in the inspector", |window, _, _| {
         is_visible(window, "link-state")
     });

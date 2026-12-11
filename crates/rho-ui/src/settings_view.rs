@@ -76,10 +76,10 @@ use crate::{
 };
 use agents::AgentsFields;
 use configured::ConfiguredFields;
-pub(crate) use machines::MachinesView;
 #[cfg(test)]
 pub(crate) use machines::{graph_element_id, graph_link_element_id, GraphItem};
 use machines::{MachineFields, SyncFields};
+pub(crate) use machines::{MachinesView, Places};
 use providers::ProvidersFields;
 use rho::RhoFields;
 use source_control::SourceControlFields;
