@@ -38,6 +38,7 @@ fn draft_on(machine: MachineId) -> impl Fn(&Window, &App, &RhoApp) -> bool {
 
 /// Opens the lead's draft's project window, unless it is open: from the
 /// title bar's projects, or with none picked, the page's way out.
+#[cfg(unix)]
 fn show_window(ui: &mut Harness) {
     let shown = ui.cx.update_window(ui.window, |_, window, _| {
         (
