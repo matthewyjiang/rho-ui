@@ -876,8 +876,8 @@ impl SessionView {
 
     /// The names the session's models go by, as its options and the
     /// daemon's runtimes list them.
-    pub(crate) fn model_labels(&self) -> ModelLabels<'_> {
-        self.transcript.model_labels()
+    pub(crate) fn model_labels(&self, cx: &App) -> ModelLabels<'_> {
+        self.transcript.model_labels(cx)
     }
 
     /// The session, and the machine it is on.
@@ -2236,6 +2236,7 @@ impl SessionView {
             settings.set_engine(self.session.engine(), window, cx);
             settings.set_agent(self.session.agent(), window, cx);
             settings.sync_started(self.session.started_session_defaults(), window, cx);
+            settings.sync_runtime_options(self.session.runtime_options(), window, cx);
             settings.set_allowed(allowed, window, cx);
             settings.set_turn(turn, window, cx);
         });

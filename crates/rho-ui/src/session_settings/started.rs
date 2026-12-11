@@ -14,7 +14,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, Anchor, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, Styled as _, WeakEntity, Window,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::{
     Choices, ModelChoice, ModelRef, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
@@ -123,7 +123,11 @@ pub(super) fn render_band(
 
 /// A band of controls under the list: `label` on the rows' text lane, and
 /// `controls` at its far end, on one centre line.
-fn band(label: &'static str, controls: impl IntoElement, cx: &App) -> impl IntoElement {
+pub(super) fn band(
+    label: impl Into<SharedString>,
+    controls: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
     h_flex()
         .py(space::PART)
         .pl(ROW_INSET)
@@ -133,7 +137,7 @@ fn band(label: &'static str, controls: impl IntoElement, cx: &App) -> impl IntoE
             h_flex()
                 .gap(space::SIBLING)
                 .child(
-                    Label::new(label)
+                    Label::new(label.into())
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .flex_1()
@@ -185,14 +189,16 @@ pub(super) fn note(
     color: Hsla,
 ) -> impl IntoElement {
     // A div, not a label row, so a long reason wraps in the panel.
+    let text = text.into();
     div()
         .id(id)
         .test_support()
+        .aria_label(text.clone())
         .px(space::SIBLING)
         .pb(space::SIBLING)
         .text_xs()
         .text_color(color)
-        .child(text.into())
+        .child(text)
 }
 
 /// The button naming the mode the sessions this one starts open in, with a

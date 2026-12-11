@@ -4,12 +4,14 @@
 //! asset at `logos/<file>`, drawn in the text colour.
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{tooltip::Tooltip, Icon, Sizable as _, Size, Theme};
+use gpui_kit::component::{tooltip::Tooltip, ActiveTheme as _, Icon, Sizable as _, Size};
 use gpui_kit::{
-    div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    div, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _,
 };
 use rho_ui_core::Runtime;
+
+use crate::previews;
 
 /// One bundled mark: the rho provider IDs it stands for, its file in
 /// `assets/logos`, and for a runtime's, which no provider ID names, the
@@ -73,11 +75,12 @@ pub(crate) fn runtime_mark(
     element_id: &str,
     runtime: Option<Runtime>,
     size: Size,
-    theme: &Theme,
+    cx: &App,
 ) -> Option<impl IntoElement> {
     let runtime = runtime.and_then(Runtime::external)?;
     let mark = self::runtime(runtime)?;
-    let name = SharedString::from(runtime.label());
+    let name = previews::label(runtime, cx);
+    let theme = cx.theme();
     Some(
         div()
             .id(SharedString::from(format!("{element_id}-runtime")))

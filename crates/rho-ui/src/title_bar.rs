@@ -406,12 +406,7 @@ impl Path {
                     .when(shown, |row| {
                         let text = div().id("title-text").on_icon_line(line);
                         row.child(keeps.apply(whole_on_hover(text, title)).test_support())
-                            .children(logos::runtime_mark(
-                                "title",
-                                runtime,
-                                RUNTIME_MARK,
-                                cx.theme(),
-                            ))
+                            .children(logos::runtime_mark("title", runtime, RUNTIME_MARK, cx))
                     }),
             )
     }

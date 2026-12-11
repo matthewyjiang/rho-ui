@@ -17,7 +17,7 @@ use rho_ui_core::{
     fake_daemon::{write_program, FakeDaemon, Script},
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     server::wire::{self, SettingsFile, StateWrite},
-    Checkout, Daemon, DaemonError, DaemonTarget, Runtime, ServerTarget,
+    Checkout, Daemon, DaemonError, DaemonTarget, OpenWith, Runtime, ServerTarget,
 };
 
 /// `rho-ui serve`, running until dropped.
@@ -159,7 +159,7 @@ fn a_daemon_through_the_server_runs_sessions_and_scripts_on_its_machine() {
         );
 
         daemon
-            .new_session(&home, &[], Checkout::Local, Runtime::Rho)
+            .new_session(&home, &[], Checkout::Local, OpenWith::on(Runtime::Rho))
             .await
             .expect("a new session");
     });
@@ -340,7 +340,7 @@ fn a_remote_machine_through_the_server_runs_sessions_and_scripts_there() {
         );
 
         daemon
-            .new_session(&remote, &[], Checkout::Local, Runtime::Rho)
+            .new_session(&remote, &[], Checkout::Local, OpenWith::on(Runtime::Rho))
             .await
             .expect("a new session on the remote machine");
     });

@@ -1,7 +1,9 @@
 //! The settings panel's layout: the switch over the model list that says
 //! whose model it picks, the list, and the band under it of what goes with
 //! the choice: the session's reasoning and fast mode, or the reasoning
-//! level and mode of the sessions it starts ([`started`]). The list takes the height the window
+//! level and mode of the sessions it starts ([`started`]); for a runtime
+//! that sets its own reasoning, the options of its agent a person chooses
+//! ([`runtime_options`]). The list takes the height the window
 //! leaves above the panel's button, so both bars always show.
 
 use std::cell::Cell;
@@ -24,6 +26,7 @@ use gpui_kit::{
 use rho_ui_core::{Kind, OptionChange, ReasoningLevel, SessionOptions};
 
 use super::model_list::ModelList;
+use super::runtime_options::{self, OptionsView};
 use super::started::{self, Applies, Shown};
 use super::{choice_menu, Availability, Change, MenuChoice, Picking, SessionSettings};
 use crate::design::{space, CHROME, DISABLED_OPACITY};
@@ -163,6 +166,9 @@ pub(super) struct Panel {
     /// The session's runtime sets its model's reasoning and fast mode
     /// itself, as Claude Code and Antigravity do: no band for them.
     pub(super) sets_own_reasoning: bool,
+    /// The options of the session's agent a person chooses, in the band of
+    /// a runtime that sets its own reasoning.
+    pub(super) runtime_options: Option<OptionsView>,
     pub(super) room: Rc<Room>,
 }
 
@@ -193,7 +199,8 @@ pub(super) fn render_panel(
             started::render_band(started, panel, options, settings, width, window, cx)
                 .into_any_element(),
         ),
-        _ if panel.sets_own_reasoning => None,
+        _ if panel.sets_own_reasoning => (panel.runtime_options.as_ref())
+            .map(|view| runtime_options::render_band(view, settings, cx)),
         _ => own_band(options, &panel.band, settings, width, window, cx),
     };
     v_flex()

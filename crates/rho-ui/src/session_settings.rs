@@ -45,8 +45,10 @@ mod groups;
 mod model_list;
 mod panel;
 mod providers;
+mod runtime_options;
 mod started;
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -79,6 +81,7 @@ use crate::design::{ghost_on_secondary, quiet, CHROME, TOOL};
 use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
 use crate::motion;
+use crate::previews;
 use crate::rho_settings::{Loaded, RhoSettings};
 use changes::{Answer, Changes, Push};
 pub(crate) use groups::ModelGroups;
@@ -185,6 +188,8 @@ pub(crate) struct SessionSettings {
     /// What the controls for the sessions this one starts show, likewise.
     /// `None` leaves them out until the daemon has said.
     started_shown: Option<StartedSessionDefaults>,
+    /// The options of its agent the controls show, likewise.
+    runtime_shown: Option<BTreeMap<String, String>>,
     /// The model picker list, kept so its search and scroll survive a value
     /// update.
     models: Option<ModelPicker>,
@@ -329,6 +334,7 @@ impl SessionSettings {
             changes: Changes::default(),
             shown: None,
             started_shown: None,
+            runtime_shown: None,
             models: None,
             scope,
             runtimes: RuntimeList::Listing,
@@ -379,6 +385,7 @@ impl SessionSettings {
             // rho, and keeps any models listed before beside another
             // runtime.
             Fetched::Listed(runtimes, rho_models) => {
+                previews::note(&runtimes, cx);
                 let rho_models = rho_models.unwrap_or_else(|| match &self.runtimes {
                     RuntimeList::Listed(prev) => prev.rho_models.clone(),
                     _ => Vec::new(),
@@ -558,7 +565,7 @@ impl SessionSettings {
                 (to.to_owned(), format!("{to} picks up from there"))
             }
             (runtime, to) => (
-                format!("{} · {to}", runtime.label()),
+                format!("{} · {to}", previews::label(runtime, cx)),
                 format!("{} starts fresh from the summary", runtime.name()),
             ),
         };
@@ -651,10 +658,10 @@ impl SessionSettings {
 
     /// The name of `model`, a switch's: its label, after its runtime's
     /// name when it isn't the session's.
-    fn switch_name(&self, model: &ModelRef) -> String {
+    fn switch_name(&self, model: &ModelRef, cx: &App) -> String {
         match self.named(model) {
             (runtime, label) if runtime == self.runtime() => label.to_owned(),
-            (runtime, label) => format!("{} · {label}", runtime.label()),
+            (runtime, label) => format!("{} · {label}", previews::label(runtime, cx)),
         }
     }
 
@@ -696,8 +703,14 @@ impl SessionSettings {
 
     /// The session's runtime: as its engine says, else the one it was
     /// opened on.
-    fn runtime(&self) -> Runtime {
+    pub(crate) fn runtime(&self) -> Runtime {
         self.engine.runtime().unwrap_or(self.opened_on)
+    }
+
+    /// The mode the controls show, once the session has options.
+    pub(crate) fn shown_mode(&self) -> Option<PermissionMode> {
+        let options = self.shown.as_ref()?;
+        options.permission_mode().map(Choices::current)
     }
 
     /// What the sessions this one starts open with, as the controls show
@@ -1052,6 +1065,7 @@ impl SessionSettings {
     fn reshow(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.shown = self.changes.shown();
         self.started_shown = self.changes.started_shown();
+        self.runtime_shown = self.changes.runtime_shown();
         self.show_catalog(window, cx);
     }
 
@@ -1164,10 +1178,10 @@ impl SessionSettings {
         };
         let daemon = self.daemon.clone();
         let session = self.session.clone();
-        let name = setting_name(&change);
+        let name = setting_name(&change).to_owned();
         let model = match &change {
             Change::Model(switch) => Some(switch.model().clone()),
-            Change::Own(_) | Change::Started(_) => None,
+            Change::Own(_) | Change::Started(_) | Change::RuntimeOptions { .. } => None,
         };
         cx.spawn_in(window, async move |this, cx| {
             // A change to the sessions it starts is answered with the
@@ -1178,6 +1192,9 @@ impl SessionSettings {
                 Change::Model(switch) => daemon.switch_model(&session, switch).await,
                 Change::Started(change) => {
                     daemon.set_started_session_default(&session, change).await
+                }
+                Change::RuntimeOptions { options, .. } => {
+                    daemon.set_runtime_options(&session, options).await
                 }
             };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -1288,15 +1305,16 @@ impl SessionSettings {
             Scope::Session => settings.changes.named().unwrap_or_else(|| options.clone()),
             Scope::Draft | Scope::Lead => options.clone(),
         };
+        let runtime = (settings.runtime().external()).map(|runtime| previews::label(runtime, cx));
         let (name, reasoning) = panel_label(
-            settings.runtime(),
+            runtime.as_deref(),
             settings.model_label(&named),
             &named,
             &settings.engine,
         );
         // The chip names the level the new model will run at.
         let queued = settings.changes.queued().map(|model| {
-            let name = settings.switch_name(model);
+            let name = settings.switch_name(model, cx);
             let name = match settings.switch_levels() {
                 Some((_, Some(level))) => format!("{name} · {}", level.label()),
                 _ => name,
@@ -1319,6 +1337,7 @@ impl SessionSettings {
                 .engine
                 .unavailable(Capability::ModelSettings)
                 .is_some(),
+            runtime_options: settings.options_view(),
             room: Rc::clone(&settings.room),
         };
         let room = Rc::clone(&settings.room);
@@ -1409,17 +1428,16 @@ fn queued_chip(name: &str, settings: &Entity<SessionSettings>, cx: &App) -> AnyE
         .into_any_element()
 }
 
-/// The panel button's label in two: `model`, after the runtime's name when
-/// it isn't rho's, which a narrow footer cuts short, then " · " and the
-/// reasoning level, kept whole. With neither name, the reasoning level
-/// alone, or "Settings".
+/// The panel button's label in two: `model`, after `runtime`, the name of
+/// the runtime when it isn't rho's, which a narrow footer cuts short, then
+/// " · " and the reasoning level, kept whole. With neither name, the
+/// reasoning level alone, or "Settings".
 fn panel_label(
-    runtime: Runtime,
+    runtime: Option<&str>,
     model: Option<&str>,
     options: &SessionOptions,
     engine: &Engine,
 ) -> (SharedString, Option<SharedString>) {
-    let runtime = (runtime != Runtime::Rho).then(|| runtime.label());
     let name: Vec<&str> = runtime.into_iter().chain(model).collect();
     match (name.is_empty(), reasoning_label(options, engine)) {
         (true, None) => ("Settings".into(), None),
@@ -1454,18 +1472,27 @@ fn reasoning_label(options: &SessionOptions, engine: &Engine) -> Option<&'static
 }
 
 /// A change the controls send: to the session's own settings, a switch
-/// of its model, or to what the sessions it starts open with.
+/// of its model, to what the sessions it starts open with, or to the
+/// options of its agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Change {
     /// Any but the model, which [`Self::Model`] switches.
     Own(OptionChange),
     Model(ModelChange),
     Started(StartedSessionChange),
+    /// Every option of the session's agent, the one changed, by the
+    /// agent's `name`, among them: an option left out goes back to the
+    /// agent's default.
+    RuntimeOptions {
+        options: BTreeMap<String, String>,
+        name: String,
+    },
 }
 
 /// What `change` changes, for the message that says the daemon refused it.
-fn setting_name(change: &Change) -> &'static str {
+fn setting_name(change: &Change) -> &str {
     match change {
+        Change::RuntimeOptions { name, .. } => name,
         Change::Own(OptionChange::PermissionMode(_)) => "mode",
         Change::Own(OptionChange::Model(_)) | Change::Model(_) => "model",
         Change::Own(OptionChange::Reasoning(_)) => "reasoning",

@@ -6,7 +6,8 @@
 //! [`Engine`], which [`crate::Session::engine`] keeps.
 //!
 //! The wire names a runtime by a typed value and never by a display name:
-//! [`Runtime::label`] is rho-ui's own.
+//! [`Runtime::name`] is rho-ui's own. Whether a runtime ships as a preview
+//! is the daemon's to say ([`RuntimeInfo::preview`]).
 
 use std::collections::HashMap;
 
@@ -15,32 +16,24 @@ use rho_protocol::{AgentRuntime, SessionCapability, SessionCapabilityStatus};
 use crate::{ModelChoice, ModelRef};
 
 /// What runs a session's turns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Runtime {
-    /// rho's own loop, on any model the session's auth reaches.
+    /// rho's own loop, on any model the session's auth reaches: what a
+    /// session runs on unless one asks for another.
+    #[default]
     Rho,
     /// Claude Code, running rho's built-in session agent for it.
     ClaudeCode,
     /// Antigravity, running rho's built-in session agent for it.
     Antigravity,
     /// Devin, in Devin Cloud, running rho's built-in session agent for it
-    /// (rho 3.18). A preview runtime: [`Self::label`] says so.
+    /// (rho 3.18).
     Devin,
 }
 
 impl Runtime {
-    /// The runtime's name, for people, marked `preview` while rho ships it
-    /// as one, as rho's own labels do: where rho-ui names what runs a
-    /// session or what it would switch to.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Devin => "Devin preview",
-            other => other.name(),
-        }
-    }
-
-    /// The runtime's bare name, where a sentence speaks of it: "Ask Devin
-    /// to do something".
+    /// The runtime's bare name: "Ask Devin to do something". Where rho-ui
+    /// names what runs a session, it marks a preview runtime beside it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Rho => "Rho",
@@ -83,6 +76,8 @@ pub struct RuntimeInfo {
     runtime: Runtime,
     unavailable: Option<String>,
     models: RuntimeModels,
+    preview: bool,
+    options: Vec<RuntimeOption>,
 }
 
 impl RuntimeInfo {
@@ -102,10 +97,29 @@ impl RuntimeInfo {
         &self.models
     }
 
+    /// Whether rho ships it as a preview, not yet proven against its live
+    /// service; never from a daemon before rho 3.19, which doesn't say.
+    pub fn preview(&self) -> bool {
+        self.preview
+    }
+
+    /// The options of its agent a person chooses for a session on it, such
+    /// as Devin's platform, as its agent offered them to the last session
+    /// rho opened on it: none until a session showed them, and none from a
+    /// daemon before rho 3.19, which lists every option, rho's to set
+    /// included.
+    pub fn options(&self) -> &[RuntimeOption] {
+        &self.options
+    }
+
     /// `None` for a runtime a newer daemon added. Models a newer daemon
     /// lists in a way this build can't read are read as unlisted, as rho's
-    /// protocol says, so the runtime still offers its default.
-    pub(crate) fn from_wire(info: &rho_protocol::RuntimeInfo) -> Option<Self> {
+    /// protocol says, so the runtime still offers its default. Its options
+    /// are read only where `listed` says the daemon lists a person's alone.
+    pub(crate) fn from_wire(
+        info: &rho_protocol::RuntimeInfo,
+        listed: OptionsListed,
+    ) -> Option<Self> {
         let runtime = Runtime::from_wire(info.runtime)?;
         let models = match &info.models {
             rho_protocol::RuntimeModels::ModelList => RuntimeModels::Session,
@@ -119,11 +133,78 @@ impl RuntimeInfo {
                 RuntimeModels::Unlisted
             }
         };
+        let options = match (listed, &info.options) {
+            (OptionsListed::ForPeople, Some(seen)) => {
+                seen.options.iter().map(RuntimeOption::from_wire).collect()
+            }
+            (OptionsListed::Every, _) | (_, None) => Vec::new(),
+        };
         Some(Self {
             runtime,
             unavailable: info.unavailable.clone(),
             models,
+            preview: info.preview,
+            options,
         })
+    }
+}
+
+/// Which options a daemon's `rho/runtime/list` lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OptionsListed {
+    /// Only those a person chooses (`person_runtime_options`, rho 3.19).
+    ForPeople,
+    /// Every option the agent offered, rho's to set among them.
+    Every,
+}
+
+/// One option of a runtime's agent a person chooses for a session, such as
+/// Devin's `platform`, with the values its agent offered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeOption {
+    /// What the session names it by.
+    pub id: String,
+    /// The agent's name for it, for people.
+    pub name: String,
+    /// The values it offered, in the agent's order.
+    pub values: Vec<RuntimeOptionValue>,
+    /// The value a session opens on when no one sets it.
+    pub default: String,
+}
+
+/// One value a [`RuntimeOption`] takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeOptionValue {
+    /// What the session sets the option to.
+    pub value: String,
+    /// The agent's name for it, for people.
+    pub name: String,
+}
+
+impl RuntimeOption {
+    fn from_wire(option: &rho_protocol::RuntimeOption) -> Self {
+        Self {
+            id: option.id.clone(),
+            name: option.name.clone(),
+            values: option
+                .values
+                .iter()
+                .map(|value| RuntimeOptionValue {
+                    value: value.value.clone(),
+                    name: value.name.clone(),
+                })
+                .collect(),
+            default: option.default.clone(),
+        }
+    }
+
+    /// The agent's name for `value`, or `value` itself when it offered no
+    /// such value.
+    pub fn value_name<'a>(&'a self, value: &'a str) -> &'a str {
+        self.values
+            .iter()
+            .find(|offered| offered.value == value)
+            .map_or(value, |offered| offered.name.as_str())
     }
 }
 
@@ -220,6 +301,10 @@ pub enum Capability {
     /// Switch to a model of another runtime, which hands the session off
     /// to that runtime's agent in place (rho 3.17, from rho's loop only).
     SwitchRuntime,
+    /// Change the options its agent opens it with
+    /// ([`crate::Daemon::set_runtime_options`]): a session on another
+    /// runtime than rho's, until a turn's prompt first reaches its agent.
+    RuntimeOptions,
 }
 
 impl Capability {
@@ -242,6 +327,7 @@ impl Capability {
             SessionCapability::Attachments => Self::Attachments,
             SessionCapability::Steer => Self::Steer,
             SessionCapability::SwitchRuntime => Self::SwitchRuntime,
+            SessionCapability::RuntimeOptions => Self::RuntimeOptions,
             _ => return None,
         })
     }
@@ -337,7 +423,8 @@ mod tests {
             ),
         ] {
             let info = rho_protocol::RuntimeInfo::new(AgentRuntime::Antigravity, None, models);
-            let read = RuntimeInfo::from_wire(&info).expect("Antigravity is a known runtime");
+            let read = RuntimeInfo::from_wire(&info, OptionsListed::ForPeople)
+                .expect("Antigravity is a known runtime");
             assert_eq!(read.runtime(), Runtime::Antigravity);
             assert_eq!(read.models(), &expected);
         }

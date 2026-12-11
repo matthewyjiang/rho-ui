@@ -1,7 +1,8 @@
 //! How a draft's session opens: a plain session, in the draft's directory
 //! or a new worktree of it, or a session in no project, a lead or a
 //! scratch session, in a folder made for it (see [`crate::no_project`]).
-//! A plain or scratch session opens on the runtime its draft picked.
+//! A plain or scratch session opens on the runtime its draft picked, with
+//! what the draft asks of it ([`DraftView::open_with`]).
 //! Each machine's scratch root, which tells the sessions in it, is learned
 //! as a connection starts, if it is there, and whenever a scratch session
 //! opens.
@@ -9,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, Context};
-use rho_ui_core::{Checkout, Daemon, Prompt, Runtime, SessionSetup};
+use rho_ui_core::{Checkout, Daemon, OpenWith, Prompt, SessionSetup};
 
 use super::RhoApp;
 use crate::{
@@ -21,12 +22,12 @@ use crate::{
 
 /// How [`Opening::open`] opens a session.
 pub(super) enum Opening {
-    /// A plain session, in the draft's directory checked out so, on
-    /// `runtime`, whose tools reach `added_dirs` too: the other projects
-    /// its draft picked.
+    /// A plain session, in the draft's directory checked out so, opened
+    /// `with` its runtime and what the draft asks, whose tools reach
+    /// `added_dirs` too: the other projects its draft picked.
     Plain {
         checkout: Checkout,
-        runtime: Runtime,
+        with: OpenWith,
         added_dirs: Vec<PathBuf>,
     },
     /// A lead, in the folder `maker` makes in the leads root, whose tools
@@ -37,11 +38,11 @@ pub(super) enum Opening {
         added_dirs: Vec<PathBuf>,
     },
     /// A plain session in no project, in the checkout of the folder `maker`
-    /// makes in the scratch root, on `runtime` as [`Self::Plain`] is.
+    /// makes in the scratch root, opened `with` as [`Self::Plain`] is.
     Scratch {
         maker: FolderMaker,
         folder: Folder,
-        runtime: Runtime,
+        with: OpenWith,
     },
 }
 
@@ -65,11 +66,11 @@ impl Opening {
         let (dir, opened) = match self {
             Opening::Plain {
                 checkout,
-                runtime,
+                with,
                 added_dirs,
             } => {
                 return daemon
-                    .new_session(cwd, added_dirs, *checkout, *runtime)
+                    .new_session(cwd, added_dirs, *checkout, with.clone())
                     .await
                     .map(|setup| (setup, cwd.to_path_buf()))
                     .map_err(|error| error.to_string());
@@ -86,11 +87,11 @@ impl Opening {
             Opening::Scratch {
                 maker,
                 folder,
-                runtime,
+                with,
             } => {
                 let dir = maker.make(folder).await.map_err(|why| why.to_string())?;
                 let opened = daemon
-                    .new_session(&dir, &[], Checkout::Local, *runtime)
+                    .new_session(&dir, &[], Checkout::Local, with.clone())
                     .await;
                 (dir, opened)
             }
@@ -144,14 +145,14 @@ impl RhoApp {
     /// one, a session of its own, in a new worktree or, in no project, a
     /// folder named from it.
     pub(super) fn opening(&self, draft: &DraftView, first: Option<&Prompt>, cx: &App) -> Opening {
-        let runtime = draft.runtime();
+        let with = draft.open_with(cx);
         let Some(root) = draft.no_project_root(cx) else {
             return Opening::Plain {
                 checkout: match first {
                     None => Checkout::Local,
                     Some(_) => Checkout::NewWorktree,
                 },
-                runtime,
+                with,
                 added_dirs: draft.added_dirs(cx),
             };
         };
@@ -168,7 +169,7 @@ impl RhoApp {
             Root::Scratch => Opening::Scratch {
                 maker,
                 folder,
-                runtime,
+                with,
             },
         }
     }

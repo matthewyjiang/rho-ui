@@ -22,7 +22,9 @@ pub(super) struct Opens {
 
 impl Opens {
     pub(super) fn open(&self, window: &mut Window, cx: &mut App) {
-        let Row { agent, configured } = &self.row;
+        let Row {
+            agent, configured, ..
+        } = &self.row;
         let read = configured
             .update(cx, |configured, cx| {
                 configured.read_agent_file(&agent.machine, &agent.key, cx)

@@ -131,29 +131,23 @@ impl SidebarView {
             .unwrap_or_else(|| status(row, self.asked(row), clock, theme));
         let lit = super::row_bg(state, theme).map_or(card_bg(theme), |bg| card_bg(theme).blend(bg));
         let title = self.rename_box(row, cx).unwrap_or_else(|| {
-            title_line(
-                &row.element_id,
-                row.title().into(),
-                row.runtime,
-                state,
-                theme,
-            )
-            .when_some(machine, |this, tag: MachineTag| {
-                this.child(div().flex_1()).child(
-                    h_flex()
-                        .id(SharedString::from(format!("{}-machine", row.element_id)))
-                        .test_support()
-                        .aria_label(tag.spoken())
-                        .flex_shrink_0()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::new(tag.icon).xsmall())
-                        .child(tag.label)
-                        .when(tag.asleep, |this| this.child(machines::moon(theme))),
-                )
-            })
-            .into_any_element()
+            title_line(&row.element_id, row.title().into(), row.runtime, state, cx)
+                .when_some(machine, |this, tag: MachineTag| {
+                    this.child(div().flex_1()).child(
+                        h_flex()
+                            .id(SharedString::from(format!("{}-machine", row.element_id)))
+                            .test_support()
+                            .aria_label(tag.spoken())
+                            .flex_shrink_0()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::new(tag.icon).xsmall())
+                            .child(tag.label)
+                            .when(tag.asleep, |this| this.child(machines::moon(theme))),
+                    )
+                })
+                .into_any_element()
         });
         let inner = v_flex()
             .id(SharedString::from(&row.element_id))

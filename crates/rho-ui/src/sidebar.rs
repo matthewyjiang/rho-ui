@@ -1431,14 +1431,8 @@ impl SidebarView {
                 project_line(&row.element_id, projects, surface(state, theme), theme).child(right),
             )
             .child(self.rename_box(row, cx).unwrap_or_else(|| {
-                title_line(
-                    &row.element_id,
-                    row.title().into(),
-                    row.runtime,
-                    state,
-                    theme,
-                )
-                .into_any_element()
+                title_line(&row.element_id, row.title().into(), row.runtime, state, cx)
+                    .into_any_element()
             }))
             .child(branch_line(
                 workspace.branch.clone(),
@@ -1512,7 +1506,7 @@ impl SidebarView {
                 title,
                 draft.runtime,
                 state,
-                theme,
+                cx,
             ))
             .child(branch_line(
                 workspace.and_then(|workspace| workspace.branch.clone()),
@@ -1724,15 +1718,9 @@ impl SidebarView {
                 .when(!(state.active || state.hovered), ProjectStack::receded),
             )
             .child(self.rename_box(row, cx).unwrap_or_else(|| {
-                title_line(
-                    &row.element_id,
-                    card.title.clone(),
-                    row.runtime,
-                    state,
-                    theme,
-                )
-                .flex_1()
-                .into_any_element()
+                title_line(&row.element_id, card.title.clone(), row.runtime, state, cx)
+                    .flex_1()
+                    .into_any_element()
             }))
             .child(
                 h_flex()
@@ -2728,7 +2716,7 @@ fn title_line(
     title: SharedString,
     runtime: Option<Runtime>,
     state: RowState,
-    theme: &Theme,
+    cx: &App,
 ) -> gpui_kit::Div {
     h_flex()
         .h(rems(TITLE_REMS))
@@ -2743,12 +2731,7 @@ fn title_line(
                 .when(state.active, StyledExt::font_medium)
                 .child(title),
         )
-        .children(logos::runtime_mark(
-            element_id,
-            runtime,
-            Size::XSmall,
-            theme,
-        ))
+        .children(logos::runtime_mark(element_id, runtime, Size::XSmall, cx))
 }
 
 /// The branch, when the workspace is a git repository, then the session's

@@ -444,6 +444,7 @@ mod processes;
 mod pull_requests;
 mod recorded;
 mod reports;
+mod runtime_options;
 pub mod runtimes;
 mod search;
 mod secrets;
@@ -502,6 +503,7 @@ pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY, WIDGETS_HEAD};
 pub use recorded::{RecordedChange, RecordedSession, RecordedTurn, Recorder, Recording};
 use reports::FakeReports;
 pub use reports::{ProjectHooks, ReportMethod};
+pub use runtime_options::{started_reason, DevinOptions, DEVIN_PLATFORM, DEVIN_RHO_OPTIONS};
 pub use runtimes::{Antigravity, RuntimeMethods};
 use secrets::FakeSecrets;
 use service::Fake;
@@ -769,6 +771,9 @@ pub struct Script {
     pub runtimes: RuntimeMethods,
     /// Whether the daemon's machine has agy.
     pub antigravity: Antigravity,
+    /// What the daemon knows of Devin's options, and whether it is rho
+    /// 3.18's.
+    pub devin: DevinOptions,
     /// Whether a client can choose the runtime of the sessions a session
     /// starts, or only their model, on rho's own loop.
     pub started_runtimes: StartedRuntimes,
@@ -2416,6 +2421,10 @@ struct Settings {
     /// The prompt templates the session's last read of its command files
     /// found ([`FakeDaemon::write_template`]).
     templates: Vec<String>,
+    /// The options its agent opens it with, on an agent's runtime.
+    runtime_options: BTreeMap<String, String>,
+    /// Whether a turn's prompt reached its agent, which fixes its options.
+    agent_started: bool,
 }
 
 impl Settings {
@@ -2430,6 +2439,8 @@ impl Settings {
             recorded: None,
             released: Vec::new(),
             templates: Vec::new(),
+            runtime_options: BTreeMap::new(),
+            agent_started: false,
         }
     }
 
@@ -2877,9 +2888,10 @@ impl FakeSession {
                 unmarked,
             } = self.saved_replay();
             // After the agent, unless the daemon is from before `runtimes`:
-            // what runs the session, which no saved transcript holds.
-            if let Some(engine) = runtimes::engine_event(self.engine(), runtimes) {
-                state.insert(1, StreamEvent::new(Seq(0), engine));
+            // what runs the session, and its agent's options, which no
+            // saved transcript holds.
+            for (ix, event) in self.runtime_events(runtimes).into_iter().enumerate() {
+                state.insert(1 + ix, StreamEvent::new(Seq(0), event));
             }
             // A window counts what is sent: deferred items as their
             // placeholders.
@@ -4057,6 +4069,10 @@ struct State {
     runtimes: RuntimeMethods,
     /// Whether its machine has agy.
     antigravity: Antigravity,
+    /// What it knows of Devin's options, and whether it is rho 3.18.
+    devin: DevinOptions,
+    /// The mode the latest `rho/session/new` asked for, if it asked.
+    asked_mode: Option<PermissionMode>,
     /// The one folder its machine has Claude Code's adapter in; `None`
     /// where every PATH finds it.
     claude_adapter: Option<PathBuf>,
@@ -4306,6 +4322,8 @@ impl State {
             job_lists: 0,
             runtimes: script.runtimes,
             antigravity: script.antigravity,
+            devin: script.devin,
+            asked_mode: None,
             claude_adapter: None,
             started_runtimes: script.started_runtimes,
             runtime_lists: 0,

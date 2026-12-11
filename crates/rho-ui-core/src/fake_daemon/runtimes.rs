@@ -10,7 +10,8 @@
 //!   3.17 does. With [`super::Script::antigravity`] [`Antigravity::Missing`], it
 //!   is not installed ([`ANTIGRAVITY_UNAVAILABLE`]), lists no models, and opens no
 //!   session. Devin follows, on the models its last session offered
-//!   ([`DEVIN_MODELS`]), as rho 3.18 lists them once a run saw them.
+//!   ([`DEVIN_MODELS`]), as rho lists them once a run saw them, with its
+//!   options ([`super::runtime_options`]).
 //! - A session on Claude Code, Antigravity or Devin runs as the runtime's
 //!   built-in agent ([`CLAUDE_AGENT`], [`ANTIGRAVITY_AGENT`],
 //!   [`DEVIN_AGENT`]), on its
@@ -18,10 +19,11 @@
 //!   ([`SessionCapability::ModelSettings`]), rho's permission modes, and no
 //!   fast mode or commands. It offers only the model it runs, named by its
 //!   id, as rho's does; an Antigravity session opens on agy's own `default`.
-//!   Devin runs in Bypass alone: a session opens on it only while the
-//!   config's `general.permission_mode` is `bypass`
-//!   ([`DEVIN_NEEDS_BYPASS`]), and rho refuses a switch to it from any
-//!   other mode ([`ErrorCode::PermissionModeUnsupported`]). Its turn for
+//!   Devin runs in Bypass alone, and Antigravity in Plan or Bypass: a
+//!   session opens on one only in a mode it runs in, asked for or the
+//!   config's `general.permission_mode` ([`DEVIN_NEEDS_BYPASS`] for Devin
+//!   in the fake's Auto), and rho refuses a switch to Devin from any other
+//!   mode ([`ErrorCode::PermissionModeUnsupported`]). Its turn for
 //!   [`DEVIN_SIGNED_OUT_PROMPT`] fails as rho fails one whose `devin` is
 //!   signed out.
 //! - [`capabilities`] is what every reset replay's `engine` event lists,
@@ -41,7 +43,7 @@ use rho_protocol::{
     TurnOutcome,
 };
 
-use super::{FakeDaemon, FakeSession, Settings, StartedRuntimes, State, Turn};
+use super::{DevinOptions, FakeDaemon, FakeSession, Settings, StartedRuntimes, State, Turn};
 use crate::Runtime;
 
 /// Whether the fake daemon runs sessions on other runtimes than rho's own
@@ -263,8 +265,13 @@ fn opening_model(runtime: AgentRuntime) -> Option<ModelRef> {
 }
 
 /// What `rho/runtime/list` answers: every runtime, rho's first, with
-/// Claude Code unavailable for the reason `claude_missing` gives, if any.
-fn runtime_list(antigravity: Antigravity, claude_missing: Option<&str>) -> RuntimeListResponse {
+/// Claude Code unavailable for the reason `claude_missing` gives, if any,
+/// and Devin as `devin` says.
+fn runtime_list(
+    antigravity: Antigravity,
+    devin: DevinOptions,
+    claude_missing: Option<&str>,
+) -> RuntimeListResponse {
     let claude = match claude_missing {
         None => {
             let models = RuntimeModels::Static {
@@ -306,10 +313,10 @@ fn runtime_list(antigravity: Antigravity, claude_missing: Option<&str>) -> Runti
             RuntimeInfo::new(AgentRuntime::Antigravity, None, seen)
         }
     };
-    let devin = RuntimeInfo::new(
-        AgentRuntime::Devin,
-        None,
-        RuntimeModels::LastSeen {
+    // Devin's models and options are seen by the same run.
+    let devin_models = match devin.listed() {
+        None => RuntimeModels::Unlisted,
+        Some(_) => RuntimeModels::LastSeen {
             models: DEVIN_MODELS
                 .iter()
                 .map(|(name, label)| ModelChoice {
@@ -321,17 +328,22 @@ fn runtime_list(antigravity: Antigravity, claude_missing: Option<&str>) -> Runti
             default: devin_model(DEVIN_MODELS[0].0),
             seen_at: 1_767_225_600,
         },
-    );
+    };
+    let mut devin_info =
+        RuntimeInfo::new(AgentRuntime::Devin, None, devin_models).with_preview(devin.preview());
+    if let Some(options) = devin.listed() {
+        devin_info = devin_info.with_options(options);
+    }
     RuntimeListResponse::new(vec![
         RuntimeInfo::new(AgentRuntime::Rho, None, RuntimeModels::ModelList),
         claude,
         antigravity,
-        devin,
+        devin_info,
     ])
 }
 
 /// Every capability, in the order the `engine` event lists them, as rho's.
-const ALL: [SessionCapability; 16] = [
+const ALL: [SessionCapability; 17] = [
     SessionCapability::Rewind,
     SessionCapability::Fork,
     SessionCapability::SideChat,
@@ -348,17 +360,19 @@ const ALL: [SessionCapability; 16] = [
     SessionCapability::Attachments,
     SessionCapability::Steer,
     SessionCapability::SwitchRuntime,
+    SessionCapability::RuntimeOptions,
 ];
 
 /// Defines `$name`, why a session an agent of `$agent` runs can't do a
 /// capability, or `None` when it can: it can switch among its runtime's
-/// models and its permission mode, and nothing else rho does for it.
+/// models and its permission mode, and change its options until a turn
+/// started ([`super::runtime_options`]), and nothing else rho does for it.
 macro_rules! agent_reasons {
     ($name:ident, $agent:literal) => {
         fn $name(capability: SessionCapability) -> Option<&'static str> {
             use SessionCapability as Can;
             Some(match capability {
-                Can::SwitchModel | Can::PermissionMode => return None,
+                Can::SwitchModel | Can::PermissionMode | Can::RuntimeOptions => return None,
                 Can::ModelSettings => concat!($agent, " sets its own reasoning and fast mode."),
                 Can::Rewind => concat!($agent, " keeps this conversation, so rho can't rewind it."),
                 Can::Fork => concat!(
@@ -403,7 +417,10 @@ pub fn unavailable(engine: AgentRuntime, capability: SessionCapability) -> Optio
         AgentRuntime::ClaudeCli => claude_code_reason(capability),
         AgentRuntime::Antigravity => antigravity_reason(capability),
         AgentRuntime::Devin => devin_reason(capability),
-        // rho's own loop does everything, a switch to another runtime
+        AgentRuntime::Rho if capability == SessionCapability::RuntimeOptions => {
+            Some("rho's own loop takes no runtime options")
+        }
+        // rho's own loop does everything else, a switch to another runtime
         // included.
         _ => None,
     }
@@ -529,10 +546,13 @@ pub(super) fn agent_options(settings: &Settings) -> SessionOptions {
 }
 
 /// The permission modes a session `engine`, an agent's, runs in: Devin's
-/// Bypass alone, as it asks no permission, else rho's stricter ones.
+/// Bypass alone, as it asks no permission; Antigravity's Plan or Bypass, as
+/// rho can't put a person in front of its requests; else rho's stricter
+/// ones.
 pub(super) fn agent_modes(engine: AgentRuntime) -> Vec<PermissionMode> {
     match engine {
         AgentRuntime::Devin => vec![PermissionMode::Bypass],
+        AgentRuntime::Antigravity => vec![PermissionMode::Plan, PermissionMode::Bypass],
         _ => vec![
             PermissionMode::Auto,
             PermissionMode::Plan,
@@ -623,7 +643,7 @@ impl State {
             .as_deref()
             .is_some_and(|folder| !on_path(environment, folder))
             .then_some(CLAUDE_UNAVAILABLE);
-        Ok(runtime_list(self.antigravity, claude_missing))
+        Ok(runtime_list(self.antigravity, self.devin, claude_missing))
     }
 
     /// Refuses, typed, what session `id`'s engine can't do. It leaves a
@@ -656,7 +676,7 @@ impl State {
         if runtime == AgentRuntime::Rho {
             return Ok(());
         }
-        let listed = runtime_list(self.antigravity, None)
+        let listed = runtime_list(self.antigravity, self.devin, None)
             .runtimes
             .into_iter()
             .find(|info| info.runtime == runtime);

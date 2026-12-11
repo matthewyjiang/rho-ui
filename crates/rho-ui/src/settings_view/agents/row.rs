@@ -29,6 +29,7 @@ use super::{
     declared, file, file_title, keyword, model_line, model_text, reasoning, runtime_name, source,
     ShownAgent,
 };
+use crate::previews::Previews;
 use crate::{
     configured::{AgentChange, ChangeState, Configured, Outcome},
     design::space,
@@ -43,6 +44,8 @@ use crate::{
 pub(super) struct Row {
     pub(super) agent: ShownAgent,
     pub(super) configured: Entity<Configured>,
+    /// The runtimes it names as previews.
+    pub(super) previews: Previews,
 }
 
 impl Row {
@@ -78,13 +81,13 @@ pub(super) fn item(
         .iter()
         .cloned()
         .chain((!agent.description.is_empty()).then(|| agent.description.clone()))
-        .chain(model_line(agent))
+        .chain(model_line(agent, row.previews))
         .chain(source.clone())
         .collect();
     let facts = {
-        let (agent, id) = (agent.clone(), row.id("full"));
+        let (agent, id, previews) = (agent.clone(), row.id("full"), row.previews);
         Rc::new(move |_: &mut Window, _: &mut App| {
-            facts(&agent, &id, note.as_deref(), source.as_deref())
+            facts(&agent, &id, note.as_deref(), source.as_deref(), previews)
         })
     };
     let details = row.id("details");
@@ -119,7 +122,13 @@ pub(super) fn item(
 /// What Show all opens for `agent` under its warnings: the `note` its
 /// last change left, then each fact under its label. Each fact reads as
 /// "label: value" to assistive technology, its id `{ids}-{label}`.
-fn facts(agent: &AgentInfo, ids: &str, note: Option<&str>, source: Option<&str>) -> AnyElement {
+fn facts(
+    agent: &AgentInfo,
+    ids: &str,
+    note: Option<&str>,
+    source: Option<&str>,
+    previews: Previews,
+) -> AnyElement {
     let model = match (&agent.model_override, agent.access) {
         (Some(_), _) => Some(format!("{} (override)", model_text(agent))),
         (None, AgentAccess::Internal | AgentAccess::ModelOnly) => Some(model_text(agent)),
@@ -147,7 +156,7 @@ fn facts(agent: &AgentInfo, ids: &str, note: Option<&str>, source: Option<&str>)
         reasoning(agent).map(|level| ("Reasoning", level.to_owned())),
         Some((
             "Runtime",
-            runtime_name(agent.runtime).unwrap_or("Rho").to_owned(),
+            runtime_name(agent.runtime, previews).map_or_else(|| "Rho".to_owned(), String::from),
         )),
         Some(("Tools", tools)),
         Some(("Prompt", prompt.to_owned())),

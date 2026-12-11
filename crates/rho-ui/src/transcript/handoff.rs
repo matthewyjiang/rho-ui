@@ -29,11 +29,12 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     Compaction, Entry, Handoff, HandoffMove, HandoffSide, HandoffState, ModelChoice, ModelOptions,
-    ModelRef,
+    ModelRef, Runtime,
 };
 
 use super::{code_actions, divider, message_style, rule_line, small_text, Action, ActionHandler};
 use crate::design::space;
+use crate::previews::Previews;
 use crate::work::Disclosure;
 use crate::{link_menu, path_links::PathLinks, usage};
 
@@ -72,11 +73,21 @@ pub(super) fn retry(entries: &[Entry], current: Option<&ModelRef>) -> Option<(us
 pub(crate) struct ModelLabels<'a> {
     options: Option<&'a ModelOptions>,
     listed: &'a [ModelChoice],
+    /// The runtimes it names as previews.
+    previews: Previews,
 }
 
 impl<'a> ModelLabels<'a> {
-    pub(crate) fn new(options: Option<&'a ModelOptions>, listed: &'a [ModelChoice]) -> Self {
-        Self { options, listed }
+    pub(crate) fn new(
+        options: Option<&'a ModelOptions>,
+        listed: &'a [ModelChoice],
+        previews: Previews,
+    ) -> Self {
+        Self {
+            options,
+            listed,
+            previews,
+        }
     }
 
     /// The name of the model the session runs on, once it has options.
@@ -101,13 +112,13 @@ impl<'a> ModelLabels<'a> {
     /// `side` by its model, or by its runtime where it names no model. A
     /// move between runtimes, from or to `other`, names the runtime too.
     fn side(self, side: &HandoffSide, other: &HandoffSide) -> String {
-        let runtime = runtime_name(side);
+        let runtime = runtime_name(side, self.previews);
         match &side.model {
             Some(model) if side.runtime != other.runtime => {
                 format!("{runtime} · {}", self.model(model))
             }
             Some(model) => self.model(model),
-            None => runtime.to_owned(),
+            None => runtime.to_string(),
         }
     }
 
@@ -132,10 +143,11 @@ impl<'a> ModelLabels<'a> {
     }
 }
 
-/// The name of `side`'s runtime, or what stands for one a newer rho added.
-fn runtime_name(side: &HandoffSide) -> &'static str {
+/// The name of `side`'s runtime, marked as `previews` says, or what stands
+/// for one a newer rho added.
+fn runtime_name(side: &HandoffSide, previews: Previews) -> SharedString {
     side.runtime
-        .map_or("Another runtime", |runtime| runtime.label())
+        .map_or("Another runtime".into(), |runtime| previews.label(runtime))
 }
 
 /// What the transcript draws handoff `ix` with.
@@ -238,7 +250,7 @@ impl Notice<'_> {
                         .text_sm()
                         .font_semibold()
                         .text_color(theme.foreground)
-                        .child(runtime_name(side)),
+                        .child(runtime_name(side, labels.previews)),
                 )
                 .children(model.map(|model| div().text_xs().truncate().child(model)))
         };
@@ -255,7 +267,7 @@ impl Notice<'_> {
             .gap(space::SIBLING)
             .child(div().min_w_0().truncate().child(format!(
                 "{} starts from a summary of the conversation above",
-                runtime_name(&moves.to)
+                moves.to.runtime.map_or("Another runtime", Runtime::name)
             )))
             .children(self.summary.map(|_| self.summary_toggle(id)));
         let summary = self

@@ -67,6 +67,7 @@ use rho_ui_core::{
 };
 
 use crate::design::CONTENT_WIDTH;
+use crate::previews;
 use crate::session_settings::Availability;
 use crate::{
     attachments::Preview,
@@ -1585,8 +1586,8 @@ impl Transcript {
 
 impl Transcript {
     /// The names its handoffs give the models they move between.
-    pub(crate) fn model_labels(&self) -> ModelLabels<'_> {
-        ModelLabels::new(self.models.as_ref(), &self.listed)
+    pub(crate) fn model_labels(&self, cx: &App) -> ModelLabels<'_> {
+        ModelLabels::new(self.models.as_ref(), &self.listed, previews::previews(cx))
     }
 
     /// Handoff `ix`'s notice, `handoff`.
@@ -1600,7 +1601,7 @@ impl Transcript {
         handoff::Notice {
             ix,
             handoff,
-            labels: self.model_labels(),
+            labels: self.model_labels(cx),
             summary: self.text(ix, 0),
             shows: self.details.get(ix).copied().unwrap_or(Disclosure::Folded),
             latest: self.latest_handoff == Some(ix),
