@@ -634,13 +634,7 @@ fn space_checks_several_projects_for_one_session() {
         assert_eq!(checked(window, "project-local:/w/a"), Some(true));
         assert_eq!(checked(window, b_row), Some(true));
     });
-    // In a typed path, Space types a space.
-    let typed = format!("{}/x", folder.path().display());
-    ui.act(|window, cx| window.input(&typed, cx));
-    ui.act(|window, cx| window.press("space-> ", cx));
-    ui.act(|window, cx| window.input("y", cx));
-    let shown = spaced.display().to_string();
-    ui.wait_for_label("project-typed", &shown);
+    space_in_a_typed_path(&mut ui, &spaced);
     close_project_window(&mut ui);
 
     on_the_workstation(&mut ui, &remote, &there, [&ws_a, &ws_b]);
@@ -691,4 +685,26 @@ fn on_the_workstation(
             .clone()
     });
     assert_eq!(cwd, Place::new(there.clone(), ws_a));
+}
+
+/// In a typed path, Space types a space: typing `spaced`'s path with one
+/// lists that folder to add.
+fn space_in_a_typed_path(ui: &mut Harness, spaced: &Path) {
+    let typed = format!("{}/x", spaced.parent().expect("its folder").display());
+    ui.act(|window, cx| window.input(&typed, cx));
+    ui.act(|window, cx| window.press("space-> ", cx));
+    ui.act(|window, cx| window.input("y", cx));
+    // Its path, with the home folder as `~` where the temporary folder is
+    // in it, as on Windows.
+    let ending = format!(
+        "{}{}",
+        std::path::MAIN_SEPARATOR,
+        spaced.file_name().expect("a name").to_string_lossy()
+    );
+    ui.wait_until("the typed folder, its space in", move |window, _, _| {
+        window
+            .try_find("project-typed")
+            .and_then(|row| row.label().map(|label| label.ends_with(&ending)))
+            .unwrap_or(false)
+    });
 }
