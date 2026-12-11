@@ -197,10 +197,10 @@ pub(crate) struct DraftView {
 impl EventEmitter<DraftEvent> for DraftView {}
 
 impl DraftView {
-    /// A draft for a session in `cwd`, which the user can move to any of
+    /// A draft for a session in `start`, which the user can move to any of
     /// `projects`, on any of `machines`.
     pub(crate) fn new(
-        cwd: Place,
+        start: Pick,
         workspaces: &Entity<Workspaces>,
         projects: &Entity<Projects>,
         machines: &Entity<Machines>,
@@ -208,9 +208,12 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let current = Pick::Folder(cwd.clone());
+        let cwd = start
+            .folder()
+            .cloned()
+            .unwrap_or_else(|| Place::new(start.machine().clone(), PathBuf::new()));
         let picker =
-            cx.new(|cx| ProjectPicker::new(workspaces, projects, machines, current, window, cx));
+            cx.new(|cx| ProjectPicker::new(workspaces, projects, machines, start, window, cx));
         Self::with_picker(picker, cwd, workspaces, machines, auths, window, cx)
     }
 
@@ -277,7 +280,13 @@ impl DraftView {
         ];
         subscriptions.push(cx.subscribe_in(&picker, window, Self::on_picker_event));
         let workspace = match kind {
-            Kind::Session => Some(WorkspaceRef::new(workspaces, &cwd, cx)),
+            // None in no project.
+            Kind::Session => picker
+                .read(cx)
+                .current(cx)
+                .and_then(Pick::folder)
+                .cloned()
+                .map(|folder| WorkspaceRef::new(workspaces, &folder, cx)),
             Kind::Lead => {
                 // Its picks name its projects, in its title bar and its
                 // sidebar row.

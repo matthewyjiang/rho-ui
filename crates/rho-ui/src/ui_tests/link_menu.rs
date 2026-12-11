@@ -16,7 +16,7 @@ use rho_ui_core::{
     platform, Entry, RunState,
 };
 
-use super::{click_menu_item, keep, Harness, Machines};
+use super::{click_menu_item, keep, Harness, LaunchDir, Machines};
 use crate::desktop::Handed;
 
 /// The prompt whose reply names a file, a PDF and web links (`LINKS` in
@@ -161,7 +161,7 @@ fn a_links_menu_offers_what_this_machine_can_do_with_it() {
         daemon.target(),
         Some(daemon),
         Machines {
-            workspace: Some(repo.clone()),
+            dir: Some(LaunchDir::Given(repo.clone())),
             ..Machines::default()
         },
     );

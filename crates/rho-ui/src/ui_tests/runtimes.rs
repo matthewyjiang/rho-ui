@@ -366,6 +366,8 @@ fn a_draft_moved_to_another_machine_opens_on_rho() {
         },
     );
     draft_on_claude(&mut ui, "opus");
+    // With no project, the draft moves to any machine.
+    ui.click("draft-no-project");
     ui.click("project-machine");
     click_menu_item(&mut ui, "box");
     ui.wait_until("the draft on the box, on rho", |_, cx, app| {

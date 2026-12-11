@@ -100,15 +100,35 @@ fn no_project_stays_in_sight_under_a_long_list() {
     });
 }
 
-/// With no project yet, New session opens no window: the page asks what
-/// to build, and offers to add a project, which opens the folder chooser.
+/// Launched with no DIR and no project yet, New session is the No project
+/// page, wherever rho-ui was launched from: no project in the title bar, a
+/// session in the scratch root, and an offer to add a project, which opens
+/// the folder chooser. The launch folder doesn't become a project.
 #[test]
-fn with_no_project_yet_the_page_offers_to_add_one() {
-    let mut ui = Harness::start("ns-first-run", Script::default());
+fn with_no_dir_and_no_project_new_session_starts_in_no_project() {
+    let rho_home = tempfile::tempdir().expect("a rho home");
+    let launched = tempfile::tempdir().expect("a terminal's folder");
+    let daemon = FakeDaemon::start(Script::default());
+    let machines = Machines {
+        rho_home: Some(rho_home.path().to_path_buf()),
+        dir: Some(LaunchDir::Default(Some(launched.path().to_path_buf()))),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("ns-first-run", daemon.target(), Some(daemon), machines);
     ui.click("new-session");
     ui.wait_until("the page's offer", |window, _, _| {
         is_visible(window, "draft-add-project")
     });
+    let scratch = platform::canonicalize(rho_home.path())
+        .expect("the rho home")
+        .join("scratch");
+    ui.wait_until("the draft's session in the scratch root", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.in_no_project(cx) && draft.cwd().path == scratch && draft.session_key().is_some()
+        })
+    });
+    assert_eq!(ui.fake().cwd("new-1"), Some(scratch), "its one session");
     ui.act(|window, _| {
         assert!(!is_visible(window, "project-picker"), "nothing to pick");
     });
@@ -116,12 +136,55 @@ fn with_no_project_yet_the_page_offers_to_add_one() {
         ui.label("draft-headline").as_deref(),
         Some("What should we build?")
     );
+    assert_eq!(ui.label("title-project-names"), None, "no project named");
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        assert!(app.read(cx).projects(cx).is_empty(), "no project added");
+    });
     ui.cx.advance_clock(Duration::from_millis(300));
     shots(&mut ui, "page");
     ui.click("draft-add-project");
     ui.wait_until("the folder chooser", |window, _, _| {
         is_visible(window, "folder-add")
     });
+}
+
+/// Launched as `rho-ui DIR` with no project yet, New session makes DIR the
+/// first project and starts there, with no window to pick it from.
+#[test]
+fn with_a_dir_and_no_project_new_session_starts_in_it() {
+    let dir = tempfile::tempdir().expect("a folder to work in");
+    let dir = platform::canonicalize(dir.path()).expect("it resolves");
+    let name = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a UTF-8 name")
+        .to_owned();
+    let daemon = FakeDaemon::start(Script::default());
+    let machines = Machines {
+        dir: Some(LaunchDir::Given(dir.clone())),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("ns-first-dir", daemon.target(), Some(daemon), machines);
+    ui.click("new-session");
+    ui.wait_until("the draft's session in DIR", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.cwd().path == dir && draft.session_key().is_some()
+        })
+    });
+    ui.wait_until("DIR, a project", |_, cx, app| {
+        app.projects(cx).contains(&Place::local(&dir))
+    });
+    assert_eq!(
+        ui.label("draft-headline"),
+        Some(format!("What should we build in {name}?"))
+    );
+    assert_eq!(ui.label("title-project-names"), Some(name));
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "project-picker"), "no window");
+    });
+    assert_eq!(ui.fake().cwd("new-1"), Some(dir), "its one session");
 }
 
 /// With the sidebar filtered to one project, New session starts there
@@ -149,6 +212,10 @@ fn the_sidebar_filtered_to_one_project_skips_the_window() {
         assert!(!is_visible(window, "project-picker"), "no window");
     });
     // Its one session opened there, not elsewhere first.
+    ui.wait_until("its session", |_, cx, app| {
+        app.draft()
+            .is_some_and(|draft| draft.read(cx).session_key().is_some())
+    });
     assert_eq!(ui.fake().cwd("new-1").as_deref(), Some(Path::new("/w/b")));
 }
 

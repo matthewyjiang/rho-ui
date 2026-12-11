@@ -49,7 +49,7 @@ use rho_ui_core::{
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
 
 use crate::{
-    app::{LaunchConfig, RhoApp},
+    app::{LaunchConfig, LaunchDir, RhoApp},
     attention::Notifier,
     folders::{NoHost, ReadError, SHELL_RHO},
     forge::{
@@ -408,7 +408,7 @@ impl Harness {
             remote_ssh,
             keychain: TestKeychain(keychain),
             bridge_stall_after,
-            workspace,
+            dir,
             rho,
             rho_home,
             window,
@@ -453,7 +453,7 @@ impl Harness {
         cx.update(|cx| cx.set_global(Chrome::System));
         cx.update(|cx| settings.apply(cx));
         let launch = LaunchConfig {
-            workspace: Some(workspace.unwrap_or_else(std::env::temp_dir)),
+            dir: dir.unwrap_or_else(|| LaunchDir::Given(std::env::temp_dir())),
             local: Targets {
                 daemon: target.clone(),
                 rho: rho.clone().map(|rho| RhoInstall::Here {
@@ -1143,9 +1143,9 @@ struct Machines {
     /// counts as stalled, as an ssh one's `quick_target` sets; the app's
     /// when `None`.
     bridge_stall_after: Option<Duration>,
-    /// Where new sessions start on this machine; the temporary directory
-    /// when `None`.
-    workspace: Option<PathBuf>,
+    /// Where new sessions start on this machine; `rho-ui` given the
+    /// temporary directory when `None`.
+    dir: Option<LaunchDir>,
     /// The `rho` every machine runs to check for updates, install or
     /// update, but one reached over ssh, which runs its own there, as the
     /// app does; with `None`, rho-ui leaves rho alone, as for any daemon
@@ -1380,6 +1380,7 @@ fn new_session_with(ui: &mut Harness, prompt: &str) {
         is_visible(window, "session-local-s1")
     });
     ui.click("new-session");
+    close_project_window(ui);
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, cx| {
         window.input(prompt, cx);
@@ -2955,6 +2956,7 @@ fn drafts_are_free_quiet_sessions_start_settled_and_sessions_delete() {
     // Leaving an unused draft drops it and stops following its session,
     // which, never prompted, the daemon doesn't list.
     ui.click("new-session");
+    close_project_window(&mut ui);
     ui.wait_until("the draft's session", |window, _, _| {
         is_visible(window, "draft-view") && is_visible(window, "config-panel")
     });
@@ -2970,6 +2972,7 @@ fn drafts_are_free_quiet_sessions_start_settled_and_sessions_delete() {
 
     // A draft that gets a message becomes a session.
     ui.click("new-session");
+    close_project_window(&mut ui);
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.act(|window, cx| {
         window.input("list files", cx);
@@ -3041,6 +3044,7 @@ fn a_draft_left_with_a_message_waits_in_the_sidebar() {
     ui.shot("back");
     // New session leaves a draft with a message listed, for a fresh one.
     ui.click("new-session");
+    close_project_window(&mut ui);
     ui.wait_until("a fresh draft", |window, cx, app| {
         app.draft()
             .is_some_and(|draft| draft.read(cx).composer_prompt(cx).is_empty())
@@ -3055,6 +3059,7 @@ fn a_draft_left_with_a_message_waits_in_the_sidebar() {
     });
 
     ui.click("new-session");
+    close_project_window(&mut ui);
     let empty = draft_row(&mut ui);
     ui.click("session-local-s1");
     ui.wait_until("the empty draft gone, unlisted", |window, _, app| {
@@ -3066,6 +3071,7 @@ fn a_draft_left_with_a_message_waits_in_the_sidebar() {
 /// it for session s1. Returns its sidebar row's element ID and its session.
 fn leave_a_draft(ui: &mut Harness, text: &str) -> (SharedString, SessionKey) {
     ui.click("new-session");
+    close_project_window(ui);
     ui.wait_until("the draft's session", |_, cx, app| {
         app.draft()
             .is_some_and(|draft| draft.read(cx).session_key().is_some())
@@ -5780,7 +5786,7 @@ fn a_projects_title_bar_links_its_repository() {
         daemon.target(),
         Some(daemon),
         Machines {
-            workspace: Some(repo.clone()),
+            dir: Some(LaunchDir::Given(repo.clone())),
             ..Machines::default()
         },
     );
@@ -6093,7 +6099,7 @@ fn pictures_show_in_place_and_open_in_the_lightbox() {
         daemon.target(),
         Some(daemon),
         Machines {
-            workspace: Some(folder),
+            dir: Some(LaunchDir::Given(folder)),
             ..Machines::default()
         },
     );
@@ -7484,6 +7490,7 @@ fn a_refused_unlink_shows_on_its_pr() {
 fn sessions_on_one_branch_each_watch_their_pr() {
     let (mut ui, first) = open_pr_surface("pull-request-two-sessions", None);
     ui.click("new-session");
+    close_project_window(&mut ui);
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the second session's turn to end", |session| {
@@ -7710,7 +7717,7 @@ fn the_diff_surface_follows_the_sessions_changes() {
         daemon.target(),
         Some(daemon),
         Machines {
-            workspace: Some(repo.clone()),
+            dir: Some(LaunchDir::Given(repo.clone())),
             ..Machines::default()
         },
     );
@@ -7768,7 +7775,7 @@ fn the_files_surface_opens_the_sessions_files() {
         daemon.target(),
         Some(daemon),
         Machines {
-            workspace: Some(repo.clone()),
+            dir: Some(LaunchDir::Given(repo.clone())),
             ..Machines::default()
         },
     );
@@ -7832,7 +7839,7 @@ fn files_need_rho_3_11() {
         daemon.target(),
         Some(daemon),
         Machines {
-            workspace: Some(folder.path().to_path_buf()),
+            dir: Some(LaunchDir::Given(folder.path().to_path_buf())),
             ..Machines::default()
         },
     );
@@ -8250,6 +8257,7 @@ fn a_machine_runs_ten_terminals_at_most() {
 
     // Another session on the machine counts them too.
     ui.click("new-session");
+    close_project_window(&mut ui);
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_until("the new session's surfaces", |window, _, _| {

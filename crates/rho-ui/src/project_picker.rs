@@ -122,7 +122,7 @@ impl Pick {
         }
     }
 
-    fn folder(&self) -> Option<&Place> {
+    pub(crate) fn folder(&self) -> Option<&Place> {
         match self {
             Pick::Folder(place) => Some(place),
             Pick::NoProject(_) => None,

@@ -11,7 +11,7 @@ use rho_ui_core::{
     platform, Entry, RunState,
 };
 
-use super::{is_visible, keep, Harness, Machines};
+use super::{is_visible, keep, Harness, LaunchDir, Machines};
 
 /// The prompt that runs the fake daemon's turn naming files
 /// (`PATHS` in rho-ui-core's `fake_daemon/service.rs`).
@@ -66,7 +66,7 @@ fn paths_link_to_the_files_they_name() {
         daemon.target(),
         Some(daemon),
         Machines {
-            workspace: Some(repo),
+            dir: Some(LaunchDir::Given(repo)),
             ..Machines::default()
         },
     );
