@@ -546,51 +546,107 @@ fn devices_are_satellites_of_their_machine() {
     });
 }
 
-/// In the smallest window, ten machines keep their layout: the graph is
-/// wider than the page and scrolls across to the machines past its edge.
+/// The zoom its button says, as "40%".
+fn zoom_says(window: &Window) -> Option<String> {
+    let button = window.find("graph-zoom");
+    let label = button.label()?;
+    label.strip_suffix(", actual size").map(str::to_owned)
+}
+
+/// In the smallest window, ten machines fit at 37%, each inside the
+/// canvas and none over another or under the zoom controls, the cards by
+/// name alone, their state in their marks. Zoomed in two steps, to 58%,
+/// they are still brief; two more, past 75%, their state lines come back.
 #[test]
-fn a_graph_wider_than_the_page_scrolls_across() {
-    let local = FakeDaemon::start(linking());
-    let hosts = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
-    let remotes: Vec<(&str, Option<&FakeDaemon>)> =
-        hosts.iter().map(|host| (*host, None)).collect();
-    let mut ui = open_machines(
-        "machine-graph-across",
-        &local,
-        &remotes,
-        // `main.rs`'s smallest window.
-        size(px(720.), px(480.)),
-        StateDb::in_memory(),
-    );
-    ui.wait_until("every node", |window, _, _| {
-        hosts
-            .iter()
-            .all(|host| window.try_find(node(host)).is_some())
-    });
-    let right_of_the_page = |window: &Window| {
-        let dialog = window.find("settings-view").bounds();
-        window.find(node("i")).bounds().right() > dialog.right()
-    };
+fn ten_machines_fit_the_smallest_window() {
+    // `main.rs`'s smallest window.
+    let (mut ui, _daemons) = ten_machines("machine-graph-10-smallest", size(px(720.), px(480.)));
+    ui.settle();
     ui.act(|window, _| {
-        let ids: Vec<&str> = std::iter::once("local").chain(hosts).collect();
-        assert_clear(window, &ids);
-        let graph = window.find("machine-graph").bounds();
-        let this = center(window, node("local"));
-        assert!(
-            (this.x - graph.center().x).abs() <= px(1.),
-            "this machine in the middle"
-        );
-        assert!(right_of_the_page(window), "i past the page's edge");
+        assert_clear(window, &TEN);
+        let controls = window.find("graph-controls").bounds();
+        for id in TEN {
+            let card = window.find(node(id)).bounds();
+            assert!(
+                !card.intersects(&controls),
+                "{id} at {card:?} under {controls:?}"
+            );
+        }
+        assert_eq!(zoom_says(window).as_deref(), Some("37%"));
+        assert_eq!(node_says(window, "lab-gpu-1"), None, "brief");
+        // One line, as two don't fit: vps's warning is its name's colour.
+        assert_eq!(node_says(window, "vps"), None, "vps on one line");
+    });
+    shots(&mut ui, "fitted");
+
+    for _ in 0..2 {
+        ui.click("graph-zoom-in");
+    }
+    ui.settle();
+    ui.act(|window, _| {
+        assert_eq!(zoom_says(window).as_deref(), Some("58%"));
+        assert_eq!(node_says(window, "lab-gpu-1"), None, "still brief");
+    });
+    shots(&mut ui, "zoomed-in");
+
+    for _ in 0..2 {
+        ui.click("graph-zoom-in");
+    }
+    ui.wait_until("the state lines", |window, _, _| {
+        node_says(window, "lab-gpu-1").as_deref() == Some("Online")
+    });
+}
+
+/// A wheel's glide over the graph stays a scroll when Ctrl (Cmd on macOS)
+/// goes down before it ends, as to zoom next: it doesn't zoom.
+#[test]
+fn a_glide_over_the_graph_doesnt_zoom_when_ctrl_goes_down() {
+    use gpui_kit::{
+        Capslock, InputEvent as _, Modifiers, ModifiersChangedEvent, MouseMoveEvent, ScrollEvent,
+    };
+
+    let (mut ui, _daemons) = ten_machines("machine-graph-glide", size(px(1200.), px(800.)));
+    ui.cx.update(|cx| {
+        let mut settings = cx.global::<Settings>().clone();
+        settings.smooth_scroll = SmoothScroll::On;
+        settings.apply(cx);
     });
     ui.settle();
-    ui.shot("smallest");
-    let across = ScrollDelta::Pixels(point(px(-5000.), px(0.)));
-    ui.act(|window, cx| window.scroll(node("local"), across, cx));
-    ui.wait_until("i scrolled to", |window, _, _| !right_of_the_page(window));
+    let mut was = None;
+    ui.act(|window, cx| {
+        was = zoom_says(window);
+        let at = window.find("machine-graph").bounds().center();
+        let to = MouseMoveEvent {
+            position: at,
+            ..Default::default()
+        };
+        window.dispatch_event(to.to_platform_input(), cx);
+        let notch = ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Lines(point(0., -3.)),
+            ..Default::default()
+        };
+        window.dispatch_event(notch.to_platform_input(), cx);
+        let held = ModifiersChangedEvent {
+            modifiers: Modifiers::secondary_key(cx),
+            capslock: Capslock::default(),
+        };
+        window.dispatch_event(held.to_platform_input(), cx);
+    });
+    // The glide runs on animation frames, which `settle` doesn't draw.
+    for _ in 0..30 {
+        ui.cx
+            .update_window(ui.window, |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            })
+            .expect("window is open");
+    }
+    ui.act(|window, _| assert_eq!(zoom_says(window), was, "the glide zoomed"));
 }
 
 /// The graph's view scrolls as the page, under the page's scrollbar: a
-/// wheel over the graph, which fits across, scrolls the view down to the
+/// plain wheel over the graph scrolls the view down to the
 /// inspector's foot, and the bar then sits at the page's right edge, beside
 /// the graph and the inspector rather than over them, its thumb at the
 /// view's foot and not at its top.

@@ -25,8 +25,8 @@ use std::{
 use web_time::Instant;
 
 use gpui_kit::{
-    canvas, App, DispatchPhase, InputEvent as _, IntoElement, MouseDownEvent, Pixels, Point,
-    ScrollDelta, ScrollEvent, ScrollSource, Styled as _, TouchPhase, Window,
+    canvas, App, DispatchPhase, InputEvent as _, IntoElement, Modifiers, MouseDownEvent, Pixels,
+    Point, ScrollDelta, ScrollEvent, ScrollSource, Styled as _, TouchPhase, Window,
 };
 
 use crate::settings::Settings;
@@ -250,7 +250,14 @@ impl Kinetic {
                     ScrollEvent {
                         position: window.mouse_position(),
                         delta: ScrollDelta::Pixels(step),
-                        modifiers: window.modifiers(),
+                        // Only scrolls without Ctrl, Alt, Cmd or Fn glide, so
+                        // the rest of one goes without them too, whatever is
+                        // held now: Ctrl pressed mid-glide doesn't make it a
+                        // zoom. Shift is as held now, as before.
+                        modifiers: Modifiers {
+                            shift: window.modifiers().shift,
+                            ..Modifiers::default()
+                        },
                         touch_phase: TouchPhase::Moved,
                         source: ScrollSource::Pointer,
                     }

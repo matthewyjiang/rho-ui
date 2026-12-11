@@ -27,9 +27,7 @@ use std::path::Path;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    badge::Badge, h_flex, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, Sizable as _,
-};
+use gpui_kit::component::{h_flex, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement as _,
@@ -40,7 +38,7 @@ use rho_ui_core::{
     Daemon, McpServe, McpServeClient, McpServeServer, McpServeToken, McpServeTokenMachine,
     McpServeTransport,
 };
-use rho_ui_widgets::graph::{ItemState, Selection, Side, Spotlight};
+use rho_ui_widgets::graph::{Detail, ItemState, Selection, Side, Spotlight};
 
 use super::graph::{clock, Item};
 use super::links::{Linked, Mesh};
@@ -49,6 +47,7 @@ use crate::{
     design::space,
     machines::MachineId,
     rho_settings::RhoSettings,
+    status_mark::{Mark, StatusMark},
     time,
     workspaces::{tilde, Workspaces},
 };
@@ -350,9 +349,9 @@ impl McpShown {
         let now = time::now_unix();
         let lines = [client_name(token), seen(token, now)];
         let id = format!("{machine}=client-{name}");
-        let labelled = self.labelled.named(machine);
-        let mark = status_dot(token, now, cx)
-            .child(Icon::new(Lucide::Bot).small())
+        // Zoomed out, the words beside would be too small: on hover instead.
+        let labelled = self.labelled.named(machine) && state.detail() == Detail::Full;
+        let mark = StatusMark::new(Icon::new(Lucide::Bot).small(), status_dot(token, now, cx))
             .into_any_element();
         let inspected = Inspected::Client(machine.clone(), name.to_owned());
         let select = self.select(inspected);
@@ -386,7 +385,7 @@ impl McpShown {
             id: format!("{machine}=more-clients"),
             mark,
             lines: &lines,
-            labelled: self.labelled.named(machine),
+            labelled: self.labelled.named(machine) && state.detail() == Detail::Full,
         };
         let select = self.select(Inspected::Clients(machine.clone()));
         satellite(square, state, select, cx)
@@ -603,14 +602,14 @@ fn active(token: &McpServeToken, now: i64) -> bool {
 }
 
 /// The dot on a client's square: green while it is [`active`].
-fn status_dot(token: &McpServeToken, now: i64, cx: &App) -> Badge {
+fn status_dot(token: &McpServeToken, now: i64, cx: &App) -> Mark {
     let theme = cx.theme();
     let status = if active(token, now) {
         theme.success
     } else {
         theme.muted_foreground
     };
-    Badge::new().dot().color(status)
+    Mark::Dot(status)
 }
 
 /// What assistive technology, and the graph, call a client's satellite.
@@ -710,6 +709,9 @@ pub(super) fn beside(
         .flex()
         .items_center()
         .cursor_pointer()
+        // The label's press is its own, as its satellite's is: the canvas
+        // under it doesn't pan.
+        .block_mouse_except_scroll()
         .on_mouse_down(MouseButton::Left, move |_, _, cx| select(cx))
         .map(|beside| match side {
             Side::Left => beside

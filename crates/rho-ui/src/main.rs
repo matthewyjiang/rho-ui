@@ -76,6 +76,7 @@ mod settings_sync;
 mod settings_view;
 mod sidebar;
 mod sign_in;
+mod status_mark;
 mod store;
 mod surface_view;
 mod themes;

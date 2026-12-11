@@ -9,12 +9,12 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{
     base::Root, div, point, prelude::*, px, rems, size, test::TestWindowExt as _, Bounds, Context,
-    ElementId, Entity, InputEvent as _, Pixels, Point, TestAppContext, Window, WindowBounds,
+    ElementId, Entity, InputEvent as _, Pixels, Point, Size, TestAppContext, Window, WindowBounds,
     WindowHandle, WindowOptions,
 };
 use rho_ui_widgets::graph::{
-    ConnectRole, ConnectTarget, Edge, Emphasis, Graph, GraphModel, GraphState, ItemState, Layout,
-    Node, Satellite, Selection, Spotlight, Verdict,
+    Canvas, ConnectRole, ConnectTarget, Edge, Emphasis, Graph, GraphModel, GraphState, ItemState,
+    Layout, Node, Satellite, Selection, Spotlight, Verdict, MOST_ZOOM,
 };
 
 type Id = &'static str;
@@ -42,7 +42,7 @@ impl Render for Fixture {
         let connects = Rc::clone(&self.connects);
         let drawn = Rc::clone(&self.drawn);
         drawn.borrow_mut().clear();
-        Graph::new(&self.graph, self.layout.clone())
+        Graph::new(&self.graph, self.layout.clone(), CANVAS)
             .node_size(size(rems(11.25), rems(2.75)))
             .selected(self.selected.clone())
             .spotlight(self.spotlight.clone())
@@ -80,7 +80,20 @@ fn mesh() -> GraphModel<Id> {
     }
 }
 
-/// Opens `model` at 784 by 560 pixels with the layout centred on `hub`.
+/// A canvas as big as the window, 784 by 560 pixels, its world too.
+const CANVAS: Canvas = Canvas {
+    world: Size {
+        width: rems(49.),
+        height: rems(35.),
+    },
+    view: Size {
+        width: rems(49.),
+        height: rems(35.),
+    },
+};
+
+/// Opens `model` at 784 by 560 pixels on [`CANVAS`], with the layout
+/// centred on `hub`.
 fn open(cx: &mut TestAppContext, model: GraphModel<Id>) -> (WindowHandle<Root>, Entity<Fixture>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -498,4 +511,256 @@ fn ten_nodes_keep_apart_inside_the_canvas(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+/// The canvas's zoom now.
+fn zoom(cx: &mut TestAppContext, fixture: &Entity<Fixture>) -> f32 {
+    cx.read(|cx| {
+        let graph = fixture.read(cx).graph.clone();
+        graph.read(cx).view(CANVAS).zoom()
+    })
+}
+
+/// A wheel turned `by` pixels at `at`, with `modifiers` held.
+fn wheel(
+    window: &mut Window,
+    at: Point<Pixels>,
+    by: f32,
+    modifiers: gpui_kit::Modifiers,
+    cx: &mut gpui_kit::App,
+) {
+    let to = gpui_kit::MouseMoveEvent {
+        position: at,
+        pressed_button: None,
+        modifiers,
+    };
+    window.dispatch_event(to.to_platform_input(), cx);
+    let scroll = gpui_kit::ScrollEvent {
+        position: at,
+        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(by))),
+        modifiers,
+        ..Default::default()
+    };
+    window.dispatch_event(scroll.to_platform_input(), cx);
+}
+
+fn close(a: Point<Pixels>, b: Point<Pixels>) -> bool {
+    (a.x - b.x).abs() <= px(1.) && (a.y - b.y).abs() <= px(1.)
+}
+
+/// A drag on a canvas's empty space moves everything with it, but a press
+/// on an item that wanders a few pixels clicks it. Ctrl+wheel (Cmd on
+/// macOS) zooms about the pointer, the node under it staying put as it
+/// grows, even through several turns in one frame; a plain wheel doesn't
+/// zoom. A pinch zooms over a node too.
+#[gpui_kit::test]
+fn a_canvas_pans_by_its_empty_space_and_zooms_about_the_pointer(cx: &mut TestAppContext) {
+    let (window, fixture) = open(cx, mesh());
+    let hub = |window: &mut Window| window.find(node("hub")).bounds();
+    let before = on_window(cx, window, |window, _| hub(window));
+    let by = point(px(60.), px(40.));
+    let after = on_window(cx, window, |window, cx| {
+        let empty = point(px(20.), px(20.));
+        window.drag(empty, empty + by, cx);
+        window.render_frame(cx);
+        hub(window)
+    });
+    assert!(
+        close(after.center(), before.center() + by),
+        "hub at {after:?}, was at {before:?}"
+    );
+    assert_eq!(cx.read(|cx| fixture.read(cx).selected.clone()), None);
+
+    let moved = on_window(cx, window, |window, cx| {
+        let phone = window.find(node("phone")).bounds().center();
+        mouse_down(window, phone, cx);
+        for by in [3., 6.] {
+            mouse_drag(window, phone + point(px(by), px(0.)), cx);
+        }
+        mouse_up(window, phone + point(px(6.), px(0.)), cx);
+        window.render_frame(cx);
+        hub(window)
+    });
+    assert_eq!(moved, after, "a press on phone panned");
+    let selected = cx.read(|cx| fixture.read(cx).selected.clone());
+    assert_eq!(selected, Some(Selection::Node("phone")));
+
+    let was = zoom(cx, &fixture);
+    let zoomed = on_window(cx, window, |window, cx| {
+        let secondary = gpui_kit::Modifiers::secondary_key(cx);
+        wheel(window, after.center(), 45., secondary, cx);
+        wheel(window, after.center(), 45., secondary, cx);
+        window.render_frame(cx);
+        hub(window)
+    });
+    let grew = zoom(cx, &fixture) / was;
+    assert!((grew - 1.5625).abs() < 0.01, "zoomed by {grew}");
+    assert!(
+        close(zoomed.center(), after.center()),
+        "hub at {zoomed:?} left the pointer at {after:?}"
+    );
+    assert!((zoomed.size.width / after.size.width - grew).abs() < 0.01);
+
+    let now = zoom(cx, &fixture);
+    on_window(cx, window, |window, cx| {
+        wheel(
+            window,
+            after.center(),
+            45.,
+            gpui_kit::Modifiers::default(),
+            cx,
+        );
+    });
+    assert_eq!(zoom(cx, &fixture), now, "a plain wheel doesn't zoom");
+
+    // A pinch over a node, just after a key, zooms too.
+    on_window(cx, window, |window, cx| window.press("-", cx));
+    let was = zoom(cx, &fixture);
+    on_window(cx, window, |window, cx| {
+        let pinch = gpui_kit::PinchEvent {
+            position: hub(window).center(),
+            delta: 0.25,
+            ..Default::default()
+        };
+        window.dispatch_event(pinch.to_platform_input(), cx);
+    });
+    let grew = zoom(cx, &fixture) / was;
+    assert!(
+        (grew - 1.25).abs() < 0.01,
+        "a pinch over hub zoomed by {grew}"
+    );
+}
+
+/// Fit shows every node inside the canvas, clear of the zoom controls, at
+/// most at 100%; a press on the controls is theirs alone, even over a node.
+#[gpui_kit::test]
+fn fit_shows_every_node_clear_of_the_controls(cx: &mut TestAppContext) {
+    let (window, fixture) = open(cx, mesh());
+    // vps panned under Fit, then Fit pressed.
+    on_window(cx, window, |window, cx| {
+        let fit = window.find("graph-fit").bounds().center();
+        let vps = window.find(node("vps")).bounds().center();
+        let empty = point(px(20.), px(20.));
+        window.drag(empty, empty + (fit - vps), cx);
+        window.render_frame(cx);
+        window.click("graph-fit", cx);
+        window.render_frame(cx);
+    });
+    assert_eq!(
+        cx.read(|cx| fixture.read(cx).selected.clone()),
+        None,
+        "the press selected the node under it"
+    );
+    assert!(zoom(cx, &fixture) <= 1.);
+    let (controls, boxes) = on_window(cx, window, |window, _| {
+        let boxes: Vec<_> = ["hub", "mac", "vps", "lab", "phone"]
+            .map(|id| (id, window.find(node(id)).bounds()))
+            .into();
+        (window.find("graph-controls").bounds(), boxes)
+    });
+    for (id, bounds) in boxes {
+        assert!(
+            bounds.left() >= px(0.)
+                && bounds.top() >= px(0.)
+                && bounds.right() <= px(784.)
+                && bounds.bottom() <= controls.top(),
+            "{id} at {bounds:?} isn't clear above the controls at {controls:?}"
+        );
+    }
+}
+
+/// `=` and `-` zoom a step in and out, as far as the most zoom; an arrow
+/// to a node out of sight pans it into sight above the controls, zoomed
+/// in or out, as a zoom that would take the focused node out of sight
+/// does; `0` fits again.
+#[gpui_kit::test]
+fn keys_zoom_and_an_arrow_pans_to_what_it_reaches(cx: &mut TestAppContext) {
+    let (window, fixture) = open(cx, mesh());
+    let fitted = zoom(cx, &fixture);
+    on_window(cx, window, |window, cx| {
+        window.click(node("hub"), cx);
+        window.press("=", cx);
+    });
+    let stepped = zoom(cx, &fixture);
+    assert!(
+        (stepped / fitted - 1.25).abs() < 0.01,
+        "{fitted} to {stepped}"
+    );
+    on_window(cx, window, |window, cx| window.press("-", cx));
+    assert!((zoom(cx, &fixture) - fitted).abs() < 0.01);
+
+    on_window(cx, window, |window, cx| {
+        for _ in 0..6 {
+            window.press("=", cx);
+        }
+    });
+    assert!((zoom(cx, &fixture) - MOST_ZOOM).abs() < 1e-4);
+    // Right of hub: the chip of its edge to mac, then mac.
+    let (mac, controls) = on_window(cx, window, |window, cx| {
+        window.press("right", cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        (
+            window.find(node("mac")),
+            window.find("graph-controls").bounds(),
+        )
+    });
+    assert_eq!(mac.focused(), Some(true));
+    let mac = mac.bounds();
+    assert!(
+        mac.left() >= px(0.) && mac.right() <= px(784.) && mac.bottom() <= controls.top(),
+        "mac at {mac:?} is out of sight"
+    );
+
+    on_window(cx, window, |window, cx| window.press("0", cx));
+    assert!((zoom(cx, &fixture) - fitted).abs() < 1e-4, "fitted again");
+
+    // Zoomed out, mac panned past the right edge, then reached from hub.
+    let (mac, controls) = on_window(cx, window, |window, cx| {
+        for _ in 0..3 {
+            window.press("-", cx);
+        }
+        window.render_frame(cx);
+        let empty = point(px(20.), px(20.));
+        let mac = window.find(node("mac")).bounds();
+        window.drag(
+            empty,
+            empty + point(px(784.) - mac.left() + px(10.), px(0.)),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.find(node("mac")).bounds().left() > px(784.),
+            "mac still in sight"
+        );
+        for key in ["left", "left", "right", "right"] {
+            window.press(key, cx);
+            window.render_frame(cx);
+        }
+        (
+            window.find(node("mac")),
+            window.find("graph-controls").bounds(),
+        )
+    });
+    assert!(zoom(cx, &fixture) < 0.5);
+    assert_eq!(mac.focused(), Some(true));
+    let mac = mac.bounds();
+    assert!(
+        mac.left() >= px(0.) && mac.right() <= px(784.) && mac.bottom() <= controls.top(),
+        "zoomed out, mac at {mac:?} is out of sight"
+    );
+
+    // Zooming in about the middle would take mac, still focused, past the
+    // edge: the view follows it.
+    let mac = on_window(cx, window, |window, cx| {
+        for _ in 0..6 {
+            window.press("=", cx);
+            window.render_frame(cx);
+        }
+        window.find(node("mac")).bounds()
+    });
+    assert!(
+        mac.left() >= px(0.) && mac.right() <= px(784.) && mac.bottom() <= controls.top(),
+        "zoomed in, mac at {mac:?} is out of sight"
+    );
 }

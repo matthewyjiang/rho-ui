@@ -26,7 +26,7 @@ use super::super::links::{machine_ids, Mesh};
 use super::super::rows::{section, Row};
 use super::super::{list, Inspected, SettingsView};
 use super::{ago, client_name, client_of, reach, seen, status_dot, tag_line, McpFields};
-use crate::{design::space, machines::MachineId, time};
+use crate::{design::space, machines::MachineId, status_mark::StatusMark, time};
 
 /// A token's access as a tag: Write stands out, as it drives sessions.
 fn access_tag(access: GrantAccess, cx: &App) -> AnyElement {
@@ -532,7 +532,10 @@ fn client_head(key: &str, token: &McpServeToken, server: &str, cx: &App) -> AnyE
                 .rounded(theme.radius)
                 .border_1()
                 .border_color(theme.border)
-                .child(status_dot(token, now, cx).child(Icon::new(Lucide::Bot))),
+                .child(StatusMark::new(
+                    Icon::new(Lucide::Bot),
+                    status_dot(token, now, cx),
+                )),
         )
         .child(
             v_flex()

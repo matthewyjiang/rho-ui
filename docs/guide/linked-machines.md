@@ -23,6 +23,8 @@ For a machine that isn't in Rho UI, run `rho machines link HOST` on the other, w
 
 The graph also shows machines linked with yours that aren't in Rho UI, read-only until you add them. The list leaves links out.
 
+The graph zooms with Ctrl+wheel (Cmd+wheel on macOS) or a pinch; a plain wheel scrolls the page. Drag its empty space to pan it.
+
 ![The list of machines](/shots/machines-list.webp)
 
 ## Renaming

@@ -1,6 +1,10 @@
 //! Drawing a graph: the canvas of lines, and above it an element for each
 //! satellite, edge chip and node, each centred on where
-//! [`Placement::locate`](super::layout::Placement::locate) puts it.
+//! [`Placement::locate`](super::layout::Placement::locate) puts it; all on
+//! a canvas, panned and zoomed ([`pan_zoom`]).
+
+mod pan_zoom;
+mod zoom;
 
 use std::{cell::Cell, collections::HashMap, hash::Hash, rc::Rc, sync::Arc};
 
@@ -16,7 +20,7 @@ use gpui_kit::{
 };
 
 use super::{
-    behavior::{Behavior, Frame},
+    behavior::{Behavior, Drawn, Frame},
     layout::{Placement, Spot, HANDLE_INSET, HANDLE_SIZE},
     nav::Direction,
     paint::{self, Ink, Palette, FADED},
@@ -44,9 +48,10 @@ impl<Id> ConnectDrag<Id> {
     }
 }
 
-/// What a connect drag shows under the pointer: nothing, as the rubber band
-/// on the canvas is the drag's mark. It lives as long as the drag, so its
-/// release ends a connect whose drag ended off every drop target.
+/// What a connect or pan drag shows under the pointer: nothing, as the
+/// rubber band or the moving canvas is the drag's mark. A connect's lives
+/// as long as the drag, so its release ends a connect whose drag ended off
+/// every drop target.
 #[derive(Debug)]
 struct DragMark;
 
@@ -70,6 +75,8 @@ struct Scene<Id: 'static> {
     connecting: Option<Connecting<Id>>,
     render_node: Rc<RenderItem<Id>>,
     theme: Theme,
+    /// The canvas's zoom.
+    zoom: f32,
 }
 
 /// The theme's colours the graph draws with, read once a frame.
@@ -109,6 +116,7 @@ impl Theme {
 impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state.read(cx);
+        let (canvas, view) = (self.canvas, state.view(self.canvas));
         let chips = if self.render_chip.is_some() {
             Chips::Drawn
         } else {
@@ -133,13 +141,15 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
                 state: self.state.clone(),
                 frame: Frame {
                     placement,
-                    bounds: Cell::new(None),
+                    drawn: Cell::new(None),
                 },
                 chips,
                 stop,
                 on_select: self.on_select,
                 can_connect: self.can_connect,
                 on_connect: self.on_connect,
+                canvas,
+                shown: view,
             }),
             focus: state.focus.clone(),
             focused: state.focused(window),
@@ -148,6 +158,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
             connecting: state.connecting().cloned(),
             render_node: self.render_node.unwrap_or_else(|| label_only(labels)),
             theme: Theme::read(cx),
+            zoom: view.zoom(),
         };
 
         let satellites: Vec<_> = model
@@ -164,8 +175,9 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
             .iter()
             .filter_map(|node| scene.node(&node.id, &node.label, self.node_size, window, cx))
             .collect();
-        scene
-            .root(&root, self.label)
+        let world = div()
+            .relative()
+            .size_full()
             .child(scene.lines(model.edges, model.satellites))
             .child(
                 div()
@@ -177,7 +189,13 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
                     .children(satellites)
                     .children(chips)
                     .children(nodes),
-            )
+            );
+        let content = pan_zoom::on_canvas(world, canvas, view);
+        let controls = scene.controls(view.zoom());
+        let graph = scene
+            .root(&root, self.label)
+            .child(scene.pinch_area())
+            .child(content)
             .child(
                 // A new ID each time, so the same text twice is announced
                 // twice.
@@ -191,7 +209,10 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
                 .absolute()
                 .size_0()
                 .overflow_hidden(),
-            )
+            );
+        // The controls beside the graph's list of items, over it, rather
+        // than in it.
+        div().relative().size_full().child(graph).child(controls)
     }
 }
 
@@ -240,6 +261,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
             connect,
             emphasis: self.emphasis(&selection),
             side,
+            zoom: self.zoom,
         }
     }
 
@@ -281,6 +303,9 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
             })
             .test_support()
             .track_focus(handle)
+            // A press on an item is the item's: a canvas under it doesn't
+            // pan, so a click that wanders a pixel or two still clicks.
+            .block_mouse_except_scroll()
             .on_click(move |event, window, cx| behavior.activate(&activated, event, window, cx));
         let element = if matches!(item, Item::Node(_)) {
             element
@@ -458,13 +483,16 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
         let palette = self.theme.lines;
         let (measure, painter) = (Rc::clone(&self.behavior), Rc::clone(&self.behavior));
         canvas(
-            move |bounds, _, _| measure.frame.bounds.set(Some(bounds)),
-            move |_, (), window, _| {
+            // Drawn inside the zoom, so at its rem.
+            move |bounds, window, _| {
                 let rem = window.rem_size();
+                measure.frame.drawn.set(Some(Drawn { bounds, rem }));
+            },
+            move |_, (), window, _| {
                 let frame = &painter.frame;
-                let node = |id: &Id| frame.center(&Item::Node(id.clone()), rem);
+                let node = |id: &Id| frame.center(&Item::Node(id.clone()));
                 for (each, emphasis) in satellites.iter().zip(&tethers) {
-                    let satellite = frame.center(&Item::Satellite(each.id.clone()), rem);
+                    let satellite = frame.center(&Item::Satellite(each.id.clone()));
                     if let (Some(from), Some(to)) = (node(&each.parent), satellite) {
                         paint::tether(from, to, each.tether, *emphasis, palette, window);
                     }
@@ -484,9 +512,9 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
                 if let Some((from, end)) = &band {
                     let to = match end {
                         BandEnd::Pointer(at) => Some(*at),
-                        BandEnd::Item(item) => frame.center(item, rem),
+                        BandEnd::Item(item) => frame.center(item),
                     };
-                    if let (Some(from), Some(to)) = (frame.handle(from, rem), to) {
+                    if let (Some(from), Some(to)) = (frame.handle(from), to) {
                         paint::band(from, to, palette, window);
                     }
                 }
@@ -526,6 +554,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
             .on_action(move |_: &FocusDown, window, cx| down(window, cx))
             .on_action(move |_: &Connect, window, cx| connect.start_connect(window, cx))
             .on_action(move |_: &Cancel, window, cx| cancel.cancel(window, cx))
+            .map(|root| self.canvas_input(root.overflow_hidden()))
             .when(self.behavior.connects(), |root| {
                 root.on_drag_move(move |event: &DragMoveEvent<ConnectDrag<Id>>, _, cx| {
                     if event.drag(cx).is_from(graph) {
