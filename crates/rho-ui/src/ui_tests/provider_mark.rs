@@ -1,58 +1,65 @@
-//! The model button's mark of the model's provider, from the provider id
-//! its model carries.
+//! The provider of the model on the composer's button.
 
 use super::*;
 
-/// Whether the draft's session runs on `model`.
 fn draft_on(app: &RhoApp, model: &ModelRef, cx: &App) -> bool {
     app.draft().is_some_and(|draft| {
         draft.read(cx).session().is_some_and(|session| {
-            session
-                .options()
-                .is_some_and(|options| options.model().current() == model)
+            !session.is_replaying()
+                && session
+                    .options()
+                    .is_some_and(|options| options.model().current() == model)
         })
     })
 }
 
-/// As the draft's model changes, the model button marks its provider: the
-/// `openai` entry's for the fake's own provider, which signs in through it;
-/// Codex's for `openai-codex`; and the neutral glyph for a custom provider
-/// rho-ui has no mark for.
+fn search(ui: &mut Harness, query: &str) {
+    ui.click("config-panel");
+    ui.settle();
+    ui.act(|window, cx| {
+        window.press("secondary-a", cx);
+        window.press("backspace", cx);
+        window.input(query, cx);
+    });
+}
+
+/// The draft's model and visible mark must change together, even for the
+/// same model offered by several providers.
 #[test]
 fn the_model_button_marks_the_models_provider() {
     let mut ui = Harness::start("provider-mark", Script::default());
     ui.open_draft();
-    ui.fake()
-        .add_models("openai-codex", &[("gpt-6.3-codex", "GPT-6.3 Codex")]);
-    ui.fake()
-        .add_models("cliproxyapi", &[("claude-opus-5-5", "Claude Opus 5.5")]);
-    ui.wait_until("the fake's model, marked", |window, _, _| {
-        is_visible(window, "config-panel-mark-openai")
-    });
-    ui.shot("openai");
-
     let cases = [
-        (
-            "model-openai-codex/gpt-6.3-codex",
-            ModelRef::new("openai-codex", "gpt-6.3-codex"),
-            "config-panel-mark-codex",
-            "codex",
-        ),
-        (
-            "model-cliproxyapi/claude-opus-5-5",
-            ModelRef::new("cliproxyapi", "claude-opus-5-5"),
-            "config-panel-mark-none",
-            "custom",
-        ),
+        ("openai-codex", "config-panel-mark-codex"),
+        ("openai", "config-panel-mark-openai"),
+        ("cliproxyapi", "config-panel-mark-none"),
     ];
-    for (row, model, mark, step) in cases {
-        ui.click("config-panel");
-        ui.click(row);
-        ui.act(|window, cx| window.press("escape", cx));
-        ui.wait_until(
-            &format!("the draft on {model}, marked {mark}"),
-            |window, cx, app| is_visible(window, mark) && draft_on(app, &model, cx),
-        );
-        shots(&mut ui, step);
+    for (provider, _) in cases {
+        ui.fake().add_models(provider, &[("gpt-6.2", "GPT-6.2")]);
     }
+    for (provider, mark) in cases {
+        let model = ModelRef::new(provider, "gpt-6.2");
+        let row = SharedString::from(format!("model-{provider}/gpt-6.2"));
+        search(&mut ui, "gpt");
+        ui.wait_until("the matching providers", |window, _, _| {
+            is_visible(window, "model-cliproxyapi/gpt-6.2") && is_usable(window, row.clone())
+        });
+        if provider == "openai-codex" {
+            shots(&mut ui, "headers");
+        }
+        ui.act(|window, cx| window.click(row, cx));
+        ui.act(|window, cx| window.press("escape", cx));
+        ui.wait_until(&format!("the draft on {model}"), |window, cx, app| {
+            is_visible(window, mark) && draft_on(app, &model, cx)
+        });
+        shots(&mut ui, provider);
+    }
+
+    search(&mut ui, "opus");
+    ui.click("model-claude-code/opus");
+    let opus = ModelRef::new("claude-code", "opus");
+    ui.wait_until("the draft on Claude Code", |window, cx, app| {
+        is_visible(window, "config-panel-mark-claude") && draft_on(app, &opus, cx)
+    });
+    shots(&mut ui, "claude-code");
 }

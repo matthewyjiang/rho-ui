@@ -72,9 +72,9 @@ use gpui_kit::{
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
     provider_mark, Capability, Choices, Daemon, DaemonError, Engine, HandoffAsk, Kind, Mark,
-    ModelChange, ModelChoice, ModelRef, OptionChange, PermissionMode, ReasoningLevel, Runtime,
-    RuntimeInfo, RuntimeModels, SessionId, SessionOptions, StartedSessionChange,
-    StartedSessionDefaults, Switch, CONVERSATION_MODEL,
+    ModelChange, ModelChoice, ModelRef, OptionChange, PermissionMode, ProviderEntry,
+    ReasoningLevel, Runtime, RuntimeInfo, RuntimeModels, SessionId, SessionOptions,
+    StartedSessionChange, StartedSessionDefaults, Switch, CONVERSATION_MODEL,
 };
 
 use crate::auths::{Auths, Read};
@@ -256,16 +256,6 @@ struct ProviderSource {
     auths: Entity<Auths>,
     machine: MachineId,
     _observe: Subscription,
-}
-
-impl ProviderSource {
-    /// The providers, once read.
-    fn names(&self, cx: &App) -> ProviderNames {
-        match self.auths.read(cx).providers(&self.machine) {
-            Some(Read::Ready(entries)) => ProviderNames(entries.clone()),
-            _ => ProviderNames::default(),
-        }
-    }
 }
 
 /// How far this session's picker has got asking the daemon for
@@ -612,10 +602,14 @@ impl SessionSettings {
     }
 
     /// The providers the session's machine lists, once read.
-    fn provider_names(&self, cx: &App) -> ProviderNames {
-        self.providers
-            .as_ref()
-            .map_or_default(|providers| providers.names(cx))
+    fn provider_entries<'a>(&self, cx: &'a App) -> &'a [ProviderEntry] {
+        let Some(source) = &self.providers else {
+            return &[];
+        };
+        match source.auths.read(cx).providers(&source.machine) {
+            Some(Read::Ready(entries)) => entries,
+            _ => &[],
+        }
     }
 
     /// The models the daemon listed, which name a handoff's sides as the
@@ -839,7 +833,7 @@ impl SessionSettings {
             runtimes,
             queued: self.changes.queued().cloned(),
             target,
-            providers: self.provider_names(cx),
+            providers: ProviderNames(self.provider_entries(cx).to_vec()),
             availability: self.allowed,
         })
     }
@@ -1346,7 +1340,7 @@ impl SessionSettings {
             runtime_options: settings.options_view(),
             room: Rc::clone(&settings.room),
         };
-        let mark = button_mark(named.model().current(), &settings.provider_names(cx), cx);
+        let mark = button_mark(named.model().current(), settings.provider_entries(cx), cx);
         let room = Rc::clone(&settings.room);
         let list = settings.models.as_ref()?.list.clone();
         let focus = list.focus_handle(cx);
@@ -1415,11 +1409,9 @@ impl SessionSettings {
     }
 }
 
-/// The model button's mark of `model`'s provider, as `providers` sign in
-/// to it, muted as the runtimes' marks are, as `config-panel-mark-{name}`
-/// (`-none` for the neutral glyph).
-fn button_mark(model: &ModelRef, providers: &ProviderNames, cx: &App) -> impl IntoElement {
-    let mark = provider_mark(model.provider(), &providers.0);
+/// Mark the provider of the model the button names, not a queued switch.
+fn button_mark(model: &ModelRef, providers: &[ProviderEntry], cx: &App) -> impl IntoElement {
+    let mark = provider_mark(model.provider(), providers);
     div()
         .id(SharedString::from(format!(
             "config-panel-mark-{}",
