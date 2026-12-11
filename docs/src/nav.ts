@@ -90,6 +90,7 @@ export const sidebar = [
     items: [
       { label: 'MCP servers', slug: 'guide/mcp-servers' },
       { label: 'MCP server keys', slug: 'guide/mcp-keys' },
+      { label: 'MCP server sign-in', slug: 'guide/mcp-sign-in' },
       { label: 'Hooks', slug: 'guide/hooks' },
       { label: 'Plugins', slug: 'guide/plugins' },
       { label: 'Agent definitions', slug: 'guide/agent-definitions' },
@@ -114,6 +115,7 @@ export const sidebar = [
     items: [
       { label: 'Keyboard shortcuts', slug: 'guide/keys' },
       { label: 'Rho versions', slug: 'guide/versions' },
+      { label: 'Older Rho versions', slug: 'guide/versions-older' },
       { label: 'Where things are kept', slug: 'guide/files' },
       { label: 'Troubleshooting', slug: 'guide/troubleshooting' },
     ],
