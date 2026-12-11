@@ -1226,18 +1226,24 @@ impl ProjectList {
 
     /// What a row that clones `url` shows on its right, muted: Clone to the
     /// draft's machine, or while it clones, a spinner.
-    fn clone_tag(&self, url: &str, cx: &App) -> Div {
+    fn clone_tag(&self, url: &str, cx: &App) -> AnyElement {
         let tag = h_flex()
             .flex_shrink_0()
             .gap_1()
             .text_xs()
             .text_color(cx.theme().muted_foreground);
         if self.cloning.as_deref() == Some(url) {
-            return tag.child(Spinner::new().xsmall()).child("Cloning…");
+            return tag
+                .id("project-cloning")
+                .test_support()
+                .child(Spinner::new().xsmall())
+                .child("Cloning…")
+                .into_any_element();
         }
         let machine = self.machines.read(cx).label(self.machine());
         tag.child(Icon::new(gpui_kit::assets::IconName::Download).xsmall())
             .child(format!("Clone to {machine}"))
+            .into_any_element()
     }
 
     /// Unix seconds of the newest session in the project at `ix`; 0 with
@@ -1499,7 +1505,7 @@ impl ProjectList {
         let machines = self.machines.read(cx);
         let here = machines.label(self.machine());
         let trailing = match workspace.origin() {
-            Some(origin) => self.clone_tag(origin, cx).into_any_element(),
+            Some(origin) => self.clone_tag(origin, cx),
             None => div()
                 .flex_shrink_0()
                 .text_xs()

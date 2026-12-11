@@ -291,7 +291,18 @@ fn a_project_elsewhere_offers_to_clone_it_to_the_drafts_machine() {
             .iter()
             .any(gpui_kit::test::ElementSnapshot::visible)
     });
+    ui.cx.advance_clock(Duration::from_millis(300));
+    ui.frame();
     shots(&mut ui, "menu");
+    click_menu_item(&mut ui, "Clone to Workstation");
+    ui.act(|window, _| {
+        let cloning = window.within(row).try_find("project-cloning");
+        assert!(cloning.is_some(), "the row says it clones");
+    });
+    // Past the menu's and the window's motion.
+    ui.cx.advance_clock(Duration::from_millis(300));
+    ui.frame();
+    shots(&mut ui, "cloning");
 }
 
 /// A project on a machine asleep, as a machine linked with it says, lists
@@ -330,6 +341,8 @@ fn a_project_on_a_machine_asleep_cant_be_picked() {
     ui.wait_until("the mac's project, asleep", |window, _, _| {
         label_of(window, "machine-tag-mac").as_deref() == Some("mac, asleep")
     });
+    ui.cx.advance_clock(Duration::from_millis(300));
+    shots(&mut ui, "window");
     ui.click("project-mac:/m/far");
     ui.settle();
     ui.act(|window, _| {
