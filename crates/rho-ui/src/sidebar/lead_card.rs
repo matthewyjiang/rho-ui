@@ -282,7 +282,7 @@ impl SidebarView {
                 rollup,
                 theme,
             )))
-            .children(self.machine_pill(row, cx));
+            .children(self.machine_tag(row, cx));
         let frame = Self::row_frame(
             rems(TWO_LINE_REMS),
             row,

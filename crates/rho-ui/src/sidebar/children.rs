@@ -56,11 +56,10 @@ impl SidebarView {
     /// last in a narrow row ([`design::title_and_marks`]), its PR, and its
     /// status at the right, which hovering swaps for Settle, or Restore
     /// once it is away from the fold ([`Row::away`]), muted as a shelved
-    /// row is. Renaming it, the box takes all but the glyph. Under a
-    /// session it says the machine it runs on in a pill on that line
-    /// ([`Self::machine_pill`]); under a holder, in a machine tag on a
-    /// line of its own under the title, which keeps the line whole
-    /// ([`Self::held_tag`]).
+    /// row is. Renaming it, the box takes all but the glyph. It says the
+    /// machine it runs on in a machine tag: under a session, on that line
+    /// ([`Self::machine_tag`]); under a holder, on a line of its own under
+    /// the title, which keeps the line whole ([`Self::held_tag`]).
     pub(super) fn render_child(
         &self,
         row: &Row,
@@ -77,8 +76,8 @@ impl SidebarView {
             .flatten()
             .unwrap_or_else(|| status(row, self.asked(row), clock, theme));
         let away = row.away();
-        let (height, pill, tag) = match under {
-            Under::Session => (CHILD_ROW_REMS, self.machine_pill(row, cx), None),
+        let (height, inline, tag) = match under {
+            Under::Session => (CHILD_ROW_REMS, self.machine_tag(row, cx), None),
             Under::Holder => (HELD_ROW_REMS, None, self.held_tag(row, cx)),
         };
         // Only a row with a parent folds under one.
@@ -124,7 +123,7 @@ impl SidebarView {
                 .text_color(theme.muted_foreground)
                 .child(right);
             iter::once(design::title_and_marks(title, marks).into_any_element())
-                .chain(pill)
+                .chain(inline)
                 .chain(pr.map(IntoElement::into_any_element))
                 .chain(iter::once(right.into_any_element()))
                 .collect()

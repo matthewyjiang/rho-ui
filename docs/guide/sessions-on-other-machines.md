@@ -12,7 +12,7 @@ Once two machines are [linked](./linked-machines), an agent on either can start 
 
 ![A worker on the mac, under the lead on this machine](/shots/sessions-on-mac.webp)
 
-The session folds under its starter, as a [child session](./child-sessions) does, with an "on mac" pill. The pill adds a moon while that machine is asleep, "unreachable" while it can't be reached, and "detached" once the machines were unlinked.
+The session folds under its starter, as a [child session](./child-sessions) does, marked "on mac". The mark adds a moon while that machine is asleep, "unreachable" while it can't be reached, and "detached" once the machines were unlinked.
 
 - **Add the machine to Rho UI to open its sessions.** Without it, the starter's machine still lists each such session as last heard of, so the family stays whole, but Rho UI can't open it, and what it shows may be long over.
 - **One session, one row**, even when Rho UI reaches both machines.
