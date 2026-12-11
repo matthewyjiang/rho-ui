@@ -14,7 +14,7 @@ use std::{
 
 use rho_protocol::{
     BackgroundItem, Budget, JobId, JobKind, JobState, JobSummary, ListedSessionBackground,
-    SessionAddress, SessionId as WireSessionId, SessionSeen,
+    MachineStarter, SessionAddress, SessionId as WireSessionId, SessionSeen,
 };
 
 use crate::{
@@ -184,6 +184,7 @@ pub struct Job {
     turn_elapsed: Option<Duration>,
     parent: Option<SessionId>,
     parent_address: Option<SessionAddress>,
+    started_by_machine: Option<MachineStarter>,
     runtime: Option<Runtime>,
     updated: i64,
     person_requests: Vec<InputRequest>,
@@ -233,6 +234,13 @@ impl Job {
         self.parent_address.as_ref()
     }
 
+    /// The linked machine that started this one for an outside agent there,
+    /// with no session of its own (rho 3.18 on); [`Self::parent`] and
+    /// [`Self::parent_address`] are then `None`.
+    pub fn started_by_machine(&self) -> Option<&MachineStarter> {
+        self.started_by_machine.as_ref()
+    }
+
     /// What runs its turns, when the daemon says (rho 3.10).
     pub fn runtime(&self) -> Option<Runtime> {
         self.runtime
@@ -262,6 +270,7 @@ impl Job {
             && self.activity == other.activity
             && self.parent == other.parent
             && self.parent_address == other.parent_address
+            && self.started_by_machine == other.started_by_machine
             && self.runtime == other.runtime
             && self.updated == other.updated
             && self.person_requests == other.person_requests
@@ -336,6 +345,7 @@ impl Job {
             activity,
             parent,
             parent_address: job.parent_address.clone(),
+            started_by_machine: job.started_by_machine.clone(),
             runtime: job
                 .child
                 .as_ref()

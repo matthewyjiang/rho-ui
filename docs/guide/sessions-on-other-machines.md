@@ -17,6 +17,8 @@ The session folds under its starter, as a [child session](./child-sessions) does
 - **Add the machine to Rho UI to open its sessions.** Without it, the starter's machine still lists each such session as last heard of, so the family stays whole, but Rho UI can't open it, and what it shows may be long over.
 - **One session, one row**, even when Rho UI reaches both machines.
 
+A session an outside agent started through a machine's MCP server, such as Grok or Claude Desktop calling `rho mcp serve` on node0, has no starter session. On node0 it folds under a row named for the token the agent called with, such as "grok via MCP". On the machine it runs on, it lists on its own, marked "from node0 · grok" in its row and its header, by the name node0's Rho gives itself.
+
 ## Hearing back
 
 The session on the other machine tells its starter how things went, as a child session on one machine does:

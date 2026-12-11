@@ -7,6 +7,11 @@
 //! with the rows of their own machine's daemon by address, the live row
 //! winning, and give a row of their own to a session no daemon rho-ui
 //! reaches lists, as one on a machine asleep or seen only through a link.
+//!
+//! An outside agent of a machine's, such as an MCP client of its `rho mcp
+//! serve`, starts sessions on linked machines with no session of its own:
+//! those fold under a row of their holder, the MCP server token it called
+//! with ([`Row::holder`]), one per token, which the list makes from them.
 
 use std::{
     cmp::Reverse,
@@ -18,18 +23,18 @@ use std::{
 use super::{Activity, Family, FamilyMarks, Parent, Row, SessionList, Shelf, UNTITLED};
 use crate::{Child, DaemonId, Kind, MachineId, SessionAddress, SessionKey};
 
-/// A session of another machine that a session of `parent`'s machine
-/// started, as that machine's daemon last heard of it
-/// ([`crate::RemoteSessionSummary`]), whether or not rho-ui reaches the
-/// session's own machine.
+/// A session of another machine that a session or an outside agent of the
+/// starting machine started, as that machine's daemon last heard of it
+/// ([`crate::RemoteSessionSummary`], [`crate::HolderRemoteSession`]),
+/// whether or not rho-ui reaches the session's own machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteSession {
     /// The session, on its machine.
     pub address: SessionAddress,
     /// What the starting machine calls the session's machine.
     pub machine: Arc<str>,
-    /// The session that started it.
-    pub parent: SessionKey,
+    /// Who on the starting machine started it.
+    pub by: StartedBy,
     /// Its workspace, on its machine.
     pub cwd: PathBuf,
     /// Index into the app's workspaces.
@@ -41,6 +46,32 @@ pub struct RemoteSession {
     /// Since when, in Unix seconds, the starting machine hears no more of
     /// it, as the two machines were unlinked; `None` while they are linked.
     pub detached_since: Option<i64>,
+}
+
+/// Where a session a linked machine started for an outside agent there came
+/// from ([`SessionList::origin`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    /// The machine that started it, as rho-ui knows it
+    /// ([`SessionList::machine_of`]).
+    pub machine: MachineId,
+    /// That machine's daemon.
+    pub daemon: DaemonId,
+    /// The name that daemon gave itself as rho-ui connected to it
+    /// ([`SessionList::name_daemon`]); `None` for one rho-ui hasn't reached.
+    pub name: Option<Arc<str>>,
+    /// The MCP server token the agent called with, if that machine named it.
+    pub via: Option<Arc<str>>,
+}
+
+/// Who on the starting machine started a session on another machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartedBy {
+    /// One of its sessions.
+    Session(SessionKey),
+    /// One of its outside agents, holding no session there: by the name of
+    /// the MCP server token it called with.
+    Holder(Arc<str>),
 }
 
 /// What the daemon of the session that started a row's session on another
@@ -68,6 +99,29 @@ impl SessionList {
             .get(daemon)
             .cloned()
             .unwrap_or_else(|| MachineId::linked(daemon))
+    }
+
+    /// Where `row`'s session came from, when a linked machine started it for
+    /// an outside agent there.
+    pub fn origin(&self, row: &Row) -> Option<Origin> {
+        let starter = row.started_by.as_ref()?;
+        Some(Origin {
+            machine: self.machine_of(&starter.machine),
+            daemon: starter.machine.clone(),
+            name: self.names.get(&starter.machine).cloned(),
+            via: starter.via.as_deref().map(Arc::from),
+        })
+    }
+
+    /// Records that daemon `daemon` named itself `name` as rho-ui
+    /// connected to it, which [`Self::origin`] names it by. Returns whether
+    /// that changed.
+    pub fn name_daemon(&mut self, daemon: &DaemonId, name: &str) -> bool {
+        if self.names.get(daemon).is_some_and(|known| **known == *name) {
+            return false;
+        }
+        self.names.insert(daemon.clone(), name.into());
+        true
     }
 
     /// The listed sessions on daemon `on`'s machine that sessions on daemon
@@ -161,11 +215,19 @@ impl SessionList {
     /// starter heard, newest among the saved rows: idle, as what a machine
     /// rho-ui doesn't reach was last heard doing may be long over. Two
     /// machines that are one daemon list it twice; it gets one row, as the
-    /// latest heard.
+    /// latest heard. Each holder that started any gets a row over them.
     pub(super) fn merge_remote(&mut self) {
-        self.rows.retain(|row| !row.only_heard());
+        self.rows
+            .retain(|row| !row.only_heard() && row.holder.is_none());
         for row in &mut self.rows {
             row.heard = None;
+            // Laid by the last merge: the holder may list it no more.
+            if row
+                .parent_id()
+                .is_some_and(|parent| self.held.contains(parent))
+            {
+                row.parent = None;
+            }
         }
         let rowed: HashMap<SessionKey, usize> = self
             .rows
@@ -174,15 +236,33 @@ impl SessionList {
             .map(|(ix, row)| (row.id.clone(), ix))
             .collect();
         let mut only = Vec::new();
+        let mut held: HashMap<SessionKey, Row> = HashMap::new();
         let mut placed = HashSet::new();
         // The latest heard first, which wins where two list it.
-        let mut remotes: Vec<&RemoteSession> = self.remote.values().flatten().collect();
-        remotes.sort_by_key(|remote| Reverse(remote.updated));
-        for remote in remotes {
+        let mut remotes: Vec<(&MachineId, &RemoteSession)> = self
+            .remote
+            .iter()
+            .flat_map(|(from, remote)| remote.iter().map(move |remote| (from, remote)))
+            .collect();
+        remotes.sort_by_key(|(_, remote)| Reverse(remote.updated));
+        for (from, remote) in remotes {
             let id = self.key(&remote.address);
             if !placed.insert(id.clone()) {
                 continue;
             }
+            let starter = match &remote.by {
+                StartedBy::Session(parent) => parent.clone(),
+                StartedBy::Holder(name) => {
+                    let key = holder_key(from, name);
+                    held.entry(key.clone())
+                        .or_insert_with(|| holder_row(key.clone(), name, remote));
+                    key
+                }
+            };
+            let parent = Parent {
+                id: starter,
+                child: Child::started(None),
+            };
             let mut heard = Heard {
                 machine: Arc::clone(&remote.machine),
                 detached_since: remote.detached_since,
@@ -191,43 +271,23 @@ impl SessionList {
             if let Some(&ix) = rowed.get(&id) {
                 let row = &mut self.rows[ix];
                 row.heard = Some(heard);
-                row.parent.get_or_insert_with(|| Parent {
-                    id: remote.parent.clone(),
-                    child: Child::started(None),
-                });
+                row.parent.get_or_insert(parent);
                 continue;
             }
             heard.only = true;
+            let element_id = format!("session-{id}").into();
             only.push(Row {
-                element_id: format!("session-{id}").into(),
-                parent: Some(Parent {
-                    id: remote.parent.clone(),
-                    child: Child::started(None),
-                }),
-                parent_address: None,
+                parent: Some(parent),
                 heard: Some(heard),
-                id,
                 title: remote.title.clone(),
-                placeholder: UNTITLED,
-                cwd: remote.cwd.clone(),
-                workspace: remote.workspace,
-                added: Vec::new(),
-                updated: remote.updated,
-                activity: Activity::Idle,
-                mark: None,
-                shelf: Shelf::Active,
-                saved: false,
-                pinned: None,
-                done: false,
-                watching: false,
-                family: Family::Top(FamilyMarks::default()),
-                apart: None,
-                kind: Kind::Session,
-                runtime: None,
-                asks: Vec::new(),
+                ..heard_row(id, element_id, remote)
             });
         }
-        for row in only {
+        self.held = held.keys().cloned().collect();
+        // In one order every rebuild, which ties in the list keep.
+        let mut held: Vec<Row> = held.into_values().collect();
+        held.sort_by(|a, b| (Reverse(a.updated), &a.id).cmp(&(Reverse(b.updated), &b.id)));
+        for row in only.into_iter().chain(held) {
             let at = self
                 .rows
                 .iter()
@@ -238,13 +298,64 @@ impl SessionList {
     }
 }
 
+/// The key of holder `name`'s row on machine `from`: no session's, as rho
+/// names a session by a UUID, which holds no colon.
+fn holder_key(from: &MachineId, name: &str) -> SessionKey {
+    SessionKey::new(from.clone(), format!("holder:{name}").as_str().into())
+}
+
+/// Row `key` of holder `name`, as `newest`, the latest heard of the
+/// sessions it started, dates it; it works in that one's workspace, for no
+/// project ([`Row::holder`]).
+fn holder_row(key: SessionKey, name: &Arc<str>, newest: &RemoteSession) -> Row {
+    let element_id = format!("holder-{}-{name}", key.machine).into();
+    Row {
+        title: Some(Arc::clone(name)),
+        holder: Some(Arc::clone(name)),
+        ..heard_row(key, element_id, newest)
+    }
+}
+
+/// Row `id`, `element_id`, of what the starting machine last heard of
+/// `remote`: idle, unsaved, so it offers no move, untitled and under none.
+fn heard_row(id: SessionKey, element_id: Arc<str>, remote: &RemoteSession) -> Row {
+    Row {
+        element_id,
+        parent: None,
+        parent_address: None,
+        started_by: None,
+        holder: None,
+        heard: None,
+        id,
+        title: None,
+        placeholder: UNTITLED,
+        cwd: remote.cwd.clone(),
+        workspace: remote.workspace,
+        added: Vec::new(),
+        updated: remote.updated,
+        activity: Activity::Idle,
+        mark: None,
+        shelf: Shelf::Active,
+        saved: false,
+        pinned: None,
+        done: false,
+        watching: false,
+        family: Family::Top(FamilyMarks::default()),
+        apart: None,
+        kind: Kind::Session,
+        runtime: None,
+        asks: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::session_list::{
         tests::{rebuild, saved, shown},
-        SavedSession,
+        Filter, SavedSession,
     };
+    use crate::MachineStarter;
 
     /// The workstation, where the lead runs, and the mac, where it started
     /// a worker.
@@ -290,7 +401,7 @@ mod tests {
         RemoteSession {
             address: SessionAddress::new(daemon(2), rho_protocol::SessionId::new("worker")),
             machine: "mac".into(),
-            parent: on(&workstation(), "lead"),
+            by: StartedBy::Session(on(&workstation(), "lead")),
             cwd: PathBuf::from("/Users/m/app"),
             workspace: 0,
             title: Some("Swift build".into()),
@@ -481,5 +592,109 @@ mod tests {
             list.row(&unknown).is_none(),
             "the lead's daemon lists it no more"
         );
+    }
+
+    /// What the workstation's daemon last heard of session `id` on the mac,
+    /// which its outside agent calling with token "grok" started there.
+    fn held(id: &str, title: &str, updated: i64) -> RemoteSession {
+        RemoteSession {
+            address: SessionAddress::new(daemon(2), rho_protocol::SessionId::new(id)),
+            machine: "mac".into(),
+            by: StartedBy::Holder("grok".into()),
+            cwd: PathBuf::from("/Users/m/app"),
+            workspace: 0,
+            title: Some(title.into()),
+            updated,
+            detached_since: None,
+        }
+    }
+
+    /// Session `id` as the mac's own daemon lists it: the workstation
+    /// started it for its outside agent with token "grok".
+    fn started_for_grok(id: &str, title: &str, updated: i64) -> SavedSession {
+        SavedSession {
+            id: on(&mac(), id),
+            started_by: Some(MachineStarter::new(daemon(1), Some("grok".into()))),
+            ..saved(id, Some(title), updated)
+        }
+    }
+
+    /// The sessions an outside agent of the workstation's started on the
+    /// mac fold under one row of its token, which is no session: nothing
+    /// lists it as one, so nothing asks a daemon of it. A session the mac's
+    /// own daemon lists too is its row, the live one, under the holder:
+    /// one row, never two. Once the workstation's daemon lists the holder's
+    /// sessions no more, the mac's row stands on its own again.
+    #[test]
+    fn an_outside_agents_sessions_fold_under_its_holder() {
+        let mut list = SessionList::default();
+        list.set_daemon(&workstation(), Some(&daemon(1)));
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        list.set_saved(&mac(), vec![started_for_grok("w1", "Run the e2e", 20)]);
+        list.set_remote(
+            &workstation(),
+            vec![held("w1", "e2e", 18), held("w2", "Bump deps", 15)],
+        );
+        rebuild(&mut list, 30);
+        assert_eq!(shown(&list), ["@ grok", "› 2 agents"]);
+
+        list.toggle_fold(&holder_key(&workstation(), "grok"));
+        rebuild(&mut list, 30);
+        assert_eq!(
+            shown(&list),
+            ["@ grok", "⌄ 2 agents", "  Run the e2e", "  Bump deps"],
+            "the mac's own row, with its own title, and one only heard of"
+        );
+        let ids: Vec<&SessionKey> = list.rows().map(|row| &row.id).collect();
+        assert_eq!(ids.len(), 2, "the holder is no session: {ids:?}");
+        assert!(list.row(&holder_key(&workstation(), "grok")).is_none());
+        let w1 = list.row(&on(&mac(), "w1")).expect("listed");
+        assert_eq!(w1.parent_id(), Some(&holder_key(&workstation(), "grok")));
+
+        // As the app hears a listing: the workstation's sessions, then
+        // what they and its agents started elsewhere.
+        list.set_saved(&workstation(), Vec::new());
+        list.set_remote(&workstation(), Vec::new());
+        rebuild(&mut list, 30);
+        assert_eq!(shown(&list), ["Run the e2e"]);
+        let w1 = list.row(&on(&mac(), "w1")).expect("listed");
+        let origin = Origin {
+            machine: workstation(),
+            daemon: daemon(1),
+            name: None,
+            via: Some("grok".into()),
+        };
+        assert!(w1.parent.is_none(), "under no holder");
+        assert_eq!(list.origin(w1), Some(origin));
+
+        // Named as its daemon named itself, once rho-ui reaches it.
+        assert!(list.name_daemon(&daemon(1), "node0"));
+        assert!(!list.name_daemon(&daemon(1), "node0"));
+        let w1 = list.row(&on(&mac(), "w1")).expect("listed");
+        let name = list.origin(w1).and_then(|origin| origin.name);
+        assert_eq!(name.as_deref(), Some("node0"));
+    }
+
+    /// A holder shows only for its sessions the filter shows: hiding its
+    /// own machine holds it open for them, and hiding theirs hides it.
+    #[test]
+    fn a_holder_shows_for_the_sessions_the_filter_shows() {
+        let mut list = SessionList::default();
+        list.set_daemon(&workstation(), Some(&daemon(1)));
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        list.set_saved(&mac(), vec![started_for_grok("w1", "Run the e2e", 20)]);
+        list.set_remote(&workstation(), vec![held("w1", "e2e", 18)]);
+
+        let mut filter = Filter::default();
+        filter.toggle_machine(&workstation());
+        list.set_filter(filter.clone());
+        rebuild(&mut list, 30);
+        assert_eq!(shown(&list), ["@ grok", "• 1 agents", "  Run the e2e"]);
+
+        filter.toggle_machine(&workstation());
+        filter.toggle_machine(&mac());
+        list.set_filter(filter);
+        rebuild(&mut list, 30);
+        assert!(shown(&list).is_empty(), "{:?}", shown(&list));
     }
 }

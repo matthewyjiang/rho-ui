@@ -1,10 +1,15 @@
 //! The sessions a session started under its row: the fold line that counts
 //! them and a row for each. Its subagents show only in its Agents tab,
-//! which draws their rows with the same parts.
+//! which draws their rows with the same parts. A holder's sessions get a
+//! second line, for the machine each runs on.
+
+use std::iter;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Size, Theme};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Size, Theme,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, relative, rems, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement,
@@ -13,8 +18,8 @@ use gpui_kit::{
 use rho_ui_core::{Child, ChildRole, Runtime};
 
 use super::{
-    status, Clock, Indent, SidebarView, FOLD_REMS, GUTTER_REMS, NEST_REMS, SHELVED_PAD_REMS,
-    SHELVED_ROW_REMS,
+    status, Clock, Indent, SidebarView, FOLD_REMS, GUTTER_REMS, LINE_REMS, NEST_REMS,
+    SHELVED_PAD_REMS, SHELVED_ROW_REMS, TITLE_REMS,
 };
 use crate::design::{self, space};
 use crate::logos;
@@ -26,6 +31,18 @@ const ASKING_SHARE: f32 = 0.4;
 
 /// A child's row: one line, as tall as a shelved row.
 pub(super) const CHILD_ROW_REMS: f32 = SHELVED_ROW_REMS;
+
+/// A holder's session's row: a child's, and a line for its machine.
+pub(super) const HELD_ROW_REMS: f32 = CHILD_ROW_REMS + LINE_REMS;
+
+/// Where a child's row sits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Under {
+    /// Under the session that started it.
+    Session,
+    /// Under the holder whose outside agent started it.
+    Holder,
+}
 
 /// The most the agent a child's row names takes of it, cut past that: a
 /// definition's name can be as long as a title. 5 rem holds "explorer"
@@ -39,10 +56,15 @@ impl SidebarView {
     /// last in a narrow row ([`design::title_and_marks`]), its PR, and its
     /// status at the right, which hovering swaps for Settle, or Restore
     /// once it is away from the fold ([`Row::away`]), muted as a shelved
-    /// row is. Renaming it, the box takes all but the glyph.
+    /// row is. Renaming it, the box takes all but the glyph. Under a
+    /// session it says the machine it runs on in a pill on that line
+    /// ([`Self::machine_pill`]); under a holder, in a machine tag on a
+    /// line of its own under the title, which keeps the line whole
+    /// ([`Self::held_tag`]).
     pub(super) fn render_child(
         &self,
         row: &Row,
+        under: Under,
         clock: Clock,
         view: &WeakEntity<Self>,
         cx: &Context<'_, Self>,
@@ -55,22 +77,18 @@ impl SidebarView {
             .flatten()
             .unwrap_or_else(|| status(row, self.asked(row), clock, theme));
         let away = row.away();
+        let (height, pill, tag) = match under {
+            Under::Session => (CHILD_ROW_REMS, self.machine_pill(row, cx), None),
+            Under::Holder => (HELD_ROW_REMS, None, self.held_tag(row, cx)),
+        };
         // Only a row with a parent folds under one.
         let Some(Parent { child, .. }) = &row.parent else {
-            return div().h(rems(CHILD_ROW_REMS)).into_any_element();
+            return div().h(rems(height)).into_any_element();
         };
         let glyph = ends_mark(&row.element_id, child.role(), theme).mr(space::PART);
-        let inner = h_flex()
-            .id(SharedString::from(&row.element_id))
-            .test_support()
-            // The lead stands apart from the title; the marks and state
-            // sit close, so a narrow row keeps its title.
-            .gap(space::PART)
-            .py(rems(SHELVED_PAD_REMS))
-            .child(glyph);
         // Renaming, the box takes the line.
-        let inner = if let Some(rename) = self.rename_box(row, cx) {
-            inner.child(rename)
+        let line: Vec<AnyElement> = if let Some(rename) = self.rename_box(row, cx) {
+            vec![rename.into_any_element()]
         } else {
             let title = div()
                 .id(SharedString::from(format!("{}-title", row.element_id)))
@@ -91,37 +109,55 @@ impl SidebarView {
                     .child(state_icon(&mark, theme))
             });
             // "Asking" and a starter's title, often long, gives way to the
-            // child's own title: at most two fifths of the row, so the title
-            // keeps more than it after the glyph and gaps.
+            // child's own title: at most two fifths of its line, so the
+            // title keeps more than it after the glyph and gaps.
             let asking = !state.hovered && row.status() == Some(Status::Asking);
-            inner
-                .child(design::title_and_marks(title, marks))
-                .children(self.machine_pill(row, cx))
-                .children(pr)
-                .child(
-                    div()
-                        .map(|this| {
-                            if asking {
-                                this.flex().min_w_0().max_w(relative(ASKING_SHARE))
-                            } else {
-                                this.flex_shrink_0()
-                            }
-                        })
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(right),
-                )
+            let right = div()
+                .map(|this| {
+                    if asking {
+                        this.flex().min_w_0().max_w(relative(ASKING_SHARE))
+                    } else {
+                        this.flex_shrink_0()
+                    }
+                })
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(right);
+            iter::once(design::title_and_marks(title, marks).into_any_element())
+                .chain(pill)
+                .chain(pr.map(IntoElement::into_any_element))
+                .chain(iter::once(right.into_any_element()))
+                .collect()
         };
-        Self::row_frame(
-            rems(CHILD_ROW_REMS),
-            row,
-            Indent::Family,
-            state,
-            inner,
-            view,
-            cx,
-        )
-        .into_any_element()
+        // The lead stands apart from the title; the marks and state sit
+        // close, so a narrow row keeps its title.
+        let inner = h_flex()
+            .id(SharedString::from(&row.element_id))
+            .test_support()
+            .gap(space::PART)
+            .py(rems(SHELVED_PAD_REMS));
+        let inner = match under {
+            Under::Session => inner.child(glyph).children(line),
+            // The glyph stays by the title; the tag lines up under it.
+            Under::Holder => inner
+                .items_start()
+                .child(h_flex().h(rems(TITLE_REMS)).child(glyph))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            h_flex()
+                                .h(rems(TITLE_REMS))
+                                .min_w_0()
+                                .gap(space::PART)
+                                .children(line),
+                        )
+                        .child(h_flex().h(rems(LINE_REMS)).min_w_0().children(tag)),
+                ),
+        };
+        Self::row_frame(rems(height), row, Indent::Family, state, inner, view, cx)
+            .into_any_element()
     }
 
     /// "⌄ 5 agents · 1 needs you · 2 working": the line under a session

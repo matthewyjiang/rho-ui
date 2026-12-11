@@ -37,16 +37,17 @@ use rho_protocol::{
     methods, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo, ConfigGetParams,
     ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams, ConfigSetParams,
     ConfigWriter, DaemonFeature, DaemonIdentity, DaemonNotification, DeleteWork, DetachReason,
-    ErrorCode, FrameError, HandshakeOptions, HelloResponse, IdempotencyKey, IdleWake,
-    JobChangedParams, LoginId, LoginOutcome, LoginPrompt, ModelListParams, Notifications,
-    RemoteSessionSummary, ReplayWindow, RestartParams, SessionAddress, SessionAnswerParams,
-    SessionAttachParams, SessionAttachQuery, SessionBackgroundEndedParams,
-    SessionBackgroundEndedResponse, SessionBackgroundStopParams, SessionCancelParams,
-    SessionChange, SessionConfigureParams, SessionDeleteParams, SessionDetachParams,
-    SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams, SessionNewQuery,
-    SessionObserveParams, SessionObserveQuery, SessionPromptParams, SessionRenameParams,
-    SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams, SessionUnsteerParams,
-    SettingChange, SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    ErrorCode, FrameError, HandshakeOptions, HelloResponse, HolderRemoteSession, IdempotencyKey,
+    IdleWake, JobChangedParams, LoginId, LoginOutcome, LoginPrompt, MachineStarter,
+    ModelListParams, Notifications, RemoteSessionSummary, ReplayWindow, RestartParams,
+    SessionAddress, SessionAnswerParams, SessionAttachParams, SessionAttachQuery,
+    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundStopParams,
+    SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
+    SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
+    SessionNewQuery, SessionObserveParams, SessionObserveQuery, SessionPromptParams,
+    SessionRenameParams, SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams,
+    SessionUnsteerParams, SettingChange, SignIn, StatusParams, StopParams, TurnOutcome,
+    UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -527,6 +528,10 @@ pub struct SessionListing {
     /// last heard of them, whether or not those machines are reachable.
     /// Empty from a rho before 3.16.
     pub remote: Vec<RemoteSessionSummary>,
+    /// The sessions its outside agents, such as an MCP client of its
+    /// `rho mcp serve`, started on linked machines, as the daemon last
+    /// heard of them. Empty from a rho before 3.18.
+    pub by_holder: Vec<HolderRemoteSession>,
 }
 
 /// A saved session, as [`Daemon::list_sessions`] lists it: from
@@ -542,6 +547,7 @@ pub struct SessionSummary {
     agent: Option<String>,
     parent: Option<SessionId>,
     parent_address: Option<SessionAddress>,
+    started_by_machine: Option<MachineStarter>,
     mark: Option<SessionMark>,
     runtime: Option<Runtime>,
 }
@@ -558,6 +564,7 @@ impl SessionSummary {
             agent: None,
             parent: None,
             parent_address: None,
+            started_by_machine: None,
             mark: None,
             runtime: None,
         }
@@ -569,6 +576,7 @@ impl SessionSummary {
             agent: session.agent,
             parent: session.parent.map(SessionId::from),
             parent_address: session.parent_address,
+            started_by_machine: session.started_by_machine,
             mark: session.mark.as_ref().and_then(SessionMark::from_wire),
             runtime: session.engine.and_then(Runtime::from_wire),
             ..Self::from_wire(session.summary)
@@ -622,6 +630,14 @@ impl SessionSummary {
     /// is then `None`. `None` from a rho before 3.16.
     pub fn parent_address(&self) -> Option<&SessionAddress> {
         self.parent_address.as_ref()
+    }
+
+    /// The linked machine that started this one for an outside agent there,
+    /// with no session of its own, while the daemon's job for it says;
+    /// [`Self::parent`] and [`Self::parent_address`] are then `None`.
+    /// `None` from a rho before 3.18.
+    pub fn started_by_machine(&self) -> Option<&MachineStarter> {
+        self.started_by_machine.as_ref()
     }
 
     /// How the user marked the session, as its daemon keeps it; `None`
@@ -1374,8 +1390,12 @@ impl Daemon {
             let detailed = self
                 .list_pages::<methods::SessionListDetailed>(|page| {
                     let sessions = page.sessions.into_iter();
-                    let sessions = sessions.map(SessionSummary::from_detailed).collect();
-                    (sessions, page.remote, page.next_cursor)
+                    let listing = SessionListing {
+                        sessions: sessions.map(SessionSummary::from_detailed).collect(),
+                        remote: page.remote,
+                        by_holder: page.remote_by_holder,
+                    };
+                    (listing, page.next_cursor)
                 })
                 .await;
             match detailed {
@@ -1388,28 +1408,26 @@ impl Daemon {
         let listing = self
             .list_pages::<methods::SessionList>(|page| {
                 let sessions = page.sessions.into_iter();
-                let sessions = sessions.map(SessionSummary::from_wire).collect();
-                (sessions, Vec::new(), page.next_cursor)
+                let listing = SessionListing {
+                    sessions: sessions.map(SessionSummary::from_wire).collect(),
+                    ..SessionListing::default()
+                };
+                (listing, page.next_cursor)
             })
             .await?;
         Ok(listing)
     }
 
     /// Every page of the session list method `M`, from the first, each read
-    /// by `read` into its sessions, the remote sessions it lists (on the
-    /// first page alone) and the next page's cursor; newest first, each
-    /// session once. A session saved while the pages are read moves ahead
-    /// of the cursor, onto the first page, so no later page lists it: with
-    /// more than one page, the first is read again, and its rows win.
+    /// by `read` into its sessions, with the sessions started elsewhere that
+    /// it lists (on the first page alone), and the next page's cursor;
+    /// newest first, each session once. A session saved while the pages are
+    /// read moves ahead of the cursor, onto the first page, so no later page
+    /// lists it: with more than one page, the first is read again, and its
+    /// rows win.
     async fn list_pages<M>(
         &self,
-        read: impl Fn(
-            M::Result,
-        ) -> (
-            Vec<SessionSummary>,
-            Vec<RemoteSessionSummary>,
-            Option<String>,
-        ),
+        read: impl Fn(M::Result) -> (SessionListing, Option<String>),
     ) -> Result<SessionListing, ClientError>
     where
         M: methods::Method<Params = SessionListParams>,
@@ -1422,24 +1440,26 @@ impl Daemon {
             };
             Ok::<_, ClientError>(read(self.client.request::<M>(&params).await?))
         };
-        let (mut sessions, remote, mut next) = page(None).await?;
+        let (listing, mut next) = page(None).await?;
         if next.is_none() {
-            return Ok(SessionListing { sessions, remote });
+            return Ok(listing);
         }
+        let mut sessions = listing.sessions;
         while let Some(cursor) = next {
-            let (more, _, after) = page(Some(cursor)).await?;
-            sessions.extend(more);
+            let (more, after) = page(Some(cursor)).await?;
+            sessions.extend(more.sessions);
             next = after;
         }
-        let (first, remote, _) = page(None).await?;
+        let (first, _) = page(None).await?;
         let mut listed = HashSet::new();
         let mut sessions: Vec<_> = first
+            .sessions
             .into_iter()
             .chain(sessions)
             .filter(|session| listed.insert(session.id.clone()))
             .collect();
         sessions.sort_by_key(|session| Reverse(session.updated_at));
-        Ok(SessionListing { sessions, remote })
+        Ok(SessionListing { sessions, ..first })
     }
 
     /// What the daemon is doing now: what stopping or restarting it would

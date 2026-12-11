@@ -120,9 +120,9 @@ use crate::{
     rail,
     rho_settings::RhoSettings,
     right_panel::{PanelRequest, Surface, Visibility},
-    session_list::{Activity, LiveSession, NEW_SESSION, UNTITLED},
+    session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
     session_settings::{Availability, RefusedHandoff, Scope, SessionSettings, SettingsEvent, Turn},
-    sidebar::SidebarView,
+    sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
     surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
@@ -314,6 +314,10 @@ pub(crate) struct SessionView {
     /// Whether the sidebar lists a child of the session, which the ⋯ menu
     /// offers Agents for; see [`Self::sync_children`].
     has_children: bool,
+    /// The linked machine that started the session for an outside agent
+    /// there, with the MCP server token it called with, as the sidebar's
+    /// row says; see [`Self::sync_origin`].
+    origin: Option<Origin>,
     /// The oldest open request, while there is one, and its events.
     card: Option<(Entity<InputCard>, Subscription)>,
     /// How tall the view was drawn last, which caps the card's height.
@@ -485,6 +489,7 @@ impl SessionView {
             machines: machines.clone(),
             session_list: None,
             has_children: false,
+            origin: None,
             card: None,
             height: Pixels::ZERO,
             outgoing: None,
@@ -761,11 +766,13 @@ impl SessionView {
             this.sync_sessions(cx);
             this.sync_runtime(cx);
             this.sync_children(cx);
+            this.sync_origin(cx);
         });
         self.session_list = Some((sidebar, sync));
         self.sync_sessions(cx);
         self.sync_runtime(cx);
         self.sync_children(cx);
+        self.sync_origin(cx);
         self
     }
 
@@ -3031,9 +3038,45 @@ impl SessionView {
             .into_iter()
             .collect();
         tools.push(self.render_header_menu(cx));
-        bar.mark(self.render_pr_mark(cx).map(IntoElement::into_any_element))
-            .tools(tools)
-            .fit(self.title_fit.clone())
+        let marks: Vec<AnyElement> = self
+            .render_origin(cx)
+            .into_iter()
+            .chain(self.render_pr_mark(cx).map(IntoElement::into_any_element))
+            .collect();
+        let mark = (!marks.is_empty()).then(|| {
+            h_flex()
+                .gap(space::SIBLING)
+                .children(marks)
+                .into_any_element()
+        });
+        bar.mark(mark).tools(tools).fit(self.title_fit.clone())
+    }
+
+    /// "from node0 · grok": the machine tag of a session a linked machine
+    /// started for an outside agent there ([`Self::origin`],
+    /// [`origin_tag`]), whole, as the PR pill beside it is.
+    fn render_origin(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let origin = self.origin.as_ref()?;
+        let machines = self.machines.read(cx);
+        let tag = origin_tag("title-from".into(), origin, machines, cx.theme());
+        Some(tag.flex_shrink_0().into_any_element())
+    }
+
+    /// Notes the linked machine that started the session for an outside
+    /// agent there, as its sidebar row says while it folds under nothing,
+    /// redrawing only when that changed, as [`Self::sync_children`] does.
+    fn sync_origin(&mut self, cx: &mut Context<'_, Self>) {
+        let Some((sidebar, _)) = &self.session_list else {
+            return;
+        };
+        let sidebar = sidebar.read(cx);
+        let origin = sidebar
+            .row(&self.key())
+            .and_then(|row| sidebar.list().origin(row));
+        if origin != self.origin {
+            self.origin = origin;
+            cx.notify();
+        }
     }
 
     /// The message held for when the turn ends, with a button to take it

@@ -29,8 +29,8 @@ use std::{
 use web_time::Instant;
 
 use crate::{
-    Child, DaemonId, InputRequest, JobActivity, Kind, MachineId, Place, QueuePlace, RunEnd,
-    Runtime, SessionAddress, SessionKey, SessionMark, SessionSeen,
+    Child, DaemonId, InputRequest, JobActivity, Kind, MachineId, MachineStarter, Place, QueuePlace,
+    RunEnd, Runtime, SessionAddress, SessionKey, SessionMark, SessionSeen,
 };
 
 mod family;
@@ -44,7 +44,7 @@ use family::{Families, OnScreen};
 pub use lead_tree::{
     AskLine, DoneLine, LeadTree, Phase, PrState, Progress, Rollup, Stream, StreamKind,
 };
-pub use remote::{Heard, RemoteSession};
+pub use remote::{Heard, Origin, RemoteSession, StartedBy};
 use seen::Seen;
 use shelf::Shelf;
 
@@ -120,6 +120,10 @@ pub struct SavedSession {
     /// The session of another machine that started it, as the daemon's
     /// list says; `parent` is then `None`.
     pub parent_address: Option<SessionAddress>,
+    /// The linked machine that started it for an outside agent there, as
+    /// the daemon's list says; `parent` and `parent_address` are then
+    /// `None`.
+    pub started_by: Option<MachineStarter>,
     /// By the agent the daemon's list says it runs as; a plain session's
     /// when it doesn't say.
     pub kind: Kind,
@@ -181,6 +185,9 @@ pub struct JobSession {
     /// The session of another machine that started it, as the daemon's
     /// jobs say; `parent` is then `None`.
     pub parent_address: Option<SessionAddress>,
+    /// The linked machine that started it for an outside agent there, as
+    /// the daemon's jobs say; `parent` and `parent_address` are then `None`.
+    pub started_by: Option<MachineStarter>,
     /// What runs its turns, from a daemon that says (rho 3.10).
     pub runtime: Option<Runtime>,
     /// When its state last changed, in Unix seconds, which dates a row the
@@ -257,6 +264,7 @@ struct JobClock {
     activity: Activity,
     parent: Option<SessionKey>,
     parent_address: Option<SessionAddress>,
+    started_by: Option<MachineStarter>,
     runtime: Option<Runtime>,
     asks: Vec<InputRequest>,
 }
@@ -341,6 +349,18 @@ pub struct Row {
     /// What the starting machine's daemon says of it, for a session another
     /// machine's started. As of the last rebuild.
     pub heard: Option<Heard>,
+    /// The linked machine that started it for an outside agent there, with
+    /// no session of its own, as its own machine's daemon says: it has no
+    /// [`Self::parent`] then, unless rho-ui reaches that machine too, whose
+    /// daemon lists it under its holder ([`Self::holder`]). Read through
+    /// [`SessionList::origin`].
+    started_by: Option<MachineStarter>,
+    /// Set on the row of an outside agent of a machine's, such as an MCP
+    /// client, that started sessions on linked machines, which fold under
+    /// it ([`SessionList::set_remote`]): the name of the MCP server token it
+    /// called with. Such a row is no session: [`SessionList::rows`] and
+    /// [`SessionList::row`] pass it by, and nothing of it reaches a daemon.
+    holder: Option<Arc<str>>,
 }
 
 /// The session a row's session folds under, and what it is to that one:
@@ -361,6 +381,8 @@ impl Row {
         Self {
             element_id: format!("session-{}", job.id).into(),
             parent_address: job.parent_address,
+            started_by: job.started_by,
+            holder: None,
             heard: None,
             asks: job.asks,
             id: job.id,
@@ -383,6 +405,12 @@ impl Row {
             kind: Kind::Session,
             runtime: job.runtime,
         }
+    }
+
+    /// The name of the outside agent's MCP server token, for the row of a
+    /// holder ([`Self::holder`]); `None` for a session's row.
+    pub fn holder(&self) -> Option<&str> {
+        self.holder.as_deref()
     }
 
     /// Whether only the daemon of the machine that started it lists it
@@ -585,6 +613,13 @@ pub enum Item {
     LeadDone(DoneLine),
     /// The end of a lead's card, under its tree.
     LeadEnd,
+    /// A session under a holder's fold on the active shelf, on two lines:
+    /// a child's, then the machine it runs on. An index into the rows.
+    Held(usize),
+    /// The row of an outside agent of a machine's that started sessions on
+    /// linked machines, over them as a session is over those it started,
+    /// on any shelf ([`Row::holder`]). An index into the rows.
+    Holder(usize),
 }
 
 /// The header over the active leads: how many there are, how many of
@@ -605,9 +640,12 @@ pub struct LeadsLine {
 }
 
 impl Item {
-    /// Row `ix`, as `shelf` draws it.
-    fn row(shelf: Shelf, ix: usize) -> Self {
-        match shelf {
+    /// Top row `ix`, `row`, as its shelf draws it.
+    fn top(ix: usize, row: &Row) -> Self {
+        if row.holder.is_some() {
+            return Item::Holder(ix);
+        }
+        match row.shelf {
             Shelf::Active => Item::Session(ix),
             Shelf::Snoozed | Shelf::Settled => Item::Shelved(ix),
         }
@@ -665,6 +703,12 @@ pub struct SessionList {
     /// The sessions each machine's sessions started on other machines, as
     /// its daemon last listed them ([`Self::set_remote`]).
     remote: HashMap<MachineId, Vec<RemoteSession>>,
+    /// The name each daemon rho-ui reaches gave itself
+    /// ([`Self::name_daemon`]).
+    names: HashMap<DaemonId, Arc<str>>,
+    /// The holders' rows the last rebuild made, whose sessions it laid
+    /// under them; other setters may have dropped the rows since.
+    held: HashSet<SessionKey>,
 }
 
 /// What an open session's view last said of it, and its added directories'
@@ -764,6 +808,8 @@ impl SessionList {
             self.rows.push(Row {
                 asks,
                 parent_address: session.parent_address,
+                started_by: session.started_by,
+                holder: None,
                 heard: None,
                 kind: live.and_then(|live| live.kind).unwrap_or(session.kind),
                 runtime: live.and_then(|live| live.runtime).or(session.runtime),
@@ -838,6 +884,8 @@ impl SessionList {
                     element_id: format!("session-{}", live.id).into(),
                     parent: self.parent(&live.id, None, None, None),
                     parent_address: None,
+                    started_by: None,
+                    holder: None,
                     heard: None,
                     asks: self.job_asks(&live.id),
                     family: Family::Top(FamilyMarks::default()),
@@ -974,6 +1022,7 @@ impl SessionList {
                 activity: began(job),
                 parent: job.parent.clone(),
                 parent_address: job.parent_address.clone(),
+                started_by: job.started_by.clone(),
                 runtime: job.runtime,
                 asks: job.asks.clone(),
             };
@@ -1009,10 +1058,12 @@ impl SessionList {
             };
             let runtime = job.and_then(|job| job.runtime);
             let asks = job.map_or_default(|job| job.asks.clone());
+            let started_by = job.and_then(|job| job.started_by.clone());
             let row = &mut self.rows[ix];
             row.asks = asks;
             row.parent = parent;
             row.runtime = row.runtime.or(runtime);
+            row.started_by = row.started_by.take().or(started_by);
             let activity = self.activity(&self.rows[ix].id);
             // As in `set_live`: a turn that just ended is new activity,
             // before the daemon's list dates the session by it.
@@ -1231,11 +1282,12 @@ impl SessionList {
             .rows
             .iter()
             .map(|row| {
+                // A holder works in no project of its own.
                 let sifted = Sifted {
                     machine: &row.id.machine,
                     kind: row.kind,
                     title: row.title.as_deref(),
-                    own: Some(row.workspace),
+                    own: row.holder.is_none().then_some(row.workspace),
                     added: &row.added,
                 };
                 self.sift(&sifted, &named)
@@ -1260,10 +1312,18 @@ impl SessionList {
                 .map(|(ix, _)| Item::Draft(ix)),
         );
         // A family shows when its starter passes the filter and the search,
-        // or when any session under it shows. Worked out up front, as the
-        // loop below folds emptied shelves.
+        // or when any session under it shows; a holder's only for its
+        // sessions, settled ones too. Worked out up front, as the loop below
+        // folds emptied shelves.
         let visible: Vec<bool> = (0..self.rows.len())
-            .map(|ix| passes[ix].both() || !self.under(&families, ix, &passes).0.is_empty())
+            .map(|ix| {
+                if self.rows[ix].holder.is_some() {
+                    let (drawn, away) = self.under(&families, ix, &passes);
+                    !drawn.is_empty() || !away.is_empty()
+                } else {
+                    passes[ix].both() || !self.under(&families, ix, &passes).0.is_empty()
+                }
+            })
             .collect();
         let mut counts = [0; 3];
         for shelf in [Shelf::Active, Shelf::Snoozed, Shelf::Settled] {
@@ -1305,7 +1365,7 @@ impl SessionList {
             }
             let limit = self.limit(shelf);
             for &(ix, _) in shown.iter().take(limit) {
-                items.push(Item::row(shelf, ix));
+                items.push(Item::top(ix, &self.rows[ix]));
                 self.push_family(&mut items, &families, ix, &passes);
             }
             if count > limit {
@@ -1507,7 +1567,9 @@ impl SessionList {
 
     /// Session `id`'s row, if it is listed.
     pub fn row(&self, id: &SessionKey) -> Option<&Row> {
-        self.rows.iter().find(|row| row.id == *id)
+        self.rows
+            .iter()
+            .find(|row| row.id == *id && row.holder.is_none())
     }
 
     /// Where session `id`'s own row is, which its daemon's listings, live
@@ -1521,9 +1583,12 @@ impl SessionList {
 
     /// Every listed session, whatever the search and the filter show: all
     /// but the subagents it hides ([`Family::Hidden`]), which nothing
-    /// counts, notifies of or asks pull requests for.
+    /// counts, notifies of or asks pull requests for, and the holders'
+    /// rows, which are no sessions ([`Row::holder`]).
     pub fn rows(&self) -> impl Iterator<Item = &Row> {
-        self.rows.iter().filter(|row| row.listed())
+        self.rows
+            .iter()
+            .filter(|row| row.listed() && row.holder.is_none())
     }
 
     /// How many families of sessions, on any shelf, work in each project
@@ -1539,8 +1604,9 @@ impl SessionList {
         let mut in_project: HashSet<(Place, usize)> = HashSet::new();
         let mut on_machine: HashSet<(&MachineId, usize)> = HashSet::new();
         // A subagent shows nowhere in the list, so it brings its family into
-        // no project.
-        let shown = |row: &&Row| row.listed() && !row.is_delegated();
+        // no project; nor does a holder, which runs nowhere: its sessions
+        // bring its family into theirs.
+        let shown = |row: &&Row| row.listed() && !row.is_delegated() && row.holder.is_none();
         for (ix, row) in self.rows.iter().enumerate().filter(|(_, row)| shown(row)) {
             let top = families.starter(ix).unwrap_or(ix);
             let machine = &row.id.machine;
@@ -1795,6 +1861,7 @@ mod tests {
             added: Vec::new(),
             parent: None,
             parent_address: None,
+            started_by: None,
             kind: Kind::Session,
             runtime: None,
         }
@@ -1831,7 +1898,12 @@ mod tests {
                 }
                 Item::Stream(ix) => format!("= {}", list.row_at(list.stream_at(ix).row).title()),
                 Item::LeadEnd => "--".to_owned(),
-                Item::Session(ix) | Item::Shelved(ix) | Item::Child(ix) | Item::Lead(ix) => {
+                Item::Holder(ix) => format!("@ {}", list.row_at(ix).title()),
+                Item::Session(ix)
+                | Item::Shelved(ix)
+                | Item::Child(ix)
+                | Item::Held(ix)
+                | Item::Lead(ix) => {
                     let row = list.row_at(ix);
                     match row.family {
                         Family::Top(_) | Family::Hidden => row.title().to_string(),
@@ -1923,6 +1995,7 @@ mod tests {
             workspace: 0,
             parent: None,
             parent_address: None,
+            started_by: None,
             runtime: None,
             updated: 0,
             asks: Vec::new(),
@@ -2451,6 +2524,7 @@ mod tests {
             added: Vec::new(),
             parent: None,
             parent_address: None,
+            started_by: None,
             kind: Kind::Session,
             runtime: None,
             agent: None,

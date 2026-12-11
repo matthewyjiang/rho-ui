@@ -69,7 +69,7 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    Child, DaemonId, Job, Kind, NewSessionMark, RunEnd, Runtime, SessionId, SessionListing,
+    Child, DaemonIdentity, Job, Kind, NewSessionMark, RunEnd, Runtime, SessionId, SessionListing,
     SessionMark, SessionSeen,
 };
 
@@ -89,7 +89,7 @@ use crate::{
     rho_install::{render_install, Installs},
     session_list::{
         DraftRow, Family, Fold, Item, JobSession, LeadsLine, LiveSession, Named, RemoteSession,
-        Row, SavedSession, SessionList, Status, SHELF_PAGE,
+        Row, SavedSession, SessionList, StartedBy, Status, SHELF_PAGE,
     },
     settings::{self, Settings},
     shelf::{self, Shelf},
@@ -150,9 +150,12 @@ fn top_row() -> Rems {
 }
 
 mod children;
+use children::Under;
 pub(crate) use children::{child_marks, ends_mark, tally_words};
 mod elsewhere;
+pub(crate) use elsewhere::origin_tag;
 mod filter;
+mod holder;
 mod lead_card;
 pub(crate) use lead_card::{pr_state, question, rollup_line, stream_glyph};
 mod rail;
@@ -167,9 +170,11 @@ fn item_rems(item: Item) -> f32 {
     match item {
         Item::Draft(_) | Item::Session(_) => ROW_REMS,
         Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
+        Item::Holder(_) => holder::HOLDER_ROW_REMS,
         Item::Header(_) | Item::Leads(_) | Item::Sessions => HEADER_REMS,
         Item::Fold(_) | Item::Settled(_) | Item::LeadDone(_) => FOLD_REMS,
         Item::Child(_) => children::CHILD_ROW_REMS,
+        Item::Held(_) => children::HELD_ROW_REMS,
         Item::Lead(_) => lead_card::LEAD_REMS,
         Item::Ask(_) | Item::Stream(_) => lead_card::TWO_LINE_REMS,
         Item::LeadEnd => lead_card::CARD_END_REMS,
@@ -568,8 +573,9 @@ impl SidebarView {
         }
     }
 
-    /// Replaces `machine`'s saved sessions, and the sessions they started
-    /// on other machines, with a fresh `list_sessions` result.
+    /// Replaces `machine`'s saved sessions, and the sessions they and its
+    /// outside agents started on other machines, with a fresh
+    /// `list_sessions` result.
     pub(crate) fn set_saved(
         &mut self,
         machine: &MachineId,
@@ -595,6 +601,7 @@ impl SidebarView {
                             .parent()
                             .map(|parent| SessionKey::new(machine.clone(), parent.clone())),
                         parent_address: session.parent_address().cloned(),
+                        started_by: session.started_by_machine().cloned(),
                         kind: session.agent().map_or(Kind::Session, Kind::of),
                         runtime: session.runtime(),
                         agent: session.agent().map(str::to_owned),
@@ -609,25 +616,40 @@ impl SidebarView {
                     .map(|session| (session.workspace, session.updated)),
                 cx,
             );
-            let remote = listing
+            let unix = |seconds: u64| i64::try_from(seconds).unwrap_or(i64::MAX);
+            let mut remote: Vec<RemoteSession> = listing
                 .remote
                 .into_iter()
                 .map(|session| {
                     let there = list.machine_of(&session.address.machine);
                     RemoteSession {
                         workspace: workspaces.index(&Place::new(there, &session.cwd), cx),
-                        parent: SessionKey::new(machine.clone(), session.parent.into()),
+                        by: StartedBy::Session(SessionKey::new(
+                            machine.clone(),
+                            session.parent.into(),
+                        )),
                         machine: session.machine.into(),
                         title: session.title.map(Into::into),
-                        updated: i64::try_from(session.updated_at).unwrap_or(i64::MAX),
-                        detached_since: session
-                            .detached_since
-                            .map(|since| i64::try_from(since).unwrap_or(i64::MAX)),
+                        updated: unix(session.updated_at),
+                        detached_since: session.detached_since.map(unix),
                         address: session.address,
                         cwd: session.cwd,
                     }
                 })
                 .collect();
+            remote.extend(listing.by_holder.into_iter().map(|session| {
+                let there = list.machine_of(&session.address.machine);
+                RemoteSession {
+                    workspace: workspaces.index(&Place::new(there, &session.cwd), cx),
+                    by: StartedBy::Holder(session.holder.into()),
+                    machine: session.machine.into(),
+                    title: session.title.map(Into::into),
+                    updated: unix(session.updated_at),
+                    detached_since: session.detached_since.map(unix),
+                    address: session.address,
+                    cwd: session.cwd,
+                }
+            }));
             (saved, remote)
         });
         self.list.set_saved(machine, saved);
@@ -636,14 +658,21 @@ impl SidebarView {
     }
 
     /// Records that `machine`'s daemon is `daemon`, as its hello named it:
-    /// the sessions other machines' sessions name by address are its.
+    /// the sessions other machines' sessions name by address are its, and
+    /// a session it started for an outside agent names it as it named
+    /// itself.
     pub(crate) fn set_daemon(
         &mut self,
         machine: &MachineId,
-        daemon: Option<&DaemonId>,
+        daemon: Option<&DaemonIdentity>,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.list.set_daemon(machine, daemon) {
+        let named = daemon.is_some_and(|daemon| self.list.name_daemon(&daemon.id, &daemon.name));
+        if self
+            .list
+            .set_daemon(machine, daemon.map(|daemon| &daemon.id))
+            || named
+        {
             self.rebuild(cx);
         }
     }
@@ -700,6 +729,7 @@ impl SidebarView {
                         .parent()
                         .map(|parent| SessionKey::new(machine.clone(), parent.clone())),
                     parent_address: job.parent_address().cloned(),
+                    started_by: job.started_by_machine().cloned(),
                     runtime: job.runtime(),
                     updated: job.updated(),
                     asks: job.person_requests().to_vec(),
@@ -1315,6 +1345,10 @@ impl SidebarView {
                     let row = self.list.row_at(row);
                     self.render_shelved(row, tag(row), age_width, clock, cx)
                 }
+                Item::Holder(row) => {
+                    let row = self.list.row_at(row);
+                    Self::render_holder(row, tag(row), cx)
+                }
                 Item::Header(which) => self.render_shelf_header(which, cx),
                 Item::Leads(line) => Self::render_leads_header(line, cx),
                 Item::Sessions => Self::render_sessions_header(),
@@ -1322,7 +1356,11 @@ impl SidebarView {
                 Item::Settled(line) => self.render_settled(line, cx),
                 Item::Child(row) => {
                     let row = self.list.row_at(row);
-                    self.render_child(row, clock, &view, cx)
+                    self.render_child(row, Under::Session, clock, &view, cx)
+                }
+                Item::Held(row) => {
+                    let row = self.list.row_at(row);
+                    self.render_child(row, Under::Holder, clock, &view, cx)
                 }
                 Item::More(which) => self.render_show_more(which, cx),
                 Item::Lead(row) => {
@@ -1405,6 +1443,7 @@ impl SidebarView {
                         .flex_shrink_0()
                         .into_any_element()
                 }),
+                self.row_origin_tag(row, cx),
                 machine.map(|tag| (format!("{}-machine", row.element_id).into(), tag)),
                 theme,
             ));
@@ -1468,6 +1507,7 @@ impl SidebarView {
             ))
             .child(branch_line(
                 workspace.and_then(|workspace| workspace.branch.clone()),
+                None,
                 None,
                 machine.map(|tag| (format!("{}-machine", draft.element_id).into(), tag)),
                 theme,
@@ -2703,11 +2743,13 @@ fn title_line(
 }
 
 /// The branch, when the workspace is a git repository, then the session's
-/// `pr` mark, and at the right the machine's icon and label, when there is
-/// more than one machine, as its element ID and its tag.
+/// `pr` mark and the tag that says where it came from (`origin`), and at
+/// the right the machine's tag, when there is more than one machine, as
+/// its element ID and its tag.
 fn branch_line(
     branch: Option<SharedString>,
     pr: Option<AnyElement>,
+    origin: Option<AnyElement>,
     machine: Option<(SharedString, MachineTag)>,
     theme: &Theme,
 ) -> gpui_kit::Div {
@@ -2722,20 +2764,10 @@ fn branch_line(
                 .child(div().min_w_0().truncate().child(branch))
         })
         .children(pr)
+        .children(origin)
         .child(div().flex_1())
         .when_some(machine, |this, (id, tag)| {
-            this.child(Icon::new(tag.icon).xsmall().flex_shrink_0())
-                .child(
-                    div()
-                        .id(id)
-                        .test_support()
-                        .aria_label(tag.spoken())
-                        .flex_shrink_0()
-                        .max_w(rems(MACHINE_LABEL_REMS))
-                        .truncate()
-                        .child(tag.label),
-                )
-                .when(tag.asleep, |this| this.child(machines::moon(theme)))
+            this.child(tag.element(id, Some(rems(MACHINE_LABEL_REMS)), theme))
         })
 }
 
@@ -3117,6 +3149,7 @@ mod tests {
             added: Vec::new(),
             parent: parent.map(SessionKey::local),
             parent_address: None,
+            started_by: None,
             kind: Kind::Session,
             runtime: None,
             agent: None,

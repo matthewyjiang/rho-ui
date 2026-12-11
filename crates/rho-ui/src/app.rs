@@ -50,8 +50,8 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
-    DaemonEvent, DaemonEvents, DaemonId, DaemonTarget, Detached, Job, Jobs, Kind, NewSessionMark,
-    PendingUpgrade, Prompt, Runtime, Session, SessionId, Start, LEAD_AGENT,
+    DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs, Kind,
+    NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, Start, LEAD_AGENT,
 };
 
 mod attention;
@@ -700,14 +700,15 @@ impl RhoApp {
     /// Records that `machine` runs `daemon`, as its hello named it, or
     /// (`None`) that it names none or is gone: kept across runs for the
     /// machine's presence, and in the sidebar's list, which folds the
-    /// sessions other machines' sessions started under them by address.
+    /// sessions other machines' sessions started under them by address
+    /// and names the daemon as it named itself.
     fn set_daemon(
         &self,
         machine: &MachineId,
-        daemon: Option<&DaemonId>,
+        daemon: Option<&DaemonIdentity>,
         cx: &mut Context<'_, Self>,
     ) {
-        KnownDaemons::set(machine, daemon, cx);
+        KnownDaemons::set(machine, daemon.map(|daemon| &daemon.id), cx);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_daemon(machine, daemon, cx));
     }
@@ -939,8 +940,7 @@ impl RhoApp {
         });
         // Which daemon it is, so the sessions other machines name by
         // address are this machine's.
-        let daemon_id = info.identity().map(|identity| identity.id.clone());
-        self.set_daemon(machine, daemon_id.as_ref(), cx);
+        self.set_daemon(machine, info.identity(), cx);
         let jobs_task = Self::follow_jobs(machine, daemon, cx);
         let links_task = Self::follow_links(machine, daemon, cx);
         if let Some(connection) = self.connection_mut(machine) {

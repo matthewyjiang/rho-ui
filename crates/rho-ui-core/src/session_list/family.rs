@@ -421,7 +421,16 @@ impl SessionList {
             open,
         }));
         if open {
-            items.extend(away.into_iter().map(Item::Child));
+            items.extend(away.into_iter().map(|ix| self.child_item(top, ix)));
+        }
+    }
+
+    /// Row `ix`, under top row `top` on the active shelf: a holder's session
+    /// on two lines, else a child's line.
+    fn child_item(&self, top: usize, ix: usize) -> Item {
+        match self.rows[top].holder {
+            Some(_) => Item::Held(ix),
+            None => Item::Child(ix),
         }
     }
 
@@ -451,7 +460,7 @@ impl SessionList {
         }));
         if fold != Fold::Closed {
             items.extend(drawn.into_iter().map(|ix| match starter.shelf {
-                Shelf::Active => Item::Child(ix),
+                Shelf::Active => self.child_item(top, ix),
                 Shelf::Snoozed | Shelf::Settled => Item::Shelved(ix),
             }));
         }

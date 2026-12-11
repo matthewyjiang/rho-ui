@@ -2684,6 +2684,9 @@ struct FakeSession {
     /// The session of another machine that started it
     /// ([`FakeDaemon::start_from`]).
     parent_address: Option<rho_protocol::SessionAddress>,
+    /// The machine that started it for an outside agent there
+    /// ([`FakeDaemon::start_for`]).
+    started_by_machine: Option<rho_protocol::MachineStarter>,
     /// The actions clients sent on its surfaces.
     surface_actions: Vec<SessionSurfaceActionParams>,
     /// Whether its model changes hand off, and how.
@@ -2774,6 +2777,7 @@ impl FakeSession {
             fork_of: None,
             parent: None,
             parent_address: None,
+            started_by_machine: None,
             surface_actions: Vec::new(),
             model_handoffs: model_handoff::ModelHandoffs::default(),
             tree: tree::FakeTree::default(),

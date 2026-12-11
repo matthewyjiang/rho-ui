@@ -248,7 +248,8 @@ pub(super) fn detailed(
         session.parent.as_deref().map(SessionId::new),
         session.mark.clone(),
     )
-    .with_parent_address(session.parent_address.clone());
+    .with_parent_address(session.parent_address.clone())
+    .with_started_by_machine(session.started_by_machine.clone());
     match runtimes {
         RuntimeMethods::Listed | RuntimeMethods::BeforeSwitch => row.on_engine(session.engine()),
         RuntimeMethods::Absent => row,
@@ -1797,17 +1798,27 @@ impl Service for Fake {
             let runtimes = state.runtimes;
             // The sessions started on linked machines come on the first
             // page alone.
-            let remote = match params.cursor {
-                None => state.mesh.remote.clone(),
-                Some(_) => Vec::new(),
+            let before = state.mesh.before_machine_starters;
+            let (remote, by_holder) = match params.cursor {
+                None if !before => (state.mesh.remote.clone(), state.mesh.by_holder.clone()),
+                None => (state.mesh.remote.clone(), Vec::new()),
+                Some(_) => (Vec::new(), Vec::new()),
             };
             let answer = state.saved_page(params.cursor.as_deref()).map(|page| {
                 let sessions = page
                     .sessions
                     .iter()
-                    .map(|(id, session)| detailed(id, session, runtimes));
+                    .map(|(id, session)| detailed(id, session, runtimes))
+                    .map(|row| {
+                        if before {
+                            row.with_started_by_machine(None)
+                        } else {
+                            row
+                        }
+                    });
                 SessionListDetailedResponse::new(sessions.collect(), page.next_cursor)
                     .with_remote(remote)
+                    .with_remote_by_holder(by_holder)
             });
             (
                 answer,
@@ -2320,7 +2331,9 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
             .as_ref()
             .map(|p| JobId::new(format!("job-{p}"))),
         parent_address: session.parent_address.clone(),
-        started_by_machine: None,
+        started_by_machine: (!state.mesh.before_machine_starters)
+            .then(|| session.started_by_machine.clone())
+            .flatten(),
         grant: None,
         grant_limit: None,
         session: Some(SessionId::new(id.as_str())),
