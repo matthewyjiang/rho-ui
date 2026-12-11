@@ -327,6 +327,20 @@ pub fn mcp_command(text: &str) -> Option<&str> {
     prompt_command(token).map(|_| token)
 }
 
+/// The command `text` runs when its name can only be a command's: a first
+/// word `/<namespace>:<name>`, as a prompt template (`/prompt:review`),
+/// workflow, agent or MCP prompt is named. rho sends a prompt that names
+/// no command it lists to the model as typed, so a plain `/word`, which
+/// may be prose or a path, is not taken for one.
+#[must_use]
+pub fn named_command(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix('/')?;
+    let name = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
+    let namespaced =
+        name.contains(':') && !name.contains('/') && name.split(':').all(|part| !part.is_empty());
+    namespaced.then_some(name)
+}
+
 /// The server and prompt names of `/mcp:<server>:<name>`, its prefix in
 /// any case. A server's identity holds no `:`, so the first one after the
 /// prefix splits them.
@@ -450,6 +464,28 @@ mod tests {
             "/co\nmore /p|",
         ] {
             assert_eq!(at(marked), None, "{marked:?}");
+        }
+    }
+
+    /// Only a namespaced first word names a command to check: prose and
+    /// paths that start with a `/` don't.
+    #[test]
+    fn a_namespaced_first_word_names_a_command() {
+        let cases = [
+            ("/prompt:review the diff", Some("prompt:review")),
+            ("/mcp:docs:search\nquery", Some("mcp:docs:search")),
+            ("/agent:worker", Some("agent:worker")),
+            ("/compact", None),
+            ("/tmp is full", None),
+            ("/usr/bin:/bin", None),
+            ("/prompt:", None),
+            ("/:x", None),
+            ("//prompt:x", None),
+            (" /prompt:x", None),
+            ("run /prompt:x", None),
+        ];
+        for (text, named) in cases {
+            assert_eq!(named_command(text), named, "{text:?}");
         }
     }
 

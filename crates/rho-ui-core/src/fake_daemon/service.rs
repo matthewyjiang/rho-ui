@@ -1750,6 +1750,13 @@ impl Service for Fake {
         Ok(SessionBackgroundListAnswer::new(sessions))
     }
 
+    async fn refresh_session_commands(
+        &self,
+        params: rho_protocol::SessionCommandsRefreshParams,
+    ) -> Result<rho_protocol::SessionCommandsRefreshResponse, RpcError> {
+        self.lock().refresh_commands(&params)
+    }
+
     async fn session_processes(
         &self,
         params: SessionProcessesParams,

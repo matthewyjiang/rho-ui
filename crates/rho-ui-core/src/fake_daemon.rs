@@ -230,7 +230,9 @@
 //!   without the level in use sets Medium (the fake's own choice). Every
 //!   session offers the slash
 //!   commands `compact` and `prompt:review` and the skills `pstack` and
-//!   `prove-it-works`. A session adds a directory that is one on this
+//!   `prove-it-works`, then each prompt template written since, once a
+//!   read of its commands found it (see `fake_daemon/commands.rs`). A
+//!   session adds a directory that is one on this
 //!   machine, once, and refuses others as rho does; an add saves the
 //!   session, and the list stays sorted. `rho/session/new` takes its
 //!   setup's directories as the new session's, unsaved, and refuses one
@@ -408,6 +410,8 @@ mod auth;
 mod browser;
 mod cards;
 mod children;
+mod commands;
+pub use commands::{CommandRefresh, UNREAD_COMMANDS};
 mod origins;
 pub use children::{AGENTS_SESSION, AGENTS_SESSION_TITLE};
 mod agents;
@@ -794,6 +798,9 @@ pub struct Script {
     pub agents: AgentMethods,
     /// Whether the daemon links machines, or is from before that.
     pub mesh: MeshMethods,
+    /// Whether the daemon reads a session's commands again, or is from
+    /// before that, or fails each read.
+    pub command_refresh: CommandRefresh,
 }
 
 /// Whether "old" ends with a turn of big tool output.
@@ -2403,6 +2410,9 @@ struct Settings {
     /// Models a refresh of the model lists found since the session
     /// loaded ([`FakeDaemon::release_models`]), after [`MODELS`].
     released: Vec<ModelChoice>,
+    /// The prompt templates the session's last read of its command files
+    /// found ([`FakeDaemon::write_template`]).
+    templates: Vec<String>,
 }
 
 impl Settings {
@@ -2416,6 +2426,7 @@ impl Settings {
             added_dirs: Vec::new(),
             recorded: None,
             released: Vec::new(),
+            templates: Vec::new(),
         }
     }
 
@@ -2531,7 +2542,10 @@ impl Settings {
                     audience: CommandAudience::Orchestration,
                     input_hint: Some("<task>".to_owned()),
                 },
-            ],
+            ]
+            .into_iter()
+            .chain(commands::template_commands(&self.templates))
+            .collect(),
             added_dirs: self.added_dirs.clone(),
         }
     }
@@ -4140,6 +4154,8 @@ struct State {
     configured: FakeConfigured,
     plugins: FakePlugins,
     agents: agents::FakeAgents,
+    /// The prompt template files, and how a read of them is answered.
+    commands: commands::FakeCommands,
     /// The devices paired with its machine's bridge.
     devices: devices::FakeDevices,
     /// Which machine it is, and what it knows of the others it is linked
@@ -4341,6 +4357,7 @@ impl State {
             configured: FakeConfigured::new(&script),
             plugins: FakePlugins::new(&script),
             agents: agents::FakeAgents::new(&script),
+            commands: commands::FakeCommands::new(&script),
             devices: devices::FakeDevices::new(script.devices, script.host),
             mesh: mesh::FakeMesh::new(script.mesh),
             mcp_serve: None,

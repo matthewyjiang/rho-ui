@@ -63,7 +63,9 @@ pub use bridge::{
 };
 pub use browser_step::{BrowserMark, BrowserStep, MarkAt};
 pub use child::{Child, ChildRole};
-pub use completion::{mcp_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention};
+pub use completion::{
+    mcp_command, named_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention,
+};
 pub use connection::{Circumstances, ConnectionFailure, Redial, CONNECT_TIMEOUT, REDIAL_WAIT};
 pub use daemon::{
     link_machines, AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing,
@@ -103,7 +105,7 @@ pub use mcp_draft::{
     PasteError,
 };
 pub use options::{
-    Choices, CommandInfo, CommandKind, ModelChoice, ModelOptions, ModelRef, OptionChange,
+    Choices, CommandInfo, CommandKind, Commands, ModelChoice, ModelOptions, ModelRef, OptionChange,
     PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
     StartedSessionChange, StartedSessionDefaults,
 };
