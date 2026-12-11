@@ -399,8 +399,19 @@ impl McpShown {
             && !(self.clients).contains_key(&(machine.clone(), name.to_owned()))
     }
 
+    /// Whether `machine`'s satellites are named beside them: where they
+    /// stand in a line with room for names, which its clients keep.
+    pub(super) fn names(&self, machine: &MachineId) -> bool {
+        let has_clients = self.more.contains_key(machine)
+            || self
+                .clients
+                .keys()
+                .any(|(client_of, _)| client_of == machine);
+        self.labelled.of(machine) && has_clients
+    }
+
     /// What selecting `inspected` does from the graph.
-    fn select(&self, inspected: Inspected) -> impl Fn(&mut App) + 'static {
+    pub(super) fn select(&self, inspected: Inspected) -> impl Fn(&mut App) + 'static {
         let view = self.view.clone();
         move |cx: &mut App| {
             let inspected = inspected.clone();
@@ -661,9 +672,26 @@ fn satellite(
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .into_any_element();
     }
+    let label = SharedString::from(format!("mcp-client-label-{id}"));
     let side = state.side.unwrap_or(Side::Left);
+    base.child(beside(label, lines, side, select, cx))
+        .into_any_element()
+}
+
+/// A satellite's words beside it, past its `side` of its machine, the
+/// first line in medium weight: element ID `id`. Pressing them selects it
+/// too, as `select` does. Both a client's and the devices' satellites
+/// take them, where their machine's satellites stand in a line.
+pub(super) fn beside(
+    id: SharedString,
+    lines: &[String],
+    side: Side,
+    select: impl Fn(&mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
     let words = v_flex()
-        .id(SharedString::from(format!("mcp-client-label-{id}")))
+        .id(id)
         .test_support()
         .max_w(CLIENT_LABEL_WIDTH)
         .text_xs()
@@ -686,7 +714,7 @@ fn satellite(
     // either side.
     let spill = rems(-CLIENT_LABEL_WIDTH.0 / 2.);
     let centred = |beside: gpui_kit::Div| beside.left(spill).right(spill).justify_center();
-    let beside = div()
+    div()
         .absolute()
         .flex()
         .items_center()
@@ -703,8 +731,8 @@ fn satellite(
             Side::Above => centred(beside.bottom_full().mb_1()),
             Side::Below => centred(beside.top_full().mt_1()),
         })
-        .child(words);
-    base.child(beside).into_any_element()
+        .child(words)
+        .into_any_element()
 }
 
 /// Where `token` of `server`'s MCP server reaches past it: each machine

@@ -560,7 +560,12 @@ pub(super) fn machine_graph(
             Item::Peer(_) => peer_card(item, &state, &render_rules, cx),
             Item::Devices(id) => {
                 let paired = listed.get(id).map_or(&[][..], Vec::as_slice);
-                satellite(item, paired, cx)
+                // Named as its machine's clients are, beside them.
+                let named = shown.names(id).then(|| {
+                    let select = shown.select(Inspected::Machine(id.clone()));
+                    (state.side.unwrap_or(Side::Left), select)
+                });
+                satellite(id, paired, named, cx)
             }
             Item::Client(machine, name) => shown.client(machine, name, &state, cx),
             Item::MoreClients(machine) => shown.more(machine, &state, cx),
@@ -911,10 +916,16 @@ pub(super) fn clock(since: u64) -> String {
     time::day_of(web_time::UNIX_EPOCH + web_time::Duration::from_secs(since))
 }
 
-/// The satellite `item` of a machine's `paired` devices: the device's
+/// The satellite of `machine`'s `paired` devices: the device's
 /// icon, marked green while it is connected, or how many there are, green
-/// while one is; what they are shows on hover.
-fn satellite(item: &Item, paired: &[PairedDevice], cx: &App) -> AnyElement {
+/// while one is; what they are shows on hover, or beside it on its side
+/// where it is `named`, which selects it as the satellite does.
+fn satellite(
+    machine: &MachineId,
+    paired: &[PairedDevice],
+    named: Option<(Side, impl Fn(&mut App) + 'static)>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let status = if paired.iter().any(|paired| paired.device.connected) {
         theme.success
@@ -943,8 +954,9 @@ fn satellite(item: &Item, paired: &[PairedDevice], cx: &App) -> AnyElement {
             .child(all.len().to_string())
             .into_any_element(),
     };
-    div()
-        .id(ElementId::from(item.clone()))
+    let base = div()
+        .id(ElementId::from(Item::Devices(machine.clone())))
+        .relative()
         .size_full()
         .flex()
         .items_center()
@@ -954,7 +966,17 @@ fn satellite(item: &Item, paired: &[PairedDevice], cx: &App) -> AnyElement {
         .border_color(theme.border)
         .bg(theme.background)
         .cursor_pointer()
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(mark)
+        .child(mark);
+    let Some((side, select)) = named else {
+        return base
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .into_any_element();
+    };
+    let lines = match paired {
+        [one] => vec![one.device.name.clone(), devices::seen(&one.device, now)],
+        all => vec![format!("{} devices", all.len())],
+    };
+    let id = SharedString::from(format!("machine-devices-label-{machine}"));
+    base.child(mcp::beside(id, &lines, side, select, cx))
         .into_any_element()
 }

@@ -159,7 +159,8 @@ const TAG: &str = "machine-mcp-tag-local";
 /// mac, whose daemon says nothing of MCP, shows none. Grok Bot and Claude
 /// Desktop are satellites beside the phone; ci, never used, isn't. The
 /// inspector shows the server, every token and the webhook's host alone,
-/// with no field a secret could be in.
+/// with no field a secret could be in. The phone, in the clients' line, is
+/// named as they are.
 #[test]
 fn a_machine_serving_mcp_shows_its_server_and_clients() {
     let started = ago(5 * 3600);
@@ -173,6 +174,10 @@ fn a_machine_serving_mcp_shows_its_server_and_clients() {
             "mac says nothing of MCP"
         );
         assert!(window.try_find(client("ci")).is_none(), "ci was never used");
+        assert!(
+            is_visible(window, "machine-devices-label-local"),
+            "the phone named in the clients' line"
+        );
     });
     ui.settle();
     ui.shot("nothing-selected");
@@ -390,6 +395,10 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
             let count_name = window.try_find("mcp-client-label-local=more-clients");
             assert_eq!(count_name.is_some(), labelled, "{name}: the count's name");
             drawn.extend(count_name.map(|found| ("count's name".to_owned(), found.bounds())));
+            // The phone is named as the clients beside it are.
+            let phone = window.try_find("machine-devices-label-local");
+            assert_eq!(phone.is_some(), labelled, "{name}: the phone's name");
+            drawn.extend(phone.map(|found| ("the phone's name".to_owned(), found.bounds())));
             for index in shown {
                 let token = format!("t{index}");
                 drawn.push((token.clone(), window.find(client(&token)).bounds()));
