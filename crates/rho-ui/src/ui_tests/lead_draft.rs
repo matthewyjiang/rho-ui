@@ -108,7 +108,7 @@ fn a_leads_draft_checks_its_projects_in_the_window() {
         );
         assert_eq!(window.try_find("title-project-names").map(|_| ()), None);
     });
-    ui.shot("none");
+    super::shots(&mut ui, "none");
 
     check_by_search(&mut ui, lunar_row, rho_row);
     ui.wait_until("lunar-sim named", move |window, _, _| {
@@ -125,7 +125,7 @@ fn a_leads_draft_checks_its_projects_in_the_window() {
     ui.wait_until("four checked", move |window, _, _| {
         four.iter().all(|&row| checked(window, row) == Some(true))
     });
-    ui.shot("several");
+    super::shots(&mut ui, "several");
 
     ui.click(petal_row);
     ui.click(lunar_row);
@@ -142,7 +142,7 @@ fn a_leads_draft_checks_its_projects_in_the_window() {
     );
     focus_composer(&mut ui);
     ui.type_in("Fix the parser!");
-    ui.shot("page");
+    super::shots(&mut ui, "page");
     ui.act(|window, cx| window.press("enter", cx));
     let picked = vec![rho, rho_ui];
     ui.wait_for_session("the lead, reaching the projects", |session| {
@@ -388,7 +388,7 @@ fn a_leads_picks_follow_its_machine() {
     });
     assert_eq!(ui.label("title-project-names").as_deref(), Some("rho-ui"));
     ui.cx.advance_clock(Duration::from_millis(300));
-    ui.shot("switched");
+    super::shots(&mut ui, "switched");
 
     // Back here, both are as picked.
     choose_machine(&mut ui, "machine-local");
@@ -415,7 +415,7 @@ fn a_leads_picks_follow_its_machine() {
         !is_visible(window, gone) && checked(window, flagged) == Some(true)
     });
     ui.cx.advance_clock(Duration::from_millis(300));
-    ui.shot("empty");
+    super::shots(&mut ui, "empty");
 
     send_on_workstation(
         &mut ui,
