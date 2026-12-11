@@ -2270,17 +2270,10 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let DraftSettings {
-            options,
-            started,
-            added_dirs,
-        } = settings;
+        let DraftSettings { options, started } = settings;
         let cwd = draft.read(cx).cwd().clone();
         let machine = cwd.machine.clone();
-        // A lead's projects go with its open, so its first turn knows them.
-        let opening = self
-            .opening(draft.read(cx), Some(&prompt), cx)
-            .with_added_dirs(added_dirs);
+        let opening = self.opening(draft.read(cx), Some(&prompt), cx);
         let Some((daemon, epoch)) = self.ready(&machine) else {
             return;
         };

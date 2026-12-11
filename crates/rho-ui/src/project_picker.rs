@@ -90,6 +90,27 @@ use crate::{
 use crate::design::{space, TOOL};
 use lead::{Landing, LeadPicks};
 
+gpui_kit::actions!(
+    project_picker,
+    [
+        /// Check or uncheck the selected project in the project window.
+        CheckProject
+    ]
+);
+
+/// The project window's key context.
+const CONTEXT: &str = "ProjectWindow";
+
+/// Binds Space in the project window to [`CheckProject`]. Call it after
+/// `gpui_kit::init`.
+pub(crate) fn init(cx: &mut App) {
+    cx.bind_keys([gpui_kit::KeyBinding::new(
+        "space",
+        CheckProject,
+        Some(CONTEXT),
+    )]);
+}
+
 /// The search field's height: Kit's medium input is `h_8`, 2 rem, over
 /// [`SEARCH_BORDER`].
 const SEARCH_REMS: f32 = 2.;
@@ -152,8 +173,10 @@ enum Mode {
 
 /// What the picker tells its draft.
 pub(crate) enum PickerEvent {
-    /// The user chose where the new session starts.
-    Picked(Pick),
+    /// The user chose where the new session starts, and the other projects
+    /// its session reaches, by index into the workspaces: checkouts on the
+    /// same machine, none in no project.
+    Picked(Pick, Vec<usize>),
     /// The user chose the machine a lead's draft's lead runs on.
     Machine(MachineId),
     /// The user left the search with Escape: back to the composer.
@@ -345,14 +368,15 @@ impl ProjectPicker {
         self.list.read(cx).delegate().start()
     }
 
-    /// A lead's draft's picks, where they land on its machine: what the
-    /// lead reaches, by index into the workspaces, in the order picked.
-    pub(crate) fn lead_projects(&self, cx: &App) -> Vec<usize> {
-        self.list
-            .read(cx)
-            .delegate()
-            .landing(cx)
-            .map_or_default(|landing| landing.here())
+    /// The projects the draft's session reaches besides its own, by index
+    /// into the workspaces: a session's added ones, or a lead's picks where
+    /// they land on its machine, in the order picked.
+    pub(crate) fn added_projects(&self, cx: &App) -> Vec<usize> {
+        let list = self.list.read(cx).delegate();
+        match list.landing(cx) {
+            Some(landing) => landing.here(),
+            None => list.added.clone(),
+        }
     }
 
     /// The machine menu's choices, of the machines `keep` keeps: in a
@@ -425,17 +449,20 @@ impl ProjectPicker {
                 return;
             }
             Some(Pick::NoProject(_)) => {
-                cx.emit(PickerEvent::Picked(Pick::NoProject(machine)));
+                cx.emit(PickerEvent::Picked(Pick::NoProject(machine), Vec::new()));
                 return;
             }
             Some(Pick::Folder(_)) => {}
         }
+        // The added projects go along to their checkouts there, if it has
+        // them.
+        let added = list.added_on(&machine, cx);
         let target = list.checkout_on(&machine, cx).unwrap_or_else(|| {
             // A daemon that didn't say its home: the root is a folder too.
             let home = list.workspaces.read(cx).home(&machine);
             Place::new(machine, home.unwrap_or_else(|| "/".into()))
         });
-        cx.emit(PickerEvent::Picked(Pick::Folder(target)));
+        cx.emit(PickerEvent::Picked(Pick::Folder(target), added));
     }
 
     /// Puts `query` in the search, with the keyboard there, as browsing
@@ -471,18 +498,21 @@ impl ProjectPicker {
         cx.notify();
     }
 
-    /// Checks `pick`, as the draft moved there, and clears the search. The
-    /// list now shows its machine's checkouts.
+    /// Checks `pick`, with `added`, as the draft moved there, and clears
+    /// the search. The list now shows its machine's checkouts.
     pub(crate) fn set_current(
         &mut self,
         pick: Pick,
+        added: Vec<usize>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         self.moves += 1;
         self.list.update(cx, |list, cx| {
-            if let Mode::Start(current) = &mut list.delegate_mut().mode {
+            let this = list.delegate_mut();
+            if let Mode::Start(current) = &mut this.mode {
                 *current = pick;
+                this.added = added;
             }
             list.set_query("", window, cx);
             cx.notify();
@@ -568,6 +598,14 @@ impl ProjectPicker {
                 self.change_picks(window, cx, |picks, _, _| picks.unpick(pick));
                 return;
             }
+            // With projects checked, it starts in them, this one too, unless
+            // it can't join them.
+            Some(Row::Project(ix)) if !list.checks.is_empty() => {
+                if list.checks.contains(&ix) || list.checkable(ix, cx) {
+                    self.start_checked(Some(ix), window, cx);
+                }
+                return;
+            }
             // A session's draft moves there, whichever machine holds it.
             Some(Row::Project(ix)) => {
                 let workspace = list.workspaces.read(cx).get(ix);
@@ -608,7 +646,7 @@ impl ProjectPicker {
     fn chose(&mut self, root: Place, window: &mut Window, cx: &mut Context<'_, Self>) {
         let list = self.list.read(cx).delegate();
         if list.lead().is_none() {
-            self.picked(Pick::Folder(root), window, cx);
+            self.picked(Pick::Folder(root), Vec::new(), window, cx);
             return;
         }
         let workspaces = list.workspaces.clone();
@@ -620,10 +658,17 @@ impl ProjectPicker {
             .update(cx, |list, cx| list.set_query("", window, cx));
     }
 
-    /// Starts the session at `pick`, closing the project window.
-    fn picked(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<'_, Self>) {
+    /// Starts the session at `pick`, reaching `added` too, closing the
+    /// project window.
+    fn picked(
+        &mut self,
+        pick: Pick,
+        added: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.close_window(window, cx);
-        cx.emit(PickerEvent::Picked(pick));
+        cx.emit(PickerEvent::Picked(pick, added));
     }
 
     /// Takes `root`, a project that landed after a clone or a lookup that
@@ -727,6 +772,11 @@ impl ProjectPicker {
     /// than another folder or none.
     pub(crate) fn in_project(&self, cx: &App) -> bool {
         self.list.read(cx).delegate().checked.is_some()
+    }
+
+    /// The user's projects.
+    pub(crate) fn projects(&self) -> &Entity<Projects> {
+        &self.projects
     }
 
     /// Whether the user has any project, on any machine.
@@ -1124,6 +1174,14 @@ struct ProjectList {
     /// checked; none in a lead's draft, whose rows check where its picks
     /// land.
     checked: Option<usize>,
+    /// The other projects a session's draft's session reaches, by index
+    /// into the workspaces: checkouts on its machine.
+    added: Vec<usize>,
+    /// The projects checked in a session's draft's window, in the order
+    /// checked: the first is where the session starts, the rest are added.
+    /// None until the user checks one, or the window opens on a draft with
+    /// added projects.
+    checks: Vec<usize>,
     /// The project under the mouse, which shows Remove instead of its age.
     hovered: Option<usize>,
     query: String,
@@ -1159,6 +1217,8 @@ impl ProjectList {
             known: Vec::new(),
             mode,
             checked: None,
+            added: Vec::new(),
+            checks: Vec::new(),
             hovered: None,
             query: String::new(),
             found: Vec::new(),
@@ -1221,6 +1281,8 @@ impl ProjectList {
         if let Mode::Lead(picks) = &mut self.mode {
             picks.keep_known(known);
         }
+        self.added.retain(|ix| known.contains(ix));
+        self.checks.retain(|ix| known.contains(ix));
         self.refilter(cx);
     }
 
@@ -1261,6 +1323,19 @@ impl ProjectList {
             .iter()
             .find_map(|&(known, used)| (known == ix).then_some(used))
             .unwrap_or(0)
+    }
+
+    /// The checkouts on `machine` of the added projects, the most recently
+    /// used of each, leaving out those it lacks.
+    fn added_on(&self, machine: &MachineId, cx: &App) -> Vec<usize> {
+        let workspaces = self.workspaces.read(cx);
+        let candidates = Candidate::all(&self.known, workspaces);
+        self.added
+            .iter()
+            .filter_map(|&ix| {
+                newest_checkout(workspaces.get(ix).project_key(), machine, &candidates)
+            })
+            .collect()
     }
 
     /// The checkout on `machine` of the draft's project, the most recently

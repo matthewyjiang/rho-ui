@@ -79,7 +79,7 @@ fn a_daemon_over_ssh_runs_sessions_in_the_machines_login_environment() {
         assert_eq!(titles, [Some("first"), None]);
 
         daemon
-            .new_session(Path::new("/w/a"), Checkout::Local, Runtime::Rho)
+            .new_session(Path::new("/w/a"), &[], Checkout::Local, Runtime::Rho)
             .await
             .expect("a new session");
         drop(daemon);

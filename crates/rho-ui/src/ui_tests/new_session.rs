@@ -533,3 +533,98 @@ fn a_clone_that_lands_after_the_draft_moved_only_joins_the_list() {
             .is_some_and(|draft| draft.read(cx).in_no_project(cx))
     });
 }
+
+/// Space checks projects in the window, and their checkboxes show: the
+/// first checked is where the session starts, the others join it, and one
+/// on another machine can't. Start in opens the session reaching them all,
+/// and the page and its title bar name them; the window opens on them
+/// checked again.
+#[test]
+fn space_checks_several_projects_for_one_session() {
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
+    let DaemonTarget::Socket(remote_socket) = remote.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    let mut workstation = RemoteMachine::new("workstation");
+    workstation.label = "Workstation".to_owned();
+    let mut settings = Settings::default();
+    settings.machines = vec![workstation];
+    // The session refuses an added folder that isn't there.
+    let folder = tempfile::tempdir().expect("a temporary directory");
+    let b = folder.path().join("b");
+    std::fs::create_dir(&b).expect("project b");
+    let b = platform::canonicalize(&b).expect("project b");
+    let b_row: &'static str = format!("project-local:{}", b.display()).leak();
+    let b_check: &'static str = format!("{b_row}-check").leak();
+    let mut projects = Projects::of([PathBuf::from("/w/a"), b.clone()]);
+    projects.add(Place::new(MachineId::remote("workstation"), "/srv/app"));
+    let mut ui = Harness::open_with(
+        "ns-several",
+        local.target(),
+        Some(local),
+        Machines {
+            projects,
+            settings,
+            remote_sockets: vec![("workstation".to_owned(), remote_socket)],
+            ..Machines::default()
+        },
+    );
+    ui.click("new-session");
+    pick_project(&mut ui, "project-local:/w/a");
+    ui.wait_until("the draft in /w/a", draft_in(Path::new("/w/a")));
+    open_project_window(&mut ui);
+    ui.wait_until("a, selected", |_, cx, app| {
+        selected_project(cx, app).as_deref() == Some("project-local:/w/a")
+    });
+    ui.cx.advance_clock(Duration::from_millis(300));
+    shots(&mut ui, "window");
+
+    ui.act(|window, cx| window.press("space", cx));
+    ui.wait_until("a checked, and checkboxes", |window, _, _| {
+        checked(window, "project-local:/w/a") == Some(true) && is_visible(window, b_check)
+    });
+    ui.click(b_check);
+    // The workstation's project can't join a session on this machine.
+    ui.click("project-workstation:/srv/app");
+    ui.settle();
+    ui.act(|window, _| {
+        assert_eq!(checked(window, b_row), Some(true));
+        assert_eq!(checked(window, "project-workstation:/srv/app"), Some(false));
+        assert!(is_visible(window, "project-picker"), "nothing picked");
+    });
+    assert_eq!(ui.label("project-start").as_deref(), Some("Start in a + b"));
+    shots(&mut ui, "checked");
+
+    ui.click("project-start");
+    ui.settle();
+    ui.wait_until("the draft's session reaching b", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.cwd().path == Path::new("/w/a") && draft.session_key().is_some()
+        })
+    });
+    let app = ui.app.clone();
+    let session = ui.cx.update(|cx| {
+        let draft = app.read(cx).draft().expect("the draft");
+        draft.read(cx).session_key().expect("its session").id
+    });
+    assert_eq!(
+        ui.fake().added_dirs(session.as_str()),
+        Some(vec![b])
+    );
+    assert_eq!(
+        ui.label("draft-headline").as_deref(),
+        Some("What should we build in a and b?")
+    );
+    assert_eq!(ui.label("title-project-names").as_deref(), Some("a + b"));
+    ui.cx.advance_clock(Duration::from_millis(300));
+    shots(&mut ui, "page");
+
+    open_project_window(&mut ui);
+    ui.act(|window, _| {
+        assert_eq!(checked(window, "project-local:/w/a"), Some(true));
+        assert_eq!(checked(window, b_row), Some(true));
+    });
+    drop(remote);
+}
