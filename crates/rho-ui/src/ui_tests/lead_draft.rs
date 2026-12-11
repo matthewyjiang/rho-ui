@@ -161,7 +161,7 @@ fn check_by_search(ui: &mut Harness, lunar_row: &'static str, rho_row: &'static 
     let app = ui.app.clone();
     ui.act(|window, cx| {
         let draft = app.read(cx).draft().expect("the lead's draft");
-        draft.update(cx, |draft, cx| draft.choose_project(window, cx));
+        draft.update(cx, |draft, cx| draft.focus_picker(window, cx));
         window.input(SEARCH, cx);
     });
     ui.wait_until("lunar-sim selected", move |_, cx, app| {

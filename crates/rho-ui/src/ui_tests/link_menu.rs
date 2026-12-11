@@ -291,8 +291,7 @@ fn draft_on_workstation(
         )
     });
     ui.act(|window, cx| window.press("secondary-shift-n", cx));
-    ui.click("project-machine");
-    click_menu_item(&mut ui, "workstation");
+    // The window lists the workstation's projects too, by name.
     let project: &'static str = format!("project-workstation:{}", api.display()).leak();
     ui.wait_until("the project", move |window, _, _| {
         super::is_visible(window, project)

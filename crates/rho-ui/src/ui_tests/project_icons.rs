@@ -209,9 +209,11 @@ fn a_project_shows_its_own_icon_in_place_of_its_initials() {
     shot_filter(&mut ui, &chosen, "dark");
 
     ui.click("new-session");
-    ui.wait_until("the picker", |window, _, _| {
-        checked(window, "project-none").is_some()
+    ui.wait_until("the project window", |window, _, _| {
+        is_visible(window, "project-picker")
     });
+    // Past the window's fade.
+    ui.settle();
     ui.shot("dark-picker");
     ui.act(|window, cx| window.within("project-picker").hover("badge-HE", cx));
     // Past the tooltip's delay.

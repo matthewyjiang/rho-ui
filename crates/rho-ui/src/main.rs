@@ -135,10 +135,8 @@ use crate::{
 gpui_kit::actions!(
     rho_ui,
     [
-        /// Start a session in the project on screen, or the last one used.
+        /// Start a session, choosing its project in the project window.
         NewSession,
-        /// Start a session, choosing its project first.
-        NewSessionIn,
         /// Stop the running turn in the focused session.
         StopTurn,
         /// Find text in the focused session's transcript.
@@ -514,7 +512,8 @@ fn init(cx: &mut App, db: &StateDb) {
     // `secondary` is Cmd on macOS and Ctrl elsewhere.
     cx.bind_keys([
         shortcut("secondary-n", NewSession, Some("RhoApp"), cx),
-        shortcut("secondary-shift-n", NewSessionIn, Some("RhoApp"), cx),
+        // Ctrl+Shift+N once chose the project first, as Ctrl+N does now.
+        shortcut("secondary-shift-n", NewSession, Some("RhoApp"), cx),
         shortcut("secondary-,", OpenSettings, Some("RhoApp"), cx),
         shortcut("secondary-b", ToggleSidebar, Some("RhoApp"), cx),
         shortcut("secondary-alt-b", ToggleRightPanel, Some("RhoApp"), cx),

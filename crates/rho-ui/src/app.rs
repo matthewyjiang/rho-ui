@@ -98,8 +98,7 @@ use crate::{
     window_fit::{self, Push},
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
-    FindInTranscript, NewSession, NewSessionIn, OpenSettings, SearchSessions, ToggleRightPanel,
-    ToggleSidebar,
+    FindInTranscript, NewSession, OpenSettings, SearchSessions, ToggleRightPanel, ToggleSidebar,
 };
 
 /// How often to ask a daemon for the upgrade it waits to run when its jobs
@@ -1711,9 +1710,38 @@ impl RhoApp {
         })
     }
 
-    /// Shows a draft for a new session and opens the session right away; see
-    /// [`DraftView`].
+    /// Shows a draft for a new session and opens the session right away;
+    /// see [`DraftView`]. The project window opens over it, its search on
+    /// the project the draft is in, so Enter keeps it. Not with the sidebar
+    /// filtered to one project, which the draft starts in, nor with no
+    /// project yet to pick, nor while the draft's machine sets up, whose
+    /// onboarding shows in the draft's place.
     pub(crate) fn new_session(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let filtered = self
+            .sidebar
+            .read(cx)
+            .filtered_project()
+            .cloned()
+            .filter(|project| self.machines.read(cx).get(&project.machine).is_some());
+        self.new_draft(Kind::Session, Runtime::Rho, window, cx);
+        let Pane::Draft(view) = &self.pane else {
+            return;
+        };
+        let machine = &view.read(cx).request().0.machine;
+        if filtered.is_none() && self.onboarding.read(cx).journey(machine).is_some() {
+            return;
+        }
+        view.update(cx, |draft, cx| match filtered {
+            // An empty draft reused may be in another.
+            Some(project) => draft.move_to_project(project, window, cx),
+            None => draft.choose_project(window, cx),
+        });
+    }
+
+    /// Shows a draft for a new session in the project of the session or
+    /// draft on screen, with no project window: the session title bar's
+    /// project does.
+    fn new_session_here(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.new_draft(Kind::Session, Runtime::Rho, window, cx);
     }
 
@@ -2058,14 +2086,6 @@ impl RhoApp {
         self.open_session(key.clone(), cwd, title, kind, window, cx);
         if let Some(view) = self.opened(&key).map(|open| open.view.clone()) {
             view.update(cx, |view, cx| view.find_at(&query, at, window, cx));
-        }
-    }
-
-    /// Shows a new session's draft with its project list open.
-    fn new_session_in(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.new_session(window, cx);
-        if let Pane::Draft(view) = &self.pane {
-            view.update(cx, |draft, cx| draft.choose_project(window, cx));
         }
     }
 
@@ -2949,7 +2969,7 @@ impl RhoApp {
                 }
                 // Only the session on screen shows its title bar, so the
                 // new one starts in its project.
-                SessionEvent::NewSession => this.new_session(window, cx),
+                SessionEvent::NewSession => this.new_session_here(window, cx),
                 SessionEvent::StartFresh(runtime) => {
                     this.new_draft(Kind::Session, *runtime, window, cx);
                 }
@@ -3235,10 +3255,6 @@ impl RhoApp {
             .map(|row| (row.id.clone(), row.parent_id().cloned()))
             .collect()
     }
-    /// `machine`'s home directory, as its daemon said, for UI tests.
-    pub(crate) fn workspaces_home(&self, machine: &MachineId, cx: &App) -> Option<PathBuf> {
-        self.workspaces.read(cx).home(machine)
-    }
     /// Why `machine`'s terminals can't run, for UI tests.
     #[cfg(test)]
     pub(crate) fn no_shell(&self, machine: &MachineId, cx: &App) -> Option<crate::folders::NoHost> {
@@ -3325,9 +3341,6 @@ impl Render for RhoApp {
             .key_context("RhoApp")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
-            .on_action(cx.listener(|this, _: &NewSessionIn, window, cx| {
-                this.new_session_in(window, cx);
-            }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
             }))

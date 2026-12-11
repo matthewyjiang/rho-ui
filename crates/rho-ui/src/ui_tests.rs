@@ -107,6 +107,7 @@ mod message_times;
 mod model_groups;
 mod models;
 mod motion;
+mod new_session;
 mod older;
 mod onboarding;
 mod origins;
@@ -791,11 +792,12 @@ impl Harness {
         });
     }
 
-    /// Clicks New session and waits until its draft's session is followed,
-    /// so the turn of a message sent from it arrives live. Sent sooner, the
-    /// turn can run before the attach does and arrive in the attach's
-    /// replay instead, which differs: as in rho's, a `/compact` turn replays
-    /// as its compaction alone, and a card has no time.
+    /// Clicks New session, closes its project window, keeping the project
+    /// the draft opened in, and waits until its draft's session is
+    /// followed, so the turn of a message sent from it arrives live. Sent
+    /// sooner, the turn can run before the attach does and arrive in the
+    /// attach's replay instead, which differs: as in rho's, a `/compact`
+    /// turn replays as its compaction alone, and a card has no time.
     fn open_draft(&mut self) {
         self.click("new-session");
         self.wait_until("the draft's session followed", |_, cx, app| {
@@ -804,6 +806,7 @@ impl Harness {
                 session.is_some_and(|session| !session.is_replaying())
             })
         });
+        close_project_window(self);
     }
 
     /// Waits for the active session to satisfy `ready`, once its replay
@@ -2767,13 +2770,17 @@ fn a_session_in_no_project_starts_in_a_scratch_folder() {
     ui.shot("picker");
 
     ui.click("project-none");
-    ui.wait_until("the draft in the scratch root", |window, cx, app| {
-        checked(window, "project-none") == Some(true)
-            && app.draft().is_some_and(|draft| {
-                let draft = draft.read(cx);
-                draft.cwd().path == scratch && draft.session_key().is_some()
-            })
+    ui.settle();
+    ui.wait_until("the draft in the scratch root", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.cwd().path == scratch && draft.session_key().is_some()
+        })
     });
+    assert_eq!(
+        ui.label("draft-headline").as_deref(),
+        Some("What should we build?")
+    );
     ui.send("Try a quick thing");
     // The draft's own sessions, in /tmp then in the root, came first.
     ui.wait_for_session("the scratch session", |session| {
@@ -9619,13 +9626,15 @@ fn images_wait_for_a_daemon_that_steers_with_text_alone() {
     ui.shot("held");
 }
 
-/// The draft lists the user's projects, not every folder rho has sessions
-/// in, the most recently used first. Search filters them, and choosing one
-/// opens the draft's session there. The draft's project is checked and the
-/// keyboard's row shows only while the search has the keyboard. A
-/// session's project in its title bar starts a new session there.
+/// New session opens the project window over its draft: the user's
+/// projects, not every folder rho has sessions in, the most recently used
+/// first, the keyboard in its search. Search filters them, and Enter on
+/// one closes the window and moves the draft's session there, and the
+/// page asks what to build in it. A session's project in its title bar
+/// starts a new session there with no window; the draft's own project
+/// opens the window again, on that project, and Escape keeps it.
 #[test]
-fn a_new_session_starts_in_one_of_the_users_projects() {
+fn a_new_session_starts_in_the_project_picked_in_its_window() {
     let launch_row: &'static str =
         format!("project-local:{}", std::env::temp_dir().display()).leak();
     let daemon = FakeDaemon::start(Script::default());
@@ -9642,11 +9651,13 @@ fn a_new_session_starts_in_one_of_the_users_projects() {
     });
 
     // Nothing on screen: the draft starts in the launch directory, which
-    // is no project, so the list checks none and offers only the two.
+    // is no project, so the window's keyboard is on the newest project.
     ui.click("new-session");
     ui.wait_until("the draft", draft_in(&std::env::temp_dir()));
-    ui.wait_until("the project list", |window, _, _| {
-        is_visible(window, "project-local:/w/a") && is_visible(window, "project-local:/w/b")
+    ui.wait_until("the project window", |window, cx, app| {
+        is_visible(window, "project-local:/w/a")
+            && is_visible(window, "project-local:/w/b")
+            && selected_project(cx, app).as_deref() == Some("project-local:/w/a")
     });
     ui.act(|window, _| {
         let (a, b) = (
@@ -9658,31 +9669,17 @@ fn a_new_session_starts_in_one_of_the_users_projects() {
             "/w/a has the newest session, so it comes first"
         );
         assert!(!is_visible(window, launch_row), "rho-ui adds no project");
-        assert_eq!(checked(window, "project-local:/w/a"), Some(false));
     });
-    ui.cx.update(|cx| {
-        let selected = selected_project(cx, ui.app.read(cx));
-        assert_eq!(selected, None, "the keyboard is elsewhere");
-    });
-    ui.shot("list");
+    ui.cx.advance_clock(Duration::from_millis(300));
+    shots(&mut ui, "window");
 
-    // Hovering a row offers Remove in place of its age, and selects
-    // nothing.
+    // Hovering a row offers Remove in place of its age.
     ui.act(|window, cx| window.hover("project-local:/w/b", cx));
     ui.wait_until("Remove on the hovered row", |window, _, _| {
         is_visible(window, "project-remove")
     });
-    ui.cx
-        .update(|cx| assert_eq!(selected_project(cx, ui.app.read(cx)), None));
-    ui.shot("hover");
 
-    // Ctrl+Shift+N in the draft goes to the search, selecting the newest
-    // project rather than No project, since the draft is in neither; the
-    // search filters.
-    ui.act(|window, cx| window.press("secondary-shift-n", cx));
-    ui.wait_until("the newest project selected", |_, cx, app| {
-        selected_project(cx, app).as_deref() == Some("project-local:/w/a")
-    });
+    // The search filters, and Enter takes the row it leaves.
     ui.act(|window, cx| window.input("/w/b", cx));
     ui.wait_until("the search to filter", |window, cx, app| {
         !is_visible(window, "project-local:/w/a")
@@ -9690,19 +9687,23 @@ fn a_new_session_starts_in_one_of_the_users_projects() {
             && selected_project(cx, app).as_deref() == Some("project-local:/w/b")
     });
     ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
     ui.wait_until("the draft in /w/b", draft_in(Path::new("/w/b")));
-    ui.wait_until("the search to clear", |window, _, _| {
-        is_visible(window, "project-local:/w/a")
+    ui.wait_until("the window closed", |window, _, _| {
+        !is_visible(window, "project-picker")
     });
-    // Back in the composer: /w/b is checked, and no row looks chosen
-    // besides it.
-    ui.act(|window, _| {
-        assert_eq!(checked(window, "project-local:/w/b"), Some(true));
-        assert_eq!(checked(window, "project-local:/w/a"), Some(false));
-    });
-    ui.cx
-        .update(|cx| assert_eq!(selected_project(cx, ui.app.read(cx)), None));
-    ui.shot("moved");
+    assert_eq!(
+        ui.label("draft-headline").as_deref(),
+        Some("What should we build in b?")
+    );
+    ui.cx.advance_clock(Duration::from_millis(300));
+    shots(&mut ui, "page");
+    ui.click("config-panel");
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.frame();
+    shots(&mut ui, "panel");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.settle();
 
     // The session runs in /w/b.
     ui.send("list files");
@@ -9711,21 +9712,29 @@ fn a_new_session_starts_in_one_of_the_users_projects() {
             .is_some_and(|view| view.read(cx).live().cwd == Path::new("/w/b"))
     });
 
-    // The project in that session's title bar starts a new one there.
-    ui.act(|window, cx| window.hover("title-project", cx));
-    ui.shot("title-hover");
+    // The project in that session's title bar starts a new one there,
+    // with no window.
     ui.click("title-project");
     ui.wait_until(
         "a draft in /w/b from the title bar",
         draft_in(Path::new("/w/b")),
     );
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "project-picker"), "no window");
+    });
 
-    // Ctrl+Shift+N keeps the draft and puts the search on the checked row.
-    ui.act(|window, cx| window.press("secondary-shift-n", cx));
-    ui.wait_until("a draft in /w/b", draft_in(Path::new("/w/b")));
-    ui.wait_until("the keyboard on /w/b", |_, cx, app| {
+    // The draft's own project opens the window on it; Escape keeps it.
+    assert_eq!(ui.label("title-project").as_deref(), Some("Change project"));
+    ui.click("title-project");
+    ui.wait_until("the window on /w/b", |_, cx, app| {
         selected_project(cx, app).as_deref() == Some("project-local:/w/b")
     });
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.settle();
+    ui.wait_until("the window closed", |window, _, _| {
+        !is_visible(window, "project-picker")
+    });
+    ui.wait_until("the draft still in /w/b", draft_in(Path::new("/w/b")));
 }
 
 /// A typed path to a worktree adds its repository's project, not the
@@ -9767,6 +9776,7 @@ fn a_typed_worktree_adds_its_project_and_remove_takes_one_off() {
     ui.shot("typed");
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the draft in the checkout", draft_in(&main));
+    open_project_window(&mut ui);
     ui.wait_until("the checkout listed and checked", |window, _, _| {
         checked(window, main_row) == Some(true)
     });
@@ -9825,7 +9835,8 @@ fn a_typed_worktree_adds_its_project_and_remove_takes_one_off() {
 /// A git URL in the project search offers to clone it: the footer's Add
 /// project… turns into Clone, and Enter clones the repository into this
 /// machine's clone folder, adds the clone to the projects, and starts the
-/// draft there.
+/// draft there, though the window was closed meanwhile; Settings, opened
+/// then, stay open.
 #[test]
 fn a_typed_git_url_clones_into_the_clone_folder() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -9877,9 +9888,18 @@ fn a_typed_git_url_clones_into_the_clone_folder() {
             && selected_project(cx, app).as_deref() == Some("project-clone-url")
     });
     ui.shot("offered");
-    ui.act(|window, cx| window.press("enter", cx));
+    // Settings, opened while it clones, stay open as the clone lands.
+    ui.act(|window, cx| {
+        window.press("enter", cx);
+        window.press("escape", cx);
+        window.press("secondary-,", cx);
+    });
     let clone = folder.join("thing");
     ui.wait_until("the draft in the clone", draft_in(&clone));
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(is_visible(window, "settings-view"), "Settings stay open");
+    });
     assert!(clone.join(".git").is_dir(), "git cloned it");
     ui.cx.update(|cx| {
         let projects = ui.app.read(cx).projects(cx);
@@ -9930,6 +9950,7 @@ fn the_clone_folders_folders_are_projects() {
     ui.shot("found");
 
     std::fs::create_dir(folder.join("later")).expect("another project folder");
+    close_project_window(&mut ui);
     ui.click("new-session");
     ui.wait_until("the folder made since", |window, _, _| {
         is_visible(window, row("later"))
@@ -9989,12 +10010,12 @@ fn a_new_session_can_work_in_a_new_worktree() {
     ui.click("project-checkout");
     click_label(&mut ui, "New worktree");
     ui.wait_until("New worktree", in_checkout(&main, Checkout::NewWorktree));
-    ui.click("project-local:/w/a");
+    pick_project(&mut ui, "project-local:/w/a");
     ui.wait_until(
         "Local in /w/a",
         in_checkout(Path::new("/w/a"), Checkout::Local),
     );
-    ui.click(main_row);
+    pick_project(&mut ui, main_row);
     ui.wait_until("back in it", in_checkout(&main, Checkout::NewWorktree));
 
     // With Plan mode set in the draft, and Supervised on Claude Code's
@@ -10062,6 +10083,12 @@ fn choose_in_draft(ui: &mut Harness, chosen: &StartedSessionDefaults) {
             .and_then(|draft| draft.read(cx).session().and_then(started_mode))
             == supervised
     });
+    // The panel has the room above the page's composer: Sonnet is
+    // further down its list than that.
+    ui.act(|window, cx| window.input("sonnet", cx));
+    ui.wait_until("Sonnet found", |window, _, _| {
+        is_visible(window, "model-claude-code/sonnet")
+    });
     ui.click("model-claude-code/sonnet");
     ui.wait_until("Sonnet on Claude Code for them", |_, cx, app| {
         app.draft().is_some_and(|draft| {
@@ -10109,6 +10136,46 @@ fn draft_in(dir: &Path) -> impl Fn(&Window, &App, &RhoApp) -> bool {
 /// a toggle pressed.
 fn checked(window: &Window, id: &'static str) -> Option<bool> {
     window.try_find(id).and_then(|element| element.checked())
+}
+
+/// Opens the draft's project window, as its title bar's project does,
+/// unless it is open.
+fn open_project_window(ui: &mut Harness) {
+    let app = ui.app.clone();
+    ui.act(|window, cx| {
+        if is_visible(window, "project-picker") {
+            return;
+        }
+        if let Some(draft) = app.read(cx).draft() {
+            draft.update(cx, |draft, cx| draft.choose_project(window, cx));
+        }
+    });
+    ui.wait_until("the project window", |window, _, _| {
+        is_visible(window, "project-picker")
+    });
+}
+
+/// Picks `row` in the draft's project window, opening it first, and lets
+/// the window fade out.
+fn pick_project(ui: &mut Harness, row: &'static str) {
+    open_project_window(ui);
+    ui.wait_until(row, |window, _, _| is_visible(window, row));
+    ui.click(row);
+    ui.settle();
+}
+
+/// Closes the project window with Escape, if it is open, and lets it fade
+/// out.
+fn close_project_window(ui: &mut Harness) {
+    ui.act(|window, cx| {
+        if is_visible(window, "project-picker") {
+            window.press("escape", cx);
+        }
+    });
+    ui.settle();
+    ui.wait_until("the project window closed", |window, _, _| {
+        !is_visible(window, "project-picker")
+    });
 }
 
 /// The project row the draft's keyboard selection is on, if any.
@@ -10357,6 +10424,7 @@ fn machines_list_side_by_side() {
 
     // rho there can't read a file here, so one that would go by its path
     // is refused, from the draft's start.
+    close_project_window(&mut ui);
     let dir = tempfile::tempdir().expect("a temporary directory");
     let (notes, report) = notes_and_report(dir.path());
     ui.paste_entry(ClipboardEntry::ExternalPaths(ExternalPaths(
@@ -10367,7 +10435,7 @@ fn machines_list_side_by_side() {
     });
 
     wait_for_the_workstations_projects(&mut ui);
-    ui.click("project-workstation:/srv/app");
+    pick_project(&mut ui, "project-workstation:/srv/app");
     ui.wait_until(
         "the draft in the workstation's project",
         draft_at("/srv/app"),
@@ -10393,25 +10461,25 @@ fn open_a_local_session(ui: &mut Harness) {
     });
 }
 
-/// Waits for the project list of a draft on the workstation: `app` once,
-/// at the workstation's checkout, and /w/b dimmed, as only this machine
-/// holds it.
+/// Waits for the project window of a draft on the workstation: `app`
+/// once, at the workstation's checkout, and /w/b, which only this machine
+/// holds, at its checkout here.
 fn wait_for_the_workstations_projects(ui: &mut Harness) {
+    open_project_window(ui);
     ui.wait_until(
-        "the workstation's checkout, and /w/b dimmed",
+        "the workstation's checkout, and /w/b here",
         |window, _, _| {
             is_visible(window, "project-workstation:/srv/app")
-                && is_visible(window, "project-elsewhere-local:/w/b")
+                && is_visible(window, "project-local:/w/b")
                 && !is_visible(window, "project-local:/w/app")
-                && !is_visible(window, "project-elsewhere-local:/w/app")
         },
     );
 }
 
-/// Chooses this machine in the project list, which moves the draft from
-/// the workstation's checkout of `app` to this machine's. Back on the
-/// workstation from /w/b, which it doesn't hold, the draft goes to its
-/// home folder, so the footer still names where the session runs.
+/// Chooses this machine under the composer, which moves the draft from
+/// the workstation's checkout of `app` to this machine's. The window then
+/// lists `app` once, here. In /w/b, which only this machine holds, there
+/// is no other machine to choose; back in `app`, the workstation is.
 fn choose_this_machine(ui: &mut Harness) {
     ui.click("project-machine");
     click_menu_item(ui, "local");
@@ -10419,28 +10487,34 @@ fn choose_this_machine(ui: &mut Harness) {
         "the draft in this machine's checkout",
         draft_at(MachineId::local(), "/w/app"),
     );
+    open_project_window(ui);
     ui.act(|window, _| {
         assert_eq!(checked(window, "project-local:/w/app"), Some(true));
         assert!(!is_visible(window, "project-workstation:/srv/app"));
     });
 
-    ui.click("project-local:/w/b");
+    pick_project(ui, "project-local:/w/b");
     ui.wait_until("the draft in /w/b", draft_at(MachineId::local(), "/w/b"));
     ui.click("project-machine");
+    ui.settle();
+    ui.act(|window, _| {
+        let offered = window
+            .find_all_by_role(gpui_kit::Role::MenuItem)
+            .into_iter()
+            .any(|item| item.label() == Some("Workstation"));
+        assert!(!offered, "no other machine holds /w/b");
+    });
+    pick_project(ui, "project-local:/w/app");
+    ui.wait_until(
+        "the draft in /w/app",
+        draft_at(MachineId::local(), "/w/app"),
+    );
+    ui.click("project-machine");
     click_menu_item(ui, "Workstation");
-    let home = ui.cx.update(|cx| {
-        let app = ui.app.read(cx);
-        app.workspaces_home(&MachineId::remote("workstation"), cx)
-    });
-    let home = home.expect("the workstation's daemon said its home");
-    ui.wait_until("the draft in the workstation's home", move |_, cx, app| {
-        app.draft().is_some_and(|draft| {
-            let draft = draft.read(cx);
-            draft.cwd() == &Place::new(MachineId::remote("workstation"), home.clone())
-                && draft.session_key().is_some()
-        })
-    });
-    ui.act(|window, _| assert!(is_visible(window, "project-elsewhere-local:/w/b")));
+    ui.wait_until(
+        "the draft back on the workstation",
+        draft_at(MachineId::remote("workstation"), "/srv/app"),
+    );
 }
 
 /// Whether the draft is open at `path`, with its session made on `machine`.
