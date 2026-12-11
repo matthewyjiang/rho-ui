@@ -589,6 +589,7 @@ fn space_checks_several_projects_for_one_session() {
         selected_project(cx, app).as_deref() == Some("project-local:/w/a")
     });
     ui.cx.advance_clock(Duration::from_millis(300));
+    ui.act(|window, _| assert!(is_visible(window, "close"), "the window's ×"));
     shots(&mut ui, "window");
 
     ui.act(|window, cx| window.press("space", cx));
@@ -706,5 +707,14 @@ fn space_in_a_typed_path(ui: &mut Harness, spaced: &Path) {
             .try_find("project-typed")
             .and_then(|row| row.label().map(|label| label.ends_with(&ending)))
             .unwrap_or(false)
+    });
+    // Past the window's fade in.
+    ui.cx.advance_clock(Duration::from_millis(300));
+    shots(ui, "typed");
+    // The field's own × clears the search; the window's, at the same spot,
+    // gives way to it.
+    ui.act(|window, _| {
+        assert!(is_visible(window, "clean"), "the search's ×");
+        assert!(!is_visible(window, "close"), "one × at a time");
     });
 }

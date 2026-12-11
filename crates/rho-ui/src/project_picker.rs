@@ -46,6 +46,7 @@ mod session;
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use gpui_kit::base::TestSupportExt as _;
@@ -120,6 +121,10 @@ const SEARCH_BORDER: Pixels = px(1.);
 /// font and Noto Sans. Both lists of the added directories' popover draw
 /// them.
 pub(crate) const ROW_REMS: f32 = 3.22;
+/// How long Kit's search field keeps its spinner after a search ends: its
+/// 100 ms against flicker (gpui-component 0.12.0 `list.rs`, `search`), and
+/// three 60 Hz frames more, as that timer starts a moment after this one.
+const SPINNER_LINGER: Duration = Duration::from_millis(150);
 /// How faint a row is that can't be picked as it is: a project on a
 /// machine rho-ui can't reach, or elsewhere with no origin to clone.
 const UNAVAILABLE_OPACITY: f32 = 0.6;
@@ -1117,6 +1122,12 @@ struct ProjectList {
     /// The project under the mouse, which shows Remove instead of its age.
     hovered: Option<usize>,
     query: String,
+    /// Whether Kit's search field shows its spinner: from a search's start
+    /// until [`SPINNER_LINGER`] after it ends.
+    searching: bool,
+    /// Counts the searches, so only the latest one's end clears
+    /// `searching`.
+    searches: u64,
     /// What the search names as a path, once looked up: the folder typed
     /// first, then the subfolders it can go on to.
     found: Vec<Row>,
@@ -1150,6 +1161,8 @@ impl ProjectList {
             checks: Vec::new(),
             hovered: None,
             query: String::new(),
+            searching: false,
+            searches: 0,
             found: Vec::new(),
             rows: Vec::new(),
             cloning: None,
@@ -1516,6 +1529,9 @@ impl ListDelegate for ProjectList {
         cx: &mut Context<'_, ListState<Self>>,
     ) -> Task<()> {
         query.clone_into(&mut self.query);
+        self.searching = true;
+        self.searches += 1;
+        let search = self.searches;
         let machine = self.machine().clone();
         let workspaces = self.workspaces.read(cx);
         let home = workspaces.home(&machine);
@@ -1577,6 +1593,19 @@ impl ListDelegate for ProjectList {
                     list.set_selected_index(Some(IndexPath::default()), window, cx);
                 }
                 cx.notify();
+                // Kit's spinner stays a little after the search, so the
+                // window's × waits for it to go.
+                cx.spawn(async move |list, cx| {
+                    cx.background_executor().timer(SPINNER_LINGER).await;
+                    let _ = list.update(cx, |list, cx| {
+                        let this = list.delegate_mut();
+                        if this.searches == search {
+                            this.searching = false;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
             });
         })
     }

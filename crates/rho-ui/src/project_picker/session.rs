@@ -120,10 +120,14 @@ impl ProjectPicker {
                 picker.update(cx, |picker, cx| picker.focus(window, cx));
             }
             let (content, closed) = (picker.clone(), picker.downgrade());
+            // Kit's search field draws its spinner, or with text its own
+            // ×, where the window's × sits: one at a time.
+            let quiet = picker.read(cx).quiet_search(cx);
             dialog
                 .entrance(DialogEntrance::Fade)
                 .w(window.rem_size() * WINDOW_REMS)
                 .p_0()
+                .close_button(quiet)
                 // Escape, or a click outside.
                 .on_close(move |_, _, cx| {
                     let _ = closed.update(cx, ProjectPicker::dismissed);
@@ -139,6 +143,13 @@ impl ProjectPicker {
         self.window_open = false;
         self.list
             .update(cx, |list, _| list.delegate_mut().checks.clear());
+    }
+
+    /// Whether the window's search is empty and still, so its field has
+    /// nothing at its right end.
+    fn quiet_search(&self, cx: &App) -> bool {
+        let list = self.list.read(cx).delegate();
+        list.query.is_empty() && !list.searching
     }
 
     /// Closes the project window, if it is open: only then is the newest
