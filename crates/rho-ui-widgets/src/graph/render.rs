@@ -19,10 +19,11 @@ use super::{
     behavior::{Behavior, Frame},
     layout::{Placement, Spot, HANDLE_INSET, HANDLE_SIZE},
     nav::Direction,
-    paint::{self, Ink, Palette},
+    paint::{self, Ink, Palette, FADED},
     state::{By, Chips, Connecting, GraphState, Item},
-    Cancel, Connect, ConnectRole, ConnectTarget, Edge, FocusDown, FocusLeft, FocusRight, FocusUp,
-    Graph, ItemState, RenderChip, RenderItem, Satellite, Selection, Verdict, CONTEXT,
+    Cancel, Connect, ConnectRole, ConnectTarget, Edge, Emphasis, FocusDown, FocusLeft, FocusRight,
+    FocusUp, Graph, ItemState, RenderChip, RenderItem, Satellite, Selection, Spotlight, Verdict,
+    CONTEXT,
 };
 
 /// The group every node's element is in, for its handle's hover style.
@@ -65,6 +66,7 @@ struct Scene<Id: 'static> {
     focus: HashMap<Item<Id>, FocusHandle>,
     focused: Option<Item<Id>>,
     selected: Option<Selection<Id>>,
+    spotlight: Option<Spotlight<Id>>,
     connecting: Option<Connecting<Id>>,
     render_node: Rc<RenderItem<Id>>,
     theme: Theme,
@@ -118,7 +120,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
             &self.layout,
             self.node_size,
             self.satellite_size,
-            self.satellite_side,
+            &self.satellite_sides,
         );
         let inset = placement.inset();
         let model = state.model.clone();
@@ -142,6 +144,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> RenderOnce for Graph<Id>
             focus: state.focus.clone(),
             focused: state.focused(window),
             selected: self.selected,
+            spotlight: self.spotlight,
             connecting: state.connecting().cloned(),
             render_node: self.render_node.unwrap_or_else(|| label_only(labels)),
             theme: Theme::read(cx),
@@ -226,20 +229,45 @@ fn centring() -> Div {
 
 impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
     fn item_state(&self, item: &Item<Id>, connect: Option<ConnectRole>) -> ItemState {
+        let selection = item.selection();
+        let side = match item {
+            Item::Satellite(id) => self.behavior.frame.placement.side(id),
+            Item::Node(_) | Item::Edge(..) => None,
+        };
         ItemState {
-            selected: self.selected.as_ref() == Some(&item.selection()),
+            selected: self.selected.as_ref() == Some(&selection),
             focused: self.focused.as_ref() == Some(item),
             connect,
+            emphasis: self.emphasis(&selection),
+            side,
+        }
+    }
+
+    /// How `selection`'s item stands under the spotlight.
+    fn emphasis(&self, selection: &Selection<Id>) -> Emphasis {
+        match &self.spotlight {
+            None => Emphasis::Plain,
+            Some(spotlight) if spotlight.lit.contains(selection) => Emphasis::Lit,
+            Some(_) => Emphasis::Faded,
         }
     }
 
     /// The element every item is, centred where it sits: its identity,
     /// focus and label, shown selected or not, which a click or Enter
-    /// activates. `None` for an item the frame doesn't place.
+    /// activates; faded off a spotlight's path, and described as on it or
+    /// off it. `None` for an item the frame doesn't place.
     fn item(&self, item: &Item<Id>, label: SharedString, state: &ItemState) -> Option<ItemElement> {
         let handle = self.focus.get(item)?;
         let behavior = Rc::clone(&self.behavior);
         let activated = item.clone();
+        let description = self
+            .spotlight
+            .as_ref()
+            .and_then(|spotlight| match state.emphasis {
+                Emphasis::Plain => None,
+                Emphasis::Lit => Some(spotlight.lit_description.clone()),
+                Emphasis::Faded => Some(spotlight.faded_description.clone()),
+            });
         let element = div()
             .id(item.element_id())
             .relative()
@@ -247,6 +275,10 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
             .role(Role::ListBoxOption)
             .aria_label(label)
             .aria_selected(state.selected)
+            .when_some(description, StatefulInteractiveElement::aria_description)
+            .when(state.emphasis == Emphasis::Faded, |element| {
+                element.opacity(FADED)
+            })
             .test_support()
             .track_focus(handle)
             .on_click(move |event, window, cx| behavior.activate(&activated, event, window, cx));
@@ -403,6 +435,15 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
     /// The canvas: tethers, then edges, then a connect's rubber band.
     fn lines(&self, edges: Vec<Edge<Id>>, satellites: Vec<Satellite<Id>>) -> impl IntoElement {
         let selected = self.selected.clone();
+        // Each line's emphasis, read now: the canvas paints later.
+        let tethers: Vec<Emphasis> = satellites
+            .iter()
+            .map(|each| self.emphasis(&Selection::Node(each.id.clone())))
+            .collect();
+        let edge_emphasis: Vec<Emphasis> = edges
+            .iter()
+            .map(|edge| self.emphasis(&Selection::Edge(edge.a.clone(), edge.b.clone())))
+            .collect();
         let band = self.connecting.as_ref().and_then(|connecting| {
             let end = match connecting.by {
                 By::Pointer(pointer) => BandEnd::Pointer(pointer?),
@@ -422,19 +463,20 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
                 let rem = window.rem_size();
                 let frame = &painter.frame;
                 let node = |id: &Id| frame.center(&Item::Node(id.clone()), rem);
-                for each in &satellites {
+                for (each, emphasis) in satellites.iter().zip(&tethers) {
                     let satellite = frame.center(&Item::Satellite(each.id.clone()), rem);
                     if let (Some(from), Some(to)) = (node(&each.parent), satellite) {
-                        paint::tether(from, to, palette, window);
+                        paint::tether(from, to, each.tether, *emphasis, palette, window);
                     }
                 }
-                for edge in &edges {
+                for (edge, emphasis) in edges.iter().zip(&edge_emphasis) {
                     if let (Some(from), Some(to)) = (node(&edge.a), node(&edge.b)) {
                         let selection = Selection::Edge(edge.a.clone(), edge.b.clone());
-                        let ink = if selected.as_ref() == Some(&selection) {
-                            Ink::Selected
-                        } else {
-                            Ink::Tone(edge.tone)
+                        let ink = match emphasis {
+                            _ if selected.as_ref() == Some(&selection) => Ink::Selected,
+                            Emphasis::Lit => Ink::Selected,
+                            Emphasis::Plain => Ink::Tone(edge.tone),
+                            Emphasis::Faded => Ink::Faded(edge.tone),
                         };
                         paint::edge(from, to, edge.line, ink, palette, window);
                     }

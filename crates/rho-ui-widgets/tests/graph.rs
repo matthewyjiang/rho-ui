@@ -13,8 +13,8 @@ use gpui_kit::{
     WindowHandle, WindowOptions,
 };
 use rho_ui_widgets::graph::{
-    ConnectRole, ConnectTarget, Edge, Graph, GraphModel, GraphState, ItemState, Layout, Node,
-    Satellite, Selection, Verdict,
+    ConnectRole, ConnectTarget, Edge, Emphasis, Graph, GraphModel, GraphState, ItemState, Layout,
+    Node, Satellite, Selection, Spotlight, Verdict,
 };
 
 type Id = &'static str;
@@ -31,6 +31,7 @@ struct Fixture {
     graph: Entity<GraphState<Id>>,
     layout: Layout<Id>,
     selected: Option<Selection<Id>>,
+    spotlight: Option<Spotlight<Id>>,
     connects: Connects,
     /// Each node's state as last drawn.
     drawn: Rc<RefCell<Vec<(Id, ItemState)>>>,
@@ -44,6 +45,7 @@ impl Render for Fixture {
         Graph::new(&self.graph, self.layout.clone())
             .node_size(size(rems(11.25), rems(2.75)))
             .selected(self.selected.clone())
+            .spotlight(self.spotlight.clone())
             .render_node(move |id, state, _, _| {
                 drawn.borrow_mut().push((*id, state));
                 div().size_full().child(*id).into_any_element()
@@ -99,6 +101,7 @@ fn open(cx: &mut TestAppContext, model: GraphModel<Id>) -> (WindowHandle<Root>, 
                     graph,
                     layout: Layout::Radial { center: "hub" },
                     selected: None,
+                    spotlight: None,
                     connects: Rc::default(),
                     drawn: Rc::default(),
                 })
@@ -192,6 +195,59 @@ fn a_click_selects_a_node_a_satellite_or_an_edge(cx: &mut TestAppContext) {
         drawn.iter().all(|(_, state)| !state.selected),
         "a node stays selected after its edge was: {drawn:?}"
     );
+}
+
+/// A spotlight lights the items on its path and fades every other, and
+/// says which each is to assistive technology; without one, every item is
+/// plain again.
+#[gpui_kit::test]
+fn a_spotlight_lights_its_path_and_fades_the_rest(cx: &mut TestAppContext) {
+    let (window, fixture) = open(cx, mesh());
+    let lit = [
+        Selection::Node("phone"),
+        Selection::Node("hub"),
+        Selection::Edge("hub", "mac"),
+        Selection::Node("mac"),
+    ];
+    let spotlight = Spotlight {
+        lit: lit.into_iter().collect(),
+        lit_description: "on the path".into(),
+        faded_description: "off the path".into(),
+    };
+    for (spotlight, lit, faded) in [
+        (Some(spotlight), Emphasis::Lit, Emphasis::Faded),
+        (None, Emphasis::Plain, Emphasis::Plain),
+    ] {
+        let words = spotlight.as_ref().map(|spotlight| {
+            (
+                spotlight.lit_description.clone(),
+                spotlight.faded_description.clone(),
+            )
+        });
+        cx.update(|cx| {
+            fixture.update(cx, |fixture, cx| {
+                fixture.spotlight = spotlight;
+                cx.notify();
+            });
+        });
+        let described = on_window(cx, window, |window, _| {
+            [node("hub"), edge("hub", "mac"), node("vps")]
+                .map(|id| window.find(id).description().map(str::to_owned))
+        });
+        let (on, off) = words.map_or((None, None), |(on, off)| {
+            (Some(on.to_string()), Some(off.to_string()))
+        });
+        assert_eq!(described, [on.clone(), on, off]);
+        let drawn = cx.read(|cx| fixture.read(cx).drawn.borrow().clone());
+        for (id, state) in drawn {
+            let want = if ["hub", "mac", "phone"].contains(&id) {
+                lit
+            } else {
+                faded
+            };
+            assert_eq!(state.emphasis, want, "{id}");
+        }
+    }
 }
 
 /// A drag from one node onto another connects them when the owner allows

@@ -98,6 +98,7 @@ mod long_questions;
 mod machine_grants;
 mod machine_graph;
 mod machine_links;
+mod machine_mcp;
 mod machines;
 mod mcp;
 mod mcp_holders;

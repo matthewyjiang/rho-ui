@@ -82,12 +82,14 @@ pub(super) struct Spread<Id> {
 /// Places `this` machine and the `others`, in the order an ellipse goes
 /// round (by name), in `room`, or in as much more as the layout needs.
 /// Two machines are linked when `linked` says so of them, in either
-/// order.
+/// order. In its slot, `this` machine's card keeps `left` clear on its
+/// left where the room allows, for what sits beside it there.
 pub(super) fn spread<Id: Clone + Eq + Hash>(
     this: &Id,
     others: &[Id],
     linked: impl Fn(&Id, &Id) -> bool,
     room: Size<Rems>,
+    left: Rems,
 ) -> Spread<Id> {
     let count = others.len() + 1;
     let (ring, tray): (Vec<&Id>, Vec<&Id>) = others.iter().partition(|id| {
@@ -108,7 +110,7 @@ pub(super) fn spread<Id: Clone + Eq + Hash>(
         if count == 1 {
             Some(vec![point(width / 2., height / 2.)])
         } else if count <= SLOTS {
-            slots(ring.len(), tray.len(), box_, canvas)
+            slots(ring.len(), tray.len(), box_, canvas, left.0)
         } else {
             ellipse(ring.len(), tray.len(), box_, canvas)
         }
@@ -218,9 +220,16 @@ fn round<'a, Id: Eq>(this: &Id, ring: &[&'a Id], linked: impl Fn(&Id, &Id) -> bo
 /// machines in a column to its right, `tray` machines in a row along the
 /// bottom. Where the column is too close, the two stand a card and a
 /// [`CHIP_ROOM`] apart about the middle; where the row is too tight, the
-/// tray goes in rows down from it, as many to a row as fit. `None` when
-/// `card`s there would cover one another.
-fn slots(ring: usize, tray: usize, card: Size<f32>, canvas: Size<f32>) -> Option<Vec<Point<f32>>> {
+/// tray goes in rows down from it, as many to a row as fit. This machine
+/// moves right, as far as the column allows, to keep `left` clear on its
+/// left. `None` when `card`s there would cover one another.
+fn slots(
+    ring: usize,
+    tray: usize,
+    card: Size<f32>,
+    canvas: Size<f32>,
+    left: f32,
+) -> Option<Vec<Point<f32>>> {
     let right = [&[0.3][..], &[0.2, 0.55], &[0.15, 0.45, 0.75]];
     let bottom = [&[0.75][..], &[0.3, 0.75], &[0.17, 0.5, 0.83]];
     let (width, height) = (canvas.width, canvas.height);
@@ -230,6 +239,7 @@ fn slots(ring: usize, tray: usize, card: Size<f32>, canvas: Size<f32>) -> Option
     } else {
         ((width - apart) / 2., width.midpoint(apart))
     };
+    let this_x = this_x.max((left + card.width / 2.).min(column_x - apart));
     let column = ring.checked_sub(1).map_or(&[][..], |row| right[row]);
     let top: Vec<Point<f32>> = std::iter::once(point(this_x, 0.45 * height))
         .chain(column.iter().map(|&y| point(column_x, y * height)))
@@ -459,7 +469,7 @@ mod tests {
                 .iter()
                 .any(|&(x, y)| (x, y) == (*a, *b) || (y, x) == (*a, *b))
         };
-        spread(&0, &others, linked, room)
+        spread(&0, &others, linked, room, rems(0.))
     }
 
     /// One to sixteen machines, linked with this one or not, clear one
@@ -508,6 +518,37 @@ mod tests {
         }
         let short = spread_of(4, &[(0, 1)], SHORT);
         assert!(short.canvas.height.0 < WIDE.height.0, "{:?}", short.canvas);
+    }
+
+    /// Asked to keep room on its left, this machine's card moves right in
+    /// its slot until it has the room, or until only a chip's room is left
+    /// between it and the column, clear of every card. In the rooms the
+    /// page has, with four machines, that is as far as the chip.
+    #[test]
+    fn this_machine_keeps_room_on_its_left() {
+        let left = rems(9.25);
+        let linked = |a: &usize, b: &usize| (*a, *b) == (0, 1) || (*a, *b) == (1, 0);
+        for room in [WIDE, SMALLEST, SHORT] {
+            let spread = spread(&0, &[1, 2, 3], linked, room, left);
+            assert_clear(&spread);
+            let boxes = boxes(&spread);
+            let (this, column) = (boxes[0].1, boxes[1].1);
+            let room_kept = this[0] >= left.0 - 0.01;
+            let at_the_chip = (column[0] - this[2] - CHIP_ROOM).abs() < 0.01;
+            assert!(room_kept || at_the_chip, "{room:?}: {boxes:?}");
+        }
+        // 60 rems across, this machine's slot puts its card 11.375 rems
+        // in, and it can move 7 rems right before the column's chip room.
+        let wider = Size {
+            width: rems(60.),
+            ..WIDE
+        };
+        let moved = spread(&0, &[1, 2, 3], linked, wider, rems(14.));
+        assert!(
+            (boxes(&moved)[0].1[0] - 14.).abs() < 0.01,
+            "moved right to keep its room: {:?}",
+            boxes(&moved)
+        );
     }
 
     /// From five machines, this one is in the middle of the ellipse, the

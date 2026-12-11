@@ -298,7 +298,14 @@ impl SettingsView {
             ui_font,
             code_font,
             agents,
-            machines: MachineFields::new(&rho_settings, &machines, &sidebar, window, cx),
+            machines: MachineFields::new(
+                &rho_settings,
+                &machines,
+                &sidebar,
+                &workspaces,
+                window,
+                cx,
+            ),
             configured: ConfiguredFields::new(
                 &machines,
                 configured,

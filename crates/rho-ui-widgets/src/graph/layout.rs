@@ -9,7 +9,7 @@
 
 use std::{
     collections::HashMap,
-    f32::consts::{FRAC_PI_3, PI, TAU},
+    f32::consts::{FRAC_PI_3, TAU},
     hash::Hash,
 };
 
@@ -44,20 +44,22 @@ pub(super) const HANDLE_INSET: Rems = rems(HANDLE_SIZE.0 / 2.);
 pub(super) struct Placement<Id> {
     /// Each node's spot, in the model's order.
     nodes: Vec<(Id, Spot)>,
-    /// Each satellite of a node: the node, and the offset from it in rems.
-    satellites: HashMap<Id, (Id, Point<f32>)>,
+    /// Each satellite of a node: the node, the offset from it in rems,
+    /// and the side of it the satellite sits on.
+    satellites: HashMap<Id, (Id, Point<f32>, Side)>,
     node_size: Size<Rems>,
 }
 
 impl<Id: Clone + Eq + Hash> Placement<Id> {
     /// Places `model` by `layout`, with nodes of `node_size` and satellites
-    /// `satellite` across, on `side` of their node if the owner picks one.
+    /// `satellite` across, on the side of their node the owner picks in
+    /// `sides`, if it does.
     pub(super) fn new(
         model: &GraphModel<Id>,
         layout: &Layout<Id>,
         node_size: Size<Rems>,
         satellite: Rems,
-        side: Option<Side>,
+        sides: &HashMap<Id, Side>,
     ) -> Self {
         let nodes = match layout {
             Layout::Radial { center } => radial(model, center),
@@ -70,7 +72,7 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
                 })
                 .collect(),
         };
-        let satellites = satellites(model, &nodes, node_size, satellite, side);
+        let satellites = satellites(model, &nodes, node_size, satellite, sides);
         Self {
             nodes,
             satellites,
@@ -91,7 +93,7 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
         match item {
             Item::Node(id) => Some((self.spot(id)?, point(0., 0.))),
             Item::Satellite(id) => {
-                let (parent, offset) = self.satellites.get(id)?;
+                let (parent, offset, _) = self.satellites.get(id)?;
                 Some((self.spot(parent)?, *offset))
             }
             Item::Edge(a, b) => {
@@ -100,6 +102,11 @@ impl<Id: Clone + Eq + Hash> Placement<Id> {
                 Some((middle, point(0., 0.)))
             }
         }
+    }
+
+    /// The side of its node satellite `id` sits on.
+    pub(super) fn side(&self, id: &Id) -> Option<Side> {
+        self.satellites.get(id).map(|(_, _, side)| *side)
     }
 
     /// Where the centre of node `id`'s connect handle is.
@@ -138,19 +145,21 @@ fn radial<Id: Clone + Eq>(model: &GraphModel<Id>, center: &Id) -> Vec<(Id, Spot)
         .collect()
 }
 
-/// Places each node's satellites, fanned out around one direction: toward
-/// `side`, if the owner picks one. Otherwise a node
-/// near the middle puts them on the side away from its edges, or below it
-/// without any. A node further out turns them a sixth of a turn off the
-/// way to the middle, which keeps them on the canvas and off the node's
-/// edge to the middle.
+/// Places each node's satellites. On the side the owner picks for the
+/// node in `sides`, they stand in a line along it, centred on it.
+/// Otherwise they fan out around one direction: a node near the middle
+/// puts them on the side away from its edges, or below it without any, and
+/// a node further out turns them a sixth of a turn off the way to the
+/// middle, which keeps them on the canvas and off the node's edge to the
+/// middle. They read in the model's order, top to bottom along a line or
+/// fan that runs down, else left to right.
 fn satellites<Id: Clone + Eq + Hash>(
     model: &GraphModel<Id>,
     nodes: &[(Id, Spot)],
     node_size: Size<Rems>,
     satellite: Rems,
-    side: Option<Side>,
-) -> HashMap<Id, (Id, Point<f32>)> {
+    sides: &HashMap<Id, Side>,
+) -> HashMap<Id, (Id, Point<f32>, Side)> {
     let spots: HashMap<&Id, Spot> = nodes.iter().map(|(id, spot)| (id, *spot)).collect();
     let mut children: HashMap<&Id, Vec<&Id>> = HashMap::new();
     for each in &model.satellites {
@@ -163,9 +172,16 @@ fn satellites<Id: Clone + Eq + Hash>(
         let spot = spots[parent];
         let near_middle =
             (spot.x - MIDDLE.x).abs() <= NEAR_MIDDLE && (spot.y - MIDDLE.y).abs() <= NEAR_MIDDLE;
-        let direction = if let Some(side) = side {
-            side.angle()
-        } else if near_middle {
+        if let Some(side) = sides.get(parent) {
+            for (id, offset) in ids
+                .iter()
+                .zip(along(*side, ids.len(), node_size, satellite))
+            {
+                placed.insert((*id).clone(), (parent.clone(), offset, *side));
+            }
+            continue;
+        }
+        let direction = if near_middle {
             let neighbours: Vec<Spot> = model
                 .edges
                 .iter()
@@ -181,24 +197,59 @@ fn satellites<Id: Clone + Eq + Hash>(
         };
         let fan = fan(node_size, satellite);
         let first = direction - fan * (count(ids.len()) - 1.) / 2.;
-        for (index, id) in ids.into_iter().enumerate() {
-            let offset = clear_of(node_size, satellite, first + fan * count(index));
-            placed.insert(id.clone(), (parent.clone(), offset));
+        let mut offsets: Vec<Point<f32>> = (0..ids.len())
+            .map(|index| clear_of(node_size, satellite, first + fan * count(index)))
+            .collect();
+        // A fan pointing sideways runs down, one pointing up or down runs
+        // across.
+        let runs_down = direction.cos().abs() >= direction.sin().abs();
+        offsets.sort_by(|a, b| {
+            let (a, b) = if runs_down { (a.y, b.y) } else { (a.x, b.x) };
+            a.total_cmp(&b)
+        });
+        for (id, offset) in ids.into_iter().zip(offsets) {
+            let side = fanned_side(offset, node_size, satellite);
+            placed.insert(id.clone(), (parent.clone(), offset, side));
         }
     }
     placed
 }
 
-impl Side {
-    /// The angle pointing from a node to this side, with y growing down.
-    fn angle(self) -> f32 {
-        match self {
-            Self::Right => 0.,
-            Self::Below => TAU / 4.,
-            Self::Left => PI,
-            Self::Above => -TAU / 4.,
+/// The side of its node a fanned satellite `satellite` across sits on, at
+/// `offset` from it: left or right where it is clear of the node across,
+/// else above or below.
+fn fanned_side(offset: Point<f32>, node_size: Size<Rems>, satellite: Rems) -> Side {
+    if offset.x.abs() - satellite.0 / 2. >= node_size.width.0 / 2. {
+        if offset.x < 0. {
+            Side::Left
+        } else {
+            Side::Right
         }
+    } else if offset.y < 0. {
+        Side::Above
+    } else {
+        Side::Below
     }
+}
+
+/// The offsets of `many` satellites `satellite` across in a line along a
+/// node's `side`, [`SATELLITE_GAP`] clear of it and of one another,
+/// centred on the node: top to bottom, or left to right.
+fn along(side: Side, many: usize, node_size: Size<Rems>, satellite: Rems) -> Vec<Point<f32>> {
+    let out = SATELLITE_GAP + satellite.0 / 2.;
+    let pitch = satellite.0 + SATELLITE_GAP;
+    let first = -pitch * (count(many) - 1.) / 2.;
+    (0..many)
+        .map(|index| {
+            let step = first + pitch * count(index);
+            match side {
+                Side::Left => point(-(node_size.width.0 / 2. + out), step),
+                Side::Right => point(node_size.width.0 / 2. + out, step),
+                Side::Above => point(step, -(node_size.height.0 / 2. + out)),
+                Side::Below => point(step, node_size.height.0 / 2. + out),
+            }
+        })
+        .collect()
 }
 
 /// The angle pointing from the mean of `neighbours` (or the middle, without
@@ -286,7 +337,7 @@ mod tests {
             &Layout::Radial { center: "hub" },
             compact(),
             rems(1.875),
-            None,
+            &HashMap::new(),
         );
         assert_eq!(placed.spot(&"hub"), Some(MIDDLE));
         for id in ["a", "b", "c"] {
@@ -305,7 +356,13 @@ mod tests {
     fn a_fixed_layout_puts_a_node_it_leaves_out_in_the_middle() {
         let graph = model(&["a", "b"]);
         let spots = HashMap::from([("a", point(0.25, 0.5))]);
-        let placed = Placement::new(&graph, &Layout::Fixed(spots), compact(), rems(1.875), None);
+        let placed = Placement::new(
+            &graph,
+            &Layout::Fixed(spots),
+            compact(),
+            rems(1.875),
+            &HashMap::new(),
+        );
         assert_eq!(placed.spot(&"a"), Some(point(0.25, 0.5)));
         assert_eq!(placed.spot(&"b"), Some(MIDDLE));
     }
@@ -328,7 +385,7 @@ mod tests {
                 &Layout::Radial { center: "hub" },
                 node,
                 across,
-                None,
+                &HashMap::new(),
             );
             assert!(placed.locate(&Item::Satellite("lost")).is_none());
             let radius = across.0 / 2.;
@@ -354,25 +411,45 @@ mod tests {
     #[test]
     fn satellites_go_on_the_side_their_owner_picks() {
         let mut graph = model(&["hub", "east"]);
+        let row = ["a", "b", "c", "d", "e", "f"];
         graph.satellites = vec![
             Satellite::new("phone", "east", "phone"),
             Satellite::new("tablet", "east", "tablet"),
-            Satellite::new("watch", "hub", "watch"),
         ];
+        graph
+            .satellites
+            .extend(row.map(|id| Satellite::new(id, "hub", id)));
         let node = compact();
+        let half = 1.875 / 2.;
+        let sides = HashMap::from([("hub", Side::Below), ("east", Side::Left)]);
         let placed = Placement::new(
             &graph,
             &Layout::Radial { center: "hub" },
             node,
             rems(1.875),
-            Some(Side::Left),
+            &sides,
         );
-        for id in ["phone", "tablet", "watch"] {
-            let (_, offset) = placed.locate(&Item::Satellite(id)).expect("placed");
+        let offset = |id| placed.locate(&Item::Satellite(id)).expect("placed").1;
+        assert!(
+            offset("phone").y < offset("tablet").y,
+            "the line reads in the model's order"
+        );
+        for id in ["phone", "tablet"] {
             assert!(
-                offset.x + 1.875 / 2. <= -node.width.0 / 2.,
-                "{id} isn't clear on its node's left: {offset:?}"
+                offset(id).x + half <= -node.width.0 / 2.,
+                "{id} isn't clear on its node's left: {:?}",
+                offset(id)
             );
+            assert_eq!(placed.side(&id), Some(Side::Left), "{id}'s label side");
+        }
+        // A row wider than its node still reads as below it.
+        for id in row {
+            assert!(
+                offset(id).y - half >= node.height.0 / 2.,
+                "{id} isn't clear below its node: {:?}",
+                offset(id)
+            );
+            assert_eq!(placed.side(&id), Some(Side::Below), "{id}'s label side");
         }
     }
 }

@@ -18,6 +18,9 @@
 //! Only one item at a time is a Tab stop, the one last focused, else the
 //! selected one, else the first node, so Tab moves into and out of the graph
 //! in one step.
+//!
+//! An owner can light a path through the graph ([`Graph::spotlight`]): its
+//! items and lines take the ring colour, and everything else fades.
 
 mod behavior;
 mod layout;
@@ -26,7 +29,13 @@ mod paint;
 mod render;
 mod state;
 
-use std::{collections::HashMap, fmt, hash::Hash, rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    hash::Hash,
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui_kit::{
     actions, rems, AnyElement, App, ElementId, Entity, IntoElement, KeyBinding, Pixels, Point,
@@ -163,17 +172,28 @@ pub struct Satellite<Id> {
     pub parent: Id,
     /// What assistive technology calls it.
     pub label: SharedString,
+    /// How its tether is drawn: solid, or dashed to set one kind of
+    /// satellite apart from another.
+    pub tether: Line,
 }
 
 impl<Id> Satellite<Id> {
-    /// A satellite `id` of node `parent`, named `label` to assistive
-    /// technology.
+    /// A satellite `id` of node `parent`, on a solid tether, named `label`
+    /// to assistive technology.
     pub fn new(id: Id, parent: Id, label: impl Into<SharedString>) -> Self {
         Self {
             id,
             parent,
             label: label.into(),
+            tether: Line::Solid,
         }
+    }
+
+    /// Draws its tether dashed.
+    #[must_use]
+    pub fn dashed(mut self) -> Self {
+        self.tether = Line::Dashed;
+        self
     }
 }
 
@@ -228,6 +248,33 @@ pub enum Side {
     Above,
     /// Below it.
     Below,
+}
+
+/// A path the owner lights through the graph, such as from a selection to
+/// what it reaches: its items show lit, and every other item fades. Lines
+/// follow: a lit edge, and the tether of a lit satellite, take the ring
+/// colour, and the rest fade.
+#[derive(Debug, Clone)]
+pub struct Spotlight<Id> {
+    /// The items lit: nodes and satellites as [`Selection::Node`], edges as
+    /// [`Selection::Edge`] by their ends as the model lists them.
+    pub lit: HashSet<Selection<Id>>,
+    /// What assistive technology says of a lit item, after its label.
+    pub lit_description: SharedString,
+    /// What assistive technology says of a faded item, after its label.
+    pub faded_description: SharedString,
+}
+
+/// How an item stands under a [`Spotlight`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Emphasis {
+    /// No spotlight is on.
+    #[default]
+    Plain,
+    /// On the lit path.
+    Lit,
+    /// Off it, faded.
+    Faded,
 }
 
 /// What a person selects in a graph. A satellite is selected as a
@@ -294,6 +341,12 @@ pub struct ItemState {
     /// The node's part in a connect under way; `None` when none is, and
     /// always for satellites and chips.
     pub connect: Option<ConnectRole>,
+    /// How the item stands under the spotlight. The graph fades a faded
+    /// item itself; the owner may draw a lit one lit.
+    pub emphasis: Emphasis,
+    /// For a satellite, the side of its node it sits on, which a label
+    /// beside it goes past; `None` for nodes and chips.
+    pub side: Option<Side>,
 }
 
 type RenderItem<Id> = dyn Fn(&Id, ItemState, &mut Window, &mut App) -> AnyElement;
@@ -309,12 +362,13 @@ pub struct Graph<Id: 'static> {
     state: Entity<GraphState<Id>>,
     layout: Layout<Id>,
     selected: Option<Selection<Id>>,
+    spotlight: Option<Spotlight<Id>>,
     label: Option<SharedString>,
     node_size: Size<Rems>,
     satellite_size: Rems,
     render_node: Option<Rc<RenderItem<Id>>>,
     render_chip: Option<Rc<RenderChip<Id>>>,
-    satellite_side: Option<Side>,
+    satellite_sides: HashMap<Id, Side>,
     on_select: Option<Rc<OnSelect<Id>>>,
     can_connect: Option<Rc<CanConnect<Id>>>,
     on_connect: Option<Rc<OnConnect<Id>>>,
@@ -347,12 +401,13 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
             state: state.clone(),
             layout,
             selected: None,
+            spotlight: None,
             label: None,
             node_size: NODE_SIZE,
             satellite_size: SATELLITE_SIZE,
             render_node: None,
             render_chip: None,
-            satellite_side: None,
+            satellite_sides: HashMap::new(),
             on_select: None,
             can_connect: None,
             on_connect: None,
@@ -363,6 +418,14 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
     #[must_use]
     pub fn selected(mut self, selection: Option<Selection<Id>>) -> Self {
         self.selected = selection;
+        self
+    }
+
+    /// Lights `spotlight`'s path, and fades the rest; `None` shows every
+    /// item plain.
+    #[must_use]
+    pub fn spotlight(mut self, spotlight: Option<Spotlight<Id>>) -> Self {
+        self.spotlight = spotlight;
         self
     }
 
@@ -409,11 +472,11 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Graph<Id> {
         self
     }
 
-    /// Puts every node's satellites on its `side`, as an owner whose
+    /// Puts `node`'s satellites on its `side`, as an owner whose
     /// [`Layout::Fixed`] leaves room there does.
     #[must_use]
-    pub fn satellite_side(mut self, side: Side) -> Self {
-        self.satellite_side = Some(side);
+    pub fn satellite_side(mut self, node: Id, side: Side) -> Self {
+        self.satellite_sides.insert(node, side);
         self
     }
 

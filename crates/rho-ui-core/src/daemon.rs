@@ -95,6 +95,7 @@ mod jobs;
 mod marks;
 mod mcp;
 mod mcp_probe;
+mod mcp_serve;
 mod mcp_servers;
 mod mesh;
 mod models;
@@ -121,6 +122,11 @@ pub use jobs::{FeedWait, JobFeed};
 pub use marks::SessionMark;
 pub use mcp::{ResourceAttachment, MAX_RESOURCE_TEXT_BYTES};
 pub use mcp_probe::McpProbeError;
+pub use mcp_serve::{
+    GrantAccess, GrantWorkspaces, McpServe, McpServeClient, McpServeDelivery,
+    McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
+    McpServeTransport, McpServeWebhook,
+};
 pub use mcp_servers::{LeftSecret, McpEditError, McpSave, SecretStep};
 pub use mesh::{
     link_machines, Folders, Grant, GrantChange, LinkError, LinkPath, LinkSide, ListenRefusal,

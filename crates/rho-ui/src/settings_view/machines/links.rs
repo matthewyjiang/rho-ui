@@ -86,6 +86,19 @@ pub(super) enum Kept {
     Reported(Option<Grant>),
 }
 
+impl Kept {
+    /// The grant, as read or reported; `None` before its keeper has
+    /// reported one.
+    pub(super) fn grant(self) -> Option<Grant> {
+        match self {
+            Self::Here { grant, .. } | Self::Newer(grant) | Self::Reported(Some(grant)) => {
+                Some(grant)
+            }
+            Self::Reported(None) => None,
+        }
+    }
+}
+
 impl Linked {
     /// The end whose half Rho UI reaches, the first if both.
     pub(super) fn reached_index(&self) -> Option<usize> {
@@ -171,6 +184,31 @@ impl Mesh {
         let (a, b) = (self.node(a), self.node(b));
         self.links.iter().find(|link| link.joins(&a, &b))
     }
+
+    /// Whether `item` is a machine of a daemon another machine before it
+    /// stands for, as one added twice: it has no links of its own.
+    pub(super) fn is_duplicate(&self, item: &Item) -> bool {
+        matches!(item, Item::Machine(id) if self.nodes.contains_key(id))
+    }
+
+    /// Each link of `item`, with the index of its other end.
+    pub(super) fn links_of(&self, item: &Item) -> impl Iterator<Item = (&Linked, usize)> {
+        let node = self.node(item);
+        self.links.iter().filter_map(move |link| {
+            let here = link.ends.iter().position(|end| *end == node)?;
+            Some((link, 1 - here))
+        })
+    }
+
+    /// The link `keeper` keeps by the name `name`, as a token of its MCP
+    /// server names a machine, with the index of its other end.
+    pub(super) fn linked_as(&self, keeper: &Item, name: &str) -> Option<(&Linked, usize)> {
+        self.links_of(keeper).find(|(link, far)| {
+            link.halves[1 - far]
+                .as_ref()
+                .is_some_and(|half| half.link.name == name)
+        })
+    }
 }
 
 impl LinkFields {
@@ -206,7 +244,7 @@ impl LinkFields {
         match item {
             Item::Machine(id) => self.daemon_id(id, cx),
             Item::Peer(daemon) => Some(daemon.clone()),
-            Item::Devices(_) => None,
+            Item::Devices(_) | Item::Client(..) | Item::MoreClients(_) => None,
         }
     }
 
@@ -378,7 +416,8 @@ impl LinkFields {
 
 impl SettingsView {
     /// Reads every connected machine's links that Rho links machines, as
-    /// after a change. One read runs on each machine at a time.
+    /// after a change, and each one's MCP server. One read runs on each
+    /// machine at a time.
     pub(super) fn read_all_links(&mut self, cx: &mut Context<'_, Self>) {
         let links = &self.machines.links;
         let due: Vec<(MachineId, Daemon)> = links
@@ -393,6 +432,7 @@ impl SettingsView {
                 drop(machines.read_links(machine, daemon, cx));
             }
         });
+        self.read_all_mcp(cx);
     }
 
     /// Two machines were linked: what failed on an earlier link between

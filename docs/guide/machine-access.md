@@ -27,4 +27,6 @@ A change applies to the other machine's next call.
 - **Folders limit where sessions work, not what is read.** The other machine still lists and reads every session here.
 - **Raising a session above the cap** keeps the other machine's prompts out until it is lowered, but not yet its steers.
 
+An MCP client of another machine's `rho mcp serve` whose token names this machine reaches it as that machine's agents do, and no further.
+
 An approval a session started from another machine needs waits for a person, in Rho UI or Rho, on the machine it runs on.

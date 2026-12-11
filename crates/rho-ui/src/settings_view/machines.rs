@@ -4,9 +4,10 @@
 //! page until something is selected; then an inspector opens beside the
 //! list, or below the graph, which keeps its size, on what [`Inspected`]
 //! says: a machine's settings and paired devices
-//! ([`inspector`], [`devices`]), a link between two machines and what each
-//! may do on the other ([`link_inspector`]), the form to add one ([`add`]),
-//! or settings sync between two machines ([`sync`]). Adding a machine
+//! ([`inspector`], [`devices`]) and its MCP server ([`mcp`]), a client of
+//! that server and the machines it reaches, a link between two machines
+//! and what each may do on the other ([`link_inspector`]), the form to add
+//! one ([`add`]), or settings sync between two machines ([`sync`]). Adding a machine
 //! connects to it at once; removing one drops its sessions from the
 //! sidebar, and they stay on the machine. Which view the page shows is
 //! remembered across runs ([`MachinesView`]); the graph shows once a
@@ -37,6 +38,7 @@ use self::bridge::{forget_token, BridgeFields};
 use self::devices::DeviceFields;
 use self::link_inspector::GrantPickers;
 use self::links::LinkFields;
+use self::mcp::McpFields;
 use super::{update, SettingsView, CONTROL_REMS};
 use crate::{
     machines::{self, MachineId, Machines, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
@@ -45,6 +47,7 @@ use crate::{
     settings::Settings,
     sidebar::SidebarView,
     store::{Key, StateDb},
+    workspaces::Workspaces,
 };
 
 #[cfg(test)]
@@ -62,6 +65,7 @@ mod link_dialog;
 mod link_inspector;
 mod links;
 mod list;
+mod mcp;
 mod rename;
 mod rho;
 mod rows;
@@ -70,8 +74,8 @@ mod sync;
 
 /// The page's own state: what the inspector shows, the graph's state, this
 /// machine's name and clone folder, the machine being added, each remote
-/// machine's fields, each machine's devices and links, and the link
-/// inspector's pickers. This machine's name and
+/// machine's fields, each machine's devices, links and MCP server, and the
+/// link inspector's pickers. This machine's name and
 /// clone folder apply as typed, and follow the settings when another
 /// window changes them, as the view does when another window picks the
 /// other.
@@ -84,6 +88,7 @@ pub(super) struct MachineFields {
     remote: Vec<RemoteFields>,
     devices: DeviceFields,
     links: LinkFields,
+    mcp: McpFields,
     pickers: GrantPickers,
     /// The graph's view, with the inspector below it.
     view_scroll: ScrollHandle,
@@ -169,6 +174,12 @@ pub(super) enum Inspected {
     AddMachine,
     /// Settings sync between two machines.
     Sync,
+    /// The client that last called a machine's MCP server with a token, by
+    /// the machine and the token's name.
+    Client(MachineId, String),
+    /// A machine's MCP server, as its clients past the most the graph
+    /// shows are selected.
+    Clients(MachineId),
 }
 
 /// One remote machine's fields. Its name shows the host while empty and
@@ -191,7 +202,7 @@ enum Reached {
 
 /// What a settings search finds the page by: Kit matches its one item by
 /// these alone. The inspector's row titles, and the toolbar's tools.
-const KEYWORDS: [&str; 27] = [
+const KEYWORDS: [&str; 29] = [
     "Machines",
     "Graph",
     "Link",
@@ -219,6 +230,8 @@ const KEYWORDS: [&str; 27] = [
     "Devices",
     "Pair device",
     "Unpair",
+    "MCP server",
+    "Webhooks",
 ];
 
 /// What an empty clone folder means, on any machine.
@@ -284,6 +297,7 @@ impl MachineFields {
         rho_settings: &Entity<RhoSettings>,
         machine_list: &Entity<Machines>,
         sidebar: &Entity<SidebarView>,
+        workspaces: &Entity<Workspaces>,
         window: &mut Window,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
@@ -334,6 +348,7 @@ impl MachineFields {
             remote: Vec::new(),
             devices: DeviceFields::new(rho_settings, cx),
             links: LinkFields::new(rho_settings, machine_list, sidebar, cx),
+            mcp: McpFields::new(rho_settings, workspaces),
             pickers: GrantPickers::new(window, cx),
             view_scroll: ScrollHandle::new(),
             reveal: false,
@@ -386,8 +401,13 @@ impl SettingsView {
         let machines = cx.global::<Settings>().machines.clone();
         let kept = |id: &MachineId| machines.iter().any(|machine| machine.id == *id);
         self.machines.remote.retain(|fields| kept(&fields.id));
-        if matches!(&self.machines.inspected, Some(Inspected::Machine(id)) if !id.is_local() && !kept(id))
-        {
+        let gone = match &self.machines.inspected {
+            Some(Inspected::Machine(id) | Inspected::Client(id, _) | Inspected::Clients(id)) => {
+                !id.is_local() && !kept(id)
+            }
+            _ => false,
+        };
+        if gone {
             self.inspect(None, cx);
         }
         for machine in machines {
@@ -478,8 +498,15 @@ impl SettingsView {
                     .into_any_element()
             }
             View::Graph => {
+                let room = size(across, fill);
+                // How many clients this machine shows depends on where its
+                // satellites stand in this room.
+                let arranged = graph::arrange(self, room, cx);
+                if self.machines.mcp.set_labels(arranged.labels) {
+                    self.sync_graph(cx);
+                }
                 let drawn =
-                    graph::machine_graph(self, inspected.as_ref(), size(across, fill), &entity, cx);
+                    graph::machine_graph(self, arranged, inspected.as_ref(), room, &entity, cx);
                 let scroll = &self.machines.view_scroll;
                 // The reveal waits for the graph, as after a selection made
                 // in the list, and for the inspector it scrolls to: a link
@@ -540,6 +567,8 @@ impl SettingsView {
             Inspected::Link(ends) => self.link_inspector(&ends, cx),
             Inspected::AddMachine => vec![self.add_section(cx).into_any_element()],
             Inspected::Sync => self.sync_sections(cx),
+            Inspected::Client(machine, token) => self.client_inspector(&machine, &token, cx),
+            Inspected::Clients(machine) => self.mcp_section(&machine, cx).into_iter().collect(),
         };
         if sections.is_empty() {
             return None;
