@@ -28,7 +28,7 @@ use gpui_kit::component::{
     h_flex,
     popover::Popover,
     scroll::ScrollableElement as _,
-    tag::Tag,
+    spinner::Spinner,
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
 };
@@ -45,7 +45,7 @@ use rho_ui_core::{
 
 use crate::auths::Auths;
 use crate::design::ghost_on_secondary;
-use crate::design::{space, Pill as _, TOOL};
+use crate::design::{space, TOOL};
 use crate::machines::MachineId;
 use crate::mcp_sign_in;
 use keys::KeyField;
@@ -363,21 +363,71 @@ enum Need {
     Nothing,
 }
 
-/// A server's status in words and as a tag, and what it needs.
-fn need(status: SessionMcpStatus) -> ((&'static str, Tag), Need) {
+/// How a server's status reads in the list, as a Settings row's does:
+/// text, with an icon when it needs the user.
+#[derive(Clone, Copy)]
+enum Look {
+    /// Up: only its tool count says so.
+    Up,
+    /// Waits for the user: a warning icon, in amber.
+    Warn,
+    /// Broken: an error icon, in red.
+    Bad,
+    /// Still starting: a spinner, muted.
+    Starting,
+    /// Off, or not known: muted.
+    Quiet,
+}
+
+/// A server's status in words and how it reads, and what it needs.
+fn need(status: SessionMcpStatus) -> ((&'static str, Look), Need) {
     match status {
-        SessionMcpStatus::Connected => (("Connected", Tag::success()), Need::Nothing),
-        SessionMcpStatus::Connecting => (("Connecting…", Tag::info()), Need::Wait),
-        SessionMcpStatus::Disabled => (("Disabled", Tag::secondary()), Need::Nothing),
-        SessionMcpStatus::NotLoaded => (("Not loaded", Tag::secondary()), Need::Nothing),
-        SessionMcpStatus::InvalidConfig => (("Invalid config", Tag::danger()), Need::Fix),
-        SessionMcpStatus::Failed => (("Failed", Tag::danger()), Need::Fix),
-        SessionMcpStatus::TimedOut => (("Timed out", Tag::danger()), Need::Fix),
-        SessionMcpStatus::NeedsSecret => (("Needs a key", Tag::warning()), Need::Key),
-        SessionMcpStatus::NeedsLogin => (("Needs sign-in", Tag::warning()), Need::SignIn),
+        SessionMcpStatus::Connected => (("Connected", Look::Up), Need::Nothing),
+        SessionMcpStatus::Connecting => (("Connecting…", Look::Starting), Need::Wait),
+        SessionMcpStatus::Disabled => (("Disabled", Look::Quiet), Need::Nothing),
+        SessionMcpStatus::NotLoaded => (("Not loaded", Look::Quiet), Need::Nothing),
+        SessionMcpStatus::InvalidConfig => (("Invalid config", Look::Bad), Need::Fix),
+        SessionMcpStatus::Failed => (("Failed", Look::Bad), Need::Fix),
+        SessionMcpStatus::TimedOut => (("Timed out", Look::Bad), Need::Fix),
+        SessionMcpStatus::NeedsSecret => (("Needs a key", Look::Warn), Need::Key),
+        SessionMcpStatus::NeedsLogin => (("Needs sign-in", Look::Warn), Need::SignIn),
         // A status a newer daemon sends: its detail says what it means.
-        _ => (("Unknown", Tag::secondary()), Need::Nothing),
+        _ => (("Unknown", Look::Quiet), Need::Nothing),
     }
+}
+
+/// Status `label` as `look` reads, beside a tool count of `tools`: a
+/// connected server shows only its count.
+fn status_line(label: &'static str, look: Look, tools: u64, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let count = match tools {
+        0 => None,
+        1 => Some("1 tool".to_owned()),
+        count => Some(format!("{count} tools")),
+    };
+    let (icon, color, label) = match look {
+        Look::Up => (
+            None,
+            theme.muted_foreground,
+            count.is_none().then_some(label),
+        ),
+        Look::Warn => (Some(Lucide::TriangleAlert), theme.warning, Some(label)),
+        Look::Bad => (Some(Lucide::CircleX), theme.danger, Some(label)),
+        Look::Starting | Look::Quiet => (None, theme.muted_foreground, Some(label)),
+    };
+    let spinner = matches!(look, Look::Starting).then(|| Spinner::new().xsmall());
+    h_flex()
+        .flex_shrink_0()
+        .gap(space::SIBLING)
+        .children(count.map(|count| div().text_color(theme.muted_foreground).child(count)))
+        .children(label.map(|label| {
+            h_flex()
+                .gap(space::PART)
+                .text_color(color)
+                .children(spinner)
+                .children(icon.map(|icon| Icon::new(icon).xsmall().text_color(color)))
+                .child(label)
+        }))
 }
 
 /// What a reload did, in one line.
@@ -419,12 +469,7 @@ fn render_server(
 ) -> AnyElement {
     let theme = cx.theme();
     let server = &server.server;
-    let ((label, tag), need) = need(server.status);
-    let tools = match server.tool_count {
-        0 => None,
-        1 => Some("1 tool".to_owned()),
-        count => Some(format!("{count} tools")),
-    };
+    let ((label, look), need) = need(server.status);
     let detail = SharedString::from(server.detail.clone());
     let why = (keys.is_empty() && matches!(need, Need::Fix | Need::Key)).then(|| {
         // The detail is for showing, not parsing: without the error, it
@@ -458,13 +503,7 @@ fn render_server(
                         .font_family(theme.mono_font_family.clone())
                         .child(server.identity.clone()),
                 )
-                .children(tools.map(|tools| {
-                    div()
-                        .flex_shrink_0()
-                        .text_color(theme.muted_foreground)
-                        .child(tools)
-                }))
-                .child(tag.pill(theme).flex_shrink_0().child(label)),
+                .child(status_line(label, look, server.tool_count, cx)),
         )
         .children(why)
         .children(keys)
