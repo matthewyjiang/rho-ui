@@ -1,8 +1,9 @@
 //! rho-ui: the desktop UI for the rho coding agent.
 //!
-//! `rho-ui [DIR] [--rho PROGRAM]` opens one window. DIR is the workspace for
-//! new sessions (default: the current directory, or home when opened from
-//! the desktop: see [`default_workspace`]); PROGRAM is the `rho` that
+//! `rho-ui [DIR] [--rho PROGRAM]` opens one window. DIR is where new
+//! sessions start, a project with none yet (see [`LaunchDir`]; without it,
+//! the current directory, or home when opened from the desktop: see
+//! [`default_workspace`]); PROGRAM is the `rho` that
 //! starts the daemon when none runs (default: `rho` on `PATH`).
 //!
 //! Built for wasm, it is rho-ui's web build instead, which `rho-ui serve`
@@ -118,6 +119,12 @@ use rho_ui_core::{DaemonTarget, Keychain, RhoInstall};
 // these keep its paths (`crate::session_list`, `crate::shelf`) as they were.
 use rho_ui_core::session_list::{self, shelf};
 
+#[cfg(not(target_family = "wasm"))]
+use crate::{
+    app::LaunchDir,
+    attention::Notifier,
+    machines::{RemoteMachine, Targets},
+};
 use crate::{
     app::{LaunchConfig, RhoApp},
     project_picker::LastCheckout,
@@ -127,19 +134,12 @@ use crate::{
     sidebar::SidebarState,
     store::StateDb,
 };
-#[cfg(not(target_family = "wasm"))]
-use crate::{
-    attention::Notifier,
-    machines::{RemoteMachine, Targets},
-};
 
 gpui_kit::actions!(
     rho_ui,
     [
-        /// Start a session in the project on screen, or the last one used.
+        /// Start a session, choosing its project in the project window.
         NewSession,
-        /// Start a session, choosing its project first.
-        NewSessionIn,
         /// Stop the running turn in the focused session.
         StopTurn,
         /// Find text in the focused session's transcript.
@@ -359,13 +359,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
             extra => return Err(format!("unexpected argument {extra}\n{USAGE}")),
         }
     }
-    let workspace = if let Some(dir) = dir {
+    let dir = if let Some(dir) = dir {
         let workspace = rho_ui_core::platform::canonicalize(&dir)
             .map_err(|error| format!("can't open {}: {error}", dir.display()))?;
         if !workspace.is_dir() {
             return Err(format!("{} is not a directory", workspace.display()));
         }
-        Some(workspace)
+        LaunchDir::Given(workspace)
     } else {
         let cwd = std::env::current_dir()
             .and_then(|cwd| rho_ui_core::platform::canonicalize(&cwd))
@@ -373,11 +373,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
         let exe = std::env::current_exe()
             .and_then(|exe| rho_ui_core::platform::canonicalize(&exe))
             .ok();
-        default_workspace(cwd, exe.as_deref().and_then(Path::parent))
+        LaunchDir::Default(default_workspace(
+            cwd,
+            exe.as_deref().and_then(Path::parent),
+        ))
     };
     let daemon = DaemonTarget::rho(&rho).ok_or("can't find the rho home: set RHO_HOME or HOME")?;
     Ok(LaunchConfig {
-        workspace,
+        dir,
         local: Targets {
             rho: Some(RhoInstall::Here {
                 rho,
@@ -515,7 +518,8 @@ fn init(cx: &mut App, db: &StateDb) {
     // `secondary` is Cmd on macOS and Ctrl elsewhere.
     cx.bind_keys([
         shortcut("secondary-n", NewSession, Some("RhoApp"), cx),
-        shortcut("secondary-shift-n", NewSessionIn, Some("RhoApp"), cx),
+        // Ctrl+Shift+N once chose the project first, as Ctrl+N does now.
+        shortcut("secondary-shift-n", NewSession, Some("RhoApp"), cx),
         shortcut("secondary-,", OpenSettings, Some("RhoApp"), cx),
         shortcut("secondary-b", ToggleSidebar, Some("RhoApp"), cx),
         shortcut("secondary-alt-b", ToggleRightPanel, Some("RhoApp"), cx),
@@ -778,8 +782,8 @@ mod tests {
         let workspace = dir.to_str().expect("a UTF-8 temporary directory");
         let launch = parse(&[workspace, "--rho", "/opt/rho/bin/rho"]).unwrap();
         assert_eq!(
-            launch.workspace,
-            Some(rho_ui_core::platform::canonicalize(&dir).unwrap())
+            launch.dir,
+            LaunchDir::Given(rho_ui_core::platform::canonicalize(&dir).unwrap())
         );
         // Both sides read the rho home from this process's environment.
         assert_eq!(

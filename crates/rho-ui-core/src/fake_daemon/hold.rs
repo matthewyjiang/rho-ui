@@ -87,11 +87,14 @@ pub enum Answers {
     /// `rho/session/prompt`, taken once released, as by a daemon slow to
     /// get to it: no turn starts meanwhile.
     Prompts,
+    /// `rho/git/clone`, cloned once released, as a big repository is:
+    /// the clone is under way meanwhile.
+    Clones,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 21]);
+pub(super) struct Holds([Hold; 22]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -117,6 +120,7 @@ impl Holds {
             Answers::GrantChanges => 18,
             Answers::MeshLists => 19,
             Answers::Prompts => 20,
+            Answers::Clones => 21,
         };
         &self.0[index]
     }

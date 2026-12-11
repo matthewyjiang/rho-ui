@@ -14,7 +14,7 @@ Open **Rho** from your app menu, or from a terminal:
 rho-ui [DIR] [--rho PROGRAM]
 ```
 
-- `DIR` is where new sessions start until you pick a project. It defaults to the current directory, or your home folder when that is the filesystem's root or Rho UI's own folder, as when you open it from the Finder, the Dock or Explorer.
+- `DIR` is where new sessions start until you pick a project; with no project yet, it becomes your first. Without `DIR`, they start in the current directory, or your home folder when that is the filesystem's root or Rho UI's own folder, as when you open it from the Finder, the Dock or Explorer. With no project yet, though, they start in [No project](./no-project), and that folder never becomes a project.
 - `PROGRAM` is the `rho` that starts the daemon if none is running. It defaults to `rho` on `PATH`, then `~/.local/bin/rho`, where Rho's install script puts it. When Rho UI installs Rho, it puts it in `PROGRAM`'s folder if `PROGRAM` is a path.
 
 Opened from the Finder, the macOS app gets the system's `PATH`, not your shell's. It finds `rho` only in `~/.local/bin`, where Rho's installer puts it, or in `/usr/bin` and the other folders of that `PATH`. Opened from a Linux app menu, it gets the menu's `PATH`. For a `rho` in neither, such as Homebrew's, link it into `~/.local/bin`:
@@ -29,7 +29,7 @@ Until Rho has a model, Rho UI sets it up: it installs Rho if it isn't there, the
 
 ## Your first session
 
-Press <kbd>Ctrl</kbd>+<kbd>N</kbd> (<kbd>Cmd</kbd>+<kbd>N</kbd> on macOS) and pick a project. The folders in `$RHO_HOME/projects` are listed already. Add any other folder you work in, or pick [No project](./no-project) for work that belongs to none. Then type what you want done. [Projects](./projects), [Worktrees](./worktrees) and [Attachments](./attachments) cover what a session starts with, and [Steering a turn](./steering) and [Background work](./background-work) what happens while it runs.
+Press <kbd>Ctrl</kbd>+<kbd>N</kbd> (<kbd>Cmd</kbd>+<kbd>N</kbd> on macOS) and pick a project in the window that opens. The folders in `$RHO_HOME/projects` are listed already. Add any other folder you work in, or pick [No project](./no-project) for work that belongs to none. Then type what you want done. [Projects](./projects), [Worktrees](./worktrees) and [Attachments](./attachments) cover what a session starts with, and [Steering a turn](./steering) and [Background work](./background-work) what happens while it runs.
 
 To work on another machine, add it in **Settings → Machines**: see [Remote machines](./machines). <!-- The id below is an old section anchor of this page: keep it. -->
 Rho UI's own files are listed in <a id="where-rho-ui-keeps-things" href="./files">Where things are kept</a>.

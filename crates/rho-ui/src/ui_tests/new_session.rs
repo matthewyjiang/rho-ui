@@ -1,0 +1,535 @@
+//! The New session page: its question and way out, the quiet row under its
+//! composer, and its project window, with no project yet, filtered to one,
+//! and on a machine rho-ui can't reach (`draft.rs`, `project_picker.rs`).
+
+use rho_ui_core::{AwayReason, DaemonId, DaemonIdentity, LinkState};
+
+use super::*;
+
+/// The way out under the question moves the draft to No project, where
+/// the page asks what to build anywhere and offers the window back; a
+/// project picked there moves it back.
+#[test]
+fn the_way_out_leaves_the_project_and_the_window_brings_one_back() {
+    let rho_home = tempfile::tempdir().expect("a rho home");
+    let daemon = FakeDaemon::start(Script::default());
+    let machines = Machines {
+        projects: Projects::of(["/w/a"]),
+        rho_home: Some(rho_home.path().to_path_buf()),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("ns-way-out", daemon.target(), Some(daemon), machines);
+    ui.click("new-session");
+    pick_project(&mut ui, "project-local:/w/a");
+    ui.wait_until("the draft in /w/a", draft_in(Path::new("/w/a")));
+
+    ui.click("draft-no-project");
+    ui.wait_until("the draft in no project", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.in_no_project(cx) && draft.session_key().is_some()
+        })
+    });
+    assert_eq!(
+        ui.label("draft-headline").as_deref(),
+        Some("What should we build?")
+    );
+    ui.cx.advance_clock(Duration::from_millis(300));
+    shots(&mut ui, "no-project");
+
+    ui.click("draft-pick-project");
+    ui.wait_until("the window", |window, _, _| {
+        is_visible(window, "project-picker")
+    });
+    ui.click("project-local:/w/a");
+    ui.settle();
+    ui.wait_until("the draft back in /w/a", draft_in(Path::new("/w/a")));
+    assert_eq!(
+        ui.label("draft-headline").as_deref(),
+        Some("What should we build in a?")
+    );
+    // A narrow window keeps the page whole.
+    scale_window(&mut ui, 100, (560., 720.));
+    shots(&mut ui, "narrow");
+    open_project_window(&mut ui);
+    ui.cx.advance_clock(Duration::from_millis(300));
+    shots(&mut ui, "narrow-window");
+}
+
+/// However many projects the window lists, No project stays in sight
+/// under them, and picks no project.
+#[test]
+fn no_project_stays_in_sight_under_a_long_list() {
+    let paths: Vec<String> = (0..12).map(|n| format!("/w/p{n:02}")).collect();
+    let daemon = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open(
+        "ns-long-list",
+        daemon.target(),
+        Some(daemon),
+        Projects::of(paths.iter().map(String::as_str)),
+    );
+    ui.click("new-session");
+    ui.wait_until("the window", |window, _, _| {
+        is_visible(window, "project-picker")
+    });
+    ui.cx.advance_clock(Duration::from_millis(300));
+    ui.frame();
+    ui.act(|window, _| {
+        let picker = bounds(window, "project-picker").expect("the window");
+        let rows: Vec<_> = paths
+            .iter()
+            .filter_map(|path| window.try_find(format!("project-local:{path}")))
+            .filter(gpui_kit::test::ElementSnapshot::visible)
+            .map(|row| row.bounds())
+            .collect();
+        assert!(rows.len() < paths.len(), "the list scrolls");
+        let none = bounds(window, "project-none").expect("No project");
+        assert!(none.bottom() <= picker.bottom(), "in the window");
+        assert!(
+            rows.iter().all(|row| row.bottom() <= none.top()),
+            "under the projects"
+        );
+    });
+    // With projects already, the launch's DIR doesn't join them.
+    let app = ui.app.clone();
+    ui.act(|_, cx| assert_eq!(app.read(cx).projects(cx).len(), 12, "only the twelve"));
+    ui.click("project-none");
+    ui.settle();
+    ui.wait_until("the draft in no project", |window, cx, app| {
+        !is_visible(window, "project-picker")
+            && app
+                .draft()
+                .is_some_and(|draft| draft.read(cx).in_no_project(cx))
+    });
+}
+
+/// Launched with no DIR and no project yet, New session is the No project
+/// page, wherever rho-ui was launched from: no project in the title bar, a
+/// session in the scratch root, and an offer to add a project, which opens
+/// the folder chooser. The launch folder doesn't become a project.
+#[test]
+fn with_no_dir_and_no_project_new_session_starts_in_no_project() {
+    let rho_home = tempfile::tempdir().expect("a rho home");
+    let launched = tempfile::tempdir().expect("a terminal's folder");
+    let daemon = FakeDaemon::start(Script::default());
+    let machines = Machines {
+        rho_home: Some(rho_home.path().to_path_buf()),
+        dir: Some(LaunchDir::Default(Some(launched.path().to_path_buf()))),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("ns-first-run", daemon.target(), Some(daemon), machines);
+    ui.click("new-session");
+    ui.wait_until("the page's offer", |window, _, _| {
+        is_visible(window, "draft-add-project")
+    });
+    let scratch = platform::canonicalize(rho_home.path())
+        .expect("the rho home")
+        .join("scratch");
+    ui.wait_until("the draft's session in the scratch root", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.in_no_project(cx) && draft.cwd().path == scratch && draft.session_key().is_some()
+        })
+    });
+    assert_eq!(ui.fake().cwd("new-1"), Some(scratch), "its one session");
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "project-picker"), "nothing to pick");
+    });
+    assert_eq!(
+        ui.label("draft-headline").as_deref(),
+        Some("What should we build?")
+    );
+    assert_eq!(ui.label("title-project-names"), None, "no project named");
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        assert!(app.read(cx).projects(cx).is_empty(), "no project added");
+    });
+    ui.cx.advance_clock(Duration::from_millis(300));
+    shots(&mut ui, "page");
+    // New session again keeps this empty draft and its session.
+    let draft = |cx: &App| app.read(cx).draft().map(|draft| draft.entity_id());
+    let before = ui.cx.update(|cx| draft(cx));
+    ui.click("new-session");
+    ui.settle();
+    assert_eq!(ui.cx.update(|cx| draft(cx)), before, "the same draft");
+    assert_eq!(ui.fake().cwd("new-2"), None, "no second session");
+    ui.click("draft-add-project");
+    ui.wait_until("the folder chooser", |window, _, _| {
+        is_visible(window, "folder-add")
+    });
+}
+
+/// Launched as `rho-ui DIR` with no project yet, New session makes DIR the
+/// first project and starts there, with no window to pick it from.
+#[test]
+fn with_a_dir_and_no_project_new_session_starts_in_it() {
+    let dir = tempfile::tempdir().expect("a folder to work in");
+    let dir = platform::canonicalize(dir.path()).expect("it resolves");
+    let name = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a UTF-8 name")
+        .to_owned();
+    let daemon = FakeDaemon::start(Script::default());
+    let machines = Machines {
+        dir: Some(LaunchDir::Given(dir.clone())),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("ns-first-dir", daemon.target(), Some(daemon), machines);
+    ui.click("new-session");
+    ui.wait_until("the draft's session in DIR", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.cwd().path == dir && draft.session_key().is_some()
+        })
+    });
+    ui.wait_until("DIR, a project", |_, cx, app| {
+        app.projects(cx).contains(&Place::local(&dir))
+    });
+    assert_eq!(
+        ui.label("draft-headline"),
+        Some(format!("What should we build in {name}?"))
+    );
+    assert_eq!(ui.label("title-project-names"), Some(name));
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "project-picker"), "no window");
+    });
+    assert_eq!(ui.fake().cwd("new-1"), Some(dir), "its one session");
+}
+
+/// With the sidebar filtered to one project, New session starts there
+/// with no window.
+#[test]
+fn the_sidebar_filtered_to_one_project_skips_the_window() {
+    let daemon = FakeDaemon::start(Script::default());
+    keep(&daemon, &["s1"]);
+    let mut ui = Harness::open(
+        "ns-filtered",
+        daemon.target(),
+        Some(daemon),
+        Projects::of(["/w/a", "/w/b"]),
+    );
+    ui.click("sidebar-filter");
+    ui.wait_until("the filter", |window, _, _| {
+        is_visible(window, "filter-project-local:/w/b")
+    });
+    ui.click("filter-project-local:/w/b");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.settle();
+    ui.click("new-session");
+    ui.wait_until("the draft in /w/b", draft_in(Path::new("/w/b")));
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "project-picker"), "no window");
+    });
+    // Its one session opened there, not elsewhere first.
+    ui.wait_until("its session", |_, cx, app| {
+        app.draft()
+            .is_some_and(|draft| draft.read(cx).session_key().is_some())
+    });
+    assert_eq!(ui.fake().cwd("new-1").as_deref(), Some(Path::new("/w/b")));
+}
+
+/// Opens the app on this machine and `gone`, whose socket no daemon
+/// answers, with `projects`, and waits until the sidebar says rho-ui can't
+/// reach it.
+fn open_with_gone(name: &'static str, projects: Projects) -> Harness {
+    let daemon = FakeDaemon::start(Script::default());
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("gone")];
+    let mut ui = Harness::open_with(
+        name,
+        daemon.target(),
+        Some(daemon),
+        Machines {
+            projects,
+            settings,
+            remote_sockets: vec![("gone".to_owned(), PathBuf::from("/nonexistent/rho.sock"))],
+            ..Machines::default()
+        },
+    );
+    ui.wait_until("gone unreachable", |window, _, _| {
+        is_visible(window, "retry-gone")
+    });
+    ui
+}
+
+/// A project on a machine rho-ui can't reach lists, dimmed and tagged so,
+/// and neither a click nor Enter picks it.
+#[test]
+fn a_project_on_a_machine_rho_ui_cant_reach_cant_be_picked() {
+    let mut projects = Projects::of(["/w/a"]);
+    projects.add(Place::new(MachineId::remote("gone"), "/srv/far"));
+    let mut ui = open_with_gone("ns-unreachable", projects);
+    ui.click("new-session");
+    ui.wait_until("the far project", |window, _, _| {
+        is_visible(window, "project-gone:/srv/far")
+    });
+    ui.act(|window, _| {
+        let tag = window
+            .within("project-gone:/srv/far")
+            .find("machine-tag-gone");
+        assert_eq!(tag.label(), Some("gone · can't reach"));
+    });
+    ui.cx.advance_clock(Duration::from_millis(300));
+    shots(&mut ui, "window");
+    ui.click("project-gone:/srv/far");
+    ui.settle();
+    ui.act(|window, cx| window.input("far", cx));
+    ui.wait_until("far, selected", |_, cx, app| {
+        selected_project(cx, app).as_deref() == Some("project-gone:/srv/far")
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(is_visible(window, "project-picker"), "it picked nothing");
+    });
+    ui.wait_until("the draft still here", draft_in(&std::env::temp_dir()));
+}
+
+/// A draft on a machine rho-ui can't reach says why under its composer,
+/// and its window lists its projects at their checkouts on a machine it
+/// reaches, which picking moves the draft to.
+#[test]
+fn a_draft_on_a_machine_rho_ui_cant_reach_says_why_and_offers_a_reachable_checkout() {
+    let gone = Place::new(MachineId::remote("gone"), "/srv/far");
+    let mut projects = Projects::of(["/w/far"]);
+    projects.add(gone.clone());
+    let mut ui = open_with_gone("ns-unreachable-draft", projects);
+    ui.click("new-session");
+    close_project_window(&mut ui);
+    let app = ui.app.clone();
+    ui.act(|window, cx| {
+        let draft = app.read(cx).draft().expect("a draft");
+        draft.update(cx, |draft, cx| draft.move_to_project(gone, window, cx));
+    });
+    ui.wait_until("why, under the composer", |window, _, _| {
+        label_of(window, "draft-machine-note")
+            .is_some_and(|note| note.starts_with("Can't reach gone"))
+    });
+    ui.cx.advance_clock(Duration::from_millis(300));
+    shots(&mut ui, "page");
+    open_project_window(&mut ui);
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "project-gone:/srv/far"));
+        // Tagged with the machine picking it moves the draft to, which
+        // rho-ui reaches.
+        let tag = window
+            .within("project-local:/w/far")
+            .find("machine-tag-local");
+        assert_eq!(tag.label(), Some("local"));
+    });
+    pick_project(&mut ui, "project-local:/w/far");
+    ui.wait_until("the draft here", draft_in(Path::new("/w/far")));
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "draft-machine-note"));
+    });
+}
+
+/// A search left in the window is gone when it opens again, so Enter keeps
+/// the draft's project rather than taking what the search found.
+#[test]
+fn the_window_opens_with_no_search_on_the_drafts_project() {
+    let daemon = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open(
+        "ns-search-reset",
+        daemon.target(),
+        Some(daemon),
+        Projects::of(["/w/a", "/w/b"]),
+    );
+    ui.click("new-session");
+    pick_project(&mut ui, "project-local:/w/a");
+    ui.wait_until("the draft in /w/a", draft_in(Path::new("/w/a")));
+    open_project_window(&mut ui);
+    ui.act(|window, cx| window.input("b", cx));
+    ui.wait_until("only b", |window, _, _| {
+        !is_visible(window, "project-local:/w/a")
+    });
+    close_project_window(&mut ui);
+    open_project_window(&mut ui);
+    ui.wait_until("a, selected", |window, cx, app| {
+        is_visible(window, "project-local:/w/a")
+            && selected_project(cx, app).as_deref() == Some("project-local:/w/a")
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+    ui.wait_until("the draft still in /w/a", draft_in(Path::new("/w/a")));
+}
+
+/// A project on another machine than the draft's is tagged with its
+/// machine, and its right-click menu offers to clone it to the draft's from
+/// its origin.
+#[test]
+fn a_project_elsewhere_offers_to_clone_it_to_the_drafts_machine() {
+    let checkout = tempfile::tempdir().expect("a checkout");
+    let repo = rho_ui_core::platform::canonicalize(checkout.path()).expect("it resolves");
+    let git = |args: &[&str]| crate::local::test::git(&repo, args);
+    git(&["init", "-q", "-b", "main"]);
+    // Never fetched: the workstation holds its clones.
+    let origin = format!("file://{}/widgets", repo.display());
+    git(&["remote", "add", "origin", &origin]);
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
+    remote.hold(Answers::Clones);
+    let DaemonTarget::Socket(remote_socket) = remote.target() else {
+        panic!("a fake daemon listens on a socket");
+    };
+    keep(&remote, &["s1"]);
+    let mut workstation = RemoteMachine::new("workstation");
+    workstation.label = "Workstation".to_owned();
+    let mut settings = Settings::default();
+    settings.machines = vec![workstation];
+    let mut projects = Projects::default();
+    projects.add(Place::new(MachineId::remote("workstation"), "/srv/app"));
+    projects.add(Place::local(&repo));
+    let mut ui = Harness::open_with(
+        "ns-clone-to",
+        local.target(),
+        Some(local),
+        Machines {
+            projects,
+            settings,
+            remote_sockets: vec![("workstation".to_owned(), remote_socket)],
+            ..Machines::default()
+        },
+    );
+    ui.wait_until("the workstation's session", |window, _, _| {
+        is_visible(window, "session-workstation-s1")
+    });
+    ui.click("new-session");
+    pick_project(&mut ui, "project-workstation:/srv/app");
+    ui.wait_until(
+        "the draft on the workstation",
+        draft_at(MachineId::remote("workstation"), "/srv/app"),
+    );
+    open_project_window(&mut ui);
+    let row: &'static str = format!("project-local:{}", repo.display()).leak();
+    ui.wait_until("this machine's checkout", |window, _, _| {
+        is_visible(window, row)
+    });
+    ui.act(|window, _| {
+        let tag = window.within(row).try_find("machine-tag-local");
+        assert!(tag.is_some(), "tagged with its machine");
+    });
+    ui.act(|window, cx| window.right_click(row, cx));
+    ui.wait_until("Clone to Workstation", |window, _, _| {
+        window
+            .find_all_by_label("Clone to Workstation")
+            .iter()
+            .any(gpui_kit::test::ElementSnapshot::visible)
+    });
+    ui.cx.advance_clock(Duration::from_millis(300));
+    ui.frame();
+    shots(&mut ui, "menu");
+    click_menu_item(&mut ui, "Clone to Workstation");
+    ui.wait_until("the clone asked", |_, _, _| {
+        remote.waiting(Answers::Clones) == 1
+    });
+    ui.act(|window, _| {
+        let cloning = window.within(row).try_find("project-cloning");
+        assert!(cloning.is_some(), "the row says it clones");
+    });
+    // Past the menu's and the window's motion.
+    ui.cx.advance_clock(Duration::from_millis(300));
+    ui.frame();
+    shots(&mut ui, "cloning");
+}
+
+/// A project on a machine asleep, as a machine linked with it says, lists
+/// with its moon, dimmed, and can't be picked: rho-ui opens a draft's
+/// session through the machine's own daemon.
+#[test]
+fn a_project_on_a_machine_asleep_cant_be_picked() {
+    let mac = DaemonId::new("00000000-0000-4000-8000-000000000002").expect("a UUID");
+    let local = FakeDaemon::start(Script::default());
+    let workstation = DaemonId::new("00000000-0000-4000-8000-000000000001").expect("a UUID");
+    local.set_identity(DaemonIdentity::new(workstation, "workstation"));
+    let since = u64::try_from(crate::time::now_unix() - 600).unwrap_or_default();
+    let asleep = LinkState::Asleep {
+        since,
+        reason: AwayReason::Sleep,
+    };
+    local.set_links(vec![(DaemonIdentity::new(mac.clone(), "mac"), asleep)]);
+    let db = StateDb::in_memory();
+    db.set(Key::MachineDaemons, &format!("mac\t{mac}"));
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine::new("mac")];
+    let mut projects = Projects::of(["/w/a"]);
+    projects.add(Place::new(MachineId::remote("mac"), "/m/far"));
+    let mut ui = Harness::open_on(
+        "ns-asleep",
+        local.target(),
+        Some(local),
+        Machines {
+            projects,
+            settings,
+            ..Machines::default()
+        },
+        db,
+    );
+    ui.click("new-session");
+    ui.wait_until("the mac's project, asleep", |window, _, _| {
+        label_of(window, "machine-tag-mac").as_deref() == Some("mac, asleep")
+    });
+    ui.cx.advance_clock(Duration::from_millis(300));
+    shots(&mut ui, "window");
+    ui.click("project-mac:/m/far");
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(is_visible(window, "project-picker"), "it picked nothing");
+    });
+    ui.wait_until("the draft still here", draft_in(&std::env::temp_dir()));
+}
+
+/// A clone that lands after the draft moved elsewhere joins the list but
+/// leaves the draft where it went.
+#[test]
+fn a_clone_that_lands_after_the_draft_moved_only_joins_the_list() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let dir = rho_ui_core::platform::canonicalize(dir.path()).expect("it resolves");
+    let git = |args: &[&str]| crate::local::test::git(&dir, args);
+    git(&["init", "-q", "-b", "main", "thing"]);
+    git(&["-C", "thing", "commit", "-q", "--allow-empty", "-m", "x"]);
+    let folder = dir.join("clones");
+    let mut settings = Settings::default();
+    settings.local_clone_folder = folder.display().to_string();
+    let daemon = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open_with(
+        "ns-late-clone",
+        daemon.target(),
+        Some(daemon),
+        Machines {
+            projects: Projects::of(["/w/a"]),
+            settings,
+            ..Machines::default()
+        },
+    );
+    ui.click("new-session");
+    pick_project(&mut ui, "project-local:/w/a");
+    ui.wait_until("the draft in /w/a", draft_in(Path::new("/w/a")));
+    open_project_window(&mut ui);
+    let url = format!("file://{}/thing", dir.display());
+    ui.act(|window, cx| window.input(&url, cx));
+    ui.wait_until("Clone", |window, _, _| is_visible(window, "project-clone"));
+    // Enter clones; before it lands, the draft leaves for No project.
+    ui.fake().hold(Answers::Clones);
+    ui.act(|window, cx| {
+        window.press("enter", cx);
+        window.press("escape", cx);
+    });
+    ui.wait_for_daemon("the clone asked", |fake| fake.waiting(Answers::Clones) == 1);
+    ui.act(|window, cx| window.click("draft-no-project", cx));
+    ui.wait_until("the draft in no project", |_, cx, app| {
+        app.draft()
+            .is_some_and(|draft| draft.read(cx).in_no_project(cx))
+    });
+    ui.fake().release(Answers::Clones);
+    let clone = folder.join("thing");
+    ui.wait_until("the clone on the list", move |_, cx, app| {
+        app.projects(cx).contains(&Place::local(&clone))
+    });
+    ui.settle();
+    ui.wait_until("the draft in no project", |_, cx, app| {
+        app.draft()
+            .is_some_and(|draft| draft.read(cx).in_no_project(cx))
+    });
+}

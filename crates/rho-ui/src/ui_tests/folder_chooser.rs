@@ -302,12 +302,21 @@ impl OnBox {
             )
         });
         ui.act(|window, cx| window.press("secondary-shift-n", cx));
-        ui.click("project-machine");
-        click_menu_item(&mut ui, "box");
+        // The window lists the box's projects too, by name.
         let api_row: &'static str = format!("project-box:{}", api.display()).leak();
         ui.wait_until("box's project", move |window, _, _| {
             is_visible(window, api_row)
         });
+        // Picking it moves the draft to box, whose folders Add project…
+        // then browses.
+        ui.click(api_row);
+        ui.settle();
+        let on_box = there.clone();
+        ui.wait_until("the draft on box", move |_, cx, app| {
+            app.draft()
+                .is_some_and(|draft| draft.read(cx).cwd().machine == on_box)
+        });
+        super::open_project_window(&mut ui);
         Self {
             ui,
             there,

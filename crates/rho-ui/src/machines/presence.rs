@@ -151,6 +151,25 @@ impl Presence {
         }
     }
 
+    /// Whether a draft can move to the machine: one rho-ui reaches, or is
+    /// connecting to, whose draft's session opens once it connects. Not one
+    /// asleep or unreachable: rho-ui opens a draft's session through the
+    /// machine's own daemon, and fails at once without it.
+    pub(crate) fn takes_drafts(self) -> bool {
+        match self {
+            Self::Online | Self::Down(Connection::Connected | Connection::Connecting) => true,
+            Self::Asleep(_)
+            | Self::UnreachableSince(_)
+            | Self::Down(Connection::Stopped | Connection::Outdated | Connection::Unreachable) => {
+                false
+            }
+        }
+    }
+
+    pub(crate) fn is_asleep(self) -> bool {
+        matches!(self, Self::Asleep(_))
+    }
+
     /// The colour of its dot, for all but [`Self::Asleep`], which a moon
     /// marks: as the Machines page colours a machine's.
     pub(crate) fn color(self, cx: &App) -> Hsla {

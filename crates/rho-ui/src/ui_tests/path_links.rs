@@ -11,7 +11,7 @@ use rho_ui_core::{
     platform, Entry, RunState,
 };
 
-use super::{is_visible, keep, Harness, Machines};
+use super::{is_visible, keep, Harness, LaunchDir, Machines};
 
 /// The prompt that runs the fake daemon's turn naming files
 /// (`PATHS` in rho-ui-core's `fake_daemon/service.rs`).
@@ -66,7 +66,7 @@ fn paths_link_to_the_files_they_name() {
         daemon.target(),
         Some(daemon),
         Machines {
-            workspace: Some(repo),
+            dir: Some(LaunchDir::Given(repo)),
             ..Machines::default()
         },
     );
@@ -292,7 +292,7 @@ fn click_label(ui: &mut Harness, scope: &'static str, label: &str) {
 fn paths_link_on_a_remote_machine() {
     use rho_ui_core::fake_sshd::FakeSshd;
 
-    use super::{click_menu_item, write_program};
+    use super::write_program;
     use crate::{
         machines::{MachineId, MachineStatus, Place, RemoteMachine},
         projects::Projects,
@@ -340,8 +340,7 @@ fn paths_link_on_a_remote_machine() {
         )
     });
     ui.act(|window, cx| window.press("secondary-shift-n", cx));
-    ui.click("project-machine");
-    click_menu_item(&mut ui, "box");
+    // The window lists the box's projects too, by name.
     let project: &'static str = format!("project-box:{}", api.display()).leak();
     ui.wait_until("box's project", move |window, _, _| {
         is_visible(window, project)

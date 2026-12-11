@@ -75,7 +75,7 @@ use rho_ui_core::{
 };
 
 use crate::auths::{Auths, Read};
-use crate::design::{ghost_on_secondary, CHROME};
+use crate::design::{ghost_on_secondary, quiet, CHROME, TOOL};
 use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
 use crate::motion;
@@ -1250,6 +1250,16 @@ impl SessionSettings {
 
     /// The permission mode menu, for the left of the composer footer.
     pub(crate) fn render_mode(this: &Entity<Self>, cx: &App) -> impl IntoElement {
+        Self::render_mode_as(this, ModeButton::Composer, cx)
+    }
+
+    /// The mode control for the quiet row under a new session's composer:
+    /// muted, opening downwards.
+    pub(crate) fn render_quiet_mode(this: &Entity<Self>, cx: &App) -> impl IntoElement {
+        Self::render_mode_as(this, ModeButton::Quiet, cx)
+    }
+
+    fn render_mode_as(this: &Entity<Self>, button: ModeButton, cx: &App) -> impl IntoElement {
         let settings = this.read(cx);
         let availability = settings.allowed;
         let fixed = settings
@@ -1262,7 +1272,7 @@ impl SessionSettings {
                 .shown
                 .as_ref()
                 .and_then(SessionOptions::permission_mode)
-                .map(|modes| mode_menu(modes, availability, fixed, &weak, cx)),
+                .map(|modes| mode_menu(modes, availability, fixed, &weak, button, cx)),
         )
     }
 
@@ -1512,7 +1522,34 @@ fn choice_menu(
         })
 }
 
-/// A footer button naming the current permission mode, opening a menu of the
+/// Where the mode button sits, which sets how it draws.
+#[derive(Clone, Copy)]
+enum ModeButton {
+    /// In the composer's footer, on its `secondary` surface.
+    Composer,
+    /// In the quiet row under a new session's composer.
+    Quiet,
+}
+
+impl ModeButton {
+    fn button(self, cx: &App) -> Button {
+        let (style, size) = match self {
+            Self::Composer => (ghost_on_secondary(cx), CHROME),
+            Self::Quiet => (quiet(cx), TOOL),
+        };
+        Button::new("config-mode").custom(style).with_size(size)
+    }
+
+    /// Its menu opens away from the composer.
+    fn anchor(self) -> Anchor {
+        match self {
+            Self::Composer => Anchor::BottomLeft,
+            Self::Quiet => Anchor::TopLeft,
+        }
+    }
+}
+
+/// A button naming the current permission mode, opening a menu of the
 /// others; with `fixed`, why the session can't switch, a button that only
 /// says so.
 fn mode_menu(
@@ -1520,13 +1557,13 @@ fn mode_menu(
     availability: Availability,
     fixed: Option<SharedString>,
     settings: &WeakEntity<SessionSettings>,
+    button: ModeButton,
     cx: &App,
 ) -> AnyElement {
     let current = modes.current();
     if let Some(why) = fixed {
-        return Button::new("config-mode")
-            .custom(ghost_on_secondary(cx))
-            .with_size(CHROME)
+        return button
+            .button(cx)
             .icon(Lucide::Shield)
             .label(current.label())
             .accessibility_label("Mode")
@@ -1544,14 +1581,13 @@ fn mode_menu(
         })
         .collect();
     choice_menu(
-        Button::new("config-mode")
-            .custom(ghost_on_secondary(cx))
-            .with_size(CHROME)
+        button
+            .button(cx)
             .icon(Lucide::Shield)
             .label(current.label())
             .accessibility_label("Mode"),
         availability,
-        Anchor::BottomLeft,
+        button.anchor(),
         choices,
         settings,
     )

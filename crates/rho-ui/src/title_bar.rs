@@ -134,8 +134,9 @@ struct Path {
     project: Option<Project>,
     /// The repository's web page, from its origin remote.
     repo_page: Option<String>,
-    /// What a click on the project does; without it, the project is text.
-    on_project: Option<Go>,
+    /// What a click on the project does, and what it is called; without
+    /// it, the project is text.
+    on_project: Option<(ProjectClick, Go)>,
     /// The steps between the project and the title, each with what a click
     /// shows.
     parents: Vec<(SharedString, Go)>,
@@ -185,7 +186,17 @@ impl TitleBar {
     /// Makes the project a link that starts a new session in it, which `go`
     /// does.
     pub(crate) fn on_project(mut self, go: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.path.on_project = Some(Box::new(go));
+        self.path.on_project = Some((ProjectClick::NewSession, Box::new(go)));
+        self
+    }
+
+    /// Makes the project a link that changes the new session's project,
+    /// which `go` does: a draft's.
+    pub(crate) fn on_change_project(
+        mut self,
+        go: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.path.on_project = Some((ProjectClick::Change, Box::new(go)));
         self
     }
 
@@ -556,10 +567,24 @@ fn caption_room(right: Div, stand_in: StandIn, window: &Window, cx: &App) -> Div
     }
 }
 
+/// What a click on the bar's projects does.
+#[derive(Clone, Copy)]
+enum ProjectClick {
+    /// Starts a session in the first.
+    NewSession,
+    /// Changes a draft's projects.
+    Change,
+}
+
 /// The projects at the head of the bar: the same text with or without a
-/// click, so the bar reads alike in every pane; with `go`, a link that
-/// starts a session in the first, as the steps after it are.
-fn project_step(project: Project, go: Option<Go>, line: IconLine, cx: &App) -> AnyElement {
+/// click, so the bar reads alike in every pane; with `go`, a link, as the
+/// steps after it are.
+fn project_step(
+    project: Project,
+    go: Option<(ProjectClick, Go)>,
+    line: IconLine,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let (muted, foreground) = (theme.muted_foreground, theme.foreground);
     let Project {
@@ -583,10 +608,13 @@ fn project_step(project: Project, go: Option<Go>, line: IconLine, cx: &App) -> A
                 .aria_label(names),
         );
     match go {
-        Some(go) => step
+        Some((click, go)) => step
             .id("title-project")
             .test_support()
-            .aria_label(format!("New session in {first}"))
+            .aria_label(match click {
+                ProjectClick::NewSession => format!("New session in {first}"),
+                ProjectClick::Change => "Change project".to_owned(),
+            })
             .cursor_pointer()
             .hover(move |style| style.text_color(foreground))
             .on_click(move |_, window, cx| go(window, cx))

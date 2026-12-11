@@ -480,6 +480,15 @@ pub(crate) struct SidebarModels {
 impl EventEmitter<SidebarEvent> for SidebarView {}
 
 impl SidebarView {
+    /// The one project the list is filtered to, if it is filtered to one:
+    /// where a new session starts.
+    pub(crate) fn filtered_project(&self) -> Option<&Place> {
+        match self.list.filter().projects() {
+            projects if projects.len() == 1 => projects.first(),
+            _ => None,
+        }
+    }
+
     /// The sidebar over `models`, as `state` last left it.
     pub(crate) fn new(
         models: SidebarModels,

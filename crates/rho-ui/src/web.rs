@@ -22,7 +22,7 @@ use wasm_bindgen::JsCast as _;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::{
-    app::LaunchConfig,
+    app::{LaunchConfig, LaunchDir},
     attention::Notifier,
     machines::{RemoteMachine, Targets},
     open_app,
@@ -81,7 +81,7 @@ pub(crate) fn main() {
     let origin = window.location().origin().expect("the page has an origin");
     let server = ServerTarget::new(origin.clone(), token(&window));
     let launch = LaunchConfig {
-        workspace: None,
+        dir: LaunchDir::Default(None),
         local: Targets {
             daemon: DaemonTarget::Server(server.clone()),
             rho: Some(RhoInstall::Server(server.clone())),

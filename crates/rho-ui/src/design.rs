@@ -129,9 +129,22 @@ pub(crate) fn ghost_on_secondary(cx: &App) -> ButtonCustomVariant {
         .active(foreground.alpha(0.12))
 }
 
+/// A [`ghost_on_secondary`] button whose icon and text stay muted until
+/// hovered: the quiet controls under the New session page's composer,
+/// which name where and how the session runs without drawing the eye from
+/// the message. The page's background is no `secondary`, but a tint of the
+/// foreground shows on it as on any surface.
+pub(crate) fn quiet(cx: &App) -> ButtonCustomVariant {
+    let theme = cx.theme();
+    ghost_on_secondary(cx)
+        .foreground(theme.muted_foreground)
+        .hover_foreground(theme.foreground)
+}
+
 /// The line under a field saying why what it holds won't do, in the
 /// danger color, as element `id`, which assistive technology and UI tests
-/// read `text` from: a settings dialog's field, a secret's box.
+/// read `text` from: a settings dialog's field, a secret's box, the New
+/// session page's machine.
 pub(crate) fn problem_line(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement {
     h_flex()
         .id(id)

@@ -192,6 +192,8 @@ fn an_asleep_machine_is_dimmed_in_the_picker_and_mooned_on_its_worker() {
     );
 
     ui.click("new-session");
+    super::close_project_window(&mut ui);
+    ui.click("draft-no-project");
     ui.click("project-machine");
     let expected = format!("Asleep since {}", day_of(since));
     ui.wait_until("the mac, asleep since when", |window, _, _| {

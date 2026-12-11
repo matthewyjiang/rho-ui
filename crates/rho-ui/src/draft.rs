@@ -8,11 +8,15 @@
 //! session and all: the sidebar lists it at the top until it is sent or
 //! discarded.
 //!
-//! Above the composer, a [`ProjectPicker`] lists the user's projects it can
-//! start in, and chooses whether the session works in the project's
-//! checkout or in a new git worktree that rho adds for it. A session's
-//! directory is fixed when it opens, so a move lets the open session go and
-//! opens another in the new directory.
+//! A session's draft is a clean page: over the composer, the question
+//! "What should we build in <project>?" with a way out to No project under
+//! it, and under the composer one quiet row naming the machine, whether
+//! the session works in the project's checkout or in a new git worktree
+//! that rho adds for it, and the mode. Its [`ProjectPicker`] lists the
+//! user's projects in a window over the page, which New session opens
+//! ([`DraftView::choose_project`]), as the title bar's project does. A
+//! session's directory is fixed when it opens, so a move lets the open
+//! session go and opens another in the new directory.
 //!
 //! The draft's own session always works in the checkout: it holds the
 //! settings while the user writes. A worktree is made only when the first
@@ -39,27 +43,33 @@
 
 use std::path::PathBuf;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{alert::Alert, input::InputEvent, v_flex, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::InputEvent,
+    v_flex, ActiveTheme as _, Icon, Sizable as _,
+};
 use gpui_kit::{
-    div, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window,
+    div, rems, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
     Attached, Capability, Checkout, Daemon, DaemonError, Kind, ModelRef, Prompt, Runtime, Session,
     SessionOptions, SessionUpdate, StartedSessionDefaults,
 };
 
-use crate::design::{space, CONTENT_WIDTH};
+use crate::design::{problem_line, quiet, space, CONTENT_WIDTH};
 use crate::{
     auths::Auths,
     composer::{Composer, ComposerMode, ComposerState},
     machines::{MachineId, Machines, Place, SessionKey},
     no_project::Root,
     project_picker::{Pick, PickerEvent, ProjectPicker},
-    project_stack::session_projects,
+    project_stack::{self, session_projects, Naming},
     projects::Projects,
     rho_settings::RhoSettings,
     session_list::{NEW_LEAD, NEW_SESSION},
@@ -68,6 +78,16 @@ use crate::{
     title_bar::TitleBar,
     workspaces::{WorkspaceRef, Workspaces},
 };
+
+/// The question over a session's draft's composer, in rems: 26 px at a
+/// 16 px rem, as the approved New session mock draws it, between Kit's
+/// `text_2xl` (1.5) and `text_3xl` (1.875).
+const HEADLINE_REMS: f32 = 1.625;
+
+/// How far up from the middle the page's question and composer sit, in
+/// rems: the approved mock's 6 rem of padding under them, a little above
+/// center, where the eye starts.
+const PAGE_LIFT_REMS: f32 = 6.;
 
 /// What the draft asks of the app.
 pub(crate) enum DraftEvent {
@@ -177,10 +197,10 @@ pub(crate) struct DraftView {
 impl EventEmitter<DraftEvent> for DraftView {}
 
 impl DraftView {
-    /// A draft for a session in `cwd`, which the user can move to any of
+    /// A draft for a session in `start`, which the user can move to any of
     /// `projects`, on any of `machines`.
     pub(crate) fn new(
-        cwd: Place,
+        start: Pick,
         workspaces: &Entity<Workspaces>,
         projects: &Entity<Projects>,
         machines: &Entity<Machines>,
@@ -188,9 +208,9 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let current = Pick::Folder(cwd.clone());
+        let cwd = start.cwd();
         let picker =
-            cx.new(|cx| ProjectPicker::new(workspaces, projects, machines, current, window, cx));
+            cx.new(|cx| ProjectPicker::new(workspaces, projects, machines, start, window, cx));
         Self::with_picker(picker, cwd, workspaces, machines, auths, window, cx)
     }
 
@@ -257,7 +277,13 @@ impl DraftView {
         ];
         subscriptions.push(cx.subscribe_in(&picker, window, Self::on_picker_event));
         let workspace = match kind {
-            Kind::Session => Some(WorkspaceRef::new(workspaces, &cwd, cx)),
+            // None in no project.
+            Kind::Session => picker
+                .read(cx)
+                .current(cx)
+                .and_then(Pick::folder)
+                .cloned()
+                .map(|folder| WorkspaceRef::new(workspaces, &folder, cx)),
             Kind::Lead => {
                 // Its picks name its projects, in its title bar and its
                 // sidebar row.
@@ -423,16 +449,44 @@ impl DraftView {
         self.picker.read(cx).checkout(cx)
     }
 
+    /// Puts the keyboard in a lead's draft's project search, as a click
+    /// there does, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn focus_picker(&self, window: &mut Window, cx: &mut App) {
+        self.picker
+            .update(cx, |picker, cx| picker.focus(window, cx));
+    }
+
     /// The project row the keyboard is on, for UI tests.
     #[cfg(test)]
     pub(crate) fn selected_project(&self, cx: &App) -> Option<String> {
         self.picker.read(cx).selected_row(cx)
     }
 
-    /// Puts the keyboard in the project search, as Ctrl+Shift+N does.
+    /// Opens the project window over a session's draft, as New session
+    /// and the title bar's project do. Closing it gives the keyboard to the
+    /// composer, for the message.
     pub(crate) fn choose_project(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let composer = self.composer.focus_handle(cx);
         self.picker
-            .update(cx, |picker, cx| picker.focus(window, cx));
+            .update(cx, |picker, cx| picker.open_window(&composer, window, cx));
+    }
+
+    /// Moves a session's draft to the project at `root`, as the sidebar's
+    /// filter to one project asks of a new session.
+    pub(crate) fn move_to_project(
+        &mut self,
+        root: Place,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let here = self
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.read(cx).root());
+        if self.kind == Kind::Session && here.as_ref() != Some(&root) {
+            self.move_to(Pick::Folder(root), window, cx);
+        }
     }
 
     /// Moves the draft to `pick`: a directory, or no project, whose root
@@ -446,13 +500,10 @@ impl DraftView {
             window.focus(&self.composer.focus_handle(cx), cx);
             return;
         }
-        let (cwd, workspace) = match &pick {
-            Pick::Folder(cwd) => (
-                cwd.clone(),
-                Some(WorkspaceRef::new(&self.workspaces, cwd, cx)),
-            ),
-            Pick::NoProject(machine) => (Place::new(machine.clone(), PathBuf::new()), None),
-        };
+        let cwd = pick.cwd();
+        let workspace = pick
+            .folder()
+            .map(|folder| WorkspaceRef::new(&self.workspaces, folder, cx));
         picker.update(cx, |picker, cx| picker.set_current(pick, window, cx));
         self.relocate(cwd, workspace, window, cx);
     }
@@ -966,7 +1017,7 @@ impl Render for DraftView {
                 sign_in,
                 session,
                 ..
-            } => (Some(settings), sign_in.card(session.auth(), cx)),
+            } => (Some(settings.clone()), sign_in.card(session.auth(), cx)),
             SessionState::Opening | SessionState::Failed | SessionState::Started => (None, None),
         };
         let mut composer = Composer::new(
@@ -977,30 +1028,165 @@ impl Render for DraftView {
             },
             |_, _| {},
         );
-        if let Some(settings) = settings {
-            composer = composer
-                .leading(SessionSettings::render_mode(settings, cx))
-                .trailing(SessionSettings::render_panel_button(settings, cx));
+        let error = self.error.clone().map(|error| {
+            div()
+                .id("draft-error-notice")
+                .test_support()
+                .child(
+                    Alert::error("draft-error", SharedString::from(error))
+                        .title("Couldn't start the session")
+                        .small(),
+                )
+                .into_any_element()
+        });
+        let above: Vec<AnyElement> = error.into_iter().chain(sign_in).collect();
+        if self.kind == Kind::Lead {
+            if let Some(settings) = &settings {
+                composer = composer
+                    .leading(SessionSettings::render_mode(settings, cx))
+                    .trailing(SessionSettings::render_panel_button(settings, cx));
+            }
+            return self.render_lead(composer, above, cx).into_any_element();
         }
-        let title = match self.kind() {
-            Kind::Session => NEW_SESSION,
-            Kind::Lead => NEW_LEAD,
+        if let Some(settings) = &settings {
+            composer = composer.trailing(SessionSettings::render_panel_button(settings, cx));
+        }
+        self.render_page(composer, settings.as_ref(), above, cx)
+            .into_any_element()
+    }
+}
+
+impl DraftView {
+    /// A session's draft: the question over the composer, with its way out
+    /// under it, mid-page, and the quiet row under the composer.
+    fn render_page(
+        &self,
+        composer: Composer,
+        settings: Option<&Entity<SessionSettings>>,
+        above: Vec<AnyElement>,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
+        let own = self.workspace.as_ref().map(|workspace| workspace.read(cx));
+        let projects = session_projects(Kind::Session, own, [], None);
+        let named = project_stack::names(&projects, Naming::Short);
+        let in_project = self.picker.read(cx).in_project(cx);
+        let view = cx.entity().downgrade();
+        let mut title_bar = TitleBar::new(&projects, NEW_SESSION);
+        if self.picker.read(cx).has_projects(cx) {
+            title_bar = title_bar.on_change_project(move |window, cx| {
+                let _ = view.update(cx, |draft, cx| draft.choose_project(window, cx));
+            });
+        }
+        let headline = if in_project {
+            format!("What should we build in {named}?")
+        } else {
+            "What should we build?".to_owned()
         };
-        // A session's draft names its project, if it is in one; a lead's,
-        // the picks the lead will reach.
+        let way_out = self.way_out(cx);
+        let controls = self
+            .picker
+            .update(cx, |picker, cx| picker.render_page_controls(cx));
+        let mode = settings.map(|settings| SessionSettings::render_quiet_mode(settings, cx));
+        let note = self.picker.read(cx).reach_note(cx).map(|note| {
+            div()
+                .px_2()
+                .child(problem_line("draft-machine-note", note, cx))
+        });
+        v_flex()
+            .id("draft-view")
+            .test_support()
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .child(title_bar)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .justify_center()
+                    .w_full()
+                    .p_4()
+                    .pb(rems(PAGE_LIFT_REMS))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .max_w(CONTENT_WIDTH)
+                            .mx_auto()
+                            .gap(space::SIBLING)
+                            .child(
+                                v_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .pb_4()
+                                    .child(
+                                        div()
+                                            .id("draft-headline")
+                                            .test_support()
+                                            .aria_label(SharedString::from(headline.clone()))
+                                            .text_size(rems(HEADLINE_REMS))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_center()
+                                            .child(headline),
+                                    )
+                                    .child(way_out),
+                            )
+                            .children(above)
+                            .child(composer)
+                            .child(
+                                h_flex()
+                                    .id("draft-controls")
+                                    .gap_1()
+                                    .flex_wrap()
+                                    .children(controls)
+                                    .children(mode),
+                            )
+                            .children(note),
+                    ),
+            )
+    }
+
+    /// The way out under the page's question: to No project from a
+    /// project, back to the project window from none, or with no project
+    /// at all yet, Add a project….
+    fn way_out(&self, cx: &mut Context<'_, Self>) -> Button {
+        let muted = cx.theme().muted_foreground;
+        let has_projects = self.picker.read(cx).has_projects(cx);
+        if self.picker.read(cx).in_project(cx) {
+            Button::new("draft-no-project")
+                .label("or start without a project")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let pick = Pick::NoProject(this.cwd.machine.clone());
+                    this.move_to(pick, window, cx);
+                }))
+        } else if has_projects {
+            Button::new("draft-pick-project")
+                .label("or pick a project")
+                .on_click(cx.listener(|this, _, window, cx| this.choose_project(window, cx)))
+        } else {
+            Button::new("draft-add-project")
+                .icon(Icon::new(Lucide::Plus).text_color(muted))
+                .label("Add a project…")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.picker
+                        .update(cx, |picker, cx| picker.add_project(window, cx));
+                }))
+        }
+        .custom(quiet(cx))
+        .xsmall()
+    }
+
+    /// A lead's draft: the picker of the projects it works in, centered
+    /// over the composer.
+    fn render_lead(
+        &self,
+        composer: Composer,
+        above: Vec<AnyElement>,
+        cx: &mut Context<'_, Self>,
+    ) -> impl IntoElement {
         let lead_projects = self.added_indices(cx);
         let workspaces = self.workspaces.read(cx);
-        let projects = match self.kind {
-            Kind::Session => {
-                let own = self.workspace.as_ref().map(|workspace| workspace.read(cx));
-                session_projects(Kind::Session, own, [], None)
-            }
-            Kind::Lead => {
-                let picked = lead_projects.iter().map(|&ix| workspaces.get(ix));
-                session_projects(Kind::Lead, None, picked, None)
-            }
-        };
-        let title_bar = TitleBar::new(&projects, title);
+        let picked = lead_projects.iter().map(|&ix| workspaces.get(ix));
+        let projects = session_projects(Kind::Lead, None, picked, None);
+        let title_bar = TitleBar::new(&projects, NEW_LEAD);
         v_flex()
             .id("draft-view")
             .test_support()
@@ -1031,17 +1217,8 @@ impl Render for DraftView {
                         .max_w(CONTENT_WIDTH)
                         .mx_auto()
                         .gap(space::SIBLING)
-                        .when_some(self.error.clone(), |this, error| {
-                            this.child(
-                                div().id("draft-error-notice").test_support().child(
-                                    Alert::error("draft-error", SharedString::from(error))
-                                        .title("Couldn't start the session")
-                                        .small(),
-                                ),
-                            )
-                        })
+                        .children(above)
                         .children(ProjectPicker::missing_warning(&self.picker, cx))
-                        .children(sign_in)
                         .child(composer),
                 ),
             )

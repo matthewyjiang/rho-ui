@@ -8,6 +8,7 @@ Add a folder you work in elsewhere with **Add project…**, which browses the ma
 
 - **A project is a repository**, not one checkout of it. Adding a linked worktree or a subfolder adds the repository it belongs to. With several machines, checkouts of the same repository count as one project, matched by repository name, so a project missing from one machine offers to clone it there.
 - **A project's badge shows its own icon** when its main checkout has one where [T3 Code](https://github.com/pingdotgg/t3code) looks, such as `favicon.svg` or `public/favicon.png`. An SVG draws only images embedded in it as PNG, JPEG, GIF or WebP, never a file or URL it names. A changed or deleted icon shows within 30 seconds.
+- **New session lists every machine's projects.** Picking one this machine lacks starts the session on a machine that has it. With the sidebar filtered to one project, a new session starts there without asking.
 - **The repository link leaves out credentials** that a remote's URL holds.
 - **A session can be in several projects.** A session names its own project, then those of its added directories that are among your projects. A lead names the projects you picked for it. The project filter shows such a session when any of its projects is chosen, and search finds it by any of their names. A subagent's session shows the projects of the session it runs under.
 - **Added directories are saved with the session**, and reach the model from its next turn on.

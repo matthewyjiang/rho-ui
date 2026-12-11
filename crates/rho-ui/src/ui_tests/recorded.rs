@@ -290,7 +290,7 @@ fn record_the_docs_session() {
         rho: var("RHO_UI_RECORD_RHO").into(),
     };
     let machines = Machines {
-        workspace: Some(var("RHO_UI_RECORD_WORKSPACE").into()),
+        dir: Some(LaunchDir::Given(var("RHO_UI_RECORD_WORKSPACE").into())),
         ..Machines::default()
     };
     let mut ui = Harness::open_on("record", target, None, machines, StateDb::in_memory());

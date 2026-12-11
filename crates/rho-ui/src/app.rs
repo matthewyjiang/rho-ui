@@ -81,6 +81,7 @@ use crate::{
     motion::{self, Anchor, Pace},
     no_project::Root,
     onboarding::{self, Onboarding, OnboardingEvent},
+    project_picker::Pick,
     projects::Projects,
     pull_requests::{Focus, PullRequests},
     rho_install::{Installs, InstallsEvent},
@@ -98,8 +99,7 @@ use crate::{
     window_fit::{self, Push},
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
-    FindInTranscript, NewSession, NewSessionIn, OpenSettings, SearchSessions, ToggleRightPanel,
-    ToggleSidebar,
+    FindInTranscript, NewSession, OpenSettings, SearchSessions, ToggleRightPanel, ToggleSidebar,
 };
 
 /// How often to ask a daemon for the upgrade it waits to run when its jobs
@@ -141,13 +141,27 @@ pub(crate) const EXITED: &str = "Rho exited unexpectedly";
 /// How the app reaches a remote machine; `None` for one it can't.
 pub(crate) type RemoteTargets = Rc<dyn Fn(&RemoteMachine) -> Option<Targets>>;
 
+/// Where new sessions start on this machine when nothing on screen says.
+/// Resumed sessions keep their own directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LaunchDir {
+    /// `rho-ui DIR`: DIR, which New session makes the first project when
+    /// there is none yet ([`RhoApp::first_project`]).
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "a browser has no command line to name DIR")
+    )]
+    Given(PathBuf),
+    /// No DIR: the folder rho-ui was launched from, or `None` for this
+    /// machine's home, as in a browser, and on the desktop when the app was
+    /// opened from it (`default_workspace` in `main.rs`). With no project
+    /// yet, new sessions start in no project instead.
+    Default(Option<PathBuf>),
+}
+
 /// What the command line asked for.
 pub(crate) struct LaunchConfig {
-    /// Where new sessions start on this machine; `None` for its home, as
-    /// in a browser, and on the desktop when the app was opened from it
-    /// (`default_workspace` in `main.rs`). Resumed sessions keep their own
-    /// directory.
-    pub(crate) workspace: Option<PathBuf>,
+    pub(crate) dir: LaunchDir,
     /// How to reach this machine's daemon and rho.
     pub(crate) local: Targets,
     /// How to reach a remote machine's: [`RemoteMachine::targets`],
@@ -1675,12 +1689,10 @@ impl RhoApp {
         }
     }
 
-    /// Where a new session starts: in the project of the session or draft
-    /// on screen, else where the last new session started, else the launch
-    /// directory, or in a browser this machine's home. A session or draft
-    /// in no project, a lead's or a scratch one, counts as none: a new
-    /// session never starts in no project.
-    fn new_session_cwd(&self, cx: &App) -> Place {
+    /// The project of the session or draft on screen, else where the last
+    /// new session started. A session or draft in no project, a lead's or
+    /// a scratch one, counts as none.
+    fn current_project(&self, cx: &App) -> Option<Place> {
         let on_screen = match &self.pane {
             Pane::Session(view) => {
                 let view = view.read(cx);
@@ -1695,39 +1707,104 @@ impl RhoApp {
             }
             Pane::Empty => None,
         };
-        on_screen.unwrap_or_else(|| {
+        on_screen.or_else(|| {
             self.last_project
                 .clone()
                 // Not on a machine since taken off the settings.
                 .filter(|project| self.machines.read(cx).get(&project.machine).is_some())
-                .unwrap_or_else(|| {
-                    let local = MachineId::local();
-                    let dir = self.launch.workspace.clone().unwrap_or_else(|| {
-                        let home = self.workspaces.read(cx).home(&local);
-                        home.unwrap_or_else(|| "/".into())
-                    });
-                    Place::new(local, dir)
-                })
         })
     }
 
-    /// Shows a draft for a new session and opens the session right away; see
-    /// [`DraftView`].
+    /// Where a new session starts: in [`Self::current_project`], else in
+    /// the launch directory ([`LaunchDir`]), or in a browser this machine's
+    /// home. With no project at all, in no project; a project found in a
+    /// clone folder not read yet doesn't count.
+    fn new_session_start(&self, cx: &App) -> Pick {
+        if let Some(place) = self.current_project(cx) {
+            return Pick::Folder(place);
+        }
+        let local = MachineId::local();
+        if self.projects.read(cx).roots().next().is_none() {
+            return Pick::NoProject(local);
+        }
+        let dir = match &self.launch.dir {
+            LaunchDir::Given(dir) => Some(dir.clone()),
+            LaunchDir::Default(dir) => dir.clone(),
+        };
+        let dir = dir.unwrap_or_else(|| {
+            let home = self.workspaces.read(cx).home(&local);
+            home.unwrap_or_else(|| "/".into())
+        });
+        Pick::Folder(Place::new(local, dir))
+    }
+
+    /// Where a new session would start in no project
+    /// ([`Self::new_session_start`]), `rho-ui DIR` makes DIR the first
+    /// project instead, for New session to start in.
+    fn first_project(&mut self, cx: &mut App) -> Option<Place> {
+        let LaunchDir::Given(dir) = &self.launch.dir else {
+            return None;
+        };
+        if !matches!(self.new_session_start(cx), Pick::NoProject(_)) {
+            return None;
+        }
+        let root = Place::new(MachineId::local(), dir.clone());
+        self.projects.update(cx, |projects, cx| {
+            if projects.add(root.clone()) {
+                cx.notify();
+            }
+        });
+        Some(root)
+    }
+
+    /// Shows a draft for a new session and opens the session right away;
+    /// see [`DraftView`]. The project window opens over it, its search on
+    /// the project the draft is in, so Enter keeps it. Not with the sidebar
+    /// filtered to one project, nor with the first project `rho-ui DIR`
+    /// makes ([`Self::first_project`]), either of which the draft starts
+    /// in; nor with no project yet to pick, nor while the draft's machine
+    /// sets up, whose onboarding shows in the draft's place.
     pub(crate) fn new_session(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.new_draft(Kind::Session, Runtime::Rho, window, cx);
+        let filtered = self
+            .sidebar
+            .read(cx)
+            .filtered_project()
+            .cloned()
+            .filter(|project| self.machines.read(cx).get(&project.machine).is_some());
+        let start = filtered.or_else(|| self.first_project(cx));
+        let skip_window = start.is_some();
+        self.new_draft(Kind::Session, Runtime::Rho, start, window, cx);
+        let Pane::Draft(view) = &self.pane else {
+            return;
+        };
+        let machine = &view.read(cx).cwd().machine;
+        if skip_window || self.onboarding.read(cx).journey(machine).is_some() {
+            return;
+        }
+        view.update(cx, |draft, cx| draft.choose_project(window, cx));
+    }
+
+    /// Shows a draft for a new session in the project of the session or
+    /// draft on screen, with no project window: the session title bar's
+    /// project does.
+    fn new_session_here(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.new_draft(Kind::Session, Runtime::Rho, None, window, cx);
     }
 
     /// Shows a draft for a new lead and opens its session right away.
     fn new_lead(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.new_draft(Kind::Lead, Runtime::Rho, window, cx);
+        self.new_draft(Kind::Lead, Runtime::Rho, None, window, cx);
     }
 
     /// Shows a draft of `kind` and opens its session right away, on
-    /// `runtime`: a lead's on the machine a new session would start on.
+    /// `runtime`, in `start` if given, else where a new session starts
+    /// ([`Self::new_session_start`]): a lead's on that machine. An empty
+    /// draft reused moves to `start`.
     fn new_draft(
         &mut self,
         kind: Kind,
         runtime: Runtime,
+        start: Option<Place>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -1736,22 +1813,28 @@ impl RhoApp {
         for connection in &self.connections {
             self.find_projects(&connection.machine, cx);
         }
+        let fresh = start
+            .clone()
+            .map_or_else(|| self.new_session_start(cx), Pick::Folder);
         // An empty draft of the kind on screen is reused, so its settings
-        // survive, unless it was moved to no project: a new session starts
-        // in a project. One with a message is left for the sidebar, in
-        // place of the new one.
+        // survive, unless it is in no project and a new session starts
+        // elsewhere: in a project, or on another machine. One with a message is left for the sidebar,
+        // in place of the new one.
         if let Pane::Draft(view) = &self.pane {
             let draft = view.read(cx);
-            let scratch = draft.no_project_root(cx) == Some(Root::Scratch);
+            let replace_scratch = draft.no_project_root(cx) == Some(Root::Scratch)
+                && fresh != Pick::NoProject(draft.cwd().machine.clone());
             let same_runtime = draft.runtime() == runtime;
-            if draft.kind() == kind && !draft.has_message(cx) && !scratch && same_runtime {
+            if draft.kind() == kind && !draft.has_message(cx) && !replace_scratch && same_runtime {
                 let view = view.clone();
+                if let Some(start) = start {
+                    view.update(cx, |draft, cx| draft.move_to_project(start, window, cx));
+                }
                 self.show(Pane::Draft(view), window, cx);
                 return;
             }
         }
-        let cwd = self.new_session_cwd(cx);
-        self.make_draft(kind, runtime, cwd, window, cx);
+        self.make_draft(kind, runtime, fresh, window, cx);
     }
 
     /// Starts a session in `cwd` whose first message is `text`, as
@@ -1763,17 +1846,17 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let view = self.make_draft(Kind::Session, Runtime::Rho, cwd, window, cx);
+        let view = self.make_draft(Kind::Session, Runtime::Rho, Pick::Folder(cwd), window, cx);
         view.update(cx, |draft, cx| draft.send_in_checkout(text, window, cx));
     }
 
-    /// Shows a new draft of `kind` in `cwd`, a lead's on its machine, and
+    /// Shows a new draft of `kind` in `start`, a lead's on its machine, and
     /// opens its session right away, on `runtime`.
     fn make_draft(
         &mut self,
         kind: Kind,
         runtime: Runtime,
-        cwd: Place,
+        start: Pick,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Entity<DraftView> {
@@ -1783,10 +1866,10 @@ impl RhoApp {
         let view = cx.new(|cx| {
             match kind {
                 Kind::Session => {
-                    DraftView::new(cwd, workspaces, projects, machines, auths, window, cx)
+                    DraftView::new(start, workspaces, projects, machines, auths, window, cx)
                 }
                 Kind::Lead => DraftView::new_lead(
-                    cwd.machine,
+                    start.machine().clone(),
                     workspaces,
                     projects,
                     machines,
@@ -2058,14 +2141,6 @@ impl RhoApp {
         self.open_session(key.clone(), cwd, title, kind, window, cx);
         if let Some(view) = self.opened(&key).map(|open| open.view.clone()) {
             view.update(cx, |view, cx| view.find_at(&query, at, window, cx));
-        }
-    }
-
-    /// Shows a new session's draft with its project list open.
-    fn new_session_in(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.new_session(window, cx);
-        if let Pane::Draft(view) = &self.pane {
-            view.update(cx, |draft, cx| draft.choose_project(window, cx));
         }
     }
 
@@ -2949,9 +3024,9 @@ impl RhoApp {
                 }
                 // Only the session on screen shows its title bar, so the
                 // new one starts in its project.
-                SessionEvent::NewSession => this.new_session(window, cx),
+                SessionEvent::NewSession => this.new_session_here(window, cx),
                 SessionEvent::StartFresh(runtime) => {
-                    this.new_draft(Kind::Session, *runtime, window, cx);
+                    this.new_draft(Kind::Session, *runtime, None, window, cx);
                 }
                 SessionEvent::FollowAgain => {
                     let id = view.read(cx).key();
@@ -3235,10 +3310,6 @@ impl RhoApp {
             .map(|row| (row.id.clone(), row.parent_id().cloned()))
             .collect()
     }
-    /// `machine`'s home directory, as its daemon said, for UI tests.
-    pub(crate) fn workspaces_home(&self, machine: &MachineId, cx: &App) -> Option<PathBuf> {
-        self.workspaces.read(cx).home(machine)
-    }
     /// Why `machine`'s terminals can't run, for UI tests.
     #[cfg(test)]
     pub(crate) fn no_shell(&self, machine: &MachineId, cx: &App) -> Option<crate::folders::NoHost> {
@@ -3325,9 +3396,6 @@ impl Render for RhoApp {
             .key_context("RhoApp")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_session(window, cx)))
-            .on_action(cx.listener(|this, _: &NewSessionIn, window, cx| {
-                this.new_session_in(window, cx);
-            }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
             }))
