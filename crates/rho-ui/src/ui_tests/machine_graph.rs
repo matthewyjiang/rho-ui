@@ -585,3 +585,85 @@ fn a_graph_wider_than_the_page_scrolls_across() {
     ui.act(|window, cx| window.scroll(node("local"), across, cx));
     ui.wait_until("i scrolled to", |window, _, _| !right_of_the_page(window));
 }
+
+/// The graph's view scrolls as the page, under the page's scrollbar: a
+/// wheel over the graph, which fits across, scrolls the view down to the
+/// inspector's foot, and the bar then sits at the page's right edge, beside
+/// the graph and the inspector rather than over them, its thumb at the
+/// view's foot and not at its top.
+#[test]
+fn the_view_scrolls_under_the_pages_scrollbar() {
+    let (mut ui, _daemons) = ten_machines("machine-graph-scrollbar", size(px(1200.), px(800.)));
+    ui.act(|window, cx| window.click(node("lab-gpu-2"), cx));
+    ui.wait_until("lab-gpu-2 in the inspector", |window, _, _| {
+        window.try_find("machine-head-state-lab-gpu-2").is_some()
+    });
+    ui.settle();
+    let mut before = None;
+    ui.act(|window, _| before = Some(window.find("machine-inspector").bounds().bottom()));
+    let down = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
+    ui.act(|window, cx| window.scroll(node("local"), down, cx));
+    // The bar fades in, and stays two idle seconds.
+    ui.cx.advance_clock(Duration::from_millis(500));
+    ui.frame();
+    ui.shot("scrolled");
+    let (view, inspector) = ui
+        .cx
+        .update_window(ui.window, |_, window, _| {
+            let view = window.find("machine-graph-view").bounds();
+            (view, window.find("machine-inspector").bounds())
+        })
+        .expect("window is open");
+    assert!(
+        inspector.bottom() < before.expect("measured"),
+        "the wheel over the graph scrolled the view"
+    );
+    assert!(
+        (inspector.bottom() - view.bottom()).abs() <= px(1.),
+        "the view at the inspector's foot: {inspector:?} in {view:?}"
+    );
+    let rows = bar_rows(&mut ui, f64::from(view.right()), view);
+    let (top, bottom) = (f64::from(view.top()), f64::from(view.bottom()));
+    let quarter = (bottom - top) / 4.;
+    assert!(
+        rows.iter().any(|&y| y > bottom - quarter),
+        "no bar at the page's edge by the view's foot: rows {rows:?} in {view:?}"
+    );
+    assert!(
+        rows.iter().all(|&y| y > top + quarter),
+        "the bar's thumb near the view's top, scrolled to its foot: rows {rows:?} in {view:?}"
+    );
+}
+
+/// The rows, in logical pixels within `view`'s height, on which something
+/// is drawn in the page's right padding, the 1 rem strip from `from`, the
+/// view's right edge, where it is one flat color without a scrollbar: unlike
+/// the page's left padding, on the same row.
+fn bar_rows(ui: &mut Harness, from: f64, view: Bounds<Pixels>) -> Vec<f64> {
+    ui.frame();
+    let scale = ui
+        .cx
+        .update_window(ui.window, |_, window, _| f64::from(window.scale_factor()))
+        .expect("window is open");
+    let image = ui
+        .cx
+        .capture_screenshot(ui.window)
+        .expect("the window renders offscreen");
+    let logical = |device: u32| f64::from(device) / scale;
+    let blank = (0..image.width())
+        .find(|&x| logical(x) >= f64::from(view.left()) - 8.)
+        .expect("the page is in the window");
+    let strip = from + 2.0..from + 14.0;
+    let columns: Vec<u32> = (0..image.width())
+        .filter(|&x| strip.contains(&logical(x)))
+        .collect();
+    let rows = f64::from(view.top())..f64::from(view.bottom());
+    (0..image.height())
+        .filter(|&y| rows.contains(&logical(y)))
+        .filter(|&y| {
+            let blank = image.get_pixel(blank, y).0;
+            columns.iter().any(|&x| image.get_pixel(x, y).0 != blank)
+        })
+        .map(logical)
+        .collect()
+}
