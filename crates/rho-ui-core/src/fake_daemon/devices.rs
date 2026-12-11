@@ -11,8 +11,9 @@
 //! A push registration is the caller's own device's: a connection the
 //! bridge didn't open is refused it as `NotABridgeDevice`, as is a device
 //! revoked while connected. A registration whose token another device held
-//! moves it from that one. A token, environment or key rho refuses is
-//! refused as `InvalidParams`.
+//! moves it from that one. The list names each registered device's push
+//! environment. A token, environment or key rho refuses is refused as
+//! `InvalidParams`.
 //!
 //! Until a bridge is set up, each is refused as `BridgeNotSetUp`. With
 //! [`super::Script::devices`] [`DeviceMethods::Missing`], or a
@@ -34,7 +35,8 @@ use crate::fake_bridge::{lock, SharedTokens};
 /// The machine's name, in the pairings it mints.
 const MACHINE: &str = "devbox";
 
-/// The longest push token rho takes.
+/// The longest push token rho takes. rho-protocol checks a push key
+/// (`check_push_key`) but not a token, so its rule is copied from rho's.
 const PUSH_TOKEN_MAX: usize = 512;
 
 /// Whether the fake daemon serves `rho/device/*`.
@@ -47,7 +49,7 @@ pub enum DeviceMethods {
     /// As [`Self::Served`], on a machine where push isn't set up: it
     /// doesn't name `push`, though it takes registrations, as rho does.
     NoPush,
-    /// As a daemon from before paired devices: it names neither, and
+    /// As a daemon from before paired devices: it names none of them, and
     /// answers each call `MethodNotFound`.
     Missing,
 }
@@ -60,8 +62,17 @@ pub(super) struct FakeDevices {
     bridge: Option<SetUp>,
     /// Each open connection a bridge opened, and the device it named.
     bridged: HashMap<ConnectionId, String>,
-    /// Each device registered for push, and its push token.
-    pushes: HashMap<String, String>,
+    /// Each device registered for push, and its registration.
+    pushes: HashMap<String, Registration>,
+}
+
+/// A device's push registration: what the fake keeps of it.
+#[derive(Debug)]
+struct Registration {
+    /// The push service's token, which reaches this device alone.
+    token: String,
+    /// The push service environment the token is for.
+    environment: PushEnvironment,
 }
 
 /// A bridge set up for the daemon.
@@ -135,7 +146,8 @@ impl FakeDevices {
             .map(|token| {
                 let device = Device::new(token.name.clone())
                     .with_platform(token.platform.clone())
-                    .with_paired_at(Some(token.paired_at));
+                    .with_paired_at(Some(token.paired_at))
+                    .with_push(self.pushes.get(&token.name).map(|push| push.environment));
                 if self.bridged.values().any(|name| *name == token.name) {
                     device.connected_now()
                 } else {
@@ -193,12 +205,18 @@ impl FakeDevices {
         let moved_from = self
             .pushes
             .iter()
-            .find(|(other, token)| **other != device && **token == params.token)
+            .find(|(other, push)| **other != device && push.token == params.token)
             .map(|(other, _)| other.clone());
         if let Some(other) = &moved_from {
             self.pushes.remove(other);
         }
-        self.pushes.insert(device.clone(), params.token);
+        self.pushes.insert(
+            device.clone(),
+            Registration {
+                token: params.token,
+                environment: params.push_environment,
+            },
+        );
         Ok(DevicePushRegisterResponse::registered(device).with_moved_from(moved_from))
     }
 

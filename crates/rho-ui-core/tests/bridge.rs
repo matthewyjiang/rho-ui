@@ -221,8 +221,8 @@ fn a_paired_device_is_this_device_until_revoked() {
 
 /// A device registers for push on its own token, as the hello offers it.
 /// A push token reaches one device, so registering one another device
-/// holds moves it from that one; unregistering says whether the device
-/// was registered. A key rho refuses, padded, is refused as invalid, and
+/// holds moves it from that one, as the device list shows; unregistering
+/// says whether the device was registered. A key rho refuses, padded, is refused as invalid, and
 /// a device revoked while connected is no device to register.
 #[test]
 fn a_device_registers_for_push_on_its_own_token() {
@@ -271,6 +271,19 @@ fn a_device_registers_for_push_on_its_own_token() {
             register(&phone, KEY).await,
             Ok(DevicePushRegisterResponse::registered("phone")
                 .with_moved_from(Some(fake_bridge::DEVICE.to_owned())))
+        );
+        let pushes = within(WAIT, "a device list", phone.devices())
+            .await
+            .expect("a device list")
+            .into_iter()
+            .map(|paired| (paired.device.name, paired.device.push))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pushes,
+            [
+                ("phone".to_owned(), Some(PushEnvironment::Production)),
+                (fake_bridge::DEVICE.to_owned(), None),
+            ]
         );
         assert_eq!(unregister(&desktop).await, Ok(false), "the token moved");
         assert_eq!(unregister(&phone).await, Ok(true));
