@@ -537,6 +537,22 @@ impl FakeDaemon {
             .insert(id.to_owned(), set);
     }
 
+    /// Has the user's agent `id` run on `runtime`, as its definition's
+    /// `runtime:` names it.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such agent: the test has a bug.
+    pub fn set_agent_runtime(&self, id: &str, runtime: AgentRuntime) {
+        let mut state = self.service.lock();
+        state
+            .agents
+            .find(id, None)
+            .expect("an agent of that id")
+            .info
+            .runtime = runtime;
+    }
+
     /// Changes the text of agent `id`'s file, as a hand edit on the machine
     /// does.
     ///

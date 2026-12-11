@@ -12,6 +12,10 @@
 //! reopens it there, every client is detached as fallen behind and
 //! attaches again to a replay of it.
 //!
+//! A switch to Devin, which runs in Bypass alone, is refused from any
+//! other mode before anything is handed off, as rho refuses it
+//! ([`ErrorCode::PermissionModeUnsupported`]).
+//!
 //! [`FakeDaemon::script_handoff`] says how the next one goes: it fails, is
 //! refused before it starts (a switch of runtime as rho refuses one it
 //! can't make, `InvalidParams`), holds until [`FakeDaemon::finish_handoff`]
@@ -41,7 +45,10 @@ use rho_protocol::{
 };
 use tokio::sync::oneshot;
 
-use super::{runtimes::model_runtime, FakeDaemon, FakeSession, Turn, COMPACTED};
+use super::{
+    runtimes::{agent_modes, model_runtime},
+    FakeDaemon, FakeSession, Turn, COMPACTED,
+};
 use crate::{PermissionMode, Runtime, SessionId as UiSessionId};
 
 /// The answer to the configure a handoff ends.
@@ -185,6 +192,11 @@ impl FakeSession {
         );
         let next = self.model_handoffs.next.take();
         let runtime = model_runtime(&to);
+        if let Some(refusal) = self.mode_unsupported(runtime) {
+            // The client may have gone.
+            let _ = answer.send(Err(refusal));
+            return;
+        }
         if let Some(NextHandoff::Refused(why)) = next {
             // rho refuses a switch of runtime it can't make before anything
             // is handed off, and a handoff it can't begin as its failure.
@@ -232,6 +244,37 @@ impl FakeSession {
                 let _ = answer.send(Ok(self.complete_handoff(compaction, &handoff)));
             }
         }
+    }
+
+    /// rho's refusal of a switch to `runtime`, another runtime's, when it
+    /// can't run the session's mode or any stricter one, as Devin can run
+    /// only Bypass; `None` when it can.
+    fn mode_unsupported(&self, runtime: rho_protocol::AgentRuntime) -> Option<RpcError> {
+        if runtime == self.engine() || runtime == rho_protocol::AgentRuntime::Rho {
+            return None;
+        }
+        let mode = self.settings.mode;
+        let available = agent_modes(runtime);
+        if available
+            .iter()
+            .any(|&takes| strictness(takes) <= strictness(mode))
+        {
+            return None;
+        }
+        let name =
+            |mode: WireMode| PermissionMode::from_wire(mode).map_or("?", PermissionMode::label);
+        let takes: Vec<&str> = available.iter().map(|&mode| name(mode)).collect();
+        let runtime_name = Runtime::from_wire(runtime).map_or("it", Runtime::name);
+        let message = format!(
+            "could not switch to {runtime_name}: it can't run {} or any stricter mode; it takes {}",
+            name(mode),
+            takes.join(", ")
+        );
+        let data = rho_protocol::PermissionModeUnsupported::new(runtime, mode, available);
+        Some(
+            RpcError::new(ErrorCode::PermissionModeUnsupported, message)
+                .with_data(serde_json::to_value(data).expect("a mode refusal is JSON")),
+        )
     }
 
     /// Completes handoff `compaction`, of `handoff`: the handoff again with

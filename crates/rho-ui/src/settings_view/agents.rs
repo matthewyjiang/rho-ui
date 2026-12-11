@@ -34,7 +34,7 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{selection_name, ListedModels, ModelList, ModelRuntime, ModelSelection},
     AgentAccess, AgentInfo, AgentModel, AgentModelPolicy, AgentOrigin, AgentRuntime,
-    AgentsListResponse, ReasoningLevel, SkippedAgentFile,
+    AgentsListResponse, ReasoningLevel, Runtime, SkippedAgentFile,
 };
 
 use super::{
@@ -443,11 +443,9 @@ fn declared(model: &AgentModel) -> Option<String> {
 
 /// A runtime other than rho's own, by name.
 fn runtime_name(runtime: AgentRuntime) -> Option<&'static str> {
-    match runtime {
-        AgentRuntime::Rho => None,
-        AgentRuntime::ClaudeCli => Some("Claude Code"),
-        AgentRuntime::Antigravity => Some("Antigravity"),
-        _ => Some("another runtime"),
+    match Runtime::from_wire(runtime) {
+        Some(runtime) => runtime.external().map(Runtime::label),
+        None => Some("another runtime"),
     }
 }
 

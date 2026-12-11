@@ -43,6 +43,7 @@ logos! {
     ["xai"] => "xai.svg",
     [] => "claude.svg" as CLAUDE,
     [] => "antigravity.svg" as ANTIGRAVITY,
+    [] => "devin.svg" as DEVIN,
 }
 
 /// A bundled mark, by its asset path.
@@ -60,6 +61,7 @@ pub(crate) fn runtime(runtime: Runtime) -> Option<&'static str> {
         Runtime::Rho => None,
         Runtime::ClaudeCode => Some(CLAUDE),
         Runtime::Antigravity => Some(ANTIGRAVITY),
+        Runtime::Devin => Some(DEVIN),
     }
 }
 

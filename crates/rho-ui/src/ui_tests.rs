@@ -78,6 +78,7 @@ mod composer_footer;
 mod configured;
 mod cross_machine;
 mod devices;
+mod devin;
 mod draft_settings;
 mod ended_background;
 mod endings;

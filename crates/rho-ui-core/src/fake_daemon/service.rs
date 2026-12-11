@@ -304,8 +304,8 @@ pub(super) fn start_prompt(
     if prompt == "agents" {
         return agents_turn(state, params, turn);
     }
-    if prompt == runtimes::LOST_PROMPT {
-        session.lose_conversation(turn, echo(&turn_id, params));
+    if let Some(outcome) = runtimes::fails_at_once(&prompt) {
+        session.fail_at_once(turn, echo(&turn_id, params), outcome);
         return Ok(SessionPromptResponse { turn: turn_id });
     }
     if let Some((start, reply)) = starts_process(&prompt) {
