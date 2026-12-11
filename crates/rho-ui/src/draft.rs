@@ -208,10 +208,7 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let cwd = start
-            .folder()
-            .cloned()
-            .unwrap_or_else(|| Place::new(start.machine().clone(), PathBuf::new()));
+        let cwd = start.cwd();
         let picker =
             cx.new(|cx| ProjectPicker::new(workspaces, projects, machines, start, window, cx));
         Self::with_picker(picker, cwd, workspaces, machines, auths, window, cx)
@@ -503,13 +500,10 @@ impl DraftView {
             window.focus(&self.composer.focus_handle(cx), cx);
             return;
         }
-        let (cwd, workspace) = match &pick {
-            Pick::Folder(cwd) => (
-                cwd.clone(),
-                Some(WorkspaceRef::new(&self.workspaces, cwd, cx)),
-            ),
-            Pick::NoProject(machine) => (Place::new(machine.clone(), PathBuf::new()), None),
-        };
+        let cwd = pick.cwd();
+        let workspace = pick
+            .folder()
+            .map(|folder| WorkspaceRef::new(&self.workspaces, folder, cx));
         picker.update(cx, |picker, cx| picker.set_current(pick, window, cx));
         self.relocate(cwd, workspace, window, cx);
     }

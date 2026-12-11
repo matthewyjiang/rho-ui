@@ -118,19 +118,20 @@ use rho_ui_core::{DaemonTarget, Keychain, RhoInstall};
 // these keep its paths (`crate::session_list`, `crate::shelf`) as they were.
 use rho_ui_core::session_list::{self, shelf};
 
+#[cfg(not(target_family = "wasm"))]
 use crate::{
-    app::{LaunchConfig, LaunchDir, RhoApp},
+    app::LaunchDir,
+    attention::Notifier,
+    machines::{RemoteMachine, Targets},
+};
+use crate::{
+    app::{LaunchConfig, RhoApp},
     project_picker::LastCheckout,
     projects::Projects,
     right_panel::{Direction, PaneCommand, PanelLayout, TerminalShortcut, BROWSER_KEY_CONTEXT},
     settings::Settings,
     sidebar::SidebarState,
     store::StateDb,
-};
-#[cfg(not(target_family = "wasm"))]
-use crate::{
-    attention::Notifier,
-    machines::{RemoteMachine, Targets},
 };
 
 gpui_kit::actions!(

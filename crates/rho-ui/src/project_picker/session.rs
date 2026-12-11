@@ -58,6 +58,10 @@ const WINDOW_ROWS: u8 = 8;
 /// A row's height: measured at 32 px with a 16 px rem and 40 px with a
 /// 20 px rem.
 const LINE_ROW_REMS: f32 = 2.;
+/// What the row that starts a session in no project reads.
+const NO_PROJECT: &str = "No project";
+/// The No project row's element ID.
+const NO_PROJECT_ID: &str = "project-none";
 /// The age column's width, which keeps the machine tags in line: the
 /// widest age, "11mo" in `text_xs`, measured 30.9 px at a 16 px rem.
 const AGE_REMS: f32 = 2.;
@@ -292,10 +296,42 @@ impl ProjectPicker {
 }
 
 impl ProjectList {
+    /// The draft's machine's scratch root, with the home directory as `~`,
+    /// once found; what No project's row says it works in.
+    fn scratch_path(&self, cx: &App) -> Option<SharedString> {
+        let workspaces = self.workspaces.read(cx);
+        let machine = self.machine();
+        let root = workspaces.scratch_root(machine)?;
+        Some(crate::workspaces::tilde(root, workspaces.home(machine).as_deref()).into())
+    }
+
+    /// No project's row: a tile without a badge, and its scratch root.
+    fn no_project_item(&self, cx: &App) -> ListItem {
+        let toggled = if matches!(self.start(), Some(Pick::NoProject(_))) {
+            Toggled::True
+        } else {
+            Toggled::False
+        };
+        ListItem::new(NO_PROJECT_ID)
+            .accessibility_label(NO_PROJECT)
+            .aria_toggled(toggled)
+            .child(line(
+                super::folder_tile(
+                    Icon::new(gpui_kit::assets::IconName::SquareDashed),
+                    LINE_TILE_REMS,
+                    cx,
+                )
+                .into_any_element(),
+                NO_PROJECT.into(),
+                self.scratch_path(cx).unwrap_or_default(),
+                cx,
+            ))
+    }
+
     /// A session's draft's rows, of the checkouts in `order`, most recently
     /// used first: what the search names as a path, then the draft's own
-    /// project, so Enter keeps it, then every other project, then No
-    /// project. Checks the draft's own. A checkout on another machine
+    /// project, so Enter keeps it, then every other project. Checks the
+    /// draft's own. A checkout on another machine
     /// matches by name only: a typed path names the draft's machine.
     pub(super) fn session_rows(&mut self, order: &[usize], cx: &App) -> Vec<Row> {
         let workspaces = self.workspaces.read(cx);

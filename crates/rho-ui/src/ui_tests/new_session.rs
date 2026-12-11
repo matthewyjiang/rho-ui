@@ -90,6 +90,11 @@ fn no_project_stays_in_sight_under_a_long_list() {
             "under the projects"
         );
     });
+    // With projects already, the launch's DIR doesn't join them.
+    let tmp = Place::local(std::env::temp_dir());
+    ui.wait_until("only the twelve", move |_, cx, app| {
+        !app.projects(cx).contains(&tmp)
+    });
     ui.click("project-none");
     ui.settle();
     ui.wait_until("the draft in no project", |window, cx, app| {

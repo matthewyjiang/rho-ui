@@ -2,8 +2,9 @@
 //! New session opens over the draft ([`crate::draft::DraftView`]): a
 //! searchable list of the user's [`Projects`] on every machine, the draft's
 //! own first, then the rest most recently used first, and under them No
-//! project, in sight however long the list (see [`session`]). A project is one repository, whichever machines
-//! hold a checkout of it and whatever branch each is on, so it lists once.
+//! project, in sight however long the list (see [`session`]). A project is
+//! one repository, whichever machines hold a checkout of it and whatever
+//! branch each is on, so it lists once.
 //! Right-click one on another machine to clone it to the draft's machine
 //! instead, from its origin remote, into that machine's clone folder (see
 //! [`cloning`]). Under the draft's composer, the picker's machine control
@@ -22,8 +23,9 @@
 //! the session instead of its checkout; see [`Checkout`]. The choice holds
 //! for new sessions after it, across runs too ([`LastCheckout`]).
 //!
-//! No project starts the session in a scratch folder of its own instead (see [`crate::no_project`]), for work that belongs to no
-//! repository. It is never the draft's default.
+//! No project starts the session in a scratch folder of its own instead
+//! (see [`crate::no_project`]), for work that belongs to no repository. It
+//! is the draft's default only while the user has no project at all.
 //!
 //! A project's age and the check read [`Workspaces`]: the saved sessions
 //! date each folder, and its repository says which project it is in, so a
@@ -41,7 +43,10 @@
 mod lead;
 mod session;
 
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -102,8 +107,6 @@ const MAX_ROWS: u8 = 5;
 const UNAVAILABLE_OPACITY: f32 = 0.6;
 /// Rows the list keeps room for, so the empty state has space.
 const MIN_ROWS: u8 = 2;
-/// What the row that starts a session in no project reads.
-const NO_PROJECT: &str = "No project";
 
 /// Where a draft's session starts, as its picker checks it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +129,15 @@ impl Pick {
         match self {
             Pick::Folder(place) => Some(place),
             Pick::NoProject(_) => None,
+        }
+    }
+
+    /// The directory a draft here works in: the folder, or in no project
+    /// none yet, as its session's folder is made when it opens.
+    pub(crate) fn cwd(&self) -> Place {
+        match self {
+            Pick::Folder(place) => place.clone(),
+            Pick::NoProject(machine) => Place::new(machine.clone(), PathBuf::new()),
         }
     }
 }
@@ -899,9 +911,6 @@ impl ProjectPicker {
     }
 }
 
-/// The No project row's element ID.
-const NO_PROJECT_ID: &str = "project-none";
-
 /// A project row's element ID: `project-<machine>:<path>`.
 fn element_id(place: &Place) -> SharedString {
     format!("project-{}:{}", place.machine, place.path.display()).into()
@@ -1353,38 +1362,6 @@ impl ProjectList {
         Some(IndexPath::default().row(row))
     }
 
-    /// The draft's machine's scratch root, with the home directory as `~`,
-    /// once found; what No project's row says it works in.
-    fn scratch_path(&self, cx: &App) -> Option<SharedString> {
-        let workspaces = self.workspaces.read(cx);
-        let machine = self.machine();
-        let root = workspaces.scratch_root(machine)?;
-        Some(workspaces::tilde(root, workspaces.home(machine).as_deref()).into())
-    }
-
-    /// No project's row: a tile without a badge, and its scratch root.
-    pub(super) fn no_project_item(&self, cx: &App) -> ListItem {
-        let toggled = if matches!(self.start(), Some(Pick::NoProject(_))) {
-            Toggled::True
-        } else {
-            Toggled::False
-        };
-        ListItem::new(NO_PROJECT_ID)
-            .accessibility_label(NO_PROJECT)
-            .aria_toggled(toggled)
-            .child(line(
-                folder_tile(
-                    Icon::new(gpui_kit::assets::IconName::SquareDashed),
-                    LINE_TILE_REMS,
-                    cx,
-                )
-                .into_any_element(),
-                NO_PROJECT.into(),
-                self.scratch_path(cx).unwrap_or_default(),
-                cx,
-            ))
-    }
-
     /// Whether a draft can move to `machine` ([`Presence::takes_drafts`]):
     /// not one asleep or unreachable.
     fn takes_drafts(&self, machine: &MachineId, cx: &App) -> bool {
@@ -1735,7 +1712,8 @@ pub(crate) fn project_row(workspace: &Workspace, cx: &App) -> Div {
     )
 }
 
-/// A muted tag on a row's right: [`ProjectList::clone_tag`].
+/// A muted tag on a row's right: [`ProjectList::clone_tag`] and
+/// [`ProjectList::cloning_tag`].
 fn tag(cx: &App) -> Div {
     h_flex()
         .flex_shrink_0()
