@@ -20,8 +20,15 @@ pub(super) fn redeem_as(pairing: &str, name: &str) {
     let Ok(BridgePaste::Code { address, code, .. }) = BridgePaste::read(pairing) else {
         panic!("a one-time pairing string: {pairing}");
     };
-    futures::executor::block_on(redeem(BridgeRoute::new(address), code, name.to_owned()))
-        .expect("the bridge takes the code");
+    let client = rho_ui_core::DeviceClientId::new(name.replace(' ', "-"))
+        .expect("a device's name makes a client id");
+    futures::executor::block_on(redeem(
+        BridgeRoute::new(address),
+        code,
+        name.to_owned(),
+        client,
+    ))
+    .expect("the bridge takes the code");
 }
 
 /// The Machines page of an app whose daemon is `local`, as `name`'s UI

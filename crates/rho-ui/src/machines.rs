@@ -32,8 +32,14 @@ use crate::{forge::CliPaths, machine_icon::MachineIcon};
 
 pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 
+#[cfg(not(target_family = "wasm"))]
+mod client_id;
+mod joins;
 mod links;
 mod presence;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use client_id::ClientId;
+pub(crate) use joins::{JoinStore, ViaJoin};
 pub(crate) use presence::{moon, KnownDaemons, Presence};
 
 /// Why `id` can't name a remote machine in the settings file.
@@ -226,6 +232,38 @@ impl RemoteMachine {
             }
         }
     }
+}
+
+/// This machine's hostname, up to its first dot, as rho names a machine:
+/// what a bridge calls this device when it pairs with it.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn hostname() -> String {
+    let name = gethostname::gethostname().to_string_lossy().into_owned();
+    name.split('.').next().unwrap_or_default().to_owned()
+}
+
+/// Keeps `token` as bridge machine `id`'s in the keychain, off the UI
+/// thread. Fails with why, for the user.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn keep_token(
+    id: &MachineId,
+    token: String,
+    cx: &App,
+) -> Task<Result<(), rho_ui_core::KeychainError>> {
+    let account = id.token_account();
+    AppKeychain::run(cx, move |keychain| keychain.set(&account, &token))
+}
+
+/// A browser keeps no token: it doesn't reach a machine over its bridge.
+#[cfg(target_family = "wasm")]
+pub(crate) fn keep_token(
+    _: &MachineId,
+    _: String,
+    _: &App,
+) -> gpui_kit::Task<Result<(), rho_ui_core::KeychainError>> {
+    gpui_kit::Task::ready(Err(rho_ui_core::KeychainError::Failed(
+        "a browser can't reach a machine over its bridge".to_owned(),
+    )))
 }
 
 /// Where the bridge machines' tokens are kept ([`crate::app::LaunchConfig`]),
@@ -643,6 +681,9 @@ pub(crate) struct Machines {
     /// The reads of each machine's links running ([`Self::read_links`]),
     /// and the grant changes asked of it ([`Self::change_grant`]).
     work: HashMap<MachineId, links::LinkWork>,
+    /// Each join through a machine, adding the machines it is linked with
+    /// ([`Self::start_join`]).
+    joins: HashMap<MachineId, ViaJoin>,
 }
 
 impl EventEmitter<DaemonAction> for Machines {}
@@ -721,6 +762,7 @@ impl Machines {
         let kept = |id: &MachineId| list.iter().any(|entry| entry.machine.id == *id);
         self.links.retain(|id, _| kept(id));
         self.work.retain(|id, _| kept(id));
+        self.joins.retain(|id, _| kept(id));
     }
 
     pub(crate) fn get(&self, id: &MachineId) -> Option<&Machine> {

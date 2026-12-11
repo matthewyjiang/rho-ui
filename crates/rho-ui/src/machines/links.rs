@@ -184,6 +184,7 @@ impl Machines {
                     if this.set_links(&machine, links.clone()) {
                         cx.notify();
                     }
+                    this.drive_join(&machine, &daemon, cx);
                 }
                 if let Some(daemon) = again {
                     drop(this.read_links(&machine, &daemon, cx));

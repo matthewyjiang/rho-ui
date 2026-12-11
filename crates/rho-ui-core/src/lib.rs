@@ -24,6 +24,7 @@ mod hook_draft;
 mod host;
 mod input;
 mod jobs;
+mod join;
 mod keychain;
 mod leads;
 mod link;
@@ -74,15 +75,16 @@ pub use daemon::{
     BrowserWatch, BrowserWatched, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
     DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt,
     ExcerptRole, FeedWait, Folders, Grant, GrantAccess, GrantChange, GrantWorkspaces, HistoryError,
-    HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, LinkError, LinkPath, LinkSide,
-    ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
-    McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer,
-    McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport, McpServeWebhook,
-    MeshError, OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey, PullRequestError,
-    PushError, Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost,
-    RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionListing, SessionMark,
-    SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix,
-    VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, LinkAllOutcome, LinkError,
+    LinkPath, LinkSide, LinkedWith, ListenRefusal, Location, MachineLink, McpEditError, McpLogin,
+    McpLoginError, McpProbeError, McpSave, McpServe, McpServeClient, McpServeDelivery,
+    McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
+    McpServeTransport, McpServeWebhook, MeshError, OutputError, PairedDevice, PendingUpgrade,
+    PluginError, PromptKey, PullRequestError, PushError, Report, ReportError, ReportedWorktree,
+    ResourceAttachment, RestartCost, RevokedEverywhere, RewindPreview, SearchHit, SearchPage,
+    SecretStep, SessionId, SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError,
+    TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT,
+    MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
@@ -96,6 +98,7 @@ pub use input::{
     Questions, SecretRefusal, SecretTarget, Suggestion, SuggestionStyle, TextBox, Timeout,
 };
 pub use jobs::{Job, JobActivity, Jobs, QueueBudget, QueuePlace, Run, RunEnd, RunStatus, Runs};
+pub use join::{add_through, Added, Join, JoinRow, JoinStep, NotAdded};
 #[cfg(keychain)]
 pub use keychain::Keychain;
 pub use keychain::KeychainError;
@@ -217,6 +220,14 @@ pub use rho_protocol::{
 pub use rho_protocol::{
     Device, DeviceKind, DevicePairResponse, DevicePushRegisterParams, DevicePushRegisterResponse,
     PushEnvironment, PAIRING_CODE_TTL_SECS,
+};
+/// A client's stable id, which each redeem sends ([`redeem`]), why a
+/// machine refused a vouch ([`MeshError::Refused`]), the pairing one
+/// mints ([`Daemon::vouch`]), and the revokes linked machines have yet to
+/// make ([`Daemon::revokes`]), as rho-protocol has them.
+pub use rho_protocol::{
+    DeviceClientId, InvalidClientId, PendingRevoke, PendingRevokeState, RevokePendingOn,
+    VouchRefusal, VouchedPairing,
 };
 /// What a machine's `gh` is, and what to do to a pull request with it, as
 /// [`Host::gh_status`] answers and [`Host::act_on_pull_request`] takes,

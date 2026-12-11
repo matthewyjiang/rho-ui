@@ -1,0 +1,321 @@
+//! Adding the machines a bridge machine is linked with, through it, once
+//! this client paired with it by a one-time code and the person left "also
+//! add" checked (rho 3.19): rho-ui-core's [`Join`] says which machines to
+//! try as the machine's links are read ([`Machines::read_links`], every
+//! `LINKS_POLL`), and `add_through` adds each, one after another, whose
+//! token is then kept as any bridge machine's, in the keychain and the
+//! settings.
+//!
+//! A machine asleep, or on a Rho that takes no vouch, waits, across runs:
+//! [`JoinStore`] keeps those under [`Key::PendingJoins`].
+
+use std::collections::BTreeMap;
+
+use gpui_kit::{App, Context, Global};
+use rho_ui_core::{Daemon, DaemonId, DaemonIdentity, Join, MachineLink};
+
+use super::{KnownDaemons, MachineId, Machines};
+use crate::store::{Key, StateDb};
+
+/// The machines each join waits on, kept across runs under
+/// [`Key::PendingJoins`], a line per machine waited on: the machine added
+/// through, a tab, the waited one's daemon id, a tab, then its name. A
+/// global, loaded at start.
+#[derive(Debug)]
+pub(crate) struct JoinStore {
+    saved: BTreeMap<MachineId, Vec<DaemonIdentity>>,
+    db: StateDb,
+}
+
+impl Global for JoinStore {}
+
+impl JoinStore {
+    /// Loads what `db` keeps.
+    pub(crate) fn load(db: &StateDb) -> Self {
+        let mut saved: BTreeMap<MachineId, Vec<DaemonIdentity>> = BTreeMap::new();
+        for line in db.get(Key::PendingJoins).unwrap_or_default().lines() {
+            let mut parts = line.splitn(3, '\t');
+            let (Some(via), Some(id), Some(name)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Ok(id) = DaemonId::new(id) else {
+                continue;
+            };
+            saved
+                .entry(MachineId::remote(via))
+                .or_default()
+                .push(DaemonIdentity::new(id, name));
+        }
+        Self {
+            saved,
+            db: db.clone(),
+        }
+    }
+
+    /// Forgets the join through `via`, a machine removed.
+    pub(crate) fn forget(via: &MachineId, cx: &mut App) {
+        Self::save(via, Vec::new(), cx);
+    }
+
+    /// The machines a join through `via` waited on as rho-ui last ran.
+    fn saved(via: &MachineId, cx: &App) -> Vec<DaemonIdentity> {
+        cx.try_global::<Self>()
+            .and_then(|this| this.saved.get(via).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Keeps `waiting` as the machines the join through `via` waits on.
+    /// Their names hold no tab or line break: the join cleans them.
+    fn save(via: &MachineId, waiting: Vec<DaemonIdentity>, cx: &mut App) {
+        let Some(this) = cx.try_global::<Self>() else {
+            return;
+        };
+        let unchanged = this
+            .saved
+            .get(via)
+            .map_or(waiting.is_empty(), |saved| *saved == waiting);
+        if unchanged {
+            return;
+        }
+        let mut saved = this.saved.clone();
+        if waiting.is_empty() {
+            saved.remove(via);
+        } else {
+            saved.insert(via.clone(), waiting);
+        }
+        let text: Vec<String> = saved
+            .iter()
+            .flat_map(|(via, machines)| {
+                machines
+                    .iter()
+                    .map(move |machine| format!("{via}\t{}\t{}", machine.id, machine.name))
+            })
+            .collect();
+        this.db.set(Key::PendingJoins, &text.join("\n"));
+        cx.global_mut::<Self>().saved = saved;
+    }
+}
+
+/// Adding the machines one machine is linked with, through it.
+#[derive(Debug)]
+pub(crate) enum ViaJoin {
+    /// Waiting for the machine's links to be read.
+    Starting,
+    /// Its Rho vouches for no device: update it there.
+    NeedsUpdate,
+    /// Under way.
+    Running(Join),
+}
+
+impl Machines {
+    /// Adds the machines `via` is linked with, through it, once its links
+    /// are read, as the person asked as they paired with it.
+    pub(crate) fn start_join(&mut self, via: &MachineId, cx: &mut Context<'_, Self>) {
+        self.joins.insert(via.clone(), ViaJoin::Starting);
+        cx.notify();
+    }
+
+    /// The join through `via`, if one is under way or was this run.
+    pub(crate) fn join_through(&self, via: &MachineId) -> Option<&ViaJoin> {
+        self.joins.get(via)
+    }
+
+    /// A person asks to try `machine` again in the join through `via`,
+    /// whose daemon is `daemon`.
+    pub(crate) fn retry_join(
+        &mut self,
+        via: &MachineId,
+        machine: &DaemonId,
+        daemon: &Daemon,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(ViaJoin::Running(join)) = self.joins.get_mut(via) {
+            join.try_again(machine);
+            self.drive_join(via, daemon, cx);
+        }
+    }
+
+    /// Goes on with the join through `via` as its links were just read
+    /// through `daemon`: tries each machine due, and saves what waits. A
+    /// machine rho-ui reaches already, by any machine, is left as it is.
+    pub(super) fn drive_join(
+        &mut self,
+        via: &MachineId,
+        daemon: &Daemon,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(links) = self.links.get(via).cloned() else {
+            return;
+        };
+        if !self.joins.contains_key(via) {
+            // One rho-ui last ran with, taken up again.
+            let saved = JoinStore::saved(via, cx);
+            if saved.is_empty() {
+                return;
+            }
+            self.joins
+                .insert(via.clone(), ViaJoin::Running(Join::resume(saved)));
+        }
+        let known: Vec<DaemonId> = KnownDaemons::all(cx)
+            .into_iter()
+            .map(|(_, daemon)| daemon)
+            .collect();
+        let Some(entry) = self.joins.get_mut(via) else {
+            return;
+        };
+        if matches!(entry, ViaJoin::Starting) {
+            let join = Join::new(&links, &known);
+            if !join.rows().is_empty() && !daemon.info().joins_once() {
+                *entry = ViaJoin::NeedsUpdate;
+                cx.notify();
+                return;
+            }
+            *entry = ViaJoin::Running(join);
+        }
+        let ViaJoin::Running(join) = entry else {
+            return;
+        };
+        let due = join.due(&links, &known);
+        let waiting = join.waiting();
+        // A machine linked with none rho-ui lacks has nothing to add.
+        if join.rows().is_empty() {
+            self.joins.remove(via);
+        }
+        JoinStore::save(via, waiting, cx);
+        add(via, daemon, due, cx);
+        cx.notify();
+    }
+}
+
+/// Adds each machine of `due` through `via`'s `daemon`, one after
+/// another, keeps its token, and says how it went in the join through
+/// `via`.
+#[cfg(not(target_family = "wasm"))]
+fn add(via: &MachineId, daemon: &Daemon, due: Vec<MachineLink>, cx: &mut Context<'_, Machines>) {
+    use rho_ui_core::add_through;
+
+    use super::{ClientId, Reach, RemoteMachine};
+    use crate::settings::Settings;
+
+    if due.is_empty() {
+        return;
+    }
+    let client = ClientId::get(cx);
+    let trusted = match cx.global::<Settings>().machine(via.as_str()) {
+        Some(RemoteMachine {
+            reach: Reach::Bridge { trusted, .. },
+            ..
+        }) => trusted.clone(),
+        _ => Vec::new(),
+    };
+    let (via, daemon) = (via.clone(), daemon.clone());
+    cx.spawn(async move |this, cx| {
+        let name = super::hostname();
+        for link in due {
+            let added = add_through(&daemon, &link, &client, &name, &trusted).await;
+            let outcome = match added {
+                Ok(added) => cx.update(|cx| keep(added, trusted.clone(), cx)).await,
+                Err(why) => Err(why),
+            };
+            let went = this.update(cx, |this, cx| {
+                if let Some(ViaJoin::Running(join)) = this.joins.get_mut(&via) {
+                    join.finish(&link.machine, outcome);
+                    let waiting = join.waiting();
+                    JoinStore::save(&via, waiting, cx);
+                    cx.notify();
+                }
+            });
+            if went.is_err() {
+                return;
+            }
+        }
+    })
+    .detach();
+}
+
+/// A browser pairs with no bridge, so starts no join.
+#[cfg(target_family = "wasm")]
+fn add(_: &MachineId, _: &Daemon, _: Vec<MachineLink>, _: &mut Context<'_, Machines>) {}
+
+/// Keeps `added`'s token in the keychain, then the machine in the settings,
+/// reached at its bridge with `ws://` crossing the `trusted` networks: as
+/// the bridge machine at that address already, if one is.
+#[cfg(not(target_family = "wasm"))]
+fn keep(
+    added: rho_ui_core::Added,
+    trusted: Vec<rho_ui_core::LocalNetwork>,
+    cx: &mut App,
+) -> gpui_kit::Task<Result<(), rho_ui_core::NotAdded>> {
+    use rho_ui_core::NotAdded;
+
+    use super::RemoteMachine;
+    use crate::settings::{update, Settings};
+
+    let rho_ui_core::Added {
+        machine,
+        address,
+        token,
+    } = added;
+    let settings = cx.global::<Settings>();
+    let at = settings.bridge_machine_at(&address);
+    let known = at.is_some();
+    let id = at.unwrap_or_else(|| settings.new_machine_id(&machine.name));
+    let kept = super::keep_token(&id, token.secret().to_owned(), cx);
+    cx.spawn(async move |cx| {
+        if let Err(why) = kept.await {
+            return Err(NotAdded::Failed(format!(
+                "the keychain didn't keep its key: {why}"
+            )));
+        }
+        if !known {
+            cx.update(|cx| {
+                let added = RemoteMachine {
+                    label: machine.name,
+                    ..RemoteMachine::bridge(id, address, trusted)
+                };
+                update(cx, |settings| settings.machines.push(added));
+            });
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity(n: u8, name: &str) -> DaemonIdentity {
+        let id =
+            DaemonId::new(format!("00000000-0000-4000-8000-0000000000{n:02x}")).expect("a UUID");
+        DaemonIdentity::new(id, name)
+    }
+
+    /// What a join waits on outlives the run, each join's apart, and a
+    /// machine removed takes its join with it.
+    #[test]
+    fn the_machines_a_join_waits_on_are_kept_across_runs() {
+        let cx = gpui_kit::TestAppContext::single();
+        let db = StateDb::in_memory();
+        let (nas, vps) = (MachineId::remote("nas"), MachineId::remote("vps"));
+        cx.update(|cx| {
+            cx.set_global(JoinStore::load(&db));
+            JoinStore::save(&nas, vec![identity(1, "lab gpu"), identity(2, "mac")], cx);
+            JoinStore::save(&vps, vec![identity(3, "mini")], cx);
+        });
+        cx.update(|cx| {
+            cx.set_global(JoinStore::load(&db));
+            assert_eq!(
+                JoinStore::saved(&nas, cx),
+                [identity(1, "lab gpu"), identity(2, "mac")]
+            );
+            assert_eq!(JoinStore::saved(&vps, cx), [identity(3, "mini")]);
+            JoinStore::forget(&nas, cx);
+        });
+        cx.update(|cx| {
+            cx.set_global(JoinStore::load(&db));
+            assert_eq!(JoinStore::saved(&nas, cx), []);
+            assert_eq!(JoinStore::saved(&vps, cx), [identity(3, "mini")]);
+        });
+    }
+}

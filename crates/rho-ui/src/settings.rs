@@ -427,6 +427,19 @@ impl Settings {
             .find(|machine| machine.id.as_str() == id)
     }
 
+    /// The bridge machine reached at `address`, if one is.
+    pub(crate) fn bridge_machine_at(
+        &self,
+        address: &rho_ui_core::BridgeAddress,
+    ) -> Option<MachineId> {
+        self.machines
+            .iter()
+            .find(|machine| {
+                matches!(&machine.reach, Reach::Bridge { address: at, .. } if at == address)
+            })
+            .map(RemoteMachine::id)
+    }
+
     /// A new remote machine's ID, from `host`; see [`MachineId::new_remote`].
     pub(crate) fn new_machine_id(&self, host: &str) -> MachineId {
         MachineId::new_remote(host, |id| self.machine(id).is_some())

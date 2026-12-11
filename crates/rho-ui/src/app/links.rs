@@ -15,7 +15,7 @@ use crate::machines::MachineId;
 /// How often a daemon's links are read again. A machine's state shows to
 /// the minute ("Asleep since 01:12"), and the sidebar redraws its times
 /// every 30 s (`sidebar::TICK`), so a fresher read would show nothing new.
-pub(super) const LINKS_POLL: Duration = Duration::from_secs(30);
+pub(crate) const LINKS_POLL: Duration = Duration::from_secs(30);
 
 impl RhoApp {
     /// Reads `daemon`'s links for `machine` until the connection ends or

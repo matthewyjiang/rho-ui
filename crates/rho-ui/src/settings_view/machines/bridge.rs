@@ -30,7 +30,7 @@ use rho_ui_core::{
 };
 
 use super::rows::Row;
-use super::{bridge_machine_at, change_machine, list, Field, Reached, SettingsView, CONTROL_REMS};
+use super::{change_machine, list, Field, Reached, SettingsView, CONTROL_REMS};
 use crate::machines::{
     self, DaemonAction, MachineId, MachineStatus, Machines, Reach, RemoteMachine,
 };
@@ -127,7 +127,7 @@ pub(super) fn pair_and_keep(
             }
         };
         let kept = cx
-            .update(|cx| keep_token(&id, token.secret().to_owned(), cx))
+            .update(|cx| machines::keep_token(&id, token.secret().to_owned(), cx))
             .await;
         match kept {
             Ok(()) => Paired {
@@ -258,7 +258,7 @@ impl SettingsView {
             return;
         }
         let moves_to = match paste.address() {
-            Some(address) => match bridge_machine_at(address, cx) {
+            Some(address) => match cx.global::<Settings>().bridge_machine_at(address) {
                 Some(there) if there == *machine => None,
                 Some(_) => {
                     fields.token_problem = Some(Note::says("Another machine is at that address."));
@@ -341,8 +341,9 @@ fn token_of(
     if let Some(token) = unkept.token(code) {
         return Task::ready(Ok(token));
     }
+    let client = machines::ClientId::get(cx);
     let route = rho_ui_core::BridgeRoute::new(address.clone()).trusting(trusted);
-    let redeem = rho_ui_core::redeem(route, code.clone(), hostname());
+    let redeem = rho_ui_core::redeem(route, code.clone(), machines::hostname(), client);
     cx.background_spawn(async move { redeem.await.map_err(|error| unpaired(&error)) })
 }
 
@@ -358,14 +359,6 @@ fn token_of(
         BridgePaste::Pairing { token, .. } | BridgePaste::Token(token) => Ok(token.clone()),
         BridgePaste::Code { .. } => Err(Note::says("A browser can't pair with a bridge.")),
     })
-}
-
-/// This machine's hostname, up to its first dot, as rho names a machine:
-/// what a bridge calls this device.
-#[cfg(not(target_family = "wasm"))]
-fn hostname() -> String {
-    let name = gethostname::gethostname().to_string_lossy().into_owned();
-    name.split('.').next().unwrap_or_default().to_owned()
 }
 
 /// What the page says of `error`, a code's redeem's.
@@ -741,26 +734,6 @@ fn trust_network(id: &MachineId, network: &LocalNetwork, cx: &mut App) {
         },
         cx,
     );
-}
-
-/// Keeps `token` as bridge machine `id`'s in the keychain, off the UI
-/// thread. Fails with why, for the user.
-#[cfg(not(target_family = "wasm"))]
-pub(super) fn keep_token(
-    id: &MachineId,
-    token: String,
-    cx: &App,
-) -> Task<Result<(), KeychainError>> {
-    let account = id.token_account();
-    machines::AppKeychain::run(cx, move |keychain| keychain.set(&account, &token))
-}
-
-/// A browser keeps no token: it doesn't reach a machine over its bridge.
-#[cfg(target_family = "wasm")]
-pub(super) fn keep_token(_: &MachineId, _: String, _: &App) -> Task<Result<(), KeychainError>> {
-    Task::ready(Err(KeychainError::Failed(
-        "a browser can't reach a machine over its bridge".to_owned(),
-    )))
 }
 
 /// Forgets bridge machine `id`'s token, as it leaves the settings.

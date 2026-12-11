@@ -1,5 +1,6 @@
-//! A machine in the inspector: who it is and how it is doing, its paired
-//! devices ([`super::devices`]), then its settings. Every machine has a name, an icon and a clone folder; an ssh
+//! A machine in the inspector: who it is and how it is doing, how adding
+//! the machines it is linked with is coming along ([`super::join`]), its
+//! paired devices ([`super::devices`]), then its settings. Every machine has a name, an icon and a clone folder; an ssh
 //! machine has the `rho` it runs there, and a bridge machine its address,
 //! its token and its Rho ([`super::bridge`], [`super::rho`]). A remote
 //! machine ends with Remove. Each control is named for a screen reader by
@@ -115,6 +116,7 @@ impl SettingsView {
                 .into_any_element()
         });
         std::iter::once(head)
+            .chain(self.join_section(id, cx))
             .chain(self.device_sections(id, cx))
             .chain(self.mcp_section(id, cx))
             .chain([settings])

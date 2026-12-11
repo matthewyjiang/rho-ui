@@ -14,8 +14,9 @@ use rho_ui_core::{
     fake_bridge::{self, FakeBridge},
     fake_daemon::{FakeDaemon, HostMethods, Script},
     redeem, BridgeAddress, BridgePaste, BridgeRefusal, BridgeRoute, BridgeTarget, BridgeToken,
-    CertificateProblem, Daemon, DaemonError, DaemonEvent, DaemonTarget, DevicePushRegisterParams,
-    DevicePushRegisterResponse, PairError, PairingCode, PushEnvironment, PushError,
+    CertificateProblem, Daemon, DaemonError, DaemonEvent, DaemonTarget, DeviceClientId,
+    DevicePushRegisterParams, DevicePushRegisterResponse, PairError, PairingCode, PushEnvironment,
+    PushError,
 };
 use smol::block_on;
 
@@ -26,6 +27,11 @@ use support::{within, WAIT};
 const TOKEN: &str = "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
 #[cfg(feature = "keychain")]
 const ACCOUNT: &str = "bridge-token/devbox";
+
+/// The id every redeem here sends, as a client makes once.
+fn client() -> DeviceClientId {
+    DeviceClientId::new("rho-ui-test").expect("a client id")
+}
 
 /// The bridge at `address`, handed `token`, as the iOS app hands in the one
 /// its own Keychain keeps.
@@ -172,7 +178,7 @@ fn a_paired_device_is_this_device_until_revoked() {
         let token = within(
             WAIT,
             "the redeem",
-            redeem(address.into(), code, "Matt's phone".to_owned()),
+            redeem(address.into(), code, "Matt's phone".to_owned(), client()),
         )
         .await
         .expect("the code redeems");
@@ -251,6 +257,7 @@ fn a_device_registers_for_push_on_its_own_token() {
                 bridge.address().into(),
                 code_of(&bridge.pairing_code(&at, "devbox")),
                 "phone".to_owned(),
+                client(),
             ),
         )
         .await
@@ -329,7 +336,12 @@ fn a_code_redeems_once_for_a_token_of_the_devices_own() {
         block_on(within(
             WAIT,
             "the redeem",
-            redeem(route.into(), code_of(pairing), "laptop".to_owned()),
+            redeem(
+                route.into(),
+                code_of(pairing),
+                "laptop".to_owned(),
+                client(),
+            ),
         ))
     };
     let pairing = bridge.pairing_code(&at, "devbox");
