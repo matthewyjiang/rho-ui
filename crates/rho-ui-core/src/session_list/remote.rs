@@ -675,6 +675,63 @@ mod tests {
         assert_eq!(name.as_deref(), Some("node0"));
     }
 
+    /// A holder has no stored mark. Even without another listing, waking
+    /// one session changes both the shelf and which sessions move with it.
+    #[test]
+    fn a_holder_follows_its_sessions_as_they_wake() {
+        use crate::session_list::shelf::Shelf;
+        use crate::SessionMark;
+
+        let mut list = SessionList::default();
+        list.set_daemon(&workstation(), Some(&daemon(1)));
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        let holder = holder_key(&workstation(), "grok");
+        let first = on(&mac(), "w1");
+        let second = on(&mac(), "w2");
+        list.set_saved(
+            &mac(),
+            vec![
+                started_for_grok("w1", "Run", 20),
+                started_for_grok("w2", "Build", 15),
+            ],
+        );
+        list.set_remote(
+            &workstation(),
+            vec![held("w1", "Run", 20), held("w2", "Build", 15)],
+        );
+        list.set_mark(&first, SessionMark::Done { at: 21 });
+        list.set_mark(&second, SessionMark::Snoozed { until: 40 });
+        rebuild(&mut list, 39);
+        assert_eq!(list.count(Shelf::Snoozed), 1);
+        assert_eq!(list.family(&holder), std::slice::from_ref(&second));
+        rebuild(&mut list, 40);
+        assert_eq!(list.count(Shelf::Active), 1);
+        assert_eq!(list.family(&holder), std::slice::from_ref(&second));
+        list.set_mark(&second, SessionMark::Done { at: 41 });
+        rebuild(&mut list, 41);
+        assert_eq!(list.count(Shelf::Settled), 1);
+        assert_eq!(list.family(&holder), [first.clone(), second]);
+
+        let resumed = SavedSession {
+            mark: Some(SessionMark::Done { at: 21 }),
+            ..started_for_grok("w1", "Run", 42)
+        };
+        let done = SavedSession {
+            mark: Some(SessionMark::Done { at: 41 }),
+            ..started_for_grok("w2", "Build", 15)
+        };
+        list.set_saved(&mac(), vec![resumed, done]);
+        rebuild(&mut list, 42);
+        assert_eq!(list.count(Shelf::Active), 1);
+        assert_eq!(list.family(&holder), [first]);
+        list.set_remote(&workstation(), Vec::new());
+        rebuild(&mut list, 43);
+        assert!(
+            list.family(&holder).is_empty(),
+            "no synthetic mark from a stale menu"
+        );
+    }
+
     /// A holder shows only for its sessions the filter shows: hiding its
     /// own machine holds it open for them, and hiding theirs hides it.
     #[test]

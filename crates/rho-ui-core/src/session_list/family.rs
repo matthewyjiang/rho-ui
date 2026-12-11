@@ -66,8 +66,10 @@ pub struct FamilyMarks {
     /// Any session of it is busy, which keeps it active.
     pub busy: bool,
     /// Where it is when none of it is busy: by its starter's mark and its
-    /// newest activity.
+    /// newest activity, or for an MCP holder by its sessions' shelves.
     pub(super) rest: Shelf,
+    /// The starter has a saved session to move, its own or a holder's child.
+    movable: bool,
 }
 
 /// What a fold line counts of the children that show under a starter:
@@ -180,6 +182,15 @@ impl Row {
         self.shelf == Shelf::Active && self.apart.is_some()
     }
 
+    /// Whether a move has a saved session to mark. A holder has no session
+    /// of its own and moves only the children on its current shelf.
+    pub fn movable(&self) -> bool {
+        match self.family {
+            Family::Top(marks) => marks.movable,
+            Family::Started { .. } | Family::Hidden => self.saved,
+        }
+    }
+
     /// Whether it counts, and but for a subagent shows in the list: all
     /// but a subagent whose parent the list doesn't hold.
     pub fn listed(&self) -> bool {
@@ -246,7 +257,11 @@ impl Families {
         let updated = members()
             .map(|row| row.updated)
             .fold(starter.updated, i64::max);
-        let rest = shelf::shelf(starter.mark, updated, now);
+        let (rest, movable) = if starter.holder.is_some() {
+            holder_shelf(members(), now)
+        } else {
+            (shelf::shelf(starter.mark, updated, now), starter.saved)
+        };
         let mut pressing = members()
             .filter(|row| row.apart_from(rest, now).is_none())
             .map(Row::attention);
@@ -268,8 +283,25 @@ impl Families {
                 .chain(members())
                 .any(|row| !row.activity.is_idle()),
             rest,
+            movable,
         }
     }
+}
+
+/// A holder follows its least shelved session: active before snoozed
+/// before settled. Only a saved session on that shelf gives it a move.
+fn holder_shelf<'a>(sessions: impl Iterator<Item = &'a Row>, now: i64) -> (Shelf, bool) {
+    sessions
+        .map(|row| (shelf::shelf(row.mark, row.updated, now), row.saved))
+        .min_by_key(|&(shelf, saved)| {
+            let rank = match shelf {
+                Shelf::Active => 0,
+                Shelf::Snoozed => 1,
+                Shelf::Settled => 2,
+            };
+            (rank, !saved)
+        })
+        .unwrap_or((Shelf::Active, false))
 }
 
 impl SessionList {
@@ -309,9 +341,13 @@ impl SessionList {
     /// running subagent's; under its starter that one moves with it
     /// anyway. One settled or snoozed apart from the family
     /// ([`Row::away`]) keeps its own mark. A session under a starter heads
-    /// none, so a move of it, as its row's Settle, marks it alone.
+    /// none, so a move of it, as its row's Settle, marks it alone. A holder
+    /// moves only its children: its key must never reach a daemon.
     pub fn family(&self, id: &SessionKey) -> Vec<SessionKey> {
-        std::iter::once(id.clone())
+        self.row(id)
+            .filter(|row| row.saved)
+            .map(|row| row.id.clone())
+            .into_iter()
             .chain(self.moved_with(id))
             .collect()
     }

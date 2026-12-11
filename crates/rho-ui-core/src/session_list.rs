@@ -1556,11 +1556,14 @@ impl SessionList {
         &self.rows[ix]
     }
 
+    /// A session or holder for checking a move again as the user takes it.
+    pub fn shelf_row(&self, id: &SessionKey) -> Option<&Row> {
+        self.rows.iter().find(|row| row.id == *id)
+    }
+
     /// Session `id`'s row, if it is listed.
     pub fn row(&self, id: &SessionKey) -> Option<&Row> {
-        self.rows
-            .iter()
-            .find(|row| row.id == *id && row.holder.is_none())
+        self.shelf_row(id).filter(|row| row.holder.is_none())
     }
 
     /// Where session `id`'s own row is, which its daemon's listings, live

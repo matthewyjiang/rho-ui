@@ -245,7 +245,7 @@ impl ShelfAction {
     /// its family rests settled, as one busy session keeps it active: that
     /// settle would leave it where it is.
     fn for_row(row: &Row) -> &'static [ShelfAction] {
-        if row.pinned.is_some() || row.busy() || !row.saved {
+        if row.pinned.is_some() || row.busy() || !row.movable() {
             return &[];
         }
         match row.family {
@@ -1066,6 +1066,13 @@ impl SidebarView {
     }
 
     fn shelve(&mut self, id: &SessionKey, action: ShelfAction, cx: &mut Context<'_, Self>) {
+        // The family may have moved or become busy while its menu was open.
+        let Some(row) = self.list.shelf_row(id) else {
+            return;
+        };
+        if !ShelfAction::for_row(row).contains(&action) {
+            return;
+        }
         // A family moves as one; a session under a starter, alone.
         let mark = action.mark(now());
         let family = self.list.family(id);
@@ -1358,7 +1365,7 @@ impl SidebarView {
                 }
                 Item::Holder(row) => {
                     let row = self.list.row_at(row);
-                    Self::render_holder(row, tag(row), cx)
+                    self.render_holder(row, tag(row), cx)
                 }
                 Item::Header(which) => self.render_shelf_header(which, cx),
                 Item::Leads(line) => Self::render_leads_header(line, cx),
@@ -2961,7 +2968,21 @@ fn row_menu(
                 })),
         );
     }
-    menu = snooze_menu(menu, view, row, window, cx);
+    menu = move_menu(menu, view, row, window, cx);
+    copy_menu(menu, row, window, cx)
+        .separator()
+        .item(delete_item(view, row))
+}
+
+/// Only the moves, shared with a holder's menu.
+fn move_menu(
+    menu: PopupMenu,
+    view: &WeakEntity<SidebarView>,
+    row: &MenuRow,
+    window: &mut Window,
+    cx: &mut Context<'_, PopupMenu>,
+) -> PopupMenu {
+    let mut menu = snooze_menu(menu, view, row, window, cx);
     for &action in row.offered {
         if !matches!(action, ShelfAction::Snooze(_)) {
             let id = row.id.clone();
@@ -2974,9 +2995,7 @@ fn row_menu(
             );
         }
     }
-    copy_menu(menu, row, window, cx)
-        .separator()
-        .item(delete_item(view, row))
+    menu
 }
 
 /// A menu item's click handler that runs `f` on the sidebar.

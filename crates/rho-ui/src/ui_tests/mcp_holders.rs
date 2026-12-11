@@ -138,19 +138,26 @@ fn open_node0_and_the_mac(
         local.hear_of_held(&there, (id, "grok"), title, ago(30));
     }
     local.set_links(vec![(there, online())]);
-    let DaemonTarget::Socket(mac_socket) = mac_daemon.target() else {
-        panic!("a fake daemon listens on a socket");
-    };
+    with_remotes(name, local, &[("mac", mac_daemon)])
+}
+
+fn with_remotes(name: &'static str, local: FakeDaemon, owners: &[(&str, &FakeDaemon)]) -> Harness {
     let mut settings = Settings::default();
-    settings.machines = vec![RemoteMachine::new("mac")];
-    let target = local.target();
+    let mut remote_sockets = Vec::new();
+    for &(machine, daemon) in owners {
+        let DaemonTarget::Socket(socket) = daemon.target() else {
+            panic!("a fake daemon listens on a socket");
+        };
+        settings.machines.push(RemoteMachine::new(machine));
+        remote_sockets.push((machine.to_owned(), socket));
+    }
     Harness::open_with(
         name,
-        target,
+        local.target(),
         Some(local),
         Machines {
             settings,
-            remote_sockets: vec![("mac".to_owned(), mac_socket)],
+            remote_sockets,
             ..Machines::default()
         },
     )
@@ -188,6 +195,9 @@ fn an_mcp_tokens_sessions_fold_under_its_row() {
             "its holder says where it came from"
         );
     });
+    ui.act(|window, cx| window.hover("holder-local-grok", cx));
+    ui.act(|window, _| assert!(!is_visible(window, "snooze") && !is_visible(window, "settle")));
+    ui.act(|window, cx| window.hover("holder-local-grok-fold", cx));
     ui.shot("expanded");
 
     // node0 is this machine, which the settings call "local" and the
@@ -264,4 +274,164 @@ fn settling_the_open_session_moves_it_under_the_settled_line() {
     ui.wait_until("w3 folded away with the line", |window, _, _| {
         !is_visible(window, "session-mac-w3") && is_visible(window, "holder-local-grok-settled")
     });
+}
+
+/// A holder moves with its only session. Restore and Snooze on the holder
+/// must reach the session on workstation, not a made-up session on node0.
+#[test]
+fn the_holder_follows_the_last_session_and_moves_it_back() {
+    let workstation = FakeDaemon::start(Script::default());
+    keep(&workstation, &["s1", "old"]);
+    workstation.retitle("s1", "Ship the Swift app");
+    workstation.retitle("old", "Fix the build cache");
+    let there = DaemonIdentity::new(mac(), "workstation");
+    let here = DaemonIdentity::new(node0(), "node0");
+    workstation.set_identity(there.clone());
+    workstation.set_links(vec![(here.clone(), online())]);
+    let title = "Print the system hostname";
+    workstation.start_for(
+        MachineStarter::new(node0(), Some("grok2".to_owned())),
+        "host",
+        title,
+        Started::Idle,
+    );
+    let node = FakeDaemon::start(Script::default());
+    keep(&node, &["s1", "old"]);
+    node.retitle("s1", "Plan the mesh release");
+    node.retitle("old", "Triage the flaky tests");
+    node.set_identity(here);
+    node.hear_of_held(&there, ("host", "grok2"), "Print the hostname", ago(60));
+    node.set_links(vec![(there, online())]);
+    let mut ui = with_remotes("holder", node, &[("workstation", &workstation)]);
+    let holder = "holder-local-grok2";
+    let child = "session-workstation-host";
+    ui.wait_for_label(holder, "grok2 via MCP");
+    ui.click(holder);
+    ui.wait_until("workstation's row", |window, _, _| {
+        labels(window).iter().any(|s| s == title)
+    });
+    ui.click(child);
+    ui.wait_for_label("title-from", "from node0 · grok2");
+    ui.wait_for_session("hostname loaded", |session| !session.is_replaying());
+    ui.act(|window, cx| window.hover(holder, cx));
+    ui.act(|window, _| {
+        assert!(
+            is_visible(window, "settle") && is_visible(window, "snooze"),
+            "the idle holder offers both moves"
+        );
+    });
+    shots(&mut ui, "active");
+    ui.act(|window, cx| window.hover(child, cx));
+    ui.click("settle");
+    ui.poll(
+        WAIT,
+        "settled on workstation",
+        |_| matches!(workstation.mark("host"), Some(SessionMark::Done { .. })),
+        Harness::labels_seen,
+    );
+    ui.wait_until("the whole holder moved", |window, _, _| {
+        !is_visible(window, holder) && is_visible(window, "toggle-settled")
+    });
+    ui.click("toggle-settled");
+    ui.act(|window, cx| window.hover(holder, cx));
+    shots(&mut ui, "settled");
+    ui.click("restore");
+    ui.poll(
+        WAIT,
+        "restored on workstation",
+        |_| matches!(workstation.mark("host"), Some(SessionMark::Kept { .. })),
+        Harness::labels_seen,
+    );
+    ui.wait_for_label("session-workstation-host-machine", "on workstation");
+    ui.act(|window, cx| window.hover("session-view", cx));
+    shots(&mut ui, "restored");
+    ui.act(|window, cx| window.hover(holder, cx));
+    ui.click("snooze");
+    shots(&mut ui, "choices");
+    ui.click("snooze-4h");
+    ui.poll(
+        WAIT,
+        "snoozed on workstation",
+        |_| matches!(workstation.mark("host"), Some(SessionMark::Snoozed { .. })),
+        Harness::labels_seen,
+    );
+    ui.click("toggle-snoozed");
+    ui.act(|window, cx| window.hover(holder, cx));
+    shots(&mut ui, "snoozed");
+    // A fresh mark with the snooze already elapsed, no wall-clock wait.
+    workstation.set_mark("host", &NewSessionMark::Snoozed { until: ago(60) });
+    ui.wait_for_label("session-workstation-host-machine", "on workstation");
+    ui.act(|window, cx| window.right_click(holder, cx));
+    shots(&mut ui, "menu");
+    click_menu_item(&mut ui, "Settle");
+    ui.poll(
+        WAIT,
+        "settled again on workstation",
+        |_| matches!(workstation.mark("host"), Some(SessionMark::Done { .. })),
+        Harness::labels_seen,
+    );
+    ui.wait_until("settled after the menu move", |window, _, _| {
+        !is_visible(window, holder) && is_visible(window, "toggle-settled")
+    });
+    ui.send("background");
+    ui.wait_for_label("session-workstation-host-machine", "on workstation");
+    ui.wait_for_session("the next turn ended", |session| {
+        session.state() == &RunState::Idle
+    });
+}
+
+/// Matching session IDs on two machines are two targets. A settled sibling
+/// keeps its mark; the only-heard sibling keeps the holder active but offers
+/// no second move once both saved sessions have gone.
+#[test]
+fn a_holder_moves_saved_sessions_on_each_machine() {
+    let node = FakeDaemon::start(Script::default());
+    let here = DaemonIdentity::new(node0(), "node0");
+    node.set_identity(here.clone());
+    let laptop = FakeDaemon::start(Script::default());
+    let desktop = FakeDaemon::start(Script::default());
+    let lab = DaemonId::new("00000000-0000-4000-8000-000000000003").expect("a UUID");
+    let mut links = Vec::new();
+    for (owner, machine, name) in [(&laptop, mac(), "mac"), (&desktop, lab, "lab")] {
+        let there = DaemonIdentity::new(machine, name);
+        owner.set_identity(there.clone());
+        owner.set_links(vec![(here.clone(), online())]);
+        owner.start_for(for_grok(), "w1", name, Started::Idle);
+        node.hear_of_held(&there, ("w1", "grok"), "Last heard", ago(60));
+        links.push((there, online()));
+    }
+    laptop.start_for(for_grok(), "w2", "Done", Started::Idle);
+    laptop.set_mark("w2", &NewSessionMark::Done);
+    let there = DaemonIdentity::new(mac(), "mac");
+    node.hear_of_held(&there, ("w2", "grok"), "Done", ago(60));
+    node.hear_of_held(&there, ("w3", "grok"), "Only heard", ago(60));
+    node.set_links(links);
+    let mut ui = with_remotes(
+        "holder-owners",
+        node,
+        &[("mac", &laptop), ("lab", &desktop)],
+    );
+    let holder = "holder-local-grok";
+    ui.click(holder);
+    ui.wait_until("both owners and one settled session", |window, _, _| {
+        label_of(window, "session-mac-w1").as_deref() == Some("mac")
+            && label_of(window, "session-lab-w1").as_deref() == Some("lab")
+            && is_visible(window, "holder-local-grok-settled")
+    });
+    ui.act(|window, cx| window.hover(holder, cx));
+    ui.click("snooze");
+    ui.click("snooze-1h");
+    ui.poll(
+        WAIT,
+        "saved on both owners",
+        |_| {
+            matches!(laptop.mark("w1"), Some(SessionMark::Snoozed { .. }))
+                && laptop.mark("w1") == desktop.mark("w1")
+        },
+        Harness::labels_seen,
+    );
+    assert!(matches!(laptop.mark("w2"), Some(SessionMark::Done { .. })));
+    ui.wait_for_label("holder-local-grok-settled", "3 settled");
+    ui.act(|window, cx| window.hover(holder, cx));
+    ui.act(|window, _| assert!(!is_visible(window, "settle") && !is_visible(window, "snooze")));
 }

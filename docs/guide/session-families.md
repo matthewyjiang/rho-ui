@@ -11,3 +11,9 @@ A session and the sessions under it form a family, which moves as one in the sid
 - **Pinning a settled family brings back only the starter**, as does new activity in the starter, since Rho UI can't tell the children settled with the family from those Rho settled when their pull requests merged.
 - **Filters go by session, counts by family.** The project and machine filter applies to each session on its own. A starter outside the filter, or one a search doesn't match, still shows, with its fold open, when sessions under it do. The filter's counts count a family once, on any shelf.
 - **The fold remembers until you quit.** It opens by itself when you open one of its sessions, and stays as you leave it until Rho UI quits.
+
+## Sessions started through MCP
+
+A group such as **grok2 via MCP** has no starter session to mark. It stays active while any session is active or busy. Otherwise it’s snoozed if any session is snoozed, and settled once all are settled. New activity or a snooze ending can bring the group back.
+
+Settle, Snooze and Restore affect only saved sessions on the group’s current shelf, each on the machine where it runs. For example, restoring a snoozed group leaves settled sessions alone. A session known only from the machine that started it can’t be marked, so it can keep the group active. While anyone in the group is busy, the group can’t move.
