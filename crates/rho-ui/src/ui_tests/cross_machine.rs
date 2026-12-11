@@ -1,6 +1,6 @@
 //! Sessions across linked machines (rho 3.16): a worker the lead on this
 //! machine started on the mac folds under the lead, as one row however
-//! many daemons list it, with an "on mac" pill that says when the mac is
+//! many daemons list it, with an "on mac" tag that says when the mac is
 //! asleep or the two were unlinked; and the new-session picker dims an
 //! asleep machine (`session_list/remote.rs`, `sidebar/elsewhere.rs`,
 //! `machines/presence.rs`).
@@ -52,7 +52,7 @@ fn worker_rows(ui: &mut Harness) -> Vec<(SessionKey, Option<SessionKey>)> {
 }
 
 /// The worker the lead started on the mac, which rho-ui reaches too, folds
-/// under the lead with an "on mac" pill: this machine's daemon lists it as
+/// under the lead with an "on mac" tag: this machine's daemon lists it as
 /// it last heard, the mac's own daemon as it runs, and the two are one row,
 /// the mac's, working as the mac says.
 #[test]
@@ -172,7 +172,7 @@ fn an_asleep_machine_is_no_error_in_the_footer() {
 /// The mac is asleep, as this machine's link to it says: rho-ui can't
 /// reach it, so the picker dims it, saying since when, and the worker the
 /// lead started there folds under the lead as this machine heard of it,
-/// its pill with a moon.
+/// its tag with a moon.
 #[test]
 fn an_asleep_machine_is_dimmed_in_the_picker_and_mooned_on_its_worker() {
     let since = ago(600);
@@ -216,8 +216,8 @@ fn an_asleep_machine_is_dimmed_in_the_picker_and_mooned_on_its_worker() {
 }
 
 /// The two machines were unlinked: this machine's daemon hears no more of
-/// the worker, which its pill says. rho-ui doesn't reach the mac, so the
-/// pill names it as the link does, and its row opens nothing, as no daemon
+/// the worker, which its tag says. rho-ui doesn't reach the mac, so the
+/// tag names it as the link does, and its row opens nothing, as no daemon
 /// rho-ui reaches has the session.
 #[test]
 fn a_detached_worker_says_so_on_a_machine_rho_ui_doesnt_reach() {
@@ -236,10 +236,11 @@ fn a_detached_worker_says_so_on_a_machine_rho_ui_doesnt_reach() {
     ui.click("session-local-s1-fold");
     let row: &'static str =
         Box::leak(format!("session-{}-worker", MachineId::linked(&mac())).into_boxed_str());
-    let pill = SharedString::from(format!("{row}-machine"));
+    let tag = SharedString::from(format!("{row}-machine"));
     ui.wait_until("the worker, detached", move |window, _, _| {
-        label_of(window, pill.clone()).as_deref() == Some("on mac, detached")
+        label_of(window, tag.clone()).as_deref() == Some("on mac, detached")
     });
+    ui.shot("worker");
 
     ui.click(row);
     ui.frame();

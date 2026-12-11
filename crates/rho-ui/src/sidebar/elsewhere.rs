@@ -1,23 +1,21 @@
 //! What a row says of a machine rho-ui can't reach: a moon after the
 //! machine's name while it is asleep, and on a session another machine's
-//! session started, a pill naming the machine it runs on ("on mac"), with
-//! its moon, "unreachable", or "detached" once the two machines were
-//! unlinked. A session an outside agent of a linked machine started says
-//! it in a machine tag instead, as rows say their own machine: under its
-//! holder's row, on a line of its own; folded under nothing, where it came
-//! from ("from node0 · grok"), as its session header does.
+//! session started, a machine tag on its line naming the machine it runs
+//! on ("on mac"), with its moon, "unreachable", or "detached" once the two
+//! machines were unlinked. A session an outside agent of a linked machine
+//! started says the same under its holder's row, on a line of its own;
+//! folded under nothing, where it came from ("from node0 · grok"), as its
+//! session header does.
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, Theme};
+use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{
-    div, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, rems, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 
-use super::SidebarView;
-use crate::design::{pill, Pill as _};
-use crate::machine_icon::MachineIcon;
-use crate::machines::{moon, KnownDaemons, MachineId, MachineTag, Machines, Presence};
+use super::{SidebarView, MACHINE_LABEL_REMS};
+use crate::machines::{KnownDaemons, MachineId, MachineTag, Machines, Presence};
 use crate::session_list::{Origin, Row};
 
 /// Whether machine `id` is there, as its mark says.
@@ -28,9 +26,8 @@ pub(super) fn presence(machines: &Machines, id: &MachineId, cx: &App) -> Presenc
 /// The machine a row's session runs on, when that is another than its
 /// starter's, and how it is away, if it is.
 struct Elsewhere {
-    /// "on mac".
-    words: String,
-    icon: MachineIcon,
+    /// "on mac", with its icon, and a moon while the machine is asleep.
+    tag: MachineTag,
     away: Option<Away>,
 }
 
@@ -59,13 +56,13 @@ impl Elsewhere {
     /// away.
     fn spoken(&self) -> SharedString {
         match self.away {
-            Some(away) => format!("{}, {}", self.words, away.word()).into(),
-            None => self.words.clone().into(),
+            Some(away) => format!("{}, {}", self.tag.label, away.word()).into(),
+            None => self.tag.label.clone(),
         }
     }
 
-    /// How it is away in words after it, "· unreachable", where a moon
-    /// doesn't say it.
+    /// How it is away in words after it, "· unreachable", where the tag's
+    /// moon doesn't say it.
     fn state(&self) -> Option<String> {
         let away = self.away.filter(|away| *away != Away::Asleep)?;
         Some(format!("· {}", away.word()))
@@ -109,61 +106,45 @@ impl SidebarView {
                 Presence::Online | Presence::Down(_) => None,
             }
         };
-        Some(Elsewhere {
-            words: format!("on {label}"),
+        let tag = MachineTag {
+            label: format!("on {label}").into(),
             icon: machines.icon(machine),
-            away,
-        })
+            asleep: away == Some(Away::Asleep),
+        };
+        Some(Elsewhere { tag, away })
     }
 
-    /// "on mac": the pill on `row` when its session runs on another machine
-    /// than the session that started it ([`Self::elsewhere`]), with the
-    /// machine's icon, then how it is away, if it is: a moon,
-    /// "unreachable", or "detached".
-    pub(super) fn machine_pill(&self, row: &Row, cx: &App) -> Option<AnyElement> {
-        let elsewhere = self.elsewhere(row, cx)?;
-        let theme = cx.theme();
-        Some(
-            h_flex()
-                .id(SharedString::from(format!("{}-machine", row.element_id)))
-                .test_support()
-                .aria_label(elsewhere.spoken())
-                .flex_shrink_0()
-                .pill(theme)
-                .border_1()
-                .border_color(theme.border)
-                .text_color(theme.muted_foreground)
-                .child(Icon::new(elsewhere.icon).with_size(pill::ICON))
-                .child(elsewhere.words.clone())
-                .children((elsewhere.away == Some(Away::Asleep)).then(|| moon(theme)))
-                .children(elsewhere.state())
-                .into_any_element(),
-        )
+    /// "on mac", `-machine`: the machine tag on `row` when its session
+    /// runs on another machine than the session that started it, on its
+    /// line, cut past the cap a row's own machine tag has, which counts
+    /// "on " here.
+    pub(super) fn machine_tag(&self, row: &Row, cx: &App) -> Option<AnyElement> {
+        self.elsewhere_tag(row, Some(rems(MACHINE_LABEL_REMS)), cx)
     }
 
     /// "on mac", `-machine`: the machine tag of `row`, a session under a
-    /// holder's row, on the machine it runs on ([`Self::elsewhere`]), then
-    /// how that is away, which its label giving way never cuts.
+    /// holder's row, on a line of its own, which it gives way to.
     pub(super) fn held_tag(&self, row: &Row, cx: &App) -> Option<AnyElement> {
+        self.elsewhere_tag(row, None, cx)
+    }
+
+    /// The machine `row`'s session runs on ([`Self::elsewhere`]) in a
+    /// machine tag, its label cut past `cap` ([`MachineTag::element`]),
+    /// then how that machine is away, if it is: a moon, "unreachable", or
+    /// "detached", which the label giving way never cuts.
+    fn elsewhere_tag(&self, row: &Row, cap: Option<Rems>, cx: &App) -> Option<AnyElement> {
         let elsewhere = self.elsewhere(row, cx)?;
-        let theme = cx.theme();
-        let tag = MachineTag {
-            label: elsewhere.words.clone().into(),
-            icon: elsewhere.icon,
-            asleep: elsewhere.away == Some(Away::Asleep),
-        };
         let id = SharedString::from(format!("{}-machine", row.element_id));
+        let spoken = elsewhere.spoken();
+        let state = elsewhere.state();
         Some(
-            tag.element(format!("{id}-tag").into(), None, theme)
+            elsewhere
+                .tag
+                .element(format!("{id}-tag").into(), cap, cx.theme())
                 .id(id)
                 .test_support()
-                .aria_label(elsewhere.spoken())
-                // A moon or the state: never both.
-                .children(
-                    elsewhere
-                        .state()
-                        .map(|state| div().flex_shrink_0().child(state)),
-                )
+                .aria_label(spoken)
+                .children(state.map(|state| div().flex_shrink_0().child(state)))
                 .into_any_element(),
         )
     }
