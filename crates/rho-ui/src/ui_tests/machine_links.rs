@@ -22,7 +22,7 @@ pub(super) fn to_details(ui: &mut Harness) {
 }
 
 /// Scrolls the graph's view back up to the graph.
-fn to_graph(ui: &mut Harness) {
+pub(super) fn to_graph(ui: &mut Harness) {
     scroll_view(ui, 5000.);
 }
 

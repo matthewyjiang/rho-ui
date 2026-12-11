@@ -172,18 +172,18 @@ fn unpair_asks_then_removes_the_device() {
     );
     let mut ui = open_machines("unpair-device", local);
     ui.wait_until("the device to unpair", |window, _, _| {
-        is_visible(window, "unpair-local=Pixel-7")
+        is_visible(window, "revoke-local=Pixel-7")
     });
 
-    ui.click("unpair-local=Pixel-7");
-    shot_dialog(&mut ui, "Unpair", "confirm");
+    ui.click("revoke-local=Pixel-7");
+    shot_dialog(&mut ui, "Revoke", "confirm");
     ui.act(|window, _| {
         assert!(
             is_visible(window, "device-local=Pixel-7"),
             "nothing is unpaired before the user confirms"
         );
     });
-    click_label(&mut ui, "Unpair");
+    click_label(&mut ui, "Revoke");
     ui.wait_until("the device gone", |window, _, _| {
         !is_visible(window, "device-local=Pixel-7")
             && !is_visible(window, "machine-device-local=Pixel-7")

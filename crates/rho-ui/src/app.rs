@@ -78,8 +78,8 @@ use crate::{
     forge::Forges,
     kinetic::Kinetic,
     machines::{
-        DaemonAction, KnownDaemons, Listing, Machine, MachineId, MachineStatus, Machines, Place,
-        Serves, SessionKey, Targets,
+        DaemonAction, JoinToast, KnownDaemons, Listing, Machine, MachineId, MachineStatus,
+        Machines, Place, Serves, SessionKey, Targets,
     },
     motion::{self, Anchor, Pace},
     no_project::Root,
@@ -527,6 +527,25 @@ pub(crate) struct RhoApp {
     _window: [Subscription; 6],
 }
 
+/// Acts on what `machines` asks of a daemon, returning that subscription
+/// to keep, and shows what each join round does, for as long as the app
+/// lives.
+fn follow_machines(
+    machines: &Entity<Machines>,
+    window: &mut Window,
+    cx: &mut Context<'_, RhoApp>,
+) -> Subscription {
+    cx.subscribe_in(machines, window, |_, _, toast: &JoinToast, window, cx| {
+        toast.tell(window, cx);
+    })
+    .detach();
+    cx.subscribe_in(
+        machines,
+        window,
+        |this, _, action: &DaemonAction, window, cx| this.daemon_action(action, window, cx),
+    )
+}
+
 impl RhoApp {
     /// `sidebar` holds what the sidebar remembers, and `projects` the
     /// user's projects; see [`SidebarState::load`] and [`Projects::load`].
@@ -580,11 +599,7 @@ impl RhoApp {
                 InstallsEvent::Updated(machine) => this.updated(machine, window, cx),
             },
         );
-        let machines_subscription = cx.subscribe_in(
-            &machines,
-            window,
-            |this, _, action: &DaemonAction, window, cx| this.daemon_action(action, window, cx),
-        );
+        let machines_subscription = follow_machines(&machines, window, cx);
         let rho_settings = cx.new(|_| RhoSettings::default());
         let auths = cx.new(|_| Auths::default());
         let onboarding = cx.new(|cx| {

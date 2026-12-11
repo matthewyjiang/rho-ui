@@ -67,11 +67,13 @@ mod link_inspector;
 mod links;
 mod list;
 mod mcp;
+mod removal;
 mod rename;
 mod rho;
 mod rows;
 mod spread;
 mod sync;
+mod words;
 
 /// The page's own state: what the inspector shows, the graph's state, this
 /// machine's name and clone folder, the machine being added, each remote
@@ -203,7 +205,7 @@ enum Reached {
 
 /// What a settings search finds the page by: Kit matches its one item by
 /// these alone. The inspector's row titles, and the toolbar's tools.
-const KEYWORDS: [&str; 29] = [
+const KEYWORDS: [&str; 32] = [
     "Machines",
     "Graph",
     "Link",
@@ -231,6 +233,9 @@ const KEYWORDS: [&str; 29] = [
     "Devices",
     "Pair device",
     "Unpair",
+    "Revoke everywhere",
+    "Remove from all machines",
+    "Accept devices vouched for by linked machines",
     "MCP server",
     "Webhooks",
 ];

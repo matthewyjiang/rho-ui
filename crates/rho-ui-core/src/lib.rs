@@ -79,7 +79,7 @@ pub use daemon::{
     LinkPath, LinkSide, LinkedWith, ListenRefusal, Location, MachineLink, McpEditError, McpLogin,
     McpLoginError, McpProbeError, McpSave, McpServe, McpServeClient, McpServeDelivery,
     McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
-    McpServeTransport, McpServeWebhook, MeshError, OpenWith, OutputError, PairedDevice,
+    McpServeTransport, McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice,
     PendingUpgrade, PluginError, PromptKey, PullRequestError, PushError, Report, ReportError,
     ReportedWorktree, ResourceAttachment, RestartCost, RevokedEverywhere, RewindPreview, SearchHit,
     SearchPage, SecretStep, SessionId, SessionListing, SessionMark, SessionSummary, Start,
@@ -226,8 +226,8 @@ pub use rho_protocol::{
 /// mints ([`Daemon::vouch`]), and the revokes linked machines have yet to
 /// make ([`Daemon::revokes`]), as rho-protocol has them.
 pub use rho_protocol::{
-    DeviceClientId, InvalidClientId, PendingRevoke, PendingRevokeState, RevokePendingOn,
-    VouchRefusal, VouchedPairing,
+    DeviceClientId, InvalidClientId, PendingRemoval, PendingRevoke, PendingRevokeState,
+    RevokePendingOn, VouchRefusal, VouchedPairing,
 };
 /// What a machine's `gh` is, and what to do to a pull request with it, as
 /// [`Host::gh_status`] answers and [`Host::act_on_pull_request`] takes,

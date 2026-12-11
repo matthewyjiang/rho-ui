@@ -298,6 +298,30 @@ impl DeviceService for Fake {
         self.lock().devices.revoke(&params.name)
     }
 
+    async fn revoke_everywhere(
+        &self,
+        _: Caller,
+        params: rho_protocol::DeviceRevokeEverywhereParams,
+    ) -> Result<rho_protocol::DeviceRevokeEverywhereResponse, RpcError> {
+        Fake::revoke_everywhere(self, &params)
+    }
+
+    async fn revokes(
+        &self,
+        _: Caller,
+        _: rho_protocol::DeviceRevokesParams,
+    ) -> Result<rho_protocol::DeviceRevokesResponse, RpcError> {
+        Fake::revokes(self)
+    }
+
+    async fn dismiss_revoke(
+        &self,
+        _: Caller,
+        params: rho_protocol::DeviceRevokesDismissParams,
+    ) -> Result<rho_protocol::DeviceRevokesDismissResponse, RpcError> {
+        Fake::dismiss_revoke(self, &params)
+    }
+
     async fn vouch(
         &self,
         _: Caller,

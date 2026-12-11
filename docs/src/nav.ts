@@ -66,6 +66,7 @@ export const sidebar = [
       { label: 'Remote machines', slug: 'guide/machines' },
       { label: 'Linked machines', slug: 'guide/linked-machines' },
       { label: 'Adding every linked machine', slug: 'guide/adding-linked-machines' },
+      { label: 'Every linked machine at once', slug: 'guide/every-linked-machine' },
       { label: 'What a linked machine may do', slug: 'guide/machine-access' },
       { label: 'Sessions on other machines', slug: 'guide/sessions-on-other-machines' },
       { label: 'Online, asleep and unreachable', slug: 'guide/machine-states' },

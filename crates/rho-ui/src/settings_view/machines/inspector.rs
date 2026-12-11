@@ -117,7 +117,9 @@ impl SettingsView {
         });
         std::iter::once(head)
             .chain(self.join_section(id, cx))
+            .chain(self.removal_section(id, cx))
             .chain(self.device_sections(id, cx))
+            .chain(self.vouch_section(id, cx))
             .chain(self.mcp_section(id, cx))
             .chain([settings])
             .chain(remove)

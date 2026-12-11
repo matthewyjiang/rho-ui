@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::{App, BorrowAppContext as _, Global, Hsla, Styled as _};
-use rho_ui_core::{AwayReason, DaemonId, LinkState, MachineLink};
+use rho_ui_core::{AwayReason, DaemonId, LinkState};
 use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::{Connection, MachineId, MachineStatus, Machines};
@@ -195,13 +195,13 @@ fn at(seconds: u64) -> SystemTime {
 }
 
 impl Machines {
-    /// Replaces what machine `reporter`'s daemon says of the machines linked
-    /// with it. Returns whether that changed.
-    pub(crate) fn set_links(&mut self, reporter: &MachineId, links: Vec<MachineLink>) -> bool {
-        if self.links.get(reporter) == Some(&links) {
+    /// Replaces what machine `reporter`'s daemon lists of its machines.
+    /// Returns whether that changed.
+    pub(crate) fn set_mesh(&mut self, reporter: &MachineId, mesh: rho_ui_core::Mesh) -> bool {
+        if self.mesh.get(reporter) == Some(&mesh) {
             return false;
         }
-        self.links.insert(reporter.clone(), links);
+        self.mesh.insert(reporter.clone(), mesh);
         true
     }
 
@@ -217,13 +217,13 @@ impl Machines {
             return Presence::Online;
         }
         let said = daemon.into_iter().flat_map(|daemon| {
-            self.links
+            self.mesh
                 .iter()
                 // A machine's word is only as good as rho-ui's link to it.
                 .filter(|(reporter, _)| {
                     matches!(self.status(reporter), Some(MachineStatus::Ready { .. }))
                 })
-                .flat_map(|(_, links)| links)
+                .flat_map(|(_, mesh)| &mesh.links)
                 .filter(move |link| link.machine == *daemon)
                 .map(|link| &link.state)
         });
@@ -287,7 +287,7 @@ mod tests {
                 updates_rho: true,
             },
         );
-        let mac_link = MachineLink {
+        let mac_link = rho_ui_core::MachineLink {
             machine: mac.clone(),
             name: "mac".to_owned(),
             state,
@@ -296,7 +296,11 @@ mod tests {
             may_there: None,
             vouch_accepted: None,
         };
-        machines.set_links(&workstation, vec![mac_link]);
+        let mesh = rho_ui_core::Mesh {
+            links: vec![mac_link],
+            ..rho_ui_core::Mesh::default()
+        };
+        machines.set_mesh(&workstation, mesh);
         machines
     }
 

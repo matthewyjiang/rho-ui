@@ -152,3 +152,5 @@
 /rho-ui/guide/sessions-on-other-machines.html
 /rho-ui/guide/machine-states
 /rho-ui/guide/machine-states.html
+/rho-ui/guide/every-linked-machine
+/rho-ui/guide/every-linked-machine.html

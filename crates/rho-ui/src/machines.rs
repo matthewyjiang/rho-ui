@@ -22,7 +22,7 @@ use gpui_kit::{AppContext as _, Task};
 use rho_ui_core::ServerTarget;
 use rho_ui_core::{
     presentation, BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonTarget, LocalNetwork,
-    MachineLink, RestartCost, RhoInstall,
+    RestartCost, RhoInstall,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget};
@@ -35,11 +35,12 @@ pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 #[cfg(not(target_family = "wasm"))]
 mod client_id;
 mod joins;
+mod link_all;
 mod links;
 mod presence;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use client_id::ClientId;
-pub(crate) use joins::{JoinStore, ViaJoin};
+pub(crate) use joins::{JoinStore, JoinToast, ViaJoin};
 pub(crate) use presence::{moon, KnownDaemons, Presence};
 
 /// Why `id` can't name a remote machine in the settings file.
@@ -675,15 +676,20 @@ impl MachineTag {
 #[derive(Debug, Default)]
 pub(crate) struct Machines {
     list: Vec<Entry>,
-    /// What each connected machine's daemon says of the machines linked
-    /// with it ([`Self::set_links`]).
-    links: HashMap<MachineId, Vec<MachineLink>>,
+    /// What each connected machine's daemon lists of its machines: those
+    /// linked with it, whether it accepts vouched devices, and the
+    /// machines it removed that some linked machines have yet to unlink
+    /// ([`Self::set_mesh`]).
+    mesh: HashMap<MachineId, rho_ui_core::Mesh>,
     /// The reads of each machine's links running ([`Self::read_links`]),
     /// and the grant changes asked of it ([`Self::change_grant`]).
     work: HashMap<MachineId, links::LinkWork>,
     /// Each join through a machine, adding the machines it is linked with
     /// ([`Self::start_join`]).
     joins: HashMap<MachineId, ViaJoin>,
+    /// Each machine being linked with the machines another is linked
+    /// with ([`Self::link_all`]).
+    link_alls: HashMap<MachineId, link_all::LinkAll>,
 }
 
 impl EventEmitter<DaemonAction> for Machines {}
@@ -760,9 +766,10 @@ impl Machines {
             .collect();
         let list = &self.list;
         let kept = |id: &MachineId| list.iter().any(|entry| entry.machine.id == *id);
-        self.links.retain(|id, _| kept(id));
+        self.mesh.retain(|id, _| kept(id));
         self.work.retain(|id, _| kept(id));
         self.joins.retain(|id, _| kept(id));
+        self.link_alls.retain(|id, _| kept(id));
     }
 
     pub(crate) fn get(&self, id: &MachineId) -> Option<&Machine> {
@@ -795,7 +802,7 @@ impl Machines {
             return Some(machine.label.clone());
         }
         let daemon = id.linked_daemon()?;
-        let mut links = self.links.values().flatten();
+        let mut links = self.mesh.values().flat_map(|mesh| &mesh.links);
         links
             .find(|link| link.machine == daemon)
             .map(|link| link.name.clone().into())
