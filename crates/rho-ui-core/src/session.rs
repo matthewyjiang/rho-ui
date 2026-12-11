@@ -51,7 +51,7 @@ use crate::{
     browser_step::{BrowserMark, BrowserStep},
     daemon::{Location, SessionId, SessionMark},
     input::{InputId, InputRequest},
-    options::{commands, CommandInfo, SessionOptions, StartedSessionDefaults},
+    options::{CommandInfo, Commands, SessionOptions, StartedSessionDefaults},
     platform,
     prompt::{Attachment, Image, Prompt},
     runtime::Engine,
@@ -1202,7 +1202,7 @@ pub struct Session {
     engine: Engine,
     /// What the sessions it starts open with, as the daemon last said.
     started_defaults: Option<StartedSessionDefaults>,
-    commands: Vec<CommandInfo>,
+    commands: Commands,
     /// The directories the session's tools reach besides its workspace.
     added_dirs: Vec<PathBuf>,
     plan: Vec<PlanItem>,
@@ -1339,7 +1339,7 @@ impl Session {
             agent: None,
             engine: Engine::default(),
             started_defaults: None,
-            commands: Vec::new(),
+            commands: Commands::default(),
             added_dirs: Vec::new(),
             plan: Vec::new(),
             inputs: Vec::new(),
@@ -1712,7 +1712,13 @@ impl Session {
 
     /// Slash commands and skills on offer.
     pub fn commands(&self) -> &[CommandInfo] {
-        &self.commands
+        self.commands.offered()
+    }
+
+    /// Whether a prompt runs slash command `name`: the session lists it,
+    /// for a person's composer or not.
+    pub fn lists_command(&self, name: &str) -> bool {
+        self.commands.lists(name)
     }
 
     /// The directories the session's tools reach besides its workspace:
@@ -2530,7 +2536,7 @@ impl Session {
 
     fn apply_options(&mut self, options: WireOptions) {
         self.options = Some(SessionOptions::from_wire(&options));
-        self.commands = commands(options.commands);
+        self.commands = Commands::from_wire(options.commands);
         self.added_dirs = options.added_dirs;
     }
 

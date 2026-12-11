@@ -75,6 +75,7 @@ mod agents_tab;
 mod bridge;
 mod browser;
 mod cards;
+mod command_refresh;
 mod composer_footer;
 mod configured;
 mod cross_machine;

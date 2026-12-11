@@ -708,6 +708,42 @@ pub(crate) fn commands(list: Vec<SessionCommand>) -> Vec<CommandInfo> {
         .collect()
 }
 
+/// A session's commands as the daemon lists them: those a person's
+/// composer offers, and the name of every slash command, which a prompt
+/// runs whoever the menu is for ([`Self::lists`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Commands {
+    offered: Vec<CommandInfo>,
+    slash: Vec<String>,
+}
+
+impl Commands {
+    pub(crate) fn from_wire(list: Vec<SessionCommand>) -> Self {
+        let slash = list
+            .iter()
+            .filter(|command| command.kind == rho_protocol::CommandKind::Slash)
+            .map(|command| command.name.clone())
+            .collect();
+        Self {
+            offered: commands(list),
+            slash,
+        }
+    }
+
+    /// The commands and skills a person's composer offers, in menu order.
+    pub(crate) fn offered(&self) -> &[CommandInfo] {
+        &self.offered
+    }
+
+    /// Whether a prompt runs slash command `name`, matched ignoring case
+    /// as rho matches it.
+    pub fn lists(&self, name: &str) -> bool {
+        self.slash
+            .iter()
+            .any(|listed| listed.eq_ignore_ascii_case(name))
+    }
+}
+
 /// Choices over values this UI knows. A value a newer daemon added is left
 /// out; the option itself is dropped when the current value is unknown.
 fn choices<W: Copy, T: Copy>(
@@ -730,7 +766,41 @@ pub(crate) fn mode_label(
 
 #[cfg(test)]
 mod tests {
+    use rho_protocol::{CommandAudience, SessionCommand};
+
+    use super::Commands;
     use super::ReasoningLevel::{self, High, Low, Max, Medium, Off, Xhigh};
+
+    /// A prompt runs a slash command for any audience, which the composer
+    /// doesn't offer; a skill is no slash command.
+    #[test]
+    fn a_session_lists_every_slash_command_it_runs() {
+        let command = |name: &str, kind, audience| SessionCommand {
+            name: name.to_owned(),
+            kind,
+            description: String::new(),
+            audience,
+            input_hint: None,
+        };
+        let commands = Commands::from_wire(vec![
+            command(
+                "agent:worker",
+                rho_protocol::CommandKind::Slash,
+                CommandAudience::Orchestration,
+            ),
+            command(
+                "pstack",
+                rho_protocol::CommandKind::Skill,
+                CommandAudience::Everyone,
+            ),
+        ]);
+        assert!(commands
+            .offered()
+            .iter()
+            .all(|offered| offered.name() != "agent:worker"));
+        assert!(commands.lists("Agent:Worker"), "case is ignored");
+        assert!(!commands.lists("pstack"));
+    }
 
     /// A level a model doesn't take rounds as rho rounds it: up to the
     /// lowest level above it, else down to the highest below it.

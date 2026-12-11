@@ -77,8 +77,8 @@ pub(crate) struct ComposerState {
     /// Names the next attachment or quote. Never reused, so a card keeps
     /// its identity as others come and go.
     next_id: u64,
-    /// Why the last attachments were refused, one line each, until it is
-    /// dismissed, or the next attachment or send.
+    /// Why the last attachments, or the last send, were refused, one line
+    /// each, until it is dismissed, or the next attachment or send.
     refusal: Option<SharedString>,
     /// MCP resources being read to attach, in the order picked.
     reads: Vec<mcp::Read>,
@@ -412,6 +412,12 @@ impl ComposerState {
             }
         }
         self.attach_refused = refused;
+        cx.notify();
+    }
+
+    /// Says why the message didn't go, above the box, keeping it as typed.
+    pub(crate) fn refuse(&mut self, why: String, cx: &mut Context<'_, Self>) {
+        self.refusal = Some(why.into());
         cx.notify();
     }
 
@@ -917,7 +923,8 @@ impl Composer {
             })
     }
 
-    /// Why the last attachment was refused, with a button to dismiss it.
+    /// Why the last attachment or send was refused, with a button to
+    /// dismiss it.
     fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
         let why = self.state.read(cx).refusal.clone()?;
         let state = self.state.clone();

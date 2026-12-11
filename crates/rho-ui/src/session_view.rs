@@ -49,6 +49,7 @@
 //! bar. What ended before the session attached comes from the daemon, which
 //! keeps each session's ended work ([`Session::ended_background`]).
 
+mod command_refresh;
 mod find_bar;
 mod header_menu;
 mod history;
@@ -94,6 +95,7 @@ use rho_ui_core::{
     TurnInstant, TurnState, Unsteered,
 };
 
+use self::command_refresh::{CommandCheck, CommandRefresh};
 use self::find_bar::FindBar;
 use self::side_chat::{side_question, Discarding};
 use self::subagent::Subagent;
@@ -324,6 +326,9 @@ pub(crate) struct SessionView {
     height: Pixels,
     /// A prompt on its way to the daemon.
     outgoing: Option<Outgoing>,
+    /// The read of the session's commands in flight; see
+    /// [`command_refresh`].
+    command_refresh: CommandRefresh,
     /// A side chat's first prompt, sent once the replay of the conversation
     /// it forked has caught up, so its turn is the newest.
     opening: Option<Prompt>,
@@ -466,6 +471,7 @@ impl SessionView {
                 }),
                 // Attachments added or removed.
                 cx.observe(&composer, |_, _, cx| cx.notify()),
+                Self::watch_for_commands(&input, window, cx),
             ];
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
         let mut view = Self {
@@ -493,6 +499,7 @@ impl SessionView {
             card: None,
             height: Pixels::ZERO,
             outgoing: None,
+            command_refresh: CommandRefresh::default(),
             opening: None,
             link: Link::Following,
             attachments: 0,
@@ -1197,6 +1204,7 @@ impl SessionView {
         }
         self.follow_asked();
         self.reported = None;
+        self.command_refresh.reattached();
         // The turn under way, if any, is timed again from what the attach
         // says: it may have ended meanwhile, or another begun.
         self.busy_since = None;
@@ -1594,8 +1602,20 @@ impl SessionView {
     /// Sends the composer's message: as a prompt, or while a turn runs, as
     /// a steer for it. A message that can't steer (see [`Self::can_steer`])
     /// waits for the turn to end, and so does any message after one
-    /// waiting.
+    /// waiting. One that names a command the session's list lacks waits
+    /// for the list to be read again ([`command_refresh`]).
     fn send(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.send_message(CommandCheck::Check, window, cx);
+    }
+
+    /// [`Self::send`], checking a command the message names against the
+    /// session's list as `check` says.
+    fn send_message(
+        &mut self,
+        check: CommandCheck,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         // Until a connection follows the session, the message stays in the
         // composer; while one is on its way back, only a prompt goes, and
         // waits for it (see `send_prompt`): a steer or a side question
@@ -1615,12 +1635,16 @@ impl SessionView {
         {
             return;
         }
-        let side = side_question(self.composer.read(cx).prompt(cx).text()).map(str::to_owned);
+        let message = self.composer.read(cx).prompt(cx).text().to_owned();
+        let side = side_question(&message).map(str::to_owned);
         if prompt_only && (side.is_some() || self.session.state().is_busy()) {
             return;
         }
         if let Some(question) = side {
             self.send_side_question(question, window, cx);
+            return;
+        }
+        if check == CommandCheck::Check && self.waits_for_commands(&message, window, cx) {
             return;
         }
         let prompt = self

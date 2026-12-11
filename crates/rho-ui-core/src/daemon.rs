@@ -86,6 +86,7 @@ use crate::{
 mod agents;
 mod auth;
 mod browser;
+mod commands;
 mod config_files;
 mod configured;
 mod devices;
