@@ -23,4 +23,4 @@ Rho UI works with Rho 3 or later, and leaves out what a machine's Rho is too old
 | 3.17 | [Switching a Rho session to another runtime](./switching-models#switching-to-claude-code-or-antigravity). Changing [what a linked machine may do](./machine-access) part by part. |
 | 3.18 | [Devin](./runtimes). Reasoning levels for [child sessions](./child-session-settings) and a waiting [switch](./switching-models). [MCP sessions](./sessions-on-other-machines#in-the-session-list). |
 
-Sessions a session started fold under it in the sidebar only with the Rho this Rho UI release was built against, or newer. **Updates** lists a machine whose Rho is older than that.
+Sessions a session started fold under it only with the Rho this Rho UI release was built against, or newer. **Updates** lists a machine whose Rho is older than that.
