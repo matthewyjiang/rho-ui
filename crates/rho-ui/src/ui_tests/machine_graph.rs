@@ -607,11 +607,14 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
     ui.cx.advance_clock(Duration::from_millis(500));
     ui.frame();
     ui.shot("scrolled");
-    let (view, inspector) = ui
+    let (view, graph, inspector) = ui
         .cx
         .update_window(ui.window, |_, window, _| {
-            let view = window.find("machine-graph-view").bounds();
-            (view, window.find("machine-inspector").bounds())
+            (
+                window.find("machine-graph-view").bounds(),
+                window.find("machine-graph").bounds(),
+                window.find("machine-inspector").bounds(),
+            )
         })
         .expect("window is open");
     assert!(
@@ -622,7 +625,7 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
         (inspector.bottom() - view.bottom()).abs() <= px(1.),
         "the view at the inspector's foot: {inspector:?} in {view:?}"
     );
-    let rows = bar_rows(&mut ui, f64::from(view.right()), view);
+    let rows = bar_rows(&mut ui, f64::from(graph.right()), view);
     let (top, bottom) = (f64::from(view.top()), f64::from(view.bottom()));
     let quarter = (bottom - top) / 4.;
     assert!(
@@ -637,8 +640,8 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
 
 /// The rows, in logical pixels within `view`'s height, on which something
 /// is drawn in the page's right padding, the 1 rem strip from `from`, the
-/// view's right edge, where it is one flat color without a scrollbar: unlike
-/// the page's left padding, on the same row.
+/// graph's right edge, where it is one flat color without a scrollbar:
+/// unlike the page's left padding, on the same row.
 fn bar_rows(ui: &mut Harness, from: f64, view: Bounds<Pixels>) -> Vec<f64> {
     ui.frame();
     let scale = ui

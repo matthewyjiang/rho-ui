@@ -240,6 +240,10 @@ const BESIDE_VIEW: Rems = rems(14.);
 /// drifts.
 const AROUND_VIEW: Rems = rems(8.8125);
 
+/// The page's padding either side, Kit's: the graph's view reaches into
+/// the right one for its scrollbar, 16 pixels wide, to sit in.
+const PAGE_PADDING: Rems = rems(1.);
+
 /// How much of the inspector below the graph shows once something is
 /// selected, 112 pixels: its head, 88 pixels for a link's as measured
 /// in the UI tests' shots, and some of what follows.
@@ -490,16 +494,26 @@ impl SettingsView {
                         scroll.set_offset(point(Pixels::ZERO, -(down.0 * rem)));
                     }
                 }
-                v_flex()
+                // Kit draws a scrollbar over the element it is added to, so
+                // it goes on a still box around the view: on the view, it
+                // would scroll away with the graph. The box reaches into
+                // the page's right padding, where the bar sits, as on every
+                // other page.
+                let view = v_flex()
                     .id("machine-graph-view")
                     .test_support()
-                    .w_full()
-                    .h(fill)
+                    .size_full()
+                    .pr(PAGE_PADDING)
                     .gap_4()
                     .track_scroll(scroll)
                     .overflow_y_scroll()
                     .child(drawn.element)
-                    .children(inspector.map(|inspector| inspector.w_full().flex_shrink_0()))
+                    .children(inspector.map(|inspector| inspector.w_full().flex_shrink_0()));
+                div()
+                    .relative()
+                    .h(fill)
+                    .mr(-PAGE_PADDING)
+                    .child(view)
                     .vertical_scrollbar(scroll)
                     .into_any_element()
             }
