@@ -5,7 +5,7 @@
 //! fake daemon says what `rho/mcp/get` would; one from before the method
 //! says nothing.
 
-use gpui_kit::{point, Role, ScrollDelta};
+use gpui_kit::{point, Bounds, Pixels, Role, ScrollDelta};
 use rho_ui_core::fake_bridge::FakeBridge;
 use rho_ui_core::fake_daemon::delivered_at;
 use rho_ui_core::{
@@ -102,9 +102,24 @@ type Kept = ([FakeDaemon; 4], FakeBridge);
 /// of MCP; vps's Rho is too old to link. Once the MCP tag, the clients and
 /// the links show, its shots named `name`.
 fn open_workstation(name: &'static str, started: u64) -> (Harness, Kept) {
+    let (mut ui, kept) = open_serving(name, serving(started), WIDE);
+    ui.wait_until("the MCP tag, the clients and the links", |window, _, _| {
+        is_visible(window, TAG)
+            && is_visible(window, client("grok"))
+            && is_visible(window, client("claude-desktop"))
+            && is_visible(window, chip("local", "mac"))
+            && is_visible(window, chip("local", "lab-gpu-1"))
+            && is_visible(window, node("vps"))
+    });
+    (ui, kept)
+}
+
+/// The Machines page in `window` as [`open_workstation`] has it, but with
+/// workstation's server saying `serve`, once the links show.
+fn open_serving(name: &'static str, serve: McpServe, window: Size<Pixels>) -> (Harness, Kept) {
     let local = FakeDaemon::start(linking());
     let bridge = FakeBridge::set_up(&local, TOKEN);
-    local.report_mcp_serve(serving(started));
+    local.report_mcp_serve(serve);
     let mac = FakeDaemon::start(linking());
     let lab = FakeDaemon::start(linking());
     let vps = FakeDaemon::start(Script::default());
@@ -124,16 +139,15 @@ fn open_workstation(name: &'static str, started: u64) -> (Harness, Kept) {
             ("vps", Some(&vps)),
             ("lab-gpu-1", Some(&lab)),
         ],
-        WIDE,
+        window,
         StateDb::in_memory(),
     );
-    ui.wait_until("the MCP tag, the clients and the links", |window, _, _| {
-        is_visible(window, TAG)
-            && is_visible(window, client("grok"))
-            && is_visible(window, client("claude-desktop"))
-            && is_visible(window, chip("local", "mac"))
-            && is_visible(window, chip("local", "lab-gpu-1"))
-            && is_visible(window, node("vps"))
+    // Drawn, if scrolled out of sight in a small window.
+    ui.wait_until("the MCP tag and the links", |window, _, _| {
+        window.try_find(TAG).is_some()
+            && window.try_find(chip("local", "mac")).is_some()
+            && window.try_find(chip("local", "lab-gpu-1")).is_some()
+            && window.try_find(node("vps")).is_some()
     });
     (ui, ([local, mac, lab, vps], bridge))
 }
@@ -253,4 +267,127 @@ fn a_selected_client_lights_its_way_to_the_machines_it_reaches() {
     super::machine_links::to_details(&mut ui);
     ui.settle();
     ui.shot("client-details");
+}
+
+/// Twelve clients' names, each the client of a token `t{index}`, used a
+/// minute apart, the first most recently.
+fn twelve_clients() -> McpServe {
+    let names = [
+        "Claude Desktop",
+        "Grok Bot",
+        "Codex",
+        "Cursor",
+        "Zed",
+        "Windsurf",
+        "Cline",
+        "Goose",
+        "Continue",
+        "Aider",
+        "OpenHands",
+        "Copilot",
+    ];
+    let tokens = (0..names.len())
+        .map(|index| {
+            let used = McpServeTokenUse::new(
+                ago(60 * (u64::try_from(index).expect("small") + 1)),
+                Some(McpServeClient::new(names[index], "1.0.0")),
+            );
+            McpServeToken::new(
+                format!("t{index}"),
+                GrantAccess::Read,
+                vec![PathBuf::from("/")],
+                Vec::new(),
+            )
+            .with_last_use(Some(used))
+        })
+        .collect();
+    let server = McpServeServer::new(McpServeTransport::http(ADDRESS), 4242, ago(3600));
+    McpServe::new(vec![server], tokens, Vec::new())
+}
+
+/// Whether `a` and `b` cover each other, by more than half a pixel.
+fn cover(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
+    let slack = px(0.5);
+    a.left() + slack < b.right()
+        && b.left() + slack < a.right()
+        && a.top() + slack < b.bottom()
+        && b.top() + slack < a.bottom()
+}
+
+/// With twelve clients, this machine shows the most recently used beside
+/// its phone and one satellite counting the rest, in the mockups' window
+/// (`shown` of them, in a line with their names) and in the smallest one
+/// (`shown`, fanned out, unnamed); no satellite, name, card or chip covers
+/// another or leaves the graph. Selecting the count shows every token.
+#[test]
+fn twelve_clients_fold_into_a_count_that_shows_every_token() {
+    let smallest = size(px(720.), px(480.));
+    for (window, name, shown, labelled) in [
+        (WIDE, "machine-mcp-twelve", 6, true),
+        (smallest, "machine-mcp-twelve-smallest", 0, false),
+    ] {
+        let (mut ui, _kept) = open_serving(name, twelve_clients(), window);
+        let more = graph_element_id(GraphItem::MoreClients(MachineId::local()));
+        let count = if shown == 0 {
+            "12 clients".to_owned()
+        } else {
+            format!("{} more clients", 12 - shown)
+        };
+        ui.wait_until("the count", |window, _, _| {
+            window
+                .try_find(more.clone())
+                .is_some_and(|more| more.label() == Some(count.as_str()))
+        });
+        ui.settle();
+        ui.act(|window, _| {
+            let graph = window.find("machine-graph").bounds();
+            let mut drawn: Vec<(String, Bounds<Pixels>)> = ["local", "mac", "vps", "lab-gpu-1"]
+                .map(|id| (id.to_owned(), window.find(node(id)).bounds()))
+                .into();
+            for far in ["mac", "lab-gpu-1"] {
+                drawn.push((
+                    format!("chip {far}"),
+                    window.find(chip("local", far)).bounds(),
+                ));
+            }
+            let devices = graph_element_id(GraphItem::Devices(MachineId::local()));
+            drawn.push(("devices".to_owned(), window.find(devices).bounds()));
+            drawn.push(("count".to_owned(), window.find(more.clone()).bounds()));
+            for index in 0..12 {
+                let token = format!("t{index}");
+                let present = window.try_find(client(&token)).map(|found| found.bounds());
+                assert_eq!(present.is_some(), index < shown, "{token} shown");
+                drawn.extend(present.map(|bounds| (token.clone(), bounds)));
+                let words = SharedString::from(format!("mcp-client-label-local={token}"));
+                let label = window.try_find(words).map(|found| found.bounds());
+                assert_eq!(label.is_some(), labelled && index < shown, "{token}'s name");
+                drawn.extend(label.map(|bounds| (format!("{token}'s name"), bounds)));
+            }
+            for (index, (a, at)) in drawn.iter().enumerate() {
+                assert!(
+                    at.left() >= graph.left()
+                        && at.right() <= graph.right()
+                        && at.top() >= graph.top()
+                        && at.bottom() <= graph.bottom(),
+                    "{a} leaves the graph: {at:?} in {graph:?}"
+                );
+                for (b, bt) in &drawn[index + 1..] {
+                    assert!(!cover(*at, *bt), "{a} covers {b}");
+                }
+            }
+        });
+        ui.shot("nothing-selected");
+        ui.act(|window, cx| window.click(more.clone(), cx));
+        ui.wait_until("every token in the inspector", |window, _, _| {
+            window.try_find("mcp-token-local=t11").is_some()
+        });
+        ui.act(|window, _| {
+            assert_eq!(window.find(more.clone()).selected(), Some(true));
+            for index in 0..12 {
+                let row = SharedString::from(format!("mcp-token-local=t{index}"));
+                assert!(window.try_find(row).is_some(), "t{index} listed");
+            }
+        });
+        ui.shot("count-selected");
+    }
 }

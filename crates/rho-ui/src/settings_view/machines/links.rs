@@ -244,7 +244,7 @@ impl LinkFields {
         match item {
             Item::Machine(id) => self.daemon_id(id, cx),
             Item::Peer(daemon) => Some(daemon.clone()),
-            Item::Devices(_) | Item::Client(..) => None,
+            Item::Devices(_) | Item::Client(..) | Item::MoreClients(_) => None,
         }
     }
 

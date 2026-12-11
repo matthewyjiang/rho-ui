@@ -46,7 +46,9 @@ pub(super) fn machine_list(
     let ids =
         std::iter::once(MachineId::local()).chain(settings.machines.iter().map(RemoteMachine::id));
     let picked = match inspected {
-        Some(Inspected::Machine(id) | Inspected::Client(id, _)) => Some(id),
+        Some(Inspected::Machine(id) | Inspected::Client(id, _) | Inspected::Clients(id)) => {
+            Some(id)
+        }
         _ => None,
     };
     v_flex()

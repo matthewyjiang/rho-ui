@@ -1,16 +1,20 @@
 //! MCP servers on the Machines page: what each connected machine's daemon
 //! says of its `rho mcp serve` (`rho/mcp/get`), read as the page reads
-//! links, whenever it does ([`SettingsView::read_all_links`]). A machine running one shows an
-//! MCP tag after its name in the graph, with the server in its tooltip
-//! ([`tag`]), and an MCP server section in the inspector: the servers,
-//! each token, each webhook ([`SettingsView::mcp_section`]). Each token
-//! some client has used is that client's satellite of the machine, a
-//! rounded square on a dashed tether ([`satellite`]); selecting one lights
-//! its way to the machines its token reaches through the links of the
-//! machine it calls ([`SettingsView::client_spotlight`]), and the
-//! inspector shows the token and those machines, each held to what that
-//! link lets the serving machine do there
-//! ([`SettingsView::client_inspector`]).
+//! links, whenever it does ([`SettingsView::read_all_links`]). A machine
+//! running one shows an MCP tag after its name in the graph, with the
+//! server in its tooltip ([`tag`]), and an MCP server section in the
+//! inspector: the servers, each token, each webhook
+//! ([`SettingsView::mcp_section`]). Each token some client has used is
+//! that client's satellite of the machine, a rounded square on a dashed
+//! tether ([`satellite`]), named beside it where its machine's satellites
+//! stand in a line with room for names ([`Labels`]). Past the room round
+//! its machine, the clients used longest ago fold into one satellite
+//! counting them, which shows the machine's tokens ([`IN_A_LINE`],
+//! [`FANNED`]). Selecting a client lights its way to the machines its
+//! token reaches through the links of the machine it calls
+//! ([`SettingsView::client_spotlight`]), and the inspector shows the
+//! token and those machines, each held to what that link lets the
+//! serving machine do there ([`SettingsView::client_inspector`]).
 //!
 //! A daemon from before `rho/mcp/get` has nothing to say, and the page
 //! says nothing of it. Nothing here is a secret: the daemon sends no
@@ -57,6 +61,23 @@ pub(super) const CLIENT_LABEL_WIDTH: Rems = rems(6.);
 /// Between a client's satellite and its label beside it.
 pub(super) const CLIENT_LABEL_GAP: Rems = rems(0.375);
 
+/// The most satellites, its devices' included, a machine shows where
+/// they stand in a line on its left: this machine, with room there. Past
+/// it, the clients used longest ago fold into one satellite counting them
+/// ([`ClientSatellite::More`]). Measured by rendering 1 to 12 clients and
+/// a paired phone on this machine, and checking every satellite, label,
+/// card and chip for overlap and for leaving the graph: the line holds 12
+/// in a 1366×1000 window and 8 in a 1366×480 one, the shortest
+/// (`window_min_size` in `main.rs`).
+const IN_A_LINE: usize = 8;
+
+/// The most satellites, its devices' included, a machine shows where
+/// they fan out round it: any other machine, or this one without room on
+/// its left. Measured as [`IN_A_LINE`] is: in a 720×480 window, the
+/// smallest, a third covers a link's chip, on this machine and on one
+/// linked with it; at 1366×1000 and 1024×768, a fourth.
+const FANNED: usize = 2;
+
 /// How long after its last call a client counts as active, its
 /// satellite's dot green: 5 minutes. A server writes a token's last use at
 /// most about once a minute (rho-protocol's `McpServeTokenUse::at`), so a
@@ -69,6 +90,9 @@ pub(super) struct McpFields {
     rho_settings: Entity<RhoSettings>,
     /// Each machine's home, to show paths there from `~`.
     workspaces: Entity<Workspaces>,
+    /// Where this machine's satellites stood when the graph was last
+    /// drawn: in a line on its left holds more of them.
+    labels: Labels,
 }
 
 /// What the page knows of one machine's server. One read runs at a time:
@@ -89,7 +113,14 @@ impl McpFields {
             machines: HashMap::new(),
             rho_settings: rho_settings.clone(),
             workspaces: workspaces.clone(),
+            labels: Labels::None,
         }
+    }
+
+    /// Notes where this machine's satellites stand, as `labels` says, as
+    /// the graph is drawn: whether that changes how many clients it shows.
+    pub(super) fn set_labels(&mut self, labels: Labels) -> bool {
+        std::mem::replace(&mut self.labels, labels) != labels
     }
 
     /// `machine`'s daemon, while it is connected and says what its
@@ -118,21 +149,54 @@ impl McpFields {
             .find(|token| token.name == name)
     }
 
-    /// Every token a client has used, each a satellite of its machine,
-    /// with the machine: by machine, then as its daemon lists them.
-    pub(super) fn clients(&self) -> Vec<(MachineId, &McpServeToken)> {
-        let mut clients: Vec<(MachineId, &McpServeToken)> = self
-            .machines
-            .iter()
+    /// The satellites of each machine's clients, by machine: one for each
+    /// token a client has used, as its daemon lists them, as many as the
+    /// room round it holds beside its devices, if `has_devices` says it
+    /// has any ([`IN_A_LINE`], [`FANNED`]); past that, the clients used
+    /// most recently, then one counting the rest.
+    pub(super) fn clients(
+        &self,
+        has_devices: impl Fn(&MachineId) -> bool,
+    ) -> Vec<ClientSatellite<'_>> {
+        let mut machines: Vec<(&MachineId, &McpServe)> = (self.machines.iter())
             .filter_map(|(machine, read)| Some((machine, read.serve.as_ref()?)))
-            .flat_map(|(machine, serve)| {
-                (serve.tokens.iter())
-                    .filter(|token| token.last_use.is_some())
-                    .map(|token| (machine.clone(), token))
-            })
             .collect();
-        clients.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
-        clients
+        machines.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        machines
+            .into_iter()
+            .flat_map(|(machine, serve)| {
+                let used: Vec<&McpServeToken> = (serve.tokens.iter())
+                    .filter(|token| token.last_use.is_some())
+                    .collect();
+                let room = if self.labels.of(machine) {
+                    IN_A_LINE
+                } else {
+                    FANNED
+                };
+                let room = room - usize::from(has_devices(machine));
+                let (shown, more) = if used.len() > room {
+                    let mut recent = used.clone();
+                    recent.sort_by_key(|token| {
+                        std::cmp::Reverse(token.last_use.as_ref().map_or(0, |used| used.at))
+                    });
+                    recent.truncate(room - 1);
+                    let shown: Vec<&McpServeToken> = (used.iter().copied())
+                        .filter(|token| recent.iter().any(|kept| kept.name == token.name))
+                        .collect();
+                    let more = Folded {
+                        count: used.len() - shown.len(),
+                        all: shown.is_empty(),
+                    };
+                    (shown, Some(more))
+                } else {
+                    (used, None)
+                };
+                (shown.into_iter())
+                    .map(|token| ClientSatellite::One(machine.clone(), token))
+                    .chain(more.map(|more| ClientSatellite::More(machine.clone(), more)))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// Whether `machine`'s server has a client to show.
@@ -142,18 +206,29 @@ impl McpFields {
     }
 
     /// What the graph shows of each machine's server this frame, with
-    /// `selected` selected, for `view`.
+    /// `selected` selected, for `view`, as [`Self::clients`] has it.
     pub(super) fn shown(
         &self,
         selected: Option<&Inspected>,
+        labelled: Labels,
+        has_devices: impl Fn(&MachineId) -> bool,
         view: &WeakEntity<SettingsView>,
     ) -> McpShown {
         let running = (self.machines.keys())
             .filter_map(|machine| Some((machine.clone(), self.running(machine)?.clone())))
             .collect();
-        let clients = (self.clients().into_iter())
-            .map(|(machine, token)| ((machine, token.name.clone()), token.clone()))
-            .collect();
+        let mut clients = HashMap::new();
+        let mut more = HashMap::new();
+        for satellite in self.clients(has_devices) {
+            match satellite {
+                ClientSatellite::One(machine, token) => {
+                    clients.insert((machine, token.name.clone()), token.clone());
+                }
+                ClientSatellite::More(machine, count) => {
+                    more.insert(machine, count);
+                }
+            }
+        }
         let via = match selected {
             Some(Inspected::Client(machine, _)) => Some(machine.clone()),
             _ => None,
@@ -161,6 +236,8 @@ impl McpFields {
         McpShown {
             running,
             clients,
+            more,
+            labelled,
             via,
             view: view.clone(),
         }
@@ -239,6 +316,9 @@ impl SettingsView {
 pub(super) struct McpShown {
     running: HashMap<MachineId, McpServe>,
     clients: HashMap<(MachineId, String), McpServeToken>,
+    /// How many clients each machine's counting satellite stands for.
+    more: HashMap<MachineId, Folded>,
+    labelled: Labels,
     via: Option<MachineId>,
     view: WeakEntity<SettingsView>,
 }
@@ -265,13 +345,120 @@ impl McpShown {
         let Some(token) = self.clients.get(&(machine.clone(), name.to_owned())) else {
             return div().into_any_element();
         };
-        let (view, machine, name) = (self.view.clone(), machine.clone(), name.to_owned());
-        let select = move |cx: &mut App| {
-            let inspected = Inspected::Client(machine.clone(), name.clone());
-            let _ = view.update(cx, |this, cx| this.inspect(Some(inspected), cx));
-        };
-        satellite(token, state, select, cx)
+        let now = time::now_unix();
+        let lines = [client_name(token), seen(token, now)];
+        let id = format!("{machine}={name}");
+        let labelled = self.labelled.of(machine);
+        let mark = status_dot(token, now, cx)
+            .child(Icon::new(Lucide::Bot).small())
+            .into_any_element();
+        let inspected = Inspected::Client(machine.clone(), name.to_owned());
+        let select = self.select(inspected);
+        satellite(
+            Square {
+                id,
+                mark,
+                lines: &lines,
+                labelled,
+            },
+            state,
+            select,
+            cx,
+        )
     }
+
+    /// The satellite counting the clients of `machine` past the room for
+    /// them. Selecting it shows the machine's tokens.
+    pub(super) fn more(&self, machine: &MachineId, state: &ItemState, cx: &App) -> AnyElement {
+        let Some(folded) = self.more.get(machine) else {
+            return div().into_any_element();
+        };
+        let lines = [folded.spoken()];
+        let mark = div()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(cx.theme().muted_foreground)
+            .child(folded.mark())
+            .into_any_element();
+        let square = Square {
+            id: format!("{machine}=more"),
+            mark,
+            lines: &lines,
+            labelled: self.labelled.of(machine),
+        };
+        let select = self.select(Inspected::Clients(machine.clone()));
+        satellite(square, state, select, cx)
+    }
+
+    /// What selecting `inspected` does from the graph.
+    fn select(&self, inspected: Inspected) -> impl Fn(&mut App) + 'static {
+        let view = self.view.clone();
+        move |cx: &mut App| {
+            let inspected = inspected.clone();
+            let _ = view.update(cx, |this, cx| this.inspect(Some(inspected), cx));
+        }
+    }
+}
+
+/// One of a machine's satellites for its clients.
+pub(super) enum ClientSatellite<'a> {
+    /// The client that last used the token.
+    One(MachineId, &'a McpServeToken),
+    /// How many clients past the room for them it stands for.
+    More(MachineId, Folded),
+}
+
+/// The clients a machine's counting satellite stands for: how many, and
+/// whether that is all of them, as where none has room of its own.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Folded {
+    count: usize,
+    all: bool,
+}
+
+impl Folded {
+    /// "3 more clients", or "3 clients" where it stands for all of them.
+    pub(super) fn spoken(self) -> String {
+        let more = if self.all { "" } else { "more " };
+        format!("{} {more}clients", self.count)
+    }
+
+    /// What its square shows: "+3", or "3" for all of them.
+    fn mark(self) -> String {
+        if self.all {
+            self.count.to_string()
+        } else {
+            format!("+{}", self.count)
+        }
+    }
+}
+
+/// Which machine's clients show their names beside them: only this
+/// machine's, and only where they stand in a line on its left, which the
+/// graph keeps room for. Elsewhere a name would cover a card or a chip,
+/// so it shows on hover.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Labels {
+    /// This machine's satellites stand in a line on its left.
+    ThisMachine,
+    /// No machine's satellites have room beside them.
+    None,
+}
+
+impl Labels {
+    fn of(self, machine: &MachineId) -> bool {
+        self == Self::ThisMachine && machine.is_local()
+    }
+}
+
+/// A client satellite's rounded square: `mark` in it, and `lines` beside
+/// it where `labelled`, else on hover. Its words' element ID is
+/// `mcp-client-label-{id}`.
+struct Square<'a> {
+    id: String,
+    mark: AnyElement,
+    lines: &'a [String],
+    labelled: bool,
 }
 
 /// The tag after a machine's name in the graph while it runs an MCP
@@ -411,42 +598,71 @@ pub(super) fn spoken(token: &McpServeToken, now: i64) -> String {
 }
 
 /// A client's satellite: a rounded square, where a device's is round,
-/// with a dot green while it is active, and its name and when it was last
-/// seen beside it, past its own side of its machine. Pressing the words
-/// selects it too, as `select` does.
+/// with its mark in it, and its words beside it, past its own side of
+/// its machine, where it is labelled, else in a tooltip. Pressing the
+/// words selects it too, as `select` does.
 fn satellite(
-    token: &McpServeToken,
+    square: Square<'_>,
     state: &ItemState,
     select: impl Fn(&mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let now = time::now_unix();
     let border = if state.selected || state.focused {
         theme.ring
     } else {
         theme.border
     };
+    let Square {
+        id,
+        mark,
+        lines,
+        labelled,
+    } = square;
+    let base = div()
+        .id(SharedString::from(format!("mcp-client-square-{id}")))
+        .relative()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(border)
+        .bg(if state.selected {
+            theme.secondary
+        } else {
+            theme.background
+        })
+        .cursor_pointer()
+        .child(mark);
+    if !labelled {
+        let tip: SharedString = lines.join("\n").into();
+        return base
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .into_any_element();
+    }
     let side = state.side.unwrap_or(Side::Left);
     let words = v_flex()
+        .id(SharedString::from(format!("mcp-client-label-{id}")))
+        .test_support()
         .max_w(CLIENT_LABEL_WIDTH)
         .text_xs()
         .whitespace_nowrap()
         .when(side == Side::Left, Styled::items_end)
-        .child(
+        .children(lines.iter().enumerate().map(|(index, line)| {
             div()
                 .max_w_full()
                 .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(client_name(token)),
-        )
-        .child(
-            div()
-                .max_w_full()
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(seen(token, now)),
-        );
+                .map(|line| {
+                    if index == 0 {
+                        line.font_weight(FontWeight::MEDIUM)
+                    } else {
+                        line.text_color(theme.muted_foreground)
+                    }
+                })
+                .child(line.clone())
+        }));
     // A label centred above or below its satellite, with half its room
     // either side.
     let spill = rems(-CLIENT_LABEL_WIDTH.0 / 2.);
@@ -469,24 +685,7 @@ fn satellite(
             Side::Below => centred(beside.top_full().mt_1()),
         })
         .child(words);
-    div()
-        .relative()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(border)
-        .bg(if state.selected {
-            theme.secondary
-        } else {
-            theme.background
-        })
-        .cursor_pointer()
-        .child(status_dot(token, now, cx).child(Icon::new(Lucide::Bot).small()))
-        .child(beside)
-        .into_any_element()
+    base.child(beside).into_any_element()
 }
 
 /// Where `token` of `server`'s MCP server reaches past it: each machine

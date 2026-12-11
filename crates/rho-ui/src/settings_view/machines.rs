@@ -177,6 +177,9 @@ pub(super) enum Inspected {
     /// The client that last called a machine's MCP server with a token, by
     /// the machine and the token's name.
     Client(MachineId, String),
+    /// A machine's MCP server, as its clients past the most the graph
+    /// shows are selected.
+    Clients(MachineId),
 }
 
 /// One remote machine's fields. Its name shows the host while empty and
@@ -399,7 +402,9 @@ impl SettingsView {
         let kept = |id: &MachineId| machines.iter().any(|machine| machine.id == *id);
         self.machines.remote.retain(|fields| kept(&fields.id));
         let gone = match &self.machines.inspected {
-            Some(Inspected::Machine(id) | Inspected::Client(id, _)) => !id.is_local() && !kept(id),
+            Some(Inspected::Machine(id) | Inspected::Client(id, _) | Inspected::Clients(id)) => {
+                !id.is_local() && !kept(id)
+            }
             _ => false,
         };
         if gone {
@@ -495,6 +500,12 @@ impl SettingsView {
             View::Graph => {
                 let drawn =
                     graph::machine_graph(self, inspected.as_ref(), size(across, fill), &entity, cx);
+                // How many clients this machine shows depends on where its
+                // satellites stand, which only drawing finds.
+                if self.machines.mcp.set_labels(drawn.labels) {
+                    self.sync_graph(cx);
+                    cx.notify();
+                }
                 let scroll = &self.machines.view_scroll;
                 // The reveal waits for the graph, as after a selection made
                 // in the list, and for the inspector it scrolls to: a link
@@ -556,6 +567,7 @@ impl SettingsView {
             Inspected::AddMachine => vec![self.add_section(cx).into_any_element()],
             Inspected::Sync => self.sync_sections(cx),
             Inspected::Client(machine, token) => self.client_inspector(&machine, &token, cx),
+            Inspected::Clients(machine) => self.mcp_section(&machine, cx).into_iter().collect(),
         };
         if sections.is_empty() {
             return None;
