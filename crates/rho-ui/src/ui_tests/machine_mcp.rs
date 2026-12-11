@@ -317,8 +317,9 @@ fn cover(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
 /// With twelve clients, this machine shows the most recently used beside
 /// its phone and one satellite counting the rest, in the mockups' window
 /// (`shown` of them, in a line with their names) and in the smallest one
-/// (`shown`, fanned out, unnamed); no satellite, name, card or chip covers
-/// another or leaves the graph. Selecting the count shows every token.
+/// (`shown`, fanned out, unnamed); no client's satellite or name covers
+/// another, a card, a chip or the phone, or leaves the graph. Selecting
+/// the count shows every token.
 #[test]
 fn twelve_clients_fold_into_a_count_that_shows_every_token() {
     let smallest = size(px(720.), px(480.));
@@ -341,18 +342,19 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
         ui.settle();
         ui.act(|window, _| {
             let graph = window.find("machine-graph").bounds();
-            let mut drawn: Vec<(String, Bounds<Pixels>)> = ["local", "mac", "vps", "lab-gpu-1"]
+            // What was there before the clients: cards, chips, the phone.
+            let mut fixed: Vec<(String, Bounds<Pixels>)> = ["local", "mac", "vps", "lab-gpu-1"]
                 .map(|id| (id.to_owned(), window.find(node(id)).bounds()))
                 .into();
             for far in ["mac", "lab-gpu-1"] {
-                drawn.push((
+                fixed.push((
                     format!("chip {far}"),
                     window.find(chip("local", far)).bounds(),
                 ));
             }
             let devices = graph_element_id(GraphItem::Devices(MachineId::local()));
-            drawn.push(("devices".to_owned(), window.find(devices).bounds()));
-            drawn.push(("count".to_owned(), window.find(more.clone()).bounds()));
+            fixed.push(("devices".to_owned(), window.find(devices).bounds()));
+            let mut drawn = vec![("count".to_owned(), window.find(more.clone()).bounds())];
             for index in 0..12 {
                 let token = format!("t{index}");
                 let present = window.try_find(client(&token)).map(|found| found.bounds());
@@ -363,7 +365,12 @@ fn twelve_clients_fold_into_a_count_that_shows_every_token() {
                 assert_eq!(label.is_some(), labelled && index < shown, "{token}'s name");
                 drawn.extend(label.map(|bounds| (format!("{token}'s name"), bounds)));
             }
-            for (index, (a, at)) in drawn.iter().enumerate() {
+            // Each client's square or name clears the others and all of
+            // that; how the cards and chips clear one another is the
+            // machine graph's own (`machine_graph.rs`).
+            let clients = drawn.len();
+            drawn.extend(fixed);
+            for (index, (a, at)) in drawn.iter().enumerate().take(clients) {
                 assert!(
                     at.left() >= graph.left()
                         && at.right() <= graph.right()
