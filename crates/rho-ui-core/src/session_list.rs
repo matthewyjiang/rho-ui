@@ -1312,16 +1312,18 @@ impl SessionList {
                 .map(|(ix, _)| Item::Draft(ix)),
         );
         // A family shows when its starter passes the filter and the search,
-        // or when any session under it shows; a holder's only for its
-        // sessions, settled ones too. Worked out up front, as the loop below
-        // folds emptied shelves.
+        // or when any session under it shows, or is on screen; a holder's
+        // only for its sessions, settled ones too. Worked out up front, as
+        // the loop below folds emptied shelves.
         let visible: Vec<bool> = (0..self.rows.len())
             .map(|ix| {
+                let (drawn, away) = self.under(&families, ix, &passes);
                 if self.rows[ix].holder.is_some() {
-                    let (drawn, away) = self.under(&families, ix, &passes);
                     !drawn.is_empty() || !away.is_empty()
                 } else {
-                    passes[ix].both() || !self.under(&families, ix, &passes).0.is_empty()
+                    passes[ix].both()
+                        || !drawn.is_empty()
+                        || away.iter().any(|&ix| self.is_on_screen(ix))
                 }
             })
             .collect();
@@ -1930,7 +1932,11 @@ mod tests {
                     format!("{chevron} {} agents{counted}", counts.agents)
                 }
                 Item::Settled(line) => {
-                    let chevron = if line.open { "⌄" } else { "›" };
+                    let chevron = match line.fold {
+                        Fold::Open => "⌄",
+                        Fold::Closed => "›",
+                        Fold::Showing => "•",
+                    };
                     format!("{chevron} {} settled", line.count)
                 }
                 Item::LeadDone(line) => {

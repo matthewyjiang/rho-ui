@@ -201,25 +201,29 @@ impl SidebarView {
 
     /// "› 12 settled": the line over the sessions of an active family
     /// settled or snoozed on their own ([`SettledLine`]), indented as they
-    /// are. A click shows them under it, or hides them.
+    /// are. A click shows them under it, or hides them, unless the session
+    /// on screen is one of them, which holds it open and leaves out the
+    /// chevron.
     pub(super) fn render_settled(&self, line: SettledLine, cx: &Context<'_, Self>) -> AnyElement {
         let starter = self.list.row_at(line.starter);
-        let chevron = if line.open {
-            IconName::ChevronDown
-        } else {
-            IconName::ChevronRight
+        let chevron = match line.fold {
+            Fold::Open => Some(IconName::ChevronDown),
+            Fold::Closed => Some(IconName::ChevronRight),
+            Fold::Showing => None,
         };
         let label = format!("{} settled", line.count);
         let key = starter.id.clone();
-        let line = nested_line(
+        let settled = nested_line(
             SharedString::from(format!("{}-settled", starter.element_id)),
             label.clone(),
-            Some(chevron),
+            chevron,
             cx,
         )
-        .on_click(cx.listener(move |this, _, _, cx| this.toggle_settled(&key, cx)))
+        .when(line.fold != Fold::Showing, |this| {
+            this.on_click(cx.listener(move |this, _, _, cx| this.toggle_settled(&key, cx)))
+        })
         .child(label);
-        nested_slot(line)
+        nested_slot(settled)
     }
 }
 
