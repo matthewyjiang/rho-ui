@@ -28,9 +28,10 @@ fn machine(name: &str) -> FakeDaemon {
     fake
 }
 
-fn asleep() -> LinkState {
+/// Asleep since `since`, in Unix seconds.
+fn asleep(since: u64) -> LinkState {
     LinkState::Asleep {
-        since: two_hours_ago(),
+        since,
         reason: AwayReason::Sleep,
     }
 }
@@ -98,7 +99,9 @@ fn revoking_a_device_everywhere_waits_for_a_machine_asleep() {
     let (mac, lab) = (machine("mac"), machine("lab-gpu-1"));
     local.link_with(&mac);
     local.link_with(&lab);
-    local.set_link(&mac, &asleep(), None);
+    // Read once: the row names the minute it went to sleep.
+    let slept = two_hours_ago();
+    local.set_link(&mac, &asleep(slept), None);
     redeem_as(
         &bridge.pairing_code(bridge.address().as_str(), "workstation"),
         "iPhone",
@@ -126,8 +129,7 @@ fn revoking_a_device_everywhere_waits_for_a_machine_asleep() {
 
     let pending = "revoke-pending-local=iPhone";
     let mac_owes = SharedString::from(format!("machine-owes-{}", mac.daemon_id()));
-    let since =
-        crate::time::day_of(web_time::UNIX_EPOCH + web_time::Duration::from_secs(two_hours_ago()));
+    let since = crate::time::day_of(web_time::UNIX_EPOCH + web_time::Duration::from_secs(slept));
     let expected = format!(
         "iPhone: Revoked on workstation and lab-gpu-1 · pending on mac (asleep since {since})"
     );
@@ -173,7 +175,7 @@ fn a_revoke_a_machine_was_unlinked_before_making_stays_until_dismissed() {
     let bridge = FakeBridge::set_up(&local, TOKEN);
     let nas = machine("nas");
     local.link_with(&nas);
-    local.set_link(&nas, &asleep(), None);
+    local.set_link(&nas, &asleep(two_hours_ago()), None);
     redeem_as(
         &bridge.pairing_code(bridge.address().as_str(), "workstation"),
         "iPhone",
@@ -281,7 +283,7 @@ fn removing_a_machine_everywhere_waits_for_a_machine_asleep() {
     local.link_with(&nas);
     local.link_with(&lab);
     nas.link_with(&lab);
-    local.set_link(&lab, &asleep(), None);
+    local.set_link(&lab, &asleep(two_hours_ago()), None);
     let mut ui = open_machines(
         "remove-everywhere",
         &local,
@@ -343,7 +345,7 @@ fn a_new_machine_links_with_every_machine_another_is_linked_with() {
     for other in [&mac, &lab, &vps] {
         local.link_with(other);
     }
-    local.set_link(&lab, &asleep(), None);
+    local.set_link(&lab, &asleep(two_hours_ago()), None);
     let mut ui = open_machines(
         "machine-join",
         &local,
