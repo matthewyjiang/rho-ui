@@ -1,6 +1,7 @@
-//! A session's draft's picker: its project window, over the New session
-//! page, and the quiet controls under the page's composer, the machine and
-//! the checkout. A lead's draft has its own ([`super::lead`]).
+//! The project window, over the draft's page, and the quiet controls under
+//! the page's composer, the machine and the checkout. A lead's draft's
+//! window checks its picks ([`super::lead`]); the rest of this is a
+//! session's draft's.
 //!
 //! The window lists, on one line each, every checkout on the draft's
 //! machine while that machine takes drafts, and each other project once:
@@ -134,14 +135,17 @@ impl ProjectPicker {
 
     /// The window's content: the search and the projects, then No project
     /// and Add project…, which stay in sight however long the list, with
-    /// Space's hint, or once projects are checked, Start in them. The list
-    /// is as tall as its matches, up to [`WINDOW_ROWS`].
+    /// Space's hint, or once projects are checked, Start in them. A lead's
+    /// draft has no No project, as a lead always works in its own folder,
+    /// and says how many it picked instead. The list is as tall as its
+    /// matches, up to [`WINDOW_ROWS`].
     pub(super) fn render_window(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
         let rem = window.rem_size();
+        let lead = self.list.read(cx).delegate().lead().is_some();
         let rows = self.list.read(cx).delegate().rows.len();
         let rows = f32::from(u8::try_from(rows).unwrap_or(u8::MAX).clamp(1, WINDOW_ROWS));
         v_flex()
@@ -165,7 +169,9 @@ impl ProjectPicker {
                 ),
             )
             .child(Separator::horizontal())
-            .child(div().px_1().pt_1().child(self.render_no_project(cx)))
+            .when(!lead, |this| {
+                this.child(div().px_1().pt_1().child(self.render_no_project(cx)))
+            })
             .child(
                 h_flex()
                     .px_2()
@@ -173,7 +179,13 @@ impl ProjectPicker {
                     .justify_between()
                     .gap(space::SIBLING)
                     .child(self.render_add(cx))
-                    .child(self.render_start(window, cx)),
+                    .map(|this| {
+                        if lead {
+                            this.child(self.render_count(cx))
+                        } else {
+                            this.child(self.render_start(window, cx))
+                        }
+                    }),
             )
     }
 
@@ -236,13 +248,18 @@ impl ProjectPicker {
     }
 
     /// Checks the project at `ix`, or unchecks it. The first checked is
-    /// where the session starts; the others must be on its machine.
+    /// where the session starts; the others must be on its machine. In a
+    /// lead's draft, picks it or unpicks it.
     pub(super) fn toggle_check(
         &mut self,
         ix: usize,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.list.read(cx).delegate().lead().is_some() {
+            self.change_picks(window, cx, |picks, landing, _| picks.toggle(ix, landing));
+            return;
+        }
         self.relist(window, cx, |list, cx| {
             if let Some(at) = list.checks.iter().position(|&checked| checked == ix) {
                 list.checks.remove(at);
@@ -569,22 +586,25 @@ impl ProjectList {
             .flatten()
             .map(|source| (source, self.machines.read(cx).label(self.machine())));
         let picker = self.picker.clone();
-        // With projects checked, each row has its checkbox, and one that
-        // can't join them is dimmed. Else the row is checked for assistive
-        // technology and tests only; the window shows the draft's own
-        // project by putting the keyboard on it.
-        let checking = !self.checks.is_empty();
-        let is_checked = if checking {
-            self.checks.contains(&ix)
-        } else {
-            self.checked == Some(ix)
+        // In a lead's draft, or with projects checked, each row has its
+        // checkbox, and one that can't join them is dimmed. Else the row is
+        // checked for assistive technology and tests only; the window shows
+        // the draft's own project by putting the keyboard on it.
+        let landing = self.landing(cx);
+        let checking = landing.is_some() || !self.checks.is_empty();
+        let is_checked = match &landing {
+            Some(landing) => landing.reaches(ix),
+            None if checking => self.checks.contains(&ix),
+            None => self.checked == Some(ix),
         };
         let toggled = if is_checked {
             Toggled::True
         } else {
             Toggled::False
         };
-        let pickable = takes && (!checking || is_checked || self.checkable(ix, cx));
+        // A lead's rows are all on its machine, which it may wait for.
+        let pickable =
+            landing.is_some() || (takes && (!checking || is_checked || self.checkable(ix, cx)));
         let badge = Badge::new(workspace.mark(), rems(LINE_TILE_REMS)).into_any_element();
         let tile = if checking {
             let view = self.picker.clone();
@@ -648,7 +668,12 @@ impl ProjectList {
     /// Another machine's tag on a row, `machine-tag-<machine>`: its icon
     /// and label, then its moon while it sleeps, or "can't reach" while
     /// rho-ui can't reach it otherwise.
-    fn machine_tag(&self, machine: &MachineId, presence: Presence, cx: &App) -> AnyElement {
+    pub(super) fn machine_tag(
+        &self,
+        machine: &MachineId,
+        presence: Presence,
+        cx: &App,
+    ) -> AnyElement {
         let machines = self.machines.read(cx);
         let label = machines.label(machine);
         let asleep = presence.is_asleep();

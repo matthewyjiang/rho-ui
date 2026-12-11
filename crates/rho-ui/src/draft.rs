@@ -460,21 +460,13 @@ impl DraftView {
         self.picker.read(cx).checkout(cx)
     }
 
-    /// Puts the keyboard in a lead's draft's project search, as a click
-    /// there does, for UI tests.
-    #[cfg(test)]
-    pub(crate) fn focus_picker(&self, window: &mut Window, cx: &mut App) {
-        self.picker
-            .update(cx, |picker, cx| picker.focus(window, cx));
-    }
-
     /// The project row the keyboard is on, for UI tests.
     #[cfg(test)]
     pub(crate) fn selected_project(&self, cx: &App) -> Option<String> {
         self.picker.read(cx).selected_row(cx)
     }
 
-    /// Opens the project window over a session's draft, as New session
+    /// Opens the project window over the draft, as New session, New lead
     /// and the title bar's project do. Closing it gives the keyboard to the
     /// composer, for the message.
     pub(crate) fn choose_project(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1052,15 +1044,9 @@ impl Render for DraftView {
                 )
                 .into_any_element()
         });
-        let above: Vec<AnyElement> = error.into_iter().chain(sign_in).collect();
-        if self.kind == Kind::Lead {
-            if let Some(settings) = &settings {
-                composer = composer
-                    .leading(SessionSettings::render_mode(settings, cx))
-                    .trailing(SessionSettings::render_panel_button(settings, cx));
-            }
-            return self.render_lead(composer, above, cx).into_any_element();
-        }
+        let missing =
+            ProjectPicker::missing_warning(&self.picker, cx).map(IntoElement::into_any_element);
+        let above: Vec<AnyElement> = error.into_iter().chain(sign_in).chain(missing).collect();
         if let Some(settings) = &settings {
             composer = composer.trailing(SessionSettings::render_panel_button(settings, cx));
         }
@@ -1070,8 +1056,9 @@ impl Render for DraftView {
 }
 
 impl DraftView {
-    /// A session's draft: the question over the composer, with its way out
-    /// under it, mid-page, and the quiet row under the composer.
+    /// The draft's page: the question over the composer, with its way out
+    /// under it, mid-page, and the quiet row under the composer. A lead's
+    /// question names its picks.
     fn render_page(
         &self,
         composer: Composer,
@@ -1084,10 +1071,20 @@ impl DraftView {
         let workspaces = self.workspaces.read(cx);
         let added = added.iter().map(|&ix| workspaces.get(ix));
         let users = self.picker.read(cx).projects().read(cx);
-        let projects = session_projects(Kind::Session, own, added, Some(users));
-        let in_project = self.picker.read(cx).in_project(cx);
+        let (projects, in_project, title) = match self.kind {
+            Kind::Session => (
+                session_projects(Kind::Session, own, added, Some(users)),
+                self.picker.read(cx).in_project(cx),
+                NEW_SESSION,
+            ),
+            Kind::Lead => {
+                let picked = session_projects(Kind::Lead, None, added, None);
+                let any = !picked.is_empty();
+                (picked, any, NEW_LEAD)
+            }
+        };
         let view = cx.entity().downgrade();
-        let mut title_bar = TitleBar::new(&projects, NEW_SESSION);
+        let mut title_bar = TitleBar::new(&projects, title);
         if self.picker.read(cx).has_projects(cx) {
             title_bar = title_bar.on_change_project(move |window, cx| {
                 let _ = view.update(cx, |draft, cx| draft.choose_project(window, cx));
@@ -1162,11 +1159,20 @@ impl DraftView {
 
     /// The way out under the page's question: to No project from a
     /// project, back to the project window from none, or with no project
-    /// at all yet, Add a project….
+    /// at all yet, Add a project…. A lead's draft clears its picks instead
+    /// of going to No project.
     fn way_out(&self, cx: &mut Context<'_, Self>) -> Button {
         let muted = cx.theme().muted_foreground;
         let has_projects = self.picker.read(cx).has_projects(cx);
-        if self.picker.read(cx).in_project(cx) {
+        let picked = !self.added_indices(cx).is_empty();
+        if self.kind == Kind::Lead && picked {
+            Button::new("draft-no-project")
+                .label("or start without projects")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.picker
+                        .update(cx, |picker, cx| picker.clear_picks(window, cx));
+                }))
+        } else if self.kind == Kind::Session && self.picker.read(cx).in_project(cx) {
             Button::new("draft-no-project")
                 .label("or start without a project")
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1174,8 +1180,12 @@ impl DraftView {
                     this.move_to(pick, Vec::new(), window, cx);
                 }))
         } else if has_projects {
+            let label = match self.kind {
+                Kind::Session => "or pick a project",
+                Kind::Lead => "or pick projects",
+            };
             Button::new("draft-pick-project")
-                .label("or pick a project")
+                .label(label)
                 .on_click(cx.listener(|this, _, window, cx| this.choose_project(window, cx)))
         } else {
             Button::new("draft-add-project")
@@ -1188,56 +1198,6 @@ impl DraftView {
         }
         .custom(quiet(cx))
         .xsmall()
-    }
-
-    /// A lead's draft: the picker of the projects it works in, centered
-    /// over the composer.
-    fn render_lead(
-        &self,
-        composer: Composer,
-        above: Vec<AnyElement>,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
-        let lead_projects = self.added_indices(cx);
-        let workspaces = self.workspaces.read(cx);
-        let picked = lead_projects.iter().map(|&ix| workspaces.get(ix));
-        let projects = session_projects(Kind::Lead, None, picked, None);
-        let title_bar = TitleBar::new(&projects, NEW_LEAD);
-        v_flex()
-            .id("draft-view")
-            .test_support()
-            .track_focus(&self.focus_handle)
-            .size_full()
-            .child(title_bar)
-            .child(
-                // The project list, centered in the space above the
-                // composer, at its width.
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .justify_center()
-                    .w_full()
-                    .p_4()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(CONTENT_WIDTH)
-                            .mx_auto()
-                            .child(self.picker.clone()),
-                    ),
-            )
-            .child(
-                v_flex().flex_shrink_0().w_full().px_4().pb_3().child(
-                    v_flex()
-                        .w_full()
-                        .max_w(CONTENT_WIDTH)
-                        .mx_auto()
-                        .gap(space::SIBLING)
-                        .children(above)
-                        .children(ProjectPicker::missing_warning(&self.picker, cx))
-                        .child(composer),
-                ),
-            )
     }
 }
 

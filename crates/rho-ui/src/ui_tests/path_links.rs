@@ -194,14 +194,16 @@ fn a_leads_paths_link_to_files_in_its_projects() {
     ui.wait_until("the sidebar", |window, _, _| is_visible(window, "new-lead"));
     ui.click("new-lead");
     let row: &'static str = format!("project-{}:{}", MachineId::local(), api.display()).leak();
-    ui.wait_until("the lead's draft", move |window, _, _| {
-        is_visible(window, row)
-    });
+    ui.wait_until(
+        "the lead's draft, its project window open",
+        move |window, _, _| is_visible(window, row),
+    );
     ui.click(row);
     ui.wait_until("api picked", |window, _, _| {
         let names = window.try_find("title-project-names");
         names.is_some_and(|names| names.label() == Some("api"))
     });
+    super::close_project_window(&mut ui);
     let app = ui.app.clone();
     ui.act(|window, cx| {
         let draft = app.read(cx).draft().expect("the lead's draft");

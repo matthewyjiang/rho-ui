@@ -609,10 +609,7 @@ fn space_checks_several_projects_for_one_session() {
         let draft = app.read(cx).draft().expect("the draft");
         draft.read(cx).session_key().expect("its session").id
     });
-    assert_eq!(
-        ui.fake().added_dirs(session.as_str()),
-        Some(vec![b])
-    );
+    assert_eq!(ui.fake().added_dirs(session.as_str()), Some(vec![b]));
     assert_eq!(
         ui.label("draft-headline").as_deref(),
         Some("What should we build in a and b?")

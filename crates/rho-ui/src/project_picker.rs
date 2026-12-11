@@ -31,14 +31,14 @@
 //! date each folder, and its repository says which project it is in, so a
 //! session in a worktree counts for its project.
 //!
-//! A lead's draft has a picker of its own ([`ProjectPicker::for_lead`]),
-//! drawn in the draft itself rather than in a window, which checks any
-//! number of projects for the lead to work in, on the machine the lead will
-//! run on (see [`lead`]): its footer chooses the machine; no No project, as a lead
-//! always works in its own folder, and no checkout choice. Switching
-//! machines moves each pick to its project's checkout on the new one; a
-//! pick it lacks stays checked in amber, which the lead doesn't get, with
-//! its project's clone offered.
+//! A lead's draft's picker ([`ProjectPicker::for_lead`]) uses the same
+//! window, where every row checks: any number of projects for the lead to
+//! work in, on the machine the lead will run on (see [`lead`]), which the
+//! page's machine control chooses. It has no No project, as a lead always
+//! works in its own folder, and no checkout choice. Switching machines
+//! moves each pick to its project's checkout on the new one; a pick it
+//! lacks stays checked in amber, which the lead doesn't get, with its
+//! project's clone offered.
 
 mod lead;
 mod session;
@@ -51,23 +51,21 @@ use std::{
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     label::Label,
-    list::{List, ListDelegate, ListEvent, ListItem, ListState},
-    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
+    list::{ListDelegate, ListEvent, ListItem, ListState},
+    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     notification::Notification,
-    separator::Separator,
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Side, Sizable as _,
     Size, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    accesskit::Toggled, div, px, rems, AnyElement, App, AppContext as _, BorrowAppContext as _,
-    Context, Div, Entity, EventEmitter, Focusable as _, Global, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+    div, px, rems, AnyElement, App, AppContext as _, BorrowAppContext as _, Context, Div, Entity,
+    EventEmitter, Focusable as _, Global, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, WeakEntity, Window,
 };
 
 use rho_ui_core::{Checkout, Kind};
@@ -117,17 +115,14 @@ const SEARCH_REMS: f32 = 2.;
 /// The border under the search field.
 #[expect(clippy::disallowed_methods, reason = "a border is a pixel")]
 const SEARCH_BORDER: Pixels = px(1.);
-/// A row's height: measured at 51.5 px with a 16 px rem (3.219 rem) and
-/// 64.5 px with a 20 px rem (3.225 rem), in the default font and Noto Sans.
-/// Both lists of the added directories' popover draw the same rows.
+/// A [`project_row`]'s height: measured at 51.5 px with a 16 px rem
+/// (3.219 rem) and 64.5 px with a 20 px rem (3.225 rem), in the default
+/// font and Noto Sans. Both lists of the added directories' popover draw
+/// them.
 pub(crate) const ROW_REMS: f32 = 3.22;
-/// Rows the list shows before it scrolls.
-const MAX_ROWS: u8 = 5;
 /// How faint a row is that can't be picked as it is: a project on a
 /// machine rho-ui can't reach, or elsewhere with no origin to clone.
 const UNAVAILABLE_OPACITY: f32 = 0.6;
-/// Rows the list keeps room for, so the empty state has space.
-const MIN_ROWS: u8 = 2;
 
 /// Where a draft's session starts, as its picker checks it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -403,34 +398,6 @@ impl ProjectPicker {
                 }
             })
             .collect()
-    }
-
-    /// In a lead's draft, with more than one machine, the button naming the
-    /// machine the lead runs on, with a menu to choose another. Each machine
-    /// has the mark of whether it is there, and one asleep or unreachable
-    /// says since when, dimmed: rho-ui starts a session through the
-    /// machine's own daemon, so it can't on one it can't reach. Each says
-    /// how many of the picks it holds.
-    fn render_machine(&self, cx: &mut Context<'_, Self>) -> Option<impl IntoElement> {
-        let list = self.list.read(cx).delegate();
-        let machines = list.machines.read(cx);
-        if !machines.several() {
-            return None;
-        }
-        let current = list.machine().clone();
-        let choices = self.machine_choices(|_| true, cx);
-        let view = cx.entity().downgrade();
-        Some(
-            Button::new("project-machine")
-                .ghost()
-                .with_size(TOOL)
-                .flex_shrink_0()
-                .icon(Icon::new(machines.icon(&current)).text_color(cx.theme().muted_foreground))
-                .label(machines.label(&current))
-                .accessibility_label("Machine")
-                .dropdown_caret(true)
-                .dropdown_menu(move |menu, _, _| machine_menu(menu, &choices, &current, &view)),
-        )
     }
 
     /// Runs the session on `machine`: moves the draft to its project's
@@ -1016,67 +983,10 @@ fn with_remove(menu: PopupMenu, projects: &Entity<Projects>, root: &Place, cx: &
 }
 
 impl Render for ProjectPicker {
-    /// A session's draft's picker draws in its project window; a lead's,
-    /// in the draft.
+    /// The project window's content, which the picker draws as the
+    /// window's.
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        match self.kind(cx) {
-            Kind::Session => self.render_window(window, cx).into_any_element(),
-            Kind::Lead => self.render_inline(window, cx).into_any_element(),
-        }
-    }
-}
-
-impl ProjectPicker {
-    /// A lead's draft's picker, in the draft: its projects, then the
-    /// machine, Add project…, and how many the lead reaches.
-    fn render_inline(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
-        let rem = window.rem_size();
-        // Sized by every project, not the matches, so it holds still while
-        // the search narrows it; browsing folders can grow it.
-        let list = self.list.read(cx).delegate();
-        let total = list.listed.max(list.rows.len());
-        let rows = f32::from(
-            u8::try_from(total)
-                .unwrap_or(u8::MAX)
-                .clamp(MIN_ROWS, MAX_ROWS),
-        );
-        let title = h_flex().text_sm().child("Projects this lead works in");
-        let trailing = self.render_count(cx);
-        GroupBox::new()
-            .id("project-picker")
-            .outline()
-            .title(title)
-            .content_style(gpui_kit::StyleRefinement::default().p_1().gap_1())
-            .child(
-                // Kit's list scrolls in a fixed height, which holds whole
-                // rows so none shows cut off; it can give some up to a
-                // short window.
-                v_flex()
-                    .h(rem * (SEARCH_REMS + rows * ROW_REMS) + SEARCH_BORDER)
-                    .min_h(rem * (SEARCH_REMS + ROW_REMS) + SEARCH_BORDER)
-                    .flex_shrink(1.)
-                    .child(
-                        List::new(&self.list).search_placeholder("Search projects or type a path"),
-                    ),
-            )
-            .child(Separator::horizontal())
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap(space::SIBLING)
-                    .child(
-                        h_flex()
-                            .gap(space::SIBLING)
-                            .min_w_0()
-                            .children(self.render_machine(cx))
-                            .child(self.render_add(cx)),
-                    )
-                    .child(trailing),
-            )
+        self.render_window(window, cx)
     }
 }
 
@@ -1448,15 +1358,11 @@ impl ProjectList {
         self.machines.read(cx).presence(machine, daemon.as_ref())
     }
 
-    /// A row for a folder or repository the search names: one line in a
-    /// session's draft's window, as its projects are; two in a lead's.
-    fn folder_row(&self, icon: Icon, name: SharedString, path: SharedString, cx: &App) -> Div {
-        if self.lead().is_none() {
-            let tile = folder_tile(icon, LINE_TILE_REMS, cx).into_any_element();
-            return line(tile, name, path, cx);
-        }
-        let tile = folder_tile(icon, TILE_REMS, cx).into_any_element();
-        row(tile, name, div().truncate().child(path), cx)
+    /// A row for a folder or repository the search names: one line, as a
+    /// project's is.
+    fn folder_row(icon: Icon, name: SharedString, path: SharedString, cx: &App) -> Div {
+        let tile = folder_tile(icon, LINE_TILE_REMS, cx).into_any_element();
+        line(tile, name, path, cx)
     }
 
     /// Keeps which project's row is under the mouse, for
@@ -1507,90 +1413,49 @@ impl ProjectList {
             .into_any_element()
     }
 
-    /// A project's row: one line in a session's draft's window; in a lead's
-    /// draft, two, with its pick's checkbox.
-    fn project_item(&self, ix: usize, cx: &mut Context<'_, ListState<Self>>) -> ListItem {
-        let Some(landing) = self.landing(cx) else {
-            return self.line_item(ix, cx);
-        };
-        let hover = Self::track_hover(ix, cx);
-        let workspace = self.workspaces.read(cx).get(ix);
-        let toggled = if landing.reaches(ix) {
-            Toggled::True
-        } else {
-            Toggled::False
-        };
-        let root = workspace.place().clone();
-        let trailing = self.age_or_remove(ix, &root, TOOL, cx);
-        let projects = self.projects.clone();
-        let mark = lead::checkbox(toggled, lead::Tone::Plain, cx);
-        ListItem::new(element_id(&root))
-            .accessibility_label(workspace.name.clone())
-            .aria_toggled(toggled)
-            .on_hover(hover)
-            .child(
-                project_row(workspace, cx)
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(trailing)
-                            .child(mark),
-                    )
-                    .context_menu(move |menu, _, cx| with_remove(menu, &projects, &root, cx)),
-            )
-    }
-
-    /// A project with no checkout on the draft's machine, under its name
-    /// the machine and path of its checkout `ix`: with Clone to its machine
-    /// for a repository with an origin, else dimmed.
+    /// A project with no checkout on the lead's draft's machine, on one
+    /// line: its checkout `ix` on another machine, which its tag names,
+    /// with Clone to the draft's machine for a repository with an origin,
+    /// else dimmed.
     fn elsewhere_item(&self, ix: usize, cx: &App) -> ListItem {
         let workspace = self.workspaces.read(cx).get(ix);
-        let machines = self.machines.read(cx);
-        let here = machines.label(self.machine());
+        let held = workspace.machine();
+        let here = self.machines.read(cx).label(self.machine());
         let trailing = match workspace.origin() {
             Some(origin) => self.clone_tag(origin, cx),
             None => div()
                 .flex_shrink_0()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
                 .child(format!("Not on {here}"))
                 .into_any_element(),
         };
+        let tag = self.machine_tag(held, self.presence(held, cx), cx);
         let (projects, root) = (self.projects.clone(), workspace.place().clone());
-        let path = h_flex()
-            .gap_1()
-            .min_w_0()
-            .child(
-                Icon::new(machines.icon(workspace.machine()))
-                    .xsmall()
-                    .flex_shrink_0(),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .child(machines.label(workspace.machine())),
-            )
-            .child(div().flex_shrink_0().child("·"))
-            .child(div().truncate().child(workspace.path.clone()));
+        // In the badges' column, after the checkboxes' room: it has none.
+        let tile = h_flex()
+            .gap(space::SIBLING)
+            .flex_shrink_0()
+            .child(div().size(rems(lead::CHECKBOX_REMS)))
+            .child(Badge::new(workspace.mark(), rems(LINE_TILE_REMS)))
+            .into_any_element();
         ListItem::new(elsewhere_id(workspace.place()))
             .accessibility_label(workspace.name.clone())
             .child(
-                row(
-                    Badge::new(workspace.mark(), rems(1.75)).into_any_element(),
-                    workspace.name.clone(),
-                    path,
-                    cx,
-                )
-                .when(workspace.origin().is_none(), |this| {
-                    this.opacity(UNAVAILABLE_OPACITY)
-                })
-                .child(trailing)
-                // Its machine may be gone from the settings, so it can be
-                // removed from here.
-                .context_menu(move |menu, _, cx| with_remove(menu, &projects, &root, cx)),
+                line(tile, workspace.name.clone(), workspace.path.clone(), cx)
+                    .when(workspace.origin().is_none(), |this| {
+                        this.opacity(UNAVAILABLE_OPACITY)
+                    })
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tag)
+                            .child(trailing),
+                    )
+                    // Its machine may be gone from the settings, so it can be
+                    // removed from here.
+                    .context_menu(move |menu, _, cx| with_remove(menu, &projects, &root, cx)),
             )
     }
 }
@@ -1697,7 +1562,7 @@ impl ListDelegate for ProjectList {
         let item = match self.rows.get(ix.row)? {
             Row::Add(folder) => ListItem::new("project-typed")
                 .accessibility_label(folder.shown.clone())
-                .child(self.folder_row(
+                .child(Self::folder_row(
                     Icon::new(IconName::Plus),
                     format!("Add {}", repo::folder_name(&folder.root.path)).into(),
                     folder.shown.clone(),
@@ -1705,13 +1570,13 @@ impl ListDelegate for ProjectList {
                 )),
             Row::Next(folder) => ListItem::new(next_id(&folder.root))
                 .accessibility_label(folder.shown.clone())
-                .child(self.folder_row(
+                .child(Self::folder_row(
                     Icon::new(IconName::Folder),
                     format!("{}/", repo::folder_name(&folder.root.path)).into(),
                     folder.shown.clone(),
                     cx,
                 )),
-            Row::Project(project) => self.project_item(*project, cx),
+            Row::Project(project) => self.line_item(*project, cx),
             Row::Elsewhere(project) => self.elsewhere_item(*project, cx),
             Row::Missing(pick) => self.missing_item(*pick, cx),
             Row::NoneHere => self.none_here_item(cx),
@@ -1720,7 +1585,7 @@ impl ListDelegate for ProjectList {
                 ListItem::new("project-clone-url")
                     .accessibility_label(format!("Clone {}", source.name))
                     .child(
-                        self.folder_row(
+                        Self::folder_row(
                             Icon::new(gpui_kit::assets::IconName::Download),
                             format!("Clone {}", source.name).into(),
                             source.url.clone().into(),
