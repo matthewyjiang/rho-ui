@@ -27,6 +27,7 @@ mod output;
 mod switch;
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -1202,6 +1203,8 @@ pub struct Session {
     engine: Engine,
     /// What the sessions it starts open with, as the daemon last said.
     started_defaults: Option<StartedSessionDefaults>,
+    /// The options its agent opens it with, as the daemon last said.
+    runtime_options: Option<BTreeMap<String, String>>,
     commands: Commands,
     /// The directories the session's tools reach besides its workspace.
     added_dirs: Vec<PathBuf>,
@@ -1339,6 +1342,7 @@ impl Session {
             agent: None,
             engine: Engine::default(),
             started_defaults: None,
+            runtime_options: None,
             commands: Commands::default(),
             added_dirs: Vec::new(),
             plan: Vec::new(),
@@ -1701,6 +1705,16 @@ impl Session {
     /// again whenever it changes; `None` until it has.
     pub fn started_session_defaults(&self) -> Option<&StartedSessionDefaults> {
         self.started_defaults.as_ref()
+    }
+
+    /// The options the agent of a session on another runtime than rho's
+    /// opens it with, such as Devin's `platform`, by id: every one, an
+    /// option left out keeping the agent's default. The daemon says them in
+    /// every replay, after its engine, and again when
+    /// [`crate::Daemon::set_runtime_options`] changes them; `None` until it
+    /// has, as for a session on rho's own loop, which has none.
+    pub fn runtime_options(&self) -> Option<&BTreeMap<String, String>> {
+        self.runtime_options.as_ref()
     }
 
     /// The auth profile the session's model runs on, once its settings
@@ -2225,6 +2239,7 @@ impl Session {
             | SessionEvent::Activity { .. }
             | SessionEvent::StartedSessionDefaults(_)
             | SessionEvent::Engine { .. }
+            | SessionEvent::RuntimeOptions { .. }
             | SessionEvent::Usage { .. }) => {
                 self.track_settings(event);
                 None
@@ -2258,7 +2273,7 @@ impl Session {
 
     /// Keeps what the session says of itself beside its transcript: its
     /// plan, options, title, agent, activity, the choice for the sessions
-    /// it starts, what runs it, and its usage.
+    /// it starts, what runs it and its agent's options, and its usage.
     fn track_settings(&mut self, event: SessionEvent) {
         match event {
             SessionEvent::Plan { entries } => {
@@ -2275,6 +2290,7 @@ impl Session {
                 engine,
                 capabilities,
             } => self.engine = Engine::from_wire(engine, &capabilities),
+            SessionEvent::RuntimeOptions { options } => self.runtime_options = Some(options),
             SessionEvent::Usage {
                 used_tokens,
                 window_tokens,

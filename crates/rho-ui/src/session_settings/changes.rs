@@ -10,9 +10,10 @@
 //! the switch, never to the model before it ([`Changes::choose_effort`]).
 //! A change to the sessions a session starts is answered without their
 //! choice, which comes later as a session event: until that event, a
-//! change the daemon took stays shown.
+//! change the daemon took stays shown. So is a change of the options of
+//! the session's agent, which its event says.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use rho_ui_core::{
     ModelChange, ModelRef, OptionChange, ReasoningLevel, SessionOptions, StartedSessionChange,
@@ -49,6 +50,9 @@ pub(super) struct Changes {
     /// Changes to them the daemon took, until the session's event brings
     /// a choice other than `started`.
     taken: Vec<StartedSessionChange>,
+    /// The options of the session's agent, as the session last heard, or
+    /// as a change the daemon took since set them.
+    runtime: Option<BTreeMap<String, String>>,
     /// The changes the daemon has yet to answer, oldest first: the first is
     /// on its way.
     pending: VecDeque<Change>,
@@ -82,11 +86,22 @@ impl Changes {
         true
     }
 
+    /// Takes the options of the session's agent the session heard;
+    /// `false` if it had already.
+    pub(super) fn sync_runtime(&mut self, options: Option<&BTreeMap<String, String>>) -> bool {
+        if self.runtime.as_ref() == options {
+            return false;
+        }
+        self.runtime = options.cloned();
+        true
+    }
+
     /// Queues `change`, unless it would show nothing new.
     pub(super) fn push(&mut self, change: Change) -> Push {
-        let before = (self.shown(), self.started_shown());
+        let shown = |this: &Self| (this.shown(), this.started_shown(), this.runtime_shown());
+        let before = shown(self);
         self.pending.push_back(change);
-        let push = if (self.shown(), self.started_shown()) == before {
+        let push = if shown(self) == before {
             self.pending.pop_back();
             Push::Nothing
         } else if self.pending.len() == 1 {
@@ -109,6 +124,9 @@ impl Changes {
     pub(super) fn answered(&mut self, answer: Answer) {
         match (self.pending.pop_front(), answer) {
             (Some(Change::Started(change)), Answer::Took) => self.taken.push(change),
+            (Some(Change::RuntimeOptions { options, .. }), Answer::Took) => {
+                self.runtime = Some(options);
+            }
             (Some(Change::Model(switch)), Answer::Took) if self.switch_target().is_none() => {
                 if let Some((_, level)) = self.effort.take_if(|(to, _)| to == switch.model()) {
                     self.pending
@@ -156,7 +174,7 @@ impl Changes {
         self.queued().or_else(|| {
             self.pending.iter().rev().find_map(|change| match change {
                 Change::Model(switch) => Some(switch.model()),
-                Change::Own(_) | Change::Started(_) => None,
+                Change::Own(_) | Change::Started(_) | Change::RuntimeOptions { .. } => None,
             })
         })
     }
@@ -234,7 +252,7 @@ impl Changes {
             let change = match change {
                 Change::Own(change) => change.clone(),
                 Change::Model(switch) => OptionChange::Model(switch.model().clone()),
-                Change::Started(_) => continue,
+                Change::Started(_) | Change::RuntimeOptions { .. } => continue,
             };
             if over(&change) {
                 shown.apply_change(&change);
@@ -249,12 +267,22 @@ impl Changes {
         let mut shown = self.started.clone()?;
         let pending = self.pending.iter().filter_map(|change| match change {
             Change::Started(change) => Some(change),
-            Change::Own(_) | Change::Model(_) => None,
+            Change::Own(_) | Change::Model(_) | Change::RuntimeOptions { .. } => None,
         });
         for change in self.taken.iter().chain(pending) {
             shown.apply_change(change);
         }
         Some(shown)
+    }
+
+    /// The options of the session's agent to show: the session's, or the
+    /// last change of them on its way.
+    pub(super) fn runtime_shown(&self) -> Option<BTreeMap<String, String>> {
+        let pending = self.pending.iter().rev().find_map(|change| match change {
+            Change::RuntimeOptions { options, .. } => Some(options),
+            Change::Own(_) | Change::Model(_) | Change::Started(_) => None,
+        });
+        pending.or(self.runtime.as_ref()).cloned()
     }
 }
 

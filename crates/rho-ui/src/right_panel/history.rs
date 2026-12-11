@@ -37,6 +37,7 @@ use rho_ui_core::{SessionTree, TreeNodeId, TreeRow, TreeRowContent, UntrackedEff
 
 use super::message;
 use crate::design::{space, Pill as _, TOOL};
+use crate::previews;
 use crate::session_view::{HistoryShown, Moves, SessionView};
 use crate::time::{now_unix, relative_age};
 use crate::transcript::{Marks, ModelLabels, Move, MoveKind};
@@ -301,8 +302,11 @@ impl HistorySurface {
             .map(|prompt| prompt.message.as_str().to_owned());
         let title = if open { whole(row) } else { None }.unwrap_or_else(|| {
             let view = self.view.upgrade();
-            let labels = view.as_ref().map(|view| view.read(cx).model_labels());
-            title(row, labels.unwrap_or(ModelLabels::new(None, &[])))
+            let labels = view.as_ref().map(|view| view.read(cx).model_labels(cx));
+            title(
+                row,
+                labels.unwrap_or(ModelLabels::new(None, &[], previews::previews(cx))),
+            )
         });
         let age = row
             .wire()

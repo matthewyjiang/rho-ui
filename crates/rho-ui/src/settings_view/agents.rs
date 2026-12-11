@@ -43,6 +43,7 @@ use super::{
     model_picker::{model_items, Listing, ModelPickers, Wanted},
     status_mark, Mark, SettingsView, CONTROL_REMS,
 };
+use crate::previews::{self, Previews};
 use crate::{
     configured::{AgentChange, AgentKey, Answer, ChangeState, Configured},
     machines::{MachineId, Place},
@@ -160,6 +161,7 @@ impl SettingsView {
             entity: &self.configured.configured,
             spot: &head.spot,
             shown: &shown,
+            previews: previews::previews(cx),
         }
         .groups(listed);
         head.items.push(new_agent);
@@ -307,6 +309,7 @@ struct Rows<'a> {
     entity: &'a Entity<Configured>,
     spot: &'a Spot,
     shown: &'a Shown<'a>,
+    previews: Previews,
 }
 
 impl Rows<'_> {
@@ -349,6 +352,7 @@ impl Rows<'_> {
         let row = row::Row {
             agent: shown,
             configured: self.entity.clone(),
+            previews: self.previews,
         };
         row::item(agent, row, state.as_ref(), picker, self.shown)
     }
@@ -401,7 +405,7 @@ fn unset_model(agent: &AgentInfo) -> &'static str {
 /// `agent`'s model, reasoning and runtime, as one line, where they say
 /// more than its picker does: a plugin's agent's picker shows only "Agent
 /// default" for the model its definition names.
-fn model_line(agent: &AgentInfo) -> Option<String> {
+fn model_line(agent: &AgentInfo, previews: Previews) -> Option<String> {
     let model = match (&agent.model_override, agent.access) {
         (None, AgentAccess::ModelOnly) => declared(&agent.model),
         // The picker shows it.
@@ -411,7 +415,7 @@ fn model_line(agent: &AgentInfo) -> Option<String> {
     };
     let reasoning = reasoning(agent).map(|level| format!("{level} reasoning"));
     let fast = agent.fast.then(|| "fast".to_owned());
-    let runtime = runtime_name(agent.runtime).map(|name| format!("Runs on {name}"));
+    let runtime = runtime_name(agent.runtime, previews).map(|name| format!("Runs on {name}"));
     let parts: Vec<String> = model
         .into_iter()
         .chain(reasoning)
@@ -442,10 +446,10 @@ fn declared(model: &AgentModel) -> Option<String> {
 }
 
 /// A runtime other than rho's own, by name.
-fn runtime_name(runtime: AgentRuntime) -> Option<&'static str> {
+fn runtime_name(runtime: AgentRuntime, previews: Previews) -> Option<SharedString> {
     match Runtime::from_wire(runtime) {
-        Some(runtime) => runtime.external().map(Runtime::label),
-        None => Some("another runtime"),
+        Some(runtime) => runtime.external().map(|runtime| previews.label(runtime)),
+        None => Some("another runtime".into()),
     }
 }
 

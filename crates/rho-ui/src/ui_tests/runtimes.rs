@@ -80,7 +80,9 @@ fn a_claude_code_model_starts_a_claude_code_session() {
             .all(|header| is_visible(window, header))
             && is_visible(window, "model-fake/small")
     });
-    assert!(ui.fake().runtime_lists() <= 2);
+    // The connection's, for its preview marks, the draft's, and at most
+    // the panel's.
+    assert!(ui.fake().runtime_lists() <= 3);
     // A second provider's models group under its name, as the machine's
     // setup lists it.
     ui.fake()
@@ -176,14 +178,24 @@ fn a_claude_code_model_starts_a_claude_code_session() {
     });
 }
 
+/// Sets rho's mode on the harness's machine to Plan, one Antigravity runs
+/// in, so a session opens on it.
+fn plan_mode(ui: &mut Harness) {
+    ui.fake().edit_agent_setting(
+        "general.permission_mode",
+        rho_ui_core::agent_settings::SettingValue::Text("plan".to_owned()),
+    );
+}
+
 /// Antigravity's models, as its last session offered them, list in a new
-/// session's picker under its name; picking one reopens the draft's
-/// session on Antigravity with that model. Its picker then lists agy's
+/// session's picker under its name; picking one, in Plan, reopens the
+/// draft's session on Antigravity with that model. Its picker then lists agy's
 /// models as its own, though the session offers only the one it runs, and
 /// another of them switches it.
 #[test]
 fn an_antigravity_model_starts_an_antigravity_session() {
     let mut ui = Harness::start("runtime-antigravity", Script::default());
+    plan_mode(&mut ui);
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
@@ -227,6 +239,7 @@ fn antigravity_models_appear_after_its_first_turn() {
         ..Script::default()
     };
     let mut ui = Harness::start("runtime-antigravity-first-turn", script);
+    plan_mode(&mut ui);
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
@@ -528,6 +541,7 @@ fn send_on(ui: &mut Harness, runtime: Runtime, prompt: &str) -> SharedString {
 #[test]
 fn a_session_shows_its_runtimes_mark() {
     let mut ui = Harness::start("runtime-mark", Script::default());
+    plan_mode(&mut ui);
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });

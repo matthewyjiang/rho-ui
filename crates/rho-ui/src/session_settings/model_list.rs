@@ -64,6 +64,7 @@ use super::{Availability, SessionSettings};
 use crate::design::{space, DISABLED_OPACITY, LIST_ROW, TOOL};
 use crate::logos;
 use crate::model_refresh::{sentence, ModelRefresh};
+use crate::previews;
 use crate::session_list::contains_ignore_case;
 
 /// Where a model list is, which says what it does with other runtimes.
@@ -638,7 +639,7 @@ fn search(sections: &[Section], query: &str) -> Vec<Section> {
         .filter_map(|section| {
             if section
                 .heading
-                .is_some_and(|heading| contains_ignore_case(heading.runtime.label(), query))
+                .is_some_and(|heading| contains_ignore_case(heading.runtime.name(), query))
             {
                 return Some(section.clone());
             }
@@ -994,7 +995,7 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
         .gap(space::SIBLING)
         .justify_between()
         .child(
-            Label::new(heading.runtime.label())
+            Label::new(previews::label(heading.runtime, cx))
                 .font_semibold()
                 .text_color(theme.foreground)
                 .when(dim, |label| label.opacity(0.6))
@@ -1004,9 +1005,11 @@ fn heading_item(heading: Heading, fold: Option<Fold>, cx: &App) -> ListItem {
     let id = format!("model-runtime-{}", runtime_id(heading.runtime));
     let row = match fold {
         Some(fold @ (Fold::Open { .. } | Fold::Folded { .. })) => {
-            fold_header(id, heading_name(heading), fold, cx)
+            fold_header(id, heading_name(heading, cx), fold, cx)
         }
-        Some(Fold::Searching) | None => label_row(id).accessibility_label(heading_name(heading)),
+        Some(Fold::Searching) | None => {
+            label_row(id).accessibility_label(heading_name(heading, cx))
+        }
     };
     row.child(lane(
         Some(
@@ -1031,11 +1034,11 @@ fn heading_note(state: HeadingState) -> Option<&'static str> {
 }
 
 /// What a heading reads as: its runtime's name, and its note.
-fn heading_name(heading: Heading) -> SharedString {
-    let runtime = heading.runtime.label();
+fn heading_name(heading: Heading, cx: &App) -> SharedString {
+    let runtime = previews::label(heading.runtime, cx);
     match heading_note(heading.state) {
         Some(note) => format!("{runtime} ({note})").into(),
-        None => runtime.into(),
+        None => runtime,
     }
 }
 

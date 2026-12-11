@@ -18,6 +18,12 @@
 //! session's directory is fixed when it opens, so a move lets the open
 //! session go and opens another in the new directory.
 //!
+//! A session's directory and runtime are fixed when it opens, so the draft
+//! opens another for a move, as [`DraftView::open_with`] says: it keeps the
+//! options of the runtime's agent picked in the draft (Devin's platform)
+//! while the runtime stays, and the mode the draft shows, which Devin, say,
+//! needs to be Bypass.
+//!
 //! The draft's own session always works in the checkout: it holds the
 //! settings while the user writes. A worktree is made only when the first
 //! message goes: the app then opens a session in a new worktree, gives it
@@ -41,6 +47,7 @@
 //! lead in a folder of its own, named from the message, the same way,
 //! reaching those projects; a pick its machine lacks stays out.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -58,8 +65,8 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{
-    Attached, Capability, Checkout, Daemon, DaemonError, Kind, ModelRef, Prompt, Runtime, Session,
-    SessionOptions, SessionUpdate, StartedSessionDefaults,
+    Attached, Capability, Checkout, Daemon, DaemonError, Kind, ModelRef, OpenWith, PermissionMode,
+    Prompt, Runtime, Session, SessionOptions, SessionUpdate, StartedSessionDefaults,
 };
 
 use crate::design::{problem_line, quiet, space, CONTENT_WIDTH};
@@ -188,6 +195,13 @@ pub(crate) struct DraftView {
     /// Why the runtime the draft moved to refused to open, to show once the
     /// session on its `fallback` opens.
     refused: Option<String>,
+    /// What the session the draft let go for a move was set to, for the
+    /// one opened in its place ([`Self::open_with`]).
+    kept: Kept,
+    /// The mode the machine's rho opens a session in when none is asked
+    /// for, as the last session the draft opened so said; `None` until one
+    /// has.
+    default_mode: Option<PermissionMode>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -312,6 +326,8 @@ impl DraftView {
             picked: None,
             fallback: None,
             refused: None,
+            kept: Kept::default(),
+            default_mode: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -553,6 +569,11 @@ impl DraftView {
         if cwd.machine != self.cwd.machine {
             self.set_runtime(Runtime::Rho, window, cx);
             self.picked = None;
+            self.default_mode = None;
+            // Another machine's rho opens in its own mode: what this one's
+            // session was set to stays here.
+            self.let_session_go(cx);
+            self.kept = Kept::default();
         }
         self.cwd = cwd;
         self.workspace = workspace;
@@ -564,14 +585,24 @@ impl DraftView {
     /// Lets the open session go, unfollowed and unsaved, and asks the app
     /// for one in the draft's directory.
     fn replace_session(&mut self, cx: &mut Context<'_, Self>) {
-        let_go(
-            std::mem::replace(&mut self.state, SessionState::Opening),
-            cx,
-        );
+        self.let_session_go(cx);
         self.error = None;
         self.refused = None;
         self.reopen(cx);
         cx.notify();
+    }
+
+    /// Lets the open session go, unfollowed and unsaved, keeping what it
+    /// was set to for the session opened in its place: every way the
+    /// draft's session ends but its start goes through here.
+    fn let_session_go(&mut self, cx: &mut Context<'_, Self>) {
+        if let SessionState::Open { settings, .. } = &self.state {
+            self.kept = Kept::of(settings.read(cx));
+        }
+        let_go(
+            std::mem::replace(&mut self.state, SessionState::Opening),
+            cx,
+        );
     }
 
     /// The draft's directory, and which of its requests to open a session
@@ -598,10 +629,7 @@ impl DraftView {
     /// draft's session and any worktree start under way. The message and a
     /// send waiting on it stay; the app asks for a session again.
     pub(crate) fn disconnected(&mut self, cx: &mut Context<'_, Self>) {
-        let_go(
-            std::mem::replace(&mut self.state, SessionState::Opening),
-            cx,
-        );
+        self.let_session_go(cx);
         self.launching = false;
         self.error = None;
         cx.notify();
@@ -621,6 +649,33 @@ impl DraftView {
     /// discards it.
     pub(crate) fn awaits(&self, request: u64) -> bool {
         request == self.request && matches!(self.state, SessionState::Opening)
+    }
+
+    /// What a session the app opens for the draft opens with: the draft's
+    /// runtime, with the options of its agent the draft's session has, or
+    /// had before a move, while that ran on the same runtime, and the mode
+    /// the draft shows where it isn't the one the machine's rho opens a
+    /// session in anyway: rho keeps a mode asked for as the session's own,
+    /// which no later change to its config moves. A runtime that can't run
+    /// the mode, as Devin runs only in Bypass, refuses the open.
+    pub(crate) fn open_with(&self, cx: &App) -> OpenWith {
+        let shown = match &self.state {
+            SessionState::Open { settings, .. } => Kept::of(settings.read(cx)),
+            SessionState::Opening | SessionState::Failed | SessionState::Started => {
+                self.kept.clone()
+            }
+        };
+        let mode = shown.mode.filter(|mode| Some(*mode) != self.default_mode);
+        let runtime_options = if shown.runtime == self.runtime {
+            shown.runtime_options
+        } else {
+            BTreeMap::new()
+        };
+        OpenWith {
+            runtime: self.runtime,
+            mode,
+            runtime_options,
+        }
     }
 
     /// Asks the app for a session in the draft's directory.
@@ -643,6 +698,12 @@ impl DraftView {
         if dir != self.cwd.path {
             self.cwd.path = dir;
             self.workspace = Some(WorkspaceRef::new(&self.workspaces, &self.cwd, cx));
+        }
+        // One opened in no mode asked for says the machine's.
+        if self.open_with(cx).mode.is_none() {
+            if let Some(mode) = session.options().and_then(SessionOptions::permission_mode) {
+                self.default_mode = Some(mode.current());
+            }
         }
         // A lead runs as rho's lead agent, on rho's own loop.
         let scope = match self.kind {
@@ -722,6 +783,7 @@ impl DraftView {
 
     /// The session couldn't be opened. The text stays; Send tries again.
     pub(crate) fn fail(&mut self, error: String, cx: &mut Context<'_, Self>) {
+        self.let_session_go(cx);
         self.state = SessionState::Failed;
         self.queued = false;
         self.in_checkout = false;
@@ -947,6 +1009,28 @@ impl DraftView {
     }
 }
 
+/// What a draft's session was set to that a session opened in its place
+/// keeps ([`DraftView::open_with`]).
+#[derive(Clone, Debug, Default)]
+struct Kept {
+    /// What ran it.
+    runtime: Runtime,
+    /// The mode it showed.
+    mode: Option<PermissionMode>,
+    /// The options of its agent it had, the ones changing included.
+    runtime_options: BTreeMap<String, String>,
+}
+
+impl Kept {
+    fn of(settings: &SessionSettings) -> Self {
+        Self {
+            runtime: settings.runtime(),
+            mode: settings.shown_mode(),
+            runtime_options: settings.runtime_values().cloned().unwrap_or_default(),
+        }
+    }
+}
+
 /// Shows what the open `session` says in its `settings` and `composer`:
 /// its options, its runtime's limits, and its commands.
 fn show_open(
@@ -961,6 +1045,7 @@ fn show_open(
         settings.set_engine(session.engine(), window, cx);
         settings.set_agent(session.agent(), window, cx);
         settings.sync_started(session.started_session_defaults(), window, cx);
+        settings.sync_runtime_options(session.runtime_options(), window, cx);
     });
     let attach_refused = session
         .engine()

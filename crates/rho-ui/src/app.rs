@@ -67,6 +67,7 @@ mod side_chat;
 use attention::Attention;
 
 use crate::machines::RemoteMachine;
+use crate::previews;
 use crate::{
     attention::Notifier,
     auths::Auths,
@@ -931,6 +932,7 @@ impl RhoApp {
         });
         self.find_projects(machine, cx);
         self.find_scratch_root(machine, cx);
+        previews::learn(daemon.clone(), cx);
         let status = MachineStatus::Ready {
             version: info.version().to_owned().into(),
             pid: info.pid(),

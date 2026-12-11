@@ -125,7 +125,7 @@ impl AgentsSurface {
     fn render_agent(agent: &Agent, cx: &Context<'_, Self>) -> AnyElement {
         let row_id = SharedString::from(format!("agents-item-{}", agent.id));
         let ends = sidebar::ends_mark(&row_id, agent.child.role(), cx.theme()).into_any_element();
-        let marks = logos::runtime_mark(&row_id, agent.runtime, Size::XSmall, cx.theme())
+        let marks = logos::runtime_mark(&row_id, agent.runtime, Size::XSmall, cx)
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
@@ -271,7 +271,7 @@ impl AgentsSurface {
     ) -> AnyElement {
         let row_id = SharedString::from(format!("agents-item-{}", session.id));
         let state = sidebar::rollup_line(&row_id, rollup, cx.theme());
-        let marks = logos::runtime_mark(&row_id, session.runtime, Size::XSmall, cx.theme())
+        let marks = logos::runtime_mark(&row_id, session.runtime, Size::XSmall, cx)
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();

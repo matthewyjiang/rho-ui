@@ -4,7 +4,7 @@
 //! ```ignore
 //! let target = DaemonTarget::rho("rho").expect("a rho home");
 //! let (daemon, mut events) = Daemon::connect(target).await?;
-//! let mut session = Session::from_setup(daemon.new_session(&cwd, &[], Checkout::Local, Runtime::Rho).await?);
+//! let mut session = Session::from_setup(daemon.new_session(&cwd, &[], Checkout::Local, OpenWith::on(Runtime::Rho)).await?);
 //! session.attached(daemon.attach(session.id(), None).await?);
 //! let key = PromptKey::generate();
 //! session.turn_began(&daemon.prompt(session.id(), &"hello".into(), &key).await?);
@@ -22,7 +22,7 @@
 use std::process::Command;
 use std::{
     cmp::Reverse,
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -70,11 +70,11 @@ use crate::{
     input::{Answer, InputId},
     link::Link,
     options::{
-        ModelChoice, OptionChange, SessionOptions, StartedMode, StartedReasoning,
+        ModelChoice, OptionChange, PermissionMode, SessionOptions, StartedMode, StartedReasoning,
         StartedSessionChange, StartedSessionDefaults,
     },
     prompt::{mebibytes, Prompt},
-    runtime::{Runtime, RuntimeInfo},
+    runtime::{OptionsListed, Runtime, RuntimeInfo},
     server::{self, ServerTarget},
     session::{
         Attached, Checkout, Cursor, ModelChange, SessionSetup, SessionUpdate, SteerId, TurnId,
@@ -525,6 +525,32 @@ impl DaemonInfo {
     pub fn chooses_started_reasoning(&self) -> bool {
         self.features
             .contains(&DaemonFeature::StartedSessionReasoning)
+    }
+}
+
+/// What [`Daemon::new_session`] opens a session with besides its folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenWith {
+    /// What runs its turns.
+    pub runtime: Runtime,
+    /// The permission mode it opens in; `None`, the one rho's config or
+    /// its starter's choice gives it. rho saves one asked for as the
+    /// session's own, which no later change to the config moves, so ask
+    /// only for one that differs. A daemon before rho 3.19 ignores it.
+    pub mode: Option<PermissionMode>,
+    /// The options of the runtime's agent, by id, such as Devin's
+    /// `platform`; one left out keeps the agent's default.
+    pub runtime_options: BTreeMap<String, String>,
+}
+
+impl OpenWith {
+    /// On `runtime`, in the mode and with the options it opens with by
+    /// default.
+    pub fn on(runtime: Runtime) -> Self {
+        Self {
+            runtime,
+            ..Self::default()
+        }
     }
 }
 
@@ -1544,18 +1570,20 @@ impl Daemon {
     /// out, and its turns fail until a sign-in; see
     /// [`crate::Session::auth`].
     ///
-    /// On `runtime`: one other than rho's own loop runs that runtime's
-    /// built-in agent, with rho's prompt and tools, and only a daemon that
-    /// lists its runtimes ([`Self::list_runtimes`]) opens one. A runtime
-    /// this machine can't run may still open, and fail its first turn.
+    /// On `with`'s runtime: one other than rho's own loop runs that
+    /// runtime's built-in agent, with rho's prompt and tools, and only a
+    /// daemon that lists its runtimes ([`Self::list_runtimes`]) opens one.
+    /// A runtime this machine can't run may still open, and fail its first
+    /// turn. A mode or runtime options asked for that the daemon refuses,
+    /// as Devin refuses any mode but Bypass, fail the open.
     pub async fn new_session(
         &self,
         cwd: &Path,
         added_dirs: &[PathBuf],
         checkout: Checkout,
-        runtime: Runtime,
+        with: OpenWith,
     ) -> Result<SessionSetup, DaemonError> {
-        self.open_session(cwd, None, checkout, added_dirs, runtime)
+        self.open_session(cwd, None, checkout, added_dirs, with)
             .await
     }
 
@@ -1592,12 +1620,23 @@ impl Daemon {
         let params =
             rho_protocol::RuntimeListParams::new(ClientEnvironment::clone(&self.environment));
         match self.client.request::<methods::RuntimeList>(&params).await {
-            Ok(list) => Ok(Some(
-                list.runtimes
-                    .iter()
-                    .filter_map(RuntimeInfo::from_wire)
-                    .collect(),
-            )),
+            Ok(list) => {
+                let listed = if self
+                    .info()
+                    .features
+                    .contains(&DaemonFeature::PersonRuntimeOptions)
+                {
+                    OptionsListed::ForPeople
+                } else {
+                    OptionsListed::Every
+                };
+                Ok(Some(
+                    list.runtimes
+                        .iter()
+                        .filter_map(|info| RuntimeInfo::from_wire(info, listed))
+                        .collect(),
+                ))
+            }
             Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -1625,21 +1664,24 @@ impl Daemon {
             Some(LEAD_AGENT),
             Checkout::Local,
             added_dirs,
-            Runtime::Rho,
+            OpenWith::on(Runtime::Rho),
         )
         .await
     }
 
     /// Sends `rho/session/new` as `agent`, or the default agent with `None`,
-    /// for a session whose tools reach `added_dirs` besides `cwd`, on
-    /// `runtime`.
+    /// for a session whose tools reach `added_dirs` besides `cwd`, opened
+    /// `with` what it names. The mode goes only to a daemon that opens a
+    /// session in the one asked for, and the runtime's options only to one
+    /// that takes them, for another runtime than rho's: an earlier one
+    /// ignores them.
     async fn open_session(
         &self,
         cwd: &Path,
         agent: Option<&str>,
         checkout: Checkout,
         added_dirs: &[PathBuf],
-        runtime: Runtime,
+        with: OpenWith,
     ) -> Result<SessionSetup, DaemonError> {
         let params = SessionNewParams {
             cwd: cwd.to_path_buf(),
@@ -1653,16 +1695,28 @@ impl Daemon {
             grant: None,
             worktree: checkout == Checkout::NewWorktree,
         };
-        let response = match runtime.external() {
-            // A daemon before rho 3.10 reads no runtime and runs rho's own
-            // loop, so only another runtime goes as a query.
-            Some(runtime) => {
-                let query = SessionNewQuery::new(params.clone(), Some(runtime.to_wire()));
-                self.client
-                    .request::<methods::SessionNewQueried>(&query)
-                    .await?
-            }
-            None => self.client.request::<methods::SessionNew>(&params).await?,
+        let features = &self.info().features;
+        let mode = with
+            .mode
+            .filter(|_| features.contains(&DaemonFeature::NewSessionPermissionMode));
+        let runtime_options = match with.runtime.external() {
+            Some(_) if features.contains(&DaemonFeature::RuntimeOptions) => with.runtime_options,
+            _ => BTreeMap::new(),
+        };
+        // The plain request, unless there is another runtime or a mode to
+        // send: a daemon before rho 3.10 reads no query.
+        let response = if with.runtime.external().is_some() || mode.is_some() {
+            let mut query = SessionNewQuery::new(
+                params.clone(),
+                with.runtime.external().map(Runtime::to_wire),
+            );
+            query.permission_mode = mode.map(PermissionMode::to_wire);
+            query.runtime_options = runtime_options;
+            self.client
+                .request::<methods::SessionNewQueried>(&query)
+                .await?
+        } else {
+            self.client.request::<methods::SessionNew>(&params).await?
         };
         Ok(SessionSetup {
             id: response.session.into(),
@@ -2097,6 +2151,27 @@ impl Daemon {
         change: StartedSessionChange,
     ) -> Result<SessionOptions, DaemonError> {
         self.configure(id, change.into_wire()).await
+    }
+
+    /// Replaces the options session `id`'s agent opens it with, such as
+    /// Devin's platform, with `options`: every one the session has
+    /// ([`crate::Session::runtime_options`]), the one changed among them,
+    /// as an option left out goes back to the agent's default. Returns the
+    /// session's settings, which stay as they are; the session hears of its
+    /// options as an event.
+    ///
+    /// # Errors
+    ///
+    /// Fails, with rho's reason, once a turn's prompt reached the session's
+    /// agent ([`crate::Capability::RuntimeOptions`]), for an option the
+    /// agent doesn't offer, or if the connection is gone.
+    pub async fn set_runtime_options(
+        &self,
+        id: &SessionId,
+        options: BTreeMap<String, String>,
+    ) -> Result<SessionOptions, DaemonError> {
+        self.configure(id, SessionChange::RuntimeOptions { options })
+            .await
     }
 
     /// Gives session `id`, which has chosen nothing for the sessions it

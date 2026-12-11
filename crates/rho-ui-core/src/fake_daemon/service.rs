@@ -1,7 +1,7 @@
 //! The fake daemon's answer to each protocol method.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
@@ -288,6 +288,7 @@ pub(super) fn start_prompt(
     let date = state.next_date();
     let turn = state.next_turn();
     let holders = state.holders;
+    let runtimes = state.runtimes;
     let turn_id = turn.id.clone();
     let session = state.session(&params.session)?;
     if session.turn.is_some() {
@@ -313,6 +314,7 @@ pub(super) fn start_prompt(
         session.fail_at_once(turn, echo(&turn_id, params), outcome);
         return Ok(SessionPromptResponse { turn: turn_id });
     }
+    session.agent_takes_prompt(runtimes);
     if let Some((start, reply)) = starts_process(&prompt) {
         session.turn = Some(turn);
         session.state(JobState::Running);
@@ -327,17 +329,11 @@ pub(super) fn start_prompt(
         "/handoff" => Some(FakeSession::restart),
         "long" => Some(FakeSession::long),
         "flaky" => Some(FakeSession::flaky),
+        "figures" => Some(FakeSession::figures),
         _ => None,
     };
     if let Some(run) = scripted {
         run(session, turn, echo(&turn_id, params));
-        return Ok(SessionPromptResponse { turn: turn_id });
-    }
-    if prompt == "figures" {
-        session.turn = Some(turn);
-        session.state(JobState::Running);
-        session.publish(echo(&turn_id, params));
-        session.answer(&format!("m-{turn_id}"), FIGURES);
         return Ok(SessionPromptResponse { turn: turn_id });
     }
     if prompt == "cards" || prompt == "older cards" {
@@ -896,6 +892,7 @@ impl FakeSession {
                     options: self.settings.options(),
                 });
             }
+            SessionChange::RuntimeOptions { options } => return self.set_runtime_options(options),
             _ => {
                 return Err(RpcError::new(
                     ErrorCode::MethodNotFound,
@@ -935,6 +932,15 @@ impl Shown {
 }
 
 impl FakeSession {
+    /// Runs `turn` for "figures", from its `echo`: a reply of [`FIGURES`].
+    fn figures(&mut self, turn: Turn, echo: SessionEvent) {
+        let id = turn.id.clone();
+        self.turn = Some(turn);
+        self.state(JobState::Running);
+        self.publish(echo);
+        self.answer(&format!("m-{id}"), FIGURES);
+    }
+
     /// Runs `turn`, which calls the `ui` tool to show `shown`: the form's
     /// call stays in progress until an action comes; any other is done,
     /// and the turn answers at once.
@@ -986,13 +992,22 @@ pub(super) fn worktree_of(cwd: &Path, suffix: &str) -> SessionWorktree {
     }
 }
 
+/// What a `rho/session/new` query asks for besides its params.
+#[derive(Default)]
+struct Asked {
+    mode: Option<PermissionMode>,
+    runtime_options: BTreeMap<String, String>,
+}
+
 /// Opens "new-N" for `params`, as `rho/session/new` does, with its turns
 /// run by `engine`: rho's own loop, as the agent `params` names, or an
-/// agent's runtime, as its built-in agent.
+/// agent's runtime, as its built-in agent, in the mode and with the
+/// options `asked` names.
 fn open_session(
     state: &mut State,
     params: SessionNewParams,
     engine: AgentRuntime,
+    asked: Asked,
 ) -> Result<SessionNewResponse, RpcError> {
     if engine == AgentRuntime::Rho && state.config.value(CONVERSATION_MODEL).is_none() {
         return Err(RpcError::new(
@@ -1010,22 +1025,24 @@ fn open_session(
             format!("sign in to {KEY_AUTH} first"),
         ));
     }
-    // rho opens a session in the config's mode; the fake's open in Auto
-    // unless it says Bypass.
-    let bypass = matches!(
-        state.config.value("general.permission_mode"),
-        Some(SettingValue::Text(mode)) if mode == "bypass"
-    );
-    if engine == AgentRuntime::Devin && !bypass {
-        return Err(RpcError::new(
-            ErrorCode::SessionOpenFailed,
-            runtimes::DEVIN_NEEDS_BYPASS,
-        ));
+    // rho opens a session in the mode asked for, else the config's; the
+    // fake's config says Auto unless it names another.
+    let config = match state.config.value("general.permission_mode") {
+        Some(SettingValue::Text(mode)) => super::runtime_options::mode_named(&mode),
+        _ => None,
+    };
+    state.asked_mode = asked.mode;
+    let mode = (state.devin)
+        .opening_mode(asked.mode, config)
+        .unwrap_or(PermissionMode::Auto);
+    if let Some(why) = super::runtime_options::refuses_mode(engine, mode) {
+        return Err(RpcError::new(ErrorCode::SessionOpenFailed, why));
     }
     let secret_asks = super::SecretAsksShown::of(&params.setup);
     let mut settings = Settings::opened_with(params.setup.additional_directories)?;
-    if bypass {
-        settings.mode = PermissionMode::Bypass;
+    settings.mode = mode;
+    if engine != AgentRuntime::Rho {
+        settings.runtime_options = asked.runtime_options;
     }
     state.new_sessions += 1;
     state.new_session_environment = Some(params.environment.clone());
@@ -1181,6 +1198,9 @@ impl Service for Fake {
         if state.mcp_serve.is_some() {
             features.insert(DaemonFeature::McpStatus);
         }
+        if state.runtimes != RuntimeMethods::Absent {
+            state.devin.add_features(&mut features);
+        }
         features
     }
 
@@ -1205,7 +1225,12 @@ impl Service for Fake {
     }
 
     async fn new_session(&self, params: SessionNewParams) -> Result<SessionNewResponse, RpcError> {
-        open_session(&mut self.lock(), params, AgentRuntime::Rho)
+        open_session(
+            &mut self.lock(),
+            params,
+            AgentRuntime::Rho,
+            Asked::default(),
+        )
     }
 
     /// Opens the session on the runtime the query names, as rho #2158
@@ -1217,6 +1242,10 @@ impl Service for Fake {
     ) -> Result<SessionNewResponse, RpcError> {
         let mut state = self.lock();
         state.asked_runtime = query.runtime;
+        let asked = Asked {
+            mode: query.permission_mode,
+            runtime_options: query.runtime_options,
+        };
         let engine = match state.runtimes {
             RuntimeMethods::Listed | RuntimeMethods::BeforeSwitch => runtimes::opened_on(
                 query.runtime,
@@ -1226,7 +1255,7 @@ impl Service for Fake {
             // It reads no runtime, and runs rho's own loop.
             RuntimeMethods::Absent => AgentRuntime::Rho,
         };
-        open_session(&mut state, query.params, engine)
+        open_session(&mut state, query.params, engine, asked)
     }
 
     async fn fork_session(

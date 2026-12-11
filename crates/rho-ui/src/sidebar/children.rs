@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement,
+    div, relative, rems, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
 };
 use rho_ui_core::{Child, ChildRole, Runtime};
@@ -98,7 +98,7 @@ impl SidebarView {
                     this.text_color(theme.muted_foreground)
                 })
                 .child(SharedString::from(row.display_title()));
-            let marks = child_marks(&row.element_id, child, row.runtime, theme);
+            let marks = child_marks(&row.element_id, child, row.runtime, cx);
             let pr = self.prs.read(cx).mark(&row.id).map(|mark| {
                 div()
                     .id(SharedString::from(format!("{}-pr", row.element_id)))
@@ -288,8 +288,9 @@ pub(crate) fn child_marks(
     id: &str,
     child: &Child,
     runtime: Option<Runtime>,
-    theme: &Theme,
+    cx: &App,
 ) -> Vec<AnyElement> {
+    let theme = cx.theme();
     let label = child.label(runtime).map(|agent| {
         let label = SharedString::from(agent.to_owned());
         div()
@@ -304,8 +305,7 @@ pub(crate) fn child_marks(
     label
         .into_iter()
         .chain(
-            logos::runtime_mark(id, runtime, Size::XSmall, theme)
-                .map(IntoElement::into_any_element),
+            logos::runtime_mark(id, runtime, Size::XSmall, cx).map(IntoElement::into_any_element),
         )
         .map(|mark| {
             let muted = div().text_xs().text_color(theme.muted_foreground);

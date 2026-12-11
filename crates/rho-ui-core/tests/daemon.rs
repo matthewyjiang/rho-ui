@@ -21,12 +21,12 @@ use rho_ui_core::{
     BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, DevicePushRegisterParams,
     Entry, Form, Grant, GrantChange, HandoffState, Image, ImageFormat, JobActivity, LinkSide,
-    LoginOutcome, MeshError, ModelRef, NewSessionMark, OptionChange, Origin, PermissionMode,
-    Prompt, PromptKey, PullRequestError, PullRequestId, PushEnvironment, PushError, ReasoningLevel,
-    ReportError, RestartCost, RewoundConversation, RhoNotice, RunState, Runtime, Session,
-    SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId, SessionMark,
-    SessionSummary, StartedMode, StartedSessionChange, StartedSessionDefaults, SurfaceActionError,
-    ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict,
+    LoginOutcome, MeshError, ModelRef, NewSessionMark, OpenWith, OptionChange, Origin,
+    PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId, PushEnvironment, PushError,
+    ReasoningLevel, ReportError, RestartCost, RewoundConversation, RhoNotice, RunState, Runtime,
+    Session, SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId,
+    SessionMark, SessionSummary, StartedMode, StartedSessionChange, StartedSessionDefaults,
+    SurfaceActionError, ToolStatus, TreeError, TreeNodeId, Unsteered, VersionFix, WorktreeVerdict,
     MAX_PROMPT_ATTACHMENT_BYTES,
 };
 use rho_ui_core::{DaemonIdentity, LinkState};
@@ -247,7 +247,12 @@ fn agent_settings_follow_writes_and_refuse_stale_ones() {
 /// Opens a new session and follows it.
 async fn new_session(daemon: &Daemon) -> Session {
     let setup = daemon
-        .new_session(Path::new("/w/a"), &[], Checkout::Local, Runtime::Rho)
+        .new_session(
+            Path::new("/w/a"),
+            &[],
+            Checkout::Local,
+            OpenWith::on(Runtime::Rho),
+        )
         .await
         .expect("the fake opens a session");
     let mut session = Session::from_setup(setup);
@@ -595,7 +600,12 @@ fn a_session_takes_another_sessions_settings() {
             .await
             .expect("the fake takes plan mode");
         let setup = daemon
-            .new_session(Path::new("/w/a"), &[], Checkout::NewWorktree, Runtime::Rho)
+            .new_session(
+                Path::new("/w/a"),
+                &[],
+                Checkout::NewWorktree,
+                OpenWith::on(Runtime::Rho),
+            )
             .await
             .expect("the fake opens a session");
         let worktree = setup

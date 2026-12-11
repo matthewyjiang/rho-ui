@@ -57,6 +57,7 @@ mod pictures;
 mod plain;
 mod plan;
 mod pr_mark;
+mod previews;
 mod project_icon;
 mod project_picker;
 mod project_stack;

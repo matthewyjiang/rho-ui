@@ -79,12 +79,12 @@ pub use daemon::{
     LinkPath, LinkSide, LinkedWith, ListenRefusal, Location, MachineLink, McpEditError, McpLogin,
     McpLoginError, McpProbeError, McpSave, McpServe, McpServeClient, McpServeDelivery,
     McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
-    McpServeTransport, McpServeWebhook, MeshError, OutputError, PairedDevice, PendingUpgrade,
-    PluginError, PromptKey, PullRequestError, PushError, Report, ReportError, ReportedWorktree,
-    ResourceAttachment, RestartCost, RevokedEverywhere, RewindPreview, SearchHit, SearchPage,
-    SecretStep, SessionId, SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError,
-    TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT,
-    MAX_RESOURCE_TEXT_BYTES,
+    McpServeTransport, McpServeWebhook, MeshError, OpenWith, OutputError, PairedDevice,
+    PendingUpgrade, PluginError, PromptKey, PullRequestError, PushError, Report, ReportError,
+    ReportedWorktree, ResourceAttachment, RestartCost, RevokedEverywhere, RewindPreview, SearchHit,
+    SearchPage, SecretStep, SessionId, SessionListing, SessionMark, SessionSummary, Start,
+    SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, VouchSetting,
+    LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
@@ -276,7 +276,9 @@ pub use rho_protocol::{
 /// What [`Daemon::check_worktrees`] and [`Daemon::prune_worktrees`] report
 /// of each session worktree, as rho-protocol has it.
 pub use rho_protocol::{SessionWorktree, WorktreeVerdict};
-pub use runtime::{Capability, Engine, Runtime, RuntimeInfo, RuntimeModels};
+pub use runtime::{
+    Capability, Engine, Runtime, RuntimeInfo, RuntimeModels, RuntimeOption, RuntimeOptionValue,
+};
 pub use server::{ServerLink, ServerTarget};
 pub use session::{
     Attached, CallLink, Checkout, ChildCall, ChildResult, Compaction, ContextSize, Continuity,
