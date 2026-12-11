@@ -675,6 +675,122 @@ mod tests {
         assert_eq!(name.as_deref(), Some("node0"));
     }
 
+    /// A holder has no stored mark. Even without another listing, waking
+    /// one session changes both the shelf and which sessions move with it.
+    #[test]
+    fn a_holder_follows_its_sessions_as_they_wake() {
+        use crate::session_list::shelf::Shelf;
+        use crate::SessionMark;
+
+        let mut list = SessionList::default();
+        list.set_daemon(&workstation(), Some(&daemon(1)));
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        let holder = holder_key(&workstation(), "grok");
+        let first = on(&mac(), "w1");
+        let second = on(&mac(), "w2");
+        list.set_saved(
+            &mac(),
+            vec![
+                started_for_grok("w1", "Run", 20),
+                started_for_grok("w2", "Build", 15),
+            ],
+        );
+        list.set_remote(
+            &workstation(),
+            vec![held("w1", "Run", 20), held("w2", "Build", 15)],
+        );
+        list.set_mark(&first, SessionMark::Done { at: 21 });
+        list.set_mark(&second, SessionMark::Snoozed { until: 40 });
+        rebuild(&mut list, 38);
+        assert_eq!(list.count(Shelf::Snoozed), 1);
+        assert_eq!(list.family(&holder), std::slice::from_ref(&second));
+        list.set_mark(&first, SessionMark::Snoozed { until: 50 });
+        rebuild(&mut list, 39);
+        assert_eq!(list.family(&holder), [first.clone(), second.clone()]);
+        rebuild(&mut list, 40);
+        assert_eq!(list.count(Shelf::Active), 1);
+        assert_eq!(list.family(&holder), std::slice::from_ref(&second));
+        list.set_mark(&first, SessionMark::Done { at: 21 });
+        list.set_mark(&second, SessionMark::Done { at: 41 });
+        rebuild(&mut list, 41);
+        assert_eq!(list.count(Shelf::Settled), 1);
+        assert_eq!(list.family(&holder), [first.clone(), second]);
+
+        let resumed = SavedSession {
+            mark: Some(SessionMark::Done { at: 21 }),
+            ..started_for_grok("w1", "Run", 42)
+        };
+        let done = SavedSession {
+            mark: Some(SessionMark::Done { at: 41 }),
+            ..started_for_grok("w2", "Build", 15)
+        };
+        list.set_saved(&mac(), vec![resumed, done]);
+        rebuild(&mut list, 42);
+        assert_eq!(list.count(Shelf::Active), 1);
+        assert_eq!(list.family(&holder), [first]);
+        list.set_remote(&workstation(), Vec::new());
+        rebuild(&mut list, 43);
+        assert!(
+            list.family(&holder).is_empty(),
+            "no synthetic mark from a stale menu"
+        );
+    }
+
+    /// While a child is working its old settled mark must not pull another
+    /// settled child back into the fold. A finished subagent isn't a third
+    /// session to settle.
+    #[test]
+    fn only_running_jobs_keep_a_settled_holder_active() {
+        use crate::session_list::{shelf::Shelf, tests::job, JobSession};
+        use crate::{JobActivity, RunEnd, SessionMark};
+        use web_time::Instant;
+
+        let mut list = SessionList::default();
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        let first = on(&mac(), "w1");
+        let second = on(&mac(), "w2");
+        list.set_saved(
+            &mac(),
+            vec![
+                started_for_grok("w1", "Run", 20),
+                started_for_grok("w2", "Build", 15),
+            ],
+        );
+        list.set_remote(
+            &workstation(),
+            vec![held("w1", "Run", 20), held("w2", "Build", 15)],
+        );
+        for key in [&first, &second] {
+            list.set_mark(key, SessionMark::Done { at: 21 });
+        }
+        let agent = on(&mac(), "sub");
+        list.set_children(
+            &mac(),
+            [(agent.clone(), Child::subagent("explorer"))].into(),
+        );
+        let run = |activity| JobSession {
+            id: agent.clone(),
+            parent: Some(first.clone()),
+            ..job("sub", activity, None)
+        };
+        list.set_jobs(&mac(), vec![run(JobActivity::Working)], Instant::now(), 25);
+        rebuild(&mut list, 25);
+        assert_eq!(list.count(Shelf::Active), 1);
+        assert!(list.row(&second).expect("second child").away());
+        list.set_jobs(
+            &mac(),
+            vec![run(JobActivity::Ended(RunEnd::Done))],
+            Instant::now(),
+            26,
+        );
+        rebuild(&mut list, 26);
+        assert_eq!(list.count(Shelf::Settled), 1);
+        assert_eq!(
+            list.family(&holder_key(&workstation(), "grok")),
+            [first, second]
+        );
+    }
+
     /// A holder shows only for its sessions the filter shows: hiding its
     /// own machine holds it open for them, and hiding theirs hides it.
     #[test]

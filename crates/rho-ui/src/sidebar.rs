@@ -245,7 +245,7 @@ impl ShelfAction {
     /// its family rests settled, as one busy session keeps it active: that
     /// settle would leave it where it is.
     fn for_row(row: &Row) -> &'static [ShelfAction] {
-        if row.pinned.is_some() || row.busy() || !row.saved {
+        if row.pinned.is_some() || row.busy() || !row.movable() {
             return &[];
         }
         match row.family {
@@ -1065,7 +1065,28 @@ impl SidebarView {
         true
     }
 
-    fn shelve(&mut self, id: &SessionKey, action: ShelfAction, cx: &mut Context<'_, Self>) {
+    fn shelve(
+        &mut self,
+        id: &SessionKey,
+        from: Shelf,
+        action: ShelfAction,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // A snooze may have expired since the last refresh. A holder's
+        // shelf determines which children move, even for the same action.
+        if self
+            .list
+            .shelf_row(id)
+            .is_some_and(|row| row.holder().is_some())
+        {
+            self.rebuild(cx);
+        }
+        let Some(row) = self.list.shelf_row(id) else {
+            return;
+        };
+        if row.shelf != from || !ShelfAction::for_row(row).contains(&action) {
+            return;
+        }
         // A family moves as one; a session under a starter, alone.
         let mark = action.mark(now());
         let family = self.list.family(id);
@@ -1257,10 +1278,11 @@ impl SidebarView {
         let snoozing = self.hover.as_ref().is_some_and(|hover| hover.snoozing);
         let button = |id: &'static str, action: ShelfAction| {
             let row_id = row.id.clone();
+            let from = row.shelf;
             Button::new(id)
                 .ghost()
                 .with_size(TOOL)
-                .on_click(cx.listener(move |this, _, _, cx| this.shelve(&row_id, action, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.shelve(&row_id, from, action, cx)))
         };
         let mut buttons = Vec::new();
         let mut snoozes = offered.iter().filter_map(|action| match action {
@@ -1358,7 +1380,7 @@ impl SidebarView {
                 }
                 Item::Holder(row) => {
                     let row = self.list.row_at(row);
-                    Self::render_holder(row, tag(row), cx)
+                    self.render_holder(row, tag(row), cx)
                 }
                 Item::Header(which) => self.render_shelf_header(which, cx),
                 Item::Leads(line) => Self::render_leads_header(line, cx),
@@ -1636,6 +1658,7 @@ impl SidebarView {
                     ShelfAction::Snooze(_) => return None,
                 };
                 let row_id = row.id.clone();
+                let from = row.shelf;
                 Some(
                     Button::new(id)
                         .ghost()
@@ -1644,7 +1667,7 @@ impl SidebarView {
                         .accessibility_label(action.label())
                         .tooltip(action.label())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.shelve(&row_id, action, cx);
+                            this.shelve(&row_id, from, action, cx);
                         })),
                 )
             })
@@ -2961,7 +2984,22 @@ fn row_menu(
                 })),
         );
     }
-    menu = snooze_menu(menu, view, row, window, cx);
+    menu = move_menu(menu, view, row, window, cx);
+    copy_menu(menu, row, window, cx)
+        .separator()
+        .item(delete_item(view, row))
+}
+
+/// Only the moves, shared with a holder's menu.
+fn move_menu(
+    menu: PopupMenu,
+    view: &WeakEntity<SidebarView>,
+    row: &MenuRow,
+    window: &mut Window,
+    cx: &mut Context<'_, PopupMenu>,
+) -> PopupMenu {
+    let from = row.shelf;
+    let mut menu = snooze_menu(menu, view, row, window, cx);
     for &action in row.offered {
         if !matches!(action, ShelfAction::Snooze(_)) {
             let id = row.id.clone();
@@ -2969,14 +3007,12 @@ fn row_menu(
                 PopupMenuItem::new(action.label())
                     .icon(action.icon())
                     .on_click(on_view(view, move |this, _, cx| {
-                        this.shelve(&id, action, cx);
+                        this.shelve(&id, from, action, cx);
                     })),
             );
         }
     }
-    copy_menu(menu, row, window, cx)
-        .separator()
-        .item(delete_item(view, row))
+    menu
 }
 
 /// A menu item's click handler that runs `f` on the sidebar.
@@ -3010,6 +3046,7 @@ fn snooze_menu(
         return menu;
     }
     let (view, id) = (view.clone(), row.id.clone());
+    let from = row.shelf;
     menu.submenu_with_icon(
         Some(Icon::new(Lucide::AlarmClock)),
         "Snooze",
@@ -3021,7 +3058,7 @@ fn snooze_menu(
                 menu.item(PopupMenuItem::new(snooze.long).on_click(on_view(
                     &view,
                     move |this, _, cx| {
-                        this.shelve(&id, action, cx);
+                        this.shelve(&id, from, action, cx);
                     },
                 )))
             })
@@ -3088,6 +3125,7 @@ fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow) -> PopupMenuItem {
 
 /// What a row's menu needs, captured when the row is drawn.
 struct MenuRow {
+    shelf: Shelf,
     id: SessionKey,
     title: SharedString,
     cwd: PathBuf,
@@ -3107,6 +3145,7 @@ impl MenuRow {
             id: row.id.clone(),
             title: row.title().into(),
             cwd: row.cwd.clone(),
+            shelf: row.shelf,
             offered: ShelfAction::for_row(row),
             pin: match (row.family, row.pinned) {
                 (Family::Started { .. } | Family::Hidden, _) => None,
