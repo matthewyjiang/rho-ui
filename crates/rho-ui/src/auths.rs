@@ -17,17 +17,21 @@
 //! What comes of a key or a login started here is also sent as an
 //! [`AuthsEvent`], for a flow that waits on it, as the onboarding does.
 //!
-//! A machine runs one login at a time from here. The daemon opens no
-//! browser: rho-ui opens the login's page, if it is a web page, when its
-//! prompt arrives (or not, after a Cancel made before the login answered), and
-//! shows the page and any code until the login ends.
+//! A machine runs one login at a time from here: a provider's, or an MCP
+//! server's OAuth sign-in ([`Auths::sign_in_mcp`]), which only a person's
+//! request starts. The daemon opens no browser: rho-ui opens the login's
+//! page, if it is a web page, when its prompt arrives (or not, after a
+//! Cancel made before the login answered), and shows the page and any code
+//! until the login ends. An MCP sign-in's browser comes back to a listener
+//! rho-ui runs on this machine, whose redirect it hands the daemon, so a
+//! daemon on another machine signs a server in as one here does.
 
 use std::collections::BTreeMap;
 
-use gpui_kit::{Context, EventEmitter, SharedString};
+use gpui_kit::{Context, EventEmitter, SharedString, Task};
 use rho_ui_core::{
     AuthSummary, CredentialStoreKind, CredentialStoreStatus, Daemon, DaemonError, LoginId,
-    LoginOutcome, LoginPrompt, ProviderEntry, UncheckedKey,
+    LoginOutcome, LoginPrompt, McpLogin, ProviderEntry, UncheckedKey,
 };
 
 use crate::machines::MachineId;
@@ -57,11 +61,23 @@ pub(crate) type Profiles = Read<Vec<AuthSummary>>;
 /// The providers one machine's setup offers ([`Daemon::providers`]).
 pub(crate) type Providers = Read<Vec<ProviderEntry>>;
 
+/// What a login signs in to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LoginOf {
+    /// An auth profile.
+    Provider(String),
+    /// An MCP server, by its identity.
+    McpServer(String),
+}
+
 /// A login under way on a machine.
 pub(crate) struct Login {
-    /// The auth profile it signs in to.
-    pub(crate) auth: String,
+    pub(crate) of: LoginOf,
     phase: Phase,
+    /// An MCP sign-in's, once it started: hands the daemon what its
+    /// listener here receives, until the login ends, which drops it and
+    /// stops the listener.
+    redirects: Option<Task<()>>,
 }
 
 /// How far a login has come.
@@ -79,6 +95,30 @@ enum Phase {
 }
 
 impl Login {
+    fn new(of: LoginOf) -> Self {
+        Self {
+            of,
+            phase: Phase::Starting { cancelled: false },
+            redirects: None,
+        }
+    }
+
+    /// The auth profile it signs in to, if it is a provider's.
+    pub(crate) fn auth(&self) -> Option<&str> {
+        match &self.of {
+            LoginOf::Provider(auth) => Some(auth),
+            LoginOf::McpServer(_) => None,
+        }
+    }
+
+    /// The MCP server it signs in to, if it is one's.
+    pub(crate) fn mcp_server(&self) -> Option<&str> {
+        match &self.of {
+            LoginOf::McpServer(identity) => Some(identity),
+            LoginOf::Provider(_) => None,
+        }
+    }
+
     /// What the user must do, once the daemon says.
     pub(crate) fn prompt(&self) -> Option<&LoginPrompt> {
         match &self.phase {
@@ -142,13 +182,57 @@ pub(crate) enum AuthsEvent {
         auth: String,
         prompt: LoginPrompt,
     },
-    /// `auth`'s login signed in, or didn't start, failed or was
-    /// cancelled.
+    /// A login signed in, or didn't start, failed, was cancelled or lost
+    /// its connection.
     LoginEnded {
         machine: MachineId,
-        auth: String,
-        ended: Result<(), SharedString>,
+        of: LoginOf,
+        ended: Result<(), Ended>,
     },
+}
+
+/// Why a login that didn't sign in ended.
+#[derive(Clone, Debug)]
+pub(crate) enum Ended {
+    /// The user cancelled it.
+    Cancelled,
+    /// It failed or didn't start, and why.
+    Failed(SharedString),
+}
+
+impl Ended {
+    /// Why, in words.
+    pub(crate) fn message(&self) -> SharedString {
+        match self {
+            Self::Cancelled => "The sign-in was cancelled.".into(),
+            Self::Failed(why) => why.clone(),
+        }
+    }
+}
+
+/// Tells whoever waits on login `of` on `machine` how it ended.
+fn emit_ended(
+    machine: &MachineId,
+    of: LoginOf,
+    ended: Result<(), Ended>,
+    cx: &mut Context<'_, Auths>,
+) {
+    cx.emit(AuthsEvent::LoginEnded {
+        machine: machine.clone(),
+        of,
+        ended,
+    });
+}
+
+/// Why a login ended with its connection.
+const CONNECTION_LOST: &str = "The connection was lost. Try again.";
+
+/// What a daemon answered a login's start with.
+enum Begun {
+    /// A provider's, by its ID.
+    Provider(LoginId),
+    /// An MCP server's, with the listener its browser comes back to.
+    Mcp(McpLogin),
 }
 
 /// Which request [`Auths::request`] sends.
@@ -238,7 +322,7 @@ impl Auths {
     pub(crate) fn is_busy(&self, machine: &MachineId, auth: &str) -> bool {
         self.entry(machine).is_some_and(|entry| {
             entry.busy.iter().any(|busy| busy == auth)
-                || entry.login.as_ref().is_some_and(|login| login.auth == auth)
+                || entry.login.as_ref().and_then(Login::auth) == Some(auth)
         })
     }
 
@@ -305,11 +389,20 @@ impl Auths {
     /// `machine`'s connection is gone, or the machine is. Its daemon
     /// cancels a login the connection started.
     pub(crate) fn forget(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        let before = self.machines.len();
-        self.machines.retain(|entry| entry.id != *machine);
-        if self.machines.len() != before {
-            cx.notify();
+        let Some(at) = self.machines.iter().position(|entry| entry.id == *machine) else {
+            return;
+        };
+        let gone = self.machines.remove(at);
+        // Whoever waits on its login hears it ended.
+        if let Some(login) = gone.login {
+            emit_ended(
+                machine,
+                login.of,
+                Err(Ended::Failed(CONNECTION_LOST.into())),
+                cx,
+            );
         }
+        cx.notify();
     }
 
     /// Reads `machine`'s profiles and credential store afresh. What is
@@ -433,61 +526,107 @@ impl Auths {
     /// as one cancelled still is until it ends: that ends this one, to be
     /// tried again.
     pub(crate) fn login_to(&mut self, machine: &MachineId, auth: &str, cx: &mut Context<'_, Self>) {
+        let auth = auth.to_owned();
+        self.start_login(
+            machine,
+            LoginOf::Provider(auth.clone()),
+            cx,
+            async move |daemon| {
+                daemon
+                    .login(&auth)
+                    .await
+                    .map(Begun::Provider)
+                    .map_err(|error| error.to_string())
+            },
+        );
+    }
+
+    /// Starts MCP server `identity`'s OAuth sign-in on `machine`, as a
+    /// person asked, unless a login is under way there. Its browser comes
+    /// back to a listener here, whose redirects go to the daemon until the
+    /// login ends ([`forward_redirects`]).
+    pub(crate) fn sign_in_mcp(
+        &mut self,
+        machine: &MachineId,
+        identity: &str,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let identity = identity.to_owned();
+        self.start_login(
+            machine,
+            LoginOf::McpServer(identity.clone()),
+            cx,
+            async move |daemon| {
+                daemon
+                    .mcp_login(&identity)
+                    .await
+                    .map(Begun::Mcp)
+                    .map_err(|error| error.to_string())
+            },
+        );
+    }
+
+    /// Starts login `of` on `machine` with `begin`, unless a login is under
+    /// way there. How it ends is sent as [`AuthsEvent::LoginEnded`].
+    fn start_login(
+        &mut self,
+        machine: &MachineId,
+        of: LoginOf,
+        cx: &mut Context<'_, Self>,
+        begin: impl AsyncFnOnce(Daemon) -> Result<Begun, String> + 'static,
+    ) {
         let Some(entry) = self.entry_mut(machine) else {
+            let why = "Not connected to this machine.";
+            emit_ended(machine, of, Err(Ended::Failed(why.into())), cx);
             return;
         };
         if entry.login.is_some() {
-            cx.emit(AuthsEvent::LoginEnded {
-                machine: machine.clone(),
-                auth: auth.to_owned(),
-                ended: Err("The last sign-in is still ending. Try again.".into()),
-            });
+            let why = "Another sign-in is still under way on this machine. Try again once it ends.";
+            emit_ended(machine, of, Err(Ended::Failed(why.into())), cx);
             return;
         }
-        entry.notes.remove(auth);
-        entry.login = Some(Login {
-            auth: auth.to_owned(),
-            phase: Phase::Starting { cancelled: false },
-        });
+        if let LoginOf::Provider(auth) = &of {
+            entry.notes.remove(auth);
+        }
+        entry.login = Some(Login::new(of.clone()));
         let daemon = entry.daemon.clone();
-        let (id, auth) = (machine.clone(), auth.to_owned());
+        let id = machine.clone();
         cx.spawn(async move |this, cx| {
-            let started = daemon.login(&auth).await;
+            let answer = begin(daemon.clone()).await;
             let _ = this.update(cx, |this, cx| {
+                // Started on a connection since replaced, whose daemon
+                // cancels what it started: forgetting it said it ended.
                 let Some(entry) = this.entry_on(&id, &daemon) else {
-                    // Started on a connection since replaced, whose daemon
-                    // cancels what it started: whoever waits hears it ended.
-                    cx.emit(AuthsEvent::LoginEnded {
-                        machine: id.clone(),
-                        auth,
-                        ended: Err("The connection was lost. Try again.".into()),
-                    });
                     return;
                 };
-                match started {
-                    // Its prompt may have arrived first and named it, or its
-                    // end, and closed it.
-                    Ok(login) => {
-                        if let Some(under_way) = entry.login.as_mut() {
-                            if let Phase::Starting { cancelled } = under_way.phase {
-                                if cancelled {
-                                    stop(&entry.daemon, &id, login.clone(), cx);
-                                }
-                                under_way.phase = Phase::Started(login);
-                            }
-                        }
+                let (login, redirects) = match answer {
+                    Ok(Begun::Provider(login)) => (login, None),
+                    Ok(Begun::Mcp(started)) => {
+                        let login = started.login.clone();
+                        (login, Some(forward_redirects(&daemon, started, cx)))
                     }
                     // As one still ending, which the daemon calls busy: the
                     // user may try again.
-                    Err(error) => {
+                    Err(why) => {
                         entry.login = None;
-                        let why = SharedString::from(error.to_string());
-                        entry.notes.insert(auth.clone(), Note::Failed(why.clone()));
-                        cx.emit(AuthsEvent::LoginEnded {
-                            machine: id.clone(),
-                            auth,
-                            ended: Err(why),
-                        });
+                        let why = SharedString::from(why);
+                        if let LoginOf::Provider(auth) = &of {
+                            entry.notes.insert(auth.clone(), Note::Failed(why.clone()));
+                        }
+                        emit_ended(&id, of, Err(Ended::Failed(why)), cx);
+                        cx.notify();
+                        return;
+                    }
+                };
+                // Its prompt may have arrived first, by the events' path,
+                // and named it; or its end, and closed it.
+                if let Some(under_way) = entry.login.as_mut().filter(|it| it.is(&login)) {
+                    under_way.redirects = redirects;
+                    if let Phase::Starting { cancelled } = under_way.phase {
+                        if cancelled {
+                            stop(&daemon, &id, login.clone(), cx);
+                        }
+                        under_way.phase = Phase::Started(login);
                     }
                 }
                 cx.notify();
@@ -547,11 +686,13 @@ impl Auths {
             return;
         }
         let page = login_page(&prompt).to_owned();
-        cx.emit(AuthsEvent::LoginPrompted {
-            machine: machine.clone(),
-            auth: under_way.auth.clone(),
-            prompt: prompt.clone(),
-        });
+        if let LoginOf::Provider(auth) = &under_way.of {
+            cx.emit(AuthsEvent::LoginPrompted {
+                machine: machine.clone(),
+                auth: auth.clone(),
+                prompt: prompt.clone(),
+            });
+        }
         under_way.phase = Phase::Prompted(login, prompt);
         if opens_in_browser(&page) {
             cx.open_url(&page);
@@ -580,19 +721,15 @@ impl Auths {
             LoginOutcome::Succeeded => Ok(()),
             LoginOutcome::Failed { message } => {
                 let why = SharedString::from(message);
-                entry
-                    .notes
-                    .insert(ended.auth.clone(), Note::Failed(why.clone()));
-                Err(why)
+                if let LoginOf::Provider(auth) = &ended.of {
+                    entry.notes.insert(auth.clone(), Note::Failed(why.clone()));
+                }
+                Err(Ended::Failed(why))
             }
-            LoginOutcome::Cancelled => Err("The sign-in was cancelled.".into()),
-            _ => Err("The sign-in ended.".into()),
+            LoginOutcome::Cancelled => Err(Ended::Cancelled),
+            _ => Err(Ended::Failed("The sign-in ended.".into())),
         };
-        cx.emit(AuthsEvent::LoginEnded {
-            machine: machine.clone(),
-            auth: ended.auth,
-            ended: result,
-        });
+        emit_ended(machine, ended.of, result, cx);
         self.refresh(machine, cx);
         cx.notify();
     }
@@ -651,13 +788,9 @@ fn stop(daemon: &Daemon, machine: &MachineId, login: LoginId, cx: &mut Context<'
                 if let Some(entry) = this.entry_on(&machine, &daemon) {
                     // Not one started since, still unnamed.
                     if entry.login.as_ref().is_some_and(|l| l.is_exactly(&login)) {
-                        let ended = entry.login.take().map(|login| login.auth);
-                        if let Some(auth) = ended {
-                            cx.emit(AuthsEvent::LoginEnded {
-                                machine: machine.clone(),
-                                auth,
-                                ended: Err("The sign-in ended.".into()),
-                            });
+                        if let Some(ended) = entry.login.take() {
+                            let why = Ended::Failed("The sign-in ended.".into());
+                            emit_ended(&machine, ended.of, Err(why), cx);
                         }
                         this.refresh(&machine, cx);
                         cx.notify();
@@ -667,4 +800,32 @@ fn stop(daemon: &Daemon, machine: &MachineId, login: LoginId, cx: &mut Context<'
         }
     })
     .detach();
+}
+
+/// Hands `daemon` each redirect MCP sign-in `started`'s listener receives,
+/// until one signs it in. One the daemon refuses, as a browser tab of an
+/// earlier sign-in or another local program might send, leaves the login
+/// waiting for the right one; the daemon's time limit ends it otherwise.
+/// In a browser, where the daemon listens itself, there is nothing to hand.
+fn forward_redirects(daemon: &Daemon, started: McpLogin, cx: &mut Context<'_, Auths>) -> Task<()> {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (daemon, started, cx);
+        Task::ready(())
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let McpLogin {
+            login,
+            mut redirects,
+        } = started;
+        let daemon = daemon.clone();
+        cx.spawn(async move |_, _| {
+            while let Some(url) = redirects.next().await {
+                if daemon.complete_mcp_login(&login, &url).await.is_ok() {
+                    break;
+                }
+            }
+        })
+    }
 }

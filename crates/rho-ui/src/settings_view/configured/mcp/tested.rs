@@ -30,6 +30,9 @@ pub(super) struct Tested {
     text: SharedString,
     /// The end of what its command wrote to its standard error.
     tail: Option<SharedString>,
+    /// It didn't start for want of an OAuth sign-in, which saving the
+    /// dialog then starts.
+    needs_sign_in: bool,
 }
 
 impl Tested {
@@ -61,6 +64,7 @@ impl Tested {
                     title: "Connected".into(),
                     text: parts.join(" · ").into(),
                     tail: None,
+                    needs_sign_in: false,
                 }
             }
             McpProbeOutcome::NeedsSecret { missing } => {
@@ -74,17 +78,15 @@ impl Tested {
                     )
                     .into(),
                     tail: None,
+                    needs_sign_in: false,
                 }
             }
-            McpProbeOutcome::NeedsLogin { error } => Self {
+            McpProbeOutcome::NeedsLogin { .. } => Self {
                 tone: Tone::Missing,
                 title: "Needs a sign-in".into(),
-                text: format!(
-                    "A test can't open a browser; the first session that starts it asks you to \
-                     sign in. ({error})"
-                )
-                .into(),
+                text: "Sign it in from its row, or from Edit…".into(),
                 tail: None,
+                needs_sign_in: true,
             },
             McpProbeOutcome::SpawnFailed { error } => Self::bad("Couldn't start it", error, None),
             McpProbeOutcome::Exited {
@@ -116,6 +118,11 @@ impl Tested {
         }
     }
 
+    /// Whether the server needs an OAuth sign-in to start.
+    pub(super) fn needs_sign_in(&self) -> bool {
+        self.needs_sign_in
+    }
+
     /// A test that couldn't be sent: `place` is no longer connected.
     pub(super) fn unreachable(place: &str) -> Self {
         Self::bad("Not tested", format!("Not connected to {place}."), None)
@@ -127,6 +134,7 @@ impl Tested {
             title: title.to_owned().into(),
             text: text.into().into(),
             tail: tail.map(|it| it.trim_end().to_owned().into()),
+            needs_sign_in: false,
         }
     }
 
@@ -148,10 +156,13 @@ impl Tested {
                 .font_family(cx.theme().mono_font_family.clone())
                 .child(tail)
         });
-        v_flex()
-            .gap_2()
-            .child(alerted(id, variant, Some(&self.title), self.text.clone()))
-            .children(tail)
+        // The dialog's save button signs it in, which says what to do.
+        let alert = if self.needs_sign_in {
+            alerted(id, variant, None, self.title.clone())
+        } else {
+            alerted(id, variant, Some(&self.title), self.text.clone())
+        };
+        v_flex().gap_2().child(alert).children(tail)
     }
 
     /// The notification a test of `server` from its row shows while it

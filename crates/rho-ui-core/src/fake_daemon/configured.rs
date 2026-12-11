@@ -45,6 +45,9 @@ pub enum McpConfigSeed {
     Empty,
     /// docs, github, notes and broken, as the module says.
     Listed,
+    /// docs, and github without a key, which signs in with OAuth: seen
+    /// needing a sign-in until it has one (`fake_daemon/mcp_login.rs`).
+    SignIn,
 }
 
 /// The secret notes reads, which [`McpConfigSeed::Listed`] stores.
@@ -55,6 +58,16 @@ pub const MCP_NOTES_SECRET: &str = "NOTES_TOKEN";
 pub(super) fn seeded_servers(seed: McpConfigSeed) -> Vec<(String, Value)> {
     match seed {
         McpConfigSeed::Empty => Vec::new(),
+        McpConfigSeed::SignIn => vec![
+            (
+                MCP_DOCS.to_owned(),
+                json!({"transport": "stdio", "command": "npx", "args": ["-y", "@acme/docs-mcp"]}),
+            ),
+            (
+                MCP_GITHUB.to_owned(),
+                json!({"transport": "streamable_http", "url": "https://api.githubcopilot.com/mcp/"}),
+            ),
+        ],
         McpConfigSeed::Listed => vec![
             (
                 MCP_DOCS.to_owned(),
@@ -90,6 +103,16 @@ pub(super) fn seeded_seen(seed: McpConfigSeed, now: u64) -> BTreeMap<String, Mcp
     let at = now.saturating_sub(3 * 3600);
     match seed {
         McpConfigSeed::Empty => BTreeMap::new(),
+        McpConfigSeed::SignIn => BTreeMap::from([
+            (
+                MCP_DOCS.to_owned(),
+                McpServerSeen::new(McpSeenOutcome::Connected { tool_count: 6 }, at),
+            ),
+            (
+                MCP_GITHUB.to_owned(),
+                McpServerSeen::new(McpSeenOutcome::NeedsLogin, at),
+            ),
+        ]),
         McpConfigSeed::Listed => BTreeMap::from([
             (
                 MCP_DOCS.to_owned(),
@@ -111,7 +134,7 @@ pub(super) fn seeded_seen(seed: McpConfigSeed, now: u64) -> BTreeMap<String, Mcp
 /// The stored secrets `seed` starts with, by server and name.
 pub(super) fn seeded_secrets(seed: McpConfigSeed) -> BTreeMap<(String, String), String> {
     match seed {
-        McpConfigSeed::Empty => BTreeMap::new(),
+        McpConfigSeed::Empty | McpConfigSeed::SignIn => BTreeMap::new(),
         McpConfigSeed::Listed => BTreeMap::from([(
             (MCP_NOTES.to_owned(), MCP_NOTES_SECRET.to_owned()),
             "notes-token".to_owned(),

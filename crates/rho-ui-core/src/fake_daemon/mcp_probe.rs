@@ -109,8 +109,15 @@ impl State {
         })
         .filter(|slot| !typed.iter().any(|(name, _)| *name == slot.name) && !stored(&slot.name))
         .collect();
+        let signed_in = identity
+            .as_deref()
+            .is_some_and(|server| self.mcp.logins.signed_in(server));
         let outcome = if !missing.is_empty() {
             McpProbeOutcome::NeedsSecret { missing }
+        } else if value["url"] == super::MCP_SIGN_IN_URL && !signed_in {
+            McpProbeOutcome::NeedsLogin {
+                error: "the server answered 401 and names OAuth metadata".to_owned(),
+            }
         } else if value
             .get("command")
             .and_then(Value::as_str)

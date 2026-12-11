@@ -8,7 +8,9 @@
 //! its stored secret [`MCP_GITHUB_SECRET`] instead, which it names in
 //! `missing_secrets`, until one is stored (`rho/mcp/secret/set`, kept
 //! where [`FakeDaemon::asked_secret`] reads) and a reload
-//! (`rho/session/mcp/reload`) starts it again.
+//! (`rho/session/mcp/reload`) starts it again. With
+//! [`McpStartup::NeedsLogin`] it needs an OAuth sign-in instead, until it
+//! signs in (`fake_daemon/mcp_login.rs`).
 //!
 //! The docs server offers two prompts: [`MCP_SEARCH`], one argument whose
 //! values it suggests, and `outline`, which suggests none. It offers three
@@ -64,6 +66,10 @@ pub enum McpStartup {
     /// secret [`MCP_GITHUB_SECRET`], which holds no value, so it was not
     /// started.
     NeedsKey,
+    /// [`MCP_DOCS`] is connected, and [`MCP_GITHUB`] signs in with OAuth
+    /// and has no tokens, so it was not started, until it signs in
+    /// (`fake_daemon/mcp_login.rs`).
+    NeedsLogin,
 }
 
 /// The stored secret [`McpStartup::NeedsKey`]'s GitHub server reads, and
@@ -80,6 +86,8 @@ pub(super) struct FakeMcp {
     catalog_fails: bool,
     /// How many times the catalog was asked for.
     catalog_reads: usize,
+    /// The OAuth sign-ins.
+    pub(super) logins: super::mcp_login::FakeMcpLogins,
 }
 
 impl FakeMcp {
@@ -88,6 +96,7 @@ impl FakeMcp {
             startup: script.mcp,
             catalog_fails: false,
             catalog_reads: 0,
+            logins: super::mcp_login::FakeMcpLogins::default(),
         }
     }
 }
@@ -175,8 +184,25 @@ impl State {
                 .collect();
             server(MCP_GITHUB, status, tool_count, &lines, error)
         };
-        let (docs, github) = match self.mcp.startup {
-            McpStartup::Connecting => (
+        // What github waits for before it starts, as rho says it.
+        let waits = match self.mcp.startup {
+            McpStartup::NeedsKey => Some((
+                SessionMcpStatus::NeedsSecret,
+                format!(
+                    "needs stored secret `{MCP_GITHUB_SECRET}`; store each with \
+                     `rho mcp secret set {MCP_GITHUB} <name>`"
+                ),
+            )),
+            McpStartup::NeedsLogin if !self.mcp.logins.signed_in(MCP_GITHUB) => Some((
+                SessionMcpStatus::NeedsLogin,
+                format!(
+                    "needs a sign-in: sign it in from Rho UI, or run `/mcp login {MCP_GITHUB}`"
+                ),
+            )),
+            McpStartup::Connecting | McpStartup::Done | McpStartup::NeedsLogin => None,
+        };
+        let (docs, github) = match (self.mcp.startup, waits) {
+            (McpStartup::Connecting, _) => (
                 server(
                     MCP_DOCS,
                     SessionMcpStatus::Connecting,
@@ -191,19 +217,8 @@ impl State {
                     Some("no answer to initialize within 30s"),
                 ),
             ),
-            McpStartup::NeedsKey => (
-                docs_up,
-                github(
-                    SessionMcpStatus::NeedsSecret,
-                    0,
-                    &[],
-                    Some(&format!(
-                        "needs stored secret `{MCP_GITHUB_SECRET}`; store each with \
-                         `rho mcp secret set {MCP_GITHUB} <name>`"
-                    )),
-                ),
-            ),
-            McpStartup::Done => (
+            (_, Some((status, error))) => (docs_up, github(status, 0, &[], Some(&error))),
+            (_, None) => (
                 docs_up,
                 github(
                     SessionMcpStatus::Connected,
@@ -267,6 +282,12 @@ impl State {
                     stopped: Vec::new(),
                 }
             }
+            // Its inventory shows github connected once signed in.
+            McpStartup::NeedsLogin => SessionMcpReloadOutcome::Reloaded {
+                kept: vec![MCP_DOCS.to_owned()],
+                started: vec![MCP_GITHUB.to_owned()],
+                stopped: Vec::new(),
+            },
             McpStartup::Done => SessionMcpReloadOutcome::Reloaded {
                 kept: vec![MCP_DOCS.to_owned(), MCP_GITHUB.to_owned()],
                 started: Vec::new(),

@@ -1316,8 +1316,12 @@ impl SessionView {
         // servers are doing.
         if self.mcp.is_none() && self.holds() {
             let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
+            let signs_in = self.sign_in.as_ref().map(|slot| {
+                let (auths, machine) = slot.auths();
+                (auths.clone(), machine.clone())
+            });
             let mcp = cx.new(|cx| {
-                let mut mcp = McpStatus::new(daemon, id, cx);
+                let mut mcp = McpStatus::new(daemon, id, signs_in, cx);
                 mcp.refresh(cx);
                 mcp
             });

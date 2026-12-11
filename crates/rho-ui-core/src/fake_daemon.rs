@@ -431,6 +431,7 @@ mod hooks_files;
 mod host;
 mod listener;
 mod mcp;
+mod mcp_login;
 mod mcp_probe;
 mod mcp_serve;
 mod mesh;
@@ -484,6 +485,7 @@ pub use mcp::{
     McpStartup, MCP_CHANGELOG, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_INTRO, MCP_INTRO_TEXT,
     MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
 };
+pub use mcp_login::{MCP_AUTHORIZE_URL, MCP_SIGN_IN_URL};
 pub use mcp_probe::{Probed, PROBE_TOOLS};
 pub use mcp_serve::delivered_at;
 pub use mesh::{GrantCall, MeshMethods};

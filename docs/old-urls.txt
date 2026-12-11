@@ -54,8 +54,12 @@
 /rho-ui/guide/switching-models.html
 /rho-ui/guide/mcp-keys
 /rho-ui/guide/mcp-keys.html
+/rho-ui/guide/mcp-sign-in
+/rho-ui/guide/mcp-sign-in.html
 /rho-ui/guide/versions
 /rho-ui/guide/versions.html
+/rho-ui/guide/versions-older
+/rho-ui/guide/versions-older.html
 /rho-ui/guide/session-list
 /rho-ui/guide/session-list.html
 /rho-ui/guide/session-status

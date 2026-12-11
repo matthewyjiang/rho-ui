@@ -14,7 +14,7 @@ Each environment variable or header value you type for a server in Settings goes
 
 The agent asks you for the key as a [secret for the session's commands](./secrets), then stores it with `rho mcp secret set`. The request names the variable, not the server, and the server gets the key wherever its config points. The agent may have written that config, so check the server's command or URL in Settings before its servers reload. In Auto mode nobody approves the store in between.
 
-An [older Rho](./versions) asks instead for a key one of its servers reads, and stores it itself. That request names the command Rho starts with the key, or the URL Rho sends it to as a header. Check it before you type: the agent may have written that server's config itself.
+An [older Rho](./versions-older) asks instead for a key one of its servers reads, and stores it itself. That request names the command Rho starts with the key, or the URL Rho sends it to as a header. Check it before you type: the agent may have written that server's config itself.
 
 ## When a key applies
 

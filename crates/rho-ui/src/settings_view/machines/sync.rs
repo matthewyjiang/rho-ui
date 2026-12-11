@@ -463,7 +463,7 @@ fn sign_in_row(row: &SyncRow, profile: &AuthSummary, target: &Target<'_>, cx: &A
     let logging_in = auths
         .read(cx)
         .login(target.machine)
-        .is_some_and(|login| login.auth == profile.auth);
+        .is_some_and(|login| login.auth() == Some(profile.auth.as_str()));
     let controls = if profile.status == AuthStatus::SignedIn {
         let label = format!("{}: signed in", profile.label);
         status_mark(ids.clone().into(), label, Mark::Good, "Signed in", cx).into_any_element()

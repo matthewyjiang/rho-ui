@@ -29,6 +29,8 @@ mod leads;
 mod link;
 mod machine;
 mod mcp_draft;
+#[cfg(not(target_family = "wasm"))]
+mod oauth_redirect;
 mod options;
 pub mod platform;
 pub mod presentation;
@@ -73,14 +75,14 @@ pub use daemon::{
     DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt,
     ExcerptRole, FeedWait, Folders, Grant, GrantAccess, GrantChange, GrantWorkspaces, HistoryError,
     HookEditError, HooksFileRead, IfExists, JobFeed, LeftSecret, LinkError, LinkPath, LinkSide,
-    ListenRefusal, Location, MachineLink, McpEditError, McpProbeError, McpSave, McpServe,
-    McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer, McpServeToken,
-    McpServeTokenMachine, McpServeTokenUse, McpServeTransport, McpServeWebhook, MeshError,
-    OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey, PullRequestError, PushError,
-    Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost, RewindPreview,
-    SearchHit, SearchPage, SecretStep, SessionId, SessionListing, SessionMark, SessionSummary,
-    Start, SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix, VersionMismatch,
-    LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
+    McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer,
+    McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport, McpServeWebhook,
+    MeshError, OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey, PullRequestError,
+    PushError, Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost,
+    RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionListing, SessionMark,
+    SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix,
+    VersionMismatch, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
 };
 pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
@@ -104,6 +106,8 @@ pub use mcp_draft::{
     paste as paste_mcp_config, DraftProblem, DraftSource, DraftValue, McpRuns, McpServerDraft,
     PasteError,
 };
+#[cfg(not(target_family = "wasm"))]
+pub use oauth_redirect::RedirectListener;
 pub use options::{
     Choices, CommandInfo, CommandKind, Commands, ModelChoice, ModelOptions, ModelRef, OptionChange,
     PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,

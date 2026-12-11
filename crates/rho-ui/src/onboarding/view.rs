@@ -35,7 +35,7 @@ use super::{Choice, Listing, Onboarding};
 use crate::design::space;
 use crate::logos;
 use crate::machines::{self, DaemonAction, MachineId};
-use crate::sign_in::prompt_details;
+use crate::sign_in::{browser_elsewhere, prompt_details};
 
 /// The app's icon, in colour, as the welcome and the last step show it.
 const APP_ICON: &str = "onboarding/icon.svg";
@@ -461,7 +461,7 @@ impl Ui {
                 .gap(rems(1.25))
                 .child(prompt_details(
                     "onboarding",
-                    &self.machine,
+                    browser_elsewhere(&self.machine, prompt),
                     prompt,
                     Size::Large,
                     cx,

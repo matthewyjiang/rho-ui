@@ -68,6 +68,7 @@ fn live_standing(live: &SessionMcpServerAnswer) -> Option<Standing> {
         SessionMcpStatus::Connected => Standing::connected(live.server.tool_count),
         SessionMcpStatus::Connecting => Standing::plain(Mark::Off, "Connecting…", None),
         SessionMcpStatus::NeedsSecret => Standing::needs_key(why.cloned()),
+        SessionMcpStatus::NeedsLogin => Standing::needs_sign_in(),
         SessionMcpStatus::Failed => Standing::plain(Mark::Bad, "Failed", why),
         SessionMcpStatus::TimedOut => Standing::plain(Mark::Bad, "Timed out", why),
         SessionMcpStatus::InvalidConfig => Standing::plain(Mark::Bad, "Invalid", why),
@@ -88,6 +89,7 @@ fn seen_standing(seen: &McpServerSeen) -> Option<Standing> {
             let names: Vec<&str> = missing.iter().map(|slot| slot.name.as_str()).collect();
             Standing::needs_key(Some(format!("No stored value for {}.", names.join(", "))))
         }
+        McpSeenOutcome::NeedsLogin => Standing::needs_sign_in(),
         _ => return None,
     })
 }
@@ -99,8 +101,17 @@ pub(super) struct Standing {
     pub(super) why: Option<String>,
     /// A change to it is on its way.
     pub(super) busy: bool,
-    /// A session found it waiting for a key, which Add key stores.
-    pub(super) needs_key: bool,
+    /// What a session found it waiting for, which its row offers.
+    pub(super) waits_for: Option<WaitsFor>,
+}
+
+/// What a server waits for before it starts, and its row offers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WaitsFor {
+    /// A stored value, which Add key opens Edit… on.
+    Key,
+    /// An OAuth sign-in, which Sign in starts.
+    SignIn,
 }
 
 impl Standing {
@@ -110,7 +121,7 @@ impl Standing {
             text: text.to_owned(),
             why: why.cloned(),
             busy: false,
-            needs_key: false,
+            waits_for: None,
         }
     }
 
@@ -128,9 +139,18 @@ impl Standing {
 
     fn needs_key(why: Option<String>) -> Self {
         Self {
-            needs_key: true,
+            waits_for: Some(WaitsFor::Key),
             why,
             ..Self::plain(Mark::Warn, "Needs a key", None)
+        }
+    }
+
+    /// Without why: what a session says is how to sign in elsewhere,
+    /// which the row's Sign in does here.
+    fn needs_sign_in() -> Self {
+        Self {
+            waits_for: Some(WaitsFor::SignIn),
+            ..Self::plain(Mark::Warn, "Needs sign-in", None)
         }
     }
 }

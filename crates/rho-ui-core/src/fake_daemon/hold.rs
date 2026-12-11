@@ -90,11 +90,15 @@ pub enum Answers {
     /// `rho/git/clone`, cloned once released, as a big repository is:
     /// the clone is under way meanwhile.
     Clones,
+    /// `rho/mcp/login`, started as it is asked but answered once
+    /// released, as over a slow link, where the login's prompt can reach
+    /// the client by its events' path before the answer does.
+    McpLogins,
 }
 
 /// One [`Hold`] for each kind of [`Answers`].
 #[derive(Debug, Default)]
-pub(super) struct Holds([Hold; 22]);
+pub(super) struct Holds([Hold; 23]);
 
 impl Holds {
     pub(super) fn of(&self, answers: Answers) -> &Hold {
@@ -121,6 +125,7 @@ impl Holds {
             Answers::MeshLists => 19,
             Answers::Prompts => 20,
             Answers::Clones => 21,
+            Answers::McpLogins => 22,
         };
         &self.0[index]
     }

@@ -1,0 +1,17 @@
+---
+title: Older Rho versions
+---
+
+What Rho 3.1 to 3.11 added in Rho UI. For later releases, see [Rho versions](./versions).
+
+| Rho | What it adds in Rho UI |
+| --- | --- |
+| 3.1 | Sessions on a machine reached over ssh. |
+| 3.4 | Pull requests in the panel. |
+| 3.5 | Side chats. |
+| 3.6 | The Context view. Search across every session. Reading pull requests finds `gh` among mise's shims too. |
+| 3.7 | A step that acts on another session links to it. |
+| 3.8 | The Hooks view. Reconnecting by itself after every daemon restart. An older daemon waits for **Retry** unless Rho UI knew of the restart. |
+| 3.9 | Edit, retry, branches, **History** and [rewind](./rewind). The agent asking you for [MCP server keys](./mcp-keys). A session that isn't open here reads Waiting, not Done, while its background processes run. **Restart** and **Stop** say how many other clients they disconnect. Restarting a busy remote daemon into a newer Rho installed there. |
+| 3.10 | Sessions on Claude Code or Antigravity. The agent's browser, in a Rho built with it. Subagents under their session. A child session past the agent budget waits for a slot rather than failing. Updating Rho on Windows without a terminal, except Cargo and mise installs. Rho UI's first-run setup, as Rho starts with no model. |
+| 3.11 | Child sessions on Claude Code or Antigravity, chosen under **Child Sessions**. A question a child session asks goes to its starter first, and doesn't count as needing you. A message with attachments [steers](./steering) a running turn. Files, Changes and file links. Browsing folders to add a project, and cloning one. Leads and **No project**. Branches and project icons in the sidebar. Pull request comments, merges and pictures. The daemon updating Rho itself. A bridge that carries files, git and pull requests. The agent's browser laid out at the panel's size while you drive it. |
