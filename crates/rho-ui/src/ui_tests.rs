@@ -1209,6 +1209,9 @@ fn shots(ui: &mut Harness, step: &str) {
             settings.appearance = appearance;
             settings.apply(cx);
         });
+        // The first frame requests the new theme's images. Let GPUI
+        // load them before the frame we capture.
+        ui.frame();
         ui.shot(&format!("{step}-{name}"));
     }
 }

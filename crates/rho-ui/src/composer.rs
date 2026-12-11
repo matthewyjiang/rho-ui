@@ -1154,7 +1154,7 @@ impl RenderOnce for Composer {
             .pt(top)
             .px_3()
             .pb_2()
-            .rounded(cx.theme().radius_lg)
+            .rounded(cx.theme().radius_2xl())
             .border_1()
             .border_color(cx.theme().input)
             .bg(cx.theme().secondary)

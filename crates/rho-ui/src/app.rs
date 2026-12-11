@@ -37,7 +37,7 @@ use web_time::Instant;
 
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    empty::{Empty, EmptyContent},
+    empty::{Empty, EmptyContent, EmptyHeader, EmptyMedia},
     h_flex,
     input::Search,
     notification::Notification,
@@ -3231,15 +3231,24 @@ impl RhoApp {
     }
 
     fn render_no_session(cx: &mut Context<'_, Self>) -> impl IntoElement {
-        Empty::new().h_full().content(
-            EmptyContent::new().child(
-                Button::new("empty-new-session")
-                    .outline()
-                    .icon(IconName::Plus)
-                    .label("New session")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
-            ),
-        )
+        Empty::new()
+            .h_full()
+            .header(
+                EmptyHeader::new().max_w_full().media(
+                    EmptyMedia::new()
+                        .w_full()
+                        .child(crate::brand::landscape(cx)),
+                ),
+            )
+            .content(
+                EmptyContent::new().child(
+                    Button::new("empty-new-session")
+                        .outline()
+                        .icon(IconName::Plus)
+                        .label("New session")
+                        .on_click(cx.listener(|this, _, window, cx| this.new_session(window, cx))),
+                ),
+            )
     }
 }
 

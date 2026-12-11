@@ -1198,29 +1198,24 @@ impl DraftView {
                     .w_full()
                     .p_4()
                     .pb(rems(PAGE_LIFT_REMS))
+                    // Split only the spare space. A tall draft shrinks the
+                    // picture, never the space the composer needs.
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .items_center()
+                            .justify_end()
+                            .pb(space::SIBLING)
+                            .child(crate::brand::landscape(cx)),
+                    )
                     .child(
                         v_flex()
                             .w_full()
                             .max_w(CONTENT_WIDTH)
                             .mx_auto()
                             .gap(space::SIBLING)
-                            .child(
-                                v_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .pb_4()
-                                    .child(
-                                        div()
-                                            .id("draft-headline")
-                                            .test_support()
-                                            .aria_label(SharedString::from(headline.clone()))
-                                            .text_size(rems(HEADLINE_REMS))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_center()
-                                            .child(headline),
-                                    )
-                                    .child(way_out),
-                            )
+                            .child(Self::question(headline, way_out))
                             .children(above)
                             .child(composer)
                             .child(
@@ -1232,8 +1227,27 @@ impl DraftView {
                                     .children(mode),
                             )
                             .children(note),
-                    ),
+                    )
+                    .child(div().flex_1().min_h_0()),
             )
+    }
+
+    fn question(headline: String, way_out: Button) -> impl IntoElement {
+        v_flex()
+            .items_center()
+            .gap_1()
+            .pb_4()
+            .child(
+                div()
+                    .id("draft-headline")
+                    .test_support()
+                    .aria_label(SharedString::from(headline.clone()))
+                    .text_size(rems(HEADLINE_REMS))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_center()
+                    .child(headline),
+            )
+            .child(way_out)
     }
 
     /// The way out under the page's question: to No project from a

@@ -1519,7 +1519,7 @@ impl SidebarView {
             ))
             .size_full()
             .px_2()
-            .rounded(theme.radius)
+            .rounded(theme.radius_lg)
             .cursor_pointer()
             .map(|this| lit(this, state, theme))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -1584,7 +1584,7 @@ impl SidebarView {
             .aria_label(row.title())
             .size_full()
             .px_2()
-            .rounded(theme.radius)
+            .rounded(theme.radius_lg)
             .cursor_pointer()
             .map(|this| lit(this, state, theme))
             .on_hover(move |hovered, _, cx| {
@@ -1862,8 +1862,11 @@ impl SidebarView {
                 .h_full()
                 .flex()
                 .items_center()
+                .gap(space::SIBLING)
+                .overflow_hidden()
                 .font_semibold()
                 .moves_window(DragArea::SidebarTitle, window, cx)
+                .child(crate::brand::toolbar_icon())
                 .child(
                     div()
                         .min_w_0()
@@ -2730,7 +2733,8 @@ fn title_line(
                 .min_w_0()
                 .truncate()
                 .text_sm()
-                .when(state.active, StyledExt::font_medium)
+                .font_medium()
+                .when(state.active, StyledExt::font_semibold)
                 .child(title),
         )
         .children(logos::runtime_mark(element_id, runtime, Size::XSmall, cx))

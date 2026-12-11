@@ -19,7 +19,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, img, rems, svg, AnyElement, App, ClickEvent, Entity, FontWeight, InteractiveElement as _,
+    div, rems, svg, AnyElement, App, ClickEvent, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window,
 };
@@ -36,14 +36,6 @@ use crate::design::space;
 use crate::logos;
 use crate::machines::{self, DaemonAction, MachineId};
 use crate::sign_in::{browser_elsewhere, prompt_details};
-
-/// The app's icon, in colour, as the welcome and the last step show it.
-const APP_ICON: &str = "onboarding/icon.svg";
-
-/// The app's icon, by its asset path, as [`APP_ICON`] names it.
-pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
-    (path == APP_ICON).then_some(include_bytes!("../../../../assets/icon.svg"))
-}
 
 /// The column every step's content sits in.
 const COLUMN: gpui_kit::Rems = gpui_kit::Rems(28.);
@@ -198,7 +190,7 @@ impl Ui {
         v_flex()
             .items_center()
             .gap(rems(1.5))
-            .child(app_icon(rems(4.5)))
+            .child(crate::brand::icon(rems(4.5)))
             .child(heading("Welcome to Rho"))
             .child(
                 self.or_unreachable(
@@ -605,7 +597,7 @@ impl Ui {
         v_flex()
             .items_center()
             .gap(rems(1.25))
-            .child(app_icon(rems(3.75)))
+            .child(crate::brand::icon(rems(3.75)))
             .child(heading("You're set"))
             .child(
                 h_flex()
@@ -652,11 +644,6 @@ fn heading(text: impl Into<SharedString>) -> impl IntoElement {
         .text_3xl()
         .font_weight(FontWeight::MEDIUM)
         .child(text.into())
-}
-
-/// The app's icon at `size`.
-fn app_icon(size: gpui_kit::Rems) -> impl IntoElement {
-    img(APP_ICON).size(size)
 }
 
 /// The row a step's primary button sits in, at the column's right.

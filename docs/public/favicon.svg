@@ -1,7 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="82 88 348 348">
-  <!-- The figure from assets/icon.svg alone (same shapes and colour), framed tight, for 16-32px browser tabs. -->
-  <g fill="#6b8fe0">
-    <circle cx="256" cy="214" r="118"/>
-    <path d="M170 214V396" stroke="#6b8fe0" stroke-width="64" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Rho">
+  <defs>
+    <linearGradient id="sky" x2="0%" y2="100%">
+      <stop stop-color="#fff0d6"/>
+      <stop offset="1" stop-color="#ffbf9e"/>
+    </linearGradient>
+  </defs>
+  <rect width="16" height="16" rx="3.68" fill="url(#sky)"/>
+  <g shape-rendering="crispEdges">
+    <path fill="#f4aa86" d="M4 13h1v1h-1zM7 13h4v1h-4z"/>
+    <path fill="#e89473" d="M5 13h2v1h-2z"/>
+    <path fill="#292449" d="M6 2h4v1h-4zM4 3h2v1h-2zM10 3h2v1h-2zM4 4h1v1h-1zM11 4h1v1h-1zM3 5h1v1h-1zM12 5h1v1h-1zM3 6h1v1h-1zM12 6h1v1h-1zM3 7h1v1h-1zM12 7h1v1h-1zM3 8h1v1h-1zM12 8h1v1h-1zM3 9h1v1h-1zM12 9h1v1h-1zM3 10h1v1h-1zM11 10h1v1h-1zM3 11h1v1h-1zM7 11h4v1h-4zM4 12h1v1h-1zM6 12h1v1h-1zM4 13h2v1h-2z"/>
+    <path fill="#9ac6ff" d="M6 3h4v1h-4zM5 4h2v1h-2zM4 5h2v1h-2zM4 6h1v1h-1zM4 7h1v1h-1zM4 8h1v1h-1zM4 9h1v1h-1zM4 10h1v1h-1z"/>
+    <path fill="#759bff" d="M7 4h4v1h-4zM6 5h6v1h-6zM5 6h2v1h-2zM8 6h2v1h-2zM11 6h1v1h-1zM5 7h2v1h-2zM8 7h2v1h-2zM11 7h1v1h-1zM5 8h1v1h-1zM7 8h4v1h-4zM5 9h3v1h-3zM10 9h1v1h-1zM5 10h2v1h-2zM8 10h2v1h-2zM4 11h2v1h-2zM5 12h1v1h-1z"/>
+    <path fill="#211c43" d="M7 6h1v1h-1zM10 6h1v1h-1zM7 7h1v1h-1zM10 7h1v1h-1zM8 9h2v1h-2z"/>
+    <path fill="#ff8fa8" d="M6 8h1v1h-1zM11 8h1v1h-1z"/>
+    <path fill="#5374e6" d="M11 9h1v1h-1zM7 10h1v1h-1zM10 10h1v1h-1zM6 11h1v1h-1z"/>
   </g>
 </svg>

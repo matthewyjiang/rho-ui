@@ -24,6 +24,7 @@ mod attention;
 mod auths;
 mod background;
 mod badge;
+mod brand;
 mod cloning;
 mod composer;
 mod configured;
@@ -324,7 +325,7 @@ impl AssetSource for Assets {
         if let Some(font) = web::svg_font(path) {
             return Ok(Some(font));
         }
-        if let Some(bundled) = onboarding::view::asset(path).or_else(|| logos::asset(path)) {
+        if let Some(bundled) = brand::asset(path).or_else(|| logos::asset(path)) {
             return Ok(Some(Cow::Borrowed(bundled)));
         }
         match ExtraIcons.load(path)? {
