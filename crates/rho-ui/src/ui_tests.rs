@@ -122,6 +122,7 @@ mod path_links;
 mod plugins;
 mod pr_scroll;
 mod project_icons;
+mod provider_mark;
 mod reasoning_bar;
 mod reasoning_change;
 mod reconnect;

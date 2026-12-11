@@ -748,8 +748,11 @@ const RHO_LIFT: f32 = 0.27;
 /// square, in the text colour: the letter ρ for rho's own loop, else its
 /// brand mark (Claude's for Claude Code).
 fn glyph(runtime: Runtime, size: Rems) -> AnyElement {
-    match logos::runtime(runtime) {
-        Some(mark) => Icon::empty().path(mark).size(size).into_any_element(),
+    match runtime.mark() {
+        Some(mark) => Icon::empty()
+            .path(logos::path(mark))
+            .size(size)
+            .into_any_element(),
         None => rho_letter(size).into_any_element(),
     }
 }
@@ -1082,7 +1085,11 @@ fn provider_item(
                 h_flex()
                     .min_w_0()
                     .gap(space::PART)
-                    .child(provider_mark(provider).xsmall().text_color(muted))
+                    .child(
+                        logos::provider_icon(provider.mark)
+                            .xsmall()
+                            .text_color(muted),
+                    )
                     .child(
                         Label::new(provider.name.clone())
                             .text_xs()
@@ -1143,14 +1150,6 @@ fn landing(from: usize, at: usize) -> Option<Side> {
     }
 }
 
-/// A provider's mark: its logo, or a server for one rho-ui has none for.
-fn provider_mark(provider: &ProviderLabel) -> Icon {
-    match provider.mark {
-        Some(mark) => Icon::empty().path(mark),
-        None => Icon::new(Lucide::Server),
-    }
-}
-
 /// What a drag of a provider's label carries: the provider, and its
 /// group's place among the others when the drag began. It draws the label
 /// under the pointer.
@@ -1174,7 +1173,7 @@ impl Render for DragGroup {
             .border_color(theme.border)
             .bg(theme.secondary)
             .opacity(0.9)
-            .child(provider_mark(&self.provider).xsmall())
+            .child(logos::provider_icon(self.provider.mark).xsmall())
             .child(self.provider.name.clone())
     }
 }

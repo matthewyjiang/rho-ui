@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-use rho_ui_core::ModelRef;
+use rho_ui_core::{provider_mark, ModelRef};
 
 use super::machine::{
     Connect, ConnectFailed, Event, Install, Login, Method, MethodKind, Provider, Save, Scope,
@@ -613,10 +613,10 @@ impl Ui {
                     .test_support()
                     .gap(space::SIBLING)
                     .text_color(cx.theme().muted_foreground)
-                    .when_some(logos::provider(model.provider()), |this, logo| {
+                    .when_some(provider_mark(model.provider(), &[]), |this, mark| {
                         this.child(
                             svg()
-                                .path(logo)
+                                .path(logos::path(mark))
                                 .size(rems(1.))
                                 .text_color(cx.theme().foreground),
                         )
@@ -705,10 +705,10 @@ fn logo_tile(id: &str, name: &str, cx: &App) -> impl IntoElement {
         .rounded(theme.radius)
         .bg(theme.muted)
         .text_color(theme.foreground);
-    match logos::provider(id) {
-        Some(path) => tile.child(
+    match provider_mark(id, &[]) {
+        Some(mark) => tile.child(
             svg()
-                .path(path)
+                .path(logos::path(mark))
                 .size(rems(1.125))
                 .text_color(theme.foreground),
         ),

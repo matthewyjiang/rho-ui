@@ -52,6 +52,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::DialogEntrance,
@@ -65,19 +66,20 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
-    Focusable as _, IntoElement, KeyDownEvent, ParentElement as _, SharedString, StyleRefinement,
-    Styled as _, Subscription, Task, WeakEntity, Window,
+    Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    SharedString, StyleRefinement, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
-    Capability, Choices, Daemon, DaemonError, Engine, HandoffAsk, Kind, ModelChange, ModelChoice,
-    ModelRef, OptionChange, PermissionMode, ReasoningLevel, Runtime, RuntimeInfo, RuntimeModels,
-    SessionId, SessionOptions, StartedSessionChange, StartedSessionDefaults, Switch,
-    CONVERSATION_MODEL,
+    provider_mark, Capability, Choices, Daemon, DaemonError, Engine, HandoffAsk, Kind, Mark,
+    ModelChange, ModelChoice, ModelRef, OptionChange, PermissionMode, ProviderEntry,
+    ReasoningLevel, Runtime, RuntimeInfo, RuntimeModels, SessionId, SessionOptions,
+    StartedSessionChange, StartedSessionDefaults, Switch, CONVERSATION_MODEL,
 };
 
 use crate::auths::{Auths, Read};
-use crate::design::{ghost_on_secondary, quiet, CHROME, TOOL};
+use crate::design::{ghost_on_secondary, quiet, space, CHROME, TOOL};
+use crate::logos;
 use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
 use crate::motion;
@@ -254,16 +256,6 @@ struct ProviderSource {
     auths: Entity<Auths>,
     machine: MachineId,
     _observe: Subscription,
-}
-
-impl ProviderSource {
-    /// The providers, once read.
-    fn names(&self, cx: &App) -> ProviderNames {
-        match self.auths.read(cx).providers(&self.machine) {
-            Some(Read::Ready(entries)) => ProviderNames(entries.clone()),
-            _ => ProviderNames::default(),
-        }
-    }
 }
 
 /// How far this session's picker has got asking the daemon for
@@ -609,6 +601,17 @@ impl SessionSettings {
             .map(ModelChoice::label)
     }
 
+    /// The providers the session's machine lists, once read.
+    fn provider_entries<'a>(&self, cx: &'a App) -> &'a [ProviderEntry] {
+        let Some(source) = &self.providers else {
+            return &[];
+        };
+        match source.auths.read(cx).providers(&source.machine) {
+            Some(Read::Ready(entries)) => entries,
+            _ => &[],
+        }
+    }
+
     /// The models the daemon listed, which name a handoff's sides as the
     /// picker names them; the same list until the daemon lists others.
     pub(crate) fn listed_names(&self) -> Rc<[ModelChoice]> {
@@ -830,10 +833,7 @@ impl SessionSettings {
             runtimes,
             queued: self.changes.queued().cloned(),
             target,
-            providers: self
-                .providers
-                .as_ref()
-                .map_or_default(|providers| providers.names(cx)),
+            providers: ProviderNames(self.provider_entries(cx).to_vec()),
             availability: self.allowed,
         })
     }
@@ -1340,6 +1340,7 @@ impl SessionSettings {
             runtime_options: settings.options_view(),
             room: Rc::clone(&settings.room),
         };
+        let mark = button_mark(named.model().current(), settings.provider_entries(cx), cx);
         let room = Rc::clone(&settings.room);
         let list = settings.models.as_ref()?.list.clone();
         let focus = list.focus_handle(cx);
@@ -1379,6 +1380,7 @@ impl SessionSettings {
                     .child(
                         h_flex()
                             .min_w_0()
+                            .child(mark)
                             .child(div().min_w_0().text_ellipsis().child(name))
                             .children(
                                 reasoning.map(|reasoning| div().flex_shrink_0().child(reasoning)),
@@ -1405,6 +1407,21 @@ impl SessionSettings {
             ),
         )
     }
+}
+
+/// Mark the provider of the model the button names, not a queued switch.
+fn button_mark(model: &ModelRef, providers: &[ProviderEntry], cx: &App) -> impl IntoElement {
+    let mark = provider_mark(model.provider(), providers);
+    div()
+        .id(SharedString::from(format!(
+            "config-panel-mark-{}",
+            mark.map_or("none", Mark::name)
+        )))
+        .test_support()
+        .flex_shrink_0()
+        .mr(space::PART)
+        .text_color(cx.theme().muted_foreground)
+        .child(logos::provider_icon(mark).xsmall())
 }
 
 /// The chip naming the switch to `name` queued for the turn's end: a click
